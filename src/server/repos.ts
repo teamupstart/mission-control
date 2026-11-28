@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { STATE_DIR, envVar } from "./config.ts";
-import { run } from "./util/exec.ts";
+import { run, type RunResult } from "./util/exec.ts";
 import { bareRepositoryStatus, isBareRepository, mainRepoRoot } from "./util/git.ts";
 import { indexedDirectories } from "./repo-index-config.ts";
 
@@ -550,15 +550,22 @@ export function isScanUnavailable(error: unknown): error is ReposScanTimeoutErro
  * Three answers, because Git not answering is not the same as Git saying no: `unknown` means
  * the check timed out, overflowed or could not start, and the caller must not diagnose the path.
  */
+/**
+ * A git call that never answered: killed, overflowed, no exit code, or no process at all,
+ * which is how `run` reports Git failing to start (not found, or refused by the kernel)
+ * alongside a `code` of 1. Nothing it printed says anything about the path.
+ */
+function unanswered(r: RunResult): boolean {
+  return r.outcomeUnknown || r.overflowed || r.code === null || r.childPid === null;
+}
+
 export async function insideWorkTree(
   p: string,
   git: typeof run = run,
 ): Promise<"worktree" | "not-worktree" | "unknown"> {
   if (!existsSync(p)) return "not-worktree";
   const r = await git("git", ["-C", p, "rev-parse", "--is-inside-work-tree"]);
-  // A check that never ran is no answer: no exit code at all, or no process, which is how `run`
-  // reports Git failing to start (not found, or refused by the kernel) alongside a `code` of 1.
-  if (r.outcomeUnknown || r.overflowed || r.code === null || r.childPid === null) return "unknown";
+  if (unanswered(r)) return "unknown";
   return r.code === 0 && r.stdout.trim() === "true" ? "worktree" : "not-worktree";
 }
 
@@ -577,20 +584,22 @@ export const REPO_ROOT_TIMEOUT_MS = 15_000;
 type RepoRootProbe =
   | { kind: "repo"; repoRoot: string }
   | { kind: "not-a-repo" }
-  // Git died or overflowed before it answered, so nothing was established about the path.
-  | { kind: "unanswered"; command: string };
+  // Git died, overflowed or never started before it answered, so nothing was established.
+  | { kind: "unanswered"; command: string; started: boolean };
 
 async function probeRepoRoot(p: string): Promise<RepoRootProbe> {
   if (!existsSync(p)) return { kind: "not-a-repo" };
   const top = ["rev-parse", "--show-toplevel"];
   const r = await run("git", ["-C", p, ...top], { timeoutMs: REPO_ROOT_TIMEOUT_MS });
-  if (r.outcomeUnknown || r.overflowed) return { kind: "unanswered", command: `git ${top.join(" ")}` };
+  if (unanswered(r)) {
+    return { kind: "unanswered", command: `git ${top.join(" ")}`, started: r.childPid !== null };
+  }
   const toplevel = r.stdout.trim();
   if (r.code !== 0 || !toplevel) {
     const bareArgs = ["rev-parse", "--is-bare-repository", "--absolute-git-dir"];
     const bare = await run("git", ["-C", p, ...bareArgs], { timeoutMs: REPO_ROOT_TIMEOUT_MS });
-    if (bare.outcomeUnknown || bare.overflowed) {
-      return { kind: "unanswered", command: `git ${bareArgs.join(" ")}` };
+    if (unanswered(bare)) {
+      return { kind: "unanswered", command: `git ${bareArgs.join(" ")}`, started: bare.childPid !== null };
     }
     if (bare.code !== 0) return { kind: "not-a-repo" };
     const [kind, dir] = bare.stdout.trim().split("\n");
@@ -636,7 +645,7 @@ export async function resolveRepoPath(
   // an exotic one.
   const top = await run("git", ["-C", p, "rev-parse", "--show-toplevel"], { timeoutMs: REPO_ROOT_TIMEOUT_MS });
   // Unanswered says nothing about where `p` sits, so it must not fall back to the root.
-  if (top.outcomeUnknown || top.overflowed) return null;
+  if (unanswered(top)) return null;
   const toplevel = top.code === 0 ? top.stdout.trim() : "";
   const canonical = (dir: string): string => {
     try {
@@ -754,15 +763,16 @@ export async function resolveTaskExtraRepoRoots(
 
 export async function resolveTaskRepoRoot(p: string): Promise<TaskRepoRoot> {
   const probed = await probeRepoRoot(p);
-  // A git that was stopped said nothing about the path. Reporting it as "not a git
-  // repository" would state something false about the operator's checkout.
+  // A git that was stopped, or never started, said nothing about the path. Reporting it as
+  // "not a git repository" would state something false about the operator's checkout.
   if (probed.kind === "unanswered") {
+    const why = probed.started
+      ? `was stopped before it answered (it is allowed ${REPO_ROOT_TIMEOUT_MS / 1000}s)`
+      : "could not start";
     return {
       ok: false,
       unanswered: true,
-      error:
-        `could not tell whether ${p} is a git repository: \`${probed.command}\` was stopped ` +
-        `before it answered (it is allowed ${REPO_ROOT_TIMEOUT_MS / 1000}s). Try again.`,
+      error: `could not tell whether ${p} is a git repository: \`${probed.command}\` ${why}. Try again.`,
     };
   }
   if (probed.kind === "not-a-repo") return { ok: false, error: `not a git repository: ${p}` };

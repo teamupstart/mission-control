@@ -89,29 +89,34 @@ stop 10 seconds after the profiler starts, which can be a little after detection
 when the main thread next takes the inspector's interrupt, and a stall can delay that to its own
 end.
 
-Two limits of the profile, with what supports each. The measurements are recorded with the pull
-request that added the watchdog (issue #1843); the causes given are inferred and were not confirmed
-in V8's source.
+Two limits of the profile, with what supports each. Every measurement below was a local run on an
+Apple M4 Pro with macOS 26.6.2, not in CI. The scripts, commands and full output are in [the
+measurements comment](https://github.com/teamupstart/mission-control/pull/1862#issuecomment-7282687498) on the pull request that added the watchdog; each item names its section
+there. The causes given are inferred and were not confirmed in V8's source.
 
-- **A loop already running when the profile starts can be missing from it.** Measured on
-  2026-11-30 with the watchdog itself: a function that spins in one loop for 3 seconds, called from
-  a timer, in Node 26.7.0 (3 runs) and in an Electron 43.8.4 utility process with Node 24.22.1 (2
-  runs). Every run put all of the profile's JavaScript samples on the function's anonymous caller
-  (`(anonymous) <- listOnTimeout`, share 1), and the snapshot named the function itself. A profile
-  started before the same loop began did not name it either: it put the samples on the calling
-  function. The likely cause is that V8 had already optimized the loop, compiling it on-stack or
-  inlining it into its caller, so the profiler attributes its time to the caller. In these runs
-  the snapshot named the loop, so check the snapshot first when the report has one. It can be
-  absent, if it failed or was not taken, or have no frames, if it landed after the stall ended
-  (`stale: true`); then only the profile remains, and its hottest stack may name only the loop's
-  caller.
-- **The profile can run past its cap.** `Profiler.stop`, like every inspector message, reaches
-  the main thread only when it next runs JavaScript. This is measured for a stall that is one long
-  native call: the watchdog's inspector session could not even open until the call returned. A
-  stop that falls due during such a call lands only after it. For JavaScript loops this is not
-  measured: one test run on 2026-11-29 saw a stop answered 2.5 seconds after the cap while the
-  main thread polled the file system, but 28 runs on 2026-11-30 (20 standalone, 8 under the test
-  runner, with that loop and with a plain spin) all stopped within about 50 milliseconds of the cap.
+- **A loop already running when the profile starts can be missing from it.** Measured on 2026-11-30
+  with the watchdog itself ([section
+  1](https://github.com/teamupstart/mission-control/pull/1862#issuecomment-7282687498)): a function
+  that spins in one loop for 3 seconds, called from a timer, in Node 26.7.0 (3 runs) and in an
+  Electron 43.8.4 utility process with Node 24.22.1 (2 runs). Every run put all of the profile's
+  JavaScript samples on the function's anonymous caller (`(anonymous) <- listOnTimeout`, share 1),
+  and the snapshot named the function itself. A profile started before the same loop began did not
+  name it either: it put the samples on the calling function. The likely cause is that V8 had
+  already optimized the loop, compiling it on-stack or inlining it into its caller, so the profiler
+  attributes its time to the caller. In these runs the snapshot named the loop, so check the
+  snapshot first when the report has one. It can be absent, if it failed or was not taken, or have
+  no frames, if it landed after the stall ended (`stale: true`); then only the profile remains, and
+  its hottest stack may name only the loop's caller.
+- **The profile can run past its cap.** `Profiler.stop`, like every inspector message, reaches the
+  main thread only when it next runs JavaScript. This is measured for a stall that is one long
+  native call ([section
+  2a](https://github.com/teamupstart/mission-control/pull/1862#issuecomment-7282687498): one
+  `execSync` and one `node:sqlite` statement in Node 26.7.0): the watchdog's inspector session
+  could not even open until the call returned. A stop that falls due during such a call lands only
+  after it. For JavaScript loops it is not established: 28 runs on 2026-11-30 ([section
+  2b](https://github.com/teamupstart/mission-control/pull/1862#issuecomment-7282687498): 20
+  standalone and 8 under the test runner, in Node 26.7.0, with a file-system polling loop and with
+  a plain spin) all stopped within about 50 milliseconds of the cap.
 
 Reading the recovery line and the report:
 
@@ -137,8 +142,8 @@ Reading the recovery line and the report:
   the whole stall, both land after it and are stale, as described under `capture=failed`, so the
   report has no frames for it. Only when more of the stall follows the call can the snapshot still
   land inside it, and then its frames show JavaScript that ran after the call returned. A
-  JavaScript loop that goes seconds without taking the interrupt would have the same effect; that
-  was seen once and has not reproduced (see above).
+  JavaScript loop that went seconds without taking the interrupt would have the same effect; the
+  loops measured so far took it within about 50 milliseconds (see above).
 
 While the watchdog's worker is running, a host sleep is not reported as a stall; with the worker
 down, the timer-drift fallback can record a long sleep as a `capture=unavailable` stall. Retention

@@ -32,9 +32,10 @@
  *
  * Both land only when the main thread takes the inspector's interrupt. A single long native call,
  * such as one `node:sqlite` statement, delays that until it returns (measured: the session could
- * not even open until such a call returned). A JavaScript loop going seconds without one was seen
- * once and has not reproduced since. The snapshot's `pauseLatencyMs`
- * and the profile's `startLatencyMs` say how late they landed, not which of the two it was.
+ * not even open until such a call returned). A JavaScript loop that went seconds without one
+ * would delay them too; the loops measured took it within about 50 milliseconds. The snapshot's
+ * `pauseLatencyMs` and the profile's `startLatencyMs` say how late they landed, not which of the
+ * two it was.
  *
  * Everything is written synchronously and from this thread: the report, the profile, and the
  * log line on fd 1. A worker's `console` is relayed through the main thread, which is the one

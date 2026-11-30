@@ -2119,7 +2119,7 @@ export class TaskManager {
    * mission for ever - the exact failure the cadence exists to prevent, recorded run after run
    * as `skipped_overlap` naming a task that finished its work weeks ago.
    *
-   * Four gates, and each one is refusing a different wrong answer:
+   * The gates each refuse a different wrong answer:
    *
    *  - **The verdict must be a conclusion, not a step.** `foremanConcludedMission` owns that
    *    list; a `held` verdict is Foreman saying the work is UNFINISHED, and an `asked` or
@@ -2131,6 +2131,8 @@ export class TaskManager {
    *    that FILED this task, so an edit or an archive since then cannot retroactively conclude
    *    work in flight, and an unreadable stored value leaves the task alone.
    *  - **Provider-owned completion is never overridden**, exactly as the merge paths refuse it.
+   *  - **A chat with a pull request stays open.** Publication can be one step in an ongoing
+   *    conversation, even when Foreman has consumed the current turn.
    *
    * TERMINAL, and deliberately not registered as an inference. This used to pass
    * `inferredFrom` so `reopenIfWorkResumed` could undo it, on the same bargain
@@ -2180,6 +2182,8 @@ export class TaskManager {
     // one those paths would have recorded. Absent for the `empty` case by construction,
     // which is the case with no pull request to name.
     const pr = primaryRepoPrForTask(t.id).prUrl;
+    // The live link also covers creation before polling has bound the PR to the task.
+    if (t.kind === "chat" && (pr || this.registry.getSession(sessionId)?.prUrl)) return;
     this.completeInBackground(t.id, {
       outcome: missionRunOutcome(decision),
       ...(pr ? { outcomeUrl: pr } : {}),

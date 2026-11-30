@@ -244,6 +244,104 @@ async function until(what: string, ready: () => boolean, budgetMs = 20_000): Pro
 
 // ---- the terminal-session path ----
 
+function observeMissionPr(mission: ReturnType<typeof terminalMission>, state: "open" | "merged" | "closed") {
+  const { registry, taskId, sessionId } = mission;
+  registry.bindTaskToWorkEpisode(taskId, sessionId);
+  const episode = registry.workEpisodeForSession(sessionId)!;
+  assert.ok(episode.branch);
+  const url = "https://github.com/example/repo/pull/1842";
+  registry.reconcilePrs(new Map([[sessionId, {
+    url,
+    state,
+    number: 1842,
+    checks: null,
+    branch: episode.branch,
+    agentSessionId: episode.agentSessionId,
+    episodeId: episode.episodeId,
+    createdAt: episode.startedAt,
+    mergedAt: state === "merged" ? Date.now() : null,
+    headSha: "head",
+    worktreeHeadSha: "head",
+  }]]), new Set());
+  assert.equal(registry.getSession(sessionId)?.prState, state);
+  assert.equal(db.primaryRepoPrForTask(taskId).prUrl, url);
+  return url;
+}
+
+for (const state of ["open", "merged", "closed"] as const) {
+  test(`Foreman's retired verdict leaves a recurring chat running after observing a PR as ${state}`, async () => {
+    const chat = terminalMission({
+      template: { ...definition().template, kind: "chat" },
+    }, killRecorder(), { kind: "chat" });
+    const { registry, tasks, taskId, sessionId, kill } = chat;
+    observeMissionPr(chat, state);
+
+    const before = registry.getTask(taskId);
+    await tasks.concludeScheduledMissionRun(sessionId, {
+      outcome: "retired", summary: "the linked chat task has no explicit Workflow", gaps: [],
+    });
+    await settle();
+
+    assert.deepEqual(registry.getTask(taskId), before);
+    assert.equal(registry.getSession(sessionId)?.state, "idle");
+    assert.equal(db.getTaskSessionClosure(taskId), null);
+    assert.deepEqual(kill.killed, []);
+  });
+}
+
+test("a non-chat recurring mission with a tracked PR completes and closes its session", async () => {
+  const mission = terminalMission();
+  const { registry, tasks, taskId, sessionId, kill } = mission;
+  const url = observeMissionPr(mission, "open");
+  assert.equal(registry.getTask(taskId)?.status, "running");
+
+  await tasks.concludeScheduledMissionRun(sessionId, {
+    outcome: "retired", summary: "the mission finished its work", gaps: [],
+  });
+  await settle();
+
+  assert.equal(registry.getTask(taskId)?.status, "done");
+  assert.equal(registry.getTask(taskId)?.outcomeUrl, url);
+  assert.equal(db.getTaskSessionClosure(taskId)?.sessionId, sessionId);
+  assert.deepEqual(kill.killed, [sessionId]);
+
+  registry.applyDiscovery([]);
+  await until("the concluded session is removed", () => registry.getSession(sessionId) === undefined);
+});
+
+test("a recurring chat without a PR honors automatic completion", async () => {
+  const chat = terminalMission({
+    template: { ...definition().template, kind: "chat" },
+  }, killRecorder(), { kind: "chat" });
+  await chat.tasks.concludeScheduledMissionRun(chat.sessionId, {
+    outcome: "retired", summary: "the linked chat task has no explicit Workflow", gaps: [],
+  });
+  await settle();
+
+  assert.equal(chat.registry.getTask(chat.taskId)?.status, "done");
+  assert.deepEqual(chat.kill.killed, [chat.sessionId]);
+});
+
+test("a recurring chat stays open when the agent reports creating a PR before GitHub is polled", async () => {
+  const { registry, tasks, sessionId, agentSessionId, taskId, kill } = terminalMission({
+    template: { ...definition().template, kind: "chat" },
+  }, killRecorder(), { kind: "chat" });
+  const url = "https://github.com/example/repo/pull/1842";
+  registry.applyHook({
+    agent: "claude", event: "PostToolUse", sessionId: agentSessionId, cwd: "/repo",
+    transcriptPath: null, env: {}, toolName: "Bash", prCreated: true, prUrl: url,
+  });
+  assert.equal(registry.getSession(sessionId)?.prUrl, url);
+  assert.equal(db.primaryRepoPrForTask(taskId).prUrl, null);
+  await tasks.concludeScheduledMissionRun(sessionId, {
+    outcome: "retired", summary: "the linked chat task has no explicit Workflow", gaps: [],
+  });
+  await settle();
+
+  assert.equal(registry.getTask(taskId)?.status, "running");
+  assert.deepEqual(kill.killed, []);
+});
+
 test("concluding a mission run closes its terminal session and clears the ledger", async () => {
   const f = terminalMission();
   await f.tasks.concludeScheduledMissionRun(f.sessionId, EMPTY);

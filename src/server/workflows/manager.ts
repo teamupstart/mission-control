@@ -3773,9 +3773,12 @@ export class WorkflowManager {
   }
 
   private observeGrantedInspectorGate(runId: string, prKey: string, now: number): void {
-    this.publishRun(runId);
-    void this.reobserveGatePullRequest(runId, prKey, now);
-    this.scheduleGateEvaluation(runId, null);
+    try {
+      this.publishRun(runId);
+    } finally {
+      void this.reobserveGatePullRequest(runId, prKey, now);
+      this.scheduleGateEvaluation(runId, null);
+    }
   }
 
   /**

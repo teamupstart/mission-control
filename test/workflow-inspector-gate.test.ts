@@ -3376,6 +3376,23 @@ for (const deliveryMode of ["preview", "live"] as const) {
   });
 }
 
+test("a committed Inspector grant observes the current PR even when publishing the run throws", async (t) => {
+  const seeded = await spentFullWorkflowGate();
+  const { manager, registry, store, ids } = seeded;
+  try {
+    scriptGitHub("OPEN", "current-after-publication-error");
+    t.mock.method(registry, "upsertWorkflowRun", () => { throw new Error("publication failed"); }, { times: 1 });
+    const request = { requestId: "grant-with-publication-error", rounds: 2 };
+    assert.throws(() => manager.grantRepairRounds(ids.run, request), /publication failed/);
+    await manager.settleBackgroundWork();
+    const repair = store.latestSubmission(ids.run)!;
+    assert.deepEqual([repair.round, repair.mode, repair.prHeadSha], [3, "inspector_only", "current-after-publication-error"]);
+    const replay = manager.grantRepairRounds(ids.run, request);
+    assert.ok(replay.ok && replay.idempotent);
+    assert.equal(eventCount(seeded, "repair_rounds_granted"), 1);
+  } finally { scriptGitHub(null); await manager.stop(); }
+});
+
 test("ordinary Resubmit opens a full review from the already-granted blocked gate", async () => {
   const seeded = await spentFullWorkflowGate();
   const { manager, store, ids } = seeded;

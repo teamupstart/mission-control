@@ -111,6 +111,30 @@ const ruleRows = (page: Page) =>
 
 const hash = (page: Page) => page.evaluate(() => location.hash);
 
+test("Local Inspector shows a 20-minute default and honors a saved custom timeout", async ({ dashboard, daemon }) => {
+  const enabled = await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: { kind: "flag", id: "local-inspector-opt-in", enabled: true },
+  });
+  expect(enabled.ok()).toBe(true);
+  await dashboard.goto(`${daemon.baseURL}/#/library/commands/inspector`);
+
+  const timeout = dashboard.getByRole("spinbutton", { name: "Timeout in minutes" });
+  const useDefault = dashboard.getByRole("checkbox", { name: "Use slot default" });
+  await expect(useDefault).toBeChecked();
+  await expect(timeout).toBeDisabled();
+  await expect(timeout).toHaveValue("20");
+  await expect(dashboard.getByText("The default is 20 minutes.", { exact: false })).toBeVisible();
+  await shoot(dashboard, "local-inspector-default");
+
+  await useDefault.uncheck();
+  await timeout.fill("30");
+  await dashboard.getByRole("button", { name: "Save Command" }).click();
+  await expect.poll(async () => slotOf(await catalog(daemon), "inspector").timeoutMs).toBe(1_800_000);
+  await dashboard.reload();
+  await expect(useDefault).not.toBeChecked();
+  await expect(timeout).toHaveValue("30");
+});
+
 test("the Commands shelf is the sixth question, with six built-in cards and no New", async ({
   dashboard,
   daemon,

@@ -1,5 +1,4 @@
 import { repositoryProviderEnvironment } from "../src/server/workflows/persona-workload/credentials.ts";
-import { ProviderFailure } from "../src/server/llm/provider-failure.ts";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
@@ -773,14 +772,25 @@ test("expired and cancelled-before-dispatch work never launches; iterator abando
   );
 });
 
-test("credential preflight blocks either provider before repository materialization", async () => {
-  for (const provider of ["claude", "codex"] as const) {
+for (const provider of ["claude", "codex"] as const) {
+  test(`an absent ${provider} login blocks credential preflight before repository materialization`, async () => {
+    const lookups: string[] = [];
     const f = executor(async () => assert.fail("provider launched"), {
-      providerEnvironment: async () => { throw new ProviderFailure("Sign in to " + provider, null, "authentication"); },
+      providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, {
+        env: {},
+        readClaudeLogin: async () => { lookups.push("claude"); return null; },
+        readCodexLogin: async () => { lookups.push("codex"); throw new Error("No login file"); },
+      }),
     });
     const events = await collect(f.instance.dispatch(request(provider), new AbortController().signal));
+    assert.deepEqual(lookups, [provider]);
     assert.equal(f.materializations, 0);
     assert.deepEqual(events.map(e => e.type), ["accepted", "terminal"]);
-    assert.match(JSON.stringify(events.at(-1)), /"providerFailure":"authentication"/);
-  }
-});
+    const end = events.at(-1);
+    assert.ok(end?.type === "terminal" && end.result.status === "failed");
+    assert.equal(end.result.code, "provider_authentication_required");
+    assert.equal(end.result.providerFailure, "authentication");
+    assert.match(end.result.diagnostic ?? "", provider === "claude"
+      ? /Sign in to Claude.*CLAUDE_CODE_OAUTH_TOKEN.*ANTHROPIC_API_KEY/ : /Sign in to Codex.*OPENAI_API_KEY/);
+  });
+}

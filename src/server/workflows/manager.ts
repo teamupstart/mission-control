@@ -4461,12 +4461,7 @@ export class WorkflowManager {
    * of them again harmless.
    */
   afterWorkOwedSessions(): Array<{ sessionId: string; submittedAt: number }> {
-    const sessions = new Map<string, number>();
-    for (const submission of this.store.listSubmissionsByState("running")) {
-      const sessionId = this.sessionForSubmission(submission.id);
-      if (sessionId) sessions.set(sessionId, Math.max(sessions.get(sessionId) ?? 0, submission.createdAt));
-    }
-    return [...sessions].map(([sessionId, submittedAt]) => ({ sessionId, submittedAt }));
+    return this.store.afterWorkOwedSessions();
   }
 
   /** The live session a submission's run is bound to, or null. */

@@ -7406,10 +7406,20 @@ export class WorkflowStore {
     ).all(evidenceGroupKey) as unknown[]).map(parseWorkflowSubmissionRow);
   }
 
-  listSubmissionsByState(status: WorkflowSubmission["status"]): WorkflowSubmission[] {
+  /**
+   * A running submission records activation even if its parent run has since finished.
+   * Walk from bound sessions through the run and submission indexes so detached history is
+   * skipped before visiting submission rows. Recovery only needs the activation's launch bound.
+   */
+  afterWorkOwedSessions(): Array<{ sessionId: string; submittedAt: number }> {
     return (this.db.prepare(
-      `SELECT * FROM workflow_submissions WHERE status = ? ORDER BY created_at ASC, id ASC`,
-    ).all(status) as unknown[]).map(parseWorkflowSubmissionRow);
+      `SELECT b.session_id AS sessionId, MAX(0, MAX(s.created_at)) AS submittedAt
+         FROM workflow_bindings b
+         CROSS JOIN workflow_runs r ON r.binding_id = b.id
+         CROSS JOIN workflow_submissions s ON s.run_id = r.id
+        WHERE b.session_id <> '' AND s.status = 'running'
+        GROUP BY b.session_id`,
+    ).all() as Array<{ sessionId: string; submittedAt: number }>).map((row) => ({ ...row }));
   }
 
   /**

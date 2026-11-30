@@ -921,7 +921,7 @@ search result opens the tab that holds its control before highlighting it.
 | Tab | Groups and rows |
 | --- | --- |
 | **Listening** | **Microphone**: Listening mode, Input device, Mute hotkey (Push-to-talk hotkey in Push-to-talk), Auto-mute on calls. **Ending a message**: End-of-speech delay, Separator word, Cancel window |
-| **Names & routing** | **Who you can address**, the [roster](#who-can-be-addressed). **When a sentence is unclear**: When unsure (Ask or Show), then the [decision model](#faster-routing) and its keys |
+| **Names & routing** | **When a sentence is unclear**: When unsure (Ask or Show), then the [decision model](#faster-routing) and its keys. **Who you can address**, the [roster](#who-can-be-addressed) |
 | **Spoken replies** | **Spoken replies**: Speak replies aloud, the [voice picker](#mission-control-voices), Play sample and the voice download. **Answering by voice**: Plan forms by voice |
 | **On screen** | **Live transcript**, **Confirmation card**, **In the window** (the indicators) |
 | **Recently heard** | The utterances voice heard, how each was matched and what happened, and Clear |
@@ -1287,9 +1287,11 @@ absolute bound:
   the daemon first saw it stopped, even when the call sign was added later. That moment is held in memory only, so a restart starts the
   clock again and the name can stay listed for longer than a day.
 
-**Settings > Voice** draws the roster as a table: the agent (a resident's profile name in its board
-colour, a session's task title), its kind, what to say, its state, and its check, "Distinct" or
-each warning. Under it, a line counts the live sessions no spoken name reaches and says they are
+**Settings > Voice** draws the roster as a table, last on the **Names & routing** tab: the agent (a
+resident's profile name in its board colour, a session's task title), its kind, what to say, its
+state, and its check, "Distinct" or each warning. The table lists every resident and only the
+sessions running now; a hibernated or stopped session stays on the roster voice routes by but is
+left out of the table. Past 20 rows the table scrolls under a header that stays in view. Under it, a line counts the live sessions no spoken name reaches and says they are
 answered through their open card with "reply". The table is read-only: names are set on the
 profile and in Dispatch.
 

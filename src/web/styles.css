@@ -23523,10 +23523,24 @@ button.wf-carried.is-link:focus-visible {
   line-height: 1.4;
   color: var(--dim);
 }
-/* Settings > Voice's roster: who answers to a name, read-only, with each name's check. */
+/* Settings > Voice's roster: who answers to a name, read-only, with each name's check. Past 20
+   rows the scrollport is capped to the 20th row's bottom (measured in RosterSection) and the
+   header stays in view while the rows scroll under it. */
+.voice-roster-scroll.is-capped {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.voice-roster-scroll.is-capped .voice-roster-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg);
+}
 .voice-roster-table {
   width: 100%;
-  border-collapse: collapse;
+  /* Separate borders, so a sticky header keeps its bottom rule while the rows scroll under it. */
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 12px;
 }
 .voice-roster-table th {

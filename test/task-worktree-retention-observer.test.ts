@@ -388,6 +388,49 @@ test("a nudge waits for a full pass in flight instead of probing beside it", asy
   await observer.stop();
 });
 
+test("a full pass and a targeted pass queued behind one another never wait in a cycle", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let armed = false;
+  const events: string[] = [];
+  const { observer, state } = harness({
+    tasks: [mkT({ id: "c-a" }), mkT({ id: "c-b" })],
+    concurrency: 1,
+    probe: async (task) => {
+      if (armed && task.id === "c-a") {
+        armed = false;
+        events.push("c-a blocked");
+        await gate;
+      }
+      events.push(`probe ${task.id}`);
+      return { kind: "known", digest: `fp-${task.id}` };
+    },
+  });
+  observer.start();
+  while (state.scheduled.length === 0) await tick();
+  const interval = state.scheduled.shift()!;
+  events.length = 0;
+
+  // A targeted pass is mid-probe; a second nudge queues behind it; then the interval tick fires.
+  armed = true;
+  observer.nudge(["c-a"]);
+  state.scheduled.shift()!.fn();
+  while (!events.includes("c-a blocked")) await tick();
+  observer.nudge(["c-b"]);
+  state.scheduled.shift()!.fn();
+  interval.fn();
+  release();
+
+  // However they were queued, every pass must finish and the full pass must schedule its
+  // successor. A cycle leaves nothing scheduled, and `stop()` would wait on it for ever.
+  const deadline = Date.now() + 3_000;
+  while (state.scheduled.length === 0 && Date.now() < deadline) await tick();
+  assert.equal(state.scheduled.length, 1, "the full pass finished and scheduled the next one");
+  assert.equal(state.scheduled[0]?.ms, RETENTION_OBSERVE_INTERVAL_MS);
+  const stopped = await Promise.race([observer.stop().then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 3_000))]);
+  assert.equal(stopped, true, "stop() settles instead of waiting on a pass that waits on it");
+});
+
 test("a nudge before start or after stop does nothing", async () => {
   const { observer, state } = harness({ tasks: [mkT({ id: "n-inert" })] });
   observer.nudge(["n-inert"]);

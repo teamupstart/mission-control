@@ -351,10 +351,14 @@ export class TaskWorktreeRetentionObserver {
   private stopped = false;
   private started = false;
   private cancelTimer: (() => void) | null = null;
-  private pass: Promise<RetentionPassResult> | null = null;
+  /**
+   * Every pass, full or targeted, runs after all those queued before it. Passes never overlap,
+   * so no tree is probed by two at once, and none waits on one queued AFTER it, so there is no
+   * cycle to deadlock on. Never rejects.
+   */
+  private queue: Promise<unknown> = Promise.resolve();
   private readonly nudged = new Set<string>();
   private cancelNudge: (() => void) | null = null;
-  private nudgePass: Promise<void> | null = null;
 
   constructor(deps: RetentionObserverDeps) {
     this.deps = deps;
@@ -391,14 +395,11 @@ export class TaskWorktreeRetentionObserver {
 
   private tick(): void {
     if (this.stopped) return;
-    this.pass = this.afterNudge()
-      .then(() => this.runPass())
+    void this.serialized(() => this.runPass())
       .catch((err) => {
         console.error("[retention] observation pass failed:", err);
-        return { observed: 0, pruned: 0, outcomes: {}, cleanups: {} };
       })
       .finally(() => {
-        this.pass = null;
         if (this.stopped) return;
         this.cancelTimer = this.deps.schedule(() => {
           this.cancelTimer = null;
@@ -407,9 +408,10 @@ export class TaskWorktreeRetentionObserver {
       });
   }
 
-  /** A full pass never overlaps a targeted one, so no tree is probed by two at once. */
-  private async afterNudge(): Promise<void> {
-    await this.nudgePass?.catch(() => {});
+  private serialized<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(run);
+    this.queue = result.catch(() => {});
+    return result;
   }
 
   /**
@@ -418,7 +420,7 @@ export class TaskWorktreeRetentionObserver {
    *
    * Nothing here is authorization. The targeted pass runs the same observation, the same
    * departure proof and the same guarded reclaim as the full one; it only runs sooner. Calls
-   * inside the delay coalesce into one pass, and a pass already in flight is waited for.
+   * inside the delay coalesce into one pass, which queues behind any pass already in flight.
    */
   nudge(taskIds: Iterable<string>): void {
     if (!this.started || this.stopped) return;
@@ -426,23 +428,13 @@ export class TaskWorktreeRetentionObserver {
     if (this.nudged.size === 0 || this.cancelNudge) return;
     this.cancelNudge = this.deps.schedule(() => {
       this.cancelNudge = null;
-      // Chained behind any targeted pass still running, so they never overlap and `stop()`,
-      // which awaits the latest, transitively awaits them all.
-      const previous = this.nudgePass;
-      const mine: Promise<void> = (async () => {
-        await previous?.catch(() => {});
-        await this.runNudged();
-      })()
-        .catch((err) => console.error("[retention] targeted pass failed:", err))
-        .finally(() => {
-          if (this.nudgePass === mine) this.nudgePass = null;
-        });
-      this.nudgePass = mine;
+      this.serialized(() => this.runNudged())
+        .catch((err) => console.error("[retention] targeted pass failed:", err));
     }, RETENTION_NUDGE_DELAY_MS);
   }
 
+  /** Takes whatever was nudged by the time it actually runs, so queued nudges coalesce. */
   private async runNudged(): Promise<void> {
-    await this.pass?.catch(() => {});
     const ids = new Set(this.nudged);
     this.nudged.clear();
     if (this.stopped || ids.size === 0) return;
@@ -464,8 +456,7 @@ export class TaskWorktreeRetentionObserver {
     this.cancelNudge?.();
     this.cancelNudge = null;
     this.nudged.clear();
-    await this.nudgePass?.catch(() => {});
-    await this.pass?.catch(() => {});
+    await this.queue;
   }
 
   /**

@@ -64,6 +64,8 @@ interface WorldOptions {
   archive?: (input: { files: readonly { path: string }[]; checkout: string; source?: string }) => { ok: true } | { ok: false; error: string };
   /** Runs inside the provider stub, after its boundary check passed and before the reset. */
   duringTeardown?: (path: string) => void;
+  /** The library refuses to hold the archive through the reset, as it does for one that was deleted. */
+  holdRefusal?: string;
   deps?: TaskManagerStartupDeps;
 }
 
@@ -108,6 +110,15 @@ function world(t: TestContext, options: WorldOptions = {}) {
       });
       return verdict;
     },
+  };
+  archives.withCheckoutFilesHeld = async (_input, removal) => {
+    if (options.holdRefusal) throw new Error(options.holdRefusal);
+    state.order.push("hold");
+    try {
+      return await removal();
+    } finally {
+      state.order.push("release");
+    }
   };
   const registry = new Registry();
   const supervisor = { requestStop: () => true, stop: async () => {}, handleFor: () => null, taskLiveness: () => null };
@@ -276,7 +287,11 @@ test("after the window, a slot with local work is archived first and only then r
     const w = world(t, { prepare: warm, leave: leaveLocalWork, status });
     const pass = await w.runToDeadline();
     assert.deepEqual(pass.cleanups, { reclaimed: 1 }, status);
-    assert.deepEqual(w.state.order, ["archive", "reset"], "the archive is settled before anything is discarded");
+    assert.deepEqual(
+      w.state.order,
+      ["archive", "hold", "reset", "release"],
+      "the archive is settled first, and held for exactly as long as the reset takes",
+    );
     assert.deepEqual(w.state.preserved[0]?.files.map((file) => file.path), ["README.md", "docs/reports/scout.md"]);
     assert.deepEqual(w.state.preserved[0]?.content, ["edited by the agent\n", "# findings\n"], "the archive saw the real bytes");
     assert.equal(w.state.preserved[0]?.source, "pool-slot", "the library records where the files came from");
@@ -295,6 +310,22 @@ test("after the window, a clean slot returns without any archive", async (t) => 
   const pass = await w.runToDeadline();
   assert.deepEqual(pass.cleanups, { reclaimed: 1 });
   assert.deepEqual(w.state.preserved, []);
+});
+
+test("an archive the library will not hold through the reset stops the reset before it starts", async (t) => {
+  enable(t);
+  const w = world(t, {
+    prepare: warm,
+    leave: leaveLocalWork,
+    holdRefusal: "the archive of this checkout's local-only files was deleted",
+  });
+  const pass = await w.runToDeadline();
+  assert.deepEqual(pass.cleanups, { failed: 1 });
+  assert.deepEqual(w.state.teardowns, []);
+  assert.deepEqual(w.state.order, ["archive"], "archived, then refused before any reset");
+  assert.equal(readFileSync(join(w.path, "README.md"), "utf8"), "edited by the agent\n", "the files are still there");
+  assert.equal(w.row()?.cleanupState, "retry");
+  assert.match(w.row()?.lastError ?? "", /could not be held through the reset/);
 });
 
 test("a slot whose local work cannot be archived is held untouched and retried later", async (t) => {
@@ -334,19 +365,21 @@ test("a file written while the archive is taken aborts the attempt before anythi
   assert.equal(w.task().worktreePath, w.path);
 });
 
-test("after the window, unpublished commits on a named branch go back and the branch stays", async (t) => {
+test("after the window, unpublished commits on a named branch go back and the branch stays on them", async (t) => {
   enable(t);
+  let unpublished = "";
   const w = world(t, {
     prepare: warm,
     leave: (path) => {
       writeFileSync(join(path, "kept.txt"), "work\n");
       gitIn(path, "add", "kept.txt");
       gitIn(path, "commit", "-qm", "local only");
+      unpublished = gitIn(path, "rev-parse", "HEAD");
     },
   });
   const pass = await w.runToDeadline();
   assert.deepEqual(pass.cleanups, { reclaimed: 1 });
-  assert.match(gitIn(w.clone, "branch", "--list", w.branch), new RegExp(w.branch), "the commits stay reachable");
+  assert.equal(gitIn(w.clone, "rev-parse", w.branch), unpublished, "the branch still points at the unpublished commit");
 });
 
 test("after the window, unpublished commits on a detached HEAD are held rather than orphaned", async (t) => {
@@ -374,6 +407,21 @@ test("the backstop never reaches a disposable checkout, even with the flag on", 
   assert.deepEqual(w.state.preserved, []);
   assert.equal(pass.cleanups["reclaimed"], undefined);
   assert.equal(readFileSync(join(w.path, "README.md"), "utf8"), "edited by the agent\n");
+});
+
+test("a task that also holds a disposable checkout keeps the ordinary safety rules for its pool slot", async (t) => {
+  enable(t);
+  const w = world(t, { prepare: warm });
+  const attachedGit = {
+    repoRoot: "/other", worktreePath: "/wt/other", branch: "b", provider: "git" as const,
+    worktreeLeaseId: null, baseSha: null, prUrl: null, prState: null, mergedAt: null,
+  };
+  // The same slot: a warm cache is no reason to hold it for a pool-only task, and it still is for a mixed one.
+  assert.equal(await w.manager.backgroundWorktreeSafety(w.task(), w.path, false), null);
+  assert.match(
+    await w.manager.backgroundWorktreeSafety({ ...w.task(), extraRepos: [attachedGit] }, w.path, false) ?? "",
+    /uncommitted, untracked or ignored work/,
+  );
 });
 
 test("a task holding anything but native pool leases is never an early candidate", async (t) => {

@@ -85,6 +85,34 @@ test("content that cannot be archived faithfully holds the slot instead of being
   }
 });
 
+test("staged content that is also what is on disk is archived, and any other staged content holds the slot", async (t) => {
+  // `M ` and `A `: the working-tree file is the staged content, so the archive holds it.
+  {
+    const { path, git } = slot(t);
+    writeFileSync(join(path, "tracked"), "staged and unchanged since\n");
+    git("add", "tracked");
+    writeFileSync(join(path, "added"), "new\n");
+    git("add", "added");
+    const work = await collectNativeLocalWork(path);
+    assert.deepEqual(work.kind === "files" ? work.files.map((file) => file.path) : work, ["added", "tracked"]);
+  }
+  // Staged, then changed again: the staged blob is in neither the commit nor the archive.
+  const lost: Array<[string, (path: string, git: (...args: string[]) => string) => void]> = [
+    ["MM", (path, git) => { writeFileSync(join(path, "tracked"), "one\n"); git("add", "tracked"); writeFileSync(join(path, "tracked"), "two\n"); }],
+    ["AM", (path, git) => { writeFileSync(join(path, "added"), "one\n"); git("add", "added"); writeFileSync(join(path, "added"), "two\n"); }],
+    ["MD", (path, git) => { writeFileSync(join(path, "tracked"), "one\n"); git("add", "tracked"); unlinkSync(join(path, "tracked")); }],
+    ["AD", (path, git) => { writeFileSync(join(path, "added"), "one\n"); git("add", "added"); unlinkSync(join(path, "added")); }],
+  ];
+  for (const [code, arrange] of lost) {
+    const { path, git } = slot(t);
+    arrange(path, git);
+    assert.match(git("status", "--porcelain"), new RegExp(`^${code} `), `the fixture really is ${code}`);
+    const work = await collectNativeLocalWork(path);
+    assert.equal(work.kind, "held", code);
+    if (work.kind === "held") assert.match(work.reason, /staged content/, code);
+  }
+});
+
 test("a path that is not a checkout is held, never read as empty", async (t) => {
   const root = tempDir("mission-native-lease-");
   t.after(() => rmSync(root, { recursive: true, force: true }));

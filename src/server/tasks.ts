@@ -7366,7 +7366,9 @@ export class TaskManager {
    * the disposable-checkout rules.
    */
   private nativeReturnOptions(task: Task, ref: TaskRepoRef, preservedLocalWork: boolean): ReturnBlockerOptions {
-    if (ref.provider !== "mission" || !nativeLeaseAutoReturnEnabled()) return {};
+    // A task that also holds a disposable or Treehouse checkout is never an early or stale
+    // candidate, so none of its checkouts gets the pool rules either.
+    if (ref.provider !== "mission" || !holdsOnlyNativeLeases(task) || !nativeLeaseAutoReturnEnabled()) return {};
     const pullRequest = this.orphanPullRequest(task, ref);
     return {
       ignoredFiles: "allow",
@@ -7405,22 +7407,57 @@ export class TaskManager {
    * again before the provider is reached and at its boundary, so a write after the claim's
    * probe aborts the attempt before anything is reset.
    */
-  private async preserveNativeLocalWork(task: Task): Promise<Ok> {
+  private async preserveNativeLocalWork(task: Task): Promise<
+    { ok: true; held: CheckoutPreservation[] } | { ok: false; error: string }
+  > {
+    const held: CheckoutPreservation[] = [];
     for (const ref of taskRepoRefs(task)) {
       if (ref.provider !== "mission" || !ref.worktreePath) continue;
       const work = await collectNativeLocalWork(ref.worktreePath);
       if (work.kind === "held") return { ok: false, error: work.reason };
       if (work.files.length === 0) continue;
-      if (!this.archives?.preserveCheckoutFiles) {
+      if (!this.archives?.preserveCheckoutFiles || !this.archives.withCheckoutFilesHeld) {
         return { ok: false, error: "local files in the pool slot need the archive library" };
       }
-      const preserved = await this.archives.preserveCheckoutFiles({
+      const preservation: CheckoutPreservation = {
         ...this.checkoutPreservation(task, ref, { commit: await headCommit(ref.worktreePath), localOnly: work.files }),
         source: "pool-slot",
-      });
-      if (!preserved.ok) return preserved;
+      };
+      const preserved = await this.archives.preserveCheckoutFiles(preservation);
+      if (!preserved.ok) return { ok: false, error: preserved.error };
+      held.push(preservation);
     }
-    return { ok: true };
+    return { ok: true, held };
+  }
+
+  /**
+   * Run `release` while each of these archives is guaranteed present and verified, so an
+   * operator's delete cannot land between proving the files are archived and the reset that
+   * discards them. An archive that is gone, or no longer holds its files, stops the reset before
+   * it starts, and `refused` receives a bounded reason that becomes the row's blocker.
+   */
+  private async holdingArchives(
+    held: readonly CheckoutPreservation[],
+    release: () => Promise<void>,
+    refused: (reason: string) => void,
+  ): Promise<void> {
+    if (held.length === 0) return release();
+    const archives = this.archives;
+    let entered = false;
+    const innermost = async (): Promise<void> => {
+      entered = true;
+      await release();
+    };
+    const hold = held.reduceRight<() => Promise<void>>(
+      (inner, preservation) => () => archives!.withCheckoutFilesHeld!(preservation, inner),
+      innermost,
+    );
+    try {
+      await hold();
+    } catch (error) {
+      if (!entered) refused("the archive of the slot's local files could not be held through the reset");
+      throw error;
+    }
   }
 
   /**
@@ -7563,9 +7600,11 @@ export class TaskManager {
             return { kind: "archive-refused", detail: preserved.error ?? "local-only files could not be archived" };
           }
         }
+        let heldArchives: readonly CheckoutPreservation[] = [];
         if (backstop) {
           const nativePreserved = await this.preserveNativeLocalWork(this.registry.getTask(taskId) ?? before);
-          if (!nativePreserved.ok) return { kind: "archive-refused", detail: nativePreserved.error ?? "local files could not be archived" };
+          if (!nativePreserved.ok) return { kind: "archive-refused", detail: nativePreserved.error };
+          heldArchives = nativePreserved.held;
         }
 
         // --- guard 2: the trees about to be removed, and what is in them, right now ---
@@ -7620,10 +7659,10 @@ export class TaskManager {
           // that to let an operator's dispatch acquire ahead of maintenance, which is the
           // ordering that keeps a large stale fleet from standing in front of live work.
           const teardown = this.startupDeps.teardown ?? teardownWorktree;
-          await teardown(current, this.legacyWorktrees, "background", this.worktrees, beforeReturn,
+          await this.holdingArchives(heldArchives, () => teardown(current, this.legacyWorktrees, "background", this.worktrees, beforeReturn,
             request.claimIsCurrent
               ? this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; })
-              : {});
+              : {}), (reason) => { blocked ??= reason; });
         } catch (error) {
           const partial = getDurableTask(taskId);
           if (!stillOwns(partial)) {

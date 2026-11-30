@@ -1009,14 +1009,17 @@ no longer holds it for ever. In order:
    in the [library](archives.md), and the archive is verified.
 2. The activity guards that already bracket the provider, which hash the content of every
    modified and untracked file, confirm nothing changed since the claim's probe.
-3. The allocator resets the slot.
+3. The allocator resets the slot, while the library holds the archive present and re-verified.
+   An operator's delete of that archive waits until the reset has finished, and an archive that
+   is gone or no longer holds the files stops the reset before it starts.
 
 Commits are not archived: they stay on the slot's branch, which the reset keeps. A slot whose
 unpublished commits are on a detached HEAD is therefore held, because after the reset nothing
 would reference them. Also held, with a bounded reason that becomes the row's blocker: an
 unresolved merge conflict, a nested repository, a symbolic link or special file among the local
-files, a path that is not valid text, a file past the read limit, and a process in the slot. A
-refused or failed archive resets nothing; the failure is retried on the ordinary 1 hour, doubling
+files, a path that is not valid text, a file past the read limit, staged content that is not
+also what is on disk (staged and then edited, or staged and then deleted), and a process in the
+slot. A refused or failed archive resets nothing; the failure is retried on the ordinary 1 hour, doubling
 to a day, schedule.
 
 The window is the one every task has: it starts at the verified departure, and a change to the

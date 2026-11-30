@@ -71,8 +71,15 @@ export async function collectNativeLocalWork(path: string): Promise<NativeLocalW
     // could name a different file, so it is refused rather than approximated.
     if (relative.includes("�")) return held("the slot holds a path that is not representable as text");
     if (code.includes("U") || code === "AA" || code === "DD") return held("the slot has unresolved merge conflicts");
-    // Gone from the working tree, or staged for removal: the commit holds the content.
-    if (code[1] === "D" || (code[0] === "D" && code[1] === " ")) continue;
+    const [index, tree] = [code[0], code[1]];
+    // Staged for removal, or deleted on disk only: the commit still holds the content.
+    if ((index === "D" && tree === " ") || (index === " " && tree === "D")) continue;
+    // The archive reads the working-tree file, and the reset discards the index. Staged content
+    // that is not also what is on disk (staged and then edited, or staged and then deleted) is in
+    // neither the commit nor the archive, so it would be lost.
+    if (index !== " " && index !== "?" && tree !== " ") {
+      return held("the slot has staged content that differs from its working tree file");
+    }
     if (relative.endsWith("/")) return held("the slot holds a nested repository");
     const absolute = join(path, relative);
     let info: Awaited<ReturnType<typeof lstat>>;

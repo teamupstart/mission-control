@@ -348,7 +348,7 @@ upgrade with an empty receipt field.
 
 ## Workflow resumption failure streak
 
-Schema 70 adds `workflow_runs.resumption_failure_json`, the resumption failures the sweep has
+Schema 71 adds `workflow_runs.resumption_failure_json`, the resumption failures the sweep has
 seen in a row for one run, counted two ways: failures of the current reason, and failures of any
 reason. It records which branch failed (`resumption_failed` for a parked `waiting_for_session`
 run, `evidence_readiness_resumption_failed` for an evidence-readiness handoff), the submission,

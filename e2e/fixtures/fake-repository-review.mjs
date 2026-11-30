@@ -128,7 +128,15 @@ async function review(mcp, prompt) {
     await closed;
   }
 }
+function inspectorRejection(prompt, provider) {
+  if (!prompt.includes("E2E_INSPECTOR_REJECT_LOGIN")) return null;
+  // writeFakeAgents installs this module in the test daemon’s fake-bin directory.
+  if (existsSync(new URL("../repository-login-repaired", import.meta.url))) return "Service temporarily unavailable";
+  return provider === "codex" ? "Unexpected status 401 Unauthorized" : "Not logged in · Please run /login";
+}
+
 export async function runFakeRepositoryReview(provider, argv) {
+  writeFileSync(new URL("../repository-provider-invoked", import.meta.url), provider);
   if (argv.includes("--version")) {
     process.stdout.write(provider === "codex" ? "codex-cli 0.166.0\n" : "2.1.319 (Claude Code)\n");
     return;
@@ -140,6 +148,11 @@ export async function runFakeRepositoryReview(provider, argv) {
     const args = JSON.parse(config.slice(config.indexOf("=") + 1));
     let prompt = "";
     for await (const chunk of process.stdin) prompt += chunk;
+    const rejection = inspectorRejection(prompt, provider);
+    if (rejection) {
+      emit({ type: "error", message: rejection });
+      return;
+    }
     const answer = await review({ command: "/usr/bin/env", args, env: {} }, prompt);
     emit({ type: "thread.started", thread_id: "fixture" });
     emit({ type: "item.completed", item: { id: "reply", type: "agent_message", text: JSON.stringify(answer) } });
@@ -154,6 +167,12 @@ export async function runFakeRepositoryReview(provider, argv) {
     } else if (frame.type === "user") {
       emit({ type: "system", subtype: "init", session_id: "fixture", tools: tools.map(t => "mcp__repository__" + t),
         mcp_servers: [{ name: "repository", status: "connected" }] });
+      const rejection = inspectorRejection(JSON.stringify(frame), provider);
+      if (rejection) {
+        emit({ type: "result", subtype: "success", session_id: "fixture", is_error: true,
+          terminal_reason: "api_error", errors: null, result: rejection });
+        return;
+      }
       if (JSON.stringify(frame).includes("E2E_REPOSITORY_QUOTA")) {
         emit({ type: "result", subtype: "error_during_execution", session_id: "fixture", is_error: true,
           terminal_reason: "budget_exhausted", errors: ["usage limit reached"] });

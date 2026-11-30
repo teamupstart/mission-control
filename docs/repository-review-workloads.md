@@ -364,3 +364,9 @@ It uses the real installed SDK/CLI paths against localhost model fixtures, spend
 tokens, and verifies native images, multiple calls, exact callable inventories, matching line,
 raw-byte and diff ranges, terminal results, cancellation and lease release. The source MCP and
 reader tests run without provider binaries. `npm run smoke` verifies both built MCP entrypoints.
+
+## Provider sign-in
+
+Local Inspector and personas with read access resolve the selected provider's credentials before materializing the repository. Explicit daemon credentials take precedence. Claude accepts `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` and can reuse the current macOS user's standard Claude Code Keychain login. Codex accepts `OPENAI_API_KEY` and can reuse a ChatGPT file login from the daemon's Codex home. Each attempt gets a private Codex home with access and identity tokens. Refresh and rotation stay with the original CLI. The repository MCP receives a scrubbed environment.
+
+If a login is missing or expired, sign in again with the named provider or configure its credential in the daemon launcher. Restart the daemon after changing its launcher environment, then retry the review. A GUI launch may have different environment variables from an interactive shell.

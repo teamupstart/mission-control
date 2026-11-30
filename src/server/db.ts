@@ -182,6 +182,7 @@ import { isWorkUnitId } from "@shared/work-unit.ts";
 import { parseLaunchFailure, PendingTerminalLaunchSchema, type PendingTerminalLaunch } from "@shared/launch-failure.ts";
 import { parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
+import type { GoalRecentPrompt } from "@shared/types.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
 import {
   parseReviewEnvelope,
@@ -344,8 +345,9 @@ let db: DatabaseSync | undefined;
 // 67: preserve additional SDK checkout grants across driver and daemon lifetimes.
 // 68: missing variable names for one terminal launch, bound to its discovered process.
 // 69: pin a terminal dispatch's recovery receipt on its task before backend submission.
-// 70: persist a workflow run's resumption failure streak (parked run or evidence readiness).
-export const CURRENT_DATABASE_SCHEMA_VERSION = 70;
+// 70: record the goal-context policy, pending reply recheck and recent instruction provenance.
+// 71: persist a workflow run's resumption failure streak (parked run or evidence readiness).
+export const CURRENT_DATABASE_SCHEMA_VERSION = 71;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -947,6 +949,9 @@ function createSchemaObjects(d: DatabaseSync): void {
       focus                   TEXT,              -- compact latest instruction
       relationship            TEXT,              -- initial | steer | amend | replace | unclear
       rationale               TEXT,              -- why the latest relationship was chosen
+      context_policy          INTEGER,           -- goal-context policy that judged it; NULL before one
+      context_pending         INTEGER,           -- 1: judged unclear while its answered reply was missing
+      recent_prompts          TEXT NOT NULL DEFAULT '[]', -- recent accepted revisions: digest + time
       objective_version       INTEGER NOT NULL DEFAULT 0,
       prompt_revision         INTEGER NOT NULL DEFAULT 0,
       resolved_prompt_revision INTEGER NOT NULL DEFAULT 0,
@@ -5337,6 +5342,14 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "session_goals", "focus", "TEXT");
   addColumn(d, "session_goals", "relationship", "TEXT");
   addColumn(d, "session_goals", "rationale", "TEXT");
+  // Which goal-context policy judged the stored relationship. NULL on every row written before
+  // the classifier saw the reply an instruction answers; the refiner reads that as policy 0.
+  addColumn(d, "session_goals", "context_policy", "INTEGER");
+  // An `unclear` verdict judged before the reply it answers could be read; rechecked once it can.
+  addColumn(d, "session_goals", "context_pending", "INTEGER");
+  // Recently accepted instructions (revision, text digest, capture time), kept after they
+  // resolve so an identical turn typed just before or after one can be told from its own.
+  addColumn(d, "session_goals", "recent_prompts", "TEXT NOT NULL DEFAULT '[]'");
   addColumn(d, "session_goals", "objective_version", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "session_goals", "prompt_revision", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "session_goals", "resolved_prompt_revision", "INTEGER NOT NULL DEFAULT 0");
@@ -13160,6 +13173,9 @@ interface SessionGoalRow {
   handoff_released_at: number | null;
   deliverable_updated_at: number | null;
   latest_prompt_accepted_at: number | null;
+  context_policy: number | null;
+  context_pending: number | null;
+  recent_prompts: string | null;
   opening_prompt: string | null;
   note_key: string;
   text: string | null;
@@ -13216,6 +13232,29 @@ function pendingGoalPrompts(r: SessionGoalRow): SessionGoal["pendingPrompts"] {
   ];
 }
 
+/**
+ * `{ since, entries }`, or a bare entry list. A malformed or legacy value reads as empty:
+ * provenance this build did not write is unknown, which `promptProvenance` treats as incomplete.
+ */
+function recentGoalPrompts(raw: string | null): { recentPrompts?: GoalRecentPrompt[]; recentPromptsSince?: number } {
+  try {
+    const value = JSON.parse(raw || "[]") as unknown;
+    const record = value && typeof value === "object" && !Array.isArray(value)
+      ? value as { since?: unknown; entries?: unknown } : { entries: value };
+    const parsed = record.entries;
+    if (!Array.isArray(parsed)) return {};
+    const since = Number.isSafeInteger(record.since) ? { recentPromptsSince: record.since as number } : {};
+    const valid = parsed.flatMap((entry): GoalRecentPrompt[] => {
+      const { revision, digest, acceptedAt } = (entry ?? {}) as Partial<GoalRecentPrompt>;
+      return Number.isSafeInteger(revision) && Number(revision) > 0 && typeof digest === "string" &&
+        Number.isSafeInteger(acceptedAt) ? [{ revision: revision!, digest, acceptedAt: acceptedAt! }] : [];
+    });
+    return valid.length ? { recentPrompts: valid, ...since } : {};
+  } catch {
+    return {};
+  }
+}
+
 function rowToGoal(r: SessionGoalRow): SessionGoal {
   return {
     noteKey: r.note_key,
@@ -13241,6 +13280,9 @@ function rowToGoal(r: SessionGoalRow): SessionGoal {
       r.resolved_prompt_revision || (r.prompt && r.source === "model" ? 1 : 0),
     pendingPrompts: pendingGoalPrompts(r),
     ...(r.latest_prompt_accepted_at === null ? {} : { latestPromptAcceptedAt: r.latest_prompt_accepted_at }),
+    ...(Number.isSafeInteger(r.context_policy) ? { contextPolicy: r.context_policy! } : {}),
+    ...(r.context_pending === 1 ? { contextPending: true as const } : {}),
+    ...recentGoalPrompts(r.recent_prompts),
     ...(r.handoff_released_at === null ? {} : { handoffReleasedAt: r.handoff_released_at }),
     ...(r.deliverable_updated_at === null ? {} : { deliverableUpdatedAt: r.deliverable_updated_at }),
     updatedAt: r.updated_at,
@@ -13253,8 +13295,9 @@ export function upsertSessionGoal(g: SessionGoal): void {
       `INSERT INTO session_goals
          (note_key, text, source, objective, opening_prompt, prompt, focus, relationship, rationale,
           objective_version, prompt_revision, resolved_prompt_revision, pending_prompts, updated_at,
-          handoff_released_at, deliverable_updated_at, latest_prompt_accepted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          handoff_released_at, deliverable_updated_at, latest_prompt_accepted_at, context_policy,
+          recent_prompts, context_pending)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(note_key) DO UPDATE SET
          text=excluded.text, source=excluded.source, objective=excluded.objective,
          opening_prompt=COALESCE(session_goals.opening_prompt, excluded.opening_prompt),
@@ -13265,13 +13308,18 @@ export function upsertSessionGoal(g: SessionGoal): void {
          pending_prompts=excluded.pending_prompts,
          handoff_released_at=excluded.handoff_released_at,
          deliverable_updated_at=excluded.deliverable_updated_at,
-         latest_prompt_accepted_at=excluded.latest_prompt_accepted_at, updated_at=excluded.updated_at`,
+         latest_prompt_accepted_at=excluded.latest_prompt_accepted_at,
+         context_policy=excluded.context_policy, recent_prompts=excluded.recent_prompts,
+         context_pending=excluded.context_pending,
+         updated_at=excluded.updated_at`,
     )
     .run(
       g.noteKey, g.text, g.source, g.objective, g.openingPrompt, g.prompt, g.focus, g.relationship,
       g.rationale, g.objectiveVersion, g.promptRevision, g.resolvedPromptRevision,
       JSON.stringify(g.pendingPrompts), g.updatedAt, g.handoffReleasedAt ?? null,
-      g.deliverableUpdatedAt ?? null, g.latestPromptAcceptedAt ?? null,
+      g.deliverableUpdatedAt ?? null, g.latestPromptAcceptedAt ?? null, g.contextPolicy ?? null,
+      JSON.stringify({ since: g.recentPromptsSince ?? null, entries: g.recentPrompts ?? [] }),
+      g.contextPending ? 1 : null,
     );
 }
 

@@ -49,7 +49,7 @@ import {
   parseMarker,
   reviewHeader,
 } from "./marker.ts";
-import { scrubSecrets } from "./scrub.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { maybeMerge } from "../shipping/merge.ts";
 import { reviewBaseChanged } from "@shared/shipping.ts";
 import { activeStackGitHub, useStackGitHub, type StackGitHub } from "../stacking/github.ts";

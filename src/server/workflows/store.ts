@@ -5722,6 +5722,19 @@ export class WorkflowStore {
     return { attemptsBySubmission, corruptSubmissionIds };
   }
 
+  private blockedOnProviderAuthentication(run: WorkflowRun, latestAttempts: Map<string, WorkflowNodeAttempt>): boolean {
+    if (run.status !== "blocked" || (run.currentPhase !== "command_action_required" && run.currentPhase !== "infrastructure_error"))
+      return false;
+    const detail = run.gateState;
+    if (!detail || typeof detail !== "object" || Array.isArray(detail) || typeof detail.nodeId !== "string") return false;
+    const attempt = latestAttempts.get(detail.nodeId);
+    if (attempt?.state !== "error") return false;
+    const call = this.db.prepare(`SELECT error_code FROM workflow_llm_calls
+      WHERE submission_id=? AND node_attempt_id=? ORDER BY started_at DESC, attempt DESC, rowid DESC LIMIT 1`)
+      .get(attempt.submissionId, attempt.id);
+    return call?.error_code === "provider_authentication_required";
+  }
+
   private runSummaryFromRow(
     row: Record<string, unknown>,
     submissionAttempts: WorkflowNodeAttempt[],
@@ -5805,6 +5818,7 @@ export class WorkflowStore {
             triggerSource: WorkflowTriggerSourceSchema.parse(row.latest_trigger_source),
             triggerKey: String(row.latest_trigger_key),
           } : null,
+          credentialRepairRequired: this.blockedOnProviderAuthentication(run, latestAttempts),
           attempts,
           gate: gateState,
           completionPolicy: recoveryPolicy,

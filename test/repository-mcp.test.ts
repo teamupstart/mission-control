@@ -32,7 +32,7 @@ test("repository MCP bundle dependency graph has no Mission API, Registry or cre
   );
   assert.deepEqual(serverInputs.sort(), [
     "src/repository-mcp/server.ts",
-    "src/server/inspector/scrub.ts",
+    "src/server/util/scrub-secrets.ts",
     "src/server/workflows/persona-workload/git.ts",
     "src/server/workflows/persona-workload/policy.ts",
     "src/server/workflows/persona-workload/reader.ts",

@@ -52,6 +52,26 @@ function argvValue(flag) {
 }
 
 /**
+ * `claude auth status --json`, which the daemon runs before every resident start. Answered
+ * before anything else - it is not a session, so it writes no invocation record and reads no
+ * input - in the real CLI's shape. The login is current unless the spec has written the
+ * `claude-login-expired` marker into the record dir, which stands for a claude.ai login that
+ * reached its time limit and cannot be renewed.
+ */
+if (process.argv[2] === "auth" && process.argv[3] === "status") {
+  const expired = process.env.MC_E2E_RECORD_DIR !== undefined
+    && existsSync(join(process.env.MC_E2E_RECORD_DIR, "claude-login-expired"));
+  const day = 24 * 60 * 60 * 1000;
+  process.stdout.write(`${JSON.stringify({
+    loggedIn: true,
+    authMethod: "claude.ai",
+    apiProvider: "firstParty",
+    loginExpiresAt: new Date(Date.now() + (expired ? -day : 21 * day)).toISOString(),
+  }, null, 2)}\n`);
+  process.exit(0);
+}
+
+/**
  * Stable across a restart, distinct across the isolated worktrees concurrent sessions use.
  * A fixed id made unrelated cards share note, Goal and workflow ownership in multi-session
  * browser tests, which no real Claude conversations do. An explicit fixture id or the id on

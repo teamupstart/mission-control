@@ -876,6 +876,16 @@ below apply to them and to Mission Control's server:
   needs a login; sign in to it with `/mcp` in Claude Code and launch again. Claude Code remembers
   that verdict by server name for a while, so a later launch can be refused the same way until
   you sign in.
+  A Claude Code process that cannot sign in to Claude, such as one whose login has expired, never
+  reports its servers, so the login is checked before the servers are. Before each start,
+  including a resume and the relaunch after a lost login, Mission Control runs
+  `claude auth status` under the run's environment. While it confirms the servers, it also reads
+  the run's own output for an authentication failure. Before a start is refused over a server,
+  it waits up to 10 seconds for the process to report how its start went, so a login failure
+  that arrives after the server list still counts. Either one refuses the start with the
+  login error instead of an MCP server, and says to run `claude auth login`, or
+  `claude setup-token` with `CLAUDE_CODE_OAUTH_TOKEN` for unattended runs. A status that cannot
+  be read does not refuse the start.
   When a remote server reached through the launcher does not connect, Claude Code's MCP log for
   the run's workspace has the launcher's reason, with the transport's error code. A code such as `SELF_SIGNED_CERT_IN_CHAIN`
   says the server presented a certificate chain the launcher does not trust; the common cause is

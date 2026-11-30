@@ -1,5 +1,8 @@
-// FIRST, and above every other local import: renames a state dir from an older name
-// onto ~/.mission-control. ES modules evaluate imports in source order, so this runs
+// Before anything can log: timestamps every stdout and stderr line, so daemon.log can be read
+// against a clock (issue #1843). It imports nothing that resolves state. See log-timestamps.ts.
+import "./daemon-log-timestamps.ts";
+// FIRST of the imports that touch state, and above every other local import: renames a state
+// dir from an older name onto ~/.mission-control. ES modules evaluate imports in source order, so this runs
 // before ./config.ts resolves STATE_DIR - move it down and the daemon would open its db
 // under a path that is about to be renamed. See migrate-state.ts.
 import "./migrate-state.ts";
@@ -32,7 +35,9 @@ import type { Context } from "hono";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
-import { HOST, PORT, residentLaunchWaitMs, STATE_DIR } from "./config.ts";
+import { HOST, LOOP_STALL_REPORTS_DIR, PORT, residentLaunchWaitMs, STATE_DIR } from "./config.ts";
+import { startLoopWatchdog, type LoopWatchdog } from "./loop-watchdog.ts";
+import { resolveLoopWatchdogConfig, resolveLoopWatchdogTuning } from "./loop-watchdog-policy.ts";
 import { closeDb, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, taskNameRetirement, openDb, setAppConfig } from "./db.ts";
 import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
@@ -152,6 +157,7 @@ import {
   describeOrganizationOutcome,
   noteDaemonShuttingDown,
   observeDaemonStart,
+  observeLoopStall,
   observeSessionOperation,
   recheckOrganization,
   registerBuiltinTelemetry,
@@ -972,7 +978,37 @@ function watchDesktopVoice() {
 
 let shutdownStarted = false;
 let telemetry: TelemetryService | null = null;
+let loopWatchdog: LoopWatchdog | null = null;
+
+/**
+ * Issue #1843: the loop has stopped for minutes with nothing in the log to say why. The watchdog
+ * captures the main thread's stack from a worker while it is blocked, logs each stall, and records
+ * it as telemetry, which is inert unless collection is on. `MISSION_LOOP_STALL_MS` sets the
+ * threshold, and `0` turns it off; `MISSION_LOOP_STALL_REPORTS_KEPT`,
+ * `MISSION_LOOP_STALL_REPORTS_MAX_BYTES` and `MISSION_LOOP_STALL_COOLDOWN_MS` tune retention and
+ * the capture cooldown.
+ */
+function startDaemonLoopWatchdog(): void {
+  const config = resolveLoopWatchdogConfig(envVar("LOOP_STALL_MS"));
+  if (config.warning) console.warn(`[watchdog] ${config.warning}`);
+  if (!config.enabled) return;
+  const tuning = resolveLoopWatchdogTuning((suffix) => envVar(suffix));
+  for (const warning of tuning.warnings) console.warn(`[watchdog] ${warning}`);
+  loopWatchdog = startLoopWatchdog({
+    thresholdMs: config.thresholdMs,
+    reportsKept: tuning.reportsKept,
+    reportsMaxBytes: tuning.reportsMaxBytes,
+    cooldownMs: tuning.cooldownMs,
+    reportDir: LOOP_STALL_REPORTS_DIR,
+    onStall: (stall) => {
+      observeLoopStall(stall);
+    },
+  });
+}
+
 const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) => {
+  // First, so a stall anywhere in the startup work below is already observed.
+  startDaemonLoopWatchdog();
   if (process.platform === "darwin") stopDesktopVoice = watchDesktopVoice();
   // Restoration remains serial, but is no longer on the listener's critical path. Terminal
   // discovery and every first-observation reconciliation still wait for every prepared SDK
@@ -1170,6 +1206,9 @@ async function shutdown(): Promise<void> {
   // reason exists to label - leaving a clean exit indistinguishable from a crash in the one
   // case where it is perfectly well known.
   noteDaemonShuttingDown();
+  // First: shutdown's own synchronous drains are not stalls worth a capture, and the worker
+  // must not be pausing the main thread while it exits.
+  const stoppingLoopWatchdog = loopWatchdog?.stop();
   const stoppingHandoffs = stopTerminalEnvironmentHandoffs();
   stopFeatureFlags();
   stopAwaitingFlag();
@@ -1269,6 +1308,7 @@ async function shutdown(): Promise<void> {
   if (telemetry) await telemetry.stop();
   await stopModelCatalogs;
   await stoppingHandoffs;
+  await stoppingLoopWatchdog;
   // Ends the open-ended requests (event and transcript streams, review long-polls), then bounds
   // the rest. An unbounded close held every desktop quit until the shell gave up on this process.
   // See `http-shutdown.ts`.

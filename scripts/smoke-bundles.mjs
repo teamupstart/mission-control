@@ -152,6 +152,15 @@ async function smokeDaemon() {
           return;
         }
         console.log(`[smoke] daemon bundle boots and serves /api/health (version ${body.version})`);
+        // The watchdog's worker is a separate bundle the daemon loads at runtime, and a missing
+        // one only costs the stack capture, so the daemon keeps serving. Its log line is the tell.
+        await new Promise((r) => setTimeout(r, 1_000));
+        if (/\[watchdog\] capture worker/.test(output)) {
+          fail("the event-loop watchdog's capture worker did not load from the build");
+          console.error(output.trimEnd());
+          return;
+        }
+        console.log("[smoke] event-loop watchdog worker loads from the build");
         await smokeForeman(home);
         return;
       }

@@ -13,7 +13,7 @@ import {
   type TelemetryProbeResult,
   type TelemetryProfileId,
 } from "@shared/telemetry.ts";
-import { DAEMON_STARTED_EVENT, TELEMETRY_PROBE_EVENT } from "@shared/telemetry-catalog.ts";
+import { DAEMON_LOOP_STALL_EVENT, DAEMON_STARTED_EVENT, TELEMETRY_PROBE_EVENT } from "@shared/telemetry-catalog.ts";
 import { exportShape } from "@shared/telemetry-export-shapes.ts";
 import { TELEMETRY_SCOPE } from "./projection.ts";
 import { captureTelemetry, resourceAttributes } from "./capture.ts";
@@ -75,6 +75,37 @@ export function observeDaemonStart(input: {
       startup_ms: Math.max(0, Math.round(input.startupMs)),
       schema_upgraded: input.schemaUpgraded,
       launch_mode: input.launchMode,
+    },
+    now: input.now,
+  });
+}
+
+/**
+ * Record one event-loop stall the watchdog saw end (`loop-watchdog.ts`).
+ *
+ * Deduplicates on this boot and the stall's start, so one stall is one fact however it is
+ * reported. Checked for `enabled` first for the reason `observeDaemonStart` gives: `bootId()`
+ * would otherwise mint an identity on an installation that never opted in.
+ */
+export function observeLoopStall(input: {
+  startedAt: number;
+  blockedMs: number;
+  p99DelayMs: number;
+  maxDelayMs: number;
+  capture: "captured" | "rate_limited" | "failed" | "unavailable";
+  now?: number;
+}): TelemetryCaptureResult {
+  if (!getTelemetryConfig().enabled) return { kind: "disabled" };
+  const whole = (n: number) => Math.max(0, Math.round(n));
+  return captureTelemetry({
+    event: DAEMON_LOOP_STALL_EVENT,
+    source: { kind: "mission.daemon", id: `${bootId()}:stall:${whole(input.startedAt)}`, revision: 1 },
+    actor: SYSTEM_ACTOR,
+    facts: {
+      duration_ms: whole(input.blockedMs),
+      p99_delay_ms: whole(input.p99DelayMs),
+      max_delay_ms: whole(input.maxDelayMs),
+      capture: input.capture,
     },
     now: input.now,
   });

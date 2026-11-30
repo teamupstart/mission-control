@@ -4748,7 +4748,7 @@ const REVIEWED_TREE = "a".repeat(40);
 const OTHER_TREE = "b".repeat(40);
 
 async function seedLocal(over: SeedOptions & { trees?: Record<string, string> } = {}) {
-  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector", enabled: true });
+  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: true });
   const trees = over.trees ?? {};
   const seeded = await seed({
     localInspector: { status: "passed", publicationTree: REVIEWED_TREE, baseRef: "refs/remotes/origin/main" },
@@ -4765,7 +4765,7 @@ function localTeardown(seeded: Awaited<ReturnType<typeof seed>>) {
     await seeded.manager.stop();
     setInspectorConfig({ localReview: false });
     setShippingConfig({ repoAllowlist: [] });
-    applyFeatureFlagIntent({ kind: "flag", id: "local-inspector", enabled: false });
+    applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
   };
 }
 

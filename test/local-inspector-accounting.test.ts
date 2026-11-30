@@ -45,7 +45,7 @@ assert.ok(saved.ok);
 after(() => {
   catalog.replace("inspector", { ...command, expectedRevision: saved.ok ? saved.view.revision : command.revision });
   setInspectorConfig(prior);
-  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector", enabled: false });
+  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
 });
 
 function repository(t: TestContext) {

@@ -36,10 +36,10 @@ type Store = import("./helpers/local-inspector-accounting-fixture.ts").Store;
 type ProviderLaunch = import("./helpers/local-inspector-accounting-fixture.ts").ProviderLaunch;
 
 const prior = InspectorConfigPatchSchema.parse(getInspectorConfig());
-applyFeatureFlagIntent({ kind: "flag", id: "local-inspector", enabled: true });
+applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: true });
 after(() => {
   setInspectorConfig(prior);
-  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector", enabled: false });
+  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
 });
 
 /** A submitted commit over origin/main whose patch is about 500 KB. The caller removes `repo`. */

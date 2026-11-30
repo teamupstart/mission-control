@@ -3857,11 +3857,11 @@ for (const { id, description, query, severity } of [
     const { REPOSITORY_EVIDENCE_CAPABILITY } = await import("../src/shared/repository-access.ts");
     const { InspectorConfigPatchSchema, WorkflowCheckOutcomeSchema } = await import("../src/shared/protocol.ts");
     const prior = InspectorConfigPatchSchema.parse(getInspectorConfig());
-    applyFeatureFlagIntent({ kind: "flag", id: "local-inspector", enabled: true });
+    applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: true });
     setInspectorConfig({ enabled: true, localReview: true, runner: "codex", model: "gpt-5.6-sol" });
     t.after(() => {
       setInspectorConfig(prior);
-      applyFeatureFlagIntent({ kind: "flag", id: "local-inspector", enabled: false });
+      applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
     });
     const repo = tempDir("mission-local-inspector-engine-");
     t.after(() => rmSync(repo, { recursive: true, force: true }));

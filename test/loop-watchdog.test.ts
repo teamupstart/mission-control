@@ -1173,6 +1173,36 @@ console.log("started");`;
   assert.ok(Date.now() - started < 10_000, `it exited on its own, after ${Date.now() - started}ms`);
 });
 
+test("a stall result the worker posted before shutdown is still logged and recorded, exactly once", async () => {
+  const reportDir = join(tempDir("mission-loop-watchdog-shutdown-drain-"), "loop-stalls");
+  const stalls: LoopStallRecord[] = [];
+  const lines: string[] = [];
+  const watchdog = startLoopWatchdog({
+    thresholdMs: 2_000, reportDir, onStall: (r) => stalls.push(r), log: (l) => lines.push(l), workerLogsToStdout: false,
+  });
+  assert.equal(await watchdog.ready, true);
+  blockTheMainThreadSynchronously(3_500);
+  // One turn of the loop: the overdue heartbeat fires, so the worker sees the stall end.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // Busy again, but for less than the threshold: the worker finishes the capture and posts its
+  // result while this thread cannot run the message handler.
+  blockTheMainThreadSynchronously(1_500);
+  const reportName = readdirSync(reportDir).find((name) => name.endsWith(".json"));
+  assert.ok(reportName, "the capture wrote a report");
+  const report = JSON.parse(readFileSync(join(reportDir, reportName), "utf8")) as LoopStallReport;
+  assert.ok(report.endedAt, "the worker finished the capture, so its result is posted and waiting");
+  assert.equal(stalls.length, 0, "and the main thread has not handled it yet");
+  // Shutdown starts before the handler runs.
+  const stopping = watchdog.stop();
+  await stopping;
+  assert.equal(stalls.length, 1, "the posted result was delivered during shutdown");
+  assert.equal(stalls[0]!.reportPath, join(reportDir, reportName));
+  assert.equal(lines.filter((l) => l.startsWith("[watchdog] event_loop_blocked")).length, 1, JSON.stringify(lines));
+  await watchdog.stop();
+  await settle(300);
+  assert.equal(stalls.length, 1, "and only once, however often stop is called");
+});
+
 test("without the worker, the heartbeat's own drift still records a stall, with no stack", async () => {
   const stalls: LoopStallRecord[] = [];
   // A report directory that cannot be created stops the worker before it starts.

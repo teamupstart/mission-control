@@ -62,5 +62,25 @@ test("the prefixed spellings still work, and win over the bare one", () => {
 
 test("with nothing set it is the documented default", () => {
   clear();
-  assert.equal(resolveMaxDiffBytes(), 400_000, "the figure the README prints");
+  assert.equal(resolveMaxDiffBytes(), 400_000, "no model: the 200k-window figure the docs print");
+});
+
+test("the default follows the review model's context window", () => {
+  clear();
+  // A 1M-token window gets the larger default, whether the window is the model's own
+  // default or an explicit `[1m]` variant.
+  assert.equal(resolveMaxDiffBytes("claude-sonnet-5"), 1_000_000, "Sonnet 5 runs at 1M");
+  assert.equal(resolveMaxDiffBytes("claude-opus-4-8[1m]"), 1_000_000, "explicit [1m] marker");
+  // A 200k window, or a model whose window this app cannot read, keeps the old cap.
+  assert.equal(resolveMaxDiffBytes("claude-sonnet-4-5"), 400_000, "Sonnet 4.5 is a 200k model");
+  assert.equal(resolveMaxDiffBytes("gpt-6-sol"), 400_000, "unknown window falls back to 200k");
+  assert.equal(resolveMaxDiffBytes(null), 400_000);
+});
+
+test("an override wins over the model's default in both directions", () => {
+  clear();
+  process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = "300000";
+  assert.equal(resolveMaxDiffBytes("claude-sonnet-5"), 300_000, "lowers a 1M model's default");
+  process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = "2000000";
+  assert.equal(resolveMaxDiffBytes("claude-sonnet-4-5"), 2_000_000, "raises a 200k model's default");
 });

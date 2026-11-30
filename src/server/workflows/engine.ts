@@ -1705,6 +1705,7 @@ export class WorkflowEngine {
           goal: context.data.primaryGoal.openingAsk ?? context.data.primaryGoal.refined ?? context.data.primaryGoal.rawPrompt,
           round: submission.round,
           previous: () => this.previousLocalInspectorReview(run.id, node.id, claimed.id),
+          model: inspectorExecution(inspector).model.id,
           compare: async () => this.store.getLocalInspectorComparison(submission.id)
             ?? this.store.freezeLocalInspectorComparison(submission.id, await resolveReviewComparison({
               repoRoot: binding.sessionRepoRoot ?? "", headSha: reviewHead,

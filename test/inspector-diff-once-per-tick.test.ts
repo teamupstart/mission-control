@@ -30,6 +30,7 @@ const temp = tempDir("mission-inspector-diff-once-");
 const binDir = join(temp, "bin");
 const statePath = join(temp, "github-state.json");
 const claudePath = join(binDir, "claude");
+const promptLogPath = join(temp, "review-prompts.jsonl");
 const ghPath = join(binDir, "gh");
 const project = fileURLToPath(new URL("..", import.meta.url));
 const pollMs = 25;
@@ -40,6 +41,7 @@ process.env.MISSION_CLAUDE_BIN = claudePath;
 process.env.MISSION_GH_BIN = ghPath;
 process.env.MISSION_INSPECTOR_POLL_MS = String(pollMs);
 process.env.FAKE_GITHUB_STATE = statePath;
+process.env.FAKE_REVIEW_PROMPT_LOG = promptLogPath;
 
 // Both jobs answer with JSON, and they answer with DIFFERENT json - a review returns a
 // verdict, a follow-up returns `{reply, resolved}`. The reply prompt's output contract is
@@ -52,6 +54,11 @@ const chunks = [];
 process.stdin.on("data", (c) => chunks.push(c));
 process.stdin.on("end", () => {
   const prompt = Buffer.concat(chunks).toString("utf8");
+  if (!prompt.includes('"resolved": true | false')) {
+    // Record what each review was handed, so a test can see where the diff was cut.
+    require("node:fs").appendFileSync(process.env.FAKE_REVIEW_PROMPT_LOG,
+      JSON.stringify({ tail: prompt.includes("+// DIFF_TAIL_MARKER"), bytes: Buffer.byteLength(prompt) }) + "\\n");
+  }
   const answer = prompt.includes('"resolved": true | false')
     ? { reply: "Still stands - see the guard above.", resolved: false }
     : { summary: "Nothing else to flag.", findings: [], resolved: [] };
@@ -162,7 +169,12 @@ if (args[0] === "api" && args[1] === "user") {
   });
 } else if (args.some((arg) => /repos\\/mission\\/control\\/pulls\\/\\d+$/.test(arg))) {
   const state = withState((draft) => { draft.diffCalls += 1; });
-  if (state.diffTooLarge) {
+  if (state.diffBytes) {
+    // A diff of about diffBytes, whose last line shows whether the review saw all of it.
+    const line = "+export const pad = 1;\\n";
+    process.stdout.write("diff --git a/src/example.ts b/src/example.ts\\n--- a/src/example.ts\\n+++ b/src/example.ts\\n@@ -0,0 +1 @@\\n"
+      + line.repeat(Math.ceil(state.diffBytes / line.length)) + "+// DIFF_TAIL_MARKER\\n");
+  } else if (state.diffTooLarge) {
     // Past run()'s 16MB maxBuffer, so fetchDiff reports this read as tooLarge.
     process.stdout.write("x".repeat(17 * 1024 * 1024));
   } else {
@@ -206,6 +218,8 @@ interface FakeGithubState {
   resolutionSucceeds?: boolean;
   resolvedThread?: number;
   diffTooLarge: boolean;
+  /** Serve a diff of about this many bytes instead of the one-line default. */
+  diffBytes?: number;
   snapshots: number;
   diffCalls: number;
   actions: string[];
@@ -687,3 +701,42 @@ test("a thread reopened while a reply runs stays pending until the next GitHub s
   assert.equal(model.mock.callCount(), 1);
   assert.equal(finding()?.answeredCommentId, 202);
 });
+
+// The GitHub Inspector sizes its diff cap from the model the tick's review runs on. The same
+// ~600 KB diff is cut for a 200k-window model (400,000 bytes) and reaches a 1M-window model
+// whole (1,000,000 bytes). A worker that stopped passing its configured model would cut both.
+for (const { model, whole } of [
+  { model: "claude-sonnet-4-5", whole: false },
+  { model: "claude-sonnet-5", whole: true },
+]) {
+  test(`a ${model} review is handed the diff ${whole ? "whole" : "cut at the 400,000-byte cap"}`, async (t) => {
+    const saved = ["INSPECTOR_MAX_DIFF_BYTES", "MISSION_INSPECTOR_MAX_DIFF_BYTES", "FLEET_INSPECTOR_MAX_DIFF_BYTES",
+      "HARNESS_INSPECTOR_MAX_DIFF_BYTES", "MISSION_INSPECTOR_MODEL"].map((key) => [key, process.env[key]] as const);
+    t.after(() => { for (const [key, value] of saved) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+    for (const [key] of saved) delete process.env[key];
+    setInspectorConfig({ model });
+    rmSync(promptLogPath, { force: true });
+    const key = adopt(model === "claude-sonnet-5" ? 41 : 42);
+    writeGithubState({
+      headSha: "head-cap",
+      threadsByPr: { 41: [], 42: [] },
+      diffTooLarge: false,
+      diffBytes: 600_000,
+      snapshots: 0,
+      diffCalls: 0,
+      actions: [],
+    });
+
+    let swept = false;
+    const stop = startInspector(registryStub(() => { swept = true; }));
+    t.after(stop);
+    await waitFor("the review of the large diff", () => swept && getInspectorPr(key)?.round === 1);
+    stop();
+
+    const reviews = readFileSync(promptLogPath, "utf8").trim().split("\n").map((row) => JSON.parse(row) as { tail: boolean; bytes: number });
+    assert.equal(reviews.length, 1, "one review ran");
+    assert.equal(reviews[0]!.tail, whole, `the ${model} review ${whole ? "sees" : "does not see"} the diff's last line`);
+    if (whole) assert.ok(reviews[0]!.bytes > 600_000, "the whole diff is in the prompt");
+    else assert.ok(reviews[0]!.bytes < 600_000, "the prompt carries the 400,000-byte cut, not the whole diff");
+  });
+}

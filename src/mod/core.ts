@@ -54,13 +54,24 @@ export interface ModCore {
   inbox: () => HomeDispatchInbox | null;
 }
 
-export function createModCore(host: CoreHost, facts: ModSessionFacts): ModCore {
+/** What the adapter adds around the controller's lifecycle; the controller imports no flow. */
+export interface ModCoreOptions {
+  /**
+   * Called at most once per core, with the registration the daemon answered, when that answer offers
+   * the launcher (spec 7.4) and no prompt has been submitted yet. The adapter opens the Start dialog.
+   * Fire and forget: the core never waits for the person's answer.
+   */
+  onLauncher?: (registration: HomeSessionRegistrationAnswer) => void;
+}
+
+export function createModCore(host: CoreHost, facts: ModSessionFacts, options: ModCoreOptions = {}): ModCore {
   let phase: CorePhase = facts.interactive ? "connecting" : "inert";
   let registration: HomeSessionRegistrationAnswer | null = null;
   let memory: AttentionMemory | null = null;
   let lastInbox: HomeDispatchInbox | null = null;
   let paneOpened = false;
   let beforeFirstPrompt = true;
+  let launcherRun = false;
   let noticed: "down" | "token" | null = null;
   let busy = false;
   /** Set by `stop()`: work already in flight finishes without touching the display or the pane. */
@@ -181,6 +192,12 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts): ModCore {
     await host.paneState.set("registration", registration);
     if (stopped) return;
     if (beforeFirstPrompt) host.banner(bannerLines(registration));
+    // The launcher (7.4): a session the daemon already knew (`created` false) is a resume or a reload, even one with
+    // no turns yet, so it is never offered there. Once, only while the person has not typed, and never from a stopped core.
+    if (LAUNCHER_ENABLED && options.onLauncher && registration.offerLauncher && registration.created && beforeFirstPrompt && facts.interactive && !launcherRun && !stopped) {
+      launcherRun = true;
+      options.onLauncher(registration);
+    }
     await ensurePane();
     if (stopped) return;
     await poll();

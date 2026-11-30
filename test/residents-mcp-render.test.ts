@@ -231,6 +231,9 @@ test("a Claude advisor pin merges into the one flag-layer settings object and ne
   const seen: Array<Record<string, unknown>> = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    // These fakes never report how a start went, so a refused start need not wait for it;
+    // every Claude spec in this file sets the same short `residentAuthOutcomeMs`.
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       seen.push(options as unknown as Record<string, unknown>);
@@ -275,6 +278,7 @@ test("Claude starts exactly Mission's server and the snapshot, under strict MCP 
   let configured: string[] = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       seen.push(options as unknown as Record<string, unknown>);
@@ -317,6 +321,7 @@ test("Claude starts exactly Mission's server and the snapshot, under strict MCP 
 test("a Claude session that configured a server outside its snapshot fails the launch", async () => {
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => idleQuery(() => ["mission-control", "snap", "claude.ai Gmail"]) as never,
   });
@@ -329,6 +334,7 @@ test("a Claude session that configured a server outside its snapshot fails the l
 test("a Claude session that did not configure a snapshot server fails the launch", async () => {
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => idleQuery(() => ["mission-control"]) as never,
   });
@@ -341,6 +347,7 @@ test("a Claude session that did not configure a snapshot server fails the launch
 test("a snapshot server Claude reports switched off, failed or waiting on a login refuses the launch, named", async () => {
   const launchWith = (statuses: Array<{ name: string; status: string }>) => claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => ({ ...idleQuery(() => []), mcpServerStatus: async () => statuses }) as never,
   }).launch(sdkOptions({ residentMcp: residentLaunch(["snap"], () => [{ name: "snap", options: {}, shape: "stdio", command: "s", args: [], env: {} }]) }));
@@ -362,6 +369,7 @@ test("a start whose MCP servers cannot be confirmed is refused, naming why", asy
   const snapshot = () => residentLaunch(["snap"], () => [{ name: "snap", options: {}, shape: "stdio", command: "s", args: [], env: {} }]);
   const launchWith = (status: (() => Promise<Array<{ name: string; status: string }>>) | null) => claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     residentMcpSettleMs: 1_000,
     query: async () => {
@@ -384,6 +392,7 @@ test("a snapshot server still pending is asked about again until it settles", as
   };
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => ({ ...idleQuery(() => []), mcpServerStatus: async () => statuses() }) as never,
   });
@@ -398,6 +407,7 @@ test("a resident on all native sources lifts strict MCP config and the connector
   const seen: Array<Record<string, unknown>> = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       seen.push(options as unknown as Record<string, unknown>);
@@ -435,6 +445,7 @@ test("the connector opt-out reaches each Claude start without pinning plugins or
   const seen: Array<Record<string, unknown>> = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       seen.push(options as unknown as Record<string, unknown>);
@@ -462,6 +473,7 @@ test("a pinned resident keeps strict MCP configuration when its saved connector 
   const seen: Array<Record<string, unknown>> = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       seen.push(options as unknown as Record<string, unknown>);
@@ -483,6 +495,7 @@ test("a pinned resident keeps strict MCP configuration when its saved connector 
 test("a resident on all native sources is checked only for the servers Mission Control put in its set", async () => {
   const launchWith = (statuses: Array<{ name: string; status: string }>) => claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => ({ ...idleQuery(() => []), mcpServerStatus: async () => statuses }) as never,
   }).launch(sdkOptions({
@@ -509,6 +522,7 @@ test("a resident on all native sources is checked only for the servers Mission C
   await assert.rejects(
     claudeSdkSpec({
       executable: async () => "/fake/claude",
+      residentAuthOutcomeMs: 50,
       env: () => ({ PATH: "/usr/bin" }),
       query: async () => ({ ...idleQuery(() => []), mcpServerStatus: async () => [mission, linear, { name: "claude.ai Slack", status: "connected" }] }) as never,
     }).launch(sdkOptions({ residentMcp: residentLaunch(["linear"], () => [{ name: "linear", options: {}, shape: "stdio", command: "l", args: [], env: {} }]) })),
@@ -520,6 +534,7 @@ test("a server name that is an Object.prototype key is an own mcpServers entry, 
   let servers: Record<string, unknown> = {};
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       servers = (options as { mcpServers: Record<string, unknown> }).mcpServers;

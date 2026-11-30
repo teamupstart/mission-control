@@ -1462,6 +1462,9 @@ test("Claude's internal relaunch mints fresh launcher credentials, and the serve
   const starts: Array<{ query: ScriptedQuery; options: { mcpServers?: Record<string, { command: string; args: string[]; env: Record<string, string> }>; resume?: string } }> = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    // These fakes never report how a start went, so a refused start need not wait for it;
+    // every Claude spec in this file sets the same short `residentAuthOutcomeMs`.
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ prompt, options }) => {
       const servers = Object.keys((options as { mcpServers?: Record<string, unknown> }).mcpServers ?? {});

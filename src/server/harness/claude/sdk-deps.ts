@@ -2,6 +2,7 @@ import type { NamedAgentEnvironment } from "../../executables/named-variable.ts"
 import { spawn } from "node:child_process";
 import { agentSubprocessEnv, dropTerminalIdentityEnv } from "../../agent-subprocess-env.ts";
 import { locateExecutable } from "../../executables/locator.ts";
+import { readClaudeAuthProblem } from "./auth-diagnosis.ts";
 import type {
   ClaudeSdkDeps,
   ClaudeSdkOneShotDeps,
@@ -155,6 +156,7 @@ export const defaultClaudeSdkDeps: ClaudeSdkDeps = {
   query: startQuery,
   executable: claudeExecutable,
   env: (cwd, stateHome, named) => sdkSubprocessEnv(process.env, cwd, stateHome, named),
+  authProblem: readClaudeAuthProblem,
 };
 
 /** The same lazy vendor import and binary/env answers, narrowed for one fresh query. */

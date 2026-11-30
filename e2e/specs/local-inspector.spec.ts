@@ -75,7 +75,7 @@ test("preview exposes the setting, tuning and stage picker before Pull Request",
     "Choose the lowest severity that blocks the Pull Request action",
   );
   await expect(dashboard.getByLabel("How often this Command may run")).toHaveValue("10");
-  await expect(dashboard.getByLabel("Timeout in minutes")).toHaveValue("10");
+  await expect(dashboard.getByLabel("Timeout in minutes")).toHaveValue("20");
   const exhaustion = dashboard.getByLabel("When the run budget is exhausted");
   await expect(exhaustion).toHaveValue("block");
   await dashboard.getByLabel("Blocking severity").selectOption("minor");

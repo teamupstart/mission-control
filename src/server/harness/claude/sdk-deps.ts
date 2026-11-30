@@ -55,6 +55,7 @@ export function sdkSubprocessEnv(
 ): Record<string, string | undefined> {
   const inherited = { ...base };
   for (const name of namedEnvironment?.missing ?? []) delete inherited[name];
+  for (const name of namedEnvironment?.unread ?? []) delete inherited[name];
   const env = agentSubprocessEnv(inherited, { loopbackAccess: true, cwd, stateHome, extraEnv: namedEnvironment?.extraEnv });
   dropTerminalIdentityEnv(env);
   return env;

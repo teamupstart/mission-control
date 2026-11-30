@@ -350,7 +350,8 @@ let db: DatabaseSync | undefined;
 // 70: record the goal-context policy, pending reply recheck and recent instruction provenance.
 // 71: persist a workflow run's resumption failure streak (parked run or evidence readiness).
 // 72: record one operator-authorized review allowance grant per adopted GitHub pull request.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 72;
+// 73: distinguish unread login-shell variables from confirmed missing names on terminal launches.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 73;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -585,7 +586,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       launch_home TEXT PRIMARY KEY,
       directory_id TEXT NOT NULL,
       session_id TEXT UNIQUE,
-      missing_names TEXT NOT NULL
+      missing_names TEXT NOT NULL,
+      unread_names TEXT
     );
 
     CREATE TABLE IF NOT EXISTS session_agent_bindings (
@@ -3941,6 +3943,7 @@ function outstandingFileCommentIndexSql(): string {
  * idempotent - this block runs on every start, not just on an upgrade.
  */
 function migrate(d: DatabaseSync): void {
+  addColumn(d, "terminal_launch_warnings", "unread_names", "TEXT");
   addColumn(d, "workflow_versions", "source_snapshot_fingerprint", "TEXT");
   const pending = d.prepare(`SELECT id, graph_json FROM workflow_versions
     WHERE source_snapshot_fingerprint IS NULL AND id > ? ORDER BY id LIMIT 32`);

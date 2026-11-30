@@ -484,6 +484,7 @@ export interface SdkSessionRegistration {
   launchWorkUnitId?: string | null;
   /** Only the names unavailable to this launch. */
   missingEnvironment?: string[];
+  unreadEnvironment?: string[];
   /** `sdk:<uuid>`, minted by the supervisor and durable across a daemon restart. */
   id: string;
   agent: AgentType;
@@ -3244,6 +3245,7 @@ export class Registry extends EventEmitter {
       // `registerSdkSession`, which is the only other door into this map.
       runtime: "terminal",
       missingEnvironment: prev?.missingEnvironment,
+      unreadEnvironment: prev?.unreadEnvironment,
       // Resolved below with note/goal, once the overlay may have supplied the binding
       // that decides the key.
       foremanInvite: null,
@@ -3422,14 +3424,18 @@ export class Registry extends EventEmitter {
       takeTerminalLaunchWorkUnit(d.missionLaunchHome, (launched) => {
         this.installHandedLaunchWorkUnit(base, launched, now);
         base.missingEnvironment = launched.missingEnvironment;
+        base.unreadEnvironment = launched.unreadEnvironment;
       });
     }
     const checkedHome = this.checkedWarningHomes.get(d.syntheticId);
     if (d.startedAt && (checkedHome === undefined || (checkedHome === null && d.missionLaunchHome))) {
       try {
-        const missing = restoreTerminalLaunchWarning(d.syntheticId, d.missionLaunchHome);
-        if (missing) base.missingEnvironment = missing;
-        if (missing !== null) this.checkedWarningHomes.set(d.syntheticId, d.missionLaunchHome ?? null);
+        const warning = restoreTerminalLaunchWarning(d.syntheticId, d.missionLaunchHome);
+        if (warning) {
+          base.missingEnvironment = warning.missingEnvironment;
+          base.unreadEnvironment = warning.unreadEnvironment;
+        }
+        if (warning !== null) this.checkedWarningHomes.set(d.syntheticId, d.missionLaunchHome ?? null);
       } catch {
         // Publish the session with its current warning and retry the failed read or bind on the next scan.
       }
@@ -3550,6 +3556,7 @@ export class Registry extends EventEmitter {
       agent: input.agent,
       runtime: "sdk",
       missingEnvironment: input.missingEnvironment,
+      unreadEnvironment: input.unreadEnvironment,
       configuredModel: input.configuredModel ?? null,
       // Resolved below with note/goal. Ordinarily `"sdk"` with no stored row - Mission
       // Control runs this session by definition - unless a `'withdrawn'` tombstone says
@@ -12922,6 +12929,7 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   // reads it from the snapshot.
   launchWorkUnitId: byValue,
   missingEnvironment: byJson,
+  unreadEnvironment: byJson,
   sessionControlEnabled: byValue,
   sessionInspectionOnly: byValue,
   // Nested, and moves on its own: an ask arriving or settling changes nothing else on the session.

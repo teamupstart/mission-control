@@ -3,6 +3,7 @@ import type { TaskKind } from "@shared/types.ts";
 import { LAUNCHER_ENABLED } from "../constants.ts";
 import type { ModHost, ModPaneOpen } from "../host.ts";
 import { DRAFT_EXPIRED_RESTART_NOTICE, PANE_WIDER_NOTICE, describeDraft, remindOrDropWaitingDraft, runDispatchFlow, type FlowResult } from "./dispatch.ts";
+import type { FlowGate } from "./gate.ts";
 import type { FlowSession } from "./routes.ts";
 
 /**
@@ -111,5 +112,22 @@ export async function runLauncher(
   enabled: boolean = LAUNCHER_ENABLED,
 ): Promise<FlowResult | null> {
   if (!enabled || !registration.offerLauncher) return null;
-  return runDispatchFlow(host, session, { entry: "first-message" });
+  return runDispatchFlow(host, session, { entry: "first-message", launcher: true });
+}
+
+/**
+ * The adapter's `onLauncher` (spec 7.4): runs the launcher through the session's flow gate, so it
+ * never interleaves with the command or the tool, and reports a thrown flow instead of leaving it
+ * unhandled. Fire and forget, because the core never waits for the person. `register.ts` calls it
+ * with the session's live host, session and gate; the fake-host tests call it the same way.
+ */
+export function launcherStarter(
+  current: () => { host: CommandHost; session: FlowSession; gate: FlowGate } | null,
+  onError: (error: unknown, session: FlowSession) => void,
+): (registration: { offerLauncher: boolean }) => void {
+  return (registration) => {
+    const now = current();
+    if (!now) return;
+    void now.gate.run(() => runLauncher(now.host, now.session, registration)).catch((error: unknown) => onError(error, now.session));
+  };
 }

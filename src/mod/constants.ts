@@ -38,8 +38,9 @@ export const DISPATCH_TOOL = "start_dispatch";
 export const DISPATCH_TOOL_ID = `mcp__${MOD_NAME}__${DISPATCH_TOOL}`;
 
 /**
- * Whether the launcher (the Start dialog offered as a session opens, spec 7.4) may run. Its gate
- * is spike S10 or S11, answered by the owner in Commonroom; no answer was recorded when P11 was
- * built, so it is off. Turning it on is this one value plus the call in `register.ts`.
+ * Whether the launcher (the Start dialog offered as a session opens, spec 7.4) may run. It is on
+ * because its merge gate (spike S10 or S11) is met. The dated spike results, with their Commonroom
+ * record, are in docs/plans/headless-mode-implementation/plan.md section 0.3. The daemon still
+ * decides per session (`offerLauncher`), and everything stays inert with the headless-mode flag off.
  */
-export const LAUNCHER_ENABLED = false;
+export const LAUNCHER_ENABLED = true;

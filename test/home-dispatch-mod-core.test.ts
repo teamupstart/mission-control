@@ -642,11 +642,11 @@ test("a 404 that is not the flag-off answer is an error, not the flag being off"
   assert.equal(core.phase(), "connecting");
 });
 
-test("registration tells the daemon the launcher is off while its gate is closed, so no banner promises it", async () => {
+test("registration tells the daemon the launcher is on now that its gate is open (S11 met the merge gate)", async () => {
   const { daemon, core } = setup();
   await core.start();
   const registration = daemon.requests.find((r) => r.pattern === "/dispatch/sessions")!;
-  assert.equal((registration.body as { launcherDisabled: boolean }).launcherDisabled, true);
+  assert.equal((registration.body as { launcherDisabled: boolean }).launcherDisabled, false);
 });
 
 test("the mod-calls scan ignores a path quoted in a comment and still catches a real call", () => {

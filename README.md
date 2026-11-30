@@ -327,7 +327,8 @@ Read more in [Foreman](docs/foreman.md).
 ## Workflows and Personas
 
 Reused workflow check slots with ignored Go source are quarantined before checks run, preserving
-the files and reporting pool contamination as infrastructure trouble. See
+the files and reporting pool contamination as infrastructure trouble. Unmodified Go files that pinned
+Node package versions ship do not count. See
 [check isolation](docs/worktrees-and-checks.md#running-a-check-command).
 
 Workflows turn a team's definition of done into reusable, inspectable automation. Cheap checks run

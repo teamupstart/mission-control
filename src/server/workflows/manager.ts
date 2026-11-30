@@ -12,7 +12,7 @@ import { isActiveTask } from "@shared/task-status.ts";
 import { isImplementationTaskKind } from "@shared/task.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { checkBlockedReason, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
+import { checkBlockedReason, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
 import type { WorkflowRepositoryArtifactCandidate } from "./repository-artifact/service.ts";
 import type { WorkflowRawCaptureRead, RawWorkflowContext } from "./context.ts";
 import { previousEvidenceSubmission, submissionCoverageSelection } from "./coverage-selection.ts";
@@ -591,8 +591,9 @@ const UNDELIVERED_DELIVERY_STATES = ["prepared", "sending", "uncertain"] as cons
  */
 const UNCHANGED_EVIDENCE_NUDGE_LIMIT = 2;
 
+/** One terminal set, shared with the store's recovery query (`recoverableWaitingSubmissions`). */
 function runIsTerminal(run: Pick<WorkflowRun, "status">): boolean {
-  return ["completed", "cancelled", "failed"].includes(run.status);
+  return (WORKFLOW_RUN_TERMINAL_STATUSES as readonly string[]).includes(run.status);
 }
 
 /**
@@ -6672,13 +6673,15 @@ export class WorkflowManager {
       ) continue;
       this.scheduleAutomaticPr(run.id, submission.id);
     }
-    const waitingSubmissions = this.store.listSubmissionsByState("waiting_for_session")
+    // Only the newest snapshot of a live run. A superseded round or a finished run's round
+    // keeps its waiting status as history, and delivering its packet now would be stale.
+    const waitingSubmissions = this.store.recoverableWaitingSubmissions("waiting_for_session")
       .filter((submission) => inScope(this.store.getRun(submission.runId)));
     const submissionRecovery = new Set(waitingSubmissions.map((submission) => submission.id));
     for (const submission of waitingSubmissions) {
       this.scheduleWaitingDelivery(submission.id);
     }
-    for (const submission of this.store.listSubmissionsByState("waiting_for_evidence_readiness")) {
+    for (const submission of this.store.recoverableWaitingSubmissions("waiting_for_evidence_readiness")) {
       if (!inScope(this.store.getRun(submission.runId))) continue;
       this.scheduleEvidenceReadinessDelivery(submission.id);
     }

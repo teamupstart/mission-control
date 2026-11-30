@@ -2401,7 +2401,12 @@ export class WorkflowEngine {
         this.onRunChanged(run.id);
         continue;
       }
-      for (const submission of this.store.listSubmissions(run.id)) {
+      // Only the submissions this loop can change. Every other one has no running attempt to
+      // interrupt and is skipped by the running-submission check below, and parsing a blocked
+      // run's whole evidence history to learn that stalled every daemon start.
+      for (const submissionId of this.store.restartRecoverySubmissionIds(run.id, run.status)) {
+        const submission = this.store.getSubmission(submissionId);
+        if (!submission) continue;
         for (const attempt of this.store.listAttempts(submission.id)) {
           if (attempt.state !== "running") continue;
           this.store.finishAttempt(attempt.id, {

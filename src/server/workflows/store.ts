@@ -3,7 +3,7 @@ import type { ReviewComparison } from "./review-comparison.ts";
 import type { EvidenceRef } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
-import { workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
+import { WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
 import { RepositoryEvidenceHandleSchema, RepositoryQueryAuditMetadataSchema } from "@shared/repository-access.ts";
 import { packetDigest } from "./continuation-evidence.ts";
 import { workflowGraphFingerprint } from "./graph-fingerprint.ts";
@@ -7408,6 +7408,55 @@ export class WorkflowStore {
     return (this.db.prepare(
       `SELECT * FROM workflow_submissions WHERE status = ? ORDER BY created_at ASC, id ASC`,
     ).all(status) as unknown[]).map(parseWorkflowSubmissionRow);
+  }
+
+  /**
+   * The waiting submissions daemon-restart recovery can still act on, as ids: the newest
+   * evidence snapshot of a run that is not terminal, when that snapshot is in `status`.
+   *
+   * A repair round leaves the round before it in its waiting state, and the round scrubber
+   * reads that status as the round's history, so superseded and terminal-run rows stay
+   * waiting forever. Delivery refuses every one of them, and loading them is what froze
+   * startup: thousands of rows with megabytes of JSON each, parsed on the main thread. This
+   * selects ids through the runs and the `(run_id, round, segment)` index, so neither the
+   * JSON columns nor the `status` column behind them is read for a row recovery skips.
+   */
+  recoverableWaitingSubmissions(
+    status: Extract<WorkflowSubmission["status"], "waiting_for_session" | "waiting_for_evidence_readiness">,
+  ): Array<{ id: string; runId: string }> {
+    return (this.db.prepare(
+      `SELECT s.id AS id, s.run_id AS run_id
+         FROM workflow_runs r
+         JOIN workflow_submissions s ON s.id = (
+           SELECT x.id FROM workflow_submissions x
+            WHERE x.run_id = r.id
+            ORDER BY x.round DESC, x.segment DESC LIMIT 1)
+        WHERE r.status NOT IN (${WORKFLOW_RUN_TERMINAL_STATUSES.map(() => "?").join(", ")})
+          AND s.status = ?
+        ORDER BY s.created_at ASC, s.id ASC`,
+    ).all(...WORKFLOW_RUN_TERMINAL_STATUSES, status) as Array<{ id: string; run_id: string }>).map((row) => ({ id: row.id, runId: row.run_id }));
+  }
+
+  /**
+   * The submissions of one run that daemon-restart recovery must revisit, as ids in evidence
+   * order: those holding an attempt still marked `running`, and, when the run is `running`
+   * or holds such an attempt, those whose own status is `running`. Recovery does nothing for
+   * any other submission, so it reads none of their rows.
+   */
+  restartRecoverySubmissionIds(runId: string, runStatus: WorkflowRun["status"]): string[] {
+    const interrupted = this.db.prepare(
+      `SELECT DISTINCT a.submission_id AS id
+         FROM workflow_node_attempts a
+         JOIN workflow_submissions s ON s.id = a.submission_id
+        WHERE a.state = 'running' AND s.run_id = ?`,
+    ).all(runId) as Array<{ id: string }>;
+    if (runStatus !== "running" && interrupted.length === 0) return [];
+    const ids = new Set(interrupted.map((row) => row.id));
+    return (this.db.prepare(
+      `SELECT id FROM workflow_submissions WHERE run_id = ?
+        AND (status = 'running' OR id IN (${interrupted.map(() => "?").join(", ") || "NULL"}))
+        ORDER BY round ASC, segment ASC`,
+    ).all(runId, ...ids) as Array<{ id: string }>).map((row) => row.id);
   }
 
   /**

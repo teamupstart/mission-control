@@ -366,6 +366,21 @@ entries to an existing group rather than coining a parallel taxonomy. Instrument
 dimension allowlist; unbounded identities and content-bearing keys are refused by a catalog test
 rather than by review.
 
+### Daemon diagnostics
+
+`mission.daemon.started` records each boot and how long the daemon took to answer.
+`mission.daemon.loop_stall` records each [event-loop
+stall](troubleshooting.md#the-dashboard-freezes-for-seconds-or-minutes-at-a-time) the watchdog saw
+end: `duration_ms`, the loop-delay `p99_delay_ms` and `max_delay_ms` over the watchdog's current
+15-minute summary window, or the larger of the current and previous windows' values when the stall
+started before the last summary reset that window, and `capture`, which says whether a stack
+reached the local report (`captured`, `rate_limited`, `failed` or `unavailable`). The telemetry
+fact never carries the stack, the report path or a function name. They stay on this machine: in the
+local report, and on the `[watchdog] event_loop_blocked` line in `daemon.log`, which carries the
+report path and, for a captured stall, the innermost function name. Both events are owned by
+`src/server/telemetry/diagnostics.ts`. The stall event deduplicates on the boot and the stall's
+start, and a stall during a capture gap is not recovered.
+
 ### Workflow sources
 
 [Workflow telemetry](observability-workflows.md) documents Phase 4 ownership, counting,

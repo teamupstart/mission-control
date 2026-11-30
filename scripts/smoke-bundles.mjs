@@ -41,6 +41,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const BOOT_TIMEOUT_MS = 30_000;
 const POLL_MS = 200;
 
+/** How long the daemon's watchdog worker gets to load and run its first poll. */
+const WATCHDOG_READY_MS = 15_000;
+
 /** Same budget, for the MCP bundle's cold load plus two round-trips. */
 const MCP_HANDSHAKE_MS = 30_000;
 
@@ -117,7 +120,9 @@ async function reap(child) {
 async function smokeDaemon() {
   const home = await mkdtemp(join(tmpdir(), "mc-smoke-"));
   const child = spawn(process.execPath, ["dist/server/index.mjs"], {
-    env: { ...process.env, MISSION_HOME: home, MISSION_PORT: String(PORT) },
+    env: { ...process.env, MISSION_HOME: home, MISSION_PORT: String(PORT),
+      // Explicit, so an operator's MISSION_LOOP_STALL_MS=0 cannot turn the watchdog probe below off.
+      MISSION_LOOP_STALL_MS: "5000" },
     stdio: ["ignore", "pipe", "pipe"],
   });
 
@@ -152,6 +157,19 @@ async function smokeDaemon() {
           return;
         }
         console.log(`[smoke] daemon bundle boots and serves /api/health (version ${body.version})`);
+        // The watchdog's worker is a separate bundle the daemon loads at runtime, and a missing
+        // one only costs the stack capture, so the daemon keeps serving. Wait for the worker to
+        // say it is polling; a failure line, or no word before the deadline, fails the smoke.
+        const readyBy = Date.now() + WATCHDOG_READY_MS;
+        while (!/\[watchdog\] capture worker ready /.test(output)) {
+          if (/\[watchdog\] capture worker (failed|exited|did not start)/.test(output) || Date.now() > readyBy || exited) {
+            fail(`the event-loop watchdog's capture worker did not report ready within ${WATCHDOG_READY_MS}ms`);
+            console.error(output.trimEnd());
+            return;
+          }
+          await new Promise((r) => setTimeout(r, POLL_MS));
+        }
+        console.log("[smoke] event-loop watchdog worker loads from the build");
         await smokeForeman(home);
         return;
       }

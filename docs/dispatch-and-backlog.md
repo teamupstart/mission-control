@@ -216,8 +216,9 @@ launches without one. Your own call sign is always kept. See
 A call sign is not the title and changes nothing the launch provisions. It is annotation, like
 priority: an update may set or clear it while the agent runs (a resident's task takes none; see
 [Call signs](voice.md#call-signs)), and with the
-[inbox](attention-and-alerts.md) naming rule and voice both on it is the name the inbox, the review
-modal, question cards and alerts print for the session. [Call signs](voice.md#call-signs) covers
+[inbox](attention-and-alerts.md) naming rule and voice both on it is the name the review modal,
+question cards outside the inbox and alerts print for the session. The inbox prints it in quotes
+beside the title instead; see [One name for an agent](attention-and-alerts.md#one-name-for-an-agent). [Call signs](voice.md#call-signs) covers
 when it also titles the session's card.
 
 A task in the backlog answers to its call sign only once it launches. From then on it is listed
@@ -1140,6 +1141,12 @@ keeps every checkout it holds - it does not free one on the spot, because a rebo
 evidence that anybody is finished with the work in a tree. The retention clock a checkout
 already had survives the settlement rather than restarting, so a daemon restarted every day
 cannot postpone cleanup forever.
+
+Before sending a command to a terminal backend, the daemon records the launch receipt on the task.
+If it restarts while waiting for a reply or after a timeout, it uses that receipt to check the
+wrapper's start and exit records. A confirmed inactive terminal is shown as ended. Its checkouts
+keep their existing retention deadline, and retry stays blocked while any checkout is retained.
+An unverifiable launch keeps its uncertain status.
 
 ### Send a dispatched task back to the backlog
 

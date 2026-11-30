@@ -14,9 +14,11 @@ import { run, type RunResult } from "./util/exec.ts";
  * Measuring walks every file in the state directory, which on a machine with large native
  * pools is millions of files and minutes of disk reads. It runs in a `du` child, so the walk
  * never touches the daemon's event loop or libuv's file threads, and it is stopped after this
- * long rather than left running.
+ * long rather than left running. The walk runs at background priority, which yields the disk to
+ * everything else: on a loaded machine one that took 2.6 minutes at normal priority took 10.3,
+ * so the bound is generous, and still well inside the six hours between scheduled walks.
  */
-const MEASURE_TIMEOUT_MS = 15 * 60 * 1_000;
+const MEASURE_TIMEOUT_MS = 60 * 60 * 1_000;
 
 /** A depth-3 listing of a large state directory runs to tens of thousands of lines. */
 const MEASURE_MAX_BUFFER = 64 * 1024 * 1024;
@@ -161,7 +163,7 @@ async function duListing(root: string): Promise<DiskUsageListing> {
     { timeoutMs: MEASURE_TIMEOUT_MS, maxBuffer: MEASURE_MAX_BUFFER },
   );
   if (result.outcomeUnknown) {
-    throw new Error("Measuring took longer than 15 minutes and was stopped.");
+    throw new Error(`Measuring took longer than ${MEASURE_TIMEOUT_MS / 60_000} minutes and was stopped.`);
   }
   if (result.overflowed) throw new Error("The state directory listing was too large to read.");
   const directories = parseDiskUsage(result.stdout, resolved);

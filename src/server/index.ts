@@ -1044,13 +1044,13 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   stopDatabaseBackups = startDatabaseBackupLoop(databaseBackups);
   // After the shaping events are wired at module load. With either flag off it reads nothing.
   stopShaperSignIns = startShaperSignIns();
-  // The first walk waits out startup's own disk work; then one every two hours, and never
+  // The first walk waits out startup's own disk work; then one every six hours, and never
   // sooner on its own: a walk saturates the disk for minutes, so lost free space (which swap
   // and every other program on the volume also cause) no longer starts one. The free space is
   // read every minute, which is cheap and is what a low-space warning needs to be timely.
   stopStorageUsage = storageUsage.start({
     firstMeasureMs: 2 * 60 * 1_000,
-    measureEveryMs: 2 * 60 * 60 * 1_000,
+    measureEveryMs: 6 * 60 * 60 * 1_000,
     volumeEveryMs: 60 * 1_000,
   });
   // Adopt every review the store still believes is running, so a daemon restart RESUMES a

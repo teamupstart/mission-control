@@ -1494,6 +1494,32 @@ export interface SessionGoal {
   pendingPrompts: GoalPromptRevision[];
   /** Acceptance time for the latest prompt, retained if an unclear verdict is replayed. */
   latestPromptAcceptedAt?: number;
+  /**
+   * Recently accepted instructions, resolved or not: each one's revision, a digest of its text
+   * and its capture time. Bounded by age and count. It outlives the pending queue so the
+   * classifier can tell an instruction's own transcript turn from an identical one typed just
+   * before or after it. Server-side only; holds no instruction text.
+   */
+  recentPrompts?: GoalRecentPrompt[];
+  /**
+   * `recentPrompts` is complete only for instructions captured after this time: every entry it
+   * dropped, by age or count, and anything before a row first kept it, was captured at or before
+   * it. Absent on a Goal whose history is complete from its first instruction.
+   */
+  recentPromptsSince?: number;
+  /**
+   * The goal-context policy (`GOAL_CONTEXT_POLICY`) under which the refiner judged
+   * `relationship`. Absent on a verdict written before the classifier was shown the reply an
+   * instruction answers, and cleared when a new instruction is captured. Server-side only.
+   */
+  contextPolicy?: number;
+  /**
+   * Set on an `unclear` verdict judged while the reply its instruction answers was missing for
+   * a reason that can clear: the turn not yet written, out of view, or its ownership not yet
+   * provable. The refiner offers that verdict once more as soon as the reply can be quoted whole.
+   * Cleared by any later verdict or captured instruction. Server-side only.
+   */
+  contextPending?: true;
   /** Accepted standalone release timestamp. Queue instructions started later still apply. */
   handoffReleasedAt?: number;
   /** When the actual deliverable last changed, excluding handoff restrictions. */
@@ -1506,6 +1532,14 @@ export interface SessionIntentGuard {
   objectiveVersion: number;
   promptRevision: number;
   episodeKey: string;
+}
+
+/** One accepted instruction's provenance, kept after its revision resolves. */
+export interface GoalRecentPrompt {
+  revision: number;
+  /** `promptDigest` of the instruction's normalized text. */
+  digest: string;
+  acceptedAt: number;
 }
 
 export interface GoalPromptRevision {

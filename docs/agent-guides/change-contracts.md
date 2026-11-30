@@ -1224,6 +1224,38 @@ unapplied instruction changes handoff authority, 200 with the
 full `SessionGoal`, idempotent on a Goal that is already settled. A "replace the objective"
 action, if one is ever wanted, is a separate route with its own review, not a body on this one.
 
+`context_policy` (`SessionGoal.contextPolicy`) records which goal-context policy judged the
+stored relationship. Only the refiner writes it, through `Registry.resolveGoal`, stamped with
+`GOAL_CONTEXT_POLICY` from `src/server/goal/prompt.ts`. `captureAcceptedPrompt` clears it with
+the verdict it described, and it is not part of `SetGoalSchema`. The refiner offers an already
+resolved revision again only through `clippedVerdictDue`: the latest revision, judged
+`unclear`, nothing pending, and either a policy below the current one with an answered reply
+that the per-message cap clipped, or `context_pending` (`SessionGoal.contextPending`). In both
+cases the reply must now fit `REPLY_CAP` whole. The refiner sets `context_pending` only on a
+final `unclear` judged while the reply was missing for a reason that can clear: no readable
+window, `outside the window`, or `unverifiable`. Any later verdict or captured instruction
+clears it. The offer opens no revision and writes nothing until its verdict, which passes the
+same compare-and-set as a queued revision. A future `GOAL_CONTEXT_POLICY`
+bump must say in `clippedVerdictDue` what the new policy newly shows. A bump alone must never
+re-ask settled verdicts.
+
+`recent_prompts` (`SessionGoal.recentPrompts`) is provenance for telling an instruction's own
+transcript turn from an identical one: revision, `promptDigest` and capture time for each
+instruction accepted in the last ten minutes, at most 32, never its text, stored with `since`
+(`recentPromptsSince`): the record is complete only for captures after it. Only
+`captureAcceptedPrompt` appends to it, through `withRecentPrompt`, which moves `since` past
+every entry it drops by age or count; a row from before the record is seeded with its latest
+instruction only, and is complete only after that instruction's capture instant. No verdict or
+acceptance rewrites it. `promptProvenance` reads it beside the
+pending queue for both the ordinary classification and the parked recheck. A Goal with
+revisions but no record is complete only when `openingPrompt` (revision 1), `prompt` (the
+latest) and the queue account for every revision; otherwise it is complete after nothing. When
+the record cannot cover an instruction's capture band, `answeredReply` attributes a turn only
+when `bandInView` holds: every turn recorded in the band is in the window (a whole transcript,
+or wholly inside the head or the tail) and the transcript reaches past it. Neither path can
+then quote a reply that belongs to another revision with the same words, whether that revision's
+turn is unwritten or elided.
+
 Steering rows always carry `relationship: "steer"` at or below the Goal's resolved revision. The
 refiner writes one through `upsertSessionGoalWithSteering` and the accept route writes several
 through the list writer; neither replaces the other.

@@ -396,6 +396,10 @@ export function createFakeDaemon(options: FakeDaemonOptions = {}): FakeDaemon {
       return reply(200, { config: { enableAll: false, overrides: { "headless-mode": flag } } });
     }
 
+    if (path === "/api/feature-flags" && method === "GET") {
+      return reply(200, { config: { enableAll: false, overrides: { "headless-mode": flag } } });
+    }
+
     for (const candidate of compiled()) {
       if (!candidate.key.startsWith(`${method} `)) continue;
       const match = candidate.regex.exec(path);

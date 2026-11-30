@@ -226,6 +226,16 @@ Archives must settle before teardown. Explicit cleanup and check-lease release r
 existing ownership paths. See the [retention policy](../worktrees-and-checks.md#task-worktree-retention)
 and [configuration reference](../configuration.md#task-worktree-retention).
 
+With `native-lease-auto-return`, a terminal task that holds only native pool leases may be
+claimed before its deadline (`RetentionClaimInput.early`, after a verified departure and a
+read-only proof that every slot is clean and published), and past its deadline
+`reclaimForRetention` archives each slot's uncommitted and untracked files before the provider
+resets it. Both go through the one reclaim core, so the retention module still imports no
+teardown path. A refused early attempt releases its claim without backoff and leaves the
+deadline alone. `TaskWorktreeRetentionObserver.nudge` runs a targeted pass when a task ends or
+a session leaves and never overlaps a full pass. See
+[Pool slots of finished tasks](../worktrees-and-checks.md#pool-slots-of-finished-tasks).
+
 Manual development sessions acquire and return native leases through the daemon's loopback API.
 The client does not create an independent inventory, and shell exit does not imply return.
 

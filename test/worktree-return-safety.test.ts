@@ -174,3 +174,73 @@ for (const flag of ["assume-unchanged", "skip-worktree"] as const) {
     assert.match(blocked ?? "", /index has hidden changes/);
   });
 }
+
+// ---------------------------------------------------------------------------------------------
+// Native pool slots: the opt-in options, and the defaults that must not move.
+
+test("ignored caches block a return unless the caller is a native pool slot", async (t) => {
+  const { path } = fixture(t);
+  writeFileSync(join(path, ".gitignore"), "node_modules/\n");
+  execFileSync("git", ["-C", path, "add", ".gitignore"]);
+  execFileSync("git", ["-C", path, "commit", "-m", "ignore"]);
+  execFileSync("git", ["-C", path, "push", "origin", "main"]);
+  mkdirSync(join(path, "node_modules"));
+  writeFileSync(join(path, "node_modules", "warm"), "cache\n");
+
+  // The default is the disposable-checkout rule, and it still refuses.
+  assert.equal(await worktreeReturnBlocker(path), "checkout has uncommitted, untracked or ignored work");
+  // A pool slot's return keeps ignored files, so they are no reason to hold it.
+  assert.equal(await worktreeReturnBlocker(path, { ignoredFiles: "allow" }), null);
+});
+
+test("allowing ignored files never allows tracked or untracked work", async (t) => {
+  const { path } = fixture(t);
+  writeFileSync(join(path, "tracked"), "edited\n");
+  assert.equal(await worktreeReturnBlocker(path, { ignoredFiles: "allow" }), "checkout has uncommitted or untracked work");
+  execFileSync("git", ["-C", path, "checkout", "--", "tracked"]);
+  writeFileSync(join(path, "stray"), "x\n");
+  assert.equal(await worktreeReturnBlocker(path, { ignoredFiles: "allow" }), "checkout has uncommitted or untracked work");
+});
+
+test("a recorded merged head stands in for publication only when it is exactly HEAD", async (t) => {
+  const { path, git } = fixture(t);
+  git("switch", "-c", "task");
+  git("commit", "--allow-empty", "-m", "squash-merged elsewhere");
+  const head = git("rev-parse", "HEAD");
+
+  assert.equal(await worktreeReturnBlocker(path), "checkout has unpublished commits");
+  assert.equal(await worktreeReturnBlocker(path, { publishedHead: head }), null);
+  assert.equal(await worktreeReturnBlocker(path, { publishedHead: "0".repeat(40) }), "checkout has unpublished commits");
+  assert.equal(await worktreeReturnBlocker(path, { publishedHead: null }), "checkout has unpublished commits");
+});
+
+test("preserved local work stops blocking, but unpublished commits still need a named branch", async (t) => {
+  const { path, git } = fixture(t);
+  writeFileSync(join(path, "tracked"), "edited\n");
+  writeFileSync(join(path, "stray"), "x\n");
+  assert.match(await worktreeReturnBlocker(path) ?? "", /uncommitted/);
+  assert.equal(await worktreeReturnBlocker(path, { localWork: "preserved", ignoredFiles: "allow" }), null);
+
+  // Unpublished commits survive a reset only through a branch ref.
+  git("checkout", "--", "tracked");
+  rmSync(join(path, "stray"));
+  git("switch", "-c", "task");
+  git("commit", "--allow-empty", "-m", "local only");
+  assert.equal(await worktreeReturnBlocker(path, { localWork: "preserved" }), null);
+  assert.equal(await worktreeReturnBlocker(path, { localWork: "block" }), "checkout has unpublished commits");
+
+  git("switch", "--detach");
+  assert.equal(
+    await worktreeReturnBlocker(path, { localWork: "preserved" }),
+    "checkout has unpublished commits on a detached HEAD",
+  );
+});
+
+test("preserved local work does not excuse hidden index flags", async (t) => {
+  const { path, git } = fixture(t);
+  git("update-index", "--assume-unchanged", "tracked");
+  assert.match(
+    await worktreeReturnBlocker(path, { localWork: "preserved", strictIndex: true }) ?? "",
+    /hidden changes/,
+  );
+});

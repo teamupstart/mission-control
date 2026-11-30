@@ -10270,6 +10270,12 @@ export interface RetentionClaimInput {
   token: string;
   now: number;
   requireDeparture?: boolean;
+  /**
+   * Claim before `cleanup_due_at`, for a task the caller just proved safe to return early. It
+   * waives only the deadline: the fingerprint, the generation, the retry delay and a verified
+   * departure are all still required, and a held row (`cleanup_due_at = 0`) is still refused.
+   */
+  early?: boolean;
 }
 
 /**
@@ -10312,7 +10318,11 @@ export function claimTaskWorktreeCleanup(
     if (taskResourceGeneration(current) !== generation) return refuse("generation-moved");
     if (existing.generation !== generation) return refuse("generation-moved");
     if (existing.fingerprint !== fingerprint) return refuse("activity-changed");
-    if (existing.cleanup_due_at === 0 || existing.cleanup_due_at > now || (input.requireDeparture && existing.unowned_since === null)) {
+    if (
+      existing.cleanup_due_at === 0
+      || (existing.cleanup_due_at > now && !input.early)
+      || ((input.requireDeparture || input.early) && existing.unowned_since === null)
+    ) {
       return refuse("not-due");
     }
     if (existing.retry_at !== null && existing.retry_at > now) return refuse("not-due");

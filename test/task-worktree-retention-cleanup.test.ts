@@ -579,6 +579,39 @@ test("a claim is refused without a fresh probe that still matches the ledger", (
   assert.equal(releaseTaskWorktreeCleanupClaim(id, "t1", due), true);
 });
 
+test("an early claim waives the deadline and nothing else", () => {
+  const id = uid("claim-early");
+  const task = baseTask({ id, status: "done", worktreePath: "/pool/early", dispatchedAt: 1 });
+  const registry = new Registry();
+  for (const stale of registry.listTasks()) registry.removeTask(stale.id);
+  registry.upsertTask(task);
+  const generation = taskResourceGeneration(task);
+  const observe = (verifyDeparture: boolean) => recordTaskWorktreeObservation({
+    taskId: id, generation, fingerprint: "fp-early", now: NOW, retentionMs: RETENTION_WINDOW_MS, verifyDeparture,
+  });
+  const claim = (over: Partial<Parameters<typeof claimTaskWorktreeCleanup>[0]> = {}) => claimTaskWorktreeCleanup({
+    taskId: id, generation, fingerprint: "fp-early", token: "t", now: NOW + DAY, early: true, ...over,
+  });
+
+  // Before any verified departure there is nobody to have left, so no claim may be early.
+  observe(false);
+  assert.deepEqual(claim(), { claimed: false, refusal: "not-due" });
+  assert.deepEqual(claim({ early: false, requireDeparture: true }), { claimed: false, refusal: "not-due" });
+
+  // With a verified departure the deadline alone is waived.
+  observe(true);
+  assert.deepEqual(claim({ early: false }), { claimed: false, refusal: "not-due" }, "without `early` the window still holds");
+  assert.deepEqual(claim({ fingerprint: "fp-something-else" }), { claimed: false, refusal: "activity-changed" });
+  assert.deepEqual(claim({ generation: "not-this-one" }), { claimed: false, refusal: "generation-moved" });
+  const taken = claim();
+  assert.equal(taken.claimed, true);
+  assert.deepEqual(claim({ token: "t2" }), { claimed: false, refusal: "already-claimed" });
+
+  // A backoff the row already earned is still honoured by an early claim.
+  assert.equal(deferTaskWorktreeCleanup({ taskId: id, token: "t", now: NOW + DAY, retryAt: NOW + 2 * DAY, error: "busy" }).deferred, true);
+  assert.deepEqual(claim({ token: "t3" }), { claimed: false, refusal: "not-due" });
+});
+
 test("a row is never deleted while the task still records a checkout", () => {
   const id = uid("no-forget");
   const task = baseTask({ id, status: "done", worktreePath: "/pool/still-here", dispatchedAt: 1 });

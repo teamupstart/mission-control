@@ -125,12 +125,12 @@ function bounded(reason: string): string {
   return reason.slice(0, 200);
 }
 
-function answered(result: RunResult): boolean {
+export function answered(result: RunResult): boolean {
   return result.code === 0 && !result.outcomeUnknown && !result.overflowed;
 }
 
 /** Every Git call here: no optional locks, no fsmonitor, no inherited repository selectors. */
-function isolatedGit(args: string[], cwd: string, extraEnv: NodeJS.ProcessEnv = {}): Promise<RunResult> {
+export function isolatedGit(args: string[], cwd: string, extraEnv: NodeJS.ProcessEnv = {}): Promise<RunResult> {
   return run("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", ...args], {
     cwd,
     timeoutMs: GIT_TIMEOUT_MS,
@@ -255,7 +255,7 @@ export function regenerableIgnoredPath(path: string): boolean {
     REGENERABLE_IGNORED_DIRECTORIES.includes(part) || part.startsWith(REGENERABLE_IGNORED_PREFIX));
 }
 
-async function hashFile(path: string): Promise<{ sha256: string; bytes: number }> {
+export async function hashFile(path: string): Promise<{ sha256: string; bytes: number }> {
   const hash = createHash("sha256");
   let bytes = 0;
   for await (const chunk of createReadStream(path)) {

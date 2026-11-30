@@ -52,6 +52,15 @@ export const SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID = "seven-day-worktree-cleanup" a
 export const ORPHANED_WORKTREE_RECLAIM_FLAG_ID = "orphaned-worktree-reclaim" as const;
 
 /**
+ * Returns a finished task's native pool slots without waiting for the retention window: at once
+ * when every checkout is clean and published, and after the window even when it still holds
+ * local work, which is archived first. Its own flag, for the reason `orphaned-worktree-reclaim`
+ * has one: it adds a class of unattended return, and the window flag only chooses a duration.
+ * See `docs/worktrees-and-checks.md#pool-slots-of-finished-tasks`.
+ */
+export const NATIVE_LEASE_AUTO_RETURN_FLAG_ID = "native-lease-auto-return" as const;
+
+/**
  * Opt-in: Enable all (and so Alpha updates) never turns it on. The id moved from the retired
  * `local-inspector`, so every stored choice, including an explicit on, stops resolving at
  * upgrade; the stored key itself is dropped on the next feature-flag write. Each operator turns
@@ -365,6 +374,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Controls whether unattended deletion can remove checkouts that Git no longer recognizes.",
     keywords: ["worktrees", "cleanup", "orphaned", "retention", "disk space", "terminal home"],
+  },
+  {
+    id: NATIVE_LEASE_AUTO_RETURN_FLAG_ID,
+    label: "Return worktree pool slots automatically",
+    description: "Return a finished task's pool slots as soon as its work is clean and published, and after the retention window even when files are left in them, after archiving those files.",
+    stage: "preview",
+    sessionSetting: "Controls whether unattended return can reset a pool slot that still holds local work once its task has finished.",
+    keywords: ["worktrees", "pool", "slots", "lease", "return", "cleanup", "retention", "disk space"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

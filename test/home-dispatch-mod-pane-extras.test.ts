@@ -522,3 +522,19 @@ test("Residents says how many more there are when the list is longer than the pa
   assert.equal(dock.buttons.filter((b) => b.group === "row").length, 9);
   assert.doesNotMatch(all(dock), /more in the dashboard/);
 });
+
+test("the Residents ring starts on the open resident, not the first", async () => {
+  const r = await rig([QUESTION], { extras: true });
+  const many = [0, 1, 2].map((i) => ({
+    runId: "run-" + i, taskId: "t" + i, name: "Resident " + i, builtIn: false, repos: 1, loopState: "waiting" as const, needsYou: false,
+    iteration: 1, nextWakeAt: null, pauseReason: null, wakeReason: null, runRequestedAt: null, contextPercent: null, costUsd: null,
+  }));
+  r.daemon.override("GET /dispatch/residents", () => ({ body: { residents: many } }));
+  r.draw();
+  r.ctl.selectTab("residents");
+  await r.ctl.tick();
+  r.draw();
+  r.ctl.focusKey("resident:run-2");
+  const focused = r.draw().buttons.filter((b) => b.autoFocus).map((b) => b.key);
+  assert.deepEqual(focused, ["resident:run-2"]);
+});

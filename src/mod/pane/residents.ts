@@ -55,6 +55,7 @@ export const renderResidentsTab: TabRenderer = (_host, props) => {
         key: residentKey(r.runId),
         owner: r.runId,
         group: "row",
+        ...(r === open ? { open: true as const } : {}),
         plain: true,
         spans: [span(s.glyph, s.role), span(" "), span(plain(r.name), "strong"), span(" " + s.label, s.role === "waiting" ? "waiting" : "meta")],
         right: [span(detail, "meta")],

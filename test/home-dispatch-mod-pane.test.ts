@@ -484,3 +484,22 @@ test("Tasks respects the row budget across sections: a spent budget folds the ne
   assert.equal(dock.lines.filter((l) => l.startsWith("✓ ready ")).length, 2);
   assert.doesNotMatch(all(dock), /more in the dashboard/);
 });
+
+test("the ring starts on the open row, not the first one, when the open item is further down the list", async () => {
+  const items = [0, 1, 2].map((i) =>
+    item({
+      taskId: `mc-f${i}`, title: `focus ${i}`, state: "waiting", changedAt: NOW - (3 - i) * 60_000,
+      pending: { reviewId: `rv-f${i}`, kind: "question", question: `Q${i}?`, options: ["Yes", "No"], allowsText: false, dashboardOnly: false },
+    }));
+  const r = await rig(items);
+  const focusedRows = (view: ReturnType<typeof r.draw>): string[] => view.buttons.filter((b) => b.autoFocus).map((b) => b.key ?? b.label);
+  assert.deepEqual(focusedRows(r.draw()), ["row:mc-f0"], "the first item open: the ring starts on its row");
+  // The person opens the third item (the engine's focus event): every later draw starts the ring there.
+  r.ctl.focusKey("row:mc-f2");
+  assert.deepEqual(focusedRows(r.draw()), ["row:mc-f2"]);
+  assert.deepEqual(focusedRows(r.draw("inline", 80)), ["row:mc-f2"]);
+  // A plan still wins: its primary button is where Enter lands.
+  const withPlan = await rig([items[0]!, PLAN]);
+  withPlan.ctl.select("mc-p");
+  assert.deepEqual(withPlan.draw().buttons.filter((b) => b.autoFocus).map((b) => b.label), ["Approve rev rev01234"]);
+});

@@ -29,10 +29,14 @@ export function viewBuilder(tab: ModPaneTab, placement: ModPanePlacement): ViewB
     hint: (text) => void (footer = text),
     build: () => {
       if (footer) nodes.push({ kind: "text", line: { spans: [span(footer, "meta")] } });
-      // A primary button (plan approval) takes focus when the pane does, so Enter confirms it and no
-      // hotkey is needed; otherwise the first answer or row does. Chrome never takes focus.
+      // A primary button (plan approval) takes focus when the pane does, so Enter confirms it and no hotkey is
+      // needed. Otherwise the open row does, so focus follows the item the person opened and never falls back to the
+      // first one; otherwise the first answer or row. Chrome never takes focus.
       const focusable = (n: PaneNode): boolean => n.kind === "button" && (n.button.group === undefined || n.button.group === "action" || n.button.group === "row");
-      const first = nodes.find((n) => focusable(n) && n.kind === "button" && n.button.primary) ?? nodes.find(focusable);
+      const first =
+        nodes.find((n) => focusable(n) && n.kind === "button" && n.button.primary) ??
+        nodes.find((n) => focusable(n) && n.kind === "button" && n.button.open) ??
+        nodes.find(focusable);
       if (first && first.kind === "button") first.button.autoFocus = true;
       const flat = (n: PaneNode): string => {
         if (n.kind === "text") return n.line.right && n.line.right.length > 0 ? `${spansText(n.line.spans)}  ${spansText(n.line.right)}` : spansText(n.line.spans);

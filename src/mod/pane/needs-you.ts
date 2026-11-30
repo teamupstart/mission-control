@@ -64,6 +64,7 @@ function drawList(b: ViewBuilder, props: PaneProps, ctl: PaneController): void {
       key: rowKey(item.taskId),
       owner: item.taskId,
       group: "row",
+      ...(isOpen ? { open: true as const } : {}),
       plain: true,
       spans: left,
       right,

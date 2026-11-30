@@ -32,6 +32,8 @@ export interface PaneButton {
   primary?: true;
   /** The engine's focus ring starts here when the pane takes the keyboard. */
   autoFocus?: true;
+  /** The row the view has open. The ring starts here, so a view with the third item open does not send focus back to the first. */
+  open?: true;
   press: () => void | Promise<void>;
 }
 

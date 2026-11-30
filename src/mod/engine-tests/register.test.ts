@@ -955,6 +955,24 @@ test('reason line: a daemon that is not running draws one line above the prompt,
   await ui.unmount()
 })
 
+test('reason line: a daemon lost during registration (health answered) draws the daemon-down line, and recovery removes it', async ($, on) => {
+  const seen = world(on, { flag: true })
+  seen.lost = true
+  seen.reply = (url) => { if (seen.lost && url.endsWith('/dispatch/sessions')) throw new Error('connection reset'); return undefined }
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => seen.urls.some((u) => u.endsWith('/dispatch/sessions')))
+  expect(seen.urls.some((u) => u.endsWith('/api/health'))).toBe(true)
+  let ui = await $.ui.mount(ABOVE)
+  expect(await reasonText(ui)).toBe(DOWN_LINE)
+  await ui.unmount()
+  seen.lost = false
+  seen.clock.advance(5000)
+  await settle(() => seen.statuses.length > 0)
+  ui = await $.ui.mount(ABOVE)
+  expect(await reasonText(ui)).toBe(undefined)
+  await ui.unmount()
+})
+
 test('reason line: registration answering that headless mode is off draws its line, and a later success removes it', async ($, on) => {
   const seen = world(on, { flag: true })
   seen.statusFor = (url) => (url.endsWith('/dispatch/sessions') && seen.off ? 404 : 200)

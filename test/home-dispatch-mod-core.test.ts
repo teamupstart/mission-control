@@ -142,6 +142,27 @@ test("a daemon that answers health but refuses the token or the registration cle
   }
 });
 
+test("daemon lost during registration (health answered): the daemon-down line shows, and recovery clears it", async () => {
+  const daemon = createFakeDaemon({});
+  const fake = createFakeModHost({ daemon });
+  let lost = true;
+  const fetchThrough = fake.host.fetch;
+  fake.host.fetch = async (path, init) => {
+    if (lost && path === "/dispatch/sessions") throw new Error("connection reset");
+    return fetchThrough(path, init);
+  };
+  const core = createModCore(fake.host, FACTS);
+  await core.start();
+  await core.tick();
+  assert.ok(daemon.requests.some((r) => r.path === "/api/health"), "health answered first");
+  assert.equal(core.phase(), "connecting");
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")]);
+  lost = false;
+  await core.tick();
+  assert.equal(core.phase(), "active");
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined]);
+});
+
 test("headless mode off: one visible line, cleared when the flag comes back, and again if it goes off mid-session", async () => {
   const { daemon, fake, core } = setup({ flag: false });
   await core.start();

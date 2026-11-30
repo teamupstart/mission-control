@@ -38,7 +38,7 @@ import { expect, test } from "../fixtures/test.ts";
  * which earns the row one poll interval of backoff before the worker's next review decision, so
  * the waits below allow for it.
  */
-test.use({ daemonEnv: { MISSION_INSPECTOR_POLL_MS: "5000", MISSION_PR_POLL_MS: "3600000" } });
+test.use({ daemonEnv: { OPENAI_API_KEY: "fixture", MISSION_INSPECTOR_POLL_MS: "5000", MISSION_PR_POLL_MS: "3600000" } });
 
 const PR_NUMBER = 77;
 const PR_URL = `https://github.com/owner/repo/pull/${PR_NUMBER}`;

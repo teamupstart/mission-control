@@ -38,12 +38,14 @@ export const DISPATCH_TOOL = "start_dispatch";
 export const DISPATCH_TOOL_ID = `mcp__${MOD_NAME}__${DISPATCH_TOOL}`;
 
 /**
- * Whether the launcher (the Start dialog offered as a session opens, spec 7.4) may run. Spike S10
- * passed on Claude Code 2.1.331, verified 2026-11-24 (the record is Commonroom thread
- * 120da5c2-ba3b-4402-b065-33fa40e90646, comment b44207be-570c-4ff9-b167-47a66c41c96b, and the
- * walkthrough in docs/plans/headless-mode-implementation/plan.md section 0.3): `$.ui.ask` opens
- * from `session.start`, before the first prompt, and a dismissed dialog rejects, so it is told
- * apart from an answer. The daemon still decides per
- * session (`offerLauncher`), and everything stays inert with the headless-mode flag off.
+ * Whether the launcher (the Start dialog offered as a session opens, spec 7.4) may run. Verified
+ * 2026-11-24 on Claude Code 2.1.331 (record: Commonroom thread 120da5c2-ba3b-4402-b065-33fa40e90646,
+ * comment b44207be-570c-4ff9-b167-47a66c41c96b; walkthrough in
+ * docs/plans/headless-mode-implementation/plan.md section 0.3). The merge gate is met by S11, which
+ * passed in full. S10 passed in part: `$.ui.ask` opens from `session.start` before the first prompt
+ * and a dismissed dialog rejects, so it is told apart from an answer, but the banner is not drawn
+ * above the open dialog (it appears when the dialog closes). The launcher uses the S10 path. The
+ * daemon still decides per session (`offerLauncher`), and everything stays inert with the
+ * headless-mode flag off.
  */
 export const LAUNCHER_ENABLED = true;

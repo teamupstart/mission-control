@@ -31,7 +31,7 @@ import type {
   WorkflowRunStatus,
   WorkflowVersion,
 } from "../src/shared/workflow.ts";
-import { WORKFLOW_RUN_STATUSES } from "../src/shared/workflow.ts";
+import { WORKFLOW_LIMITS, WORKFLOW_RUN_STATUSES } from "../src/shared/workflow.ts";
 import {
   manualWorkflowTriggerKey,
   manualWorkflowTriggerRequestId,
@@ -716,14 +716,17 @@ test("a run already at the repair ceiling is not offered a grant it cannot take"
   const move = runNextMove(detailFor({
     status: "blocked",
     phase: "round_limit",
-    round: 21,
-    maxRepairRounds: 20,
+    round: WORKFLOW_LIMITS.repairRoundsMax + 1,
+    maxRepairRounds: WORKFLOW_LIMITS.repairRoundsMax,
   }));
   assert.notEqual(move?.kind, "grant-rounds", "a button that can only answer 409");
 });
 
 test("a clean spent gate at the repair ceiling explains current truth instead of historical findings", () => {
-  const detail = spentInspectorDetail({ round: 21, maxRepairRounds: 20 });
+  const detail = spentInspectorDetail({
+    round: WORKFLOW_LIMITS.repairRoundsMax + 1,
+    maxRepairRounds: WORKFLOW_LIMITS.repairRoundsMax,
+  });
   assert.equal(runNextMove(detail), null);
   const reason = runNoMoveReason(detail);
   assert.match(reason?.cause ?? "", /Current Inspector reviewed the exact open pull-request head/);

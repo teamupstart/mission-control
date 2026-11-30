@@ -110,7 +110,7 @@ export const WORKFLOW_LIMITS = {
   eventPayloadBytes: 64_000,
   canvasCoordinateAbs: 100_000,
   repairRoundsMin: 1,
-  repairRoundsMax: 20,
+  repairRoundsMax: 40,
   feedbackFieldBytes: 4_000,
   feedbackPayloadBytes: 8_000,
   readinessOverrideReason: 2_000,
@@ -153,7 +153,7 @@ export const WORKFLOW_LIMITS = {
    * Derived from the round ceiling rather than written as a number, so the two cannot drift
    * apart if that ceiling ever moves.
    */
-  commandMaxRunsMax: 21,
+  commandMaxRunsMax: 41,
   checkCommandArgs: 32,
   checkCommandArg: 1_000,
   checkCommandLength: 4_000,

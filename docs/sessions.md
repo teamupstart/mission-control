@@ -2119,7 +2119,9 @@ Each reconciliation records one of five relationships:
 recommendation" names its deliverable only through the reply it answers. The reconciler sees
 that reply in a section of its own. It is found from your instruction in the conversation and
 reaches back to your previous message, up to 4,000 characters. A turn Mission Control typed,
-such as a Foreman packet, does not end the reply and is never quoted as part of it. A reply
+such as a Foreman packet, does not end the reply and is never quoted as part of it. In the
+conversation the reconciler reads, such a turn is labelled as automation, and one whose sender
+is unknown as unattributed, so only your own messages read as yours. A reply
 that is longer, or that is not wholly inside the conversation window the reconciler reads, is
 never quoted in part, because part of a reply cannot show that its recommendation is the only
 one: the reconciler is told the reply is not shown, and an approval of it stays **unclear**.

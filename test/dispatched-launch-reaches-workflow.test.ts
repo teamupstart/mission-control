@@ -1624,6 +1624,10 @@ for (const scenario of [
       assert.ok(answered);
       assert.ok(answered.includes(CAP_RECOMMENDATION) && answered.includes(COMPETING_RECOMMENDATION));
       assert.ok(!answered.includes(MISSION_PACKET), "Mission Control's turn is never quoted as the reply");
+      // Nor does the conversation present it as the human speaking.
+      const conversation = promptSection(classifications[before]!, "## Conversation")!.split("\n");
+      assert.ok(conversation.includes(`[automation: foreman] ${MISSION_PACKET}`));
+      assert.ok(!conversation.includes(`[user] ${MISSION_PACKET}`));
     } else if (outsideWindow) {
       // The approval is in view but its reply is not: the prompt says so in the reply's place,
       // and the obsolete recommendation still visible in the opening turns is not offered as one.

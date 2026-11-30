@@ -53,8 +53,9 @@ export const ORPHANED_WORKTREE_RECLAIM_FLAG_ID = "orphaned-worktree-reclaim" as 
 
 /**
  * Opt-in: Enable all (and so Alpha updates) never turns it on. The id moved from the retired
- * `local-inspector` so every stored choice, including an explicit on, was dropped on upgrade
- * and each operator turns it on again by hand. See `docs/feature-flags.md#opt-in-flags`.
+ * `local-inspector`, so every stored choice, including an explicit on, stops resolving at
+ * upgrade; the stored key itself is dropped on the next feature-flag write. Each operator turns
+ * it on again by hand. See `docs/feature-flags.md#opt-in-flags`.
  */
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
 export const SESSION_SETTINGS_FLAG_ID = "session-settings-mcp" as const;

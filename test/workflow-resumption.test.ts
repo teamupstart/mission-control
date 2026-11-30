@@ -2910,3 +2910,54 @@ test("a publication that fails after the block commits is retried without blocki
   delete (h.manager as unknown as { publishRun?: unknown }).publishRun;
   await h.manager.stop();
 });
+
+test("an evidence-preparation failure whose publication throws does not end the sweep", async () => {
+  const h = await personaFeedbackRun("prep-publish-fails", "v-prep-publish-fails", "auto");
+  const latest = h.store.latestSubmission(h.runId)!;
+  // A run the evidence-preparation recovery owns: blocked on a refused capture, with a pending
+  // automatic repair.
+  h.store.setRunState(h.runId, "blocked", "image_evidence_capture", {
+    error: "Evidence image changed after it was staged; register it again",
+    preparationRecovery: {
+      kind: "capture", submissionId: latest.id, attempts: 0, limit: 3,
+      state: "pending", retryAt: null, idleSince: null,
+    },
+  });
+  const manager = h.manager as unknown as {
+    resumeEvidencePreparation: (runId: string, now: number) => Promise<void>;
+    publishRun: (runId: string) => void;
+  };
+  const realPublish = manager.publishRun.bind(h.manager);
+  const published: string[] = [];
+  let failing = true;
+  manager.resumeEvidencePreparation = async (runId) => {
+    if (runId === h.runId) throw new Error("reservation row is locked");
+  };
+  manager.publishRun = (runId: string) => {
+    if (failing && runId === h.runId) throw new Error("summary read failed");
+    published.push(runId);
+    realPublish(runId);
+  };
+  // Resolves rather than rejecting: the throw no longer escapes the loop, so later runs are
+  // still visited on this tick.
+  const lines = await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "capture_error");
+  assert.ok(lines.some((line) => line.includes(`event=evidence_preparation_resumption_failed run=${h.runId}`)
+    && line.includes('message="reservation row is locked"')), lines.join("\n"));
+  assert.ok(lines.some((line) => line.includes(`event=resumption_publish_failed run=${h.runId}`)), lines.join("\n"));
+  assert.equal(
+    h.store.listEvents(h.runId).filter((event) => event.kind === "evidence_preparation_resumption_failed").length,
+    1,
+  );
+  // The next sweep retries the publication without recording the failure again.
+  failing = false;
+  await h.manager.sweepResumptions(SETTLED());
+  assert.ok(published.includes(h.runId), "the failed publication was not retried");
+  assert.equal(
+    h.store.listEvents(h.runId).filter((event) => event.kind === "evidence_preparation_resumption_failed").length,
+    1,
+  );
+  delete (h.manager as unknown as { resumeEvidencePreparation?: unknown }).resumeEvidencePreparation;
+  delete (h.manager as unknown as { publishRun?: unknown }).publishRun;
+  await h.manager.stop();
+});

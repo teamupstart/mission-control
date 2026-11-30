@@ -9575,17 +9575,30 @@ export class WorkflowManager {
           try {
             await this.resumeEvidencePreparation(run.id, now);
           } catch (error) {
-            const current = this.store.getRun(run.id);
-            const message = error instanceof Error ? error.message : String(error);
-            if (current?.status === "blocked" && current.currentPhase === run.currentPhase) {
-              this.store.setRunState(run.id, "blocked", "capture_error", {
-                error: `Evidence preparation recovery could not reserve its next attempt: ${message}`,
-              }, now);
-              this.store.appendEvent(run.id, "evidence_preparation_resumption_failed", { error: message }, now);
-              this.publishRun(run.id);
-            }
+            const message = resumptionFailureMessage(error);
             workflowLog("error", { event: "evidence_preparation_resumption_failed", run: run.id,
-              error: workflowErrorCode(error) });
+              error: workflowErrorCode(error), message });
+            // Recording the failure, like the other two branches, must never end the sweep:
+            // every run after this one would be skipped on every tick it kept failing.
+            let recorded = false;
+            try {
+              const current = this.store.getRun(run.id);
+              if (current?.status === "blocked" && current.currentPhase === run.currentPhase) {
+                this.store.setRunState(run.id, "blocked", "capture_error", {
+                  error: `Evidence preparation recovery could not reserve its next attempt: ${message}`,
+                }, now);
+                this.store.appendEvent(run.id, "evidence_preparation_resumption_failed", { error: message }, now);
+                recorded = true;
+              }
+            } catch (recordError) {
+              workflowLog("error", {
+                event: "resumption_failure_unrecorded",
+                run: run.id,
+                error: workflowErrorCode(recordError),
+                message: resumptionFailureMessage(recordError),
+              });
+            }
+            if (recorded) this.publishRunContained(run.id);
           }
           continue;
         }

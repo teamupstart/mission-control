@@ -191,15 +191,10 @@ test("with every safe name taken a launch still claims its task and proceeds, un
 test("with every name held but one finished task's, a launch reuses that exact name before going unnamed", async () => {
   const registry = new Registry();
   const tasks = new TaskManager(registry);
-  // The file shares one database, and earlier cases leave unfinished tasks holding names chosen
-  // from random task ids. Free a name none of them holds, or one of them can hold it outright.
-  const leftover = callSignClaims({ id: "probe" }, [], registry.listTasks());
-  const freed = AUTO_CALL_SIGN_DICTIONARY.find((name) => validateSpokenName(name, leftover).length === 0);
-  assert.ok(freed, "some dictionary name is free of every earlier case's task");
-  const held = AUTO_CALL_SIGN_DICTIONARY.filter((name) => name !== freed);
+  const [freed, ...held] = AUTO_CALL_SIGN_DICTIONARY;
   const roster = [
     ...held.map((name, i) => entry({ key: `resident:r${i}`, kind: "resident", name, isReferenceName: true })),
-    entry({ key: "task:finished", name: freed, taskId: "finished", state: "not-running" }),
+    entry({ key: "task:finished", name: freed!, taskId: "finished", state: "not-running" }),
   ];
   const dispatcher = new Dispatcher(registry, undefined, {
     // All other holders in this scenario are on its roster. Earlier tests share the database.

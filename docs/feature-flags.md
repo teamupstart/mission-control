@@ -52,11 +52,14 @@ off switch of its own. Its session policy is protected: a session can read it bu
 `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates both classes from read-only evidence
 whatever the flag says. See [Orphaned task checkouts](worktrees-and-checks.md#orphaned-task-checkouts).
 
-**Local Inspector** (`local-inspector`) exposes the pre-PR workflow stage, its Command tuning
-and the Local review setting in GitHub Inspector. It uses the repository workload independently
-of the Persona repository access preview. Turning the flag off hides its authoring controls
-and skips the stage when a saved workflow reaches it. See
-[Local Inspector Command](workflows.md#local-inspector-command-preview).
+**Local Inspector** (`local-inspector-opt-in`) exposes the pre-PR workflow stage, its Command
+tuning and the Local review setting in GitHub Inspector. It uses the repository workload
+independently of the Persona repository access preview. Turning the flag off hides its authoring
+controls and skips the stage when a saved workflow reaches it. It is an
+[opt-in flag](#opt-in-flags): only its own switch turns it on. Its id moved from
+`local-inspector`, now retired, so the upgrade that introduced it switched it off for every
+operator, including those on alpha and those who had switched it on, and each turns it on again
+by hand. See [Local Inspector Command](workflows.md#local-inspector-command-preview).
 
 ## Operator controls
 
@@ -85,7 +88,7 @@ sessions** with `request_session_control`; only a desktop click on the card's Ac
 Turning it off refuses new asks and withdraws every pending card at once, telling each waiting
 agent its ask ended without a decision. A grant already given is unaffected.
 
-**Enable all feature flags** opts in to current and future preview features while preserving
+**Enable all feature flags** opts in to current and future preview features, except opt-in flags, while preserving
 individual choices. If you previously switched anything off, enabling it asks: **Keep them
 off**, **Turn them on too**, or **Cancel**. Cancel and Escape write nothing. Turning the master
 off keeps individually enabled flags on. **Advanced** starts collapsed and contains features
@@ -93,7 +96,8 @@ that are on by default, with a count of those switched off. A filter matching on
 opens it. Settings search can toggle individual flags; the master result opens its panel.
 
 Switching on **Alpha updates** at the top of **Settings → Setup** also switches on
-Enable all, so an alpha operator gets every current and future preview feature by default. It is
+Enable all, so an alpha operator gets every current and future preview feature by default,
+except [opt-in flags](#opt-in-flags). It is
 the same write as the master switch without "Turn them on too": flags you switched off stay off.
 Switching alpha off changes no flag, and you can still switch Enable all or any flag off while
 on alpha. Alpha is saved first and stays on if that write fails, because the alpha
@@ -125,6 +129,8 @@ migration. `src/shared/feature-flags.ts` owns schemas and all resolution and int
 | default-on | either | none | on |
 | default-on | either | off | off |
 
+An opt-in preview (`optIn: true`) ignores Enable all: with no stored choice it resolves off.
+
 A stored choice wins over the stage and master switch. Setting one flag always stores its
 choice, even if it matches its default. On then off with the master off therefore leaves an
 explicit off, which a later master-on keeps. `explicitlyDisabledFeatureFlags` lists known
@@ -138,6 +144,14 @@ all makes new preview features come on by themselves.
 Unknown ids never enable a feature, but their stored choices survive writes, so downgrading
 and upgrading does not erase preferences. Retired ids are dropped on the next write and must
 never be reused. Otherwise an old choice could disable an unrelated new feature.
+
+### Opt-in flags
+
+Mark a preview `optIn: true` when it must stay off until each operator chooses it, even with
+Enable all or Alpha updates on. Its Settings row says so. To switch an existing flag off for
+everyone, including operators who had turned it on, give it a new id and append the old one to
+`RETIRED_FEATURE_FLAG_IDS`: the old stored choice no longer resolves, and the next write drops
+it. Local Inspector (`local-inspector` to `local-inspector-opt-in`) did both.
 
 ## Writes and live gates
 

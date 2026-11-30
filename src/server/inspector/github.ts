@@ -15,7 +15,7 @@ import type { OurThread } from "./verdict.ts";
 import type { PlannedComment } from "./verdict.ts";
 import type { ChecksState, MergeableState, ReviewDecision } from "@shared/shipping.ts";
 import type { InspectorComment } from "@shared/types.ts";
-import { scrubSecrets } from "./scrub.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { CHECK_CONTEXTS, rollUpChecks } from "../github/check-rollup.ts";
 
 // Everything that talks to GitHub, through the `gh` CLI.

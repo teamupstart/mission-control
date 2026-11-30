@@ -1,3 +1,4 @@
+import { ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
 import { LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
 import { getInspectorConfig, inspectorExecution } from "../inspector/config.ts";
@@ -1279,7 +1280,7 @@ export class WorkflowEngine {
         // A token limit is the provider's answer and stands whenever it arrives. Any other
         // failure of a call the host slept through is evidence about the host.
         hostSuspended = !!callResult.error
-          && callResult.providerFailure !== "token_exhausted"
+          && callResult.providerFailure !== "token_exhausted" && callResult.providerFailure !== "authentication"
           && mark !== undefined
           && this.hostSuspend.suspendedMsSince(mark) > 0;
         this.store.finishLlmCall(
@@ -1293,7 +1294,7 @@ export class WorkflowEngine {
               ? "persona_provider_retryable"
               : callResult.providerFailure === "token_exhausted"
                 ? "persona_token_exhausted"
-                : "persona_infrastructure"
+                : callResult.providerFailure === "authentication" ? "provider_authentication_required" : "persona_infrastructure"
             : callResult.parsed
               ? null
               : "persona_parse",
@@ -1307,7 +1308,7 @@ export class WorkflowEngine {
     const consumed = claimed.reviewInput ? this.store.personaOperationCorrectionCalls(claimed.reviewInput.operationId) : 0;
     let verdict: PersonaVerdict | null = null;
     let failure = "Persona review execution budget exhausted";
-    let providerFailure: "retryable" | "token_exhausted" | null = null;
+    let providerFailure: ProviderFailureKind | null = null;
     const priorRejection = claimed.reviewInput
       ? this.store.personaOperationRejectionBasis(claimed.reviewInput.operationId) : null;
     let violation = priorRejection === "parse" ? null : priorRejection;
@@ -1396,7 +1397,7 @@ export class WorkflowEngine {
         this.blockTokenExhaustion(claimed, run.id, failure);
         return;
       }
-      this.handleInfrastructureFailure(claimed, run.id, failure, !!claimed.reviewInput);
+      this.handleInfrastructureFailure(claimed, run.id, failure, providerFailure === "authentication" || !!claimed.reviewInput);
       return;
     }
     const latestRun = this.store.getRun(run.id);
@@ -1704,6 +1705,7 @@ export class WorkflowEngine {
           goal: context.data.primaryGoal.openingAsk ?? context.data.primaryGoal.refined ?? context.data.primaryGoal.rawPrompt,
           round: submission.round,
           previous: () => this.previousLocalInspectorReview(run.id, node.id, claimed.id),
+          model: inspectorExecution(inspector).model.id,
           compare: async () => this.store.getLocalInspectorComparison(submission.id)
             ?? this.store.freezeLocalInspectorComparison(submission.id, await resolveReviewComparison({
               repoRoot: binding.sessionRepoRoot ?? "", headSha: reviewHead,
@@ -1903,7 +1905,7 @@ export class WorkflowEngine {
       this.store.finishLlmCall(callId, "succeeded", Buffer.byteLength(raw), null, this.now());
       return raw;
     } catch (error) {
-      this.store.finishLlmCall(callId, "failed", 0, "inspector_review_unavailable", this.now());
+      this.store.finishLlmCall(callId, "failed", 0, error instanceof ProviderFailure && error.kind === "authentication" ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
       throw error;
     }
   }

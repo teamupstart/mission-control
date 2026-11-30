@@ -9,6 +9,8 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expect, test } from "../fixtures/test.ts";
 
+test.use({ daemonEnv: { OPENAI_API_KEY: "fixture", ANTHROPIC_API_KEY: "fixture" } });
+
 async function api<T>(daemon: DaemonHandle, path: string, data?: unknown, method = data === undefined ? "GET" : "POST"): Promise<T> {
   const response = await fetch(daemon.baseURL + path, {
     method, ...(data === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(data) }),
@@ -50,7 +52,7 @@ const inspectorGraph = {
 };
 
 const flag = (daemon: DaemonHandle, enabled: boolean) =>
-  api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector", enabled }, "PUT");
+  api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector-opt-in", enabled }, "PUT");
 const setting = "Review in the workflow before the pull request opens";
 const commandUrl = "/api/workflow-commands/inspector";
 
@@ -348,3 +350,55 @@ test("unresolved findings stop at the workflow repair limit with no push", async
   await expect.poll(async () => (await run.detail()).run.currentPhase).toBe("round_limit");
   await run.assertUnpublished();
 });
+
+test.describe("credential repair", () => {
+  test.use({ daemonEnv: { OPENAI_API_KEY: "" } });
+  test("a missing Codex login blocks before launching repository review", async ({ dashboard, daemon }) => {
+    const run = await start(dashboard, daemon);
+    await expect.poll(async () => (await run.detail()).run.status).toBe("blocked");
+    await dashboard.goto(daemon.baseURL + `/#/runs/${run.run.id}`);
+    const card = dashboard.getByRole("article").filter({ hasText: "Command · Local Inspector" });
+    await expect(card).toContainText("Sign in to Codex or configure OPENAI_API_KEY");
+    expect((await run.detail()).llmCalls.find(call => call.purpose === "inspector_review")?.errorCode)
+      .toBe("provider_authentication_required");
+    const { recovery } = (await run.detail()).summary;
+    expect(recovery.operations).toContain("retry");
+    expect(recovery.primary).toBeNull();
+    expect(recovery.triage).toBeNull();
+    await screenshot(card, "credential-repair");
+    expect(existsSync(join(daemon.home, "repository-provider-invoked"))).toBe(false);
+  });
+});
+
+for (const provider of ["claude", "codex"] as const) {
+  test(`${provider} login rejected after launch blocks for repair, then a transient retry restores primary retry`, async ({ dashboard, daemon }) => {
+    const run = await start(dashboard, daemon, { provider, marker: "E2E_INSPECTOR_REJECT_LOGIN" });
+    await expect.poll(async () => (await run.detail()).run.currentPhase).toBe("command_action_required");
+    const blocked = await run.detail();
+    const call = blocked.llmCalls.find(c => c.purpose === "inspector_review")!;
+    expect(call).toMatchObject({ runner: provider, state: "failed", errorCode: "provider_authentication_required" });
+    const workload = withDaemonDb(daemon, db => db.prepare(
+      "SELECT error_code FROM workflow_repository_workloads WHERE id=?",
+    ).get(call.id));
+    expect(workload?.error_code).toBe("provider_authentication_required");
+    const card = dashboard.getByRole("article").filter({ hasText: "Command · Local Inspector" });
+    await dashboard.goto(daemon.baseURL + "/#/runs/" + run.run.id);
+    await expect(card).toContainText(provider === "claude" ? "Not logged in" : "401 Unauthorized");
+    await expect(card).toContainText(provider === "claude" ? "Sign in to Claude" : "Sign in to Codex");
+    expect(readFileSync(join(daemon.home, "repository-provider-invoked"), "utf8")).toBe(provider);
+    expect(blocked.summary.recovery.operations).toContain("retry");
+    expect(blocked.summary.recovery.primary).toBeNull();
+    expect(blocked.summary.recovery.triage).toBeNull();
+    await screenshot(card, provider + "-post-launch-auth");
+
+    writeFileSync(join(daemon.home, "repository-login-repaired"), "ready");
+    await api(daemon, run.url + "/retry", { requestId: "fixture-retry-after-sign-in" });
+    await expect.poll(async () => (await run.detail()).summary.recovery.primary).toBe("retry");
+    const retried = await run.detail();
+    expect(retried.summary.recovery.triage).toBe("retry");
+    expect(retried.attempts.find(a => a.nodeId === "inspect" && a.attempt === 2)?.error)
+      .toContain("Service temporarily unavailable");
+    expect(retried.llmCalls.filter(c => c.purpose === "inspector_review").map(c => c.errorCode))
+      .toEqual(expect.arrayContaining(["provider_authentication_required", "inspector_review_unavailable"]));
+  });
+}

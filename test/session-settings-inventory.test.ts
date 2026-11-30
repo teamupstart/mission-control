@@ -167,7 +167,7 @@ test("the live owner catalog and explicit dispositions cover every indexed contr
     ["dispatch.launcher.prompt", "read-write"], ["ui.showToursOnStartup", "read-write"],
     ["foreman.autoApproveAccess", "protected"], ["harnesses.autoModeOnDispatch", "protected"],
     ["sessionSettings.access", "protected"], ["updates.alpha", "protected"], ["reports.muted", "protected"],
-    ["featureFlags.local-inspector", "protected"],
+    ["featureFlags.local-inspector-opt-in", "protected"],
     ["telemetry.user", "protected"], ["telemetry.product", "protected"], ["telemetry.identity", "protected"],
   ]) {
     assert.equal(catalog.find(setting => setting.key === key)?.access, access, key);

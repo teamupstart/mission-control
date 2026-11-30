@@ -24,8 +24,6 @@ function world(on, { flag, minModApi = 1 }) {
   // A token file, so every daemon call reads it through `$.fs.read` (a test can hold that read).
   mock.env(on, { MISSION_API_TOKEN_FILE: '/tmp/mission-token' })
   seen.clock = mock.clock(on)
-  // The host draws its own surface when the mod delegates a render to next(e).
-  on('ui.render', () => ({ type: 'Text', children: [''] }))
   // A test can hold the session id read (session start is then mid-way) and learn when it was entered.
   on('session.id', async () => { if (seen.holdSessionId) { seen.onSessionIdHeld?.(); await seen.holdSessionId } return { value: seen.ids?.shift() ?? 's1' } })
   // `onReadHeld` fires as a held token read is entered, so a test waits on that instead of a sleep.
@@ -832,4 +830,101 @@ test('the pane commands drive the drawn pane: check shows Tasks, inbox shows Nee
   expect(waiting(await drawn())).toBe(false)
   await open('mc-1')
   expect(waiting(await drawn())).toBe(true)
+})
+
+// ------------------------------------------------------------------ the launcher (spec 7.4, spike S10)
+// The Start dialog opens from `session.start` through the real hooks module as the registration answer
+// arrives, and a session that already has user turns is told to the daemon as a resume.
+
+const OFFERED = (n) => JSON.stringify({ ...JSON.parse(registration(1, n)), offerLauncher: true })
+
+test('the launcher: a fresh session asks Start from session.start, and a dismissed dialog files nothing', async ($, on) => {
+  const seen = dispatchWorld(on)
+  const posted = []
+  seen.reply = (url, body) => { if (url.endsWith('/dispatch/sessions')) { posted.push(body); return OFFERED(1) } if (url.endsWith('/dispatch/dispatch-options')) return JSON.stringify({ questions: [{ id: 'start', header: 'Start', question: 'What do you want to do?', options: [{ value: 'dispatch', label: 'Dispatch a task' }, { value: 'check-in', label: 'Check in on my tasks' }, { value: 'work-here', label: 'Work in this session' }] }] }); return undefined }
+  seen.asked = []
+  on('session.turns', () => ({ value: 0 }))
+  // The engine reads a dismissed dialog as a rejected ask.
+  on('tool.call', (_, e) => { if (e.tool !== 'AskUserQuestion') return undefined; seen.asked.push(e.questions[0].header); return { deny: 'dismissed' } })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => seen.asked.length > 0)
+  expect(seen.asked).toEqual(['Start'])
+  expect(posted[0].source).toBe('startup')
+  expect(posted[0].launcherDisabled).toBe(false)
+  expect(posted[0].beforeFirstPrompt).toBe(true)
+  expect((seen.bodies ?? []).some((b) => b.url.endsWith('/dispatch/drafts'))).toBe(false)
+})
+
+test('the launcher: a session with earlier user turns registers as a resume and is not offered the dialog', async ($, on) => {
+  const seen = dispatchWorld(on)
+  const posted = []
+  seen.reply = (url, body) => { if (url.endsWith('/dispatch/sessions')) { posted.push(body); return registration(1, 1) } return undefined }
+  seen.asked = []
+  on('session.turns', () => ({ value: 3 }))
+  on('tool.call', (_, e) => { if (e.tool === 'AskUserQuestion') { seen.asked.push(e.questions[0].header); return { deny: 'dismissed' } } return undefined })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => posted.length > 0)
+  expect(posted[0].source).toBe('resume')
+  expect(seen.asked).toEqual([])
+})
+
+const launcherAnswers = (on, seen, pick) => {
+  seen.asked = []
+  on('session.turns', () => ({ value: 0 }))
+  on('tool.call', (_, e) => {
+    if (e.tool !== 'AskUserQuestion') return undefined
+    const q = e.questions[0]
+    seen.asked.push(q.header)
+    return { result: { questions: e.questions, answers: { [q.question]: pick } }, text: 'answered' }
+  })
+}
+const START_PAGE = JSON.stringify({ questions: [{ id: 'start', header: 'Start', question: 'What do you want to do?', options: [{ value: 'dispatch', label: 'Dispatch a task' }, { value: 'check-in', label: 'Check in on my tasks' }, { value: 'work-here', label: 'Work in this session' }] }] })
+
+test('the launcher: Work in this session leaves the first prompt exactly as typed, and no second dialog opens', async ($, on) => {
+  const seen = dispatchWorld(on)
+  seen.reply = (url) => url.endsWith('/dispatch/sessions') ? OFFERED(1) : url.endsWith('/dispatch/dispatch-options') ? START_PAGE : undefined
+  launcherAnswers(on, seen, 'Work in this session')
+  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => seen.asked.length > 0)
+  expect(seen.asked).toEqual(['Start'])
+  const sent = await $.prompt.submit({ text: 'fix the flaky logging test', origin: { kind: 'composer' } })
+  expect(sent.text).toBe('fix the flaky logging test')
+  expect(JSON.stringify(sent.context ?? [])).not.toMatch(/start_dispatch/)
+  expect(seen.asked).toEqual(['Start'])
+})
+
+test('the launcher: a slash command typed first keeps the launcher closed, and reaches Claude unchanged', async ($, on) => {
+  const seen = dispatchWorld(on)
+  const posted = []
+  seen.reply = (url, body) => { if (url.endsWith('/dispatch/sessions')) { posted.push(body); return OFFERED(1) } return url.endsWith('/dispatch/dispatch-options') ? START_PAGE : undefined }
+  launcherAnswers(on, seen, 'Dispatch a task')
+  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
+  // Hold the start (as the earlier test does) so the slash command is typed before the registration is sent.
+  let release
+  const held = new Promise((resolve) => { seen.onSessionIdHeld = resolve })
+  seen.holdSessionId = new Promise((resolve) => { release = resolve })
+  const starting = $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await held
+  const sent = await $.prompt.submit({ text: '/help', origin: { kind: 'composer' } })
+  seen.holdSessionId = null
+  release()
+  await starting
+  await settle(() => posted.length > 0)
+  expect(sent.text).toBe('/help')
+  expect(posted[0].beforeFirstPrompt).toBe(false)
+  expect(seen.asked).toEqual([])
+})
+
+test('the launcher: a turn count that cannot be read registers as a resume and opens no dialog', async ($, on) => {
+  const seen = dispatchWorld(on)
+  const posted = []
+  seen.reply = (url, body) => { if (url.endsWith('/dispatch/sessions')) { posted.push(body); return registration(1, 1) } return undefined }
+  seen.asked = []
+  on('session.turns', () => { throw new Error('the transcript could not be read') })
+  on('tool.call', (_, e) => { if (e.tool === 'AskUserQuestion') { seen.asked.push(e.questions[0].header); return { deny: 'dismissed' } } return undefined })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => posted.length > 0)
+  expect(posted[0].source).toBe('resume')
+  expect(seen.asked).toEqual([])
 })

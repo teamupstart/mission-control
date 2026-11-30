@@ -54,7 +54,7 @@ export const graph: PublishedWorkflowGraph = {
 
 /** Local Inspector on, reviewing with Codex. */
 export function enableLocalInspector() {
-  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector", enabled: true });
+  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: true });
   setInspectorConfig({ enabled: true, localReview: true, runner: "codex", model: "gpt-5.6-sol" });
 }
 

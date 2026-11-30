@@ -6,7 +6,7 @@ import type { InspectorComment, InspectorMode, InspectorSeverity } from "@shared
 import { nullAsAbsent } from "../llm/json-schema.ts";
 import type { CommentableLines } from "./diff-lines.ts";
 import { BODY_ONLY_FINDINGS_MARKER, fingerprint, reviewHeader } from "./marker.ts";
-import { scrubSecrets } from "./scrub.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
 
 // What the reviewer is allowed to say, and what we actually do with it.
 //

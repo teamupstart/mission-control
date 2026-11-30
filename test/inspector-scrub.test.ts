@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scrubSecrets } from "../src/server/inspector/scrub.ts";
+import { scrubSecrets } from "../src/server/util/scrub-secrets.ts";
 
 // Leak-defence layer 5, and the one written on the assumption that the other four
 // failed.

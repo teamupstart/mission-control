@@ -1,5 +1,7 @@
 import { noteWorktreeUse } from "./worktrees/use-reservation.ts";
 import { explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
+import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
+import type { GoalRecentPrompt } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { INBOX_FLAG } from "@shared/inbox.ts";
@@ -908,6 +910,26 @@ function sameTelemetrySummary(
 /** Ten-second buckets, so a clock-derived age does not make every recompose a change. */
 function bucketedAge(ms: number | null): number | null {
   return ms === null ? null : Math.floor(ms / 10_000);
+}
+
+/**
+ * The recent-instruction record after one more capture. A Goal written before the record existed
+ * knows only its latest instruction, so that one is seeded and history is complete only after its
+ * capture instant; a Goal with nothing captured yet is complete from the start.
+ */
+function recentPromptHistory(
+  prev: SessionGoal | null,
+  next: GoalRecentPrompt,
+): { recentPrompts: GoalRecentPrompt[]; recentPromptsSince?: number } {
+  if (prev?.recentPrompts?.length || !prev || prev.promptRevision < 1) {
+    return withRecentPrompt(prev?.recentPrompts, prev?.recentPromptsSince, next);
+  }
+  const known = prev.prompt && prev.latestPromptAcceptedAt !== undefined
+    ? [{ revision: prev.promptRevision, digest: promptDigest(prev.prompt), acceptedAt: prev.latestPromptAcceptedAt }]
+    : [];
+  // Complete only AFTER the seeded instant: another revision captured in that same millisecond
+  // would be unrecorded, so captures at the instant itself count as unknown.
+  return withRecentPrompt(known, known[0]?.acceptedAt ?? next.acceptedAt, next);
 }
 
 /**
@@ -10739,7 +10761,7 @@ export class Registry extends EventEmitter {
    * own. It does when the words are byte-for-byte those of an automated delivery still pending
    * on the wait: the prompt then matches that nudge, and the person's turn would be used up as
    * Mission Control's. So every pending delivery of the same words records this send as
-   * contesting it (`contestedBy`), stored on the wait, which `useUpNudge` reads as the
+   * contesting it (`contestedBy`), stored on the wait, which `consumeNudge` reads as the
    * wake. The send is also remembered for a couple of minutes, for an automated delivery of the
    * same words claimed after it.
    *
@@ -11134,10 +11156,14 @@ export class Registry extends EventEmitter {
     return this.mergeGoal(id, {
       ...(releasesHandoff ? { handoffReleasedAt: now } : {}),
       latestPromptAcceptedAt: now,
+      ...recentPromptHistory(prev, { revision, digest: promptDigest(raw), acceptedAt: now }),
       prompt: raw,
       focus: goalLine(raw),
       relationship: null,
       rationale: null,
+      // The verdict this clears was the only thing the policy described.
+      contextPolicy: null,
+      contextPending: null,
       promptRevision: revision,
       ...(unclearHead ? { resolvedPromptRevision: unclearHead.revision - 1 } : {}),
       pendingPrompts: [
@@ -11195,8 +11221,17 @@ export class Registry extends EventEmitter {
     return this.mergeGoal(id, patch, now);
   }
 
-  /** The refiner's successful classification, still under its synchronous revision guard. */
-  resolveGoal(id: string, patch: SetGoal, instruction: string, now = Date.now()): SessionGoal | null {
+  /**
+   * The refiner's successful classification, still under its synchronous revision guard.
+   * `contextPolicy` records which goal-context policy produced the verdict; it is not part of
+   * `SetGoal`, so no other writer can claim a verdict saw context it did not.
+   */
+  resolveGoal(
+    id: string,
+    patch: SetGoal & { contextPolicy?: number; contextPending?: true | null },
+    instruction: string,
+    now = Date.now(),
+  ): SessionGoal | null {
     const session = this.sessions.get(id);
     if (!session) return null;
     // An `unclear` verdict while newer instructions already wait is this instruction's last
@@ -11224,7 +11259,12 @@ export class Registry extends EventEmitter {
           rationale: (patch.rationale ?? "").slice(0, WORKFLOW_STEERING_LIMITS.rationale), timestamp: now }
       : undefined;
     const goal = this.getGoal(id);
-    const acceptedAt = goal?.pendingPrompts.find((p) => p.revision === revision)?.acceptedAt;
+    const queued = goal?.pendingPrompts.find((p) => p.revision === revision);
+    // A reconsidered verdict has no queue entry: its instruction is the latest accepted one,
+    // so the latest capture time is that instruction's own.
+    const acceptedAt = queued
+      ? queued.acceptedAt
+      : revision !== undefined && revision === goal?.promptRevision ? goal.latestPromptAcceptedAt : undefined;
     // Legacy prompts may lack a capture time. Keep the prior
     // deliverable cutoff rather than treating the later model write as a new instruction.
     return this.mergeGoal(id, patch, now, steering, acceptedAt ?? goal?.deliverableUpdatedAt ?? goal?.updatedAt);
@@ -11306,7 +11346,15 @@ export class Registry extends EventEmitter {
   /** Opening provenance is private to accepted-prompt capture, not part of SetGoal. */
   private mergeGoal(
     id: string,
-    patch: SetGoal & { openingPrompt?: string; handoffReleasedAt?: number; latestPromptAcceptedAt?: number },
+    patch: SetGoal & {
+      openingPrompt?: string;
+      handoffReleasedAt?: number;
+      latestPromptAcceptedAt?: number;
+      contextPolicy?: number | null;
+      contextPending?: true | null;
+      recentPrompts?: GoalRecentPrompt[];
+      recentPromptsSince?: number;
+    },
     now: number,
     steering?: WorkflowSteeringNote | WorkflowSteeringNote[],
     acceptedAt = now,
@@ -11321,6 +11369,10 @@ export class Registry extends EventEmitter {
     const handoffReleasedAt = patch.handoffReleasedAt ?? prev?.handoffReleasedAt;
     const latestPromptAcceptedAt = patch.latestPromptAcceptedAt
       ?? (patch.prompt === undefined || patch.prompt === prev?.prompt ? prev?.latestPromptAcceptedAt : undefined);
+    const contextPolicy = patch.contextPolicy !== undefined ? patch.contextPolicy : prev?.contextPolicy;
+    const contextPending = patch.contextPending !== undefined ? patch.contextPending : prev?.contextPending;
+    const recentPrompts = patch.recentPrompts ?? prev?.recentPrompts;
+    const recentPromptsSince = patch.recentPrompts ? patch.recentPromptsSince : prev?.recentPromptsSince;
     const deliverableChanged = objective !== (prev?.objective ?? null)
       && withoutHandoffRestrictions(objective ?? "") !== withoutHandoffRestrictions(prev?.objective ?? "");
     const next: SessionGoal = {
@@ -11350,6 +11402,10 @@ export class Registry extends EventEmitter {
           : prev?.pendingPrompts ?? [],
       ...(handoffReleasedAt === undefined ? {} : { handoffReleasedAt }),
       ...(latestPromptAcceptedAt === undefined ? {} : { latestPromptAcceptedAt }),
+      ...(contextPolicy === undefined || contextPolicy === null ? {} : { contextPolicy }),
+      ...(contextPending ? { contextPending: true as const } : {}),
+      ...(recentPrompts?.length ? { recentPrompts } : {}),
+      ...(recentPromptsSince === undefined ? {} : { recentPromptsSince }),
       deliverableUpdatedAt: deliverableChanged ? acceptedAt : prev?.deliverableUpdatedAt ?? prev?.updatedAt ?? now,
       updatedAt: changed ? now : prev?.updatedAt ?? now,
     };

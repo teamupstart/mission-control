@@ -164,3 +164,26 @@ test("a malformed pinned policy cannot fall back to a matching built-in policy",
   assert.deepEqual(summary.recovery?.operations, ["cancel"]);
   assert.equal(summary.recovery?.primary, null);
 });
+
+test("retry follows the current blocked node when another node still has an authentication error", () => {
+  clearWorkflowTables(db);
+  seedVersion();
+  const store = new WorkflowStore(db);
+  seedRun(store, "Credential recovery");
+  store.setSubmissionState("sub", "failed", 3);
+  for (const [node, errorCode] of [
+    ["review", "provider_authentication_required"],
+    ["inspect", "inspector_review_unavailable"],
+  ] as const) {
+    store.insertAttempt({ id: node, nodeId: node, submissionId: "sub", attempt: 1, state: "error",
+      persona: null, inputFingerprint: "fixture", now: 4 });
+    store.insertLlmCall({ id: node, runId: "run", submissionId: "sub", nodeAttemptId: node,
+      purpose: node === "inspect" ? "inspector_review" : "persona_review", runner: "codex", model: "fixture",
+      attempt: 1, state: "failed", startedAt: 4, finishedAt: 5, durationMs: 1, inputBytes: 1,
+      outputBytes: 0, costUsd: null, errorCode });
+  }
+  store.setRunState("run", "blocked", "infrastructure_error", { nodeId: "review", attempts: 1, error: "Sign in" }, 5);
+  assert.equal(store.runSummary("run")!.recovery?.primary, null);
+  store.setRunState("run", "blocked", "command_action_required", { nodeId: "inspect", attempts: 1, error: "Transient" }, 6);
+  assert.equal(store.runSummary("run")!.recovery?.primary, "retry");
+});

@@ -51,7 +51,13 @@ export const SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID = "seven-day-worktree-cleanup" a
  */
 export const ORPHANED_WORKTREE_RECLAIM_FLAG_ID = "orphaned-worktree-reclaim" as const;
 
-export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector" as const;
+/**
+ * Opt-in: Enable all (and so Alpha updates) never turns it on. The id moved from the retired
+ * `local-inspector`, so every stored choice, including an explicit on, stops resolving at
+ * upgrade; the stored key itself is dropped on the next feature-flag write. Each operator turns
+ * it on again by hand. See `docs/feature-flags.md#opt-in-flags`.
+ */
+export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
 export const SESSION_SETTINGS_FLAG_ID = "session-settings-mcp" as const;
 
 /**
@@ -76,6 +82,7 @@ export const FEATURE_FLAGS = [
     label: "Local Inspector",
     description: "Review the submitted checkout in a workflow before opening a pull request.",
     stage: "preview",
+    optIn: true,
     sessionSetting: "Controls whether the workflow can review the submitted checkout before publication.",
     keywords: ["workflow", "inspector", "review", "repository"],
   },
@@ -362,4 +369,4 @@ export const FEATURE_FLAGS = [
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 
 /** Append-only. Never reuse an id: an old stored choice could gate an unrelated feature. */
-export const RETIRED_FEATURE_FLAG_IDS = ["codex-resident-native-mcp"] as const;
+export const RETIRED_FEATURE_FLAG_IDS = ["codex-resident-native-mcp", "local-inspector"] as const;

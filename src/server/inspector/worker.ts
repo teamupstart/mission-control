@@ -38,7 +38,7 @@ import type {
 } from "@shared/types.ts";
 import type { PipelineRun } from "@shared/pipeline.ts";
 import type { InspectorConfig } from "@shared/protocol.ts";
-import { getInspectorConfig, inspectorExecution } from "./config.ts";
+import { getInspectorConfig, inspectorExecution, inspectorModel } from "./config.ts";
 import { readBrief } from "./brief.ts";
 import { changedPaths, commentableLines } from "./diff-lines.ts";
 import { buildReplyPrompt, promptedOpenRows } from "./prompt.ts";
@@ -49,10 +49,10 @@ import {
   parseMarker,
   reviewHeader,
 } from "./marker.ts";
-import { scrubSecrets } from "./scrub.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { maybeMerge } from "../shipping/merge.ts";
 import { reviewBaseChanged } from "@shared/shipping.ts";
-import { activeStackGitHub, useStackGitHub, type StackGitHub } from "../stacking/github.ts";
+import { activeStackGitHub, replaceStackGitHub, type StackGitHub } from "../stacking/github.ts";
 import { adoptStackLineage, correctStackBase, refreshStackRelease, reviewedStackBase } from "../stacking/lineage.ts";
 import { observeClosedStackChildren, observeStackLifecycle, type StackLifecycleContext } from "../stacking/state.ts";
 import { InspectorReplySchema, planReview } from "./verdict.ts";
@@ -159,7 +159,6 @@ export const TIMEOUT_MS = Number(envVar("INSPECTOR_TIMEOUT_MS") ?? 1_200_000);
  */
 export const REPLY_TIMEOUT_MS = Number(envVar("INSPECTOR_REPLY_TIMEOUT_MS") ?? 300_000);
 export { resolveMaxDiffBytes } from "./review-core.ts";
-const MAX_DIFF_BYTES = resolveMaxDiffBytes();
 /**
  * Replies we will write in one thread before we stop.
  *
@@ -316,8 +315,8 @@ export const DENY_SETTINGS = JSON.stringify({
  * supplies credentials and the reviewer's read scope, never the identity of the PR.
  */
 /** The GitHub seam stacking reads through. Replaced only by tests. */
-export function useInspectorStackGitHub(github: StackGitHub): () => void {
-  return useStackGitHub(github);
+export function replaceInspectorStackGitHub(github: StackGitHub): () => void {
+  return replaceStackGitHub(github);
 }
 
 /**
@@ -325,7 +324,7 @@ export function useInspectorStackGitHub(github: StackGitHub): () => void {
  * Inspector starts; a test sets its own. Without one, no lifecycle observation runs.
  */
 let stackLifecycle: StackLifecycleContext | null = null;
-export function useInspectorStackLifecycle(context: StackLifecycleContext | null): () => void {
+export function replaceInspectorStackLifecycle(context: StackLifecycleContext | null): () => void {
   const previous = stackLifecycle;
   stackLifecycle = context;
   return () => {
@@ -582,9 +581,10 @@ function threadsAwaitingUs(
  */
 type TickDiff = () => Promise<GhResult<{ diff: string; truncated: boolean }>>;
 
-function diffOncePerTick(dir: string, pr: InspectorPr): TickDiff {
+function diffOncePerTick(dir: string, pr: InspectorPr, cfg: InspectorConfig): TickDiff {
   let fetched: ReturnType<TickDiff> | null = null;
-  return () => (fetched ??= fetchDiff(dir, pr.owner, pr.repo, pr.number, MAX_DIFF_BYTES));
+  // The cap follows the model this tick's review and replies run on, read when the diff is.
+  return () => (fetched ??= fetchDiff(dir, pr.owner, pr.repo, pr.number, resolveMaxDiffBytes(inspectorModel(cfg).id)));
 }
 
 /**
@@ -795,7 +795,7 @@ async function processPr(
       return null;
     })
     : null;
-  const readDiff = diffOncePerTick(dir, pr);
+  const readDiff = diffOncePerTick(dir, pr, cfg);
   let acted = false;
   const resolvedThreadIds = new Set<string>();
 
@@ -1687,7 +1687,7 @@ export function startInspector(registry: Registry, options: InspectorStartOption
   // insert. Gating it would mean a user who opens pull requests first and turns the
   // Inspector on afterwards can never review any of them, because the proof they were
   // ours went by while nobody was listening and cannot be recovered.
-  useInspectorStackLifecycle(registry);
+  replaceInspectorStackLifecycle(registry);
   const offPrOpened = registry.onPrOpened((e: PrOpened) => {
     const adopted = adoptOpenedPr(registry, e, Date.now());
     // Refresh NOW rather than waiting for the next tick. The chip is how anyone knows the

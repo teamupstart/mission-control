@@ -1,4 +1,4 @@
-import { claudeProviderFailure } from "../../llm/provider-failure.ts";
+import { claudeProviderFailure, ProviderFailure } from "../../llm/provider-failure.ts";
 import { runWithProviderEvents } from "../../llm/codex-sdk.ts";
 import { execFile } from "node:child_process";
 import { z } from "zod";
@@ -39,6 +39,17 @@ export class RepositoryCapabilityError extends Error {
     super(reason);
   }
 }
+/** The worker and the in-process executor report the same bounded, scrubbed failure. */
+export function repositoryProviderError(error: unknown): Extract<PersonaWorkloadResult, {status: "failed"}> {
+  if (error instanceof RepositoryCapabilityError) {
+    return { status: "failed", code: "capability_mismatch", capabilityReason: error.reason };
+  }
+  const failure = error instanceof ProviderFailure ? error : new ProviderFailure(
+    error instanceof Error ? error.message : "Repository provider worker failed");
+  return { status: "failed", code: failure.kind === "authentication" ? "provider_authentication_required" : "provider_unavailable", diagnostic: failure.message,
+    ...(error instanceof ProviderFailure || failure.kind === "authentication" ? { providerFailure: failure.kind } : {}) };
+}
+
 export const REPOSITORY_TOOL_NAMES = REPOSITORY_OPERATION_IDS.map(
   (name) => `mcp__repository__${name}`,
 );

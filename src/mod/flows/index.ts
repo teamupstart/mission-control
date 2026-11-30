@@ -1,4 +1,4 @@
-export { runDispatchCommand, runLauncher } from "./command.ts";
+export { launcherStarter, runDispatchCommand, runLauncher } from "./command.ts";
 export { runDispatchFlow } from "./dispatch.ts";
 export {
   START_DISPATCH_DESCRIPTION,

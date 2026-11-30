@@ -345,7 +345,8 @@ let db: DatabaseSync | undefined;
 // 67: preserve additional SDK checkout grants across driver and daemon lifetimes.
 // 68: missing variable names for one terminal launch, bound to its discovered process.
 // 69: pin a terminal dispatch's recovery receipt on its task before backend submission.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 69;
+// 70: record the goal-context policy, pending reply recheck and recent instruction provenance.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 70;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -120,6 +121,7 @@ function worktrees(
   claim: WorktreeClaim | null,
   runClaimStep: WorktreeManagerDeps["runClaimStep"],
   enabled = true,
+  extra: Partial<WorktreeManagerDeps> = {},
 ): WorktreeManager {
   return new WorktreeManager(db, {
     occupancy: emptyOccupancy,
@@ -127,6 +129,7 @@ function worktrees(
     claimEnvironment: async (names) =>
       buildClaimEnvironment({ names, daemonEnv: process.env, daemonToken: "daemon-token", loginShell: {} }),
     runClaimStep,
+    ...extra,
   });
 }
 
@@ -1139,6 +1142,83 @@ test("a failed contamination scan blocks the check lease and preserves the slot"
   } finally {
     // Undo only the test's injected metadata fault, never a production cleanup step.
     writeFileSync(join(path, ".git"), gitPointer);
+  }
+});
+
+test("reused check slots keep Go that installed Node packages ship, and quarantine Go edited or added beside it", async () => {
+  const { clone, origin } = repository("mission-check-node-go-");
+  writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
+  writeFileSync(join(origin, "main.go"), "package main\nfunc main() {}\n");
+  gitIn(origin, "add", "-A");
+  gitIn(origin, "commit", "-qm", "Node package Go fixture");
+  gitIn(clone, "fetch", "-q", "origin");
+  gitIn(clone, "reset", "-q", "--hard", "origin/main");
+  const sha = gitIn(clone, "rev-parse", "HEAD");
+  // The installed files a clean slot held when two reviews quarantined it (issue #1837), with
+  // stand-in tarball bytes pinned the way the built-in list pins the real ones.
+  const packages = [
+    { name: "aws-cdk", version: "2.1149.0", files: [
+      "lib/init-templates/app/go/%name%.template.go", "lib/init-templates/sample-app/go/%name%_test.template.go"] },
+    { name: "flatted", version: "3.4.4", files: ["golang/pkg/flatted/flatted.go"] },
+  ];
+  const bytesOf = (inner: string) => `package shipped // ${inner}\n`;
+  const shippedDependencyGo = packages.map(({ name, version, files }) => ({ name, version,
+    files: Object.fromEntries(files.map((inner) => [inner, createHash("sha256").update(bytesOf(inner)).digest("hex")])) }));
+  const shipped = packages.flatMap(({ name, files }) => files.map((inner) => ({ relative: `node_modules/${name}/${inner}`, inner })));
+  const fake = steps(() => ok);
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, { shippedDependencyGo });
+  const first = await manager.acquire({ repositoryPath: clone, baseSha: sha,
+    owner: { kind: "task", key: "prior-task" } });
+  assert.equal(first.outcome, "acquired");
+  if (first.outcome !== "acquired") return;
+  const path = first.lease.path;
+  for (const { name, version } of packages) {
+    mkdirSync(join(path, "node_modules", name), { recursive: true });
+    writeFileSync(join(path, "node_modules", name, "package.json"), JSON.stringify({ name, version }));
+  }
+  for (const { relative, inner } of shipped) {
+    mkdirSync(join(path, relative, ".."), { recursive: true });
+    writeFileSync(join(path, relative), bytesOf(inner));
+  }
+  assert.equal((await manager.release(first.lease)).outcome, "released");
+  assert.equal(gitIn(path, "status", "--porcelain"), "");
+
+  const leases = checkLeases(manager);
+  const runtime = new CheckRuntime(leases, { leaseStore: leaseRows, timeoutMs: 30_000 });
+  const command = [process.execPath, "-e", "console.log(process.cwd())"];
+  const request = { slot: "lint" as const, repoRoot: clone, headSha: sha, workingSubpath: "", command };
+  // Repeated attempts reuse the same healthy slot instead of quarantining one each time.
+  for (let round = 0; round < 2; round++) {
+    const result = await runtime.executorFor(attempt())(request);
+    assert.equal(result.kind, "exited", JSON.stringify(result));
+    if (result.kind !== "exited") return;
+    assert.equal(result.exitCode, 0);
+    assert.equal(realpathSync(result.output.trim()), realpathSync(path), "the check ran in the reused slot");
+    assert.notEqual(db.prepare("SELECT state FROM worktree_slots WHERE path = ?").get(path)?.state, "quarantined");
+  }
+  assert.equal(manager.store.slots().filter((slot) => slot.state === "quarantined").length, 0);
+  for (const { relative, inner } of shipped) assert.equal(readFileSync(join(path, relative), "utf8"), bytesOf(inner));
+
+  // A task overwrites a dependency's own shipped source and leaves a diagnostic beside it.
+  // node_modules is ignored, so Git stays clean; neither file is what the package ships.
+  const edited = "node_modules/flatted/golang/pkg/flatted/flatted.go";
+  const stray = "node_modules/flatted/golang/pkg/flatted/diagnostic.go";
+  writeFileSync(join(path, edited), "package flatted\n// leftover edit\n");
+  writeFileSync(join(path, stray), "package broken\n");
+  assert.equal(gitIn(path, "status", "--porcelain"), "");
+  const contaminated = await runtime.executorFor(attempt())(request);
+  assert.equal(contaminated.kind, "infrastructure", JSON.stringify(contaminated));
+  if (contaminated.kind !== "infrastructure") return;
+  assert.equal(contaminated.started, false);
+  assert.match(contaminated.reason, /2 ignored Go source file\(s\)/);
+  assert.ok(contaminated.reason.includes(JSON.stringify(edited)), contaminated.reason);
+  assert.ok(contaminated.reason.includes(JSON.stringify(stray)), contaminated.reason);
+  assert.match(contaminated.reason, /2 more shipped by installed Node packages were not counted/);
+  assert.equal(db.prepare("SELECT state FROM worktree_slots WHERE path = ?").get(path)?.state, "quarantined");
+  assert.equal(readFileSync(join(path, edited), "utf8"), "package flatted\n// leftover edit\n");
+  assert.equal(readFileSync(join(path, stray), "utf8"), "package broken\n");
+  for (const { relative, inner } of shipped.filter((file) => file.relative !== edited)) {
+    assert.equal(readFileSync(join(path, relative), "utf8"), bytesOf(inner));
   }
 });
 

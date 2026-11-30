@@ -46,7 +46,7 @@ import {
   type CloneTree,
 } from "./seed.ts";
 import { resolveWorktreePolicy, type WorktreePolicy } from "./config.ts";
-import { inspectPooledCheckInputs } from "./check-inputs.ts";
+import { inspectPooledCheckInputs, type ShippedNodePackageGo } from "./check-inputs.ts";
 import {
   NativeWorktreeGit,
   type GitResult,
@@ -232,6 +232,11 @@ export interface WorktreeManagerDeps {
   afterSeedRename?: (path: string) => Promise<void> | void;
   /** How a seed renames into its target. The real `rename` unless a test injects EXDEV. */
   seedRename?: (from: string, to: string) => Promise<void>;
+  /**
+   * The pinned shipped Go files a check slot's contamination scan exempts. The built-in list
+   * unless a test pins its own fixture bytes.
+   */
+  shippedDependencyGo?: readonly ShippedNodePackageGo[];
 }
 
 const DEFAULT_DEPS: WorktreeManagerDeps = {
@@ -1116,7 +1121,7 @@ export class WorktreeManager {
           const entered = await this.enteredSinceReservation(reservation, "reset");
           if (entered) return { outcome: "outcomeUnknown", reason: entered };
           if (input.owner.kind === "check") {
-            const inputs = await inspectPooledCheckInputs(reservation.path);
+            const inputs = await inspectPooledCheckInputs(reservation.path, this.deps.shippedDependencyGo);
             if (!inputs.ok) {
               this.quarantine(reservation, inputs.category, inputs.reason);
               // A reserved slot is accounted for in quarantine, never silently handed back

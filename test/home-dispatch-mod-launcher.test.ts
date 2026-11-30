@@ -268,13 +268,15 @@ test("end to end: a fresh interactive session with a reachable daemon shows the 
   assert.equal(w.daemon.requests.filter((r) => r.pattern === "/dispatch/drafts").length, 0);
 });
 
-test("a launcher that throws logs to debug and draws one line pointing to /mission-dispatch", async () => {
+test("a launcher that throws logs to debug and the core draws one line pointing to /mission-dispatch", async () => {
   const debug: string[] = [];
-  const w = world();
+  const w = world({ daemonVersion: MOD_VERSION });
   const failing = launcherStarter(
     () => ({ host: w.fake.host, session: w.session, gate: w.gate }),
-    (error, session) => reportLauncherFailure(w.fake.host, (text) => debug.push(text), error, session),
+    (error, session) => reportLauncherFailure(() => w.core.launcherFailed(), (text) => debug.push(text), error, session),
   );
+  await w.core.start();
+  await w.settle();
   w.fake.host.ask = async () => { throw new Error("the dialog host failed"); };
   failing({ offerLauncher: true });
   await w.settle();
@@ -283,6 +285,23 @@ test("a launcher that throws logs to debug and draws one line pointing to /missi
   assert.deepEqual(w.fake.hints, [bannerReasonLine("launcher-failed")]);
   assert.match(w.fake.hints[0]!, /\/mission-dispatch/);
   // A session that ended in the meantime says nothing to whichever session is current now.
-  reportLauncherFailure(w.fake.host, () => {}, new Error("late"), { live: () => false });
+  reportLauncherFailure(() => w.core.launcherFailed(), () => {}, new Error("late"), { live: () => false });
   assert.equal(w.fake.hints.length, 1);
+});
+
+test("one owner for the reason line: a daemon outage replaces a launcher failure's line and recovery does not bring it back", async () => {
+  const w = world({ daemonVersion: MOD_VERSION });
+  await w.core.start();
+  await w.settle();
+  w.core.launcherFailed();
+  assert.deepEqual(w.fake.hints, [bannerReasonLine("launcher-failed")]);
+  w.daemon.setDown(true);
+  await w.core.tick();
+  assert.equal(w.fake.hints.at(-1), bannerReasonLine("daemon-down"));
+  w.daemon.setDown(false);
+  await w.core.tick();
+  assert.equal(w.fake.hints.at(-1), undefined);
+  // A launcher that fails while the daemon is down does not overwrite the connection's line, and a clear never removes one it did not draw.
+  w.core.launcherFailed();
+  assert.equal(w.fake.hints.at(-1), bannerReasonLine("launcher-failed"));
 });

@@ -123,41 +123,40 @@ test("a daemon that returns but turns this mod away clears the daemon-down line 
   assert.equal(fake.activeClocks(), 0);
 });
 
-test("a daemon that answers health but refuses the token or the registration clears the stale reason line", async () => {
-  for (const reply of [{ status: 401, body: { error: "bad token" } }, { status: 500, body: { error: "boom" } }]) {
-    let refuse = false;
-    const daemon = createFakeDaemon({
-      routes: { "POST /dispatch/sessions": () => (refuse ? reply : { body: CANNED_REGISTRATION }) },
-    });
-    const fake = createFakeModHost({ daemon });
-    const core = createModCore(fake.host, FACTS);
-    daemon.setDown(true);
-    await core.start();
-    assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")]);
-    refuse = true;
-    daemon.setDown(false);
-    await core.tick();
-    assert.equal(core.phase(), "connecting", String(reply.status));
-    assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined], String(reply.status));
-  }
+test("a daemon that answers health but refuses the token clears the stale reason line (the token notice names the cause)", async () => {
+  let refuse = false;
+  const daemon = createFakeDaemon({
+    routes: { "POST /dispatch/sessions": () => (refuse ? { status: 401, body: { error: "bad token" } } : { body: CANNED_REGISTRATION }) },
+  });
+  const fake = createFakeModHost({ daemon });
+  const core = createModCore(fake.host, FACTS);
+  daemon.setDown(true);
+  await core.start();
+  refuse = true;
+  daemon.setDown(false);
+  await core.tick();
+  assert.equal(core.phase(), "connecting");
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined]);
+  assert.match(fake.notices.at(-1)!, /mctl doctor/);
 });
 
-test("daemon lost during registration (health answered): the daemon-down line shows, and recovery clears it", async () => {
-  const daemon = createFakeDaemon({});
+test("a transient registration failure (500) keeps the reason line until a registration succeeds", async () => {
+  let failing = false;
+  const daemon = createFakeDaemon({
+    routes: { "POST /dispatch/sessions": () => (failing ? { status: 500, body: { error: "boom" } } : { body: CANNED_REGISTRATION }) },
+  });
   const fake = createFakeModHost({ daemon });
-  let lost = true;
-  const fetchThrough = fake.host.fetch;
-  fake.host.fetch = async (path, init) => {
-    if (lost && path === "/dispatch/sessions") throw new Error("connection reset");
-    return fetchThrough(path, init);
-  };
   const core = createModCore(fake.host, FACTS);
+  daemon.setDown(true);
   await core.start();
-  await core.tick();
-  assert.ok(daemon.requests.some((r) => r.path === "/api/health"), "health answered first");
-  assert.equal(core.phase(), "connecting");
   assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")]);
-  lost = false;
+  failing = true;
+  daemon.setDown(false);
+  await core.tick();
+  await core.tick();
+  assert.equal(core.phase(), "connecting");
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")], "still visible: nothing has recovered yet");
+  failing = false;
   await core.tick();
   assert.equal(core.phase(), "active");
   assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined]);

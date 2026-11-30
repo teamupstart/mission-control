@@ -50,6 +50,8 @@ export interface ModCore {
   promptSubmitted: () => void;
   /** Opens the pane on Needs you with focus: the band's `1` button, `/mission-dispatch inbox`. */
   openNeedsYou: () => Promise<void>;
+  /** The launcher threw (7.4): draws the one line pointing to /mission-dispatch, unless the connection's own line is up. */
+  launcherFailed: () => void;
   phase: () => CorePhase;
   /** The inbox the last successful poll read. */
   inbox: () => HomeDispatchInbox | null;
@@ -74,8 +76,14 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
   let beforeFirstPrompt = true;
   let launcherRun = false;
   let noticed: "token" | null = null;
-  /** The reason line this core drew (7.21), so it clears only its own line and never a launcher failure's. */
-  let reason: BannerReason | null = null;
+  /**
+   * The one owner of the reason line (7.21). Two independent causes feed it: the connection (`daemon-down`,
+   * `headless-off`) and a launcher that threw. The line drawn is the connection's when there is one, since a
+   * daemon that is gone makes the launcher's failure moot, otherwise the launcher's; nothing else writes `hint`.
+   */
+  let connectionReason: BannerReason | null = null;
+  let launcherFailure = false;
+  let drawnReason: BannerReason | null = null;
   let busy = false;
   /** Set by `stop()`: work already in flight finishes without touching the display or the pane. */
   let stopped = false;
@@ -88,10 +96,15 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
   };
 
   /** One visible line above the prompt (7.21), drawn once per cause; `null` takes back the line this core drew. */
-  const showReason = (next: BannerReason | null): void => {
-    if (reason === next) return;
-    reason = next;
+  const drawReason = (): void => {
+    const next = connectionReason ?? (launcherFailure ? "launcher-failed" : null);
+    if (drawnReason === next) return;
+    drawnReason = next;
     host.hint(next ? bannerReasonLine(next) : undefined);
+  };
+  const showReason = (next: BannerReason | null): void => {
+    connectionReason = next;
+    drawReason();
   };
 
   /** Back to showing nothing: the flag went off, or the daemon went away mid-session. */
@@ -99,6 +112,8 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     host.band(undefined);
     host.status(undefined);
     host.banner(undefined);
+    // The connection is gone, so a launcher failure from the registration before it is over too.
+    launcherFailure = false;
     showReason(null);
     memory = null;
     lastInbox = null;
@@ -194,7 +209,7 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
       return showReason("headless-off");
     }
     if (answer.kind !== "ok") {
-      showReason(null);
+      // A transient bad reply is not a recovery: the line stays until a registration succeeds.
       noticed = null;
       return;
     }
@@ -276,6 +291,11 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
         return;
       }
       paneOpened = true;
+    },
+    launcherFailed: () => {
+      if (stopped || phase !== "active") return;
+      launcherFailure = true;
+      drawReason();
     },
     phase: () => phase,
     inbox: () => lastInbox,

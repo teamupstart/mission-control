@@ -98,7 +98,7 @@ export function register(on: EngineOn, _options: unknown): void {
       // and a dismissed dialog is Work in this session: nothing is sent.
       onLauncher: launcherStarter(
         () => (flowHost && flowSession ? { host: flowHost, session: flowSession, gate: flowGate } : null),
-        (error, session) => { if (flowHost) reportLauncherFailure(flowHost, (text) => $.ui.log(text, { to: "debug" }), error, session); },
+        (error, session) => reportLauncherFailure(() => started.launcherFailed(), (text) => $.ui.log(text, { to: "debug" }), error, session),
       ),
     });
     core = started;
@@ -249,7 +249,7 @@ function logRegistrationFailure($: Engine, what: "command" | "tool", error: unkn
 
 /** What the command and the tool say when headless mode is not connected (flag off, daemon down, modApi mismatch). */
 const FLOW_UNAVAILABLE_TEXT = "Mission Control headless mode is not available in this session.";
-type FlowHostType = Pick<ModHost, "ask" | "notice" | "hint" | "toast" | "fetch" | "fillPrompt" | "paneOpen" | "paneState">;
+type FlowHostType = Pick<ModHost, "ask" | "notice" | "toast" | "fetch" | "fillPrompt" | "paneOpen" | "paneState">;
 
 // The pane and the flows are exported so the built `hooks/register.js` carries them: a later
 // phase's registration lines call them, and the build keeps whatever the entry point reaches.

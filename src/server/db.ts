@@ -4273,11 +4273,13 @@ function migrate(d: DatabaseSync): void {
 
   // ---- Resumption failure streak --------------------------------------------------------
   //
-  // The consecutive identical failures the resumption sweep has seen for one run, on either
-  // branch: a parked `waiting_for_session` run or an evidence-readiness handoff, told apart
-  // by the stored kind. Only the parked-run streak blocks, after
-  // `RESUMPTION_FAILURE_BLOCK_AFTER` identical failures, and storing it is what lets that
-  // count survive daemon restarts; a readiness streak only paces the summarized log lines.
+  // The consecutive failures the resumption sweep has seen for one run, on either branch: a
+  // parked `waiting_for_session` run or an evidence-readiness handoff, told apart by the
+  // stored kind. Two counts: the run of one identical reason, and every failure whatever the
+  // reason. Only the parked-run identical count blocks, after
+  // `RESUMPTION_FAILURE_BLOCK_AFTER` identical failures, and storing it is what lets that count
+  // survive daemon restarts; the any-reason count, and a readiness streak, only pace the
+  // summarized log lines and Timeline entries.
   // Nullable with no default and no backfill: a run written before this column existed has
   // no streak, which is exactly what it had in memory.
   addColumn(d, "workflow_runs", "resumption_failure_json", "TEXT");

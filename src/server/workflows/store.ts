@@ -3137,7 +3137,13 @@ export const WorkflowResumptionFailureStreakSchema = z.object({
   kind: z.enum(["resumption_failed", "evidence_readiness_resumption_failed"]),
   submissionId: z.string().nullable(),
   fingerprint: z.string().min(1),
+  /** The run of the CURRENT reason (`fingerprint`): what the identical-failure block counts. */
   count: z.number().int().positive(),
+  /**
+   * Every failure since this branch last succeeded on this round, whatever the reason. Paces
+   * the log and caps Timeline entries; it never blocks a run.
+   */
+  consecutive: z.number().int().positive(),
   /**
    * Set before each resumption attempt and replaced only by that attempt's failure, so a
    * pending streak is one whose latest attempt has no known outcome. Readers do not continue

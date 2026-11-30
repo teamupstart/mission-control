@@ -714,6 +714,18 @@ function externallySourced(run: WorkflowRun): boolean {
  */
 const RESUMPTION_FAILURE_BLOCK_AFTER = 8;
 
+/**
+ * Consecutive failures through which every change of reason is written to the Timeline. Past
+ * it, a reason that has not repeated is recorded only at powers of two, so a failure whose
+ * message changes on every attempt adds a bounded number of entries rather than one per sweep.
+ */
+const RESUMPTION_FAILURE_EVENTS_UNCAPPED = 8;
+
+/** 1, 2, 4, 8, ...: the points at which a repeating failure is logged or sampled. */
+function isPowerOfTwo(n: number): boolean {
+  return n > 0 && (n & (n - 1)) === 0;
+}
+
 /** Longest resumption failure message a run event keeps. */
 const RESUMPTION_FAILURE_MESSAGE_LIMIT = 1_000;
 
@@ -724,6 +736,17 @@ const RESUMPTION_FAILURE_MESSAGE_LIMIT = 1_000;
  * and therefore no reason at all. An error with an empty message falls back to its class so
  * the event never reads as blank.
  */
+/**
+ * The failure's own text, exactly as thrown: the one place it is read.
+ *
+ * Both the displayed reason (`resumptionFailureLine`) and the identity
+ * (`resumptionFailureFingerprint`) start here, so a change to what counts as the message -
+ * consulting `cause`, say - reaches both or neither.
+ */
+function resumptionFailureRaw(error: unknown): string {
+  return error instanceof Error ? (error.message || error.name) : String(error);
+}
+
 function resumptionFailureMessage(error: unknown): string {
   const line = resumptionFailureLine(error);
   return line.length > RESUMPTION_FAILURE_MESSAGE_LIMIT
@@ -733,9 +756,8 @@ function resumptionFailureMessage(error: unknown): string {
 
 /** The whole failure, as one line and NOT bounded: the input to its fingerprint. */
 function resumptionFailureLine(error: unknown): string {
-  const raw = error instanceof Error ? (error.message || error.name) : String(error);
   // oxlint-disable-next-line eslint/no-control-regex -- A run event is one line; control bytes break it.
-  return raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim() || "unknown";
+  return resumptionFailureRaw(error).replace(/[\u0000-\u001f\u007f]+/g, " ").trim() || "unknown";
 }
 
 /**
@@ -749,9 +771,8 @@ function resumptionFailureLine(error: unknown): string {
  * blocked for a repeat.
  */
 function resumptionFailureFingerprint(code: string, error: unknown): string {
-  const raw = error instanceof Error ? (error.message || error.name) : String(error);
   return createHash("sha256")
-    .update(`${code}\u0000${raw}`)
+    .update(`${code}\u0000${resumptionFailureRaw(error)}`)
     .digest("hex")
     .slice(0, 32);
 }
@@ -9648,13 +9669,15 @@ export class WorkflowManager {
    * not moved without saying it on every tick.
    *
    * The sweep retries a failed resumption on its next pass, because a failure can be
-   * transient. After `RESUMPTION_FAILURE_BLOCK_AFTER` consecutive identical failures it stops
-   * and blocks the run (`blockFailedResumption`), so a persistent failure reaches an operator
-   * instead of retrying for days. Either way the reason is no longer lost. The error
-   * message goes into a run event, which is where the evidence-preparation branch already
-   * keeps its own, so it reaches run detail and the history JSON. The daemon log line carries
-   * the classified code, the message (through `workflowLog`'s bounded, quoted `message` field)
-   * and how many consecutive times this reason has repeated.
+   * transient. On a parked round it stops and blocks the run (`blockFailedResumption`) after
+   * `RESUMPTION_FAILURE_BLOCK_AFTER` consecutive identical failures, so a persistent failure
+   * reaches an operator instead of retrying for days. Only identical failures count toward
+   * the block, by the operator's decision; `consecutive` paces the log and caps the Timeline.
+   * Either way the reason is no longer lost. The error message goes into a run event, which
+   * is where the evidence-preparation branch already keeps its own, so it reaches run detail
+   * and the history JSON. The daemon log line carries the classified code, the message
+   * (through `workflowLog`'s bounded, quoted `message` field) and how many consecutive
+   * failures there have been.
    *
    * "Identical" means the same code and the same FULL message, compared by
    * `resumptionFailureFingerprint` rather than by the bounded text, so two long messages that
@@ -9662,9 +9685,12 @@ export class WorkflowManager {
    *
    * An identical failure against the same submission appends nothing: the IMMEDIATELY
    * PRECEDING event of this kind is compared, as `recordResumptionWithheld` does, so a reason
-   * that changes and then changes back is recorded each time it becomes the current one. The
-   * log line is written on the first occurrence and then at each power of two (2, 4, 8, ...),
-   * so three hundred identical failures read as nine lines, the last naming the count.
+   * that changes and then changes back is recorded each time it becomes the current one -
+   * through the first `RESUMPTION_FAILURE_EVENTS_UNCAPPED` failures in a row. After that a
+   * changed reason is recorded once it repeats, and otherwise only at powers of two, so a
+   * message that changes on every attempt cannot grow the Timeline by one entry per sweep.
+   * The log line is written on the first failure and then at each power of two of consecutive
+   * failures (2, 4, 8, ...), whatever the reason, so three hundred failures read as nine lines.
    */
   private recordResumptionFailure(
     runId: string,
@@ -9679,17 +9705,19 @@ export class WorkflowManager {
     const fingerprint = resumptionFailureFingerprint(code, error);
     const run = this.store.getRun(runId);
     const submission = run ? this.store.latestSubmission(run.id) : null;
-    const count = prior
+    // Two counts over one streak. `consecutive` is every failure since the branch last
+    // succeeded on this round, whatever the reason; `count` is the run of the current reason.
+    const continues = !!prior
       && prior.kind === kind
-      && prior.submissionId === (submission?.id ?? null)
-      && prior.fingerprint === fingerprint
-      ? prior.count + 1
-      : 1;
+      && prior.submissionId === (submission?.id ?? null);
+    const consecutive = continues && prior ? prior.consecutive + 1 : 1;
+    const count = continues && prior && prior.fingerprint === fingerprint ? prior.count + 1 : 1;
     const streak: WorkflowResumptionFailureStreak = {
       kind,
       submissionId: submission?.id ?? null,
       fingerprint,
       count,
+      consecutive,
       pending: false,
     };
     // Cached first, so a failed write below still counts this failure for this process. On
@@ -9713,7 +9741,12 @@ export class WorkflowManager {
         const repeated = !!previous && typeof previous === "object" && !Array.isArray(previous)
           && (previous.submissionId ?? null) === (submission?.id ?? null)
           && previous.fingerprint === fingerprint;
-        if (!repeated) {
+        // A changed reason is recorded freely at first, then only once it has repeated (it is
+        // the reason now) or at a power of two (a reason that never repeats is still sampled).
+        const worthRecording = consecutive <= RESUMPTION_FAILURE_EVENTS_UNCAPPED
+          || count === 2
+          || isPowerOfTwo(consecutive);
+        if (!repeated && worthRecording) {
           this.store.appendEvent(run.id, kind, {
             submissionId: submission?.id ?? null,
             round: submission?.round ?? null,
@@ -9733,14 +9766,16 @@ export class WorkflowManager {
         });
       }
     }
-    if ((count & (count - 1)) === 0) {
+    // Paced by every failure, not by the current reason's run, so a message that changes on
+    // each attempt is summarized like one that never changes.
+    if (isPowerOfTwo(consecutive)) {
       workflowLog("error", {
         event: kind,
         run: runId,
         ...(submission ? { submission: submission.id } : {}),
         error: code,
         message,
-        attempt: count,
+        attempt: consecutive,
       });
     }
     if (kind === "resumption_failed" && count >= RESUMPTION_FAILURE_BLOCK_AFTER) {

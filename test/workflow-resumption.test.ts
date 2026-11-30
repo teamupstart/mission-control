@@ -1969,13 +1969,14 @@ test("a resumption that throws records its reason once and summarizes repeats", 
     );
     assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session", "seven failures blocked the run");
 
-    // A different reason is a new fact, recorded and logged as a first occurrence, and it
-    // restarts the count toward the block.
+    // A different reason is a new fact: recorded on the Timeline, and it restarts the
+    // identical count toward the block. The log keeps pacing by every failure in a row.
     reason = "boom: a different reason";
     await h.manager.sweepResumptions(SETTLED());
     assert.equal(failures().length, 2);
     assert.equal((failures()[1]!.payload as { error: string }).error, "boom: a different reason");
-    assert.match(failureLines().at(-1)!, /message="boom: a different reason" attempt=1$/);
+    // The eighth failure in a row, logged at its power of two, carrying the new reason.
+    assert.match(failureLines().at(-1)!, /message="boom: a different reason" attempt=8$/);
   } finally {
     console.error = original;
   }
@@ -2507,6 +2508,77 @@ test("an evidence-readiness streak is kept apart from the parked-run count and c
   const parked = h.store.resumptionFailureStreak(h.runId);
   assert.equal(parked?.kind, "resumption_failed");
   assert.equal(parked?.count, 1);
+  h.duringProbe.fn = null;
+  await h.manager.stop();
+});
+
+test("a failure whose message changes on every attempt keeps the Timeline and log bounded", async () => {
+  const h = await personaFeedbackRun("varying-message", "v-varying-message", "auto");
+  h.head.sha = "head-2";
+  reportIdle(h, "varying-message", h.agentSessionId, h.paneId);
+  let tick = 0;
+  // The same underlying failure, stamped differently every time: every attempt is a new
+  // reason, so before the cap it added one Timeline entry per sweep, without end.
+  h.duringProbe.fn = () => { throw new Error(`lock held by pid ${4000 + tick} at t=${tick}`); };
+  const failures = () => h.store.listEvents(h.runId).filter((event) => event.kind === "resumption_failed");
+  const lines = await capturingErrors(async () => {
+    for (tick = 0; tick < 40; tick++) await h.manager.sweepResumptions(SETTLED());
+  });
+  // The first eight reasons, then samples at 16 and 32: ten entries for forty failures.
+  assert.equal(failures().length, 10);
+  assert.deepEqual(
+    failures().slice(8).map((event) => (event.payload as { error: string }).error),
+    ["lock held by pid 4015 at t=15", "lock held by pid 4031 at t=31"],
+  );
+  const mine = lines.filter((line) => line.includes(`event=resumption_failed run=${h.runId}`));
+  assert.deepEqual(mine.map((line) => /attempt=(\d+)/.exec(line)?.[1]), ["1", "2", "4", "8", "16", "32"]);
+  // Blocking stays the operator's rule: only 8 IDENTICAL failures block, so these do not.
+  assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session");
+  assert.deepEqual(
+    { count: h.store.resumptionFailureStreak(h.runId)?.count, consecutive: h.store.resumptionFailureStreak(h.runId)?.consecutive },
+    { count: 1, consecutive: 40 },
+  );
+  h.duringProbe.fn = null;
+  await h.manager.stop();
+});
+
+test("a varying evidence-readiness failure never blocks and its Timeline stays bounded", async () => {
+  const h = await personaFeedbackRun("varying-readiness", "v-varying-readiness", "auto");
+  h.store.setRunState(h.runId, "blocked", "capture_interrupted", { error: "interrupted by restart" });
+  let tick = 0;
+  (h.manager as unknown as { resumeEvidenceReadiness: (runId: string, now: number) => Promise<void> })
+    .resumeEvidenceReadiness = async (runId) => {
+      if (runId === h.runId) throw new Error(`reservation ${tick} is locked`);
+    };
+  await capturingErrors(async () => {
+    for (tick = 0; tick < 40; tick++) await h.manager.sweepResumptions(SETTLED());
+  });
+  delete (h.manager as unknown as { resumeEvidenceReadiness?: unknown }).resumeEvidenceReadiness;
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "capture_interrupted");
+  assert.equal(h.store.resumptionFailureStreak(h.runId)?.consecutive, 40);
+  // First eight, then 16 and 32: ten entries for forty failures.
+  assert.equal(
+    h.store.listEvents(h.runId).filter((event) => event.kind === "evidence_readiness_resumption_failed").length,
+    10,
+  );
+  await h.manager.stop();
+});
+
+test("a reason that settles after a run of varying failures is recorded as soon as it repeats", async () => {
+  const h = await personaFeedbackRun("settles", "v-settles", "auto");
+  h.head.sha = "head-2";
+  reportIdle(h, "settles", h.agentSessionId, h.paneId);
+  let tick = 0;
+  h.duringProbe.fn = () => { throw new Error(tick < 10 ? `flap ${tick}` : "boom: settled"); };
+  await capturingErrors(async () => {
+    for (tick = 0; tick < 12; tick++) await h.manager.sweepResumptions(SETTLED());
+  });
+  const errors = h.store.listEvents(h.runId)
+    .filter((event) => event.kind === "resumption_failed")
+    .map((event) => (event.payload as { error: string }).error);
+  // Flaps 0-7 freely, flap 8 and 9 skipped (past the cap, not a power of two), then the settled
+  // reason skipped on its first sight (11th) and recorded on its second (12th).
+  assert.deepEqual(errors, [...Array.from({ length: 8 }, (_, i) => `flap ${i}`), "boom: settled"]);
   h.duringProbe.fn = null;
   await h.manager.stop();
 });

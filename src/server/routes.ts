@@ -191,6 +191,7 @@ import {
   McpProductIssuePreviewRequestSchema,
   McpProductIssueSubmitRequestSchema,
   INSPECTOR_PR_KEY_PATTERN,
+  GrantInspectorReviewsSchema,
   ResolveFindingsSchema,
   SetupBannerDismissRequestSchema,
   ShippingConfigPatchSchema,
@@ -620,6 +621,7 @@ import {
   inspectorExecution,
   setInspectorConfig,
 } from "./inspector/config.ts";
+import { grantInspectorReviews, inspectorReviewAllowance } from "./inspector/review-allowance.ts";
 import { LLM_JOB_IDS, LLM_JOB_SPECS } from "@shared/llm-jobs.ts";
 import { getLlmConfig, setLlmConfig } from "./llm/config.ts";
 import { llmStatus } from "./llm/status.ts";
@@ -8390,8 +8392,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   /**
    * Close the findings the Inspector is carrying on one pull request.
    *
-   * The one mutating verb on this subsystem that is not a config change, and it exists
-   * because a finding that has genuinely been addressed could otherwise hold
+   * A finding that has genuinely been addressed could otherwise hold
    * `mergeBlock: findings` forever - see `resolveInspectorFindings` for the mechanism and
    * for what this pointedly does not loosen.
    *
@@ -8425,6 +8426,27 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     setStackAwaitReplacement(pr.key, parsed.data.wait ? Date.now() : null, Date.now());
     registry.refreshInspections();
     return c.json({ ok: true });
+  });
+
+  app.get("/api/inspector/review-allowance", (c) => {
+    const prKey = c.req.query("pr");
+    if (!prKey || !INSPECTOR_PR_KEY_PATTERN.test(prKey)) {
+      return c.json({ error: "pr must be a pull request key like owner/repo#123" }, 400);
+    }
+    const allowance = inspectorReviewAllowance(prKey);
+    return allowance ? c.json(allowance) : c.json({ error: "No adopted pull request with that key" }, 404);
+  });
+
+  app.post("/api/inspector/review-allowance", async (c) => {
+    if (!trustedLoopbackJsonRequest(c) || sessionControlActor(c.req.raw) || sessionControlCallerRefusal(c)) {
+      return c.json({ error: "Only the operator can grant additional Inspector reviews" }, 403);
+    }
+    const parsed = await parseBody(c, GrantInspectorReviewsSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = await grantInspectorReviews(parsed.data);
+    return result.ok
+      ? c.json({ grant: result.grant, idempotent: result.idempotent })
+      : c.json({ error: result.error }, result.status);
   });
 
   app.post("/api/inspector/resolve-findings", async (c) => {

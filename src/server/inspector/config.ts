@@ -1,4 +1,6 @@
+import { existsSync } from "node:fs";
 import { LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import type { InspectorPr } from "@shared/types.ts";
 import { persistConfigPatch } from "../config-patch-storage.ts";
 import { getAppConfig } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -130,4 +132,9 @@ export function inspectorRunner(cfg: InspectorConfig = getInspectorConfig()): Re
   if (!asked) return llmRunnerChoice();
   if (isLlmRunnerId(asked)) return { id: asked, source: "config", unknown: null };
   return { ...llmRunnerChoice(), unknown: asked };
+}
+export function inspectorCheckout(pr: Pick<InspectorPr, "cwd" | "repoRoot">): string | null {
+  if (pr.cwd && existsSync(pr.cwd)) return pr.cwd;
+  if (pr.repoRoot && existsSync(pr.repoRoot)) return pr.repoRoot;
+  return null;
 }

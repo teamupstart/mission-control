@@ -5,7 +5,6 @@ import { observeCodeRabbit } from "./code-rabbit.ts";
 import { recordCodeRabbit, failCodeRabbit } from "../db.ts";
 import { recordAutomationTransition } from "../telemetry/experience.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { envVar } from "../config.ts";
 import {
   adoptInspectorPr,
@@ -38,7 +37,8 @@ import type {
 } from "@shared/types.ts";
 import type { PipelineRun } from "@shared/pipeline.ts";
 import type { InspectorConfig } from "@shared/protocol.ts";
-import { getInspectorConfig, inspectorExecution, inspectorModel } from "./config.ts";
+import { getInspectorConfig, inspectorCheckout, inspectorExecution, inspectorModel } from "./config.ts";
+import { inspectorRecoveryConsent, inspectorReviewBudget, inspectorReviewLimitError } from "./review-allowance.ts";
 import { readBrief } from "./brief.ts";
 import { changedPaths, commentableLines } from "./diff-lines.ts";
 import { buildReplyPrompt, promptedOpenRows } from "./prompt.ts";
@@ -66,6 +66,7 @@ import {
   fetchDiff,
   fetchHeadSha,
   fetchPr,
+  fetchPrRefs,
   fetchReviewPage,
   fetchThreadPage,
   findingUrls,
@@ -166,10 +167,6 @@ export { resolveMaxDiffBytes } from "./review-core.ts";
  * ping-pong on a public pull request until someone noticed.
  */
 const MAX_REPLIES_PER_THREAD = 6;
-/**
- * Rounds we will review one PR for. A long-lived PR is normal; a thousand rounds on one
- * is a bug somewhere, and this is what stops that bug being expensive and public.
- */
 /**
  * `role` rides alongside `timeoutMs` rather than being derived here, because the two calls
  * this builds for are different jobs with different prices - a full review carries the
@@ -330,12 +327,6 @@ export function replaceInspectorStackLifecycle(context: StackLifecycleContext | 
   return () => {
     stackLifecycle = previous;
   };
-}
-
-function liveDir(pr: InspectorPr): string | null {
-  if (pr.cwd && existsSync(pr.cwd)) return pr.cwd;
-  if (pr.repoRoot && existsSync(pr.repoRoot)) return pr.repoRoot;
-  return null;
 }
 
 /**
@@ -639,7 +630,7 @@ export async function reobserveInspectorPr(
 ): Promise<InspectorReobservation> {
   const pr = getInspectorPr(prKey);
   if (!pr) return { ok: false, error: "the pull request is not adopted" };
-  const snap = await fetchPr(liveDir(pr), pr.owner, pr.repo, pr.number);
+  const snap = await fetchPr(inspectorCheckout(pr), pr.owner, pr.repo, pr.number);
   if (!snap.ok || !snap.value) {
     return { ok: false, error: snap.error ?? "could not read the pull request" };
   }
@@ -662,7 +653,7 @@ async function processPr(
   const tick: TickState = { failed: false };
   const backedOff = pr.nextAttemptAt !== null && now < pr.nextAttemptAt;
 
-  const dir = liveDir(pr);
+  const dir = inspectorCheckout(pr);
   if (!dir) {
     if (codeRabbitEnabled()) failCodeRabbit(pr.key, "The owning checkout is unavailable", now);
     if (!cfg.enabled) return false;
@@ -753,7 +744,7 @@ async function processPr(
   // resets it.
   //
   // A NULL `lastAttemptSha` is "we cannot name what we last tried", not "the head
-  // changed" - `liveDir` and `fetchPr` both fail before it is ever written, so a PR
+  // changed" - checkout lookup and `fetchPr` both fail before it is ever written, so a PR
   // whose worktree was reaped climbs to a long wait with it still null, and crediting
   // that as a push would drop the whole penalty the moment the directory reappears. We
   // record the head so the next tick can compare, and leave the wait in force.
@@ -955,7 +946,9 @@ async function processPr(
   }
 
   if (pr.round >= INSPECTOR_LIMITS.maxRounds) {
-    return noteFailure(pr, `stopped after ${INSPECTOR_LIMITS.maxRounds} rounds`, tick);
+    const { limit } = inspectorReviewBudget(pr.key);
+    if (pr.round >= limit) return noteFailure(pr, inspectorReviewLimitError(limit), tick);
+    if (!post || !inspectorRecoveryConsent(pr)) return acted;
   }
   const reviewed = await reviewRound(cfg, pr, dir, s, rows, post, login, now, tick, readDiff, resolvedThreadIds);
   return acted || reviewed;
@@ -1159,6 +1152,10 @@ async function reviewRound(
   readDiff: TickDiff,
   resolvedThreadIds: Set<string>,
 ): Promise<boolean> {
+  const recovering = pr.round >= INSPECTOR_LIMITS.maxRounds;
+  if (recovering && (!s.headSha || !s.baseSha || !s.baseRefName)) {
+    return noteFailure(pr, "could not confirm the recovery review's head and base", tick);
+  }
   const threads = ourThreads(s, login);
   reconcilePosting(rows, threads, now);
 
@@ -1206,6 +1203,7 @@ async function reviewRound(
   }
 
   const open = [...rows.values()].filter((c) => c.status !== "resolved");
+  if (recovering && !inspectorRecoveryConsent(pr)) return false;
   let invocation: ReturnType<typeof inspectorRunOptions> | undefined;
   const result = await runInspectorReview({
     repoRoot: pr.repoRoot, prTitle: s.title, prBody: s.body,
@@ -1218,6 +1216,16 @@ async function reviewRound(
     // A transient failure must NEVER advance the head sha: doing so would record this
     // push as reviewed and the PR would never be looked at again.
     return noteFailure(pr, result.reason, tick);
+  }
+
+  // A recovery slot is for current content. A push, retarget, or closure during the
+  // model call leaves the slot unspent and the next sweep observes the new state.
+  if (recovering) {
+    const fresh = await fetchPrRefs(dir, pr.owner, pr.repo, pr.number);
+    if (!fresh.ok || !fresh.value) return noteFailure(pr, "could not confirm the recovery review's current head and base", tick);
+    if (fresh.value.state !== "OPEN" || fresh.value.headSha !== s.headSha ||
+      fresh.value.baseSha !== s.baseSha || fresh.value.baseRefName !== s.baseRefName ||
+      !inspectorRecoveryConsent(pr)) return false;
   }
 
   const round = pr.round + 1;
@@ -1782,7 +1790,7 @@ export function startInspector(registry: Registry, options: InspectorStartOption
       // only). Its own guard, so one failure cannot cost the open rows' sweep above.
       if (stackLifecycle && !stopped) {
         try {
-          await observeClosedStackChildren(activeStackGitHub(), stackLifecycle, liveDir, Date.now());
+          await observeClosedStackChildren(activeStackGitHub(), stackLifecycle, inspectorCheckout, Date.now());
           registry.refreshInspections();
         } catch (error) {
           console.error("[inspector] closed stacked children could not be observed:", error);

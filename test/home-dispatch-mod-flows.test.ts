@@ -132,7 +132,7 @@ test("only an allowed tool execution can create a dispatch draft and return the 
     http: { fetch: async (url, init) => daemon.handle(init?.method ?? "GET", url,
       init?.body ? JSON.parse(init.body) : undefined, init?.headers) },
     clock: { every: () => ({ cancel: noop }) },
-    ui: { invalidate: noop, log: noop, toast: noop, status: noop, open: async () => ({ isPlaced: true }),
+    ui: { invalidate: noop, log: noop, toast: noop, focus: async () => ({}), open: async () => ({ isPlaced: true }),
       close: async () => {}, ask: async () => "Start now", resolve: () => { throw Error("unused"); } },
     state: { set: async () => {}, get: async () => undefined }, prompt: { fill: async () => ({ isFilled: true }) },
   } satisfies Parameters<Hook>[0];

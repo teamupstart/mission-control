@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { bannerReasonLine } from "../src/shared/home-dispatch-banner.ts";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { bandFor, nextAttention, statusFor } from "../src/mod/attention.ts";
+import { bandFor, nextAttention } from "../src/mod/attention.ts";
 import { bannerLines } from "../src/mod/banner.ts";
 import { MOD_API, MOD_VERSION } from "../src/mod/constants.ts";
 import { createModCore, type ModSessionFacts } from "../src/mod/core.ts";
@@ -74,7 +74,6 @@ test("the flag turning on later connects without a restart, and turning off clea
   await core.tick();
   assert.equal(core.phase(), "connecting");
   assert.equal(fake.bands.at(-1), undefined);
-  assert.equal(fake.statuses.at(-1), undefined);
   assert.equal(fake.banners.at(-1), undefined);
   assert.equal(fake.paneCloses, 1);
   // It reopens the pane when the flag comes back.
@@ -244,7 +243,7 @@ test("the band's button opens the pane on Needs you with focus", async () => {
   const { fake, core } = setup();
   await core.start();
   const band = fake.bands.at(-1);
-  assert.deepEqual(band?.button, { label: "1 Open Needs you", hotkey: "1" });
+  assert.deepEqual(band?.button, { label: "1 Open", hotkey: "1" });
   await core.openNeedsYou();
   assert.deepEqual(fake.paneOpens.at(-1), { tab: "needs-you", focus: true });
 });
@@ -306,7 +305,7 @@ test("toasts are for new items only: none for what waited at start, one for each
   assert.deepEqual(fake.toasts, ['Mission Control: "second task" asks a question']);
   await core.tick();
   assert.equal(fake.toasts.length, 1);
-  assert.equal(fake.bands.at(-1)?.text, "◆ 2 tasks need you");
+  assert.equal(fake.bands.at(-1)?.text, "▲ Mission Control  2 waiting · 0 blocked · 1 running");
 });
 
 test("a task that becomes ready or fails toasts once", async () => {
@@ -335,16 +334,15 @@ test("a bad inbox reply keeps what is shown, then the next good one updates it",
   const { daemon, fake, core } = setup();
   await core.start();
   const band = fake.bands.at(-1);
-  const status = fake.statuses.at(-1);
-  assert.ok(band && status);
-  const shown = fake.bands.length + fake.statuses.length;
+  assert.ok(band);
+  const shown = fake.bands.length;
 
   daemon.override("GET /dispatch/inbox", () => ({ status: 500, body: { error: "boom" } }));
   await core.tick();
   daemon.override("GET /dispatch/inbox", () => ({ body: { items: "not an inbox" } }));
   await core.tick();
   assert.equal(core.phase(), "active");
-  assert.equal(fake.bands.length + fake.statuses.length, shown);
+  assert.equal(fake.bands.length, shown);
   assert.equal(fake.bands.at(-1), band);
   assert.equal(core.inbox()?.needsYou.length, 1);
   assert.equal(fake.paneCloses, 0);
@@ -352,7 +350,6 @@ test("a bad inbox reply keeps what is shown, then the next good one updates it",
   daemon.override("GET /dispatch/inbox", () => ({ body: NOTHING_WAITS }));
   await core.tick();
   assert.equal(fake.bands.at(-1), undefined);
-  assert.equal(fake.statuses.at(-1), undefined);
 });
 
 test("the first prompt touches nothing while the flag is off or after a modApi mismatch", async () => {
@@ -372,25 +369,29 @@ test("the first prompt touches nothing while the flag is off or after a modApi m
   assert.deepEqual(fake.calls.filter((c) => c.type !== "fetch"), []);
 });
 
-test("band and status exist only while something needs you", async () => {
+test("the band exists only while something needs you, and there is no status entry", async () => {
   const { daemon, fake, core } = setup();
   await core.start();
-  assert.equal(fake.bands.at(-1)?.tone, "warning");
-  assert.match(fake.statuses.at(-1)!, /logging cleanup needs you/);
+  const band = fake.bands.at(-1);
+  assert.equal(band?.glyph, "▲");
+  assert.equal(band?.role, "waiting");
+  assert.match(band?.text ?? "", /^▲ Mission Control {2}1 waiting · 0 blocked · 1 running$/);
+  assert.equal(band?.button.label, "1 Open");
+  assert.equal(band?.button.hotkey, "1");
+  assert.equal(fake.calls.some((c) => (c as { type: string }).type === "status"), false);
   daemon.override("GET /dispatch/inbox", () => ({ body: NOTHING_WAITS }));
   await core.tick();
   assert.equal(fake.bands.at(-1), undefined);
-  assert.equal(fake.statuses.at(-1), undefined);
 });
 
-test("a blocked item makes the band an error and the pure helpers agree", () => {
+test("a blocked item makes the band's worst-state glyph blocked and the pure helpers agree", () => {
   const blocked: HomeDispatchInbox = {
     ...CANNED_INBOX,
     items: CANNED_INBOX.items.map((item) => (item.state === "waiting" ? { ...item, state: "blocked" as const, pending: undefined } : item)),
   };
-  assert.equal(bandFor(blocked)?.tone, "error");
+  assert.equal(bandFor(blocked)?.glyph, "✗");
+  assert.equal(bandFor(blocked)?.role, "blocked");
   assert.equal(bandFor(NOTHING_WAITS), undefined);
-  assert.equal(statusFor(NOTHING_WAITS), undefined);
   assert.deepEqual(nextAttention(null, CANNED_INBOX).toasts, []);
   const seen = nextAttention(null, CANNED_INBOX).memory;
   assert.deepEqual(nextAttention(seen, CANNED_INBOX).toasts, []);
@@ -490,7 +491,6 @@ test("a token refused during an active poll clears the display once and recovers
   await core.tick();
   assert.equal(core.phase(), "connecting");
   assert.equal(fake.bands.at(-1), undefined);
-  assert.equal(fake.statuses.at(-1), undefined);
   assert.equal(fake.banners.at(-1), undefined);
   assert.equal(fake.paneCloses, 1);
   assert.equal(fake.notices.filter((n) => /mctl doctor/.test(n)).length, 1);
@@ -513,7 +513,6 @@ test("the scheduled clock callback polls the inbox and updates the display", asy
   await fake.tick();
   assert.equal(daemon.requests.filter((r) => r.pattern === "/dispatch/inbox").length, before + 1);
   assert.equal(fake.bands.at(-1), undefined);
-  assert.equal(fake.statuses.at(-1), undefined);
 });
 
 test("a replaced ask on the same task toasts once, and not again on the next poll", async () => {
@@ -984,4 +983,48 @@ test("the mod-calls scan reads source with a real tokenizer: no regex, comment o
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a pane read that never answers does not hold the band or the toasts back", async () => {
+  const daemon = createFakeDaemon({ routes: { "GET /dispatch/inbox": () => ({ body: CANNED_INBOX }) } });
+  const fake = createFakeModHost({ daemon });
+  let ticks = 0;
+  const core = createModCore(fake.host, FACTS, { onTick: () => { ticks += 1; return new Promise<void>(() => undefined); } });
+  await core.start();
+  assert.ok(fake.bands.at(-1), "the band is up although the pane's read has not answered");
+  assert.equal(ticks, 1);
+  // The next poll is not stuck behind it either.
+  await core.tick();
+  assert.equal(ticks, 2);
+});
+
+test("a health check that never answers does not hold the band, the toasts or the next poll back", async () => {
+  let held = true;
+  const daemon = createFakeDaemon({ routes: { "GET /dispatch/inbox": () => ({ body: CANNED_INBOX }) } });
+  const real = createFakeModHost({ daemon });
+  let healthReads = 0;
+  // Registration reads health once; after the session is up, every further health read hangs.
+  const host = {
+    ...real.host,
+    fetch: (path: string, init?: Parameters<typeof real.host.fetch>[1]) => {
+      if (path === "/api/health") {
+        healthReads += 1;
+        if (healthReads > 1 && held) return new Promise<never>(() => undefined);
+      }
+      return real.host.fetch(path, init);
+    },
+  };
+  const seen: boolean[] = [];
+  const core = createModCore(host, FACTS, { onExtras: (on) => seen.push(on) });
+  await core.start();
+  // The first poll's band and toast were not waiting for the hung health read.
+  assert.ok(real.bands.at(-1), "the band is up although the health read has not answered");
+  const bands = real.bands.length;
+  const inbox2 = { ...CANNED_INBOX, items: [...CANNED_INBOX.items, { ...CANNED_INBOX.items[0]!, taskId: "mc-second", title: "second task", changedAt: CANNED_INBOX.items[0]!.changedAt + 1 }], needsYou: [...CANNED_INBOX.needsYou, "mc-second"] };
+  daemon.override("GET /dispatch/inbox", () => ({ body: inbox2 }));
+  await core.tick();
+  assert.ok(real.bands.length > bands, "the next poll ran and updated the band");
+  assert.match(real.bands.at(-1)!.text, /2 waiting/);
+  assert.ok(real.toasts.some((t) => /second task/.test(t)), "and toasted the new question");
+  assert.deepEqual(seen, [], "the pane was told nothing it did not learn");
 });

@@ -1,5 +1,8 @@
 import type { ModHost, ModPanePlacement, ModPaneTab } from "../host.ts";
 import type { PaneController } from "./controller.ts";
+import type { PaneSpan } from "./roles.ts";
+
+export type { PaneRole, PaneSpan } from "./roles.ts";
 
 /**
  * A pane view as plain data, so tests assert it without the engine. `register.ts` turns it into
@@ -12,10 +15,21 @@ import type { PaneController } from "./controller.ts";
  */
 export interface PaneButton {
   label: string;
+  /** The engine key the focus ring finds this button by; unique in a view. Defaults to the group and label. */
+  key?: string;
+  /** The task a focus on this button belongs to, so a moved ring moves the open row with it. */
+  owner?: string;
   /** One digit or lowercase letter; pressed only while the pane holds the keyboard. */
   hotkey?: string;
   /** `tab` and `nav` are chrome; `row` opens an item; `action` (the default) answers or decides. */
   group?: "tab" | "nav" | "row" | "action";
+  /** Coloured parts drawn in place of the label, and a right-aligned part, for a row. */
+  spans?: PaneSpan[];
+  right?: PaneSpan[];
+  /** Drawn without chrome, as the engine's `plain` Button: a tab or a quiet control. */
+  plain?: true;
+  dim?: boolean;
+  primary?: true;
   /** The engine's focus ring starts here when the pane takes the keyboard. */
   autoFocus?: true;
   press: () => void | Promise<void>;
@@ -30,11 +44,10 @@ export interface PaneInput {
   onSubmit: (value: string) => void | Promise<void>;
 }
 
+/** One line: coloured spans on the left and, optionally, spans right-aligned (a Box row, space-between). */
 export interface PaneLine {
-  text: string;
-  dim?: boolean;
-  bold?: boolean;
-  tone?: "ok" | "error";
+  spans: PaneSpan[];
+  right?: PaneSpan[];
 }
 
 export type PaneNode =
@@ -45,7 +58,10 @@ export type PaneNode =
 export interface PaneView {
   tab: ModPaneTab;
   placement: ModPanePlacement;
+  /** The text lines, in draw order, as plain strings. */
   lines: string[];
+  /** Every node flattened to plain text in draw order (buttons as `[label]  right`), so a test reads the whole pane. */
+  text: string[];
   buttons: PaneButton[];
   inputs?: PaneInput[];
   nodes?: PaneNode[];
@@ -70,5 +86,5 @@ export type PaneRenderHost = Pick<ModHost, "fetch">;
 export const PANE_NOT_IMPLEMENTED = "not implemented";
 
 export function stubTab(tab: ModPaneTab): TabRenderer {
-  return (_host, props) => ({ tab, placement: props.placement, lines: [PANE_NOT_IMPLEMENTED], buttons: [] });
+  return (_host, props) => ({ tab, placement: props.placement, lines: [PANE_NOT_IMPLEMENTED], text: [PANE_NOT_IMPLEMENTED], buttons: [] });
 }

@@ -67,11 +67,12 @@ const ABOVE = { plugin: 'mission-control', component: 'AbovePrompt', requestId: 
 test('flag on: registers, opens the pane, and draws the banner and the band with its 1 button', async ($, on) => {
   const seen = world(on, { flag: true })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   expect(seen.urls.some((u) => u.endsWith('/dispatch/sessions'))).toBe(true)
   expect(seen.urls.every((u) => u.includes('/api/health') || u.includes('/dispatch/'))).toBe(true)
   expect(seen.opened).toEqual(['mission'])
-  expect(seen.statuses.at(-1)).toMatch(/logging cleanup needs you/)
+  // The glance layer is the band only: nothing ever calls $.ui.status (spec 7.12).
+  expect(seen.statuses).toEqual([])
 
   // A survey owns the band's place: neither the banner nor the band draws over it.
   const surveyed = await $.ui.mount({ ...ABOVE, requestId: 'survey', props: { hasSurvey: true } })
@@ -82,12 +83,16 @@ test('flag on: registers, opens the pane, and draws the banner and the band with
   expect((await ui.find({ type: 'Text', text: /Mission Control   / }))?.text).toBe('◆ Mission Control   ● Claude Code')
   const button = await ui.find({ type: 'Button', key: 'open-needs-you' })
   expect(button).toBeTruthy()
+  // The band reads: worst-state glyph, then coloured counts, then the 1 Open button.
+  expect(await ui.find({ type: 'Text', text: '1 waiting' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: '0 blocked' })).toBeTruthy()
+  expect((await ui.find({ type: 'Button', key: 'open-needs-you' }))?.text).toMatch(/1 Open/)
   // Pressing the rendered button reopens the pane on Needs you, with focus.
   const pane = await $.ui.mount(PANE)
   // The pane draws the two tabs, Needs you first, with the one waiting item open.
-  expect(await pane.find({ type: 'Button', key: 'tab-n Needs you' })).toBeTruthy()
+  expect(await pane.find({ type: 'Button', key: 'tab-i Needs you' })).toBeTruthy()
   expect(await pane.find({ type: 'Button', key: 'tab-t Tasks' })).toBeTruthy()
-  expect((await pane.find({ type: 'Text', text: /Keep\?/ }))?.text).toBe('Keep?')
+  expect((await pane.find({ type: 'Text', text: /Keep\?/ }))?.text).toBe('  Keep?')
   await pane.unmount()
   await ui.press({ key: 'open-needs-you' })
   await settle(() => seen.openArgs.length >= 2)
@@ -100,10 +105,10 @@ test('the pane answers through the engine: Tasks tab, then an option press posts
   const seen = world(on, { flag: true })
   seen.inbox = JSON.stringify({ ...JSON.parse(INBOX), items: [{ ...JSON.parse(INBOX).items[0], pending: { reviewId: 'r1', kind: 'question', question: 'Keep?', options: ['Keep', 'Drop'], allowsText: true, dashboardOnly: false } }] })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const inline = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'inline', bodyColumns: 100 } })
-  expect(await inline.find({ type: 'Input', key: 'answer-text' })).toBeTruthy()
-  await inline.press({ key: 'action-2 Drop' })
+  expect(await inline.find({ type: 'Input', key: 'answer-text:mc-1' })).toBeTruthy()
+  await inline.press({ key: 'act:mc-1:2' })
   await settle(() => seen.posts.length > 0)
   expect(seen.posts).toEqual([{ action: 'answer', sessionId: 's1', cwd: '/repo', taskId: 'mc-1', reviewId: 'r1', option: 'Drop' }])
   await inline.unmount()
@@ -111,17 +116,39 @@ test('the pane answers through the engine: Tasks tab, then an option press posts
   await pane.press({ key: 'tab-t Tasks' })
   await pane.unmount()
   const again = await $.ui.mount(PANE)
-  expect(await again.find({ type: 'Text', text: /Tasks · / })).toBeTruthy()
+  expect(await again.find({ type: 'Text', text: /RUNNING|READY|No running/ })).toBeTruthy()
   await again.unmount()
+})
+
+test('a plan is drawn with its Approve button focused, and Enter on it approves the revision shown', async ($, on) => {
+  const seen = world(on, { flag: true })
+  const inbox = JSON.parse(INBOX)
+  inbox.items[0].pending = { reviewId: 'r9', kind: 'plan', summary: 'Add a retry budget.', revisionHash: 'rev0123456789abcdef', allowsText: false, dashboardOnly: false }
+  seen.inbox = JSON.stringify(inbox)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => Boolean(seen.state.inbox))
+  const pane = await $.ui.mount(PANE)
+  const approve = await pane.find({ type: 'Button', key: 'act:mc-1:approve' })
+  expect(approve).toBeTruthy()
+  // Drawn by the real hook through the engine: the primary button, with no hotkey, and the one the ring starts on.
+  expect(approve.props.autoFocus).toBe(true)
+  expect(approve.props.variant).toBe('primary')
+  expect(approve.props.hotkey).toBe(undefined)
+  expect(approve.text).toMatch(/Approve rev rev01234/)
+  // Enter under the focus raises the Button's press (the engine's own definition of Enter on a Button).
+  await pane.press({ key: 'act:mc-1:approve' })
+  await settle(() => seen.posts.length > 0)
+  expect(seen.posts).toEqual([{ action: 'approve_plan', sessionId: 's1', cwd: '/repo', taskId: 'mc-1', reviewId: 'r9', revisionHash: 'rev0123456789abcdef' }])
+  await pane.unmount()
 })
 
 test('the pane carries typed text through the engine Input to the answer', async ($, on) => {
   const seen = world(on, { flag: true })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const pane = await $.ui.mount(PANE)
-  await pane.input({ key: 'answer-text', text: 'Keep it, but trim', kind: 'change' })
-  await pane.input({ key: 'answer-text', text: 'Keep it, but trim' })
+  await pane.input({ key: 'answer-text:mc-1', text: 'Keep it, but trim', kind: 'change' })
+  await pane.input({ key: 'answer-text:mc-1', text: 'Keep it, but trim' })
   await settle(() => seen.posts.length > 0)
   expect(seen.posts).toEqual([{ action: 'answer', sessionId: 's1', cwd: '/repo', taskId: 'mc-1', reviewId: 'r1', text: 'Keep it, but trim' }])
   await pane.unmount()
@@ -137,7 +164,7 @@ test('flag off: nothing is opened, drawn or toasted', async ($, on) => {
   expect(seen.statuses).toEqual([])
   expect(seen.urls.every((u) => u.endsWith('/api/health'))).toBe(true)
   const pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Button', key: 'tab-n Needs you' })).toBe(undefined)
+  expect(await pane.find({ type: 'Button', key: 'tab-i Needs you' })).toBe(undefined)
   expect(await pane.find({ type: 'Text', text: /Needs you ·/ })).toBe(undefined)
   await pane.unmount()
   const ui = await $.ui.mount(ABOVE)
@@ -154,7 +181,7 @@ test('modApi mismatch: the daemon is not polled and the pane and band draw nothi
   expect(seen.opened).toEqual([])
   expect(seen.statuses).toEqual([])
   const pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Button', key: 'tab-n Needs you' })).toBe(undefined)
+  expect(await pane.find({ type: 'Button', key: 'tab-i Needs you' })).toBe(undefined)
   expect(await pane.find({ type: 'Text', text: /Needs you ·/ })).toBe(undefined)
   await pane.unmount()
   const ui = await $.ui.mount(ABOVE)
@@ -165,7 +192,7 @@ test('modApi mismatch: the daemon is not polled and the pane and band draw nothi
 test('session end stops the scheduled inbox poll', async ($, on) => {
   const seen = world(on, { flag: true })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const inboxRequests = () => seen.urls.filter((u) => u.includes('/dispatch/inbox')).length
   const first = inboxRequests()
   // While the session runs, the clock's period polls again.
@@ -183,7 +210,7 @@ test('session end stops the scheduled inbox poll', async ($, on) => {
 test('a new session starts clean: the last session\'s banner and band do not show when the flag is off', async ($, on) => {
   const seen = world(on, { flag: true })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const before = await $.ui.mount(ABOVE)
   expect((await before.find({ type: 'Text', text: /Mission Control   / }))?.text).toBe('◆ Mission Control   ● Claude Code')
   await before.unmount()
@@ -195,7 +222,7 @@ test('a new session starts clean: the last session\'s banner and band do not sho
   // The old session's pane is closed at the boundary, and the flag-off session opens none.
   expect(seen.closed).toEqual(['mission'])
   expect(seen.opened).toEqual(['mission'])
-  expect(seen.statuses.at(-1)).toBe(undefined)
+  expect(seen.statuses).toEqual([])
   const after = await $.ui.mount(ABOVE)
   expect(await after.find({ type: 'Text', text: /Dispatch, check on/ })).toBe(undefined)
   expect(await after.find({ type: 'Button', key: 'open-needs-you' })).toBe(undefined)
@@ -243,13 +270,13 @@ function texts(node, out = []) {
   return out
 }
 
-test('the glance layer as drawn: banner, band with its 1 button, status, pane, and a toast for a new ask', async ($, on) => {
+test('the glance layer as drawn: banner, band with its 1 button, pane, and a toast for a new ask', async ($, on) => {
   const seen = world(on, { flag: true })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const above = await $.ui.mount(ABOVE)
   const pane = await $.ui.mount(PANE)
-  const frame = { banner: texts(await above.drawn()), pane: texts(await pane.drawn()), status: seen.statuses.at(-1), toasts: [] }
+  const frame = { banner: texts(await above.drawn()), pane: texts(await pane.drawn()), toasts: [] }
   await above.unmount()
   await pane.unmount()
 
@@ -262,13 +289,12 @@ test('the glance layer as drawn: banner, band with its 1 button, status, pane, a
   await seen.clock.advance(5000)
   await settle(() => seen.toasts.length > 0)
   frame.toasts = seen.toasts
-  frame.status = seen.statuses.at(-1)
   const again = await $.ui.mount(ABOVE)
   frame.bannerAfter = texts(await again.drawn())
   await again.unmount()
   console.log('GLANCE_FRAME::' + JSON.stringify(frame))
   expect(frame.toasts).toEqual(['Mission Control: "flaky test" asks a question'])
-  expect(frame.bannerAfter.join(' ')).toMatch(/2 tasks need you/)
+  expect(frame.bannerAfter.join(' ')).toMatch(/2 waiting/)
 })
 
 // ---------------------------------------------------------------- P11: the command, the tool, the nudge
@@ -296,7 +322,7 @@ const COMMAND = (args) => ({ command: 'mission-dispatch', args, origin: { kind: 
 test('the command and the tool are registered, and the inbox argument opens the pane on Needs you', async ($, on) => {
   const seen = dispatchWorld(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   expect(seen.registered).toEqual(['mission-dispatch'])
   expect(seen.tools.map(({ name }) => name)).toEqual(['start_dispatch'])
 
@@ -317,7 +343,7 @@ test('a denied start_dispatch sends no draft or context to the daemon', async ($
     return { deny: decision.reason }
   })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const outcome = await $.tool.call({ tool: seen.tools[0].tool, brief: 'a private brief', context: 'private conversation context' })
   expect(seen.urls.some(url => url.includes('/dispatch/drafts'))).toBe(false)
   expect(JSON.stringify(outcome)).toMatch(/blocked by policy/)
@@ -330,7 +356,7 @@ test('a host without tool.run directs the person to the slash command without cr
   const text = 'mission-control registered the tool start_dispatch but no tool.call hook answered this call'
   on('tool.call', { tool }, () => ({ isError: true, text, result: text }))
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const outcome = await $.tool.call({ tool: seen.tools[0].tool, brief: 'private brief', context: 'private context' })
   expect(JSON.stringify(outcome)).toMatch(/person to run \/mission-dispatch/)
   const nextPrompt = await $.prompt.submit({ text: 'run this in mission control', origin: { kind: 'composer' } })
@@ -344,7 +370,7 @@ test('the intent nudge is attached only when the prompt names Mission Control wi
   // The engine's own end of the prompt: it echoes what entered, as core does.
   on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const nudged = await $.prompt.submit({ text: 'run this in mission control', origin: { kind: 'composer' } })
   expect(JSON.stringify(nudged)).toContain('Call start_dispatch with intent now')
   const plain = await $.prompt.submit({ text: 'rename the helper', origin: { kind: 'composer' } })
@@ -364,7 +390,7 @@ test('when the engine refuses prompt.fill, the description is asked in a dialog,
     : url.endsWith('/confirm') ? JSON.stringify({ choice: 'cancel', taskId: null, started: false })
     : undefined
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   await $.command.run(COMMAND('ship tidy logging'))
   await settle(() => asks.length > 0)
   expect(fills).toEqual(['/mission-dispatch '])
@@ -374,7 +400,7 @@ test('when the engine refuses prompt.fill, the description is asked in a dialog,
 test('the command stores the pane target before it opens the pane (tab, task row, or as it was)', async ($, on) => {
   const seen = dispatchWorld(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const run = async (args) => {
     const before = seen.openArgs.length
     await $.command.run(COMMAND(args))
@@ -396,7 +422,7 @@ test('the command stores the pane target before it opens the pane (tab, task row
 test('a request held by the token read is not sent when the session ends meanwhile', async ($, on) => {
   const seen = dispatchWorld(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   let release
   const entered = new Promise((resolve) => { seen.onReadHeld = resolve })
   seen.holdRead = new Promise((resolve) => { release = resolve })
@@ -413,7 +439,7 @@ test('a request held by the token read is not sent when the session ends meanwhi
 test('a pane open that finishes after its session ended is taken back, and writes no target', async ($, on) => {
   const seen = dispatchWorld(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   let release
   seen.holdOpen = new Promise((resolve) => { release = resolve })
   const openedBefore = seen.opened.length
@@ -431,7 +457,7 @@ test('a pane open that finishes after its session ended is taken back, and write
 test('a stale pane open does not close the pane a replacement session opened, and does not retarget it', async ($, on) => {
   const seen = dispatchWorld(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   let release
   seen.holdOpen = new Promise((resolve) => { release = resolve })
   const openedBefore = seen.opened.length
@@ -450,7 +476,7 @@ test('a stale pane open does not close the pane a replacement session opened, an
 test('a pane target write in flight across a session replacement does not change the replacement\'s tab', async ($, on) => {
   const seen = dispatchWorld(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   let release
   seen.holdSet = new Promise((resolve) => { release = resolve })
   seen.holdSetKey = 'paneTab'
@@ -475,7 +501,7 @@ test('a pane target write in flight across a session replacement does not change
 test('a stale pane open that finishes first does not close a replacement open still pending', async ($, on) => {
   const seen = dispatchWorld(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   let releaseStale
   let releaseReplacement
   seen.holdOpens = [new Promise((resolve) => { releaseStale = resolve }), new Promise((resolve) => { releaseReplacement = resolve })]
@@ -506,7 +532,7 @@ test('a second dispatch while one is open is refused, so only one draft is made'
   // The confirm dialog (AskUserQuestion) stays open until released.
   on('tool.call', async (_, e) => { if (e.tool === 'AskUserQuestion') await held; return { isError: true, result: 'dismissed', text: 'dismissed' } })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const drafts = () => seen.urls.filter((u) => u.endsWith('/dispatch/drafts')).length
   await $.command.run(COMMAND('ship add retries'))
   await settle(() => drafts() >= 1)
@@ -522,7 +548,7 @@ test('a command or tool the engine refuses to register is logged on the debug ch
   // No command.register or tool.register implementation: the engine refuses both, as it would a bad schema.
   on('ui.log', (_, e) => { logs.push(e.text); return { value: undefined } })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   expect(logs.some((t) => /could not register the mission-dispatch command: /.test(t))).toBe(true)
   expect(logs.some((t) => /could not register the start_dispatch tool: /.test(t))).toBe(true)
 })
@@ -530,7 +556,7 @@ test('a command or tool the engine refuses to register is logged on the debug ch
 test('a draft left waiting for its description does not outlive its session', async ($, on) => {
   const seen = dispatchWorld(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   seen.state.draftId = 'draft-from-this-session'
   await $.session.end({ reason: 'other', sessionId: 's1' })
   expect(seen.state.draftId).toBe(null)
@@ -555,7 +581,7 @@ test('overlapping session starts: the replacement owns dispatch and the held sta
   await new Promise((resolve) => setTimeout(resolve, 50))
   release()
   await Promise.all([first, second])
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   // Only the replacement registered, and it polls under its own id.
   expect(seen.urls.filter((u) => u.endsWith('/dispatch/sessions')).length).toBe(1)
   expect(seen.urls.some((u) => u.includes('/dispatch/inbox') && u.includes('session=s2'))).toBe(true)
@@ -567,7 +593,7 @@ test('a refused pane open from the band button is logged, not left unhandled', a
   const logs = []
   on('ui.log', (_, e) => { logs.push(e.text); return { value: undefined } })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const ui = await $.ui.mount(ABOVE)
   seen.failOpen = true
   await ui.press({ key: 'open-needs-you' })
@@ -609,7 +635,7 @@ test('a session that ends while its pane open waits for the previous close never
 test('a session end whose draftId clear is overtaken by a replacement start does not clear the replacement\'s draft marker', async ($, on) => {
   const seen = dispatchWorld(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   let release
   // An earlier shared write is held in flight, so the clears below wait their turn behind it.
   seen.holdSet = new Promise((resolve) => { release = resolve })
@@ -633,7 +659,7 @@ test('a command whose pane open is refused tells the person, and the next comman
   const logs = []
   on('ui.log', (_, e) => { logs.push({ text: e.text, to: e.to }); return { value: undefined } })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const before = seen.opened.length
   const told = () => logs.filter((l) => l.to !== 'debug' && l.text === 'Mission Control could not finish that dispatch. Run /mission-dispatch again.')
   seen.failOpen = true
@@ -685,7 +711,7 @@ test('the registered command completes a dispatch: the dialog answer is a pick, 
   on('ui.log', (_, e) => { logs.push(e.text); return { value: undefined } })
   answerDialogs(on, seen, (q) => q.header === 'Confirm' ? 'Start now' : q.options[0].label)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   await $.command.run(COMMAND('ship add retries'))
   await settle(() => logs.some((t) => t.startsWith('Started mc-9: ')))
   const draft = seen.bodies.find((b) => b.url.endsWith('/dispatch/drafts'))
@@ -708,7 +734,7 @@ test('text typed under Other reaches the draft as the description, through the r
   on('prompt.fill', () => ({ isFilled: false }))
   answerDialogs(on, seen, (q) => q.header === 'Task' ? 'tidy the logging module' : q.header === 'Confirm' ? 'Start now' : q.options[0].label)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   await $.command.run(COMMAND('ship x'))
   await settle(() => seen.bodies?.some((b) => b.url.endsWith('/confirm')))
   expect(seen.asked).toContain('Task')
@@ -727,7 +753,7 @@ test('picking "Type it under Other" through the real dialog adapter asks again i
   let taskAsks = 0
   answerDialogs(on, seen, (q) => q.header === 'Task' ? (taskAsks++ === 0 ? 'Type it under Other' : 'tidy the logging module') : q.header === 'Confirm' ? 'Start now' : q.options[0].label)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   await $.command.run(COMMAND('ship x'))
   await settle(() => seen.bodies?.some((b) => b.url.endsWith('/confirm')))
   expect(seen.asked.filter((h) => h === 'Task').length).toBe(2)
@@ -749,7 +775,7 @@ test('a prompt submitted while the session is still starting is not lost: no ban
   seen.holdSessionId = null
   release()
   await starting
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const ui = await $.ui.mount(ABOVE)
   // The session is active (the band draws), but the banner's moment passed with that prompt.
   expect(await ui.find({ type: 'Button', key: 'open-needs-you' })).toBeTruthy()
@@ -762,7 +788,7 @@ test('a refused retry does not give back the pane its session still holds, so a 
   const logs = []
   on('ui.log', (_, e) => { logs.push(e.text); return { value: undefined } })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   // The first session's next open is held in flight.
   let releaseStale
   seen.holdOpens = [new Promise((resolve) => { releaseStale = resolve })]
@@ -787,7 +813,7 @@ test('a refused retry does not give back the pane its session still holds, so a 
 test('a daemon request that never settles is given up after the deadline, so polling resumes', async ($, on) => {
   const seen = dispatchWorld(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   // The next inbox poll hangs forever; while it does, later ticks find the poll busy and send nothing.
   seen.hang = (url) => url.includes('/dispatch/inbox')
   await seen.clock.advance(5000)
@@ -805,14 +831,14 @@ test('a daemon request that never settles is given up after the deadline, so pol
 test('the pane commands drive the drawn pane: check shows Tasks, inbox shows Needs you again', async ($, on) => {
   const seen = dispatchWorld(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => seen.statuses.length > 0)
+  await settle(() => Boolean(seen.state.inbox))
   const drawn = async () => {
     const pane = await $.ui.mount(PANE)
     const lines = texts(await pane.drawn())
     await pane.unmount()
     return lines
   }
-  const waiting = (lines) => lines.includes('Keep?')
+  const waiting = (lines) => lines.some((line) => line.trim() === 'Keep?')
   expect(waiting(await drawn())).toBe(true)
 
   const open = async (args) => {

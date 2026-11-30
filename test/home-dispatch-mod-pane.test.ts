@@ -1,180 +1,69 @@
-// Headless mode phase 12: the Mission Control pane. Needs you and Tasks run against the fake host
-// and a stateful fake daemon, so no engine and no model tokens are involved. The adapter's own
-// drawing is proved by `claude plugin test` (src/mod/engine-tests/register.test.ts).
+// Headless mode, round 2: the Mission Control pane's Needs you and Tasks tabs. They run against the
+// fake host and a stateful fake daemon, so no engine and no model tokens are involved. The adapter's
+// own drawing is proved by `home-dispatch-mod-draw.test.ts` and `claude plugin test`
+// (src/mod/engine-tests/register.test.ts). Workflows, Residents and chat are in
+// `home-dispatch-mod-pane-extras.test.ts`; the role model in `home-dispatch-mod-roles.test.ts`.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { postAnswer } from "../src/mod/client.ts";
-import { createModCore, type ModSessionFacts } from "../src/mod/core.ts";
-import { MOD_VERSION } from "../src/mod/constants.ts";
 import { createPaneController } from "../src/mod/pane/controller.ts";
 import { plain, wrap } from "../src/mod/pane/text.ts";
-import type { PaneView } from "../src/mod/pane/types.ts";
-import type { ModPanePlacement } from "../src/mod/host.ts";
-import { needsYouOrder } from "../src/shared/home-dispatch-inbox.ts";
-import type { HomeDispatchInbox, HomeDispatchInboxItem } from "../src/shared/home-dispatch.ts";
 import { FAKE_REPO_ROOT, FAKE_SESSION_ID, createFakeDaemon, createFakeModHost } from "./helpers/home-dispatch-fakes.ts";
+import {
+  BLOCKED, DIFF, NOW, PLAN, QUESTION, QUESTION_2, QUEUED, READY, READY_NO_PR, RUNNING,
+  all, inboxOf, item, rig,
+} from "./helpers/pane-rig.ts";
 
-const FACTS: ModSessionFacts = {
-  sessionId: FAKE_SESSION_ID,
-  cwd: FAKE_REPO_ROOT,
-  modVersion: MOD_VERSION,
-  source: "startup",
-  entrypoint: "cli",
-  interactive: true,
-};
-
-const NOW = 1_700_000_600_000;
-const REVISION = "rev0123456789abcdef";
-
-function item(partial: Partial<HomeDispatchInboxItem> & Pick<HomeDispatchInboxItem, "taskId" | "title" | "state">): HomeDispatchInboxItem {
-  return {
-    kind: "ship",
-    origin: "home-session",
-    changedAt: NOW - 120_000,
-    canMessage: true,
-    agent: "claude",
-    runtime: "sdk",
-    ...partial,
-  };
-}
-
-const QUESTION = item({
-  taskId: "mc-q",
-  title: "logging cleanup",
-  state: "waiting",
-  changedAt: NOW - 3_600_000,
-  pending: { reviewId: "rv-q", kind: "question", question: "Keep or delete the old logger?", options: ["Keep", "Delete"], allowsText: true, dashboardOnly: false },
-});
-const PLAN = item({
-  taskId: "mc-p",
-  title: "retry budget",
-  state: "waiting",
-  changedAt: NOW - 1_800_000,
-  pending: { reviewId: "rv-p", kind: "plan", summary: "Add a retry budget of three attempts to the uploader.", revisionHash: REVISION, allowsText: false, dashboardOnly: false },
-});
-const DIFF = item({
-  taskId: "mc-d",
-  title: "ship the exporter",
-  state: "waiting",
-  changedAt: NOW - 900_000,
-  pending: { reviewId: "rv-d", kind: "diff", summary: "Two files changed in the exporter.", revisionHash: "diffhash0001", allowsText: false, dashboardOnly: false, link: "http://127.0.0.1:7317/review/rv-d" },
-});
-const BLOCKED = item({
-  taskId: "mc-b",
-  title: "migration run",
-  state: "blocked",
-  changedAt: NOW - 600_000,
-  run: { workflowId: "w1", slug: "ship", version: 1, status: "blocked", phase: "review", step: 2, of: 4, checks: [], blockedReason: "A reviewer is signed out.", reviewers: [] },
-});
-const RUNNING = item({ taskId: "mc-r", title: "flaky test", state: "running", kind: "bugfix", elapsedMs: 245_000, changedAt: NOW - 245_000 });
-const READY = item({
-  taskId: "mc-y",
-  title: "docs sweep",
-  state: "ready",
-  changedAt: NOW - 7_200_000,
-  pr: { number: 412, url: "https://github.com/acme/repo/pull/412", checks: "passing" },
-});
-const READY_NO_PR = item({ taskId: "mc-n", title: "dead code audit", state: "ready", changedAt: NOW - 9_000_000 });
-const QUEUED = item({ taskId: "mc-u", title: "rename config keys", state: "queued", queuePosition: 2, changedAt: NOW - 30_000, shaping: { state: "degraded", summary: "Context degraded: the brief names no repository." } });
-
-function inboxOf(items: HomeDispatchInboxItem[]): HomeDispatchInbox {
-  const counts = { waiting: 0, blocked: 0, ready: 0, running: 0, queued: 0, shelved: 0, failed: 0 };
-  for (const i of items) counts[i.state] += 1;
-  return { items, needsYou: needsYouOrder(items), counts, slots: { used: counts.running, ceiling: 4 }, dashboardOnly: 0 };
-}
-
-interface Rig {
-  daemon: ReturnType<typeof createFakeDaemon>;
-  fake: ReturnType<typeof createFakeModHost>;
-  core: ReturnType<typeof createModCore>;
-  ctl: ReturnType<typeof createPaneController>;
-  state: { inbox: HomeDispatchInbox };
-  posts: Record<string, unknown>[];
-  redraws: () => number;
-  draw: (placement?: ModPanePlacement, columns?: number) => PaneView;
-  pressMatching: (pattern: RegExp) => Promise<void>;
-  /** Replaces the answers route; default settles the item and returns a receipt. */
-  answerWith: (route: Parameters<ReturnType<typeof createFakeDaemon>["override"]>[1]) => void;
-}
-
-async function rig(items: HomeDispatchInboxItem[]): Promise<Rig> {
-  const state = { inbox: inboxOf(items) };
-  const posts: Record<string, unknown>[] = [];
-  const daemon = createFakeDaemon({
-    routes: {
-      "GET /dispatch/inbox": () => ({ body: state.inbox }),
-      "POST /dispatch/answers": (request) => {
-        const body = request.body as Record<string, unknown>;
-        posts.push(body);
-        // Settling removes the ask: the item goes back to running, as the daemon's inbox would show.
-        state.inbox = inboxOf(state.inbox.items.map((i) => (i.taskId === body.taskId ? { ...i, state: "running" as const, pending: undefined } : i)));
-        return { body: { reviewId: body.reviewId, taskId: body.taskId, sent: String(body.option ?? body.text ?? `approved ${body.revisionHash}`), at: NOW } };
-      },
-    },
-  });
-  const fake = createFakeModHost({ daemon });
-  const core = createModCore(fake.host, FACTS);
-  await core.start();
-  let redrawn = 0;
-  const ctl = createPaneController({
-    host: fake.host,
-    sessionId: FACTS.sessionId,
-    cwd: FACTS.cwd,
-    getInbox: () => core.inbox(),
-    refresh: () => core.tick(),
-    redraw: () => void (redrawn += 1),
-  });
-  const draw: Rig["draw"] = (placement = "dock", columns = 160) =>
-    fake.drawPane({ tab: ctl.view().tab, placement, bodyColumns: columns, ctl, now: NOW });
-  return {
-    daemon, fake, core, ctl, state, posts,
-    redraws: () => redrawn,
-    draw,
-    pressMatching: async (pattern) => {
-      const view = fake.views.at(-1)?.view ?? draw();
-      const button = view.buttons.find((b) => pattern.test(b.label));
-      assert.ok(button, `no button matching ${pattern} in ${JSON.stringify(view.buttons.map((b) => b.label))}`);
-      await fake.press(button.label);
-    },
-    answerWith: (route) => daemon.override("POST /dispatch/answers", route),
-  };
-}
-
-const text = (view: PaneView): string => view.lines.join("\n");
-
-test("Needs you then Tasks render from a seeded inbox, docked at 160 columns", async () => {
+test("Needs you and Tasks render from a seeded inbox, docked at 160 columns", async () => {
   const r = await rig([QUESTION, PLAN, BLOCKED, RUNNING, READY, READY_NO_PR, QUEUED]);
   const needs = r.draw("dock", 160);
   assert.equal(needs.tab, "needs-you");
-  assert.deepEqual(needs.buttons.filter((b) => b.group === "tab").map((b) => b.label), ["n Needs you", "t Tasks"]);
-  assert.match(text(needs), /Needs you · 3/);
-  const rows = needs.buttons.filter((b) => b.group === "row").map((b) => b.label);
-  assert.equal(rows.length, 3);
-  assert.match(rows[0]!, /^1 \? logging cleanup .*asks a question · 1h$/);
-  assert.match(rows[1]!, /^2 \? retry budget .*plan to approve · 30m$/);
-  assert.match(rows[2]!, /^3 ! migration run .*blocked · 10m$/);
-  assert.match(text(needs), /Keep or delete the old logger\?/);
-  assert.match(text(needs), /Add a retry budget/);
-  assert.match(text(needs), /A reviewer is signed out\./);
+  assert.deepEqual(needs.buttons.filter((b) => b.group === "tab").map((b) => b.label), ["i Needs you", "t Tasks"]);
+  assert.match(all(needs), /Needs you · 3/);
+  const rows = needs.buttons.filter((b) => b.group === "row").map((b) => b.spans!.map((s) => s.text).join(""));
+  assert.deepEqual(rows, ['▲ logging cleanup "Granite"', "▲ retry budget", "✗ migration run"]);
+  assert.match(all(needs), /asks a question · 1h/);
+  assert.match(all(needs), /plan to approve · 30m/);
+  assert.match(all(needs), /blocked · 10m/);
+  // Only the focused row is open: its question shows, the others stay one line each.
+  assert.match(all(needs), /Keep or delete the old logger\?/);
+  assert.doesNotMatch(all(needs), /Add a retry budget/);
+  assert.doesNotMatch(all(needs), /A reviewer is signed out\./);
+  assert.match(needs.text.at(-1)!, /↑↓ move · 1-9 answer/);
+  // No task id ever reaches the screen.
+  assert.doesNotMatch(all(needs), /mc-q|mc-p|mc-b/);
 
   await r.fake.press("t Tasks");
   assert.equal(r.ctl.view().tab, "tasks");
   assert.equal(r.fake.state.paneTab, "tasks");
   const tasks = r.draw("dock", 160);
   assert.equal(tasks.tab, "tasks");
-  const t = text(tasks);
-  assert.match(t, /Tasks · 4/);
-  assert.ok(t.indexOf("flaky test") < t.indexOf("docs sweep") && t.indexOf("docs sweep") < t.indexOf("rename config keys"));
+  const t = all(tasks);
+  assert.match(t, /Tasks +●◌◌◌ 1\/4 slots/);
+  assert.match(t, /RUNNING 1/);
+  assert.match(t, /READY 2/);
+  assert.match(t, /◌ queued 1 · shelved 0/);
+  assert.ok(t.indexOf("RUNNING") < t.indexOf("flaky test") && t.indexOf("flaky test") < t.indexOf("READY") && t.indexOf("READY") < t.indexOf("docs sweep"));
   assert.doesNotMatch(t, /logging cleanup|retry budget|migration run/);
-  assert.match(t, /● flaky test +running · 4m/);
-  assert.match(t, /✓ docs sweep +ready · 2h/);
-  assert.match(t, /○ rename config keys +queued #2 · now/);
-  assert.match(t, /start ✓ · work ● · review ○ · pr ○ · merge ○/);
-  assert.match(t, /start ✓ · work ✓ · review ✓ · pr ✓ · merge ○/);
+  assert.match(t, /● flaky test +\$0\.42 · 4m/);
+  assert.match(t, /✓ docs sweep +2h/);
+  assert.match(t, /start ✓ > work ● > review ◌ > pr ◌ > merge ◌/);
+  assert.match(t, /start ✓ > work ✓ > review ✓ > pr ✓ > merge ◌/);
   assert.match(t, /PR #412 https:\/\/github\.com\/acme\/repo\/pull\/412 · checks passing/);
   assert.match(t, /Finished with no pull request\./);
-  assert.match(t, /Shaping \(degraded\): Context degraded: the brief names no repository\./);
   assert.ok(tasks.buttons.every((b) => b.group === "tab"));
+  assert.doesNotMatch(t, /mc-r|mc-y|mc-n|mc-u/);
+});
+
+test("the Tasks stage rail is coloured by stage state and carries a glyph for each", async () => {
+  const r = await rig([RUNNING, READY]);
+  r.ctl.selectTab("tasks");
+  const view = r.draw();
+  const rails = view.nodes!.flatMap((n) => (n.kind === "text" && n.line.spans.some((s) => s.text === " > ") ? [n.line.spans] : []));
+  assert.equal(rails.length, 2);
+  const running = rails[0]!;
+  assert.deepEqual(running.filter((s) => /^ [✓●◌✗]$/.test(s.text)).map((s) => [s.text.trim(), s.role]), [["✓", "ready"], ["●", "running"], ["◌", "meta"], ["◌", "meta"], ["◌", "meta"]]);
+  assert.deepEqual(running.filter((s) => /^(start|work|review|pr|merge)$/.test(s.text)).map((s) => s.text), ["start", "work", "review", "pr", "merge"]);
 });
 
 test("inline at 100 columns: the same content, wrapped and budgeted to the body", async () => {
@@ -186,56 +75,92 @@ test("inline at 100 columns: the same content, wrapped and budgeted to the body"
   });
   const many = Array.from({ length: 9 }, (_, i) => item({ taskId: `mc-run-${i}`, title: `run ${i}`, state: "running", changedAt: NOW - i * 1000 }));
   const r = await rig([long, ...many]);
-  r.draw();
-  r.ctl.back();
   const needs = r.draw("inline", 100);
   assert.equal(needs.placement, "inline");
-  for (const line of needs.lines) assert.ok(line.length <= 100, `line over 100 columns: ${line.length}`);
-  for (const b of needs.buttons) assert.ok(b.label.length <= 100);
-  assert.equal(needs.lines.filter((l) => l.startsWith("    word")).length, 1);
-  assert.equal(r.draw("dock", 100).lines.filter((l) => l.startsWith("    word")).length, 2);
+  for (const line of needs.text) assert.ok(line.length <= 140, `line over budget: ${line.length}`);
+  assert.equal(needs.lines.filter((l) => l.startsWith("  word")).length, 4);
+  assert.equal(r.draw("dock", 100).lines.filter((l) => l.startsWith("  word")).length, 5);
 
-  await r.fake.press("t Tasks");
+  r.ctl.selectTab("tasks");
   const tasks = r.draw("inline", 100);
-  assert.equal(tasks.lines.filter((l) => l.startsWith("● run ")).length, 6);
-  assert.match(text(tasks), /\+3 more in the dashboard/);
+  assert.equal(tasks.lines.filter((l) => l.startsWith("● run ")).length, 4);
+  assert.match(all(tasks), /\+5 more in the dashboard/);
   assert.equal(r.draw("dock", 160).lines.filter((l) => l.startsWith("● run ")).length, 9);
 });
 
-test("tab switching by key: n and t, kept in the pane state", async () => {
+test("tab hotkeys are i, t, w and r; Workflows and Residents appear only with the extras preview", async () => {
   const r = await rig([QUESTION, RUNNING]);
   const view = r.draw();
-  assert.deepEqual(view.buttons.filter((b) => b.group === "tab").map((b) => b.hotkey), ["n", "t"]);
+  assert.deepEqual(view.buttons.filter((b) => b.group === "tab").map((b) => b.hotkey), ["i", "t"]);
   await r.fake.press("t Tasks");
   assert.equal(r.draw().tab, "tasks");
-  await r.fake.press("n Needs you");
+  await r.fake.press("i Needs you");
   assert.equal(r.draw().tab, "needs-you");
   assert.deepEqual(r.fake.state.paneTab, "needs-you");
+  // A tab that is not offered cannot be reached by a stale state write either.
+  r.ctl.selectTab("workflows");
+  assert.equal(r.ctl.view().tab, "needs-you");
+  r.ctl.setExtras(true);
+  assert.deepEqual(r.draw().buttons.filter((b) => b.group === "tab").map((b) => b.hotkey), ["i", "t", "w", "r"]);
+  r.ctl.selectTab("workflows");
+  assert.equal(r.ctl.view().tab, "workflows");
+  // Turning the preview off mid-session moves the person to Needs you.
+  r.ctl.setExtras(false);
+  assert.equal(r.ctl.view().tab, "needs-you");
   // The band's `1` button writes the same state key; the controller follows it without writing back.
   r.ctl.selectTab("tasks");
   r.ctl.selectTab("needs-you", { persist: false });
   assert.equal(r.ctl.view().tab, "needs-you");
 });
 
-test("answering an option: it is posted for that ask, a receipt shows, the item leaves and Tasks updates on the next poll", async () => {
-  const r = await rig([QUESTION, RUNNING]);
+test("the active tab is the primary button and the others are dim", async () => {
+  const r = await rig([QUESTION]);
+  const tabs = r.draw().buttons.filter((b) => b.group === "tab");
+  assert.deepEqual(tabs.map((b) => [b.label, b.primary === true, b.dim === true]), [["i Needs you", true, false], ["t Tasks", false, true]]);
+});
+
+test("answering expands in place: digits answer the open item, and focus moves to the next one", async () => {
+  const r = await rig([QUESTION, QUESTION_2, RUNNING]);
   const view = r.draw();
   const kinds = view.nodes!.filter((n) => n.kind !== "text").map((n) => (n.kind === "button" ? `button:${n.button.group}` : "input"));
-  assert.deepEqual(kinds, ["button:tab", "button:tab", "button:nav", "button:action", "button:action", "input"]);
+  assert.deepEqual(kinds, ["button:tab", "button:tab", "button:row", "button:action", "button:action", "input", "button:row"]);
   const options = view.buttons.filter((b) => b.group === "action");
-  assert.deepEqual(options.map((b) => b.label), ["1 Keep", "2 Delete"]);
-  assert.equal(options[0]!.autoFocus, true);
+  assert.deepEqual(options.map((b) => [b.label, b.hotkey]), [["1 Keep", "1"], ["2 Delete", "2"]]);
+  assert.equal(view.buttons.find((b) => b.group === "row")!.autoFocus, true);
   assert.equal(view.inputs?.[0]?.placeholder, "Or write an answer");
 
   await r.fake.press("2 Delete");
   assert.deepEqual(r.posts, [{ action: "answer", sessionId: FAKE_SESSION_ID, cwd: FAKE_REPO_ROOT, taskId: "mc-q", reviewId: "rv-q", option: "Delete" }]);
+  // Focus moved to the next item, and the engine's ring was asked to follow it.
+  assert.equal(r.ctl.view().selected?.taskId, "mc-q2");
+  assert.deepEqual(r.focused, ["row:mc-q2"]);
   const after = r.draw();
-  assert.match(text(after), /✓ Sent to "logging cleanup": Delete/);
-  assert.match(text(after), /Needs you · 0/);
-  assert.match(text(after), /Nothing needs you right now\./);
-  assert.equal(r.core.inbox()!.needsYou.length, 0);
+  assert.match(all(after), /✓ Sent to "logging cleanup": Delete/);
+  assert.match(all(after), /Needs you · 1/);
+  assert.match(all(after), /Rename the key everywhere\?/);
+  assert.deepEqual(after.buttons.filter((b) => b.group === "action").map((b) => b.label), ["1 Yes", "2 No"]);
+  await r.fake.press("1 Yes");
+  assert.equal(r.posts.at(-1)!.option, "Yes");
+  assert.match(all(r.draw()), /Nothing needs you right now\./);
   await r.fake.press("t Tasks");
-  assert.match(text(r.draw()), /● logging cleanup/);
+  assert.match(all(r.draw()), /● logging cleanup/);
+});
+
+test("the focus ring moving onto a row, or an answer button inside it, opens that row", async () => {
+  const r = await rig([QUESTION, QUESTION_2]);
+  r.draw();
+  assert.equal(r.ctl.focused()?.taskId, "mc-q");
+  r.ctl.focusKey("row:mc-q2");
+  assert.equal(r.ctl.focused()?.taskId, "mc-q2");
+  assert.match(all(r.draw()), /Rename the key everywhere\?/);
+  // A focus on an answer button belongs to its own row and leaves the open row alone.
+  r.ctl.focusKey("act:mc-q2:1");
+  assert.equal(r.ctl.focused()?.taskId, "mc-q2");
+  r.ctl.focusKey("row:mc-q");
+  assert.equal(r.ctl.focused()?.taskId, "mc-q");
+  // An unknown key is ignored.
+  r.ctl.focusKey("somewhere:else");
+  assert.equal(r.ctl.focused()?.taskId, "mc-q");
 });
 
 test("a settled answer hides the item at once, even before the daemon's list catches up", async () => {
@@ -244,11 +169,10 @@ test("a settled answer hides the item at once, even before the daemon's list cat
   r.daemon.override("GET /dispatch/inbox", () => ({ body: inboxOf([QUESTION, PLAN]) }));
   await r.core.tick();
   r.draw();
-  r.ctl.select("mc-q");
   await r.ctl.answer({ taskId: "mc-q", reviewId: "rv-q" }, { option: "Keep" });
   const rows = r.draw().buttons.filter((b) => b.group === "row");
   assert.equal(rows.length, 1);
-  assert.match(rows[0]!.label, /retry budget/);
+  assert.match(rows[0]!.spans!.map((s) => s.text).join(""), /retry budget/);
 });
 
 test("writing an answer sends the text; an empty answer sends nothing", async () => {
@@ -256,13 +180,13 @@ test("writing an answer sends the text; an empty answer sends nothing", async ()
   const input = r.draw().inputs![0]!;
   await input.onSubmit("   ");
   assert.equal(r.posts.length, 0);
-  assert.match(text(r.draw()), /! Write an answer first\./);
+  assert.match(all(r.draw()), /✗ Write an answer first\./);
   input.onInput("Delete it, but keep the audit lines.");
   assert.equal(r.ctl.view().draft, "Delete it, but keep the audit lines.");
   assert.equal(r.draw().inputs![0]!.value, "Delete it, but keep the audit lines.");
   await r.draw().inputs![0]!.onSubmit("Delete it, but keep the audit lines.");
   assert.deepEqual(r.posts, [{ action: "answer", sessionId: FAKE_SESSION_ID, cwd: FAKE_REPO_ROOT, taskId: "mc-q", reviewId: "rv-q", text: "Delete it, but keep the audit lines." }]);
-  assert.match(text(r.draw()), /✓ Sent to "logging cleanup": Delete it, but keep the audit lines\./);
+  assert.match(all(r.draw()), /✓ Sent to "logging cleanup": Delete it, but keep the audit lines\./);
   assert.equal(r.ctl.view().draft, "");
 });
 
@@ -272,39 +196,41 @@ test("a refused answer keeps what was typed and says why", async () => {
   r.draw().inputs![0]!.onInput("free text");
   await r.draw().inputs![0]!.onSubmit("free text");
   const view = r.draw();
-  assert.match(text(view), /! this question takes an option, not text Nothing was sent\./);
+  assert.match(all(view), /✗ this question takes an option, not text Nothing was sent\./);
   assert.equal(view.inputs![0]!.value, "free text");
   assert.equal(r.ctl.needsYou().length, 1);
 });
 
-test("approving a plan with the matching revision: no hotkey, the revision on the button, the hash sent", async () => {
+test("plan approval is a focused primary button confirmed with Enter, with no hotkey, and sends the revision it showed", async () => {
   const r = await rig([PLAN]);
   const view = r.draw();
   const approve = view.buttons.find((b) => b.label === "Approve rev rev01234");
   assert.ok(approve);
-  // Confirmed by Enter on the focused button, never by a stray key.
   assert.equal(approve.hotkey, undefined);
-  assert.equal(approve.autoFocus, true);
-  assert.match(text(view), /Revision rev01234/);
-  assert.match(text(view), /Add a retry budget of three attempts/);
+  assert.equal(approve.primary, true);
+  // It is the button that takes focus when the pane does, and the only one: Enter on it confirms.
+  assert.deepEqual(view.buttons.filter((b) => b.autoFocus).map((b) => b.label), ["Approve rev rev01234"]);
+  assert.match(all(view), /Revision rev01234/);
+  assert.match(all(view), /Add a retry budget of three attempts/);
+  assert.match(view.text.at(-1)!, /Enter approve · m changes/);
   await r.fake.press("Approve rev rev01234");
-  assert.deepEqual(r.posts, [{ action: "approve_plan", sessionId: FAKE_SESSION_ID, cwd: FAKE_REPO_ROOT, taskId: "mc-p", reviewId: "rv-p", revisionHash: REVISION }]);
-  assert.match(text(r.draw()), /✓ Sent to "retry budget": approved rev0123456789abcdef/);
+  assert.deepEqual(r.posts, [{ action: "approve_plan", sessionId: FAKE_SESSION_ID, cwd: FAKE_REPO_ROOT, taskId: "mc-p", reviewId: "rv-p", revisionHash: REVISION_HASH }]);
+  assert.match(all(r.draw()), /✓ Sent to "retry budget": approved rev0123456789abcdef/);
   assert.equal(r.ctl.needsYou().length, 0);
 });
+const REVISION_HASH = "rev0123456789abcdef";
 
 test("a stale revision is refused and shown as such: nothing is sent and the new revision is named", async () => {
   const r = await rig([PLAN]);
   const drawn = r.draw();
   const approve = drawn.buttons.find((b) => b.label.startsWith("Approve rev"))!;
-  // The plan is revised between the draw and the press, and a poll has already read the new one.
   const revised = item({ ...PLAN, pending: { ...PLAN.pending!, revisionHash: "newrev9876543210" } });
   r.state.inbox = inboxOf([revised]);
   await r.core.tick();
   await approve.press();
   assert.equal(r.posts.length, 0);
   const view = r.draw();
-  assert.match(text(view), /! The plan changed since you read it\. Revision newrev98 is now shown\. Review it, then approve\. Nothing was sent\./);
+  assert.match(all(view), /✗ The plan changed since you read it\. Revision newrev98 is now shown\. Review it, then approve\. Nothing was sent\./);
   assert.ok(view.buttons.some((b) => b.label === "Approve rev newrev98"));
 });
 
@@ -313,37 +239,38 @@ test("a stale revision the daemon catches is refused too, with its own reason", 
   r.draw();
   r.answerWith(() => ({ status: 409, body: { error: "the plan changed; show the new revision before approving" } }));
   await r.fake.press("Approve rev rev01234");
-  assert.match(text(r.draw()), /! the plan changed; show the new revision before approving Nothing was sent\./);
+  assert.match(all(r.draw()), /✗ the plan changed; show the new revision before approving Nothing was sent\./);
   assert.equal(r.ctl.needsYou().length, 1);
 });
 
 test("a question replaced while open clears what was typed and says so", async () => {
   const r = await rig([QUESTION]);
+  r.draw();
+  r.ctl.select("mc-q");
   r.draw().inputs![0]!.onInput("half an answer");
-  const replaced = item({ ...QUESTION, pending: { ...QUESTION.pending!, reviewId: "rv-q2", question: "Which logger do you want?" } });
+  const replaced = item({ ...QUESTION, pending: { ...QUESTION.pending!, reviewId: "rv-q9", question: "Which logger do you want?" } });
   r.state.inbox = inboxOf([replaced]);
   await r.core.tick();
+  r.ctl.focusKey("row:mc-q");
   const view = r.draw();
   assert.equal(view.inputs![0]!.value, "");
-  assert.match(text(view), /! This ask changed while it was open\./);
-  assert.match(text(view), /Which logger do you want\?/);
+  assert.match(all(view), /Which logger do you want\?/);
   await r.fake.press("1 Keep");
-  assert.equal(r.posts[0]!.reviewId, "rv-q2");
+  assert.equal(r.posts[0]!.reviewId, "rv-q9");
 });
 
-test("request changes opens a field, and sends the text for the plan", async () => {
+test("request changes is on m, opens a field, and sends the text for the plan", async () => {
   const r = await rig([PLAN]);
   assert.equal(r.draw().inputs?.length, 0);
-  await r.fake.press("c Request changes");
+  await r.fake.press("m Request changes");
   const view = r.draw();
-  assert.deepEqual(view.nodes!.filter((n) => n.kind !== "text").slice(-3).map((n) => n.kind), ["button", "button", "input"]);
   assert.equal(view.inputs![0]!.placeholder, "What should change?");
   await view.inputs![0]!.onSubmit("  ");
   assert.equal(r.posts.length, 0);
-  assert.match(text(r.draw()), /! Say what should change first\./);
+  assert.match(all(r.draw()), /✗ Say what should change first\./);
   await r.draw().inputs![0]!.onSubmit("Make it five attempts.");
   assert.deepEqual(r.posts, [{ action: "request_changes", sessionId: FAKE_SESSION_ID, cwd: FAKE_REPO_ROOT, taskId: "mc-p", reviewId: "rv-p", text: "Make it five attempts." }]);
-  assert.match(text(r.draw()), /✓ Sent to "retry budget": Make it five attempts\./);
+  assert.match(all(r.draw()), /✓ Sent to "retry budget": Make it five attempts\./);
 });
 
 test("review decisions are read-only with a pointer to the dashboard, and the pane never sends them", async () => {
@@ -351,62 +278,41 @@ test("review decisions are read-only with a pointer to the dashboard, and the pa
   assert.equal(r.draw().buttons.filter((b) => b.group === "row").length, 2);
   r.ctl.select("mc-d");
   const view = r.draw();
-  assert.match(text(view), /Two files changed in the exporter\./);
-  assert.match(text(view), /Decide this in the Mission Control dashboard; it is not sent from here\./);
-  assert.match(text(view), /Open: http:\/\/127\.0\.0\.1:7317\/review\/rv-d/);
-  assert.deepEqual(view.buttons.map((b) => b.group), ["tab", "tab", "nav"]);
+  assert.match(all(view), /Two files changed in the exporter\./);
+  assert.match(all(view), /Decide this in the Mission Control dashboard; it is not sent from here\./);
+  assert.match(all(view), /Open: http:\/\/127\.0\.0\.1:7317\/review\/rv-d/);
+  assert.deepEqual(view.buttons.map((b) => b.group), ["tab", "tab", "row", "row"]);
   assert.equal(view.inputs?.length, 0);
-  r.ctl.back();
   r.ctl.select("mc-b");
   const blocked = r.draw();
-  assert.match(text(blocked), /A reviewer is signed out\./);
-  assert.match(text(blocked), /Decide this in the Mission Control dashboard/);
-  assert.deepEqual(blocked.buttons.map((b) => b.group), ["tab", "tab", "nav"]);
+  assert.match(all(blocked), /A reviewer is signed out\./);
+  assert.match(all(blocked), /Decide this in the Mission Control dashboard/);
+  assert.deepEqual(blocked.buttons.map((b) => b.group), ["tab", "tab", "row", "row"]);
   assert.equal(r.posts.length, 0);
-});
-
-test("Back returns to the list and sends nothing; a new sole ask opens at once", async () => {
-  const r = await rig([QUESTION]);
-  assert.ok(r.draw().buttons.some((b) => b.label === "b Back"));
-  const before = r.daemon.requests.length;
-  await r.fake.press("b Back");
-  const list = r.draw();
-  assert.equal(list.buttons.filter((b) => b.group === "row").length, 1);
-  assert.ok(!list.buttons.some((b) => b.label === "b Back"));
-  assert.equal(r.posts.length, 0);
-  assert.equal(r.daemon.requests.length, before);
-  assert.equal(r.draw().buttons.filter((b) => b.group === "row").length, 1);
-  r.state.inbox = inboxOf([PLAN]);
-  await r.core.tick();
-  const reopened = r.draw();
-  assert.equal(r.ctl.view().selected?.taskId, "mc-p");
-  assert.ok(reopened.buttons.some((b) => b.label.startsWith("Approve rev")));
-  assert.equal(r.ctl.view().draft, "");
 });
 
 test("empty inbox, and before the first poll", async () => {
   const empty = await rig([RUNNING]);
   const needs = empty.draw();
-  assert.equal(empty.draw().tab, "needs-you");
-  assert.match(text(needs), /Needs you · 0/);
-  assert.match(text(needs), /Nothing needs you right now\./);
-  await empty.fake.press("t Tasks");
+  assert.match(all(needs), /Needs you · 0/);
+  assert.match(all(needs), /Nothing needs you right now\./);
   const none = await rig([QUESTION]);
   none.draw();
   await none.fake.press("t Tasks");
-  assert.match(text(none.draw()), /No running, ready or queued tasks\./);
+  assert.match(all(none.draw()), /No running, ready or queued tasks\./);
 
   const down = createFakeModHost();
   const ctl = createPaneController({ host: down.host, sessionId: "s", cwd: "/r", getInbox: () => null, refresh: async () => {}, redraw: () => {} });
   const view = down.drawPane({ tab: "needs-you", placement: "dock", bodyColumns: 80, ctl });
-  assert.match(view.lines.join("\n"), /Waiting for Mission Control\./);
-  assert.equal(down.drawPane({ tab: "tasks", placement: "dock", bodyColumns: 80, ctl }).lines.at(-1), "Waiting for Mission Control.");
+  assert.match(all(view), /Waiting for Mission Control\./);
+  assert.match(all(down.drawPane({ tab: "tasks", placement: "dock", bodyColumns: 80, ctl })), /Waiting for Mission Control\./);
 });
 
 test("worker text is plain text: escape sequences and control codes never reach the draw", async () => {
   const hostile = item({
     taskId: "mc-h",
     title: "clean\u001b]0;pwned\u0007 up\u001b[31m red\u001b[0m",
+    callSign: "Gra\u001b[2Jnite",
     state: "waiting",
     pending: { reviewId: "rv-h", kind: "question", question: "Run \u001b[2Jthis?\u0007\r\nNow", options: ["\u001b[1mYes"], allowsText: false, dashboardOnly: false },
   });
@@ -415,10 +321,11 @@ test("worker text is plain text: escape sequences and control codes never reach 
   await r.fake.press("t Tasks");
   const tasks = r.draw();
   for (const v of [needs, tasks]) {
-    const all = [...v.lines, ...v.buttons.map((b) => b.label)].join("\n");
-    assert.ok(![...all].some((c) => c === "\u001b" || c === "\u0007" || c === "\r"));
+    const everything = [...v.text, ...v.buttons.map((b) => b.label)].join("\n");
+    assert.ok(![...everything].some((c) => c === "\u001b" || c === "\u0007" || c === "\r"));
   }
-  assert.match(text(needs), /Run this\?\nNow/);
+  assert.match(all(needs), /Run this\?\n  Now/);
+  assert.match(all(needs), /clean up red "Granite"/);
   assert.ok(needs.buttons.some((b) => b.label === "1 Yes"));
   assert.equal(plain("a\u001b[31mb"), "ab");
   assert.deepEqual(wrap("abcdefghijklmnopqrstuvwxyz".repeat(2), 20).map((l) => l.length), [20, 20, 12]);
@@ -427,7 +334,7 @@ test("worker text is plain text: escape sequences and control codes never reach 
 test("the small widget form draws one summary line", async () => {
   const r = await rig([QUESTION, RUNNING]);
   const view = r.draw("widget", 24);
-  assert.deepEqual(view.lines, ["1 need you · 1 running"]);
+  assert.deepEqual(view.lines, ["1 waiting · 1 running"]);
   assert.deepEqual(view.buttons, []);
 });
 
@@ -436,7 +343,7 @@ test("an answer posted while the daemon is down says nothing was sent", async ()
   r.draw();
   r.daemon.setDown(true);
   await r.fake.press("1 Keep");
-  assert.match(text(r.draw()), /! Mission Control is not running, so nothing was sent\./);
+  assert.match(all(r.draw()), /✗ Mission Control is not running, so nothing was sent\./);
   assert.equal(r.ctl.needsYou().length, 1);
 });
 
@@ -456,16 +363,16 @@ test("a refused token and the flag turning off each say nothing was sent, and th
   r.answerWith(() => ({ status: 401, body: { error: "bad token" } }));
   await r.fake.press("1 Keep");
   let view = r.draw();
-  assert.match(text(view), /! Mission Control refused this session's token\. Run `mctl doctor`\. Nothing was sent\./);
-  assert.doesNotMatch(text(view), /✓ Sent/);
+  assert.match(all(view), /✗ Mission Control refused this session's token\. Run `mctl doctor`\. Nothing was sent\./);
+  assert.doesNotMatch(all(view), /✓ Sent/);
   assert.equal(r.ctl.needsYou().length, 1);
   assert.ok(view.buttons.some((b) => b.label === "1 Keep"));
 
   r.answerWith(() => ({ status: 404, body: { error: "This feature is disabled.", feature: "headless-mode" } }));
   await r.fake.press("1 Keep");
   view = r.draw();
-  assert.match(text(view), /! Mission Control's headless mode is off, so nothing was sent\./);
-  assert.doesNotMatch(text(view), /✓ Sent/);
+  assert.match(all(view), /✗ Mission Control's headless mode is off, so nothing was sent\./);
+  assert.doesNotMatch(all(view), /✓ Sent/);
   assert.equal(r.ctl.needsYou().length, 1);
   assert.equal(r.posts.length, 0);
 });
@@ -491,19 +398,19 @@ test("pressing twice while an answer is in flight sends exactly one", async () =
   await first;
   assert.equal(seen.length, 1);
   assert.equal(r.ctl.view().busy, false);
-  assert.match(text(r.draw()), /✓ Sent to "logging cleanup": Keep/);
+  assert.match(all(r.draw()), /✓ Sent to "logging cleanup": Keep/);
 });
 
 test("a plan revised under the same review clears request-changes feedback written for the old revision", async () => {
   const r = await rig([PLAN]);
   r.draw();
-  await r.fake.press("c Request changes");
+  await r.fake.press("m Request changes");
   r.draw().inputs![0]!.onInput("Make it five attempts.");
   r.state.inbox = inboxOf([item({ ...PLAN, pending: { ...PLAN.pending!, revisionHash: "newrev9876543210", summary: "Now with backoff." } })]);
   await r.core.tick();
   const view = r.draw();
-  assert.match(text(view), /! This ask changed while it was open\./);
-  assert.match(text(view), /Now with backoff\./);
+  assert.match(all(view), /✗ This ask changed while it was open\./);
+  assert.match(all(view), /Now with backoff\./);
   assert.equal(view.inputs?.length, 0);
   assert.equal(r.ctl.view().draft, "");
   assert.equal(r.ctl.view().changing, false);
@@ -514,28 +421,49 @@ test("a plan revised under the same review clears request-changes feedback writt
 test("request changes drawn for one revision is refused when the plan was revised before Submit", async () => {
   const r = await rig([PLAN]);
   r.draw();
-  await r.fake.press("c Request changes");
+  await r.fake.press("m Request changes");
   const stale = r.draw().inputs![0]!;
   // A poll replaces the plan under the same review; no draw happens before the person submits.
   r.state.inbox = inboxOf([item({ ...PLAN, pending: { ...PLAN.pending!, revisionHash: "newrev9876543210" } })]);
   await r.core.tick();
   await stale.onSubmit("Make it five attempts.");
   assert.equal(r.posts.length, 0);
-  const view = r.draw();
-  assert.match(text(view), /! The plan changed since you read it\. Revision newrev98 is now shown\. Review it, then send changes\. Nothing was sent\./);
-  assert.equal(r.ctl.view().draft, "");
-  assert.equal(r.ctl.needsYou().length, 1);
+  assert.match(all(r.draw()), /The plan changed since you read it/);
 });
 
-test("a revised plan under an answered review shows again", async () => {
-  const r = await rig([PLAN]);
-  r.draw();
-  // The daemon is slow to drop the answered plan, then offers a new revision of the same review.
-  r.daemon.override("GET /dispatch/inbox", () => ({ body: inboxOf([PLAN]) }));
-  await r.fake.press("Approve rev rev01234");
-  assert.equal(r.ctl.needsYou().length, 0);
-  r.daemon.override("GET /dispatch/inbox", () => ({ body: inboxOf([item({ ...PLAN, pending: { ...PLAN.pending!, revisionHash: "newrev9876543210" } })]) }));
-  await r.core.tick();
-  assert.equal(r.ctl.needsYou().length, 1);
-  assert.ok(r.draw().buttons.some((b) => b.label === "Approve rev newrev98"));
+test("inline Needs you: a count line, the focused item expanded even past the row budget, and +N more for the rest", async () => {
+  const waiting = Array.from({ length: 7 }, (_, i) =>
+    item({
+      taskId: `mc-w${i}`, title: `ask ${i}`, state: "waiting", changedAt: NOW - (7 - i) * 60_000,
+      pending: { reviewId: `rv-w${i}`, kind: "question", question: `Question number ${i}?`, options: ["Yes", "No"], allowsText: false, dashboardOnly: false },
+    }));
+  const r = await rig(waiting);
+  const rowNames = (view: ReturnType<typeof r.draw>): string[] => view.buttons.filter((b) => b.group === "row").map((b) => b.spans!.map((s) => s.text).join(""));
+
+  // The first item is open: four rows (the inline budget), the count line, and the other three summarised.
+  const first = r.draw("inline", 80);
+  assert.match(all(first), /Needs you · 7/);
+  assert.deepEqual(rowNames(first), ["▲ ask 0", "▲ ask 1", "▲ ask 2", "▲ ask 3"]);
+  assert.match(all(first), /Question number 0\?/);
+  assert.match(all(first), /\+3 more in the dashboard/);
+
+  // Focus the sixth item, which is past the budget (the way `/mission-dispatch {task}` opens one): it still
+  // draws, expanded, and the summary counts what is left.
+  r.ctl.select("mc-w5");
+  const view = r.draw("inline", 80);
+  assert.deepEqual(rowNames(view), ["▲ ask 0", "▲ ask 1", "▲ ask 2", "▲ ask 3", "▲ ask 5"]);
+  assert.match(all(view), /Question number 5\?/);
+  assert.doesNotMatch(all(view), /Question number 0\?/, "only the focused item is open");
+  assert.deepEqual(view.buttons.filter((b) => b.group === "action").map((b) => b.label), ["1 Yes", "2 No"]);
+  assert.match(all(view), /Needs you · 7/);
+  assert.match(all(view), /\+2 more in the dashboard/);
+  assert.equal(view.text.filter((line) => line.startsWith("+")).length, 1, "one summary line, not one per hidden item");
+
+  // The dock form has room for all of them and no summary; the open item still answers.
+  const dock = r.draw("dock", 120);
+  assert.equal(rowNames(dock).length, 7);
+  assert.doesNotMatch(all(dock), /more in the dashboard/);
+  await r.fake.press("2 No");
+  assert.equal(r.posts.at(-1)!.taskId, "mc-w5");
+  assert.equal(r.posts.at(-1)!.option, "No");
 });

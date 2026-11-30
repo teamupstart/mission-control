@@ -4,7 +4,7 @@
 //   createFakeDaemon   serves a schema-valid canned reply for every `/dispatch/*` route, plus
 //                      `/api/health`, over a real loopback socket (for `mctl`) or in process
 //                      (for the mod), and records every request.
-//   createFakeModHost  a `ModHost` that records every dialog, notice, toast, status, band, pane
+//   createFakeModHost  a `ModHost` that records every dialog, notice, toast, band, pane
 //                      open and view, press and model-bound write.
 //   createFakeClaude   a scriptable `claude` executable (re-exported from its own file).
 //
@@ -475,7 +475,6 @@ export type FakeHostCall =
   | { type: "ask"; question: ModAskQuestion }
   | { type: "notice"; text: string }
   | { type: "toast"; text: string }
-  | { type: "status"; text: string | undefined }
   | { type: "band"; band: ModBand | undefined }
   | { type: "banner"; lines: readonly string[] | undefined }
   | { type: "hint"; line: string | undefined }
@@ -508,7 +507,6 @@ export interface FakeModHost {
   dialogs: ModAskQuestion[];
   notices: string[];
   toasts: string[];
-  statuses: (string | undefined)[];
   bands: (ModBand | undefined)[];
   banners: (readonly string[] | undefined)[];
   hints: (string | undefined)[];
@@ -538,7 +536,7 @@ export function createFakeModHost(options: FakeModHostOptions = {}): FakeModHost
   const calls: FakeHostCall[] = [];
   const record = <T extends FakeHostCall>(call: T): T => { calls.push(call); return call; };
   const out: FakeModHost = {
-    calls, dialogs: [], notices: [], toasts: [], statuses: [], bands: [], banners: [], hints: [], prompts: [], fetches: [],
+    calls, dialogs: [], notices: [], toasts: [], bands: [], banners: [], hints: [], prompts: [], fetches: [],
     modelWrites: [], paneOpens: [], paneCloses: 0, links: [], views: [],
     state: { ...options.initialState },
     host: undefined as unknown as ModHost,
@@ -563,7 +561,6 @@ export function createFakeModHost(options: FakeModHostOptions = {}): FakeModHost
     },
     notice: (text) => { record({ type: "notice", text }); out.notices.push(text); },
     toast: (text) => { record({ type: "toast", text }); out.toasts.push(text); },
-    status: (text) => { record({ type: "status", text }); out.statuses.push(text); },
     band: (band) => { record({ type: "band", band }); out.bands.push(band); },
     banner: (lines) => { record({ type: "banner", lines }); out.banners.push(lines); },
     hint: (line) => { record({ type: "hint", line }); out.hints.push(line); },

@@ -6,7 +6,8 @@ import { FLOW_FAILED_TEXT, reportFlowFailure, reportLauncherFailure } from "./fl
 import { FLOW_BUSY_TEXT, createFlowGate, type FlowGate } from "./flows/gate.ts";
 import { START_DISPATCH_DESCRIPTION, START_DISPATCH_SCHEMA, intentNudge, launcherStarter, runDispatchCommand, runStartDispatchTool } from "./flows/index.ts";
 import { daemonBaseUrl, readDaemonToken, type DaemonEnv } from "./daemon-link.ts";
-import { createPaneController, renderPane, type PaneController, type PaneNode, type PaneView } from "./pane/index.ts";
+import { createPaneController, renderPane, type PaneController } from "./pane/index.ts";
+import { drawBand, drawNodes } from "./pane/draw.ts";
 import { noticeLine } from "./notice-text.ts";
 import { releaseClaim } from "./pane-owner.ts";
 import { runQueued } from "./write-queue.ts";
@@ -35,7 +36,7 @@ export function register(on: EngineOn, _options: unknown): void {
   let flowHost: FlowHostType | null = null;
   // One flow at a time for the session; a new session gets a new gate, so a stale flow never blocks it.
   let flowGate: FlowGate = createFlowGate();
-  const view: GlanceView = { banner: undefined, hint: undefined, band: undefined, status: undefined, pane: null };
+  const view: GlanceView = { banner: undefined, hint: undefined, band: undefined, pane: null };
 
   // Each session start or end invalidates the work of the one before it: a startup still awaiting
   // the engine or the daemon checks its number again after every await and drops out when stale.
@@ -56,6 +57,7 @@ export function register(on: EngineOn, _options: unknown): void {
     core = null;
     flowSession = null;
     flowHost = null;
+    view.pane?.dispose();
     view.pane = null;
     wipeGlance($, view);
     // A draft left waiting for its description belongs to the session that made it: the next
@@ -100,6 +102,9 @@ export function register(on: EngineOn, _options: unknown): void {
         () => (flowHost && flowSession ? { host: flowHost, session: flowSession, gate: flowGate } : null),
         (error, session) => reportLauncherFailure(() => started.launcherFailed(), (text) => $.ui.log(text, { to: "debug" }), error, session),
       ),
+      // The pane extras preview (Workflows, Residents, chat) follows the daemon's flag each poll.
+      onExtras: (on) => view.pane?.setExtras(on),
+      onTick: () => view.pane?.tick(),
     });
     core = started;
     // A prompt this session submitted while its core was being built: applied before `start()`, so
@@ -110,9 +115,16 @@ export function register(on: EngineOn, _options: unknown): void {
       host,
       sessionId,
       cwd: e.cwd,
+      repoRoot: () => started.repoRoot(),
       getInbox: () => (mine === generation ? (started.inbox() ?? null) : null),
       refresh: () => started.tick(),
       redraw: () => $.ui.invalidate("ui.render"),
+      // After an answer, or a return from chat, the ring follows the open row. Best effort: a refused
+      // move leaves focus where it is, and every control is still reachable by Tab and its hotkey.
+      moveFocus: (key) => void $.ui.focus({ requestId: PANE_REQUEST_ID, key }).catch(() => undefined),
+      // Esc closes the pane only while a chat is open (each open sets it anew), and the `ui.close` hook below
+      // turns that close into a return to the list. A refused re-open leaves Back as the way out.
+      escapeCloses: (on) => void $.ui.open({ id: PANE_REQUEST_ID, title: "Mission Control", ...(on ? { closeOnEscape: true as const } : {}) }).catch(() => undefined),
     });
     // Not awaited past the first attempt: a daemon that is slow to answer must not hold the prompt.
     // Every expected failure is a value inside the controller, so a throw here is a defect: leave a
@@ -130,6 +142,7 @@ export function register(on: EngineOn, _options: unknown): void {
     core = null;
     flowSession = null;
     flowHost = null;
+    view.pane?.dispose();
     view.pane = null;
     wipeGlance($, view);
     await queuedStateSet($, pane, "draftId", null, () => mine === generation);
@@ -151,30 +164,17 @@ export function register(on: EngineOn, _options: unknown): void {
   // The banner and the band, above the prompt (7.12, 7.21): nothing while neither is set.
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     if (e.props?.hasSurvey || (!view.banner && !view.hint && !view.band)) return next(e);
-    const { Box, Text, Button } = $.ui.resolve(e);
+    const ui = $.ui.resolve(e);
+    const { Box, Text } = ui;
     const rows: unknown[] = [];
     for (const line of view.banner ?? []) rows.push(Text({ dimColor: true, children: line }));
     if (view.hint) rows.push(Text({ color: "warning", children: view.hint }));
     const band = view.band;
-    if (band) {
-      rows.push(
-        Box({
-          children: [
-            Text({ color: band.tone, children: `${band.text}  ` }),
-            Button({
-              key: "open-needs-you",
-              label: band.button.label,
-              hotkey: band.button.hotkey,
-              onPress: () => void core?.openNeedsYou().catch((error: unknown) => $.ui.log(describeFailure("the 1 button", error))),
-            }),
-          ],
-        }),
-      );
-    }
+    if (band) rows.push(drawBand(ui, band, () => void core?.openNeedsYou().catch((error: unknown) => $.ui.log(describeFailure("the 1 button", error)))));
     return Box({ flexDirection: "column", children: rows });
   });
 
-  // The pane (7.22): two tabs, Needs you then Tasks. The open and close calls and the id are P8's.
+  // The pane (7.22): Needs you, Tasks, and (extras preview) Workflows and Residents. The open and close calls and the id are P8's.
   on("ui.render", { component: "Pane", requestId: PANE_REQUEST_ID }, async ($, e, next) => {
     // Nothing is drawn unless the mod is connected: flag off, daemon down or a modApi mismatch.
     const ctl = view.pane;
@@ -188,6 +188,24 @@ export function register(on: EngineOn, _options: unknown): void {
       ctl,
     });
     return ui.Box({ flexDirection: "column", children: drawNodes(ui, drawn) });
+  });
+
+  // The focus ring moved: the row it landed on (or an answer button inside it) is the open one.
+  on("ui.focus", { component: "Pane", requestId: PANE_REQUEST_ID }, async ($, e, next) => {
+    if (typeof e.element === "string") view.pane?.focusKey(e.element);
+    return next(e);
+  });
+
+  // Esc in chat (best effort, spec 7.23): refuse the close and go back to the list, the draft kept.
+  // Anywhere else the engine's own Esc stands. If the engine never delivers this, Back still works.
+  on("ui.close", { id: PANE_REQUEST_ID }, async ($, e, next) => {
+    const origin = e.origin as { kind?: string } | undefined;
+    const ctl = view.pane;
+    if (origin?.kind === "person" && ctl?.chatOpen()) {
+      ctl.leaveChat();
+      return undefined;
+    }
+    return next(e);
   });
 
   // Flows (P11) and pane tabs (P12) register here, one line each.
@@ -262,8 +280,6 @@ interface GlanceView {
   /** The line saying why the mod cannot do its job (7.21). */
   hint: string | undefined;
   band: ModBand | undefined;
-  /** The status entry as last set, so a new session clears it only if one was shown. */
-  status: string | undefined;
   /** The session's pane controller; `null` between sessions. */
   pane: PaneController | null;
 }
@@ -274,6 +290,8 @@ type Hook = ($: Engine, e: EngineEvent, next: { (e: EngineEvent): unknown; event
 type EngineOn = {
   (event: "session.start" | "session.end" | "prompt.submit", hook: Hook): void;
   (event: "ui.render", matcher: { component: string; requestId?: string }, hook: Hook): void;
+  (event: "ui.focus", matcher: { component: string; requestId?: string }, hook: Hook): void;
+  (event: "ui.close", matcher: { id: string }, hook: Hook): void;
   (event: "command.run", matcher: { command: string }, hook: Hook): void;
   (event: "tool.*", matcher: { tool: string }, hook: Hook): void;
 };
@@ -290,11 +308,11 @@ interface Engine {
   clock: { every: (ms: number, fn: () => void) => { cancel: () => void } };
   ui: {
     resolve: (e: EngineEvent) => Record<"Box" | "Text" | "Button" | "Input", (props: Record<string, unknown>) => unknown>;
-    open: (pane: { id: string; title?: string; focus?: true }) => Promise<{ isPlaced: boolean }>;
+    open: (pane: { id: string; title?: string; focus?: true; closeOnEscape?: true }) => Promise<{ isPlaced: boolean }>;
+    focus: (args: { requestId: string; key: string }) => Promise<unknown>;
     close: (pane: { id: string }) => Promise<void>;
     ask: (question: string, options: { options: readonly string[]; header?: string }) => Promise<unknown>;
     toast: (text: string) => void;
-    status: (text: string | undefined) => void;
     invalidate: (event: "ui.render") => void;
     log: (text: string, options?: { to?: "debug" }) => void;
   };
@@ -416,15 +434,13 @@ function describeFailure(where: string, error: unknown): string {
   return "mission-control: " + where + " failed: " + (error instanceof Error ? error.message : String(error));
 }
 
-/** Clears the shared glance view and the status entry, and asks for a redraw. */
+/** Clears the shared glance view, and asks for a redraw. */
 function wipeGlance($: Engine, view: GlanceView): void {
   // A session that drew nothing has nothing to wipe: the inert path makes no engine call at all.
-  if (view.banner === undefined && view.hint === undefined && view.band === undefined && view.status === undefined) return;
+  if (view.banner === undefined && view.hint === undefined && view.band === undefined) return;
   view.banner = undefined;
   view.hint = undefined;
   view.band = undefined;
-  if (view.status !== undefined) $.ui.status(undefined);
-  view.status = undefined;
   $.ui.invalidate("ui.render");
 }
 
@@ -514,10 +530,6 @@ async function createHost($: Engine, view: GlanceView, session: HostSession): Pr
       } catch {
         return false;
       }
-    },
-    status: (text) => {
-      view.status = text;
-      $.ui.status(text);
     },
     band: (band) => {
       view.band = band;
@@ -626,54 +638,4 @@ async function createHost($: Engine, view: GlanceView, session: HostSession): Pr
       },
     },
   };
-}
-
-/** The engine elements for a pane view: the tab buttons share one row, the rest draw in order. */
-function drawNodes(ui: ReturnType<Engine["ui"]["resolve"]>, drawn: PaneView): unknown[] {
-  const out: unknown[] = [];
-  let tabs: unknown[] = [];
-  const flush = (): void => {
-    if (tabs.length > 0) out.push(ui.Box({ flexDirection: "row", gap: 2, children: tabs }));
-    tabs = [];
-  };
-  const button = (node: Extract<PaneNode, { kind: "button" }>): unknown =>
-    ui.Button({
-      key: `${node.button.group ?? "action"}-${node.button.label}`,
-      label: node.button.label,
-      ...(node.button.hotkey ? { hotkey: node.button.hotkey } : {}),
-      ...(node.button.autoFocus ? { autoFocus: true } : {}),
-      onPress: () => node.button.press(),
-    });
-  for (const node of drawn.nodes ?? []) {
-    if (node.kind === "button" && node.button.group === "tab") {
-      tabs.push(button(node));
-      continue;
-    }
-    flush();
-    if (node.kind === "button") out.push(button(node));
-    else if (node.kind === "input") {
-      out.push(
-        ui.Input({
-          key: node.input.key,
-          placeholder: node.input.placeholder,
-          value: node.input.value,
-          submitLabel: node.input.submitLabel,
-          onInput: (value: string) => node.input.onInput(value),
-          onSubmit: (value: string) => node.input.onSubmit(value),
-        }),
-      );
-    } else {
-      const { text, dim, bold, tone } = node.line;
-      out.push(
-        ui.Text({
-          children: text,
-          ...(dim ? { dimColor: true } : {}),
-          ...(bold ? { bold: true } : {}),
-          ...(tone ? { color: tone === "ok" ? "success" : "error" } : {}),
-        }),
-      );
-    }
-  }
-  flush();
-  return out;
 }

@@ -8,11 +8,14 @@ import {
   type InboxState,
 } from "@shared/home-dispatch.ts";
 import { inboxStateFor, needsYouOrder, workflowSlug } from "@shared/home-dispatch-inbox.ts";
+import { sessionCallSign } from "@shared/display-name.ts";
 import { canMessage } from "@shared/pane.ts";
+import { VOICE_FLAG } from "@shared/voice.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
 import type { ReviewItem, Session, Task } from "@shared/types.ts";
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { getForemanConfig } from "../foreman/config.ts";
 import { activeAgentCount } from "../foreman/backlog-machine.ts";
 import { pendingFor, reviewBelongsTo, taskOwningSession } from "./approval.ts";
@@ -312,9 +315,12 @@ export function buildInbox(
     const subagents = subagentCountsFor(session);
     const pr = prBlock(task, session);
     const shaping = shapingOf(task);
+    // Voice's name for the worker, only while voice is on (the dashboard's `spokenNames` rule).
+    const callSign = featureEnabled(VOICE_FLAG) ? sessionCallSign({ task: { kind: task.kind, callSign: task.callSign ?? undefined } }) : null;
     const item: HomeDispatchInboxItem = {
       taskId: task.id,
       title: task.title,
+      ...(callSign ? { callSign } : {}),
       kind: task.kind,
       state,
       origin: resident ? "resident" : origin.originSurface ?? "home-session",

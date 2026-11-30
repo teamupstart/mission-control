@@ -1,5 +1,7 @@
 # Phase 8: Mod core and glance layer (WP13, minimal)
 
+> **Round 2 update (spec v22, D63).** The glance layer is the band only: `$.ui.status` is never called and `ModHost` has no `status` member. The band is a worst-state glyph (`✗` blocked, else `▲`), `Mission Control  N waiting · N blocked · N running`, and a `1 Open` button, only while something waits. Its text is spans with roles, coloured by theme key, and nothing colours the row. `attention.ts` has `bandFor` and no `statusFor`. The core also reads `GET /api/health` each poll for the `home-dispatch-pane-extras-v1` capability and tells the pane (`onExtras`), and gives the pane an `onTick`. The text below is the earlier plan.
+
 Source: `plan.md` (section 0), `phased-plan.md`. Common rules: `phased-plan.md` section 4. Spec v21 (sha256 `1fd49cff22923784a63151d622d0bcc3b83729f912dce2b6530d059821f661c3`). Branch from `main`; start only after P5 has merged, then `git rebase --onto origin/main <old base>`.
 
 **1. Outcome.** With the flag on, the mod loads in Claude Code, registers the session with the daemon, polls the inbox, and opens the Mission Control pane as Claude launches, with the start-up banner. It tells the person when something needs them: a toast for each new item, the band with its `1` button (which opens the pane on Needs you), and a quiet status entry. With the flag off it shows only the one reason line of 4a (no banner, band, status entry or pane); on a `modApi` mismatch it is inert and shows nothing. Until P12 lands the pane shows a placeholder.

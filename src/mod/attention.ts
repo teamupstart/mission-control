@@ -1,14 +1,14 @@
-import { MISSION_CONTROL_MARK } from "@shared/home-dispatch-banner.ts";
 import type { HomeDispatchInbox, HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
 import type { ModBand } from "./host.ts";
+import { span, spansText, STATE_GLYPH, worstState, type PaneSpan } from "./pane/roles.ts";
 
 /**
  * The glance layer's decisions (spec 7.12), as pure functions of the inbox: what needs the
- * person, which of it is new, and the band and status entry that say so. Nothing here touches
+ * person, which of it is new, and the band that says so. Nothing here touches
  * the host, so every rule is a plain assertion.
  *
- * Quiet by construction: the band and the status entry exist only while something needs the
- * person, a toast fires once per new item, and nothing colours a background.
+ * Quiet by construction: the band exists only while something needs the person, a toast fires
+ * once per new item, and nothing colours a background. There is no status entry (spec 7.12).
  */
 
 /** Longest task title a toast or the status entry quotes, in characters. */
@@ -87,28 +87,33 @@ export function nextAttention(
   return { toasts, memory: { asks, states } };
 }
 
-/** The status entry: set only while something needs the person, else `undefined` to clear it. */
-export function statusFor(inbox: HomeDispatchInbox): string | undefined {
-  const waiting = needsYouItems(inbox);
-  const first = waiting[0];
-  if (!first) return undefined;
-  return waiting.length === 1
-    ? `${MISSION_CONTROL_MARK} ${short(first.title)} needs you`
-    : `${MISSION_CONTROL_MARK} ${waiting.length} tasks need you`;
-}
-
 /**
- * The band above the prompt, with its `1` button (which opens the pane on Needs you). `error`
- * tone while any item is blocked, otherwise `warning`. `undefined` while nothing waits.
+ * The band above the prompt (spec 7.12), the whole glance layer beside toasts: a worst-state glyph,
+ * `Mission Control  N waiting · N blocked · N running`, then the `1 Open` button. It exists only
+ * while something waits or is blocked. The text is coloured by role and the row never is, so a
+ * person's theme decides the colours and a monochrome terminal still reads the glyphs.
  */
 export function bandFor(inbox: HomeDispatchInbox): ModBand | undefined {
   const waiting = needsYouItems(inbox);
   if (waiting.length === 0) return undefined;
-  const blocked = waiting.some((item) => item.state === "blocked");
-  const noun = waiting.length === 1 ? "task needs" : "tasks need";
+  const blocked = waiting.filter((item) => item.state === "blocked").length;
+  const worst = worstState(inbox);
+  const glyph = worst === "blocked" ? STATE_GLYPH.blocked : STATE_GLYPH.waiting;
+  const running = inbox.counts.running ?? 0;
+  const spans: PaneSpan[] = [
+    span("Mission Control", "strong"),
+    span("  "),
+    span(`${waiting.length - blocked} waiting`, "waiting"),
+    span(" · ", "meta"),
+    span(`${blocked} blocked`, "blocked"),
+    span(" · ", "meta"),
+    span(`${running} running`, "running"),
+  ];
   return {
-    text: `${MISSION_CONTROL_MARK} ${waiting.length} ${noun} you`,
-    tone: blocked ? "error" : "warning",
-    button: { label: "1 Open Needs you", hotkey: "1" },
+    glyph: glyph.glyph,
+    role: glyph.role,
+    spans,
+    text: `${glyph.glyph} ${spansText(spans)}`,
+    button: { label: "1 Open", hotkey: "1" },
   };
 }

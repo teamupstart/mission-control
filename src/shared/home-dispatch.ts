@@ -132,6 +132,12 @@ export type HomeDispatchSubagentCounts = z.infer<typeof HomeDispatchSubagentCoun
 export const HomeDispatchInboxItemSchema = z.object({
   taskId: Text,
   title: z.string(),
+  /**
+   * The name the operator says to address this worker (`Task.callSign`), present only while the
+   * `voice` flag is on and the task kind takes one. The pane names a worker with `agentNamePair`:
+   * the title, then this call sign quoted. Never the task id.
+   */
+  callSign: z.string().optional(),
   kind: z.enum(TASK_KINDS),
   state: InboxStateSchema,
   origin: z.enum(["home-session", "mctl", "resident"]),

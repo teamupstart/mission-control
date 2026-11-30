@@ -5,7 +5,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Bug Fix Inspector](residents.md#built-in-residents),
 [Resident active hours](residents.md#active-hours),
 [Automatic PR branch updates](inspector-and-shipping.md#automatic-pr-branch-updates-preview),
-**Headless mode** (`headless-mode`), **Hibernate tasks** (below), [Task shaping](task-shaping.md),
+**Headless mode** (`headless-mode`), **Headless mode pane extras** (`headless-pane-extras`), **Hibernate tasks** (below), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Session control requests](sessions.md#when-a-session-asks-for-control),
 [Fold the drawer's Profiles](residents.md#the-residents-drawer),
@@ -84,6 +84,14 @@ With no preview declared the panel shows its empty state instead of a list.
 until chosen. [Setup and doctor](headless-mode.md) enable the flag, install the mod, and report
 problems. `mctl setup --off` disables the flag without uninstalling the mod. With it off, every
 `/dispatch/*` route answers 404 and the `home-dispatch-v1` health capability is absent.
+
+**Headless mode pane extras** (`headless-pane-extras`) adds the Workflows and Residents tabs and chat
+with a worker to the [Mission Control pane](headless-mode.md#the-mission-control-pane) in a Claude
+Code session. It ships off until chosen and does nothing while Headless mode is off. The daemon gates
+the residents, transcript, transcript stream and send routes on it (404 `{ feature: "headless-pane-extras" }` while off) and
+lists `home-dispatch-pane-extras-v1` in `GET /api/health` only while it is on. Turning it off mid-session
+closes any open chat, keeps what was typed, and returns the pane to Needs you. `test/home-dispatch-routes.test.ts`
+covers the gate and `e2e/specs/headless-pane-extras-flag.spec.ts` the live toggle.
 
 **Hibernate tasks** adds [Hibernate](sessions.md#hibernate-a-task-and-resume-it-later) to a
 task session's pause menu. Turning it off hides Hibernate. Tasks already hibernated stay in the

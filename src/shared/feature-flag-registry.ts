@@ -4,6 +4,12 @@ import { VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG }
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
+/**
+ * The one owner of the headless-mode pane extras id: the Workflows and Residents tabs and chat in
+ * the Claude Code mod's Mission Control pane. The daemon gates the residents, transcript and send
+ * routes on it and advertises `home-dispatch-pane-extras-v1` while it is on. See `docs/headless-mode.md`.
+ */
+export const HEADLESS_PANE_EXTRAS_FLAG_ID = "headless-pane-extras" as const;
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 export const SESSION_AWAITING_FLAG_ID = "session-awaiting" as const;
 
@@ -168,6 +174,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
     keywords: ["headless", "terminal", "cli", "dispatch"],
+  },
+  {
+    id: HEADLESS_PANE_EXTRAS_FLAG_ID,
+    label: "Headless mode pane extras",
+    description: "Adds the Workflows and Residents tabs and chat with a worker to the Mission Control pane in a Claude Code session.",
+    stage: "preview",
+    sessionSetting: "Enables messaging a worker from a terminal session.",
+    keywords: ["headless", "terminal", "pane", "workflows", "residents", "chat"],
   },
   {
     id: "task-hibernation",

@@ -2,84 +2,126 @@ import type { HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
 import { viewBuilder, type ViewBuilder } from "./builder.ts";
 import { addChrome, askLabel, rowBudget } from "./chrome.ts";
 import type { PaneController } from "./controller.ts";
+import { rowKey } from "./controller.ts";
+import { nameSpans, nameText } from "./names.ts";
+import { span, STATE_GLYPH, type PaneSpan } from "./roles.ts";
 import { clip, formatAge, plain, wrap } from "./text.ts";
 import type { PaneProps, TabRenderer } from "./types.ts";
 
 const DASHBOARD_POINTER = "Decide this in the Mission Control dashboard; it is not sent from here.";
-
-const glyph = (item: HomeDispatchInboxItem): string => (item.state === "blocked" ? "!" : "?");
 
 export const renderNeedsYouTab: TabRenderer = (_host, props) => {
   const b = viewBuilder("needs-you", props.placement);
   addChrome(b, props);
   const ctl = props.ctl;
   if (!ctl) {
-    b.text("Mission Control is connecting.", { dim: true });
+    b.text("Mission Control is connecting.", "meta");
     return b.build();
   }
-  const items = ctl.needsYou();
-  const selected = ctl.view().selected;
-  const open = selected ? items.find((i) => i.taskId === selected.taskId) : undefined;
-  if (open) drawItem(b, props, ctl, open);
-  else drawList(b, props, ctl, items);
+  if (ctl.view().chat) {
+    drawChat(b, props, ctl);
+    return b.build();
+  }
+  drawList(b, props, ctl);
   return b.build();
 };
 
-function drawList(b: ViewBuilder, props: PaneProps, ctl: PaneController, items: HomeDispatchInboxItem[]): void {
-  b.text(`Needs you · ${items.length}`, { bold: true });
+function glyphSpan(item: HomeDispatchInboxItem): PaneSpan {
+  const g = STATE_GLYPH[item.state === "blocked" ? "blocked" : "waiting"];
+  return span(g.glyph, g.role);
+}
+
+function hintFor(item: HomeDispatchInboxItem | undefined, extras: boolean): string {
+  const chat = extras ? " · c chat" : "";
+  const pending = item?.pending;
+  if (!pending || pending.dashboardOnly) return `↑↓ move${chat}`;
+  if (pending.kind === "question") return `↑↓ move · ${pending.options?.length ? "1-9 answer" : "type an answer"}${chat}`;
+  if (pending.kind === "plan") return `↑↓ move · Enter approve · m changes${chat}`;
+  return `↑↓ move${chat}`;
+}
+
+function drawList(b: ViewBuilder, props: PaneProps, ctl: PaneController): void {
+  const items = ctl.needsYou();
+  const cols = props.bodyColumns;
+  const open = ctl.focused();
+  b.row([span("Needs you", "strong"), span(` · ${items.length}`, "meta")], []);
   if (items.length === 0) {
-    b.text(ctl.inbox() ? "Nothing needs you right now." : "Waiting for Mission Control.", { dim: true });
+    b.text(ctl.inbox() ? "Nothing needs you right now." : "Waiting for Mission Control.", "meta");
+    b.hint("t tasks");
     return;
   }
   const now = props.now ?? Date.now();
   const budget = rowBudget(props);
-  items.slice(0, budget).forEach((item, index) => {
-    const n = index + 1;
-    const age = formatAge(now - item.changedAt);
+  // The open row always draws, even past the budget, so a focus never lands on nothing.
+  const shown = items.slice(0, budget);
+  if (open && !shown.includes(open)) shown.push(open);
+  for (const item of shown) {
+    const isOpen = item.taskId === open?.taskId;
+    const left = [glyphSpan(item), span(" "), ...nameSpans(item, cols - 24)];
+    const right = [span(`${askLabel(item)} · ${formatAge(now - item.changedAt)}`, "meta")];
     b.button({
-      label: `${n <= 9 ? n : "·"} ${glyph(item)} ${clip(plain(item.title), props.bodyColumns - 28)}  ${askLabel(item)} · ${age}`,
-      ...(n <= 9 ? { hotkey: String(n) } : {}),
+      label: `${nameText(item, cols - 24)}`,
+      key: rowKey(item.taskId),
+      owner: item.taskId,
       group: "row",
+      ...(isOpen ? { open: true as const } : {}),
+      plain: true,
+      spans: left,
+      right,
       press: () => ctl.select(item.taskId),
     });
-    const what = item.pending?.question ?? item.pending?.summary ?? item.run?.blockedReason ?? "";
-    const preview = wrap(what, props.bodyColumns - 4).slice(0, props.placement === "dock" ? 2 : 1);
-    for (const line of preview) b.text(`    ${line}`, { dim: true });
-  });
-  if (items.length > budget) b.text(`+${items.length - budget} more in the dashboard`, { dim: true });
+    if (isOpen) drawOpen(b, props, ctl, item);
+  }
+  if (items.length > shown.length) b.text(`+${items.length - shown.length} more in the dashboard`, "meta");
+  b.hint(hintFor(open, ctl.extras()));
 }
 
-function drawItem(b: ViewBuilder, props: PaneProps, ctl: PaneController, item: HomeDispatchInboxItem): void {
-  const cols = props.bodyColumns;
+/** The open item's text: all of it docked, and a few lines inline, where the pane has little room. */
+function wrapped(text: string, cols: number, props: PaneProps): string[] {
+  const lines = wrap(text, cols);
+  const room = props.placement === "dock" ? 24 : 4;
+  return lines.length > room ? [...lines.slice(0, room - 1), lines[room - 1]! + "…"] : lines;
+}
+
+function drawOpen(b: ViewBuilder, props: PaneProps, ctl: PaneController, item: HomeDispatchInboxItem): void {
+  const cols = props.bodyColumns - 2;
   const pending = item.pending;
+  const indent = (line: string): PaneSpan[] => [span(`  ${line}`)];
   const ask = pending ? { taskId: item.taskId, reviewId: pending.reviewId } : null;
-  b.button({ label: "b Back", hotkey: "b", group: "nav", press: () => ctl.back() });
-  b.text(clip(plain(item.title), cols), { bold: true });
-  b.text(`${askLabel(item)} · ${formatAge((props.now ?? Date.now()) - item.changedAt)}`, { dim: true });
+  const chat = ctl.extras()
+    ? [{ label: "c chat", hotkey: "c", press: () => ctl.openChat(item.taskId) }]
+    : [];
+  const chatButtons = (): void => {
+    for (const c of chat) b.button({ label: c.label, hotkey: c.hotkey, group: "action", owner: item.taskId, key: `act:${item.taskId}:chat`, dim: true, press: c.press });
+  };
 
   if (!pending || pending.dashboardOnly) {
     // A blocked run, or a review the pane does not decide: shown, never sent from here.
-    for (const line of wrap(pending?.summary ?? pending?.question ?? item.run?.blockedReason ?? "This task is blocked.", cols)) b.text(line);
-    b.text(DASHBOARD_POINTER, { dim: true });
-    if (pending?.link) b.text(`Open: ${plain(pending.link)}`, { dim: true });
+    for (const line of wrap(pending?.summary ?? pending?.question ?? item.run?.blockedReason ?? "This task is blocked.", cols)) b.text(indent(line));
+    b.text(indent(DASHBOARD_POINTER).map((s) => ({ ...s, role: "meta" as const })));
+    if (pending?.link) b.text([span(`  Open: ${plain(pending.link)}`, "meta")]);
     return;
   }
 
   if (pending.kind === "question" && ask) {
-    for (const line of wrap(pending.question ?? "", cols)) b.text(line);
+    for (const line of wrapped(pending.question ?? "", cols, props)) b.text(indent(line));
     const options = pending.options ?? [];
+    // Digits answer the open item: the answer buttons share one row under its question.
     options.slice(0, 9).forEach((option, index) => {
       b.button({
         label: `${index + 1} ${clip(plain(option), cols - 4)}`,
+        key: `act:${item.taskId}:${index + 1}`,
+        owner: item.taskId,
         hotkey: String(index + 1),
         group: "action",
         press: () => ctl.answer(ask, { option }),
       });
     });
+    chatButtons();
     if (pending.allowsText) {
       // The text field comes after every option button, so the options take focus first.
       b.input({
-        key: "answer-text",
+        key: `answer-text:${item.taskId}`,
         placeholder: options.length > 0 ? "Or write an answer" : "Write an answer",
         value: ctl.view().draft,
         submitLabel: "send",
@@ -87,22 +129,23 @@ function drawItem(b: ViewBuilder, props: PaneProps, ctl: PaneController, item: H
         onSubmit: (value) => ctl.answer(ask, { text: value }),
       });
     } else if (options.length === 0) {
-      b.text(DASHBOARD_POINTER, { dim: true });
+      b.text(indent(DASHBOARD_POINTER).map((s) => ({ ...s, role: "meta" as const })));
     }
     return;
   }
 
   if (pending.kind === "plan" && ask && pending.revisionHash) {
-    for (const line of wrap(pending.summary ?? "", cols)) b.text(line);
+    for (const line of wrapped(pending.summary ?? "", cols, props)) b.text(indent(line));
     const revision = pending.revisionHash.slice(0, 8);
-    b.text(`Revision ${revision}`, { dim: true });
+    b.text([span(`  Revision ${revision}`, "meta")]);
     const shown = { ...ask, revisionHash: pending.revisionHash };
     // No hotkey on approval: it is reached by focus and confirmed with Enter, never by one stray key.
-    b.button({ label: `Approve rev ${revision}`, group: "action", press: () => ctl.approve(shown) });
-    b.button({ label: "c Request changes", hotkey: "c", group: "action", press: () => ctl.toggleChanges() });
+    b.button({ label: `Approve rev ${revision}`, key: `act:${item.taskId}:approve`, owner: item.taskId, group: "action", primary: true, press: () => ctl.approve(shown) });
+    b.button({ label: "m Request changes", key: `act:${item.taskId}:changes`, owner: item.taskId, hotkey: "m", group: "action", press: () => ctl.toggleChanges() });
+    chatButtons();
     if (ctl.view().changing) {
       b.input({
-        key: "changes-text",
+        key: `changes-text:${item.taskId}`,
         placeholder: "What should change?",
         value: ctl.view().draft,
         submitLabel: "send",
@@ -113,7 +156,45 @@ function drawItem(b: ViewBuilder, props: PaneProps, ctl: PaneController, item: H
     return;
   }
 
-  for (const line of wrap(pending.summary ?? pending.question ?? "", cols)) b.text(line);
-  b.text(DASHBOARD_POINTER, { dim: true });
-  if (pending.link) b.text(`Open: ${plain(pending.link)}`, { dim: true });
+  for (const line of wrap(pending.summary ?? pending.question ?? "", cols)) b.text(indent(line));
+  b.text([span(`  ${DASHBOARD_POINTER}`, "meta")]);
+  if (pending.link) b.text([span(`  Open: ${plain(pending.link)}`, "meta")]);
+}
+
+/** Chat inside Needs you (extras): the question pinned on top, the worker named, a visible Back. */
+function drawChat(b: ViewBuilder, props: PaneProps, ctl: PaneController): void {
+  const chat = ctl.view().chat;
+  if (!chat) return;
+  const cols = props.bodyColumns;
+  const item = ctl.inbox()?.items.find((i) => i.taskId === chat.taskId);
+  b.button({ label: "b Back", key: "chat:back", group: "nav", hotkey: "b", plain: true, press: () => ctl.leaveChat() });
+  b.row(
+    [span("Chat with ", "meta"), ...(item ? nameSpans(item, cols - 24) : [span("this worker", "strong")])],
+    [span("Esc or b to go back", "meta")],
+  );
+  if (chat.pinned) {
+    b.text([span("▲ ", "waiting"), span(clip(chat.pinned.question, cols * 2), "strong")]);
+    if (chat.pinned.options.length > 0) b.text([span(`  ${chat.pinned.options.map((o, i) => `${i + 1} ${plain(o)}`).join("  ")}`, "meta")]);
+  }
+  if (chat.load === "off" || chat.load === "unavailable") b.text(chat.problem ?? "Chat is not available.", "blocked");
+  else if (chat.load === "loading") b.text("Reading the conversation...", "meta");
+  else if (chat.problem) b.text(chat.problem, "blocked");
+  const room = props.placement === "dock" ? 14 : 5;
+  for (const m of chat.messages.slice(-room)) {
+    const who = m.role === "user" ? "you" : "worker";
+    for (const [i, line] of wrap(m.text, cols - 10).slice(0, 3).entries()) b.text([span(i === 0 ? `${who.padEnd(7)}` : "       ", m.role === "user" ? "meta" : "running"), span(line)]);
+  }
+  if (chat.canMessage) {
+    b.input({
+      key: `chat-text:${chat.taskId}`,
+      placeholder: "Message the worker",
+      value: ctl.view().draft,
+      submitLabel: "send",
+      onInput: (value) => ctl.setDraft(value),
+      onSubmit: (value) => ctl.sendChat(value),
+    });
+  } else {
+    b.text("This worker cannot take a message right now.", "meta");
+  }
+  b.hint("Enter send · b back · Esc back");
 }

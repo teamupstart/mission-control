@@ -2719,6 +2719,19 @@ commit starts a fresh review even if it has the same tree. Another pending obser
 can extend the handoff again. A passing observation spends the final handoff. An explicit
 **Run again** starts a separate review.
 
+Without an Inspector head, the published head comes from the completed Pull Request action. That
+action completes on adoption and keeps the head the adoption ledger held at that moment. The
+Inspector reads GitHub about every ninety seconds, so that head is often missing or still the
+previous push when Foreman claims the author's next idle a few seconds after End. Before such a
+claim, the daemon reads the ledger row for that same pull request. If the row does not yet name
+the checkout's HEAD, the daemon asks GitHub once, bounded to ten seconds. Concurrent claims share
+that one read. The row must belong to the same session, repository and branch, must be open, and
+must have been observed no earlier than the action's own reading. The ordinary comparison still
+requires the checkout to sit at that head with the accepted content. When the claim is written,
+the daemon reads the row again. The claim receipt records the readback it used. A failed, timed
+out, closed, merged, foreign or different-head readback leaves the head unproven, and the claim
+starts a fresh review as before.
+
 **Foreman complete** lets an active binding claim Foreman's existing queue-drain or prompted
 completion proof. Foreman still runs as a separate HTTP-only worker and never reads workflow
 SQLite. The daemon creates or resumes the durable workflow and retires the matching Foreman

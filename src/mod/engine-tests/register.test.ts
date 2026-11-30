@@ -915,3 +915,16 @@ test('the launcher: a slash command typed first keeps the launcher closed, and r
   expect(posted[0].beforeFirstPrompt).toBe(false)
   expect(seen.asked).toEqual([])
 })
+
+test('the launcher: a turn count that cannot be read registers as a resume and opens no dialog', async ($, on) => {
+  const seen = dispatchWorld(on)
+  const posted = []
+  seen.reply = (url, body) => { if (url.endsWith('/dispatch/sessions')) { posted.push(body); return registration(1, 1) } return undefined }
+  seen.asked = []
+  on('session.turns', () => { throw new Error('the transcript could not be read') })
+  on('tool.call', (_, e) => { if (e.tool === 'AskUserQuestion') { seen.asked.push(e.questions[0].header); return { deny: 'dismissed' } } return undefined })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => posted.length > 0)
+  expect(posted[0].source).toBe('resume')
+  expect(seen.asked).toEqual([])
+})

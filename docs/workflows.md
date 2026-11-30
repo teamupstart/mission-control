@@ -1852,7 +1852,11 @@ because they degrade differently and must not wait behind a Persona call.
 
 Run state survives daemon restarts. Interrupted provider calls become auditable errors and
 are retried without duplicating receipts; missing immutable data fails visibly instead of
-falling back to a mutable draft. A disappearing session orphans its binding. A conversation
+falling back to a mutable draft. Restart re-offers a waiting packet only for the newest
+submission of a run that has not finished. An earlier round keeps its waiting status as
+history and is never re-delivered. Startup recovery selects the submissions it can act on by id
+and does not load or parse the stored context and evidence of superseded rounds or finished
+runs. A disappearing session orphans its binding. A conversation
 clear pauses it. Reattachment is explicit and validates the harness and repository identity,
 then requires a fresh resubmit. Reset removes bindings, runs, submissions, attempts, receipts,
 captured context, retained image bodies, and model-call metadata through the same session reset

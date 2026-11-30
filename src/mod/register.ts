@@ -4,7 +4,7 @@ import { createModCore, type ModCore } from "./core.ts";
 import { DAEMON_REQUEST_DEADLINE_MS, DISPATCH_COMMAND, DISPATCH_TOOL, DISPATCH_TOOL_ID, MOD_VERSION, PANE_REQUEST_ID } from "./constants.ts";
 import { FLOW_FAILED_TEXT, reportFlowFailure } from "./flows/failure.ts";
 import { FLOW_BUSY_TEXT, createFlowGate, type FlowGate } from "./flows/gate.ts";
-import { START_DISPATCH_DESCRIPTION, START_DISPATCH_SCHEMA, intentNudge, runDispatchCommand, runStartDispatchTool } from "./flows/index.ts";
+import { START_DISPATCH_DESCRIPTION, START_DISPATCH_SCHEMA, intentNudge, launcherStarter, runDispatchCommand, runStartDispatchTool } from "./flows/index.ts";
 import { daemonBaseUrl, readDaemonToken, type DaemonEnv } from "./daemon-link.ts";
 import { createPaneController, renderPane, type PaneController, type PaneNode, type PaneView } from "./pane/index.ts";
 import { noticeLine } from "./notice-text.ts";
@@ -67,6 +67,10 @@ export function register(on: EngineOn, _options: unknown): void {
     const host = await createHost($, view, { pane, mine, current: () => generation });
     const sessionId = await $.session.id();
     const entrypoint = await $.env.get("CLAUDE_CODE_ENTRYPOINT");
+    // A session that already has user turns is a resume, fork or reload of one, never a fresh start: it
+    // is told to the daemon as `resume`, so the launcher is not offered there (7.4). A turn count that
+    // cannot be read fails safe the same way. `/clear` and compaction raise no `session.start`.
+    const turns = await $.session.turns().catch(() => Number.POSITIVE_INFINITY);
     if (mine !== generation) return next(e);
     flowHost = host;
     flowGate = createFlowGate();
@@ -81,14 +85,21 @@ export function register(on: EngineOn, _options: unknown): void {
       sessionId,
       cwd: e.cwd,
       modVersion: MOD_VERSION,
-      // The engine's `session.start` input carries only `cwd`, `surface` and `isInteractive`: the
-      // resume, clear, compact and fork `source` exists only on the classic command-hook event.
-      // A /clear raises `session.end` with no `session.start` after it, and a reload re-runs this
-      // hook in the same session, so "startup" is the one honest value here. The daemon uses the
-      // field for the banner (the mod builds the same lines itself) and for its own record.
-      source: "startup",
+      // The engine's `session.start` input carries only `cwd`, `surface` and `isInteractive`, and
+      // `classic.SessionStart` (which has the real source) did not reach a mod on Claude Code 2.1.331.
+      // A /clear raises `session.end` with no `session.start` after it, so a start with earlier user
+      // turns in the transcript is a resume (or a reload of an used session), and one without is a startup.
+      source: turns > 0 ? "resume" : "startup",
       entrypoint: entrypoint ?? null,
       interactive: e.isInteractive,
+    }, {
+      // The launcher (7.4, spike S10): the Start dialog as soon as the daemon offers it, before the
+      // first prompt. It shares the command's gate, so the command and the launcher never interleave,
+      // and a dismissed dialog is Work in this session: nothing is sent.
+      onLauncher: launcherStarter(
+        () => (flowHost && flowSession ? { host: flowHost, session: flowSession, gate: flowGate } : null),
+        (error, session) => { if (flowHost) reportFlowFailure(flowHost, (text) => $.ui.log(text, { to: "debug" }), error, session); },
+      ),
     });
     core = started;
     // A prompt this session submitted while its core was being built: applied before `start()`, so
@@ -266,7 +277,7 @@ type EngineOn = {
 // The engine's events are richer; this is the part the mod reads.
 type EngineEvent = { cwd: string; isInteractive: boolean; props?: { hasSurvey?: boolean; placement?: "dock" | "inline" | "widget"; bodyColumns?: number }; [field: string]: unknown };
 interface Engine {
-  session: { id: () => Promise<string> };
+  session: { id: () => Promise<string>; turns: () => Promise<number> };
   env: { get: (name: string) => Promise<string | undefined> };
   command: { register: (spec: { name: string; description: string; argumentHint?: string }) => Promise<unknown> };
   tool: { register: (spec: { name: string; description: string; inputSchema: unknown }) => Promise<unknown> };

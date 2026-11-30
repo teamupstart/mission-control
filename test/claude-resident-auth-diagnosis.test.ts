@@ -6,6 +6,7 @@ import {
   claudeAuthProblem,
   claudeAuthStatusProblem,
   CLAUDE_CREDENTIAL_REMEDY,
+  CLAUDE_AUTH_STATUS_TIMEOUT_MS,
   CLAUDE_LOGIN_REMEDY,
   isClaudeAuthFailureText,
   readClaudeAuthProblem,
@@ -172,6 +173,28 @@ test("a resident whose API key is rejected is not told to sign in to claude.ai",
       `this resident's Claude Code session cannot authenticate to Claude: Invalid API key · Fix external API key. ${CLAUDE_CREDENTIAL_REMEDY}`,
     );
     assert.doesNotMatch(error.message, /setup-token|CLAUDE_CODE_OAUTH_TOKEN|MCP server/);
+    return true;
+  });
+});
+
+test("a stream auth failure that carries a credential is redacted and bounded before it reaches the operator", async () => {
+  const providerKey = `sk-ant-api03-${"k".repeat(40)}`;
+  const bearer = "opaque-bearer-fixture-value-123";
+  const text = `Failed to authenticate. API Error: 401 Authorization: Bearer ${bearer} rejected key ${providerKey} ${"provider detail ".repeat(60)}`;
+  const frames = [{
+    type: "assistant", session_id: "s-secret", parent_tool_use_id: null, error: "authentication_failed",
+    message: { content: [{ type: "text", text }] },
+  }];
+  await assert.rejects(spec(scriptedQuery(frames, [])).launch(sdkOptions()), (error: Error) => {
+    assert.doesNotMatch(error.message, new RegExp(`${providerKey}|${bearer}`), "no credential reaches the refusal");
+    assert.match(error.message, /Bearer \[redacted\] rejected key \[redacted\]/);
+    const prefix = "this resident's Claude Code session cannot authenticate to Claude: ";
+    assert.ok(error.message.startsWith(prefix));
+    const detail = error.message.slice(prefix.length, error.message.length - `. ${CLAUDE_CREDENTIAL_REMEDY}`.length);
+    assert.ok(text.length > 1_000, "the source text is far over the bound");
+    assert.ok(detail.length <= 400, `the reported detail is ${detail.length} characters, over the 400 bound`);
+    assert.ok(detail.endsWith("…"), "a truncated detail says it was cut");
+    assert.ok(error.message.endsWith(CLAUDE_CREDENTIAL_REMEDY), "the remedy survives the truncation");
     return true;
   });
 });
@@ -471,6 +494,30 @@ test("a refusal waits for the start outcome only as long as it must", async () =
   await assert.rejects(lateSpec(silent, 300).launch(sdkOptions()), /^Error: this resident's Claude Code session did not configure its MCP server linear$/);
   const waited = Date.now() - started;
   assert.ok(waited >= 300 && waited < 2_000, `waited ${waited} ms, the bound and no more`);
+});
+
+test("a `claude auth status` that hangs is abandoned at its bound, and the start goes on to its MCP check", async () => {
+  // A wrapper or build that never answers: the reader must give up, not hold the resident's start.
+  const stalled = join(root, "stalled-claude.sh");
+  writeFileSync(stalled, ["#!/bin/sh", "exec sleep 30", ""].join("\n"));
+  chmodSync(stalled, 0o755);
+  let started = Date.now();
+  assert.equal(await readClaudeAuthProblem(stalled, { PATH: process.env.PATH }, undefined, 300), null, "no answer is no verdict");
+  const waited = Date.now() - started;
+  assert.ok(waited >= 250 && waited < 3_000, `the reader returned after ${waited} ms, not at its bound`);
+  assert.equal(CLAUDE_AUTH_STATUS_TIMEOUT_MS, 5_000, "production waits at most five seconds");
+
+  // Wired as the driver's preflight, the stalled status lets the start through to the MCP check.
+  const order: string[] = [];
+  started = Date.now();
+  const handle = await spec(
+    scriptedQuery([], [{ name: "mission-control", status: "connected" }, { name: "linear", status: "connected" }]),
+    (_executable, env, cwd) => readClaudeAuthProblem(stalled, env, cwd, 300),
+    order,
+  ).launch(sdkOptions());
+  await handle.stop();
+  assert.deepEqual(order, ["auth", "query", "mcp"], "the start went on past the stalled status to its MCP check");
+  assert.ok(Date.now() - started < 3_000, "the stalled status held the start only for its bound");
 });
 
 function escape(text: string): string {

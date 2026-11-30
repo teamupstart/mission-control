@@ -68,6 +68,9 @@ export function claudeAuthStatusProblem(stdout: string, now: number = Date.now()
   return null;
 }
 
+/** How long `claude auth status` may take before a start goes ahead without its verdict. */
+export const CLAUDE_AUTH_STATUS_TIMEOUT_MS = 5_000;
+
 /**
  * Ask the same `claude` binary, under the session's own environment, whether its login works.
  * Never throws: a status that cannot be read is no diagnosis, and the start goes ahead.
@@ -80,9 +83,10 @@ export async function readClaudeAuthProblem(
   executable: string,
   env: Record<string, string | undefined>,
   cwd?: string,
+  timeoutMs: number = CLAUDE_AUTH_STATUS_TIMEOUT_MS,
 ): Promise<string | null> {
   try {
-    const result = await run(executable, ["auth", "status", "--json"], { env, cwd, timeoutMs: 5_000, input: "" });
+    const result = await run(executable, ["auth", "status", "--json"], { env, cwd, timeoutMs, input: "" });
     // `claude auth status` exits non-zero when signed out and still prints its JSON.
     return claudeAuthStatusProblem(result.stdout);
   } catch {

@@ -619,7 +619,7 @@ test("every route the flows call is on the daemon's own list and every failure r
   assert.equal(await runStartDispatchTool(off.fake.host, SESSION, { brief: "x" }), "Mission Control headless mode is turned off.");
 });
 
-test("the launcher follows its gate: on by default (S10 passed), and it opens only when enabled and offered", async () => {
+test("the launcher follows its gate: on by default (S11 met the merge gate), and it opens only when enabled and offered", async () => {
   assert.equal(LAUNCHER_ENABLED, true);
   const off = world();
   assert.equal(await runLauncher(off.fake.host, SESSION, { offerLauncher: true }, false), null);

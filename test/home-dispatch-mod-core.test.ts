@@ -642,7 +642,7 @@ test("a 404 that is not the flag-off answer is an error, not the flag being off"
   assert.equal(core.phase(), "connecting");
 });
 
-test("registration tells the daemon the launcher is on now that its gate is open (S10 passed)", async () => {
+test("registration tells the daemon the launcher is on now that its gate is open (S11 met the merge gate)", async () => {
   const { daemon, core } = setup();
   await core.start();
   const registration = daemon.requests.find((r) => r.pattern === "/dispatch/sessions")!;

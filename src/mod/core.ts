@@ -184,12 +184,17 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     });
     if (stopped) return;
     if (answer.kind === "down") return showReason("daemon-down");
-    if (answer.kind === "unauthorized") return notifyOnce();
+    // Health answered, so a daemon-down or headless-off line from an earlier try is stale whatever came back.
+    if (answer.kind === "unauthorized") {
+      showReason(null);
+      return notifyOnce();
+    }
     if (answer.kind === "off") {
       noticed = null;
       return showReason("headless-off");
     }
     if (answer.kind !== "ok") {
+      showReason(null);
       noticed = null;
       return;
     }

@@ -123,6 +123,25 @@ test("a daemon that returns but turns this mod away clears the daemon-down line 
   assert.equal(fake.activeClocks(), 0);
 });
 
+test("a daemon that answers health but refuses the token or the registration clears the stale reason line", async () => {
+  for (const reply of [{ status: 401, body: { error: "bad token" } }, { status: 500, body: { error: "boom" } }]) {
+    let refuse = false;
+    const daemon = createFakeDaemon({
+      routes: { "POST /dispatch/sessions": () => (refuse ? reply : { body: CANNED_REGISTRATION }) },
+    });
+    const fake = createFakeModHost({ daemon });
+    const core = createModCore(fake.host, FACTS);
+    daemon.setDown(true);
+    await core.start();
+    assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")]);
+    refuse = true;
+    daemon.setDown(false);
+    await core.tick();
+    assert.equal(core.phase(), "connecting", String(reply.status));
+    assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined], String(reply.status));
+  }
+});
+
 test("headless mode off: one visible line, cleared when the flag comes back, and again if it goes off mid-session", async () => {
   const { daemon, fake, core } = setup({ flag: false });
   await core.start();

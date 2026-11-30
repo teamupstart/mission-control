@@ -1,0 +1,132 @@
+# Storage ledger: phased implementation
+
+Implementation index for `docs/plans/storage-usage-ledger/plan.md` (issue #1869). The source plan states the design and its reasons. This file states how the work is split, what each phase may rely on, and the contracts no phase may change alone.
+
+## Decisions carried in
+
+Submitted by the operator on 2026-11-30 and already applied in `plan.md`:
+
+- The change signal is FSEvents through `fs.watch` in a worker thread, with a rotation over leased units where no watcher runs.
+- The total stays in allocated bytes, as `du` counts them. A clone-aware figure is a follow-up issue, not part of these phases.
+- The full reconcile starts at 6 hours and backs off to 24 hours while recorded drift stays small. The operator's note: "this has already been pushed back to 6 hours, so lets start at 6 hours."
+- A phased implementation plan with scheduled tasks.
+
+## What the repository showed
+
+Checked against `main` at `f5026f03b`.
+
+| Finding | Consequence for the phases |
+| --- | --- |
+| #1870 is merged: the walk is six-hourly, at background priority, with a one-hour limit, and `throttledDuCommand` in `src/server/storage-usage.ts` builds its command | No prerequisite phase. Phase 2 generalizes that function to size one unit |
+| `CURRENT_DATABASE_SCHEMA_VERSION` is 71 in `src/server/db.ts` | Phase 1 takes the next version for both tables and creates every column later phases need, so Phases 2 and 3 add no migration |
+| Unit and Playwright suites in CI run on Linux only; the macOS job is packaging | The watcher cannot be proven by CI through FSEvents. The worker is written to run on any platform, the daemon decides where to start it, and `MISSION_STORAGE_WATCH=on` lets the Linux suite drive it against a small fixture directory |
+| The Playwright daemon fixture has `restart()` and takes extra environment (`e2e/fixtures/daemon.ts`); specs turn a flag on through `PUT /api/feature-flags` | Restart and pacing behavior can be driven in a browser spec. `MISSION_STORAGE_PACE_DIVISOR` makes minute-scale pacing run in seconds there |
+| `WorktreeManager` takes its collaborators as `deps` (`publishChanged` among them); `provisionWorktree` and `teardownOneWorktree` in `src/server/dispatcher.ts` are module-level functions | Phase 2 passes the sink to the manager as a dependency and reaches the module-level functions through one small module-level sink, instead of widening their signatures |
+| With the flag off the daemon must behave as it does today, including `withLiveBackups` and the `SETTLED_AT_FINISH` re-sum | Those stay on the flag-off path until the flag is retired. Phase 2 replaces them only on the flag-on path |
+| Worker threads are separate esbuild entries chained from `build:server` in `package.json` (`build:loop-watchdog` is the model) | Phase 3 adds one build entry for the watch worker; `npm run build` and `npm run smoke` are part of its bar |
+| Telemetry events are defined in `src/shared/telemetry-catalog.ts` and captured in `src/server/telemetry/diagnostics.ts`; `mission.daemon.loop_stall` is the nearest model | Phase 3 defines the reconcile event once, after every fact it carries exists, so the event is not versioned twice |
+| The source plan's draft listed six steps, with a dashboard step and a documentation step of their own | Regrouped into three vertical phases. Each phase carries its own wording in Settings > Storage, its Playwright spec and its documentation |
+
+## Sizing and phase count
+
+Estimated production code added or materially changed, tests excluded: **1,600 to 2,400 lines**. Assumptions: a pure ledger module and its store (about 300), monitor, route, schema and flag work (about 400), the unit queue, rotation and attach points (about 650), the worker, its supervisor and the dirty rules (about 350), back-off and telemetry (about 200).
+
+That is far above the one-phase threshold, and the work crosses a migration, six lifecycle owners in controlled files and a new worker thread. Three phases:
+
+| Phase | File | Outcome | Estimate | Depends on |
+| --- | --- | --- | --- | --- |
+| 1 | `phase-1-ledger-foundation.md` | The total is saved, shown at once after a restart, and every full walk is recorded with its drift | 600 to 800 | Planning session only |
+| 2 | `phase-2-bookkeeping-and-unit-walks.md` | Lifecycle changes show within about a minute and agent growth shows on a rotation, on every platform, with no full walk | 550 to 800 | Phase 1 |
+| 3 | `phase-3-change-signal-and-back-off.md` | On macOS, growth is seen from file-change events and the full walk backs off toward once a day | 450 to 800 | Phase 2 |
+
+Why not fewer:
+
+- **Phases 1 and 2 together** would be about 1,400 lines touching `db.ts`, the wire contract, the registry event and six lifecycle owners in one pull request. Phase 1 alone isolates the migration and the wire contract behind behavior that is testable without anything else: a restart shows the saved total, and each walk writes its record.
+- **Phases 2 and 3 together** would put a new worker thread and build entry, the most timing-sensitive tests in the plan, behind the same review as the lifecycle hooks. The rotation in Phase 2 must work alone in any case, because it is what Linux runs for good and what macOS runs when the watcher is down. Merging it first proves that fallback before anything depends on events.
+
+Why not more: back-off and telemetry are about 200 lines and exist only because the watcher does, so they ride with Phase 3. The dashboard wording and the documentation ride with the behavior they describe.
+
+## Dependency graph
+
+```mermaid
+flowchart LR
+  S["Planning session: plan files on main"] --> P1["Phase 1: ledger foundation"]
+  P1 --> P2["Phase 2: bookkeeping, unit walks, leased rotation"]
+  P2 --> P3["Phase 3: change signal, back-off, telemetry"]
+```
+
+The phases are serial. Phases 2 and 3 both rework `src/server/storage-usage.ts` and the queue, so no two can run concurrently. Merge order is 1, 2, 3.
+
+## Cross-phase contracts
+
+Each contract is stated here once. A phase file refers to it by number and does not restate it differently.
+
+**C1. Unit keys.** `storageUnitKey(roots, path)` in `src/server/storage-unit-key.ts` (Phase 1) returns the key for a path under the state directory, or null: relative and `/`-separated; cut to three segments under `worktree-pools/`, to two under `worktrees/`, `check-worktrees/` and `backups/`, and to one elsewhere. It compares strings only and does no I/O. `roots` is the state directory as configured and as resolved once at startup, so either spelling of a path matches. The module has no imports, so the Phase 3 worker loads it the way `loop-watchdog-worker.mjs` loads `loop-watchdog-capture.ts`. Every phase gets keys from this function. `slotBytes` keeps its existing `realpath` fallback for a path beneath neither root. A container directory (the root, `worktree-pools`, each pool, `worktrees`, `check-worktrees`, `backups`) also has a remainder entry under its own relative path, `""` for the root, holding its walked size minus the units inside it; only a reconcile sets remainders, and no unit walk, minute check or event handler acts on a container's key.
+
+**C2. Ledger entry.** `{ key, bytes, measuredAt, source, walkMs, intervalMs }`, where `source` is `"reconcile"`, `"unit-walk"` or `"bookkeeping"`, and `walkMs` and `intervalMs` are null until a unit walk has run and are kept when a reconcile replaces the entry. Phase 1 writes `reconcile` entries. Phase 2 writes the other two sources, `walkMs` and `intervalMs`.
+
+**C3. Tables.** Phase 1 creates both, in `createSchemaObjects` and `migrate()`, under one schema version:
+
+- `storage_units(key TEXT PRIMARY KEY, bytes INTEGER NOT NULL, measured_at INTEGER NOT NULL, source TEXT NOT NULL, walk_ms INTEGER, interval_ms INTEGER)`
+- `storage_reconciles(id INTEGER PRIMARY KEY AUTOINCREMENT, started_at INTEGER NOT NULL, finished_at INTEGER, trigger TEXT NOT NULL, outcome TEXT NOT NULL, walked_bytes INTEGER, ledger_bytes INTEGER, drift_bytes INTEGER, abs_drift_bytes INTEGER, detail_json TEXT NOT NULL)`
+
+`trigger` is `scheduled`, `manual` or `first`. `outcome` is `complete`, `partial` or `failed`. `detail_json` carries drift by category, the five units that drifted most, units adopted and kept, unit walks and their total duration since the previous reconcile, the watcher state and `nextIntervalMs`. Phases 2 and 3 fill fields inside `detail_json` and add no column. The table keeps its newest 200 rows.
+
+**C4. Persistence cadence.** Changed ledger rows are written in one transaction at most every 30 seconds, when a reconcile is adopted, and at shutdown. The daemon is the only writer.
+
+**C5. Wire fields.** Phase 1 adds these optional fields to `StorageUsageSchema` and no later phase changes their shape:
+
+- `updatedAt: number | null`: when a ledger entry last changed or a reconcile last confirmed the total; while `tracking.restored` is true it stays at the value loaded from SQLite, the later of the newest saved `measured_at` and the newest reconcile's finish
+- `tracking: { mode: "walk-only" | "ledger", watcher: "live" | "unavailable" | "off", pendingUnits: number, restored: boolean }`, where `restored` is true from startup, when the total was loaded from SQLite, until the first reconcile is adopted or the first unit walk finishes; startup bookkeeping and the minute check do not clear it
+- `reconcile: { startedAt, finishedAt, durationMs, trigger, outcome, driftBytes, absDriftBytes, nextDueAt } | null`, where `driftBytes`, `absDriftBytes` and `nextDueAt` are null with the flag off
+
+`watcher` is `live` from the worker's `ready` message until it exits; `unavailable` when the watcher is wanted but not running (a platform it is not started on, a failed start, a crash); `off` when no watcher is wanted (the flag is off, `MISSION_STORAGE_WATCH=off`, or the phase that adds it has not merged). Phases 1 and 2 report `off`; Phase 1 reports `pendingUnits: 0` and Phase 2 the real count; Phase 3 reports all three watcher states. `measuredAt`, `durationMs`, `measuring` and `startedAt` keep meaning the last full walk.
+
+**C6. The flag.** `storage-ledger`, declared by Phase 1 as a preview flag that sessions can read and cannot change. With it off, the daemon behaves as it does on `main` today, except that each walk also writes its `storage_reconciles` row and `daemon.log` lines and, from Phase 3 and with telemetry enabled, its telemetry event. Every behavior a later phase adds is gated on it, and each phase keeps the flag-off tests passing.
+
+**C7. Touched during a walk.** When a reconcile is adopted, a unit whose entry was written or removed after the walk started keeps its ledger state. Phase 1 implements the rule for removals and newer entries in general; Phases 2 and 3 rely on it instead of pausing lifecycle walks. Removal times are held in memory for the length of a walk; a walk in flight ends with the daemon, so a restart loses nothing.
+
+**C8. The sink.** `StorageUnitSink.touched(path, reason)` with `reason` one of `"created"`, `"reset"`, `"released"`, `"removed"` (Phase 2). It never throws into its caller and does no I/O.
+
+**C9. The unit queue.** `src/server/storage-unit-queue.ts` (Phase 2) owns every unit walk. It takes requests of two kinds, `lifecycle` and `change`, holds at most one pending request per unit, runs one walk at a time, and applies the pacing table in `plan.md`. `pendingUnits` in C5 is the number of units queued or being walked. Phase 2 feeds `change` requests from the rotation. Phase 3 feeds them from events where the watcher is live and leaves the rotation in place everywhere else. Nothing outside the queue starts a unit walk.
+
+**C10. Reconcile schedule.** With the flag on, the next reconcile is due at the later of "the newest reconcile's start plus the current interval" and "startup plus 2 minutes". Phase 1 fixes the interval at 6 hours. Phase 3 makes it 6, 12 or 24 hours through `nextIntervalMs` in C3 and returns it to 6 hours after a restart. With the flag off the daemon keeps today's timers: two minutes after start, then every 6 hours. **Measure again** runs one on request in every phase, flag on or off.
+
+**C11. Environment overrides.** `MISSION_STORAGE_PACE_DIVISOR` (Phase 2): a positive integer, default 1. It divides the queue's rests, the per-unit intervals and their caps, the dirty rules' durations in Phase 3, the rotation's one-minute tick and the five-minute end rule. It does not divide the reconcile interval, the 30-second persistence cadence, the 5-second publish coalescing, the minute check or the worker's 5-second posting period. `MISSION_STORAGE_WATCH` (Phase 3): `auto` (default, the watcher runs on macOS only), `on` or `off`. Both are documented in `docs/configuration.md` by the phase that adds them.
+
+## Requirement ownership
+
+| Requirement from `plan.md` | Owner |
+| --- | --- |
+| Ledger, tables, migration, persistence cadence | Phase 1 |
+| Reconcile adoption, drift record, `daemon.log` lines, `GET /api/storage/reconciles` | Phase 1 |
+| Restart shows the saved total; persisted reconcile schedule | Phase 1 |
+| `storage-ledger` flag, the wire fields in C5, and `slotBytes` answered from the ledger | Phase 1 |
+| Measure line: "Updated", "As of", last full check and drift | Phase 1 |
+| `StorageUnitSink` and its attach points | Phase 2 |
+| Unit queue, pacing, lifecycle priority, missing-unit rule | Phase 2 |
+| Leased rotation, per-unit interval, near-threshold rule | Phase 2 |
+| Backups unit, database files, other top-level entries, startup listing | Phase 2 |
+| Limit warning on the running total and its five-minute end rule | Phase 2 |
+| Per-slot sizes kept current between walks; `sizesMeasuredAt` from them; "Re-measuring" wording and the button's tooltip; Pool caches age | Phase 2 |
+| Watch worker, dirty marking, quiet and burst rules, 60-minute cap | Phase 3 |
+| Real watcher states (`live`, `unavailable`) and the unavailable wording | Phase 3 |
+| Reconcile back-off (6, 12, 24 hours) | Phase 3 |
+| `mission.storage.reconciled` telemetry event | Phase 3 |
+| Follow-up issue for a clone-aware figure | Planning session, at approval |
+| Default-on and retirement of the flag | Not scheduled; operator-started later |
+
+Acceptance ids from `plan.md`: Phase 1 owns AC-4, AC-7, AC-8 and AC-9. Phase 2 owns AC-1, AC-5 and AC-6. AC-2 and AC-3 are proven in parts. AC-2: Phase 1 proves the schedule and restarts; Phase 2 that hooks, the rotation and unit walks start no full walk and that a unit walk names one unit; Phase 3 the same for events and back-off. AC-3: Phase 2 proves the rotation and Phase 3 the watcher.
+
+## Final verification
+
+After Phase 3 merges, on a macOS machine with the flag on: Settings > Storage shows "Updated" within minutes of an install inside a checkout; removing a slot lowers the total at once; a daemon restart shows "As of" and starts no walk before the schedule allows; `GET /api/storage/reconciles` lists each walk with its drift; and `daemon.log` shows no full walk between scheduled reconciles. The recorded drift from that machine is the evidence the operator reads before the default-on stage.
+
+## Audit record
+
+- 2026-11-30, after Phase 1 was written: the tables in C3 carry `walk_ms`, `interval_ms` and `detail_json` from the start, so later phases need no migration.
+- 2026-11-30, after Phase 2 was written: the rotation moved from the watcher phase into Phase 2, so the unit queue has a `change` producer in the phase that creates it and AC-3 is met on Linux without Phase 3. `plan.md` was updated to match.
+- 2026-11-30, after Phase 3 was written: `tracking.restored` and `reconcile.nextDueAt` were added to C5 and to `plan.md`, because the "As of" and "Next full check" wording in Phase 1 needs them and Phase 3 changes how `nextDueAt` is computed, not its shape.
+- 2026-11-30, full-set audit: every row of the ownership table names one owner; no phase's tests use a surface a later phase builds; the flag-off code paths (`withLiveBackups` in `storage-health.ts` and the `SETTLED_AT_FINISH` re-sum in `storage-usage.ts`) are kept by Phase 2, as its non-goals state.
+- 2026-11-30, second independent review: startup requests for unknown units made `change` kind so the lifecycle kind is fed by the sink alone; container directories excluded from the minute check and from events; `updatedAt` frozen while `restored`; the lost pending request for an idle unit stated.
+- 2026-11-30, independent review of all five files: `storageUnitKey` moved to an import-free, I/O-free module (C1); `restored` given one definition that startup bookkeeping cannot clear (C5); AC-2 split by phase like AC-3; `slotBytes` and the wire fields assigned to Phase 1 and the tooltip to Phase 2; the 10% bound restated for change-driven walks with no upper limit on the rest; the minute check stated as running on every platform; what `MISSION_STORAGE_PACE_DIVISOR` divides listed in C11.

@@ -111,6 +111,11 @@ if (args[0] === "api" && args[1] === "user") {
     state.threadResolved = true;
     state.actions.push("resolved thread T_1");
     save(state);
+    const releasePath = process.env.FAKE_RELEASE_RESOLUTION_PATH;
+    if (releasePath) {
+      const pause = new Int32Array(new SharedArrayBuffer(4));
+      while (!fs.existsSync(releasePath)) Atomics.wait(pause, 0, 0, 10);
+    }
     process.stdout.write(JSON.stringify({ data: { resolveReviewThread: { thread: { isResolved: true } } } }));
   } else {
     if (query.includes("reviewThreads")) {
@@ -663,6 +668,46 @@ test("the real worker discards a recovered verdict when Live consent is withdraw
   assert.equal((await allowance(key)).remainingReviews, 1);
   assert.deepEqual(loadInspectorComments(key), []);
   assert.deepEqual(readGithubState().posts, []);
+});
+
+test("the real worker abandons a recovered review when Live consent is withdrawn during thread resolution", async () => {
+  const fingerprint = "dc436b4e2f";
+  const marker = formatMarker({ id: "finding-1", fingerprint, round: 4 });
+  writeGithubState({
+    headSha: headA, threadBody: marker,
+    threadComments: [{ databaseId: 101, body: marker, createdAt: "2026-07-23T12:00:00Z", author: { login: "operator" } }],
+  });
+  armConsent();
+  enableRecovery();
+  const key = adopt(619);
+  seedReviewedPr(key, fingerprint);
+  seedExhausted(key);
+  assert.equal((await grantReviews({ ...requestFor(key), additionalReviews: 1 })).status, 200);
+  process.env.FAKE_RESOLVED = JSON.stringify([fingerprint]);
+  process.env.FAKE_FIRST_FINDINGS = JSON.stringify([
+    { path: "src/example.ts", line: 1, title: "New finding", body: "Needs attention", severity: "major" },
+  ]);
+  const releasePath = join(temp, "release-consent-resolution");
+  process.env.FAKE_RELEASE_RESOLUTION_PATH = releasePath;
+  const sweep = runOneSweep();
+  try {
+    await waitFor("GitHub to accept the resolution while its reply is held", () => readGithubState().threadResolved);
+    assert.equal(loadInspectorComments(key)[0]?.resolutionPending, true);
+    setInspectorConfig({ mode: "dry-run" });
+  } finally {
+    writeFileSync(releasePath, "");
+    delete process.env.FAKE_RELEASE_RESOLUTION_PATH;
+    await sweep;
+  }
+
+  assert.deepEqual(readGithubState().posts, [], "the new finding must not be sent to GitHub");
+  assert.deepEqual(readGithubState().actions, ["resolved thread T_1"]);
+  assert.deepEqual(loadInspectorComments(key).map(row => [row.fingerprint, row.status, row.resolutionPending ?? false]),
+    [[fingerprint, "resolved", false]]);
+  assert.equal(getInspectorPr(key)?.headSha, "prior-head");
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, null);
+  assert.equal((await allowance(key)).completedReviews, 100);
+  assert.equal((await allowance(key)).remainingReviews, 1);
 });
 
 test("the real worker reports a post-model GitHub ref lookup failure and preserves the recovery slot", async () => {

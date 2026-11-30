@@ -1246,6 +1246,7 @@ async function reviewRound(
   // only then closes the old thread for the same issue, which reads as churn.
   let resolutionError: string | null = null;
   for (const r of plan.resolve) {
+    if (recovering && !inspectorRecoveryConsent(pr)) return false;
     if (post) {
       const row = rows.get(r.fingerprint);
       if (row) {
@@ -1262,6 +1263,10 @@ async function reviewRound(
     resolvedThreadIds.add(r.threadId);
     closeRow(rows, r.fingerprint, now);
   }
+  // Consent can change while GitHub resolves a thread. Keep accepted resolutions,
+  // but stop before staging new findings or counting the recovered round.
+  if (recovering && !inspectorRecoveryConsent(pr)) return false;
+
   // Findings with no thread to close - everything drafted in dry run, and anything
   // demoted into the review body. Nothing to ask GitHub for, so nothing can refuse.
   for (const fp of plan.resolveLocal) closeRow(rows, fp, now);

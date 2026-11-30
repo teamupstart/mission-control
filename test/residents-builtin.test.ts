@@ -91,6 +91,7 @@ test("Bug Fix Inspector ships with a fixed 45-minute cadence and rolling $20 gua
   const inspector = store.getResidentProfile(builtinResidentProfileId("bug-fix-inspector"))!;
   assert.equal(inspector.builtin, true);
   assert.equal(inspector.name, "Bug Fix Inspector");
+  assert.equal(inspector.settings.identity.referenceName, "Bugfix");
   const { execution, loop, authority } = inspector.settings;
   assert.deepEqual(execution, { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" });
   assert.deepEqual([loop.delaySeconds, loop.minDelaySeconds, loop.maxDelaySeconds], [2700, 2700, 2700]);
@@ -108,6 +109,25 @@ test("Bug Fix Inspector ships with a fixed 45-minute cadence and rolling $20 gua
   assert.equal(authority.inspectOtherSessions, true);
   assert.equal(authority.controlOtherSessions, false);
   assert.equal(manager().settingsProblem(inspector.settings), null);
+});
+
+test("the Inspector reference-name upgrade preserves the prior pinned revision", () => {
+  const id = builtinResidentProfileId("bug-fix-inspector");
+  const current = BUILTIN_RESIDENTS.find((entry) => entry.id === id)!;
+  const prior = {
+    ...current,
+    settings: {
+      ...current.settings,
+      identity: { ...current.settings.identity, referenceName: undefined },
+    },
+  };
+  store.reconcileBuiltinResidentProfiles([prior], 1);
+  store.reconcileBuiltinResidentProfiles([current], 2);
+
+  const upgraded = store.getResidentProfile(id)!;
+  assert.equal(upgraded.revision, 2);
+  assert.equal(upgraded.settings.identity.referenceName, "Bugfix");
+  assert.equal(store.residentProfileRevision(id, 1)?.identity.referenceName, undefined);
 });
 
 test("a document without settings, or settings without a document, fails at load", () => {

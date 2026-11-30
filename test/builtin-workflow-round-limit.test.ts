@@ -170,7 +170,7 @@ test("the round-limit route saves a built-in's rounds and refuses everything els
     { maxRepairRounds: 8, triggerMode: "manual" },
     { maxRepairRounds: 8, bindingDefaults: { deliveryMode: "preview" } },
     { maxRepairRounds: 0 },
-    { maxRepairRounds: 21 },
+    { maxRepairRounds: WORKFLOW_LIMITS.repairRoundsMax + 1 },
     { maxRepairRounds: 2.5 },
     {},
   ]) {

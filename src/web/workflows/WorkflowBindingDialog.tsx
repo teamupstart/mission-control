@@ -11,6 +11,7 @@ import {
   type WorkflowRunSummary,
   type WorkflowSummary,
   type WorkflowConfig,
+  WORKFLOW_LIMITS,
   workflowIdForVersion,
   workflowVersionLabel,
 } from "@shared/workflow.ts";
@@ -505,8 +506,8 @@ export function WorkflowBindingDialog({
     sessionId
     && (versionId || existing)
     && Number.isInteger(maxRepairRounds)
-    && maxRepairRounds >= 1
-    && maxRepairRounds <= 20
+    && maxRepairRounds >= WORKFLOW_LIMITS.repairRoundsMin
+    && maxRepairRounds <= WORKFLOW_LIMITS.repairRoundsMax
     && (deliveryMode !== "live" || liveAllowed)
     && (triggerMode !== "foreman_complete" || foremanAllowed),
   );
@@ -702,8 +703,8 @@ export function WorkflowBindingDialog({
           Maximum repair rounds
           <input
             type="number"
-            min={1}
-            max={20}
+            min={WORKFLOW_LIMITS.repairRoundsMin}
+            max={WORKFLOW_LIMITS.repairRoundsMax}
             value={maxRepairRounds}
             disabled={busy}
             onChange={(event) => {

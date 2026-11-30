@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { WorkflowSummary, WorkflowVersionMetadata } from "../src/shared/workflow.ts";
+import { WORKFLOW_LIMITS } from "../src/shared/workflow.ts";
 import { WorkflowLibrary } from "../src/web/workflows/WorkflowLibrary.tsx";
 import { WorkflowStateNotice } from "../src/web/workflows/WorkflowLibrary.tsx";
 import { WorkflowVersionHistory } from "../src/web/workflows/WorkflowVersionHistory.tsx";
@@ -218,5 +219,7 @@ test("a built-in's settings rail leaves only the repair rounds editable", async 
   assert.doesNotMatch(custom, /Save rounds/);
 
   assert.equal(parseRoundLimit("8"), 8);
-  for (const bad of ["", "0", "21", "2.5", "-1", "x"]) assert.equal(parseRoundLimit(bad), null, bad);
+  for (const bad of ["", "0", String(WORKFLOW_LIMITS.repairRoundsMax + 1), "2.5", "-1", "x"]) {
+    assert.equal(parseRoundLimit(bad), null, bad);
+  }
 });

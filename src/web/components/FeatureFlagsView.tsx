@@ -39,6 +39,7 @@ export function FeatureFlagsView({ definitions, config, pending = null, errors =
     const on = resolveFeatureFlag(flag.id, config, definitions);
     return <div className="feature-flag-row" key={flag.id} data-anchor={`feature-flags/${flag.id}`}>
       <div className="feature-flag-copy"><strong>{flag.label}</strong><p>{flag.description}</p>
+        {flag.optIn && <p className="settings-hint">Opt-in: Enable all leaves this off. Turn it on here.</p>}
         {errors[flag.id] && <p role="alert">{errors[flag.id]}</p>}
       </div>
       <Tooltip label={`Switch ${flag.label} ${on ? "off" : "on"} immediately in every window.`}>
@@ -59,7 +60,7 @@ export function FeatureFlagsView({ definitions, config, pending = null, errors =
           else onSet({ kind: "master", enabled: event.target.checked });
         }} />
         <span className="settings-toggle-text"><span className="settings-toggle-label">Enable all feature flags</span>
-          <span className="settings-toggle-desc" id={enableAllDescId}>Turns on every preview feature below, and any that a future update adds. Keeps your individual choices.</span>
+          <span className="settings-toggle-desc" id={enableAllDescId}>Turns on every preview feature below, and any that a future update adds, except opt-in features. Keeps your individual choices.</span>
         </span>
       </label></Tooltip>
       <p className="settings-hint">Switching on Alpha updates also switches this on.</p>

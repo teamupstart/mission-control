@@ -345,3 +345,32 @@ task before the daemon submits the terminal command. Acknowledgement or failure 
 field in the same transaction that records the outcome. After an interrupted submission,
 startup uses the receipt to check whether the wrapper could still be running. Existing tasks
 upgrade with an empty receipt field.
+
+## Workflow resumption failure streak
+
+Schema 71 adds `workflow_runs.resumption_failure_json`, the resumption failures the sweep has
+seen in a row for one run, counted two ways: failures of the current reason, and failures of any
+reason. It records which branch failed (`resumption_failed` for a parked `waiting_for_session`
+run, `evidence_readiness_resumption_failed` for an evidence-readiness handoff), the submission,
+a fingerprint of the full error, two counts, and a `pending` flag. `count` is the run of the
+current reason; `consecutive` is every failure since that branch last succeeded on the round,
+whatever the reason, and also paces the log and caps Timeline entries. Both branches keep a
+streak, and a failure on one branch never continues the other's counts. Only the parked-run
+branch uses them to block: after eight identical failures, or 32 consecutive failures of any
+reason, it blocks the run and clears the streak in the same transaction. An evidence-readiness
+streak only paces the summarized log lines and Timeline entries and is never blocked on. The
+streak is stored so both parked-run counts survive daemon restarts.
+
+Before each attempt on a run with a streak, the sweep marks it `pending`, and only a failure of
+that attempt replaces it with the next count. A pending streak is never continued, so a success
+whose clear failed, or an attempt a restart interrupted, starts the count over instead of
+blocking early. Either branch clears its streak when its attempt stops failing. Any other run
+the sweep reaches, one that is neither `waiting_for_session` nor in an evidence-readiness state,
+has its streak marked `pending` and then cleared on that pass, so a clear that fails still
+cannot be continued if the run returns. A failure from an attempt whose round was superseded
+while it ran (a resubmission opened a newer one) is not counted against the newer round. The
+sweep skips runs whose binding is being transferred and runs the evidence-preparation recovery
+owns before either branch, so their streak is left as it is until they reach one of those
+states. A run that moves from `waiting_for_session` into an evidence-readiness state is in the
+readiness branch from then on, so a readiness failure records a new streak there rather than
+clearing. Existing runs upgrade with no streak.

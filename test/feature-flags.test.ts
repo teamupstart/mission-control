@@ -56,6 +56,30 @@ test("master preserves choices, or explicitly clears only known disabled choices
   assert.equal(original.overrides["retired-one"], true, "input is never mutated");
   assert.deepEqual(applyFeatureFlagIntent(original, { kind: "flag", id: "unknown", enabled: true }, definitions), { ok: false, error: "unknown_flag" });
 });
+test("an opt-in preview stays off under Enable all until its own choice turns it on", () => {
+  const optIn = [{ id: "opt-in-one", label: "Opt in", description: "Only by hand.", stage: "preview", optIn: true, keywords: [] }] as const satisfies readonly FeatureFlagDefinition[];
+  assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: true, overrides: {} }, optIn), false);
+  assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: false, overrides: {} }, optIn), false);
+  assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: true, overrides: { "opt-in-one": true } }, optIn), true);
+  assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: true, overrides: { "opt-in-one": false } }, optIn), false);
+});
+test("Local Inspector upgrade: every stored choice under the old id is dropped and the new id is opt-in", () => {
+  const id = registry.LOCAL_INSPECTOR_FLAG_ID;
+  assert.equal(id, "local-inspector-opt-in");
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === id)?.optIn, true);
+  assert.ok((registry.RETIRED_FEATURE_FLAG_IDS as readonly string[]).includes("local-inspector"));
+  // An alpha operator who had switched the old flag on: Enable all plus an explicit on.
+  const alpha = { enableAll: true, overrides: { "local-inspector": true } };
+  assert.equal(resolveFeatureFlag(id, alpha), false, "the upgrade turns it off even with Enable all");
+  assert.equal(resolveFeatureFlag("local-inspector", alpha), false, "the retired id enables nothing");
+  const anyWrite = applyFeatureFlagIntent(alpha, { kind: "master", enabled: true, enableDisabled: true });
+  assert.equal(anyWrite.ok, true);
+  if (!anyWrite.ok) return;
+  assert.equal(Object.hasOwn(anyWrite.config.overrides, "local-inspector"), false, "the next write drops the old choice");
+  assert.equal(resolveFeatureFlag(id, anyWrite.config), false);
+  const manual = applyFeatureFlagIntent(anyWrite.config, { kind: "flag", id, enabled: true });
+  assert.equal(manual.ok && resolveFeatureFlag(id, manual.config), true, "the operator can turn it on again by hand");
+});
 test("schemas bound keys and entries while accepting future ids", () => {
   assert.deepEqual(FeatureFlagsConfigSchema.parse({}), FEATURE_FLAGS_DEFAULTS);
   assert.deepEqual(FeatureFlagsConfigSchema.parse(undefined), FEATURE_FLAGS_DEFAULTS);
@@ -102,7 +126,7 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
   });
   // Session control requests ships off until the operator opts in.
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === "session-control-requests")?.stage, "preview");
-  assert.deepEqual(registry.RETIRED_FEATURE_FLAG_IDS, ["codex-resident-native-mcp"]);
+  assert.deepEqual(registry.RETIRED_FEATURE_FLAG_IDS, ["codex-resident-native-mcp", "local-inspector"]);
   const flags: readonly FeatureFlagDefinition[] = registry.FEATURE_FLAGS;
   const ids = flags.map((flag) => flag.id);
   assert.ok(ids.includes("task-shaping"), "the task shaping preview is declared");

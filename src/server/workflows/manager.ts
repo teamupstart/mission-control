@@ -229,6 +229,7 @@ import {
   type ForemanCompletionStoreInput,
   type WorkflowDeleteWrite,
   type WorkflowPublishWrite,
+  type WorkflowResumptionFailureStreak,
   type WorkflowStoreWrite,
 } from "./store.ts";
 import { workflowJson } from "./store.ts";
@@ -705,6 +706,107 @@ function externallySourced(run: WorkflowRun): boolean {
   return (WORKFLOW_EXTERNAL_SOURCE_KINDS as readonly string[]).includes(run.triggerSource);
 }
 
+/**
+ * Consecutive identical failures after which the sweep stops retrying a parked round and
+ * blocks the run. Eight sweeps at the default 15-second interval is about two minutes: long
+ * enough for a transient failure (a busy database, a slow git read) to clear by itself, short
+ * enough that a persistent one is in front of an operator instead of retrying for days.
+ */
+const RESUMPTION_FAILURE_BLOCK_AFTER = 8;
+
+/**
+ * Consecutive failures of ANY reason after which the sweep blocks a parked round, however much
+ * their messages differ, by the operator's decision. The identical-failure rule above cannot see
+ * a failure whose message carries a timestamp, a PID, a temp path or a SHA: every attempt reads
+ * as a new reason, so its count never climbs. Thirty-two sweeps is about eight minutes of
+ * nothing but failures - four times the identical threshold, so a run that only flaps between
+ * distinct errors for a while is not blocked by a coincidence of reasons.
+ */
+const RESUMPTION_FAILURE_BLOCK_AFTER_ANY = 32;
+
+/**
+ * Consecutive failures through which every change of reason is written to the Timeline. Past
+ * it, a reason that has not repeated is recorded only at powers of two, so a failure whose
+ * message changes on every attempt adds a bounded number of entries rather than one per sweep.
+ */
+const RESUMPTION_FAILURE_EVENTS_UNCAPPED = 8;
+
+/**
+ * Consecutive failures through which a changed reason is still written once it repeats. Past it,
+ * changed reasons are sampled only at powers of two. Without this, reasons that change in pairs
+ * would each repeat once and add an entry every two failures - forever on the evidence-readiness
+ * branch, which never blocks. A parked run is blocked by the 32nd failure anyway.
+ */
+const RESUMPTION_FAILURE_EVENTS_ON_REPEAT_UNTIL = 32;
+
+/** What one resumption attempt carries into `recordResumptionFailure`. */
+interface ResumptionAttempt {
+  /** The streak this attempt continues, or null when there is none. */
+  prior: WorkflowResumptionFailureStreak | null;
+  /** The submission the attempt read before its first await: the one a failure is charged to. */
+  attempted: WorkflowSubmission | null;
+  /**
+   * The parked phase the attempt observed. A block is written only while the run is still in
+   * it, so a transition that lands mid-attempt (a reattachment, say) is never overwritten.
+   */
+  observedPhase: string | null;
+}
+
+/** 1, 2, 4, 8, ...: the points at which a repeating failure is logged or sampled. */
+function isPowerOfTwo(n: number): boolean {
+  return n > 0 && (n & (n - 1)) === 0;
+}
+
+const RESUMPTION_FAILURE_MESSAGE_LIMIT = 1_000;
+
+/**
+ * The failure's own text, exactly as thrown: the one place it is read.
+ *
+ * Both the displayed reason (`resumptionFailureLine`) and the identity
+ * (`resumptionFailureFingerprint`) start here, so a change to what counts as the message -
+ * consulting `cause`, say - reaches both or neither.
+ */
+function resumptionFailureRaw(error: unknown): string {
+  if (error instanceof Error) return error.message || error.name;
+  try {
+    return String(error);
+  } catch {
+    // A null-prototype object, or one whose toString throws: no text to read, and converting
+    // it must not abort the sweep that caught it.
+    return "unknown";
+  }
+}
+
+function resumptionFailureMessage(error: unknown): string {
+  const line = resumptionFailureLine(error);
+  return line.length > RESUMPTION_FAILURE_MESSAGE_LIMIT
+    ? `${line.slice(0, RESUMPTION_FAILURE_MESSAGE_LIMIT - 1)}…`
+    : line;
+}
+
+/** The whole failure, as one line and NOT bounded: the input to its fingerprint. */
+function resumptionFailureLine(error: unknown): string {
+  // oxlint-disable-next-line eslint/no-control-regex -- A run event is one line; control bytes break it.
+  return resumptionFailureRaw(error).replace(/[\u0000-\u001f\u007f]+/g, " ").trim() || "unknown";
+}
+
+/**
+ * What makes two resumption failures "the same": the code and the ORIGINAL message, byte for
+ * byte.
+ *
+ * Not the text a run event stores, which is bounded and has its control bytes folded to
+ * spaces for display. Two messages that differ only past the bound, or only in a line break
+ * where the other has a space, read alike there; counting toward the block on that text would
+ * treat distinct failures as one repeated failure and block a run the operator only wanted
+ * blocked for a repeat.
+ */
+function resumptionFailureFingerprint(code: string, error: unknown): string {
+  return createHash("sha256")
+    .update(`${code}\u0000${resumptionFailureRaw(error)}`)
+    .digest("hex")
+    .slice(0, 32);
+}
+
 const EXTERNAL_MANUAL_ROUND_REFUSAL =
   "This run reviews one exact external result, so its evidence cannot be re-captured from "
   + "the session's current state. The source that started it must submit again.";
@@ -801,6 +903,27 @@ export class WorkflowManager {
   private retentionRunning = false;
   private resumptionTimer: ReturnType<typeof setInterval> | null = null;
   private resumptionRunning = false;
+  /**
+   * A cache of each run's durable resumption failure streak, parked-run or evidence-readiness,
+   * for `recordResumptionFailure`. `streak: null` means the run is known to have none. The
+   * streak itself lives on the run row (`WorkflowStore.resumptionFailureStreak`), so the
+   * parked-run block thresholds count across daemon restarts; this map only spares the sweep a
+   * read and a write per run per tick.
+   *
+   * Each entry is valid only for the run row it was taken against (`updatedAt`). A run that
+   * changed state since - left `waiting_for_session` and came back between two sweeps, say -
+   * is read from its row again, where the `workflow_run_resumption_streak_leaves_parked`
+   * trigger has already ended the old streak.
+   */
+  private readonly resumptionFailures = new Map<
+    string,
+    { streak: WorkflowResumptionFailureStreak | null; updatedAt: number | null }
+  >();
+  /**
+   * Runs whose resumption bookkeeping committed but whose publication threw. The next sweep
+   * publishes them again; nothing about the committed write is repeated.
+   */
+  private readonly resumptionUnpublished = new Set<string>();
   private sessionActionSweepRunning = false;
   private readonly pendingActionContinuations = new Map<string, Promise<void>>();
   /** Immutable trees are reusable; unknown objects retry after a short cooldown. */
@@ -9441,24 +9564,49 @@ export class WorkflowManager {
     this.resumptionRunning = true;
     try {
       const sessions = this.registry.snapshot().sessions;
-      for (const run of this.store.listRuns()) {
+      const runs = this.store.listRuns();
+      const listed = new Set(runs.map((run) => run.id));
+      for (const runId of this.resumptionFailures.keys()) {
+        if (!listed.has(runId)) this.resumptionFailures.delete(runId);
+      }
+      // A snapshot, then cleared: a publication that fails again re-adds its run for the NEXT
+      // sweep, and must not be visited a second time in this one.
+      const unpublished = new Set(this.resumptionUnpublished);
+      this.resumptionUnpublished.clear();
+      for (const runId of unpublished) {
+        if (listed.has(runId)) this.publishRunContained(runId);
+      }
+      for (const run of runs) {
         const binding = this.store.getBinding(run.bindingId);
         if (binding && transferForNote(binding.noteKey)) continue;
         if (workflowPreparationRecovery({ status: run.status, phase: run.currentPhase, gateState: run.gateState })) {
           try {
             await this.resumeEvidencePreparation(run.id, now);
           } catch (error) {
-            const current = this.store.getRun(run.id);
-            const message = error instanceof Error ? error.message : String(error);
-            if (current?.status === "blocked" && current.currentPhase === run.currentPhase) {
-              this.store.setRunState(run.id, "blocked", "capture_error", {
-                error: `Evidence preparation recovery could not reserve its next attempt: ${message}`,
-              }, now);
-              this.store.appendEvent(run.id, "evidence_preparation_resumption_failed", { error: message }, now);
-              this.publishRun(run.id);
-            }
+            const message = resumptionFailureMessage(error);
             workflowLog("error", { event: "evidence_preparation_resumption_failed", run: run.id,
-              error: error instanceof Error ? error.name : "unknown" });
+              error: workflowErrorCode(error), message });
+            // Recording the failure, like the other two branches, must never end the sweep:
+            // every run after this one would be skipped on every tick it kept failing.
+            let recorded = false;
+            try {
+              const current = this.store.getRun(run.id);
+              if (current?.status === "blocked" && current.currentPhase === run.currentPhase) {
+                this.store.setRunState(run.id, "blocked", "capture_error", {
+                  error: `Evidence preparation recovery could not reserve its next attempt: ${message}`,
+                }, now);
+                this.store.appendEvent(run.id, "evidence_preparation_resumption_failed", { error: message }, now);
+                recorded = true;
+              }
+            } catch (recordError) {
+              workflowLog("error", {
+                event: "resumption_failure_unrecorded",
+                run: run.id,
+                error: workflowErrorCode(recordError),
+                message: resumptionFailureMessage(recordError),
+              });
+            }
+            if (recorded) this.publishRunContained(run.id);
           }
           continue;
         }
@@ -9469,33 +9617,379 @@ export class WorkflowManager {
           || run.status === "capturing"
           || (run.status === "running" && run.currentPhase === "activating")
         ) {
+          const readinessAttempt = this.armResumptionAttempt(run.id);
+          if (readinessAttempt === false) continue;
           try {
             await this.resumeEvidenceReadiness(run.id, now);
           } catch (error) {
-            workflowLog("error", {
-              event: "evidence_readiness_resumption_failed",
-              run: run.id,
-              error: error instanceof Error ? error.name : "unknown",
-            });
+            this.recordResumptionFailure(run.id, "evidence_readiness_resumption_failed", error, readinessAttempt, now);
+            continue;
           }
+          this.clearResumptionFailureStreak(run.id, true, null);
           continue;
         }
         // Cheapest possible first cut, off the rows already in hand. Everything past this
         // point re-reads the run under `resumableRun`, which is where the real gates live.
-        if (run.status !== "waiting_for_session") continue;
+        if (run.status !== "waiting_for_session") {
+          this.clearResumptionFailureStreak(run.id, false, run.updatedAt);
+          continue;
+        }
+        const attempt = this.armResumptionAttempt(run.id);
+        if (attempt === false) continue;
         try {
           await this.resumeParkedRun(run.id, sessions, now);
         } catch (error) {
-          workflowLog("error", {
-            event: "resumption_failed",
-            run: run.id,
-            error: error instanceof Error ? error.name : "unknown",
-          });
+          this.recordResumptionFailure(run.id, "resumption_failed", error, attempt, now);
+          continue;
         }
+        this.clearResumptionFailureStreak(run.id, true, null);
       }
     } finally {
       this.resumptionRunning = false;
     }
+  }
+
+  /**
+   * Publish a run whose resumption state has already been written, without letting a failed
+   * publication abort the sweep or undo what was committed. A failure is logged and retried on
+   * the next sweep.
+   */
+  private publishRunContained(runId: string): void {
+    try {
+      this.publishRun(runId);
+    } catch (publishError) {
+      this.resumptionUnpublished.add(runId);
+      workflowLog("error", {
+        event: "resumption_publish_failed",
+        run: runId,
+        error: workflowErrorCode(publishError),
+        message: resumptionFailureMessage(publishError),
+      });
+    }
+  }
+
+  /**
+   * The run's streak as this process knows it, read through the cache. See `resumptionFailures`.
+   *
+   * A stored streak marked `pending` is read as NO streak. `armResumptionAttempt` marks it
+   * before each attempt and only a failure replaces the mark, so a pending streak is one whose
+   * last attempt has no known outcome: it may have succeeded with the clear failing, or the
+   * daemon may have stopped mid-attempt. Continuing it could count a failure that is not
+   * consecutive, and so block early; dropping it can only delay a block.
+   */
+  private resumptionFailureStreak(runId: string, updatedAt: number | null): WorkflowResumptionFailureStreak | null {
+    const cached = this.resumptionFailures.get(runId);
+    if (cached !== undefined && updatedAt !== null && cached.updatedAt === updatedAt) return cached.streak;
+    const stored = this.store.resumptionFailureStreak(runId);
+    const known = stored && !stored.pending ? stored : null;
+    this.resumptionFailures.set(runId, { streak: known, updatedAt });
+    return known;
+  }
+
+  /**
+   * Before an attempt on a run with a streak, mark the stored streak `pending`, and return
+   * the streak this attempt continues: `null` when there is none, `false` when the attempt
+   * must be skipped this tick.
+   *
+   * The mark is what makes the count safe to keep on disk. Without it, a success whose clear
+   * then failed would leave the old count standing, and the next failure - the first of a NEW
+   * sequence - would continue it and could block the run early, in this process or after a
+   * restart. With it, the stored streak only ever says "N consecutive failures" after a
+   * failure has written it, and says "outcome unknown" otherwise.
+   *
+   * A run without a streak, the healthy case, is not written. A mark that cannot be written
+   * skips the attempt rather than running it unmarked: the database is refusing writes, the
+   * resumption would need them too, and the next sweep tries again.
+   */
+  private armResumptionAttempt(runId: string): ResumptionAttempt | false {
+    try {
+      // Read before the attempt's first await, exactly as the attempt itself reads it, so a
+      // failure is charged to the submission it was attempting - not to one a resubmission
+      // created while it ran.
+      const attempted = this.store.latestSubmission(runId);
+      const observed = this.store.getRun(runId);
+      const observedPhase = observed?.currentPhase ?? null;
+      const prior = this.resumptionFailureStreak(runId, observed?.updatedAt ?? null);
+      if (prior !== null) this.store.setResumptionFailureStreak(runId, { ...prior, pending: true });
+      return { prior, attempted, observedPhase };
+    } catch (armError) {
+      workflowLog("error", {
+        event: "resumption_attempt_unarmed",
+        run: runId,
+        error: workflowErrorCode(armError),
+        message: resumptionFailureMessage(armError),
+      });
+      return false;
+    }
+  }
+
+  /**
+   * End a run's streak: its attempt on either branch did not throw, or the run is in neither
+   * branch's state any more.
+   *
+   * This process forgets the streak first, so nothing it counts next continues it. Only a
+   * run with a stored streak is written, so a healthy sweep costs no writes.
+   *
+   * After an attempt (`armed`), the attempt already marked the stored streak `pending`, so a
+   * clear that fails leaves a streak no reader continues. A run that left both tracked states
+   * was never armed, so its streak is marked `pending` here first, for the same guarantee if
+   * the clear then fails and the run later returns to `waiting_for_session` after a restart.
+   * If even that mark cannot be written, the cache forgets the run, so the next sweep re-reads
+   * the stored streak and tries again before anything can continue it in this process.
+   */
+  private clearResumptionFailureStreak(
+    runId: string,
+    armed: boolean,
+    /** The run row's `updatedAt` as the sweep read it; see `resumptionFailures`. */
+    updatedAt: number | null,
+  ): void {
+    const cached = this.resumptionFailures.get(runId);
+    // After an attempt, the entry the arm step validated moments ago is current. Otherwise it
+    // is trusted only for the row it was taken against.
+    const known = cached !== undefined && (armed || (updatedAt !== null && cached.updatedAt === updatedAt))
+      ? cached.streak
+      : undefined;
+    this.resumptionFailures.set(runId, { streak: null, updatedAt });
+    let marked = armed;
+    try {
+      if (known === null) return;
+      // Unknown to the cache: the stored row may still hold a streak (pending or not).
+      const stored = known === undefined ? this.store.resumptionFailureStreak(runId) : known;
+      if (stored === null) return;
+      if (!marked) {
+        this.store.setResumptionFailureStreak(runId, { ...stored, pending: true });
+        marked = true;
+      }
+      this.store.setResumptionFailureStreak(runId, null);
+    } catch (clearError) {
+      if (!marked) this.resumptionFailures.delete(runId);
+      workflowLog("error", {
+        event: "resumption_streak_clear_failed",
+        run: runId,
+        error: workflowErrorCode(clearError),
+        message: resumptionFailureMessage(clearError),
+      });
+    }
+  }
+
+
+  /**
+   * Say why a parked run did not move, each time the reason changes (within the cap below), and
+   * keep saying THAT it has not moved without saying it on every tick.
+   *
+   * The sweep retries a failed resumption on its next pass, because a failure can be
+   * transient. On a parked round it stops and blocks the run (`blockFailedResumption`) after
+   * `RESUMPTION_FAILURE_BLOCK_AFTER` consecutive identical failures, or after
+   * `RESUMPTION_FAILURE_BLOCK_AFTER_ANY` consecutive failures of any reason - the second rule
+   * is for a failure whose message carries a timestamp, a PID or a path and so never repeats
+   * exactly - so a persistent failure reaches an operator instead of retrying for days.
+   * `consecutive` also paces the log and caps the Timeline.
+   * Either way the reason is no longer lost. The error message goes into a run event, which
+   * is where the evidence-preparation branch already keeps its own, so it reaches run detail
+   * and the history JSON. The daemon log line carries the classified code, the message
+   * (through `workflowLog`'s bounded, quoted `message` field) and how many consecutive
+   * failures there have been.
+   *
+   * "Identical" means the same code and the same FULL message, compared by
+   * `resumptionFailureFingerprint` rather than by the bounded text, so two long messages that
+   * differ only past the bound are two reasons, not one repeated eight times.
+   *
+   * An identical failure against the same submission appends nothing: the IMMEDIATELY
+   * PRECEDING event of this kind is compared, as `recordResumptionWithheld` does, so a reason
+   * that changes and then changes back is recorded each time it becomes the current one -
+   * through the first `RESUMPTION_FAILURE_EVENTS_UNCAPPED` failures in a row. After that a
+   * changed reason is recorded once it repeats, through `RESUMPTION_FAILURE_EVENTS_ON_REPEAT_UNTIL`
+   * failures in a row, and otherwise only at powers of two, so neither a message that changes on
+   * every attempt nor reasons that change in pairs can grow the Timeline by one entry per sweep.
+   * The log line is written on the first failure and then at each power of two of consecutive
+   * failures (2, 4, 8, ...), whatever the reason, so three hundred failures read as nine lines.
+   */
+  private recordResumptionFailure(
+    runId: string,
+    kind: "resumption_failed" | "evidence_readiness_resumption_failed",
+    error: unknown,
+    /** The streak this attempt continues, and the submission it attempted. */
+    attempt: ResumptionAttempt,
+    now: number,
+  ): void {
+    const code = workflowErrorCode(error);
+    const message = resumptionFailureMessage(error);
+    const fingerprint = resumptionFailureFingerprint(code, error);
+    const { prior, attempted: submission } = attempt;
+    let run: WorkflowRun | null;
+    let current: WorkflowSubmission | null;
+    try {
+      run = this.store.getRun(runId);
+      current = run ? this.store.latestSubmission(run.id) : null;
+    } catch (readError) {
+      // Without the run's metadata the failure cannot be attributed or counted, but its
+      // reason is still said, and the sweep goes on to the next run.
+      workflowLog("error", {
+        event: "resumption_failure_unattributed",
+        run: runId,
+        error: workflowErrorCode(readError),
+        message: resumptionFailureMessage(readError),
+      });
+      workflowLog("error", { event: kind, run: runId, error: code, message });
+      return;
+    }
+    // A resubmission (or a Foreman claim) opened a newer round while this attempt ran. The
+    // failure belongs to a round that is no longer the parked one, so it neither counts toward
+    // the newer round's block nor speaks for it on the Timeline. The attempt's `pending` mark
+    // stands, so nothing continues the old count.
+    if ((current?.id ?? null) !== (submission?.id ?? null)) {
+      workflowLog("warn", {
+        event: "resumption_failure_stale",
+        run: runId,
+        ...(submission ? { submission: submission.id } : {}),
+        error: code,
+        message,
+      });
+      return;
+    }
+    // Two counts over one streak. `consecutive` is every failure since the branch last
+    // succeeded on this round, whatever the reason; `count` is the run of the current reason.
+    const continues = !!prior
+      && prior.kind === kind
+      && prior.submissionId === (submission?.id ?? null);
+    const consecutive = continues && prior ? prior.consecutive + 1 : 1;
+    const count = continues && prior && prior.fingerprint === fingerprint ? prior.count + 1 : 1;
+    const streak: WorkflowResumptionFailureStreak = {
+      kind,
+      submissionId: submission?.id ?? null,
+      fingerprint,
+      count,
+      consecutive,
+      pending: false,
+    };
+    // Cached first, so a failed write below still counts this failure for this process. On
+    // disk the attempt's `pending` mark then stands, which a restart reads as no streak.
+    this.resumptionFailures.set(runId, { streak, updatedAt: run?.updatedAt ?? null });
+    if (run) {
+      try {
+        this.store.setResumptionFailureStreak(run.id, streak);
+      } catch (streakError) {
+        workflowLog("error", {
+          event: "resumption_streak_unrecorded",
+          run: runId,
+          error: workflowErrorCode(streakError),
+          message: resumptionFailureMessage(streakError),
+        });
+      }
+      try {
+        // A changed reason is recorded freely at first, then only once it has repeated (it is
+        // the reason now) while the run is still short, and always at a power of two (a reason
+        // that never repeats is still sampled). Bounded however the reasons change. Asked
+        // before the Timeline is read, so a tick that would record nothing reads nothing.
+        const worthRecording = consecutive <= RESUMPTION_FAILURE_EVENTS_UNCAPPED
+          || (count === 2 && consecutive <= RESUMPTION_FAILURE_EVENTS_ON_REPEAT_UNTIL)
+          || isPowerOfTwo(consecutive);
+        const previous = worthRecording ? this.store.latestEvent(run.id, kind)?.payload : undefined;
+        const repeated = !!previous && typeof previous === "object" && !Array.isArray(previous)
+          && (previous.submissionId ?? null) === (submission?.id ?? null)
+          && previous.fingerprint === fingerprint;
+        if (!repeated && worthRecording) {
+          this.store.appendEvent(run.id, kind, {
+            submissionId: submission?.id ?? null,
+            round: submission?.round ?? null,
+            code,
+            error: message,
+            fingerprint,
+          }, now);
+          this.publishRunContained(run.id);
+        }
+      } catch (recordError) {
+        // Recording the reason must never turn one failed run into a failed sweep.
+        workflowLog("error", {
+          event: "resumption_failure_unrecorded",
+          run: runId,
+          error: workflowErrorCode(recordError),
+          message: resumptionFailureMessage(recordError),
+        });
+      }
+    }
+    // Paced by every failure, not by the current reason's run, so a message that changes on
+    // each attempt is summarized like one that never changes.
+    if (isPowerOfTwo(consecutive)) {
+      workflowLog("error", {
+        event: kind,
+        run: runId,
+        ...(submission ? { submission: submission.id } : {}),
+        error: code,
+        message,
+        attempt: consecutive,
+      });
+    }
+    if (kind !== "resumption_failed") return;
+    if (count >= RESUMPTION_FAILURE_BLOCK_AFTER) {
+      this.blockFailedResumption(runId, submission, attempt.observedPhase, code, message, count, "identical", now);
+    } else if (consecutive >= RESUMPTION_FAILURE_BLOCK_AFTER_ANY) {
+      this.blockFailedResumption(
+        runId, submission, attempt.observedPhase, code, message, consecutive, "consecutive", now,
+      );
+    }
+  }
+
+  /**
+   * Stop retrying a parked round whose resumption has failed too many times in a row - the
+   * same way, or at all - and say so where the operator looks.
+   *
+   * The block is `resumption_failed`, carrying the reason, so the triage column, the alert a
+   * block raises and run detail all name it. Its recovery is `resume`: the operator's
+   * resubmission is what moves the run on, exactly as it would have from the parked state.
+   * The state and its `resumption_blocked` entry commit together in
+   * `WorkflowStore.blockForResumptionFailure`, which also keeps any Inspector gate and
+   * refuses a run that has already left `waiting_for_session`.
+   *
+   * A block that cannot be written leaves the run parked and both counts standing, so the next
+   * failure still past a threshold tries the block again rather than the run retrying unbounded.
+   */
+  private blockFailedResumption(
+    runId: string,
+    /** The submission the failures were charged to, as `recordResumptionFailure` read it. */
+    submission: WorkflowSubmission | null,
+    /** The parked phase the failing attempt observed; see `ResumptionAttempt.observedPhase`. */
+    observedPhase: string | null,
+    code: string,
+    message: string,
+    attempts: number,
+    /** Which threshold fired: `identical` failures, or `consecutive` failures of any reason. */
+    rule: "identical" | "consecutive",
+    now: number,
+  ): void {
+    let blocked: WorkflowRun | null;
+    try {
+      blocked = this.store.blockForResumptionFailure(runId, {
+        submissionId: submission?.id ?? null,
+        round: submission?.round ?? null,
+        attempts,
+        code,
+        error: message,
+      }, rule, observedPhase, now);
+    } catch (blockError) {
+      workflowLog("error", {
+        event: "resumption_block_failed",
+        run: runId,
+        error: workflowErrorCode(blockError),
+        message: resumptionFailureMessage(blockError),
+      });
+      return;
+    }
+    if (!blocked) return;
+    // `blockForResumptionFailure` cleared the stored streak in the block's own transaction.
+    this.resumptionFailures.set(runId, { streak: null, updatedAt: blocked.updatedAt });
+    workflowLog("error", {
+      event: "resumption_blocked",
+      run: runId,
+      ...(submission ? { submission: submission.id } : {}),
+      error: code,
+      message,
+      attempt: attempts,
+      state: rule,
+    });
+    // After the log, and contained: the block is committed, so a publication that fails is
+    // retried on the next sweep rather than aborting this one or writing the block again.
+    this.publishRunContained(runId);
   }
 
   private async resumeEvidenceReadiness(runId: string, now: number): Promise<void> {
@@ -9705,23 +10199,33 @@ export class WorkflowManager {
     reason: WorkflowResumptionWithheldReason,
     now: number,
   ): void {
-    // The IMMEDIATELY PRECEDING withheld entry, not any matching one. See above: a match
-    // further back is a reason this round has already left, and skipping the write because of
-    // it would leave that older reason standing as the newest thing the header can read.
-    const priorWithheld = this.store.listEvents(run.id)
-      .filter((event) => event.kind === "resumption_withheld")
-      .at(-1);
-    const payload = priorWithheld?.payload;
-    if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-      const sameSubmission = (payload.submissionId ?? null) === (submission?.id ?? null);
-      if (sameSubmission && payload.reason === reason) return;
+    // An audit entry that cannot be written is logged and contained. Letting it throw would
+    // make the resumption attempt look failed, so a session that is merely busy would count
+    // toward the resumption-failure block, and the probe that would find it idle never runs.
+    try {
+      // The IMMEDIATELY PRECEDING withheld entry, not any matching one. See above: a match
+      // further back is a reason this round has already left, and skipping the write because
+      // of it would leave that older reason standing as the newest thing the header can read.
+      const payload = this.store.latestEvent(run.id, "resumption_withheld")?.payload;
+      if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+        const sameSubmission = (payload.submissionId ?? null) === (submission?.id ?? null);
+        if (sameSubmission && payload.reason === reason) return;
+      }
+      this.store.appendEvent(run.id, "resumption_withheld", {
+        submissionId: submission?.id ?? null,
+        round: submission?.round ?? null,
+        reason,
+      }, now);
+    } catch (auditError) {
+      workflowLog("error", {
+        event: "resumption_withheld_unrecorded",
+        run: run.id,
+        error: workflowErrorCode(auditError),
+        message: resumptionFailureMessage(auditError),
+      });
+      return;
     }
-    this.store.appendEvent(run.id, "resumption_withheld", {
-      submissionId: submission?.id ?? null,
-      round: submission?.round ?? null,
-      reason,
-    }, now);
-    this.publishRun(run.id);
+    this.publishRunContained(run.id);
   }
 
   /**

@@ -366,8 +366,11 @@ that attempt replaces it with the next count. A pending streak is never continue
 whose clear failed, or an attempt a restart interrupted, starts the count over instead of
 blocking early. Either branch clears its streak when its attempt stops failing. Any other run
 the sweep reaches, one that is neither `waiting_for_session` nor in an evidence-readiness state,
-has its streak cleared on that pass. The sweep skips runs whose binding is being transferred and
-runs the evidence-preparation recovery owns before either branch, so their streak is left as it
-is until they reach one of those states. A run that moves from `waiting_for_session` into an
-evidence-readiness state is in the readiness branch from then on, so a readiness failure records
-a new streak there rather than clearing. Existing runs upgrade with no streak.
+has its streak marked `pending` and then cleared on that pass, so a clear that fails still
+cannot be continued if the run returns. A failure from an attempt whose round was superseded
+while it ran (a resubmission opened a newer one) is not counted against the newer round. The
+sweep skips runs whose binding is being transferred and runs the evidence-preparation recovery
+owns before either branch, so their streak is left as it is until they reach one of those
+states. A run that moves from `waiting_for_session` into an evidence-readiness state is in the
+readiness branch from then on, so a readiness failure records a new streak there rather than
+clearing. Existing runs upgrade with no streak.

@@ -2696,3 +2696,132 @@ test("readiness reasons that change in pairs cannot grow the Timeline past the r
   assert.equal(atFailure.get(300), 19);
   await h.manager.stop();
 });
+
+test("a failure from an attempt whose round was superseded mid-attempt is not charged to the new round", async () => {
+  const h = await personaFeedbackRun("stale-attempt", "v-stale-attempt", "auto");
+  h.head.sha = "head-2";
+  reportIdle(h, "stale-attempt", h.agentSessionId, h.paneId);
+  const attempted = h.store.latestSubmission(h.runId)!;
+  let opened: string | null = null;
+  // While the attempt is reading the repository, a resubmission opens the next round; then
+  // the attempt's read fails.
+  h.duringProbe.fn = () => {
+    const created = h.store.createRepairSubmission({
+      id: `stale-round-${Date.now()}`,
+      runId: h.runId,
+      round: attempted.round + 1,
+      triggerSource: "manual",
+      triggerKey: `stale-attempt-${Date.now()}`,
+      context: {},
+      evidence: {},
+      now: Date.now(),
+    });
+    opened = created.submission.id;
+    throw new Error("boom: the repository could not be read");
+  };
+  const lines = await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
+  h.duringProbe.fn = null;
+  assert.ok(opened, "the fixture did not open a newer round");
+  assert.notEqual(h.store.latestSubmission(h.runId)?.id, attempted.id);
+  // Not counted, not recorded: the new round starts with no failures against it.
+  assert.equal(h.store.listEvents(h.runId).some((event) => event.kind === "resumption_failed"), false);
+  assert.equal(h.store.resumptionFailureStreak(h.runId), null);
+  // Still said, against the round it belonged to.
+  assert.equal(lines.some((line) => line.includes("event=resumption_failed ")), false);
+  await h.manager.stop();
+});
+
+test("a streak cleared outside both tracked states is marked pending first, so a failed clear cannot be continued after a restart", async () => {
+  const h = await personaFeedbackRun("offbranch-clear", "v-offbranch-clear", "auto");
+  const parkedDetail = h.store.getRun(h.runId)!.gateState;
+  h.head.sha = "head-2";
+  reportIdle(h, "offbranch-clear", h.agentSessionId, h.paneId);
+  h.duringProbe.fn = () => { throw new Error("boom: the repository could not be read"); };
+  await capturingErrors(async () => {
+    for (let tick = 0; tick < 7; tick++) await h.manager.sweepResumptions(SETTLED());
+  });
+  assert.deepEqual(
+    { count: h.store.resumptionFailureStreak(h.runId)?.count, pending: h.store.resumptionFailureStreak(h.runId)?.pending },
+    { count: 7, pending: false },
+  );
+  // The run leaves both tracked states, and the clear write fails (the pending mark lands).
+  h.store.setRunState(h.runId, "blocked", "session_disappeared", { reason: "session_lost" });
+  const restore = failStreakWrites(h, (streak) => streak === null);
+  const lines = await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
+  restore();
+  assert.ok(lines.some((line) => line.includes(`event=resumption_streak_clear_failed run=${h.runId}`)), lines.join("\n"));
+  assert.deepEqual(
+    { count: h.store.resumptionFailureStreak(h.runId)?.count, pending: h.store.resumptionFailureStreak(h.runId)?.pending },
+    { count: 7, pending: true },
+  );
+  // A restart, and the run is parked again: the next identical failure is the first, not the 8th.
+  forgetInMemoryStreaks(h);
+  h.store.setRunState(h.runId, "waiting_for_session", "persona_feedback", parkedDetail);
+  await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
+  assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session", "an old count blocked the run early");
+  assert.equal(h.store.resumptionFailureStreak(h.runId)?.count, 1);
+  h.duringProbe.fn = null;
+  await h.manager.stop();
+});
+
+test("when even the out-of-branch pending mark fails, the next sweep re-reads the streak and clears it", async () => {
+  const h = await personaFeedbackRun("offbranch-mark-fails", "v-offbranch-mark-fails", "auto");
+  h.head.sha = "head-2";
+  reportIdle(h, "offbranch-mark-fails", h.agentSessionId, h.paneId);
+  h.duringProbe.fn = () => { throw new Error("boom: the repository could not be read"); };
+  await capturingErrors(async () => {
+    for (let tick = 0; tick < 3; tick++) await h.manager.sweepResumptions(SETTLED());
+  });
+  h.duringProbe.fn = null;
+  h.store.setRunState(h.runId, "blocked", "session_disappeared", { reason: "session_lost" });
+  const restore = failStreakWrites(h, () => true);
+  await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
+  restore();
+  assert.equal(h.store.resumptionFailureStreak(h.runId)?.count, 3, "the fixture's writes did not fail");
+  // Writable again: the forgotten cache sends the next sweep back to the row, which it clears.
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.resumptionFailureStreak(h.runId), null);
+  await h.manager.stop();
+});
+
+test("a thrown value that cannot be turned into text is recorded as unknown instead of aborting the sweep", async () => {
+  const h = await personaFeedbackRun("untextable-throw", "v-untextable-throw", "auto");
+  h.head.sha = "head-2";
+  reportIdle(h, "untextable-throw", h.agentSessionId, h.paneId);
+  h.duringProbe.fn = () => { throw Object.create(null); };
+  await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
+  h.duringProbe.fn = null;
+  const failures = h.store.listEvents(h.runId).filter((event) => event.kind === "resumption_failed");
+  assert.equal(failures.length, 1);
+  const payload = failures[0]!.payload as { code: string; error: string };
+  assert.deepEqual([payload.code, payload.error], ["unknown", "unknown"]);
+  await h.manager.stop();
+});
+
+test("a failed metadata read while recording a failure is logged and does not abort the sweep", async () => {
+  const h = await personaFeedbackRun("meta-read-fails", "v-meta-read-fails", "auto");
+  h.head.sha = "head-2";
+  reportIdle(h, "meta-read-fails", h.agentSessionId, h.paneId);
+  const original = h.store.latestSubmission.bind(h.store);
+  let failReads = false;
+  h.store.latestSubmission = ((runId: string) => {
+    if (failReads && runId === h.runId) throw new Error("database is locked");
+    return original(runId);
+  }) as typeof h.store.latestSubmission;
+  // The attempt has already read its submission; reads fail from inside the attempt onward.
+  h.duringProbe.fn = () => {
+    failReads = true;
+    throw new Error("boom: the repository could not be read");
+  };
+  const lines = await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
+  failReads = false;
+  delete (h.store as { latestSubmission?: unknown }).latestSubmission;
+  h.duringProbe.fn = null;
+  assert.ok(lines.some((line) => line.includes(`event=resumption_failure_unattributed run=${h.runId}`)
+    && line.includes('message="database is locked"')), lines.join("\n"));
+  // The original failure is still said, with its own message.
+  assert.ok(lines.some((line) => line.includes(`event=resumption_failed run=${h.runId}`)
+    && line.includes('message="boom: the repository could not be read"')), lines.join("\n"));
+  assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session");
+  await h.manager.stop();
+});

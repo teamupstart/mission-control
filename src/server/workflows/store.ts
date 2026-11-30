@@ -11324,6 +11324,14 @@ export class WorkflowStore {
     }, provenance.classifiedAt, `run-intent-classified:${runId}`);
   }
 
+  /** The newest event of one kind on a run, read with a bounded query rather than the Timeline. */
+  latestEvent(runId: string, kind: string): WorkflowEvent | null {
+    const row = this.db.prepare(
+      `SELECT * FROM workflow_events WHERE run_id = ? AND event_kind = ? ORDER BY id DESC LIMIT 1`,
+    ).get(runId, kind);
+    return row ? parseWorkflowEventRow(row) : null;
+  }
+
   listEvents(runId: string): WorkflowEvent[] {
     return (this.db.prepare(
       `SELECT * FROM workflow_events WHERE run_id = ? ORDER BY id ASC`,

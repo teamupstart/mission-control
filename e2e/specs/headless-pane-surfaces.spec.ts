@@ -130,16 +130,18 @@ async function stand(page: Page, daemon: DaemonHandle, cwd: string): Promise<{ h
     if (!value || typeof value !== "object") return "";
     const el = value as El;
     const p = el.props;
+    // A background on any element is kept as a visible marker, so a test can see one if the mod ever sets it.
+    const bg = Object.keys(p).some((key) => /background/i.test(key)) ? ' data-background="true"' : "";
     if (el.type === "Box") {
       const style = `display:flex;flex-direction:${p.flexDirection ?? "row"};justify-content:${p.justifyContent ?? "flex-start"};gap:${typeof p.gap === "number" ? p.gap : 0}ch;flex-wrap:${p.flexWrap ?? "nowrap"}`;
-      return `<div data-box="${p.justifyContent ?? ""}" style="${style}">${html(p.children)}</div>`;
+      return `<div data-box="${p.justifyContent ?? ""}"${bg} style="${style}">${html(p.children)}</div>`;
     }
-    if (el.type === "Text") return `<span ${colour(p)}>${html(p.children)}</span>`;
+    if (el.type === "Text") return `<span ${colour(p)}${bg}>${html(p.children)}</span>`;
     if (el.type === "Button") {
       const id = next++;
       handlers.set(id, p.onPress as () => unknown);
       const inner = p.children !== undefined ? html(p.children) : escapeHtml(String(p.label ?? ""));
-      return `<button type="button" data-id="${id}" data-key="${escapeHtml(String(p.key ?? ""))}" data-hotkey="${p.hotkey ?? ""}" data-primary="${p.variant === "primary"}" data-dim="${p.dimColor === true}" data-autofocus="${p.autoFocus === true}">${inner}</button>`;
+      return `<button type="button"${bg} data-id="${id}" data-key="${escapeHtml(String(p.key ?? ""))}" data-hotkey="${p.hotkey ?? ""}" data-primary="${p.variant === "primary"}" data-dim="${p.dimColor === true}" data-autofocus="${p.autoFocus === true}">${inner}</button>`;
     }
     const id = next++;
     typed.set(id, p.onInput as (v: string) => void);
@@ -268,7 +270,8 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
   await expect(band.getByRole("button", { name: "1 Open" })).toBeVisible();
   // The glyph is the worst state, and it is text: it reads without colour. Colour sits on the counts, never on the row.
   await expect(band.locator('[data-theme="warning"]').first()).toBeVisible();
-  await expect(band.locator("[style*=background]")).toHaveCount(0);
+  await expect(band.locator("[data-background]")).toHaveCount(0);
+  await expect(page.locator("#band[data-background], #pane [data-background]")).toHaveCount(0);
 
   await expect(pane.getByText("Needs you · 1")).toBeVisible();
   await expect(pane.getByRole("button", { name: /^▲ .*Add a linter|^▲ add a linter/i }).or(pane.getByRole("button", { name: /^▲ / })).first()).toBeVisible();

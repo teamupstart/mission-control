@@ -473,6 +473,8 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   let current: string | null = null;
   let playing = false;
   let capturing = false;
+  /** The last WAV this player fetched for an audio directive. */
+  let lastAudio: Uint8Array | null = null;
   const event = async (type: "started" | "ended", outcome?: "finished" | "stopped" | "failed") => {
     if (!current) throw new Error("Fixture has no speech job.");
     const id = current;
@@ -520,7 +522,7 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
         if (speak.kind === "audio") {
           const audio = await fetch(daemon.baseURL + "/voice/speech/jobs/" + speak.id + "/audio", { headers, signal: controller.signal });
           if (!audio.ok) continue; // Stop may have raced the audio fetch.
-          await audio.arrayBuffer();
+          lastAudio = new Uint8Array(await audio.arrayBuffer());
         }
         if (await start() && !options.holdPlayback) await end();
       }
@@ -530,6 +532,7 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   const following = follow().catch(error => { if (!controller.signal.aborted) failure = error; });
   return {
     poll, start, end, get playing() { return playing; }, get capturing() { return capturing; },
+    get lastAudio() { return lastAudio; },
     async say(text: string) {
       const { revision } = await poll();
       return post("/voice/utterances?revision=" + encodeURIComponent(revision), {

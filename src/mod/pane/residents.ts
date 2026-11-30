@@ -39,7 +39,9 @@ export const renderResidentsTab: TabRenderer = (_host, props) => {
     b.text("No residents are running.", "meta");
   } else {
     const open = state.list.find((r) => r.runId === ctl.view().residentRun) ?? state.list[0];
-    for (const r of state.list.slice(0, rowBudget(props) + 2)) {
+    // The open resident's actions take two lines, so the list shows two more than the other tabs' budget.
+    const shown = state.list.slice(0, rowBudget(props) + 2);
+    for (const r of shown) {
       const s = residentState(r);
       const detail = [
         r.contextPercent !== null ? "ctx " + Math.round(r.contextPercent) + "%" : "",
@@ -73,6 +75,7 @@ export const renderResidentsTab: TabRenderer = (_host, props) => {
         });
       }
     }
+    if (state.list.length > shown.length) b.text("+" + (state.list.length - shown.length) + " more in the dashboard", "meta");
   }
   b.hint("↑↓ move · n run now · p pause or resume · i needs you");
   return b.build();

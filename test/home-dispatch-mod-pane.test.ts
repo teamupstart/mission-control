@@ -467,3 +467,20 @@ test("inline Needs you: a count line, the focused item expanded even past the ro
   assert.equal(r.posts.at(-1)!.taskId, "mc-w5");
   assert.equal(r.posts.at(-1)!.option, "No");
 });
+
+test("Tasks respects the row budget across sections: a spent budget folds the next section into +N more", async () => {
+  const running = Array.from({ length: 4 }, (_, i) => item({ taskId: `mc-tr${i}`, title: `running ${i}`, state: "running", changedAt: NOW - i * 1000 }));
+  const ready = Array.from({ length: 2 }, (_, i) => item({ taskId: `mc-ty${i}`, title: `ready ${i}`, state: "ready", changedAt: NOW - i * 1000 }));
+  const r = await rig([...running, ...ready]);
+  r.ctl.selectTab("tasks");
+  const inline = r.draw("inline", 100);
+  const t = all(inline);
+  assert.equal(inline.lines.filter((l) => l.startsWith("● running ")).length, 4, "the inline budget of four is spent on RUNNING");
+  assert.match(t, /READY 2/, "READY still says how many there are");
+  assert.equal(inline.lines.filter((l) => l.startsWith("✓ ready ")).length, 0, "and draws none of them");
+  assert.match(t, /\+2 more in the dashboard/);
+  // With room, the same inbox draws everything and no summary.
+  const dock = r.draw("dock", 160);
+  assert.equal(dock.lines.filter((l) => l.startsWith("✓ ready ")).length, 2);
+  assert.doesNotMatch(all(dock), /more in the dashboard/);
+});

@@ -52,7 +52,8 @@ export const renderTasksTab: TabRenderer = (_host, props) => {
   const section = (label: string, role: "running" | "ready", items: HomeDispatchInboxItem[]): void => {
     if (items.length === 0) return;
     b.row([span(label, role), span(` ${items.length}`, "meta")], []);
-    const list = items.slice(0, Math.max(budget, 1));
+    // A section that finds the budget already spent shows its header and count and folds its rows into "+N more".
+    const list = items.slice(0, Math.max(budget, 0));
     budget -= list.length;
     const g = STATE_GLYPH[role];
     for (const item of list) {

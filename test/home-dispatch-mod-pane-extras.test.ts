@@ -502,3 +502,23 @@ test("a different message to a worker whose last send is still pending is refuse
   await r.ctl.sendChat("a different message");
   assert.deepEqual(delivered, ["first message", "a different message"]);
 });
+
+test("Residents says how many more there are when the list is longer than the pane shows", async () => {
+  const r = await rig([QUESTION], { extras: true });
+  const many = Array.from({ length: 9 }, (_, i) => ({
+    runId: "run-" + i, taskId: "t" + i, name: "Resident " + i, builtIn: false, repos: 1, loopState: "waiting" as const, needsYou: false,
+    iteration: 1, nextWakeAt: null, pauseReason: null, wakeReason: null, runRequestedAt: null, contextPercent: null, costUsd: null,
+  }));
+  r.daemon.override("GET /dispatch/residents", () => ({ body: { residents: many } }));
+  r.draw();
+  r.ctl.selectTab("residents");
+  await r.ctl.tick();
+  // Inline shows the budget plus two (six), and says so for the other three.
+  const inline = r.draw("inline", 100);
+  assert.equal(inline.buttons.filter((b) => b.group === "row").length, 6);
+  assert.match(all(inline), /\+3 more in the dashboard/);
+  // Docked there is room for all nine and no summary.
+  const dock = r.draw("dock", 140);
+  assert.equal(dock.buttons.filter((b) => b.group === "row").length, 9);
+  assert.doesNotMatch(all(dock), /more in the dashboard/);
+});

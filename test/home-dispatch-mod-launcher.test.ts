@@ -37,7 +37,7 @@ interface World {
   drafts: Map<string, { id: string; kind: keyof typeof TASK_KIND_INFO; words: string }>;
 }
 
-function world(options: { facts?: Partial<ModSessionFacts>; worker?: boolean; offeredBefore?: boolean; answers?: (q: ModAskQuestion) => ModAskAnswer } = {}) {
+function world(options: { knownSession?: boolean; onError?: (error: unknown) => void; facts?: Partial<ModSessionFacts>; worker?: boolean; offeredBefore?: boolean; answers?: (q: ModAskQuestion) => ModAskAnswer } = {}) {
   const state: World = { offered: new Set(options.offeredBefore ? [FAKE_SESSION_ID] : []), filed: [], tasks: [], drafts: new Map() };
   const facts = { ...FACTS, ...options.facts };
   const summary = (draft: { id: string; kind: keyof typeof TASK_KIND_INFO; words: string }): HomeDispatchDraftSummary => {
@@ -60,7 +60,7 @@ function world(options: { facts?: Partial<ModSessionFacts>; worker?: boolean; of
           registeredHomeSession: options.worker !== true,
         });
         if (offerLauncher) state.offered.add(registration.sessionId);
-        return { body: { ...CANNED_REGISTRATION, offerLauncher } };
+        return { body: { ...CANNED_REGISTRATION, offerLauncher, created: options.knownSession !== true } };
       },
       "POST /dispatch/drafts": (request) => {
         const body = HomeDispatchDraftCreateSchema.parse(request.body);
@@ -93,7 +93,7 @@ function world(options: { facts?: Partial<ModSessionFacts>; worker?: boolean; of
   const gate = createFlowGate();
   const session: FlowSession = { sessionId: facts.sessionId, cwd: facts.cwd };
   const core = createModCore(fake.host, facts, {
-    onLauncher: launcherStarter(() => ({ host: fake.host, session, gate }), (error) => { throw error; }),
+    onLauncher: launcherStarter(() => ({ host: fake.host, session, gate }), (error) => { if (options.onError) options.onError(error); else throw error; }),
   });
   /** Lets the fire-and-forget launcher run to its first wait or its end. */
   const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
@@ -157,6 +157,26 @@ test("the launcher does not open in a non-interactive run, inside a worker, or i
   await again.core.start();
   await again.settle();
   assert.equal(again.fake.dialogs.length, 0);
+});
+
+test("a resumed session with no turns yet (the daemon already knew it) is never offered the launcher", async () => {
+  const w = world({ knownSession: true, facts: { source: "startup" } });
+  // Even if the daemon's own rule said yes, the mod does not open a dialog for a session it did not just create.
+  w.daemon.override("POST /dispatch/sessions", () => ({ body: { ...CANNED_REGISTRATION, offerLauncher: true, created: false } }));
+  await w.core.start();
+  await w.settle();
+  assert.equal(w.fake.dialogs.length, 0);
+});
+
+test("a launcher flow that throws is reported once to the error callback, and the gate is free afterwards", async () => {
+  const errors: unknown[] = [];
+  const w = world({ onError: (error) => errors.push(error) });
+  w.fake.host.ask = async () => { throw new Error("the dialog host failed"); };
+  await w.core.start();
+  await w.settle();
+  assert.equal(errors.length, 1);
+  assert.equal((errors[0] as Error).message, "the dialog host failed");
+  assert.deepEqual(await w.gate.run(async () => "free"), { busy: false, value: "free" });
 });
 
 test("a prompt typed before the registration answer, a slash command included, keeps the launcher closed", async () => {

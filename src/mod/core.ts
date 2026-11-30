@@ -192,8 +192,9 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     await host.paneState.set("registration", registration);
     if (stopped) return;
     if (beforeFirstPrompt) host.banner(bannerLines(registration));
-    // The launcher (7.4): once, only while the person has not typed, and never from a stopped core.
-    if (LAUNCHER_ENABLED && options.onLauncher && registration.offerLauncher && beforeFirstPrompt && facts.interactive && !launcherRun && !stopped) {
+    // The launcher (7.4): a session the daemon already knew (`created` false) is a resume or a reload, even one with
+    // no turns yet, so it is never offered there. Once, only while the person has not typed, and never from a stopped core.
+    if (LAUNCHER_ENABLED && options.onLauncher && registration.offerLauncher && registration.created && beforeFirstPrompt && facts.interactive && !launcherRun && !stopped) {
       launcherRun = true;
       options.onLauncher(registration);
     }

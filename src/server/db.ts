@@ -344,7 +344,7 @@ let db: DatabaseSync | undefined;
 // 67: preserve additional SDK checkout grants across driver and daemon lifetimes.
 // 68: missing variable names for one terminal launch, bound to its discovered process.
 // 69: pin a terminal dispatch's recovery receipt on its task before backend submission.
-// 70: persist a parked workflow run's consecutive resumption failure streak.
+// 70: persist a workflow run's resumption failure streak (parked run or evidence readiness).
 export const CURRENT_DATABASE_SCHEMA_VERSION = 70;
 
 function databaseSchemaVersion(d: DatabaseSync): number {

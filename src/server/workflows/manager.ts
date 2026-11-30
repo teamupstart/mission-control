@@ -736,16 +736,8 @@ function isPowerOfTwo(n: number): boolean {
   return n > 0 && (n & (n - 1)) === 0;
 }
 
-/** Longest resumption failure message a run event keeps. */
 const RESUMPTION_FAILURE_MESSAGE_LIMIT = 1_000;
 
-/**
- * The reason a resumption threw, as one bounded line for a run event.
- *
- * The message, not the class: a generic `Error` names itself `Error`, which is every failure
- * and therefore no reason at all. An error with an empty message falls back to its class so
- * the event never reads as blank.
- */
 /**
  * The failure's own text, exactly as thrown: the one place it is read.
  *
@@ -9675,8 +9667,8 @@ export class WorkflowManager {
 
 
   /**
-   * Say why a parked run did not move, once per distinct reason, and keep saying THAT it has
-   * not moved without saying it on every tick.
+   * Say why a parked run did not move, each time the reason changes (within the cap below), and
+   * keep saying THAT it has not moved without saying it on every tick.
    *
    * The sweep retries a failed resumption on its next pass, because a failure can be
    * transient. On a parked round it stops and blocks the run (`blockFailedResumption`) after
@@ -9809,8 +9801,8 @@ export class WorkflowManager {
    * `WorkflowStore.blockForResumptionFailure`, which also keeps any Inspector gate and
    * refuses a run that has already left `waiting_for_session`.
    *
-   * A block that cannot be written leaves the run parked and the count standing, so the next
-   * identical failure tries the block again rather than the run retrying unbounded.
+   * A block that cannot be written leaves the run parked and both counts standing, so the next
+   * failure still past a threshold tries the block again rather than the run retrying unbounded.
    */
   private blockFailedResumption(
     runId: string,

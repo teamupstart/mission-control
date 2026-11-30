@@ -3124,8 +3124,9 @@ type SubmissionCapture = {
 };
 
 /**
- * The consecutive identical resumption failures the sweep has seen for one run, on either of
- * its two branches: `resumption_failed` for a parked `waiting_for_session` run, and
+ * The resumption failures the sweep has seen in a row for one run, as two counts - `count`, the
+ * run of the current reason, and `consecutive`, every failure whatever the reason - on either
+ * of its two branches: `resumption_failed` for a parked `waiting_for_session` run, and
  * `evidence_readiness_resumption_failed` for an evidence-readiness handoff. `kind` keeps the
  * two apart, so one branch never continues the other's count, and only the parked-run count
  * can block a run. See "Workflow resumption failure streak" in docs/database-and-migrations.md.
@@ -8072,9 +8073,11 @@ export class WorkflowStore {
   }
 
   /**
-   * Block a parked run whose automatic resumption kept failing the same way, and record the
-   * block, in ONE transaction: a run is never blocked without the `resumption_blocked` entry
-   * that explains it, and an entry is never written for a block that did not happen.
+   * Block a parked run whose automatic resumption kept failing - eight times in a row for the
+   * same reason (`rule: "identical"`) or 32 times in a row for any reasons (`rule:
+   * "consecutive"`) - and record the block, naming the rule, in ONE transaction: a run is
+   * never blocked without the `resumption_blocked` entry that explains it, and an entry is
+   * never written for a block that did not happen.
    *
    * Compare-and-set on `waiting_for_session`. A human resubmission or a Foreman claim can move
    * the run while the sweep runs, and that newer state wins: `null` means nothing was written.
@@ -8115,9 +8118,9 @@ export class WorkflowStore {
    * The resumption failure streak recorded for a run, or null when there is none.
    *
    * Holds either branch's streak (see `WorkflowResumptionFailureStreakSchema`). Durable so the
-   * parked-run block threshold counts across daemon restarts: an in-memory count started over
-   * at every restart, and a daemon that restarted more often than the threshold would never
-   * block a parked run that failed the same way forever. A value this build cannot read is no
+   * parked-run block thresholds count across daemon restarts: an in-memory count started over
+   * at every restart, and a daemon that restarted more often than a threshold would never
+   * block a parked run that kept failing forever. A value this build cannot read is no
    * streak, so it can only delay a block, never cause one.
    */
   resumptionFailureStreak(runId: string): WorkflowResumptionFailureStreak | null {

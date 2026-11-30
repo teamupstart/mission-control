@@ -1920,9 +1920,11 @@ test("a transcript that grew is not a repair, even when the capture is reached",
  * error's CLASS, which for a generic `Error` is the word `Error`. Nothing reached the run, and
  * the next tick wrote the same line again - hundreds of times for one run in the field.
  *
- * The reason now lands on the run as an event, once per distinct reason; the log keeps its
- * classified-code contract and summarizes repeats at powers of two; and below the block
- * threshold the run is left where it was, because the next sweep must still be free to succeed.
+ * The reason now lands on the run as an event when it changes (within the first eight failures
+ * in a row; later changes are recorded once they repeat or at powers of two); the log line
+ * carries the classified code and the bounded, quoted message, and summarizes repeats at
+ * powers of two; and below the block threshold the run is left where it was, because the next
+ * sweep must still be free to succeed.
  */
 test("a resumption that throws records its reason once and summarizes repeats", async () => {
   const h = await personaFeedbackRun("resume-throws", "v-resume-throws", "auto");
@@ -2077,7 +2079,6 @@ test("eight identical resumption failures block the run with the reason, and a r
   await h.manager.stop();
 });
 
-/** Capture every `console.error` line while `fn` runs. */
 async function capturingErrors(fn: () => Promise<void>): Promise<string[]> {
   const lines: string[] = [];
   const original = console.error;
@@ -2614,6 +2615,53 @@ test("a reason that settles after a run of varying failures is recorded as soon 
   // Flaps 0-7 freely, flap 8 and 9 skipped (past the cap, not a power of two), then the settled
   // reason skipped on its first sight (11th) and recorded on its second (12th).
   assert.deepEqual(errors, [...Array.from({ length: 8 }, (_, i) => `flap ${i}`), "boom: settled"]);
+  h.duringProbe.fn = null;
+  await h.manager.stop();
+});
+
+test("a failure whose new count cannot be stored is logged, keeps counting here, and leaves nothing a restart would continue", async () => {
+  const h = await personaFeedbackRun("streak-write-fails", "v-streak-write-fails", "auto");
+  h.head.sha = "head-2";
+  reportIdle(h, "streak-write-fails", h.agentSessionId, h.paneId);
+  let probes = 0;
+  h.duringProbe.fn = () => {
+    probes += 1;
+    throw new Error("boom: the repository could not be read");
+  };
+  await capturingErrors(async () => {
+    for (let tick = 0; tick < 3; tick++) await h.manager.sweepResumptions(SETTLED());
+  });
+  assert.deepEqual(
+    { count: h.store.resumptionFailureStreak(h.runId)?.count, pending: h.store.resumptionFailureStreak(h.runId)?.pending },
+    { count: 3, pending: false },
+  );
+
+  // Only the write of the NEW count fails: the attempt's pending mark and clears still land.
+  const restore = failStreakWrites(h, (streak) => streak !== null && streak.pending === false);
+  const lines = await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
+  restore();
+  assert.equal(probes, 4, "the attempt was not made");
+  assert.ok(lines.some((line) => line.includes(`event=resumption_streak_unrecorded run=${h.runId}`)
+    && line.includes('message="disk full while writing the streak"')), lines.join("\n"));
+  // The failure itself is still reported, and the run is still parked.
+  assert.ok(lines.some((line) => line.includes(`event=resumption_failed run=${h.runId}`)
+    && line.includes('message="boom: the repository could not be read"') && line.endsWith("attempt=4")), lines.join("\n"));
+  assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session");
+  // On disk the attempt's mark stands: an outcome a restart cannot know, so it would not
+  // continue the count from it.
+  assert.deepEqual(
+    { count: h.store.resumptionFailureStreak(h.runId)?.count, pending: h.store.resumptionFailureStreak(h.runId)?.pending },
+    { count: 3, pending: true },
+  );
+
+  // Writable again: this process counted the unrecorded failure, so the retry is the fifth.
+  await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
+  assert.equal(probes, 5);
+  assert.deepEqual(
+    { count: h.store.resumptionFailureStreak(h.runId)?.count, pending: h.store.resumptionFailureStreak(h.runId)?.pending },
+    { count: 5, pending: false },
+  );
+  assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session");
   h.duringProbe.fn = null;
   await h.manager.stop();
 });

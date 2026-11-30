@@ -12,8 +12,10 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
  * When the resumption sweep failed to resume a `waiting_for_session` run, the only trace was a
  * daemon log line naming the error's class - `error=Error` for every generic failure - and the
  * next tick wrote it again. The daemon now appends a `resumption_failed` run event carrying the
- * classified code and the bounded message, once per distinct reason
- * (`test/workflow-resumption.test.ts` pins that write, its deduplication and the log summary).
+ * classified code and the bounded message when the reason changes: freely for the first eight
+ * failures in a row, then only once a new reason repeats or at a power of two (see
+ * docs/workflows.md; `test/workflow-resumption.test.ts` pins that write, its deduplication, the
+ * cap and the log summary).
  *
  * This spec pins what the operator reads: the event, in the shape the daemon writes it, reaches
  * the run's Timeline under the round it failed in, with the reason as text. The failure itself

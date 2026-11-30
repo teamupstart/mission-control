@@ -348,18 +348,18 @@ upgrade with an empty receipt field.
 
 ## Workflow resumption failure streak
 
-Schema 70 adds `workflow_runs.resumption_failure_json`, the consecutive identical failures the
-resumption sweep has seen for one run: which branch failed (`resumption_failed` for a parked
-`waiting_for_session` run, `evidence_readiness_resumption_failed` for an evidence-readiness
-handoff), the submission, a fingerprint of the full error, two counts, and a `pending` flag.
-`count` is the run of the current reason; `consecutive` is every failure since that branch last
-succeeded on the round, whatever the reason, and also paces the log and caps Timeline entries.
-Both branches keep a streak, and a failure on one branch never continues the other's counts.
-Only the parked-run branch uses them to block: after eight identical failures, or 32
-consecutive failures of any reason, it blocks the run and clears the streak in the same
-transaction. An evidence-readiness streak only paces
-the summarized log lines and Timeline entries and is never blocked on. The streak is stored so the parked-run block
-counts across daemon restarts.
+Schema 70 adds `workflow_runs.resumption_failure_json`, the resumption failures the sweep has
+seen in a row for one run, counted two ways: failures of the current reason, and failures of any
+reason. It records which branch failed (`resumption_failed` for a parked `waiting_for_session`
+run, `evidence_readiness_resumption_failed` for an evidence-readiness handoff), the submission,
+a fingerprint of the full error, two counts, and a `pending` flag. `count` is the run of the
+current reason; `consecutive` is every failure since that branch last succeeded on the round,
+whatever the reason, and also paces the log and caps Timeline entries. Both branches keep a
+streak, and a failure on one branch never continues the other's counts. Only the parked-run
+branch uses them to block: after eight identical failures, or 32 consecutive failures of any
+reason, it blocks the run and clears the streak in the same transaction. An evidence-readiness
+streak only paces the summarized log lines and Timeline entries and is never blocked on. The
+streak is stored so both parked-run counts survive daemon restarts.
 
 Before each attempt on a run with a streak, the sweep marks it `pending`, and only a failure of
 that attempt replaces it with the next count. A pending streak is never continued, so a success

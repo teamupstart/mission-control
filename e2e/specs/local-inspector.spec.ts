@@ -366,7 +366,7 @@ test.describe("credential repair", () => {
     expect(recovery.primary).toBeNull();
     expect(recovery.triage).toBeNull();
     await screenshot(card, "credential-repair");
-    expect(existsSync(join(daemon.home, "repository-provider-started"))).toBe(false);
+    expect(existsSync(join(daemon.home, "repository-provider-invoked"))).toBe(false);
   });
 });
 
@@ -385,6 +385,7 @@ for (const provider of ["claude", "codex"] as const) {
     await dashboard.goto(daemon.baseURL + "/#/runs/" + run.run.id);
     await expect(card).toContainText(provider === "claude" ? "Not logged in" : "401 Unauthorized");
     await expect(card).toContainText(provider === "claude" ? "Sign in to Claude" : "Sign in to Codex");
+    expect(readFileSync(join(daemon.home, "repository-provider-invoked"), "utf8")).toBe(provider);
     expect(blocked.summary.recovery.operations).toContain("retry");
     expect(blocked.summary.recovery.primary).toBeNull();
     expect(blocked.summary.recovery.triage).toBeNull();

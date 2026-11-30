@@ -1,4 +1,4 @@
-import { scrubSecrets } from "../inspector/scrub.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
 /** A failure emitted by a provider, rather than by the local runner or its timeout. */
 export type ProviderFailureKind = "retryable" | "token_exhausted" | "authentication";
 

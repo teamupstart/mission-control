@@ -130,11 +130,13 @@ async function review(mcp, prompt) {
 }
 function inspectorRejection(prompt, provider) {
   if (!prompt.includes("E2E_INSPECTOR_REJECT_LOGIN")) return null;
+  // writeFakeAgents installs this module in the test daemon’s fake-bin directory.
   if (existsSync(new URL("../repository-login-repaired", import.meta.url))) return "Service temporarily unavailable";
   return provider === "codex" ? "Unexpected status 401 Unauthorized" : "Not logged in · Please run /login";
 }
 
 export async function runFakeRepositoryReview(provider, argv) {
+  writeFileSync(new URL("../repository-provider-invoked", import.meta.url), provider);
   if (argv.includes("--version")) {
     process.stdout.write(provider === "codex" ? "codex-cli 0.166.0\n" : "2.1.319 (Claude Code)\n");
     return;

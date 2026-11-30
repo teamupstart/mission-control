@@ -5,7 +5,7 @@ import { resolveMaxDiffBytes } from "../inspector/review-core.ts";
 import { planLocalReview, SEVERITY_RANK } from "../inspector/verdict.ts";
 import { buildLocalReviewPrompt } from "../inspector/prompt.ts";
 import { renderLocalInspectorFindings } from "../inspector/findings-text.ts";
-import { scrubSecrets } from "../inspector/scrub.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { run } from "../util/exec.ts";
 import { FULL_SHA, resolveCapturedCommit } from "./commit-id.ts";
 import { reviewChangedPaths, type ReviewComparison } from "./review-comparison.ts";

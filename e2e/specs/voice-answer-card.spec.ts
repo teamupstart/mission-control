@@ -207,6 +207,10 @@ test("the foreground dashboard can cancel an explicit answer to a background que
 });
 
 test("after voice restarts on the same dashboard, choosing a question opens and focuses it without answering", async ({ dashboard: page, daemon }) => {
+  // Enable voice before loading the dashboard under test. A report from the old
+  // document could otherwise satisfy initialReport while the new document loads.
+  const dashboardUrl = page.url();
+  await page.goto("about:blank");
   await setupCards(page, daemon, 10);
   // Keep the feature-flag view at its enabled snapshot. The voice-state frames
   // alone must restart reporting when the daemon drops its dashboard on shutdown.
@@ -223,7 +227,7 @@ test("after voice restarts on the same dashboard, choosing a question opens and 
   const emptyReport = () => page.waitForResponse(r => r.url().endsWith("/api/voice/open-cards") && r.ok() &&
     r.request().postDataJSON().focused && !r.request().postDataJSON().cards.length);
   const initialReport = emptyReport();
-  await page.reload();
+  await page.goto(dashboardUrl);
   const initial = await initialReport;
   const toggleVoice = (enabled: boolean) => page.request.put(daemon.baseURL + "/api/feature-flags", {
     data: { kind: "flag", id: "voice", enabled },

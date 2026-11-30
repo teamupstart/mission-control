@@ -177,6 +177,9 @@ export const FIXED_OS_EXECUTABLES = {
   // `ARG_MAX`, read once so a launch-argument turn one is budgeted against the platform's
   // combined argument-and-environment limit. POSIX names the utility; both platforms ship it here.
   getconf: "/usr/bin/getconf",
+  // Spotlight, asked once where a moved app is (`main/mctl-shim.ts`). Pinned because it is the OS's own
+  // tool and there is nothing to select between; its absence just means no extra place is tried.
+  mdfind: "/usr/bin/mdfind",
 } as const;
 
 export type FixedOsExecutableId = keyof typeof FIXED_OS_EXECUTABLES;

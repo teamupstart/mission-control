@@ -60,6 +60,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/main/startup-handover.ts": [
     { operation: "spawnSync", command: "executable", contract: "fixed-os-utility", reason: "Launch Services hands a launch to this account's installed app before the locator snapshot exists" },
   ],
+  "src/main/mctl-shim.ts": [
+    { operation: "execFile", command: "executable", contract: "fixed-os-utility", reason: "Spotlight, at its fixed OS path, says where a moved app is; the answer is only a place to look and a missing tool means no extra place is tried" },
+  ],
   "src/main/binary-enrollment.ts": [
     { operation: "spawn", command: "executable", contract: "fixed-os-utility", reason: "OS-provided Bash launches the verified app's binary-install bootstrap before daemon startup without a host Node runtime or locator snapshot" },
   ],

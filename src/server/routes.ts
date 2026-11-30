@@ -568,6 +568,7 @@ import {
   RepoIndexUpdateSchema,
 } from "@shared/repo-index.ts";
 import { defaultSetupDeps, setupChecksView } from "./setup/index.ts";
+import { registerHeadlessSetupRoutes } from "./headless-setup.ts";
 import { currentOwnedRuntime } from "./owned-runtime.ts";
 import type { SetupDeps } from "./setup/types.ts";
 import {
@@ -1966,6 +1967,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // Headless mode (FR-05): every `/dispatch/*` route, gated by the `headless-mode` flag.
   registerHomeDispatchRoutes(app, deps, requireLoopback);
+  // Headless setup for the desktop app: one readiness read and the setup actions, gated by the same flag.
+  registerHeadlessSetupRoutes(app);
 
   app.use("/api/*", primaryActionTelemetry());
   app.use("/mcp/*", primaryActionTelemetry());

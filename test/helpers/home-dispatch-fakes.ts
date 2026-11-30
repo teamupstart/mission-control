@@ -373,6 +373,8 @@ export function createFakeDaemon(options: FakeDaemonOptions = {}): FakeDaemon {
 
   const table = new Map<string, FakeRoute>(Object.entries(CANNED_ROUTES));
   table.set("GET /api/health", HEALTH);
+  // The flag read, as a default entry: a fixture can override it, and it is recorded like any other route.
+  table.set("GET /api/feature-flags", () => ({ body: { config: { enableAll: false, overrides: { "headless-mode": flag } } } }));
   for (const fixture of [...AREA_FIXTURES, options.routes ?? {}]) {
     for (const [key, route] of Object.entries(fixture)) if (route) table.set(key, route);
   }

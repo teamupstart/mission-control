@@ -80,7 +80,7 @@ About 2,900 to 4,500 lines in four pull requests, down from about 6,700 to 10,90
 | P10 mctl client and read commands | The mod is the display; `mctl` reads are a second surface. P14 talks to `/api/health` directly. |
 | P13 mctl run, claude and daemon | Terminal entry points, not the Claude-session loop. P14 owns its own `claude` detection in `src/cli/claude-cli.ts`. |
 | P15 subagents and agents step | A nicety on top of the pane. |
-| P16 app packaging of the mod | The person installs with `mctl setup` from a built tree; shipping inside the app comes later. |
+| P16 app packaging of the mod | The person installs with `mctl setup` from a built tree. Partly done in plan revision 20: the app stages the mod at start; the live packaged walkthrough is P18. |
 | P17 docs | Written once the shape settles; each kept phase documents its own part. |
 | P18 full loop and flag-off sweep | Replaced by P14's loop proof; the full sweep follows the later iterations. |
 

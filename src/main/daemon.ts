@@ -69,6 +69,11 @@ export interface StartDaemonOptions {
   webDir: string;
   /** Where to append the daemon's stdout/stderr. */
   logPath: string;
+  /**
+   * The packaged app this daemon belongs to. The daemon cannot work this out for itself (a utility
+   * process runs a helper binary), and the `mctl` command shim needs the app's own binary.
+   */
+  app?: { executable: string; appRoot: string };
 }
 
 /**
@@ -93,7 +98,7 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DaemonContr
     entry: opts.serverEntry,
     serviceName: "mission-control-daemon",
     logPath: opts.logPath,
-    env: executableChildEnv({ ...process.env, MISSION_VOICE_DESKTOP_VERIFIER: opts.voiceVerifier ? "1" : undefined, MISSION_WEB_DIR: opts.webDir }),
+    env: executableChildEnv({ ...process.env, MISSION_VOICE_DESKTOP_VERIFIER: opts.voiceVerifier ? "1" : undefined, MISSION_WEB_DIR: opts.webDir, MISSION_APP_EXECUTABLE: opts.app?.executable, MISSION_APP_ROOT: opts.app?.appRoot }),
     // A Report click is armed in the shell over IPC and consumed here over the private
     // utility-process port. A loopback caller has access to neither side of that handoff.
     onSpawn: (child) => {

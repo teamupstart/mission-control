@@ -8,6 +8,7 @@ import allowedCalls from "../../mod/allowed-calls.json" with { type: "json" };
 import { findClaude, type ClaudeCli } from "../claude-cli.ts";
 import { readModVersion } from "../../server/mod-stage.ts";
 import type { SetupDeps } from "./context.ts";
+import { checkForemanLaunchAgent, checkModsCanLoad } from "./mods-checks.ts";
 import type { DoctorCheck } from "./types.ts";
 
 /**
@@ -285,12 +286,13 @@ export async function checkModCallsAt(claude: ClaudeCli | null, deps: SetupDeps,
 export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
   const { check, claude } = await checkClaude(deps);
   const health = await fetchHealth(deps);
-  const checks: DoctorCheck[] = [check, checkDaemon(health, deps), checkFlag(health.body)];
+  const checks: DoctorCheck[] = [check, checkDaemon(health, deps), checkFlag(health.body), ...(await checkModsCanLoad(claude, deps))];
   if (claude) checks.push(...(await checkInstalled(claude, deps)));
   else {
     checks.push({ name: "mod-enabled", status: "fail", message: "cannot be checked without claude", fix: "Fix the claude check first." });
     checks.push({ name: "mod-current", status: "fail", message: "cannot be checked without claude", fix: "Fix the claude check first." });
   }
   checks.push(await checkModCalls(claude, deps));
+  checks.push(checkForemanLaunchAgent(deps));
   return checks;
 }

@@ -222,8 +222,8 @@ export interface PromptProvenance {
  * queued, and those already resolved that `recentPrompts` remembers. Revisions resolve in order,
  * so a later repeat is always queued while an earlier one is classified; an earlier repeat has
  * already resolved and is known only from `recentPrompts`. Either can be the only matching turn
- * in view while the target's own turn is hidden or not yet written. A Goal that predates the
- * record knows nothing of its resolved revisions, so its history is complete after nothing.
+ * in view while the target's own turn is hidden or not yet written. A queued revision with no
+ * capture time is null, which no comparison can clear.
  */
 export function promptProvenance(
   goal: Pick<SessionGoal, "pendingPrompts" | "recentPrompts" | "recentPromptsSince" | "promptRevision">
@@ -254,15 +254,7 @@ export function promptProvenance(
   return { repeats };
 }
 
-/**
- * Capture times of the other revisions a Goal knows with the same text as `target`, for
- * `promptRepeats`: those still queued, and those already resolved that `recentPrompts`
- * remembers. Revisions resolve in order, so a later repeat is always queued while an earlier one
- * is classified; an earlier repeat has already resolved and is known only from
- * `recentPrompts`. Either can be the only matching turn in view while the target's own turn is
- * hidden or not yet written. A queued revision with no capture time is null, which no
- * comparison can clear.
- */
+/** The capture times behind `promptProvenance`'s `repeats`, from the record and the queue. */
 function repeatAcceptances(
   goal: Pick<SessionGoal, "pendingPrompts" | "recentPrompts">,
   target: { revision: number; prompt: string | null },

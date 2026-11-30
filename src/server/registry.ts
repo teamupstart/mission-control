@@ -913,15 +913,6 @@ function bucketedAge(ms: number | null): number | null {
 }
 
 /**
- * In-memory source of truth for live sessions and pending reviews. Emits a
- * `ServerEvent` on every change; the SSE layer forwards those to browsers.
- *
- * Terminal sessions are keyed by their synthetic discovery id (tty+pid+start). Hook
- * events cannot see that id, so they bind through a terminal-pane overlay that survives
- * the next discovery sweep. SDK sessions use the supervisor's durable `sdk:<uuid>` and
- * report directly through the handle that owns that entry.
- */
-/**
  * The recent-instruction record after one more capture. A Goal written before the record existed
  * knows only its latest instruction, so that one is seeded and history is complete only after the
  * moment just before it; a Goal with nothing captured yet is complete from the start.
@@ -939,6 +930,15 @@ function recentPromptHistory(
   return withRecentPrompt(known, (known[0]?.acceptedAt ?? next.acceptedAt) - 1, next);
 }
 
+/**
+ * In-memory source of truth for live sessions and pending reviews. Emits a
+ * `ServerEvent` on every change; the SSE layer forwards those to browsers.
+ *
+ * Terminal sessions are keyed by their synthetic discovery id (tty+pid+start). Hook
+ * events cannot see that id, so they bind through a terminal-pane overlay that survives
+ * the next discovery sweep. SDK sessions use the supervisor's durable `sdk:<uuid>` and
+ * report directly through the handle that owns that entry.
+ */
 export class Registry extends EventEmitter {
   private sessions = new Map<string, Session>();
   /** A successful partial lookup (null) is checked again when the wrapper home appears. */

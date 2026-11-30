@@ -1,8 +1,11 @@
 // A clean Git status must not vouch for ignored source left in a reusable check slot.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 import {
   inspectPooledCheckInputs,
@@ -190,6 +193,85 @@ test("a slot with many more pinned package copies than the read limit checks eve
   const listed: string[] = (result.reason.match(/"[^"]*"/g) ?? []).map((entry) => JSON.parse(entry));
   assert.deepEqual(listed, edited.slice(0, 8), "exactly the edited copies are listed, in scan order");
 });
+
+test("the built-in pins accept the bytes aws-cdk 2.1149.0 and flatted 3.4.4 actually ship", async (t) => {
+  // Byte-exact copies from the registry tarballs; see test/fixtures/shipped-node-go/README.md.
+  const shippedCopies = join(dirname(fileURLToPath(import.meta.url)), "fixtures/shipped-node-go");
+  const path = fixture(t);
+  for (const { name, version, files } of SHIPPED_NODE_PACKAGE_GO) {
+    mkdirSync(join(path, "node_modules", name), { recursive: true });
+    writeFileSync(join(path, "node_modules", name, "package.json"), JSON.stringify({ name, version }));
+    for (const inner of Object.keys(files)) {
+      const target = join(path, "node_modules", name, inner);
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(join(shippedCopies, `${name}-${version}`, `${inner}.txt`), target);
+    }
+  }
+  assert.deepEqual(
+    gitIn(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--", "*.go").split("\n").sort(),
+    [...SHIPPED_GO].sort(),
+    "the slot holds exactly the five files issue #1837 named",
+  );
+  assert.equal(gitIn(path, "status", "--porcelain"), "");
+  assert.deepEqual(await inspectPooledCheckInputs(path), { ok: true });
+});
+
+test("shipped-file reads never exceed the concurrency limit", async (t) => {
+  const path = fixture(t);
+  const copies = SHIPPED_FILE_CHECK_CONCURRENCY * 3 + 5;
+  for (let i = 0; i < copies; i++) {
+    const root = `apps/w${String(i).padStart(3, "0")}/node_modules/flatted`;
+    install(path, root, [`${root}/golang/pkg/flatted/flatted.go`]);
+  }
+  // Count the scan's open reads through the module it imports them from. Each one is held
+  // briefly, so an unbounded scan would have every candidate's read open at once.
+  const readFile = fsPromises.readFile;
+  let active = 0;
+  let peak = 0;
+  const mocked = t.mock.method(fsPromises, "readFile", async (...args: Parameters<typeof readFile>) => {
+    active++;
+    peak = Math.max(peak, active);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return await readFile(...args);
+    } finally {
+      active--;
+    }
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await inspectPooledCheckInputs(path, PINNED), { ok: true });
+  } finally {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(mocked.mock.callCount(), copies * 2, "every manifest and Go file was read");
+  assert.ok(peak <= SHIPPED_FILE_CHECK_CONCURRENCY, `at most ${SHIPPED_FILE_CHECK_CONCURRENCY} reads were open at once, saw ${peak}`);
+  assert.ok(peak > 1, "reads still overlap below the limit");
+});
+
+for (const unreadable of ["package.json", "golang/pkg/flatted/flatted.go"]) {
+  test(`a shipped file whose ${unreadable === "package.json" ? "manifest" : "Go source"} cannot be read quarantines, named and preserved`, async (t) => {
+    const path = fixture(t);
+    install(path, "node_modules/flatted", SHIPPED_GO.slice(4));
+    const target = join(path, "node_modules/flatted", unreadable);
+    const before = readFileSync(target);
+    chmodSync(target, 0);
+    let result: Awaited<ReturnType<typeof inspectPooledCheckInputs>>;
+    try {
+      // Git still lists the file; only reading its bytes fails.
+      result = await inspectPooledCheckInputs(path, PINNED);
+    } finally {
+      chmodSync(target, 0o644);
+    }
+    assert.equal(result.ok, false, "a read that fails never proves a file is shipped content");
+    if (result.ok) return;
+    assert.equal(result.category, "state");
+    assert.match(result.reason, /1 ignored Go source file\(s\): "node_modules\/flatted\/golang\/pkg\/flatted\/flatted\.go"/);
+    assert.match(result.reason, /files preserved in place/);
+    assert.ok(readFileSync(target).equals(before), "the unreadable file is left exactly as it was");
+  });
+}
 
 // Both the shipped Go file and its package's manifest are read only up to 1 MiB.
 const ONE_MIB = 1024 * 1024;

@@ -622,7 +622,7 @@ order is left alone; a page reordered to match a tour would be the tour dictatin
    and node palette.
 10. **Draft and published** spotlights the Pipeline/Graph toggle, then the **disabled**
     Publish button - the draft-versus-published lesson without a draft existing.
-11. **No-Mistakes Review** walks the six stages on the authored pipeline strip, including optional CodeRabbit.
+11. **No-Mistakes Review** walks the seven stages on the authored pipeline strip, including optional CodeRabbit and the Local Inspector.
 12. **Binding it** spotlights **Bind to a session…** and names the postures version 10 ships.
 13. **A run, moving** opens `#/runs/:id` on one run that has already ended and spotlights its
     pipeline strip, then its review worklist.
@@ -1467,6 +1467,15 @@ Board card** offers the **Resident name with call sign** checkboxes. What they d
 card is described under [Finding a resident](residents.md#finding-a-resident). The section's
 preview card answers to the call sign "Scout" while the preview is on, so it redraws as you check
 a style; it draws Expanding chip already expanded, because a preview cannot be pointed at.
+
+## Call sign on Always-on cards
+
+**Settings → Display → Board card → Call sign** chooses how a session card shows the name voice
+answers to while Always-on is listening: **Subtitle line** (the default), **Trailing badge**,
+**Leading chip**, **Edge tab** or **Off**. The card keeps the session's title in every style. It is
+offered while the Voice addressing preview is on, and a second preview card redraws as you pick.
+Push-to-talk titles a card by its call sign whatever this says. See
+[Call signs on Always-on cards](voice.md#call-signs-on-always-on-cards).
 
 ## Chip and popover
 

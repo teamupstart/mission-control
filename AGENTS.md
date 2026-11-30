@@ -23,6 +23,7 @@ npm run dev
 npm run build
 npm run typecheck
 npm run lint
+npm run konsistent
 npm test
 npm run test:electron
 npm run test:e2e
@@ -45,9 +46,18 @@ node --test --import ./test/setup-state.mjs --import tsx test/session-contracts.
 ```
 
 Include `--import ./test/setup-state.mjs` in hand-typed test commands. Keep the preload
-contract here and link to it from other guides. It gives each test worker its own
-`mission-test-state-*` directory before the test module loads and removes it on normal
-exit. Both `npm test` and `npm run test:electron` include the preload.
+contract here and link to it from other guides. Before the test module loads, it gives each
+test worker a private temp root (`mctmp-*`), points `TMPDIR` inside it for the worker and its
+children, and creates the worker's `mission-test-state-*` directory there. The root is removed
+when the worker exits or is stopped by SIGINT, SIGTERM or SIGHUP. A root left by a SIGKILL is
+removed by the sweep that starts each `npm test` and `npm run test:electron`, or by
+`npm run test:sweep-temp`, once its owner is dead and the root is older than the sweep's age
+threshold; a sweep that runs sooner leaves it for a later one.
+Both `npm test` and `npm run test:electron` include the preload. Create fixture directories
+with `tempDir` from `test/temp-root.mjs`; Oxlint rejects a bare `tmpdir()` in `test/` and
+`e2e/` (`repository/test-temp-dirs`). [Test temp directories](docs/test-temp-dirs.md) states
+the root, sweep and cleanup contract, including the opt-in cleaner for machines that leaked
+fixtures before it existed.
 
 A test worker must load the preload or inherit its capture for `openDb` to accept even
 a temp home. An operator can configure a live state home inside the temp directory.
@@ -246,7 +256,7 @@ Tests in `test/` use `node:test` and `node:assert/strict`. React rendering tests
 `renderToStaticMarkup`. Oxlint bans jsdom, Testing Library, Vitest, Jest, and bare
 `node:assert` in `test/` and `e2e/` (`repository/test-imports`).
 
-Browser specs in `e2e/` use `@playwright/test` and run only under `npm run test:e2e`.
+Browser specs under `e2e/specs/` use `@playwright/test` and run only under `npm run test:e2e`.
 They drive the built dashboard served by the built daemon, so run `npm run build`
 first. Tests in `test/` run under `npm test` and must pass on a fresh checkout.
 
@@ -335,6 +345,7 @@ Treat these paths as controlled:
 - Relevant tests pass.
 - `npm run typecheck` passes.
 - `npm run lint` passes.
+- `npm run konsistent` passes.
 - `npm run build` and `npm run smoke` pass when build or runtime surfaces changed.
 - `npm run test:e2e` passes when UI surfaces changed, with a spec covering the new behavior.
 - README and linked technical docs match the implementation.

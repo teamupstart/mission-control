@@ -26,6 +26,21 @@ kind is append-only: `persona_verdict` is the sole current member. Later work ca
 `inspector_verdict` without replacing the transport. Resolved provider, model and effort live
 in `request.execution`; the frozen Persona remains separate. Prompt, daemon-owned images,
 call-ledger identity and returned usage survive this boundary. The daemon records the model call, terminal usage and ordered query metadata.
+The executor emits `persona_returned` as soon as the provider returns, before it checks usage,
+the audit seal or the verdict, and a completed terminal result is accepted only after that
+event. The daemon's Command accounting reads the recorded event, so a Local Inspector reply
+that is rejected after it returned still counts as an execution. The in-process executor
+also hands that event and its ordered event history to a supervisor sink in the same tick the
+reply arrives. The daemon applies the stream's identity, sequence and event-order checks to it
+and records it there, before the event stream carries it. If the sink fails, the stream still
+carries the return. A daemon that dies right after the
+return has already recorded the spent execution. If a shutdown, a rejected
+event or an expired grant stops the supervisor before it records that return in order, it reads
+the closed workload's replay and records the return anyway. The replay must pass the same
+identity, sequence and event-order checks as the live stream and ends at a terminal result,
+so a return reported before the provider started or after the terminal result is never
+recorded. That record only spends the execution and never accepts a
+verdict.
 
 `WorkflowRepositoryArtifactService.forRoot` gives the manager and supervisor the same
 daemon-owned materializer for a canonical artifact directory. The supervisor can install
@@ -326,10 +341,18 @@ Code Mode's transport wrappers remain, but their callable registry contains only
 repository tools. MCP annotations declare closed, non-destructive reads. A preflight rejects
 any extra enabled MCP server.
 
-Native inventories are not a stable SDK API. These adapters therefore fail closed unless the
-executable is a verified build: `codex-cli 0.166.0` or `2.1.319 (Claude Code)`. This exact allowlist,
-rather than an assumed minimum version, is a deliberate Phase 1 deviation. An upgrade requires
-rerunning the executable probe and updating the allowlist after its isolation assertions pass.
+Native inventories are not a stable SDK API. These adapters therefore fail closed unless
+`<cli> --version` names a build at or above the oldest verified build for its provider:
+`codex-cli 0.166.0` for Codex and `2.1.319 (Claude Code)` for Claude Code. The version is
+parsed from that provider's own banner and compared numerically by major, minor and patch
+component, so `2.1.1000` is newer than `2.1.319`. An older build, a prerelease suffix, or output
+in any other shape fails with `unverified_build`. Newer builds are trusted to keep the read-only
+repository tool setup, but the minimum does not replace the other isolation checks: every build
+still faces the Claude initialization inventory check, the Codex MCP server preflight and the
+effort checks, so a build that exposes an extra tool is refused with its own reason. To raise a
+floor, run `node --import tsx scripts/probe-repository-providers.mjs` against the new build, then
+update `MINIMUM_PROVIDER_BUILDS` in `src/server/workflows/persona-workload/providers.ts` after its
+isolation assertions pass.
 An unsupported build, tool inventory or effort returns `capability_mismatch` with a closed
 reason code. Script-based CLI launchers resolve `env node` through a private link to the
 configured Node runtime.

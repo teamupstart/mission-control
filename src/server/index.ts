@@ -6,6 +6,7 @@ import "./migrate-state.ts";
 // Second, for the same reason: it adds the system certificate store to the default TLS roots
 // before any later import can open a connection. See system-trust-startup.ts.
 import "./system-trust-startup.ts";
+import { reconcileTerminalEnvironmentHandoffs, stopTerminalEnvironmentHandoffs } from "./terminal/environment-handoff.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { BUG_FIX_INSPECTOR_FLAG_ID, SESSION_AWAITING_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -16,6 +17,7 @@ import { startShaperSignIns } from "./shaping/sign-in/index.ts";
 import { wireShapingSignInEvents } from "./shaping/sign-in/events.ts";
 import { wireVoiceStateEvents } from "./voice/state.ts";
 import { VoiceNameRegistry, wireVoiceNameEvents } from "./voice/names.ts";
+import { allocateCallSign } from "./voice/call-sign-allocation.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { onUiSkinChanged, onVoiceIndicatorsChanged, storedSkin, syncWindowBackground } from "./ui-config.ts";
 import { renderDashboardDocument } from "./dashboard-document.ts";
@@ -221,6 +223,7 @@ warnIfSessionAttributionDisabled();
 if (getCostConfig().enabled) void refreshManagedMetricsPolicy();
 warnRetiredTreehouseCadence();
 reconcileDisposableAgentStateHomes();
+reconcileTerminalEnvironmentHandoffs(STATE_DIR);
 const reconcileManagedResumeResources = () => {
   try { recheckManagedResumes(); } catch (error) {
     console.error("[managed-resume] resource journal requires inspection:", error instanceof Error ? error.message : "unreadable journal");
@@ -382,6 +385,10 @@ tasks.useMergeQuestions({
   },
   blockedInCall: (sessionId) => reviews.blockedInRequestInputCall(sessionId, featureEnabled(ASYNC_INPUT_FLAG)),
 });
+// A task dispatched without a call sign takes a distinctive one as it launches, whatever the
+// `voice` flag says, so the name is already stable when voice is turned on: chosen against the
+// roster (computed with the flag off too) and every unfinished task's name, inside the claim.
+tasks.useCallSignAllocation((task) => allocateCallSign(task, voiceNames.roster(), registry.listTasks()));
 const queues = new QueueManager(registry);
 // Task shaping's after-work prompt. Told by the workflow manager when the after-work step starts
 // or a completion claim finds no binding, and by the queue when Foreman's wrap-up is answered,
@@ -717,6 +724,7 @@ const stopAgentsShadow = startAgentsShadow(registry);
 const stopPrPoller = startPrPoller(registry);
 const stopInspector = startInspector(registry, {
   workflowGate: (prKey) => workflows.mergeGate(prKey),
+  localReview: (prKey, head) => workflows.localReviewMatch(prKey, head),
 });
 const stopRuntimeMeta = startRuntimeMetaPoller(registry);
 // Whether each live session has been corrected by its human, which is half of whether the
@@ -1162,6 +1170,7 @@ async function shutdown(): Promise<void> {
   // reason exists to label - leaving a clean exit indistinguishable from a crash in the one
   // case where it is perfectly well known.
   noteDaemonShuttingDown();
+  const stoppingHandoffs = stopTerminalEnvironmentHandoffs();
   stopFeatureFlags();
   stopAwaitingFlag();
   stopAutomatedDeliveries();
@@ -1259,6 +1268,7 @@ async function shutdown(): Promise<void> {
   // remote flush gets only what is left of it, so an offline exit never waits for a server.
   if (telemetry) await telemetry.stop();
   await stopModelCatalogs;
+  await stoppingHandoffs;
   // Ends the open-ended requests (event and transcript streams, review long-polls), then bounds
   // the rest. An unbounded close held every desktop quit until the shell gave up on this process.
   // See `http-shutdown.ts`.

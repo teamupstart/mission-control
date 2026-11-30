@@ -129,7 +129,8 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
     { operation: "spawn", command: "runtime.command", contract: "operator-command", reason: "the operator's MCP server command, from the run's daemon-private snapshot, started by the scoped launcher with its own secrets" },
   ],
   "src/server/terminal/resume-guard.ts": [
-    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "absolute harness executable provisioned by managed resume preparation before the lease claim" },
+    { operation: "spawnSync", command: "executable", contract: "fixed-os-utility", reason: "fixed shell probes the final argument size with an empty environment before dispatch chooses a shaped prompt" },
+    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "prepared terminal agent executable or the fixed shell interpreter for an executable text shim" },
   ],
   "src/server/session-files.ts": [
     { operation: "execFile", command: "executable.path", contract: "locator-result", reason: "resolved Git file reader" },
@@ -160,6 +161,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   ],
   "src/server/util/git.ts": [
     { operation: "spawnSync", command: "executable.path", contract: "locator-result", reason: "bounded Git config parser for synchronous repository identity, cached for configs without includes" },
+  ],
+  "src/server/util/remove-tree.ts": [
+    { operation: "spawn", command: "executable", contract: "fixed-os-utility", reason: "recursive deletes of operator trees through the pinned /bin/rm, which has no Electron asar layer; never a PATH search" },
   ],
   "src/server/workflows/check-identity.ts": [
     { operation: "execFileSync", command: "executable.path", contract: "locator-result", reason: "resolved process-status utility" },

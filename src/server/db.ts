@@ -179,7 +179,7 @@ import { askPreviewForWire } from "@shared/foreman-ask.ts";
 import type { CheapAction, Divergence, SkipReason } from "@shared/foreman.ts";
 import { normalizeLabels } from "@shared/task.ts";
 import { isWorkUnitId } from "@shared/work-unit.ts";
-import { parseLaunchFailure } from "@shared/launch-failure.ts";
+import { parseLaunchFailure, PendingTerminalLaunchSchema, type PendingTerminalLaunch } from "@shared/launch-failure.ts";
 import { parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
@@ -342,7 +342,9 @@ let db: DatabaseSync | undefined;
 // 65: preserve resident reference-name provenance in reports and mutes.
 // 66: remember verified departure for task worktree retention.
 // 67: preserve additional SDK checkout grants across driver and daemon lifetimes.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 67;
+// 68: missing variable names for one terminal launch, bound to its discovered process.
+// 69: pin a terminal dispatch's recovery receipt on its task before backend submission.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 69;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -573,6 +575,13 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_events_session ON session_events(session_id, ts);
 
+    CREATE TABLE IF NOT EXISTS terminal_launch_warnings (
+      launch_home TEXT PRIMARY KEY,
+      directory_id TEXT NOT NULL,
+      session_id TEXT UNIQUE,
+      missing_names TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS session_agent_bindings (
       session_id       TEXT PRIMARY KEY,  -- the synthetic id (tty+pid+start)
       agent_session_id TEXT NOT NULL,     -- what the agent calls itself: the note/queue key
@@ -663,6 +672,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       home_backend  TEXT,               -- exact creator, NULL for automatic or legacy launches
       terminal_resource_id TEXT,
       terminal_launch TEXT,
+      pending_terminal_submission TEXT,
       session_id    TEXT,
       -- Which recurring mission filed this task, and for which instant. All three NULL
       -- on every task a human dispatched, an MCP call created, or a task source swept -
@@ -1486,6 +1496,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       completed_at          INTEGER,
       evidence_pruned_at    INTEGER,
       publication_handoff_generation INTEGER,
+      publication_ci_generation INTEGER,
       disabled_nodes_json   TEXT,
       persona_directives_json TEXT,
       check_budget_epoch_round INTEGER,
@@ -2511,6 +2522,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       stack_note         TEXT,
       stack_state        TEXT,           -- JSON StackObservation: the last lifecycle observation
       stack_await_replacement_at INTEGER, -- the operator chose Wait for a replacement
+      local_review_head_sha TEXT,        -- head matched to a passed Local Inspector review
       adopted_at       INTEGER NOT NULL,
       updated_at       INTEGER NOT NULL
     );
@@ -2624,7 +2636,7 @@ function createSchemaObjects(d: DatabaseSync): void {
     -- Custom server DEFINITIONS live in app_config (residents.mcpServers) and travel with
     -- settings snapshots. Their SECRET VALUES live only here: written by a save, read only by
     -- a launch's snapshot, never returned by a route, published, logged or captured by a
-    -- backup (WRITE_ONLY_SECRET_TABLES in database-backups/service.ts). Keyed by the
+    -- backup (WRITE_ONLY_SECRET_TABLES in database-backups/publication.ts). Keyed by the
     -- server's id and the field ("env:NAME", "header:Name", "query:name").
     CREATE TABLE IF NOT EXISTS resident_mcp_secrets (
       server_id   TEXT NOT NULL,
@@ -4163,6 +4175,7 @@ function migrate(d: DatabaseSync): void {
   // has appended the durable audit event and compacted that exact run family.
   addColumn(d, "workflow_runs", "evidence_pruned_at", "INTEGER");
   addColumn(d, "workflow_runs", "publication_handoff_generation", "INTEGER");
+  addColumn(d, "workflow_runs", "publication_ci_generation", "INTEGER");
   addColumn(d, "workflow_delivery_turns", "discarded_at", "INTEGER");
   d.exec("CREATE INDEX IF NOT EXISTS idx_workflow_discarded_turns ON workflow_delivery_turns(discarded_at) WHERE discarded_at IS NOT NULL");
   addColumn(d, "workflow_deliveries", "payload_pruned_at", "INTEGER");
@@ -4279,6 +4292,8 @@ function migrate(d: DatabaseSync): void {
   // guard falls back to the full fingerprint for those rows, which is exactly what it did
   // before, so an upgraded database keeps its historical behaviour on historical rows.
   addColumn(d, "workflow_submissions", "repository_fingerprint", "TEXT");
+  addColumn(d, "workflow_evidence_owners", "continuation_packet", "TEXT");
+  addColumn(d, "workflow_evidence_owners", "continuation_checkout", "TEXT");
   addColumn(d, "workflow_evidence_owners", "all_generation", "INTEGER NOT NULL DEFAULT 0");
   // Existing staged rows are images. The append-only kind lets text/log evidence share the
   // reservation and generation lifecycle without changing any historical row's meaning.
@@ -4505,6 +4520,7 @@ function migrate(d: DatabaseSync): void {
   repairBacklogRanks(d);
   addColumn(d, "tasks", "terminal_resource_id", "TEXT");
   addColumn(d, "tasks", "terminal_launch", "TEXT");
+  addColumn(d, "tasks", "pending_terminal_submission", "TEXT");
   // The exact backend an explicitly configured dispatch used. Nullable with no backfill:
   // every historical row used Automatic, and preserving that answer keeps its existing
   // multi-backend liveness and cleanup policy intact.
@@ -5178,6 +5194,10 @@ function migrate(d: DatabaseSync): void {
   // operator has chosen to wait for a replacement parent.
   addColumn(d, "inspector_prs", "stack_state", "TEXT");
   addColumn(d, "inspector_prs", "stack_await_replacement_at", "INTEGER");
+  // The head the worker matched to a passed Local Inspector review, in any posture. Nullable
+  // with no default: a row written before it was never matched, so it reads as reviewed (or
+  // not) on GitHub exactly as before.
+  addColumn(d, "inspector_prs", "local_review_head_sha", "TEXT");
   // One row per (pull request, prompt kind, condition tip): the claim taken BEFORE a catch-up
   // or restack prompt is typed, exactly as CodeRabbit's receipts are. `outcome` is
   // `uncertain` from the claim until delivery is confirmed (`delivered`); a confirmed
@@ -7963,6 +7983,9 @@ export function upsertTask(
          home_backend=excluded.home_backend,
          terminal_resource_id=excluded.terminal_resource_id, session_id=excluded.session_id,
          terminal_launch=excluded.terminal_launch,
+         pending_terminal_submission=CASE WHEN excluded.status='dispatching' AND excluded.home_name IS NULL
+           AND excluded.session_id IS NULL AND excluded.dispatched_at IS tasks.dispatched_at
+           THEN tasks.pending_terminal_submission END,
          schedule_id=excluded.schedule_id,
          schedule_occurrence_id=excluded.schedule_occurrence_id,
          scheduled_for=excluded.scheduled_for,
@@ -8085,6 +8108,24 @@ export function getTaskTitles(ids: readonly string[]): Map<string, string> {
     .prepare(`SELECT id, title FROM tasks WHERE id IN (${unique.map(() => "?").join(", ")})`)
     .all(...unique) as unknown as { id: string; title: string }[];
   return new Map(rows.map((row) => [row.id, row.title]));
+}
+
+/** This journal belongs to the attempt. The task write that records a home or failure clears it atomically. */
+export function recordTerminalSubmission(taskId: string, submission: PendingTerminalLaunch): void {
+  const result = openDb().prepare(`UPDATE tasks SET pending_terminal_submission = ?
+    WHERE id = ? AND status = 'dispatching' AND home_name IS NULL AND session_id IS NULL`)
+    .run(JSON.stringify(submission), taskId);
+  if (!result.changes) throw new Error("Terminal dispatch is no longer awaiting submission");
+}
+
+export function pendingTerminalSubmissions(): Map<string, PendingTerminalLaunch> {
+  const result = new Map<string, PendingTerminalLaunch>();
+  for (const row of openDb().prepare(`SELECT id, pending_terminal_submission FROM tasks
+    WHERE pending_terminal_submission IS NOT NULL AND status = 'dispatching' AND home_name IS NULL AND session_id IS NULL`).all()) {
+    try { result.set(String(row.id), PendingTerminalLaunchSchema.parse(JSON.parse(String(row.pending_terminal_submission)))); }
+    catch { /* An unreadable receipt cannot authorize recovery. */ }
+  }
+  return result;
 }
 
 export function getTask(id: string): Task | undefined {
@@ -17400,6 +17441,11 @@ export function reorderQueueItems(noteKey: string, ids: string[], now: number): 
 
 // ---- generic app config (Foreman config, future singletons) ----
 
+/** Whether a value is stored for this entry, readable or not. */
+export function hasAppConfig(entry: AppConfigEntry): boolean {
+  return openDb().prepare(`SELECT 1 FROM app_config WHERE key = ?`).get(entry.key) !== undefined;
+}
+
 /** Read a registered JSON-encoded config blob, or undefined when unset/corrupt JSON. */
 export function getAppConfig<Entry extends AppConfigEntry>(
   entry: Entry,
@@ -17539,6 +17585,7 @@ interface InspectorPrRow {
   stack_note?: string | null;
   stack_state?: string | null;
   stack_await_replacement_at?: number | null;
+  local_review_head_sha?: string | null;
   adopted_at: number;
   updated_at: number;
 }
@@ -17612,6 +17659,7 @@ function rowToInspectorPr(r: InspectorPrRow): InspectorPr {
     reviewedBaseRef: r.reviewed_base_ref ?? null,
     reviewedBaseSha: r.reviewed_base_sha ?? null,
     mergeCommitSha: r.merge_commit_sha ?? null,
+    localReviewHeadSha: r.local_review_head_sha ?? null,
     stack: rowToStackLineage(r),
     adoptedAt: r.adopted_at,
     updatedAt: r.updated_at,
@@ -17714,6 +17762,8 @@ export function updateInspectorPr(
     /** Written beside `reviewedBaseRef`; advanced when GitHub confirms the same merge base. */
     reviewedBaseSha?: string | null;
     mergeCommitSha?: string | null;
+    /** The head matched to a passed Local Inspector review, or null once a head is not. */
+    localReviewHeadSha?: string | null;
   },
   now: number,
 ): void {
@@ -17730,7 +17780,7 @@ export function updateInspectorPr(
               merged_at = ?, merge_block = ?,
               observed_head_sha = ?, observed_state = ?, observed_at = ?, head_ref_name = ?,
               title = ?, base_ref_name = ?, reviewed_base_ref = ?, reviewed_base_sha = ?, merge_commit_sha = ?,
-              updated_at = ?
+              local_review_head_sha = ?, updated_at = ?
         WHERE key = ?`,
     )
     .run(
@@ -17757,6 +17807,7 @@ export function updateInspectorPr(
       next.reviewedBaseRef ?? null,
       next.reviewedBaseSha ?? null,
       next.mergeCommitSha ?? null,
+      next.localReviewHeadSha ?? null,
       now,
       key,
     );

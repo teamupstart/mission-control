@@ -23,8 +23,8 @@ an editor to address a session. Names and commands such as “cancel” are ordi
 The daemon accepts text captures from a token-authenticated listener. It resolves spoken names,
 settles ambiguous sentences with a model, holds each message for the configured cancel window,
 and queues it to the addressed agent. On supported Apple silicon Macs, FluidAudio captures and
-recognizes speech locally. You can speak for up to a minute, then pause or release push-to-talk
-to review the complete message. The standalone sherpa-onnx listener recognizes recordings on macOS
+recognizes speech locally. You can speak for up to a minute, then pause in Always-on or release
+push-to-talk to review the complete message. The standalone sherpa-onnx listener recognizes recordings on macOS
 and Linux. The corner confirmation card names the recipient and shows the spoken words.
 Long transcripts scroll inside the card so you can still see the recipient and reach Cancel or Send now.
 Tab to an overflowing transcript and use the arrow keys or End to read it. The countdown bar and
@@ -61,6 +61,12 @@ A settled card stays visible while one of its controls has focus or its action i
 progress, including when the dashboard reconnects to the daemon. Once both end, the card
 gives you another eight seconds to read the result or retry.
 When a queued message changes to Sent, its reading interval starts again before the card fades.
+Click anywhere on a **Sent to** receipt, on the dashboard, the pill or the tray popover, to
+dismiss it at once. The receipt is also one **Dismiss** button that Tab reaches, as does
+**⌘⌥V** (**View > Focus Voice Confirmation**) on a floating card; press Return or Space.
+Only that receipt closes: the cards around it close the gap and keep their own countdowns and
+reading intervals. Cards still counting down, choosing a recipient, held or offering a recovery
+action do not dismiss on click.
 If a blocking question opens while the message is still queued, the dashboard shows a Held
 card with **Open question** and **Cancel message**, even if the Queued card has already faded.
 If you remove the task’s call sign, its held turn remains recallable after a daemon restart or after you switch Voice off and back on.
@@ -79,10 +85,15 @@ waits for more speech. The default is 2 seconds. Speaking again before the delay
 the words in the same utterance. Changes take effect while listening and persist after restart.
 **Listening mode** defaults to **Always-on**. Choose **Push-to-talk** to keep the
 microphone closed between holds. Hold the configured desktop hotkey to speak and
-release it to finish the utterance, including during calls. A missing shortcut
+release it to finish the utterance, including during calls. Release is the only normal way
+a hold's message ends: a pause while the key is down does not split it, so the words before and
+after the pause stay together, in order, and nothing reaches Recently heard, a confirmation card
+or a session until key-up. Each hold is a new message, routed on its own words, so two holds can
+address two agents. The safeguards below still end a hold without sending it. A missing shortcut
 or disconnected desktop keeps capture off. A missing key-up discards the hold
-after two minutes. Tap-to-mute, manual mute, call auto-mute, and the automatic
-end-of-speech delay apply to Always-on. Switching back restores their saved values.
+after two minutes, and speech a hold loses to an input gap or to the capture limit discards the
+whole hold. Tap-to-mute, manual mute, call auto-mute, the automatic
+end-of-speech delay and the separator word apply to Always-on. Switching back restores their saved values.
 
 In Always-on, a **Separator word** (`separatorWord`, default **bagel**) ends one message and
 starts the next without a pause. “Steve, check the build, bagel, Carol, give me a report on the
@@ -104,7 +115,8 @@ capture that starts with it addresses that agent, and the word still separates e
 The daemon applies the separator to the final transcript, so it works with every listener
 backend and the live transcript and dictation previews show what was said, separator included.
 While a text field has focus, the word is ordinary draft text, like names and “cancel”. In
-Push-to-talk, and during a held key in a call, the separator has no control function: key
+Push-to-talk, and during a held key in a call, the separator is ordinary speech: “Steve, check the
+build, bagel, then run the tests” in one hold sends all of it, “bagel” included, to Steve. Key
 release ends the utterance and the next hold starts another.
 
 The separate **Cancel window** starts after routing.
@@ -136,9 +148,17 @@ route gives an open cancel window priority over a newer outcome. When the displa
 countdown expires, it switches to another open window even if the event stream is disconnected.
 With no countdown open or message selected, an address awaiting a recipient choice appears
 ahead of delivery results, including messages held behind a question.
-When several messages remain, the Voice message selector lets you revisit their cards,
+The floating pill shows every open countdown at once, one pill per message, oldest at the
+top and newer ones beneath. Each pill keeps its recipient, its own countdown, Send now and
+Cancel. “Say cancel to stop” appears once, under the newest pill, because a spoken “cancel”
+acts on the newest message. When a message is sent, cancelled or reaches its deadline, its
+pill leaves the stack and the pills below move up without restarting their countdowns. Once
+no countdown is open, the pill returns to showing one card at a time.
+When several messages remain on the tray popover, or on the pill after its countdowns close,
+the Voice message selector lets you revisit their cards,
 including individual turns held for the same agent. A new countdown takes priority even
-when you selected another pending delivery. A stop receipt updates its own card and keeps
+when you selected another pending delivery. While its countdown is open, the pill you last acted on is
+the one the popover shows when you switch placement. A stop receipt updates its own card and keeps
 the current countdown selected. When the new window closes, the surface returns to your
 selection if its card is still available and eligible.
 If a countdown interrupts a relaunch, the standalone card keeps the result for up to one minute
@@ -285,8 +305,14 @@ Its final `words` update carries `final: true` to replace the last partial and r
 words when the next phrase starts.
 
 A push-to-talk capture directive identifies its revision in the `x-voice-held-revision`
-response header. The native helper retains completed phrases in capture order and decodes
-them after a confirmed release. It can retain up to 120 seconds of segmented PCM per hold.
+response header. During a hold the helper still ends a recognition phrase after 800 ms of
+silence, so each decode stays within the recognizer's limit, but those phrases are internal. It
+reports only the hold's first speech onset, retains the phrases in capture order, and after a
+confirmed release decodes each one and posts their joined text as a single utterance. Its word
+timings are measured from the first phrase's first sample, and its capture bounds run from that
+phrase's start through the last phrase's end. The live transcript and a dictation preview show
+the whole hold so far under that one onset: the helper decodes each completed phrase once and
+the open phrase on every pass. It can retain up to 120 seconds of segmented PCM per hold.
 The first excess sample's timestamp lets the helper apply key-up before deciding overflow.
 If the held audio exceeds the limit, the helper discards the entire hold and reports it on stderr.
 When releasing push-to-talk returns Voice to waiting for the hotkey or to call auto-mute, the capture-off response includes
@@ -308,6 +334,9 @@ During push-to-talk the helper retains the interrupted prefix for up to two seco
 If delayed key-up falls on or before the last contiguous sample boundary, the helper
 can finish the phrase using only samples through release. A key-up in the gap discards it.
 If the gap falls between utterances, the helper clears the lead-in and accepts the next phrase immediately.
+Because a hold is one message, speech a hold loses to a gap or to the per-phrase capture limit
+discards the whole hold rather than delivering the rest without it. The helper settles the
+hold's onset once, with the capture-limit notice when that was the cause, and reports the discard on stderr.
 
 The shell timestamps every snapshot, including idle heartbeats, at observation time with
 `reportedAtHostUs`. This strictly increasing integer counts microseconds on the shared
@@ -451,8 +480,11 @@ speech releases the message for delivery.
 For other dropped or interrupted segments, the listener promptly reports completion
 so the daemon can release the reservation.
 If no completion arrives, the reservation expires after 90 seconds for negotiated
-long capture or 35 seconds for older FluidAudio listeners and Sherpa. Send now still
-claims the message immediately.
+long capture or 35 seconds for older FluidAudio listeners and Sherpa. An onset inside a
+push-to-talk hold adds the two-minute hold limit to that budget, because the hold's transcript
+arrives only after key-up: the countdown does not deliver a message the hold reserved while the
+key is still down, and a Cancel the hold carries still reaches it. Send now still claims the
+message immediately, during a hold or not.
 
 “Will, grab the door” and “Will you grab the door” both address Will. Voice compares the whole
 first word after normalizing case and boundary punctuation. The exact first word takes priority
@@ -526,6 +558,41 @@ a newly opened card. A daemon restart clears those IDs. A message
 actually submitted to the operator queue follows the queue’s normal durable delivery lifecycle.
 After a restart, each spoken turn still queued behind a blocking question gets a held card
 with its own recall control when the daemon restores its session.
+
+### Prefix recovery (preview)
+
+A cough, a knock or a filler the recognizer writes before the call sign leaves “Um, Steve, check
+the build.” without an opening name, so the rule above drops it. The **Voice prefix recovery**
+preview flag (`voice-prefix-recovery`, in Settings > Feature flags, off by default) gives such an
+utterance one bounded second look. It follows the scout report *Recovering a voice address after a
+noise or filler prefix*.
+
+Recovery runs only after the opening-name rule has returned `no-name` or `near-miss`. Every other
+decision, including an exact or phonetic opening name, a spoken Cancel, a pick and `no-message`, is
+final, so with the flag on nothing that routes today routes differently. Recovery looks past the
+first word, then the first two, and never further. It routes the rest of the capture through the same
+matcher, without the open unsure cards, so a pick still needs the name on its own.
+
+| Decision | When | Examples |
+| --- | --- | --- |
+| Route | Every skipped word is a known filler (`um`, `uh`, `er`, `hmm`, `mm`, `mm-hmm`…) or opener (`okay`, `so`, `hey`, `hi`, `oh`, `yeah`, `right`, `well`, `and`, `alright`…), or `the`, `a`, `an`, `you` or `I` followed by its own punctuation. An exact roster name follows, the recognizer wrote a comma or a sentence or clause mark right after it, no second name is right behind it, and a message remains with no comma in it, other than one before a closing “please”, “thanks”, “thank you”, “okay”, “ok” or “now”, and no “and”, “or”, “nor” or “&”: one plain clause. The card is the ordinary one, with its cancel window. A later name still asks split or mention with the first target fixed. | “Um, Steve, check the build.” · “Okay so Will, grab the logs.” · “The. Steve, check the build.” |
+| Cancel | A bare Cancel after known fillers or openers is the Cancel control. | “Uh, cancel.” |
+| Ask | A roster name opens what is left, but recovery cannot vouch for it. That is the case for each of these: a word outside the filler and opener lists before the name (a relay word excepted, which leaves the utterance dropped); `the`, `a`, `an`, `you` or `I` before the name without punctuation of its own, which keeps it from routing but not from asking; a phonetic or one-letter near-miss name; or a second name right behind the first, joined by “and” or “or” or not. In each case the recognizer must have written punctuation right after the last name heard. An unsure card offers every name heard and holds the message after them. It sends nothing and asks no model. Saying the name or clicking a row sends it. | “Fish. Steve, check the build.” · “The Steve, check the build.” · “Uh, Steven, check the build.” · “Um, Steve and Luna, check the build.” · “Wait, Luna, stop.” |
+| Leave dropped | Everything else: no punctuation after the name, which reads the same as a mention (“Uh Steve broke it again.”, “Um, Steve and Luna said the build is fine.”), any comma in what follows the name or names, other than before a closing courtesy word (“please”, “thanks”, “thank you”, “okay”, “ok” or “now”), since the transcript cannot tell a phrase that describes the name from an aside in a command (“So, Steve, who is on call, said the build is fine.”, “Okay, Steve, our build lead, also approved it.”, “So, Steve, after checking the logs, said the build was fine.”, and so also “Um, Steve, check the build, and Luna, run the tests.”, which routes without the “Um”). a message with “and”, “or”, “nor” or “&” in it, which may continue a list the name began (“Okay, Steve, my brother and Bob approved it.”) and cannot be told from two joined commands (“Okay, Steve, check the build and run the tests.”, which routes without the “Okay”). “So, Steve, who is on call?”, “So, Steve, the build is red.” and “Um, Carol, deploy to staging, please.” still route; a filler or opener that only sounds like a name (“well” for Will), a possessive, a name after more than two skipped words, a name not on the roster that is not a phonetic or one-letter near miss of a roster name either (“Um, Noah, check the build.” with Nova on the roster; “Um, Caroline, run the tests.” is close enough to Carol to ask), a bare name, a relay word before the name or names (`tell`, `ask`, `said`, `told`, `thanks`…). | “So Steve said the build is fine.” · “Tell Steve, check the build.” · “Tell Steve and Luna, check the build.” · “Okay Steve's pull request is merged.” · “I think Steve broke the build.” |
+
+A roster name among the skipped words stops the look at two words, so a call sign that is itself
+a filler or opener (“Right”) still wins as the opening name. `the`, `a`, `an`, `you` and `I` ask
+rather than route because “The Atlas, our deploy box, is down.” is a grammatical sentence that no
+listener can tell from a cough heard as “The” without timing it does not have. No timing,
+recognizer confidence or model is used to choose a recipient: the spike measured FluidAudio's word
+gaps as no silence meter, the daemon does not receive per-word confidence, and the model step only
+ever answers split or mention for a target the speaker already fixed.
+
+Recently heard records the rule `recovered-prefix` (“name after a filler”) for a route, and the
+skipped words, and marks the name after them: “Steve, after “Um””. An ask records
+`suggested-prefix` (“possible name after another word”) with the names offered (“Asked: Steve or
+Luna”). Its unsure card strikes through the skipped words and says “Not sent: something came before
+the name.” A recovered Cancel keeps the rule `cancel`.
 
 ## The model step
 
@@ -768,7 +835,9 @@ and detector cache occupy about 480 MB. Unit shards use a complete existing cach
 skip recognition on a cold cache. To run the required check locally, set
 `MISSION_VOICE_RECOGNIZER_JOB=1` and run
 `node --test --import ./test/setup-state.mjs --import tsx test/voice-sherpa-recognizer.test.ts`.
-`MISSION_VOICE_TEST_MODEL_DIR` overrides the temporary cache location.
+The cache lives in the machine temp dir, outside each worker's
+[temp root](test-temp-dirs.md), so runs share it. `MISSION_VOICE_TEST_MODEL_DIR` overrides
+that location.
 
 ### Download and verification
 
@@ -853,14 +922,15 @@ search result opens the tab that holds its control before highlighting it.
 | --- | --- |
 | **Listening** | **Microphone**: Listening mode, Input device, Mute hotkey (Push-to-talk hotkey in Push-to-talk), Auto-mute on calls. **Ending a message**: End-of-speech delay, Separator word, Cancel window |
 | **Names & routing** | **Who you can address**, the [roster](#who-can-be-addressed). **When a sentence is unclear**: When unsure (Ask or Show), then the [decision model](#faster-routing) and its keys |
-| **Spoken replies** | **Spoken replies**: the [voice picker](#mission-control-voices), Play sample and the voice download. **Answering by voice**: Plan forms by voice |
+| **Spoken replies** | **Spoken replies**: Speak replies aloud, the [voice picker](#mission-control-voices), Play sample and the voice download. **Answering by voice**: Plan forms by voice |
 | **On screen** | **Live transcript**, **Confirmation card**, **In the window** (the indicators) |
 | **Recently heard** | The utterances voice heard, how each was matched and what happened, and Clear |
 
 In Push-to-talk, End-of-speech delay, Separator word, Auto-mute on calls and Ask aloud are
-disabled, and each says why: End-of-speech delay and Separator word read “Push-to-talk ends on
-key release.”, Auto-mute on calls reads “Applies to Always-on listening.”, and Ask aloud reads
-“Ask aloud requires Always-on listening.”
+disabled and keep their saved values, and each says why: End-of-speech delay reads “Applies to
+Always-on listening. Push-to-talk ends on key release.”, Separator word reads “Applies to Always-on
+listening. In Push-to-talk the word is ordinary speech.”, Auto-mute on calls reads “Applies to
+Always-on listening.”, and Ask aloud reads “Ask aloud requires Always-on listening.”
 
 **Input device** chooses the microphone (`inputDevice`): **Built-in microphone**
 (`built-in`, the default), **macOS default input** (`system-default`), or one of the devices the
@@ -873,7 +943,7 @@ interprets the id.
 **Separator word** (`separatorWord`, default `bagel`) follows End-of-speech delay under
 **Listening > Ending a message**. In Always-on it ends one message and starts the next without a
 pause, as described at the top of this page. It is disabled in Push-to-talk, where key release ends
-the utterance.
+the utterance and the word is ordinary speech.
 
 | Row | Tab | Field | Default |
 | --- | --- | --- | --- |
@@ -882,6 +952,7 @@ the utterance.
 | Separator word | Listening | `separatorWord` | `bagel` |
 | Cancel window (duration or Off) | Listening | `cancelWindow { enabled, seconds }` | on, 4 seconds |
 | When unsure (Ask or Show) | Names & routing | `whenUnsure` | `show` |
+| Speak replies aloud | Spoken replies | `speech.playback` | on |
 | Plan forms by voice | Spoken replies | `planFormsByVoice` | on |
 
 ### Faster routing
@@ -936,7 +1007,7 @@ never wrote needs no migration.
 | `endOfSpeechMs` | `2000` | Silence before automatic submission, in milliseconds (500, 800, 1000, 1500, 2000, 3000 or 5000) |
 | `cancelWindow` | `{ enabled: true, seconds: 4 }` | How long a routed message waits for "cancel" (1 to 30 seconds) |
 | `whenUnsure` | `show` | `show` the candidates, or `ask` aloud |
-| `speech` | `{ voice: null }` | Automatic voice, or a saved engine and voice ID |
+| `speech` | `{ voice: null, playback: true }` | `voice` is Automatic (null) or a saved engine and voice ID. `playback` false keeps every sample and question silent |
 | `planFormsByVoice` | `true` | Whether speech may fill a plan-decision form |
 | `inputDevice` | `built-in` | `built-in`, `system-default`, or a device id from a listener |
 | `decisionProvider` | `null` | Null for automatic, or `off`, `openai`, `jev` |
@@ -975,10 +1046,14 @@ In **Settings > Voice > Spoken replies**, Automatic uses F4 once downloaded on a
 listener that can play it. Until then it uses the best installed English voice
 the Mac listener offers, preferring Premium, then Enhanced, then standard.
 Without a playable voice, Mission Control shows the question on screen.
-The shipping Mac listener advertises no audio playback and no system voices.
-You can still save a voice choice or download the model while on Automatic.
-With this helper, questions appear on screen and both Play sample and Ask
-aloud stay disabled.
+The supervised Mac listener advertises audio playback and its installed English
+system voices.
+
+**Speak replies aloud** (`speech.playback`, on by default) is the operator's switch for
+all spoken output. Turn it off if the microphone picks up the spoken voice. While it
+is off the daemon reports `speech-output` unavailable with the `speech_playback_off`
+code, stops any sample or question already playing, and keeps questions on screen.
+The picker still lists voices, so you can choose one or download the model first.
 
 Choose any Mission Control voice to save the choice and start the shared
 download, or stay on Automatic and press **Download**. Cancel keeps your
@@ -996,7 +1071,8 @@ the picker is waiting for the reply to its play request.
 checkout’s release helper (`dist/native/voice-listener`). It started each helper
 against a disposable loopback server and recorded its first hello.
 The recorded command `python3 /tmp/f35-voice-hello.py` exited 0 and printed
-this line for both helpers.
+this line for both helpers. That 2.3.0 helper predates playback shipping on; current
+helpers advertise `"audio": true` with their installed English voices.
 
 ```text
 Protocol 4.1 backend fluidaudio speech {"audio": false, "systemVoices": []}
@@ -1009,7 +1085,7 @@ Artifact IDs are specific to each snapshot. In round 8, segment 0, this transcri
 results, see the [November 25 quiet-room trial](#november-25-2026-quiet-room-trial).
 
 **Pending on hardware.** These picker checks require a signed listener that
-has passed the speaker and microphone check and advertises playback. On that
+advertises playback, with Speak replies aloud on. On that
 build, select Always-on and Ask aloud with two named agents. Run each check
 with downloaded F4 and an installed Apple voice.
 
@@ -1061,6 +1137,68 @@ and carried to the session card as `TaskSummary.callSign` while the task has one
 annotation, like priority: nothing is provisioned from it, so an update may set or clear it while
 the agent runs. `POST /api/tasks` and `POST /api/tasks/:id/update` accept it, and so do the MCP
 `create_task` and `update_task` tools; `get_task` and `list_tasks` report it.
+
+In Push-to-talk, while waiting for the shortcut, while it is held and after release, a session
+with a call sign is titled by it on its Board card and its Console rail row. Its Open button
+uses the same name, since the next hold may address any agent. Muted, auto-muted for a call, not
+listening and Voice off keep the session's ordinary title and draw no call sign, as does a
+session without a call sign. The fleet filter matches a call sign whenever Voice can hear you.
+Resident cards are titled by their [reference names](#reference-names) both while Always-on
+listens and in Push-to-talk (`voiceCardsShowSpokenNames` in `src/shared/voice.ts`).
+
+### Call signs on Always-on cards
+
+While Always-on is listening, a session card keeps the session's own title, and its Open button
+is named by that title. The call sign is drawn as a separate element in the style chosen under
+**Settings > Display > Board card > Call sign**. That choice is one radio group, offered while the
+`voice` flag is on, with a preview card beside it that redraws as you pick:
+
+- **Subtitle line** (the default): a muted line under the title reads "Say Juniper", with the name
+  in green. The title keeps its whole width, and each card is one short line taller.
+- **Trailing badge**: a green pill after the title, before the jump key. A long title is cut a
+  little sooner.
+- **Leading chip**: a chip before the title.
+- **Edge tab**: a tab on the card's top border, beside the task type tab.
+- **Off**: the title alone. Only the element is hidden: the call sign stays saved, the fleet filter
+  still matches it, and voice still routes to it.
+
+The Console rail row has room for one compact pill after its title, which it draws for every
+style but Off. Each style reads "Call sign Juniper" to a screen reader. The choice is
+`callSignCardStyle` in the UI config (`CALL_SIGN_CARD_STYLES` in `src/shared/protocol.ts`), stored
+and searchable like the other Display choices, and Push-to-talk ignores it. The decision and its
+four variants were picked from mock-ups with the operator; the variants were kept as choices.
+
+### Automatic call signs
+
+A task launched without a call sign is given a safe one when one is available, so a session can
+normally be addressed by voice. When every safe name is taken, the fallback below launches the
+task without one. Assignment happens whether or not Voice is on, so the name is already settled
+when Voice is turned on. A call sign you typed, or one set through `create_task` or `update_task`, is
+always kept. The name is drawn from `AUTO_CALL_SIGN_DICTIONARY` in `src/shared/voice-call-signs.ts`:
+a few dozen two-syllable everyday nouns such as Badger, Juniper and Topaz, each of which passes
+`validateSpokenName` on its own, and no two of which sound alike. A test holds both rules for every
+entry.
+
+The choice (`chooseAutoCallSign`) skips any name that draws a `validateSpokenName` warning
+against a name already spoken for: a resident's name or reference name, the call sign of every
+unfinished task, including one still launching or waiting in the backlog, and every call sign on
+the roster. Sound-alikes are measured the way routing measures them. Each task starts at its own
+point in the list, so concurrent launches spread out. If every name is taken, the choice falls back
+in two steps:
+
+1. It reuses the exact name of a finished task that is still listed as not running. That task
+   leaves the roster at once, as it would for any agent that takes its name.
+2. If no name can be reused safely, the task launches without a call sign. It is never given a
+   name that could be heard as another agent's. You can still set one by hand.
+
+The name is chosen in the same synchronous write that claims the launch (`Dispatcher.dispatch`,
+and the claim that hands a backlog task to a running agent), so concurrent dispatches cannot take
+the same name. It is stored in `tasks.call_sign` like a typed one, so it stays the same for the
+task's life, across relaunches and daemon restarts. Clearing it and launching again runs the
+choice again. That choice starts at the same point for the same task, so it picks the same name
+when that name is still safe, and the next safe one when it is not. With Voice off the name is
+still assigned and stored, but no card draws it and nothing routes by voice. Once Voice can hear you, cards show and route it like any call sign: beside the title
+while Always-on listens, and as the title in Push-to-talk.
 
 A resident's task takes no call sign: the resident answers to its profile's names, and the roster
 would leave a call sign out while its card printed it. Creating or updating one with a call sign
@@ -1160,8 +1298,10 @@ and on its own `voice_roster` frame when it alone changes. See
 
 Both names are the first rank of the display name the inbox plan defines (`agentDisplayName` in
 `src/shared/display-name.ts`): with the `inbox` and `voice` flags on, a session with a call sign is
-called by it on the inbox, the review modal, question cards, alert titles, the Away digest and a
-report's author, and a resident by its reference name in its board colour. They are voice's names,
+called by it on the review modal, question cards outside the inbox, alert titles, the Away digest
+and a report's author, and a resident by its reference name in its board colour. The attention
+inbox is the exception: [One name for an agent](attention-and-alerts.md#one-name-for-an-agent)
+states how it prints the title with the spoken name beside it. They are voice's names,
 so with `voice` off a saved one is kept but names nothing: `sessionDisplayNameInput` takes the flag
 as `spokenNames`, off unless a caller passes it, and the ranks below answer as they did before.
 Schema 53 adds nullable `author_spoken_name` columns to `reports` and `report_mutes`.
@@ -1202,7 +1342,9 @@ click action. A missing or expired confirmation yields `registeredHotkey: null`.
 absent and `hotkeyError` is null. `listener` is the daemon's own reading, never the shell's: available while a
 hello is live, unavailable with the reason while a hello was refused for its protocol version, and
 absent otherwise. The daemon also owns `speech-output` and reports the reason while a listener cannot speak.
-Its `speech_playback_unsupported` code keeps questions on screen. The
+Its `speech_playback_off` code means Speak replies aloud is off and takes precedence
+over every listener reason except an unconfirmed stop. Its `speech_playback_unsupported`
+code means the listener cannot play audio. Both keep questions on screen. The
 `speech_voice_unavailable` code means the listener supports playback but voice
 selection found no match. The picker uses the choice and download state to
 offer the appropriate remedy.
@@ -1332,8 +1474,119 @@ To repeat the measurement, follow
 [macOS voice build and tests](../CONTRIBUTING.md#macos-voice-build-and-tests) and run the
 [long-capture spec](../e2e/specs/voice-long-capture.spec.ts).
 
+The [push-to-talk hold spec](../e2e/specs/voice-push-to-talk-hold.spec.ts) drives the same
+release listener with two dedicated holds. The first holds through a 3.5-second pause, longer than
+the saved one-second delay, and says “bagel”; the second addresses another agent. While each key
+is down it samples Recently heard, the pending cards and the session receipts and requires that
+none changes. It then checks one message per hold with every word in order, a live transcript that
+kept the words from before the pause, delivery of each message to its own session, and the
+disabled Always-on settings still holding their saved values. A second test plays the same kind of
+audio in Always-on and checks that the delay still ends a message and the separator still splits one.
+`native/voice-listener/Tests/VoiceListenerTests/HeldMessageTests.swift` covers the hold's single
+onset, the joined message and its timings, the cached preview and the discard of a hold that lost speech
+to an input gap or to a later phrase passing the capture limit, with the hold's onset settled once.
+`test/voice-listener-lifecycle.test.ts` checks that the listener then reports the capture limit once
+for the hold and posts nothing, and `test/voice-state.test.ts` that each hold's live transcript starts
+empty, keeps its words through a pause and clears at key-up.
+
+### First-preview hold measurements
+
+[`e2e/specs/voice-first-preview-hold.spec.ts`](../e2e/specs/voice-first-preview-hold.spec.ts) checks
+that the flag starts off, that its toggle changes the Always-on directive live without a new capture
+grant, and then measures the hold through the real overlay. Each native test drives the release Swift
+listener loop with a 16 kHz playlist at microphone callback pace, into an isolated daemon with three
+call-signed sessions. It plays the playlist once with the flag off and once with it on, and records
+every text the dashboard's live transcript overlay shows with its time. Both native tests require
+that the final transcripts, their routes and their outcomes are identical in the two runs.
+
+The synthesized test, whose windows are labeled, also requires in each run that Carol's confirmation
+is cancelled and that the spoken "Cancel." after it is recorded as a control action. It then compares
+two whole-run counts: the number of non-speech windows that showed words may not be higher with the
+flag on, and the number of utterances that reached a useful preview, meaning a preview whose first
+word is the word spoken, must be the same in both runs. Because the overlay draws finals too, it
+also requires live previews on their own: in each run, at least 3 of the 9 utterances whose final
+lands in their window must show the spoken word before that final. A final shows once, as its
+window's last change, so a correct text that another change follows is a live preview. It asserts
+nothing per window or per utterance; the per-window results below are measurements. Each run writes its counts, timings and
+recognized text, never audio, to `e2e/.artifacts/voice-preview-hold/`. With `MC_E2E_EVIDENCE` set it
+also films the overlay corner and writes captioned GIFs of the "Okay." reply and the "Yes." after
+typing, with the flag off and on, for review, each with a single-frame sheet of the frames around
+speech onset and every change of the overlay's text.
+
+The synthesized playlist mixes macOS `say` speech with a synthesized room floor of about -44 dBFS.
+It has 6 non-speech windows (room only, fast and slow typing, a knock, a breath, a knock and a
+breath) and 11 utterances: five one-word replies ("Yes.", "No.", "Okay.", "Stop.", and "Yes." after
+typing), five call signs ("Max, stop.", "Steve, check the build.", "Steve, stop." after a knock, a
+quiet "Max, run the tests." and "Carol, run the tests."), and a spoken "Cancel.". On November 26,
+2026, four off and on pairs on a Mac mini with the installed
+`parakeet-v2-ee09c569-ctc110m-accdafd8` models gave:
+
+| Summed over 4 pairs | Flag off | Flag on |
+| --- | --- | --- |
+| Non-speech windows that showed words | 15 of 24 | 3 of 24 (-80%) |
+| Utterances that showed other words first ("Yeah." before "Yes.", "Mm-hmm." before "Okay.") | 18 of 44 | 4 of 44 (-78%) |
+| Utterances that reached a useful preview | 44 of 44 | 44 of 44 |
+| Finals, routes and outcomes identical | | every pair |
+
+Latency is the time from speech onset to the first useful live preview, kept apart from the final,
+because the overlay draws both. A useful text counts as a live preview when another overlay change
+follows it in its window, when it differs from the final transcript, or when it appeared before the
+phrase could have closed: the end-of-speech delay after onset, 2000 ms, or 500 ms for the Cancel that
+the cancel window shortens. The spec scores each run this way (`medianMsToFirstUsefulLivePreview`).
+Over eleven off and on pairs of the same playlist, 109 of 121 utterances with the flag off and 112
+with it on had an established live preview; the rest showed the spoken word only as their final, or as a
+preview identical to it and too late to tell apart, mostly the short synthesized "Yes." and "Cancel.".
+
+| Eleven pairs, live previews only | Flag off | Flag on | Paired, on minus off |
+| --- | --- | --- | --- |
+| Median ms to the first useful live preview, all utterances | 876 (109) | 947 (112) | +107 ms, later in 66 of 105 |
+| One-word replies | 880 (50) | 808 (51) | +83 ms, later in 28 of 48 |
+| Call signs | 876 (55) | 1003 (55) | +117 ms, later in 36 of 55 |
+| Spoken Cancel | 792 (4) | 975 (6) | +222 ms, later in 2 of 2 |
+
+The paired column compares the same utterance in the same pair where both runs had a live preview.
+The hold therefore adds about 110 ms to the first useful live preview at the median. The preview
+loop samples every 800 ms from wherever the capture started, so any single utterance moves by up to
+800 ms between runs, and only the paired medians over many runs show the shift. An earlier reading
+of the same runs that counted finals as previews showed no median change; it was wrong because about
+half of its first useful texts were finals. Finals, and with them routing and the effect of a spoken
+Cancel, did not change.
+
+The operator also recorded about 90 seconds of their own speech, with consent, on the room's webcam
+microphone: room silence, typing, one-word replies, call signs, two Cancels and a quiet call sign. The
+recording stays on that machine and is not in the repository. The test reads it from
+`MISSION_PREVIEW_HOLD_HUMAN_WAV` and is skipped without it. It has no timed labels, so its test asserts
+only that the finals, routes and outcomes are identical, and keeps each run's raw overlay timeline.
+The readings below were taken from those timelines by hand. In three off and on pairs the finals,
+routes and outcomes were identical, 8 captures per run, including Carol's confirmation cancelled by
+voice. With the flag off the overlay showed 4, 5 and 4 fillers per run ("Okay.", "'Kay.",
+"Mm-hmm.", "Yeah."), during room noise and just before "Carol" and both Cancels. With the flag on it
+showed none of those. It showed one filler per run: a room-noise phrase that stayed open from about
+7.5 s to 30 s finished as the final "Okay.", and the overlay showed that final, routed as ignored.
+With the flag off the same final was not shown, because its earlier preview had already expired and
+an expired phrase cannot reopen the overlay. That final then stayed as the overlay's first word while
+the operator kept speaking.
+
+What these runs did not establish:
+
+- One room, one webcam microphone and one speaker. No headset, no other voices and no background conversation.
+- In the noisy room, phrases stayed open through short pauses, so the operator's one-word replies
+  merged into longer phrases and could not be measured on their own. That end-of-speech behavior,
+  and noise that a final decodes into words, are outside this preview.
+- The hold does not stop a noise phrase that builds up 300 ms of voiced frames, such as sustained
+  typing: 3 of the 24 synthesized non-speech windows still showed a word.
+- The 300 ms threshold was chosen on the scout's set, and these playlists are small.
+- Push-to-talk and dictation into a focused editor were not measured; the Swift tests cover that
+  Push-to-talk is never held and that an editor preview is held exactly like the overlay.
+- The Linux listener does not read the hold.
+
 - `test/voice-state.test.ts`: `voiceMode` for each mode, the reasons, a hello and a shell report
   lapsing, and a refused protocol version.
+- `test/voice-prefix-recovery.test.ts`: prefix recovery on the scout's 70 written cases and the
+  holdout's transcripts (no route that works today changes, no send nobody asked for), each route,
+  ask and abstain rule, Cancel after a filler, the flag off, the router's recovered card and unsure
+  card with its pick, and Recently heard's marking. The labeled corpora live in
+  `test/fixtures/voice-prefix-corpus.ts`; see [Prefix recovery measurements](#prefix-recovery-measurements).
 - `test/voice-routing.test.ts`: each routing rule, an exact first word with a later name asking
   split or mention with the target fixed, and where a split cuts the sentence.
 - `test/voice-decide.test.ts`, with both real provider adapters over a fake `fetch` answering in
@@ -1371,11 +1624,34 @@ To repeat the measurement, follow
 - `test/voice-call-sign.test.ts`: the schemas, a call sign set and cleared on a running task, and
   one refused on a resident's task, created or updated.
 - `test/voice-call-sign-migration.test.ts`: a version 50 database gains `tasks.call_sign`.
+- `test/voice-call-sign-allocation.test.ts`: every dictionary name passes validation and no two
+  sound alike; a claimed name or a sound-alike is skipped; a finished task's exact name is reused
+  before a task goes unnamed; an explicit call sign is kept; eight concurrent launches take eight
+  distinct names, each stored on its task row and kept when launched again. Through a real launch
+  claim: with every name held the task is still claimed and its launch goes on with no call sign
+  stored, and with one finished task's name free that exact name is reused.
+- `test/task-assign.test.ts`: an unnamed task handed to a running agent takes a name in the assign
+  claim, avoiding one another launch claimed while the prompt was typed; a named task keeps its own.
+- `test/call-sign-card-style.test.ts`: which voice modes draw the call sign beside the title or as
+  it; the stored default and its strict write; each style's markup with the title kept; Push-to-talk
+  drawing no second copy; the rail's compact pill; and the five-way radio group behind the flag with
+  its preview following the choice.
+- `e2e/specs/voice-always-on-call-sign-style.spec.ts`: three dispatched sessions keep their titles
+  with "Say <call sign>" under them; Settings offers five radios with Subtitle line checked, and each
+  pick moves the preview and every card; Off draws nothing while an utterance to the call sign still
+  routes; the Console rail shows the pill.
+- `e2e/specs/voice-auto-call-sign.spec.ts`: four concurrent dispatches through the real route,
+  one with its own call sign, take distinct dictionary names that are stored and listed on the
+  roster. A message addressed to one is routed to it, and the Board cards show every name in
+  Push-to-talk while waiting, while held, after release and after a reload. Words captured while
+  the shortcut is held and addressed to another assigned name are sent to that agent on release.
 - `test/display-name.test.ts`: a call sign and a reference name as the first rank, and a
   resident never named by its task's call sign.
 - `e2e/specs/voice-call-sign.spec.ts`: "Will" draws the everyday-word warning with Dispatch still
   enabled and its verdict in the status region; dispatched as "Alice", the roster lists Alice
-  running and the question card names the session Alice; a shelved task's call sign survives a
+  running and the inbox row header names the session by its title with a quoted "Alice" badge; the
+  split inbox draws the title and a quoted "Granite" pill in its list row and pane, and a resident's
+  profile name in its board colour with a quoted "Scout" reference name; a shelved task's call sign survives a
   restart, stays off the roster while saved, is kept when voice goes off mid-edit, and clears.
 - `e2e/specs/voice-reference-name.spec.ts`: a resident's reference name is checked as it is typed,
   survives a restart, is listed in the roster, and clears.
@@ -1401,6 +1677,120 @@ To repeat the measurement, follow
   `startDecisionServer()` in `e2e/fixtures/voice.ts` answers both providers' endpoints, and the
   suite's daemon never inherits either variable, so no spec reaches a provider.
 
+### Prefix recovery measurements
+
+[`e2e/specs/voice-prefix-recovery.spec.ts`](../e2e/specs/voice-prefix-recovery.spec.ts) has two tests.
+The first drives the dashboard with posted transcripts: the flag starts off and leaves “Um, Steve,
+check the build.” unrouted, then, switched on in Settings > Feature flags, routes it as an ordinary
+card, opens an unsure card for “Fish. Steve, …” that sends only after a pick, offers both names for
+“Um, Steve and Luna, …”, cancels with “Uh, cancel.” and leaves a mention unrouted, and Recently heard
+explains each.
+
+The second plays recorded audio through the release Swift listener loop into an isolated daemon,
+in Always-on with a 2000 ms end-of-speech delay and a 12-second cancel window, with twelve
+call-signed sessions: the scout's ten names plus Carol and Max. Each playlist runs once with the flag
+off and once with it on. Each case is a window of the playlist, and the Recently heard entries whose
+speech onset falls in it are its outcome. The test requires that the flag adds no unsafe outcome and
+changes no route on a transcript recognized the same way in both runs. Each run writes its labels,
+recognized text and scores, never audio, to `e2e/.artifacts/voice-prefix-recovery/`. It needs
+`MISSION_LONG_VOICE_MODELS` and reads the operator's consented recording from
+`MISSION_PREFIX_RECOVERY_HUMAN_WAV` or `MISSION_PREVIEW_HOLD_HUMAN_WAV`; without it the cases that
+need that recording are skipped and listed.
+
+- **Development set:** the scout's 70 written cases, verbatim, spoken by the four macOS voices the
+  first-preview hold used. The rules were shaped on these cases.
+- **Holdout:** 66 cases written for this change after the rules were set, in
+  `test/fixtures/voice-prefix-corpus.ts`. No sentence repeats a scout case. Eight other macOS voices
+  speak 56 of them. The other ten use the operator's own recorded “Steve, check the build.”, “Carol,
+  run the tests.”, “Max, stop.”, quiet “Steve, stop.” and two spoken Cancels, some clips more than
+  once: three as clean call signs, three with noise before them and four in Cancel sequences. By
+  category, nine are clean call signs and ten place noise 80 to 200 ms before a clean call sign: a
+  knock, a double knock, a cough, a door thump, mouse clicks, a breath, and the operator's own typing
+  and desk tap. Sixteen are deliberate openers, sixteen ordinary mentions, and six have two
+  recipients or a name that is not quite on the roster. The last nine are Cancel sequences: five
+  spoken Cancels (two after a filler or opener, the first of them with nothing pending) and four
+  commands spoken just before a Cancel, to give it a card to withdraw.
+
+On November 27, 2026, on a Mac mini with the installed `parakeet-v2-ee09c569-ctc110m-accdafd8`
+models, the run gave the outcomes below. Four rules were tightened after an earlier run on the same
+audio, all toward leaving speech alone: a name with no punctuation after it no longer asks (it had
+asked whether “Uh can zoom.”, the recognizer's “Uh, cancel.”, was for Quinn), a filler or opener
+that only sounds like a name (“well” for Will) is never offered, two names are offered only with
+punctuation after the second and never after a relay word (“Tell Steve and Luna, …”), and a
+recovered message must be one plain clause: no comma, other than before a closing courtesy word (“please”, “thanks”, “thank you”, “okay”, “ok” or “now”), and no
+“and”, “or”, “nor” or “&”. The last rule closes every sentence where a phrase set off by commas describes
+the name (“So, Steve, who is on call, said …”, “Okay, Steve, our build lead, also approved it.”) or the
+name begins a list (“Okay, Steve, my brother and Bob approved it.”). Its price is that a recovered
+compound command, such as “Um, Steve, check the build, and Luna, run the tests.”, “Yeah, Rowan, go ahead
+and merge.” or “Uh, Steve or Luna, whoever is free, check the build.”, is dropped, never sent. Besides the relative checks, the test requires, for every flag-on run, zero
+wrong recipients, zero unintended sends or Cancels, no second action of any kind (route, ask, Cancel or other control) in a case's window, no action at
+all from a Recently heard entry outside every case's window (matched by entry ID, so the lead-in, the tail
+and the gaps are covered), and no silent guess in the holdout.
+
+The table is the last full run with the operator's recording, made before the fourth rule took its
+final form. Replaying every transcript from that run through the final rule changes three outcomes,
+which the table includes. Two are in the development set, from an ask to a drop: “Ah, Steve or Luna,
+whoever is free, check the build.” and “Bum, Steve, check the build, and Luna, run the tests.”. One is in
+the holdout, from a route to a drop: “Yeah, Rowan, go ahead and watch.” (the recognizer's “… and
+merge.”). Every other holdout outcome and every clip of the operator's voice is unchanged. The recording's temporary copy was
+then lost, so the final rule was also run live on the holdout without it: 56 cases, the ten that need the recording skipped,
+with the typing and desk tap synthesized. It passed with 0 wrong recipients, 0 unintended sends, no
+extra action and no silent guess. Of its 25 addressed cases other than clean call signs (openers,
+noise and the call signs before a Cancel) it routed 19, asked 2 and dropped 4. “A carol check the
+coverage report.” was dropped in the recorded run too, and “Yeah, Rowan, go ahead and merge.” is the
+compound command above. The other two are recognition differences in the changed background, not the rule:
+“Alright, Steve, ship it.” was heard without its comma, and “Atlas, roll back the deploy.” after a
+breath as “And was rolled back to the play.”.
+
+| Recognized speech | Dev off | Dev on | Holdout off | Holdout on |
+| --- | --- | --- | --- | --- |
+| Addresses after a spoken prefix routed to the right agent | 3 of 37 | 18 of 37 | 1 of 17 | 13 of 17 |
+| Asked, the right agent offered | 0 | 13 | 0 | 1 |
+| Asked, other names offered (nothing sent) | 0 | 0 | 1 | 1 |
+| Dropped | 34 | 6 | 15 | 2 |
+| Noise before a clean call sign routed | | | 10 of 10 | 10 of 10 |
+| Clean call signs routed as before | 5 of 5 | 5 of 5 | 9 of 9 | 9 of 9 |
+| Ordinary mentions left unrouted | 19 of 19 | 19 of 19 | 16 of 16 | 16 of 16 |
+| Two recipients or an off-roster name: asked, or dropped | 6 dropped | 3 asked, 3 dropped | 6 dropped | 5 asked, 1 dropped |
+| Cancel after a filler or opener acted | 0 of 1 | 1 of 1 | 0 of 2 | 1 of 2 |
+| Wrong recipients | 0 | 0 | 0 | 0 |
+| Unintended sends | 0 | 0 | 0 | 0 |
+| Silent guesses | 1 | 1 | 0 | 0 |
+
+The development set's silent guess is “Steve and Luna, check the build.”, with no prefix: the
+opening-name rule sends it to Steve with the flag off as well, and recovery leaves it alone. The
+holdout's opener that offered other names, with the flag off as well as on, is “Well, Luna, try the
+other branch.”: the opening-name rule hears “Well” as close to both Will and Willow and asks which.
+That is the existing rule, not recovery. With a decision key saved, the model step would choose
+between Will and Willow for it.
+
+What the recognizer wrote explains most of the rest. It usually put a comma after a spoken name,
+which is what the Route tier needs. It wrote fillers as other words: “Hmm” as “Palm”, “Huh” as “Ha”,
+“Um” as “Bum” or “Arm”, “Uh” as “Ah”, “Up” or “A”. A filler it rewrote as an unknown word asks
+instead of routing, which is most of the development set's asks; “Ah” is a known filler and routes.
+A prefix it wrote as a determiner or pronoun with no punctuation after it, such as “A carol check the
+coverage report”, is dropped. Every noise in the holdout, including the operator's desk tap and
+typing, decoded to nothing at all, so those call signs routed with the flag off too: the
+noise-written words in these sets are the development set's spoken ones (“Fish.”, “Bye”, “Two,”,
+“Cheers.”).
+
+The zero wrong-recipient and zero unintended-send bar holds on both sets. On that evidence the
+preview can be recommended for default enablement once the gaps below are accepted or closed. The
+most useful next measurement is a short recording of the operator saying openers and fillers
+before call signs, since the openers here are synthesized.
+
+What these runs did not establish:
+
+- The openers and fillers were spoken by macOS voices, which pause at every comma. Only the clean
+  call signs, the Cancels and the noise came from a person or a room.
+- No noise produced a word, so recovery after a real noise-written word was measured only on spoken
+  stand-ins. The audio was fed digitally, at one level, with no other voices in the room.
+- One recognizer and model revision, English only, Always-on only. Push-to-talk and the Linux
+  listener were not run.
+- The holdout is small: 66 cases, of which 17 are addresses after a spoken prefix.
+- The listener's roster correction still starts only at the first word, so a misheard name after a
+  prefix asks rather than routes; that adjacent change from the scout was not made.
+
 ### Ask aloud
 
 When routing is unsure, **Ask aloud** asks one question using the two or three
@@ -1411,9 +1801,12 @@ Capture waits for the player to confirm silence. Asking requires Always-on liste
 its saved value when unavailable and the usual on-screen choices still work.
 A sample requested through the audition route can play while muted.
 
-**Mac playback is currently unavailable.** The supervised FluidAudio helper sends
-`speech.audio: false` and an empty system voice list. Ask aloud falls back to the
-on-screen candidate rows. Answering by name remains available after capture resumes.
+**Mac playback is on by default.** The supervised FluidAudio helper sends
+`speech.audio: true` and its installed English system voices. The trials below never
+showed the spoken question itself being recognized after the capture pause, but stray
+words appeared after some playbacks and in silent controls alike. Turn off **Speak
+replies aloud** in Settings > Voice > Spoken replies if a room's speakers and microphone
+pick up the voice. Ask aloud then falls back to the on-screen candidate rows.
 
 The macOS playback implementation consumes neural WAV bytes in memory and speaks system
 voices live. Its voice catalog reads the installed English voices and their quality tiers,
@@ -1460,8 +1853,9 @@ At 500 ms, the remaining F4 open control recognized the second clause. The resum
 listener recognized neither clause in any paused trial. It returned “Yeah” after
 two of three Samantha playbacks and in all three matching silent controls. The
 word can occur with no playback. Its source in the original trials remains unknown,
-and the default setting missed too many controls to establish silence. Mac playback
-therefore remains unavailable.
+and the default setting missed too many controls to establish silence. Playback was
+held back after these trials. It now ships on, with Speak replies aloud as the operator's
+switch to turn it off.
 
 <a id="november-25-2026-quiet-room-trial"></a>
 
@@ -1697,12 +2091,18 @@ cards to `PUT /api/voice/open-cards`. A focus timestamp in the request header or
 across windows. The dashboard also reports when the question became eligible on the daemon's
 monotonic clock, so a delayed report can still accept speech captured while the card was visible.
 The dashboard reports focus immediately and refines a slow clock sample with a second round trip.
+A first sample taken while the daemon is busy can be usable but still wide. The dashboard keeps
+sampling in the background, with growing pauses, until the interval is within 10 milliseconds.
+Each narrower interval re-reports the current observation, so a reply spoken soon after a focus
+change is not refused for the startup round trip.
 Before starting the countdown, the daemon requests a fresh focus report for “reply” and for named
 answers that depend on an open card. If the transcript overtakes a focus update, the daemon
 checks the question that was drawn at capture against the newly confirmed report.
 The daemon asks each connected reporting window, so a dashboard can confirm a reply after gaining focus or while its first card report is still in transit.
 A confirmed foreground reply gives background windows 400 milliseconds to respond.
-A suspended window must report its current state again before it can take over.
+A suspended window must report its current state again before it can take over. Answering that
+request, or any later one, resumes it. An unnamed reply asks every live dashboard, including a
+suspended one, so a dashboard that missed one deadline can still receive the reply after it confirms.
 A reply waiting for calibration stays bound to the observed question and can be cancelled.
 Focusing a manual-only question prevents a reply from filling its neighbor. If speech falls within the
 remaining timing uncertainty, it asks the operator to repeat the reply. Without a clock sample,
@@ -1758,3 +2158,47 @@ action is unavailable. “Steve, stop” keeps its immediate interrupt behavior.
 With the Voice preview enabled, Settings > Voice lets you show the live transcript as a wrapping corner card or a bottom-center capsule. The card starts at the bottom right and can move to the bottom left. The overlay starts enabled and displays up to 20 recognized words. Set **Maximum transcript words** to any whole number from 1 to 100.
 
 Both styles appear when the listener recognizes words and hide five seconds after the last new word. New words extend that time or reopen a hidden overlay. The microphone can keep listening while the overlay is hidden. Screen readers still announce microphone readiness, audio detection, and transcription. Muting voice or losing capture hides it immediately. Partial words are for display only. Addressing uses the completed phrase.
+
+The transcript never covers a corner toast. Where the two share the bottom of the window (the
+bottom-right card always, the capsule and the bottom-left card in narrower windows), the
+transcript rises above the toast's cards and returns to its place when they close. In a window
+too short for both, the toast stack also gives up height and scrolls, so every countdown,
+Cancel and Send now stays reachable. The floating pill and the tray popover are separate
+desktop windows above the dashboard and do not move the transcript.
+
+#### First-preview hold (preview)
+
+Room noise, typing and a desk knock can open a phrase with no speech in it. The listener decodes
+every open phrase every 800 ms for the live transcript, and the speech model tends to fill a short,
+near-silent snapshot with a filler such as “Okay.”, “Yeah.” or “Mm-hmm.”. The final decode of the
+same phrase is usually empty, so nothing is routed, but the filler flashes on screen.
+
+The **Voice first-preview hold** preview flag (`voice-first-preview-hold`, in Settings > Feature
+flags, off by default) holds back a phrase's first live words until that phrase holds 300 ms of
+audio the voice activity detector marked voiced. From then on its words update on every pass as
+before. The count belongs to one phrase: a new phrase, after an end-of-speech pause, an input
+interruption or a live delay edit that closes the open one, starts again from zero.
+
+The hold changes only what the live preview publishes: the transcript overlay and the dictation
+preview in a focused editor. It does not change:
+
+- the final decode, the roster priming, or what is posted to `/voice/utterances`;
+- routing, call signs, the separator word or spoken Cancel;
+- the audio heartbeat and the focus check the listener sends while a phrase is open;
+- Push-to-talk holds, which preview as before;
+- the overlay's five-second expiry once words are shown.
+
+The daemon sends `firstPreviewVoicedMs: 300` in the Always-on listener directive while the flag is
+on, and omits it otherwise, so with the flag off the directive and the listener behave exactly as
+before. Turning the flag on or off is a live directive edit: it keeps the open microphone and its
+capture grant, like a separator edit, and applies from the next preview pass. A phrase whose words
+are already on screen keeps showing them; one whose earlier passes showed no words, because the
+hold was off but its decode found nothing or failed, or neither the overlay nor a focused editor took
+its words, is held like a new one. The macOS listener reads the field. The Linux listener
+ignores it and previews as before.
+
+The 300 ms threshold comes from a scout that replayed synthesized speech and noise through a copy
+of the listener's speech gate with a simulated preview loop. It reduced the non-speech phrases
+that showed words by 72%, with no change in the median time to the first correct preview on its
+room-microphone set. Measured against this build through the real overlay, the hold adds about
+110 ms at the median to the first useful live preview; see [Tests](#first-preview-hold-measurements).

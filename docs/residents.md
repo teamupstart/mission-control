@@ -224,7 +224,8 @@ is already running.
 - **Hiding the marker.** **Settings → Display → Session display → Resident marker** takes the
   glow and chip off cards and rail rows. The pin still applies, and the Console band and the
   dock still name the resident.
-- **Resident name beside the call sign (preview).** While voice is listening, a resident with a
+- **Resident name beside the call sign (preview).** While voice can hear you (Always-on listening,
+  or Push-to-talk waiting for the shortcut or held), a resident with a
   [reference name](voice.md#reference-names) is titled on its Board card by that call sign in
   double quotes. With the **Resident names on cards** preview (`resident-card-names`) on,
   **Settings → Display → Board card → Resident name with call sign** offers two checkboxes
@@ -270,7 +271,8 @@ and count.
   **Manage residents**, which opens the Residents page to author, edit and archive profiles.
 - **Cards.** One card per live resident, in its marker color, in the order the dock uses. The
   top line holds the chip, the name, a state dot, the resident's **⌥**-number and a fold caret.
-  While voice is listening, a configured reference name appears in double quotes as the card title.
+  While voice can hear you (Always-on listening, or Push-to-talk waiting for the shortcut or held),
+  a configured reference name appears in double quotes as the card title.
   When live residents share a reference name, their drawer and Console entries include the ordinary
   title in parentheses. Board Open buttons announce the same distinction.
   Without a reference name, the card keeps its usual title.
@@ -1022,9 +1024,11 @@ state folders are not automatically imported. Copy desired notes into the profil
 The [Claude memory reference](https://code.claude.com/docs/en/memory#storage-location) describes
 this setting. Codex receives the directory and instructions for explicit notes and ledgers.
 
-Open a saved profile in **Residents**, then **View state** to see its path and files, including
-text previews up to 256 KiB. **Refresh state** reloads the list. **Reset state** asks before
-permanently clearing the files, including auto-memory. Complete and close every run first;
+Open a saved profile in **Residents**, then **View state** to open the state viewer over the
+editor. It shows the directory path, lists the files, and previews one at a time, up to 256 KiB:
+`MEMORY.md` opens first when it exists, Markdown files are rendered, and any other file is shown
+verbatim. **Refresh** reloads the list and keeps the open file. Viewing never changes the files.
+**Reset state** asks before permanently clearing the files, including auto-memory. Complete and close every run first;
 pausing a loop leaves its session alive, so reset refuses it. Reset keeps profile settings and
 run history. Run completion, pauses, daemon restarts and profile archival retain the state.
 Profiles are archived rather than hard-deleted, so archival retains their state too.

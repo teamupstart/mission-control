@@ -90,6 +90,7 @@ Playwright uses at most four workers, and Mission Control permits one E2E invoca
 a host at a time. This is a shared limit across linked worktrees: a second full or focused run
 waits before Playwright starts any browser workers, prints the PID and checkout holding the lease,
 and begins when that run exits. The kernel releases the lease automatically if its process dies.
+If a probe connection fails, the owner logs the socket error and continues serving waiters.
 If an unrelated process owns the derived lease port, the run refuses promptly instead of waiting.
 
 The resolved worker count is a hard ceiling. A command that asks for more than four workers is
@@ -111,6 +112,9 @@ that snapshot. Vite clears its output during a rebuild; serving that mutable out
 page to receive an index whose JavaScript disappeared before it loaded, surfacing as a missing
 Dispatch button. The snapshot protects in-flight tests from later builds and is removed at
 teardown. This is build isolation, not a retry or a longer readiness timeout.
+
+Where a run's temp files and transform cache live, and how specs create fixture directories,
+is in [Test temp directories](../docs/test-temp-dirs.md).
 
 Useful flags:
 

@@ -2,16 +2,16 @@ import { SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID } from "../src/shared/feature-flag-r
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { gitIn, mkLinkedWorktree, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import type { Task } from "../src/shared/types.ts";
 import type { TaskManagerStartupDeps } from "../src/server/tasks.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-task-return-"));
+const home = tempDir("mission-task-return-");
 process.env.MISSION_HOME = home;
 const { buildApp } = await import("../src/server/routes.ts");
 const { disposableWorktreeCensus } = await import("../src/server/worktrees/disposable-census.ts");
@@ -550,10 +550,10 @@ test("the disposable census reports an unowned linked checkout without task prov
   const unownedId = "unowned-census-checkout";
   const unowned = checkout(t, unownedId);
   const census = await disposableWorktreeCensus(w.registry.listTasks());
-  const path = worktreeSlotPath(unownedId, 0);
-  assert.deepEqual(census.entries.find((entry) => entry.path === path), {
-    path, taskId: null, checkState: null, gitMetadata: "readable",
+  assert.deepEqual(census.entries.find((entry) => entry.root === "task" && entry.name === unownedId), {
+    root: "task", name: unownedId, taskId: null, checkState: null, gitMetadata: "readable", orphanEvidence: null,
   });
+  assert.ok(!JSON.stringify(census).includes(worktreeSlotPath(unownedId, 0)), "the census carries no checkout path");
   assert.ok(existsSync(unowned.worktreePath));
 });
 
@@ -565,7 +565,7 @@ test("an unregistered directory stays on disk and appears with its blocker", asy
   w.state.now += WEEK;
   await w.observer.runPass();
   assert.ok(existsSync(w.path));
-  assert.ok(backgroundWorktreeRetentionStatus(w.registry.listTasks()).entries.find((row) =>
+  assert.ok((await backgroundWorktreeRetentionStatus(w.registry.listTasks(), worktreeSlotPath)).entries.find((row) =>
     row.taskId === w.task.id && row.blocker));
   const census = await disposableWorktreeCensus(w.registry.listTasks());
   assert.equal(census.entries.find((entry) => entry.taskId === w.task.id)?.gitMetadata, "unverified");
@@ -724,7 +724,7 @@ for (const [setting, enabled, mode, localWork, disableBeforeDue] of [
     await observer.runPass();
     const deadline = w.state.now + (mode === "configured" ? 11 * DAY : WEEK);
     assert.equal(w.row()?.cleanupDueAt, deadline);
-    assert.equal(backgroundWorktreeRetentionStatus(registry.listTasks()).mode, mode);
+    assert.equal((await backgroundWorktreeRetentionStatus(registry.listTasks(), worktreeSlotPath)).mode, mode);
     w.state.now = deadline;
     if (disableBeforeDue) {
       assert.equal(setFlag(false).ok, true);
@@ -738,7 +738,7 @@ for (const [setting, enabled, mode, localWork, disableBeforeDue] of [
       assert.deepEqual(pass.cleanups, {});
       assert.equal(w.row()?.claimToken, null);
       assert.equal(w.row()?.lastAttemptAt, null);
-      const diagnostic = backgroundWorktreeRetentionStatus(registry.listTasks())
+      const diagnostic = (await backgroundWorktreeRetentionStatus(registry.listTasks(), worktreeSlotPath))
         .entries.find((entry) => entry.taskId === w.task.id);
       assert.equal(diagnostic?.cleanupDueAt, deadline);
       assert.match(diagnostic?.blocker ?? "", localWork ? /uncommitted, untracked or ignored work/ : /report only/);

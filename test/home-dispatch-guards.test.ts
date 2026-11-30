@@ -70,6 +70,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `inbox` flag off.
   // `POST /api/sessions/:id/inbox-message` then opened to the `idle-stalled` flag as well, so its
   // 403 with both flags off names both previews.
+  // GET and PUT /api/agent-environment both answer 404 with the preview off.
   // The six utterance, card action and Recently heard routes answer 404 with the voice preview off,
   // as do GET /voice/listener/directive and the dashboard's PUT /api/voice/indicators.
   // The macOS Terminal backend extends enum validation for Pipeline console, Pipeline install, and Setup install.
@@ -94,10 +95,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // PATCH /api/pipelines/config accepts only the Engineer runtime.
   // Shaper sign-in adds POST /api/shaping/sign-in, POST /api/shaping/sign-out and
   // GET /api/shaping/sign-in/callback, which answer 404 with task-shaping off.
+  // GET /api/ui/config's default body gains `callSignCardStyle: "subtitle"` (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 501);
+  assert.equal(others.length, 503);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "100b5af0097f4b852a83025816ba537343872fc76da009f3c5c559913e82188a");
+    "13c0780d91c3cb0bac88ab51993dd50ab845792e2d44f1e00d5bb878037edea9");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -13,7 +13,7 @@ declare module "sherpa-onnx-node" {
       };
       maxNumSentences: number;
     });
-    generate(request: { text: string; generationConfig: { sid: number; speed: number; numSteps: number; extra: { lang: string } } }): Waveform;
+    generate(request: { text: string; enableExternalBuffer?: boolean; generationConfig: { sid: number; speed: number; numSteps: number; extra: { lang: string } } }): Waveform;
   }
 
   interface OfflineStream {

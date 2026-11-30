@@ -62,15 +62,13 @@ export function RailRow({
   pipelineCommission = null,
   pipelineCommissionRun = null,
   onOpenPipelineCommission,
-  callSign,
   callSignElement,
   resident = null,
   stall = null,
 }: {
   session: Session;
-  callSign?: string;
   /**
-   * The call sign drawn beside the row's title while Always-on listens, as the card draws it
+   * The call sign drawn beside the row's title while voice can hear it, as the card draws it
    * (`SessionTile`'s `callSignElement`). The rail has room for one compact form only, so every
    * Call sign style but Off draws it.
    */
@@ -176,7 +174,7 @@ export function RailRow({
   // The priority mark is aria-hidden, and the state word says only "working", so the priority
   // session is named here, or a screen reader cannot tell it from the rest of the rail.
   const ordinaryName = session.name || resident?.name || "(unnamed)";
-  const cardName = residentActionName(resident, ordinaryName, callSign);
+  const cardName = residentActionName(resident, ordinaryName);
   const callSignShown = useDisplayChoice("callSignCardStyle") !== "off" ? callSignElement : undefined;
   const description = `${cardName}${callSignShown ? `. Call sign ${callSignShown}` : ""} - ${st.label}${priority ? ". Priority session" : ""}${
     residentMark ? `. ${residentMarkTitle(residentMark)}` : ""

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
-import { WORKFLOW_COMMAND_DEFAULT_TIMEOUT_MS, type WorkflowCommandView, type WorkflowRunDetail } from "../../src/shared/workflow.ts";
+import type { WorkflowCommandView, WorkflowRunDetail } from "../../src/shared/workflow.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
@@ -75,9 +75,7 @@ test("preview exposes the setting, tuning and stage picker before Pull Request",
     "Choose the lowest severity that blocks the Pull Request action",
   );
   await expect(dashboard.getByLabel("How often this Command may run")).toHaveValue("10");
-  // The shipped default, read from its owner so a later default change does not strand this spec.
-  await expect(dashboard.getByLabel("Timeout in minutes"))
-    .toHaveValue(String(WORKFLOW_COMMAND_DEFAULT_TIMEOUT_MS.inspector / 60_000));
+  await expect(dashboard.getByLabel("Timeout in minutes")).toHaveValue("20");
   const exhaustion = dashboard.getByLabel("When the run budget is exhausted");
   await expect(exhaustion).toHaveValue("block");
   await dashboard.getByLabel("Blocking severity").selectOption("minor");

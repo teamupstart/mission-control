@@ -1138,18 +1138,21 @@ annotation, like priority: nothing is provisioned from it, so an update may set 
 the agent runs. `POST /api/tasks` and `POST /api/tasks/:id/update` accept it, and so do the MCP
 `create_task` and `update_task` tools; `get_task` and `list_tasks` report it.
 
-In Push-to-talk, while waiting for the shortcut, while it is held and after release, a session
-with a call sign is titled by it on its Board card and its Console rail row. Its Open button
-uses the same name, since the next hold may address any agent. Muted, auto-muted for a call, not
-listening and Voice off keep the session's ordinary title and draw no call sign, as does a
-session without a call sign. The fleet filter matches a call sign whenever Voice can hear you.
+A session card and its Console rail row are always titled by the session's own name, and its
+Open button uses that name. While Always-on listens, and in Push-to-talk while the shortcut is
+held, a session with a call sign draws it beside its title (see
+[Call signs on cards](#call-signs-on-cards)). Push-to-talk between holds, muted, auto-muted for a
+call, not listening and Voice off draw no call sign, as does a session without a call sign. The
+fleet filter matches a call sign whenever Voice can hear you, including in Push-to-talk between
+holds.
 Resident cards are titled by their [reference names](#reference-names) both while Always-on
 listens and in Push-to-talk (`voiceCardsShowSpokenNames` in `src/shared/voice.ts`).
 
-### Call signs on Always-on cards
+### Call signs on cards
 
-While Always-on is listening, a session card keeps the session's own title, and its Open button
-is named by that title. The call sign is drawn as a separate element in the style chosen under
+While Always-on is listening, or while the Push-to-talk shortcut is held, a session card keeps the
+session's own title, and its Open button is named by that title (`voiceCardsShowCallSigns` in
+`src/shared/voice.ts`). The call sign is drawn as a separate element in the style chosen under
 **Settings > Display > Board card > Call sign**. That choice is one radio group, offered while the
 `voice` flag is on, with a preview card beside it that redraws as you pick:
 
@@ -1165,7 +1168,7 @@ is named by that title. The call sign is drawn as a separate element in the styl
 The Console rail row has room for one compact pill after its title, which it draws for every
 style but Off. Each style reads "Call sign Juniper" to a screen reader. The choice is
 `callSignCardStyle` in the UI config (`CALL_SIGN_CARD_STYLES` in `src/shared/protocol.ts`), stored
-and searchable like the other Display choices, and Push-to-talk ignores it. The decision and its
+and searchable like the other Display choices, and applies to both listening modes. The decision and its
 four variants were picked from mock-ups with the operator; the variants were kept as choices.
 
 ### Automatic call signs
@@ -1198,7 +1201,7 @@ task's life, across relaunches and daemon restarts. Clearing it and launching ag
 choice again. That choice starts at the same point for the same task, so it picks the same name
 when that name is still safe, and the next safe one when it is not. With Voice off the name is
 still assigned and stored, but no card draws it and nothing routes by voice. Once Voice can hear you, cards show and route it like any call sign: beside the title
-while Always-on listens, and as the title in Push-to-talk.
+while Always-on listens or the Push-to-talk shortcut is held.
 
 A resident's task takes no call sign: the resident answers to its profile's names, and the roster
 would leave a call sign out while its card printed it. Creating or updating one with a call sign
@@ -1632,9 +1635,9 @@ What these runs did not establish:
   stored, and with one finished task's name free that exact name is reused.
 - `test/task-assign.test.ts`: an unnamed task handed to a running agent takes a name in the assign
   claim, avoiding one another launch claimed while the prompt was typed; a named task keeps its own.
-- `test/call-sign-card-style.test.ts`: which voice modes draw the call sign beside the title or as
-  it; the stored default and its strict write; each style's markup with the title kept; Push-to-talk
-  drawing no second copy; the rail's compact pill; and the five-way radio group behind the flag with
+- `test/call-sign-card-style.test.ts`: which voice modes draw the call sign beside the title (Always-on
+  and a held Push-to-talk shortcut, never Push-to-talk between holds); the stored default and its
+  strict write; each style's markup with the title kept; a card with no call sign drawing no mark; the rail's compact pill; and the five-way radio group behind the flag with
   its preview following the choice.
 - `e2e/specs/voice-always-on-call-sign-style.spec.ts`: three dispatched sessions keep their titles
   with "Say <call sign>" under them; Settings offers five radios with Subtitle line checked, and each
@@ -1642,8 +1645,9 @@ What these runs did not establish:
   routes; the Console rail shows the pill.
 - `e2e/specs/voice-auto-call-sign.spec.ts`: four concurrent dispatches through the real route,
   one with its own call sign, take distinct dictionary names that are stored and listed on the
-  roster. A message addressed to one is routed to it, and the Board cards show every name in
-  Push-to-talk while waiting, while held, after release and after a reload. Words captured while
+  roster. A message addressed to one is routed to it, and in Push-to-talk the Board cards keep
+  their session titles, drawing every name under them only while the shortcut is held, including
+  after a reload. Words captured while
   the shortcut is held and addressed to another assigned name are sent to that agent on release.
 - `test/display-name.test.ts`: a call sign and a reference name as the first rank, and a
   resident never named by its task's call sign.

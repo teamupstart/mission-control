@@ -13,7 +13,7 @@ import type { VoiceState } from "../../src/shared/voice.ts";
 /**
  * Automatic call signs: tasks dispatched at once without a call sign each take a different,
  * distinctive name as they launch, an operator's own call sign is kept, and the names are what
- * Push-to-talk cards show and what voice routes to.
+ * Push-to-talk cards draw under their titles while the shortcut is held and what voice routes to.
  *
  * No model tokens are spent: the agent binaries are faked (`e2e/fixtures/fake-agents.ts`), the
  * listener is the hello-only stand-in, and the desktop shortcut is a shell report.
@@ -88,6 +88,8 @@ test("simultaneous dispatches get distinct automatic call signs, kept on the tas
   const status = page.locator(".app > .vi-status-line");
   const board = page.locator("main.board");
   const titles = board.locator(".tile:not(.is-resident) .tile-name");
+  const marks = board.locator(".tile:not(.is-resident) .cs-mark");
+  const sessionTitles = sessions.map((session) => session.name).sort();
   try {
     await json(daemon, "/api/ui/config", { method: "PUT", body: JSON.stringify({ layout: "board" }) });
     await page.reload();
@@ -114,9 +116,12 @@ test("simultaneous dispatches get distinct automatic call signs, kept on the tas
       const held = phase === "held";
       await shortcut.set(held);
       await expect(status).toContainText(held ? "Listening while held" : "Waiting for hotkey");
-      await expect.poll(async () => (await titles.allTextContents()).sort()).toEqual([...signs].sort());
+      // Each card keeps its session's title; the held shortcut draws its call sign under it.
+      await expect.poll(async () => (await titles.allTextContents()).sort()).toEqual(sessionTitles);
+      if (held) await expect.poll(async () => (await marks.allTextContents()).sort()).toEqual(signs.map((name) => `Call sign Say ${name}`).sort());
+      else await expect(marks).toHaveCount(0);
       for (const name of signs) {
-        await expect(board.getByRole("button", { name: `Open ${name}`, exact: true })).toBeVisible();
+        await expect(board.getByRole("button", { name: `Open ${name}`, exact: true })).toHaveCount(0);
       }
       await capture(page, `0${index + 1}-push-to-talk-${phase}-board`);
     }
@@ -144,7 +149,11 @@ test("simultaneous dispatches get distinct automatic call signs, kept on the tas
     // The names survive a reload of the dashboard unchanged.
     await page.reload();
     await expect(status).toContainText("Waiting for hotkey");
-    await expect.poll(async () => (await titles.allTextContents()).sort()).toEqual([...signs].sort());
+    await expect.poll(async () => (await titles.allTextContents()).sort()).toEqual(sessionTitles);
+    await shortcut.set(true);
+    await expect(status).toContainText("Listening while held");
+    await expect.poll(async () => (await marks.allTextContents()).sort()).toEqual(signs.map((name) => `Call sign Say ${name}`).sort());
+    await shortcut.set(false);
   } finally {
     shortcut?.stop();
     listener.stop();

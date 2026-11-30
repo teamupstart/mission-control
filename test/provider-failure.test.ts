@@ -16,6 +16,12 @@ test("only explicit token exhaustion bypasses provider backoff", () => {
   assert.equal(isTokenExhaustion("HTTP 429 from provider"), false);
 });
 
+test("ProviderFailure.message redacts bearer values and standalone provider keys", () => {
+  const providerKey = "sk-ant-" + "x".repeat(24);
+  const failure = new ProviderFailure(`401 Unauthorized: Bearer opaque-fixture-value, rejected key ${providerKey}`);
+  assert.equal(failure.message, "401 Unauthorized: Bearer [redacted], rejected key [redacted]");
+});
+
 test("token exhaustion after the retained diagnostic boundary still blocks immediately", () => {
   const failure = new ProviderFailure(`${"provider detail ".repeat(24)}prompt exceeds model token limit`);
   assert.equal(failure.message.length, 300);

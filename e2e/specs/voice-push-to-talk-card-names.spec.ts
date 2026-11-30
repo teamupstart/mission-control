@@ -76,13 +76,19 @@ function boardTitles(page: Page): Surfaces {
 /**
  * The Console rail names each row by its title, and prints it after the resident's chip: the
  * row's accessible name is the title alone, and its visible title holds it after the chip text.
+ * A session row with a `callSign` draws it as a compact pill after its title.
  */
-async function expectRailTitles(page: Page, session: string, resident: string): Promise<void> {
+async function expectRailTitles(page: Page, session: string, resident: string, callSign?: string): Promise<void> {
   const rail = page.getByRole("navigation", { name: "Sessions" });
-  for (const [row, title] of [[rail.locator(".rail-row:not(.is-resident)"), session], [rail.locator(".rail-row.is-resident"), resident]] as const) {
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const sessionRow = rail.locator(".rail-row:not(.is-resident)");
+  for (const [row, title] of [[sessionRow, session], [rail.locator(".rail-row.is-resident"), resident]] as const) {
     await expect(row).toHaveAccessibleName(title);
-    await expect(row.locator(".rail-name")).toHaveText(new RegExp(`${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
+    const shown = row === sessionRow && callSign ? `${escape(title)}Call sign ${escape(callSign)}` : escape(title);
+    await expect(row.locator(".rail-name")).toHaveText(new RegExp(`${shown}$`));
   }
+  if (callSign) await expect(sessionRow.locator(".cs-mark")).toHaveText(`Call sign ${callSign}`);
+  else await expect(sessionRow.locator(".cs-mark")).toHaveCount(0);
 }
 
 async function useLayout(page: Page, daemon: DaemonHandle, layout: "board" | "console"): Promise<void> {
@@ -101,7 +107,7 @@ async function expectTitles(surfaces: Surfaces, session: string, resident: strin
   await expect(surfaces.resident).toHaveText(resident);
 }
 
-test("Always-on keeps the session title with its call sign beside it, and Push-to-talk titles cards by call signs and quoted reference names", async ({ dashboard: page, daemon }) => {
+test("Always-on and a held Push-to-talk shortcut keep the session title with its call sign under it, and residents keep quoted reference names", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1440, height: 960 });
   await enableVoice(daemon);
@@ -140,16 +146,19 @@ test("Always-on keeps the session title with its call sign beside it, and Push-t
       await shortcut.set(held);
       await expect(status).toContainText(held ? "Listening while held" : "Waiting for hotkey");
       await expect(status).toHaveClass(held ? /vi-push-to-talk/ : /vi-waiting-for-key/);
-      await expectTitles(boardTitles(page), CALL_SIGN, `"${REFERENCE}"`);
-      // Push-to-talk makes the call sign the title, so no second copy is drawn beside it.
-      await expect(callSignOf(page)).toHaveCount(0);
-      await expect(page.locator("main.board").getByRole("button", { name: `Open ${CALL_SIGN}`, exact: true })).toBeVisible();
+      // The card keeps the session's title. The call sign is drawn under it, as Always-on draws
+      // it, only while the shortcut is held.
+      await expectTitles(boardTitles(page), session.name, `"${REFERENCE}"`);
+      if (held) await expect(callSignOf(page)).toHaveText(`Call sign Say ${CALL_SIGN}`);
+      else await expect(callSignOf(page)).toHaveCount(0);
+      await expect(page.locator("main.board").getByRole("button", { name: `Open ${session.name}`, exact: true })).toBeVisible();
+      await expect(page.locator("main.board").getByRole("button", { name: `Open ${CALL_SIGN}`, exact: true })).toHaveCount(0);
       await capture(page, `0${index + 3}-push-to-talk-${phase}-board`);
     }
 
     await page.locator(".filter-box").click();
     await page.getByRole("textbox", { name: /Filter sessions/ }).fill(CALL_SIGN);
-    await expect(boardTitles(page).session).toHaveText(CALL_SIGN);
+    await expect(boardTitles(page).session).toHaveText(session.name);
     await expect(boardTitles(page).resident).toHaveCount(0);
     await page.getByRole("textbox", { name: /Filter sessions/ }).fill("");
 
@@ -157,7 +166,7 @@ test("Always-on keeps the session title with its call sign beside it, and Push-t
     for (const held of [false, true]) {
       await shortcut.set(held);
       await expect(status).toContainText(held ? "Listening while held" : "Waiting for hotkey");
-      await expectRailTitles(page, CALL_SIGN, `"${REFERENCE}"`);
+      await expectRailTitles(page, session.name, `"${REFERENCE}"`, held ? CALL_SIGN : undefined);
     }
     await capture(page, "06-push-to-talk-held-console");
     await shortcut.set(false);

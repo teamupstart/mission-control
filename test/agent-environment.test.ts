@@ -34,6 +34,22 @@ test("a version 53 database gains an empty terminal warning store and retains it
   } finally { db.close(); }
 });
 
+test("a version 72 terminal warning retains its missing names and starts without unread names", async () => {
+  const { upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`CREATE TABLE terminal_launch_warnings (
+      launch_home TEXT PRIMARY KEY, directory_id TEXT NOT NULL, session_id TEXT UNIQUE, missing_names TEXT NOT NULL
+    );
+    INSERT INTO terminal_launch_warnings VALUES ('/fixture', '1:2', 'proc:fixture', '["MISSING"]');
+    PRAGMA user_version = 72;`);
+    upgradeDatabaseToCurrentSchema(db);
+    const warning = db.prepare("SELECT missing_names, unread_names FROM terminal_launch_warnings").get();
+    assert.equal(warning?.missing_names, '["MISSING"]');
+    assert.equal(warning?.unread_names, null);
+  } finally { db.close(); }
+});
+
 test("an unclaimed warning cannot be taken by a replaced launch directory and is pruned", async (t) => {
   const { rememberTerminalLaunchWarning, restoreTerminalLaunchWarning, pruneTerminalLaunchWarnings } =
     await import("../src/server/terminal-launch-warnings.ts");
@@ -74,7 +90,7 @@ test("each launch reads selected names afresh, prefers the daemon and omits its 
   const shell = join(dir, "shell");
   const previous = { ...process.env };
   t.after(() => {
-    for (const name of ["SHELL", "SHELL_ONLY", "MISSING_NAME", "SERVICE_OVERRIDE", "CREDENTIAL_ALIAS"]) {
+    for (const name of ["SHELL", "SHELL_ONLY", "MISSING_NAME", "SERVICE_OVERRIDE", "CREDENTIAL_ALIAS", "MC_TEST_SHELL_READ_ORDER"]) {
       if (previous[name] === undefined) delete process.env[name];
       else process.env[name] = previous[name];
     }
@@ -107,15 +123,126 @@ test("each launch reads selected names afresh, prefers the daemon and omits its 
   const isolated = sdkSubprocessEnv(process.env, dir, dir, named);
   assert.equal(isolated.CREDENTIAL_ALIAS, undefined);
   assert.equal(isolated.IGNORED_NAME, undefined);
-  process.env.SHELL = join(dir, "unavailable");
-  assert.ok((await launchAgentEnvironment())?.missing.includes("SHELL_ONLY"));
 
-  await t.test("an empty daemon value uses the login-shell value and reports its source", async () => {
+  await t.test("failed reads fall back to the last values until a successful read finds them unset", async (t) => {
+    const warnings = t.mock.method(console, "warn", () => {});
+    process.env.SHELL_ONLY = "temporary-daemon-value";
+    delete process.env.SERVICE_OVERRIDE;
+    assert.deepEqual((await launchAgentEnvironment())?.extraEnv, {
+      SHELL_ONLY: "temporary-daemon-value", SERVICE_OVERRIDE: "shell-choice",
+    });
+    delete process.env.SHELL_ONLY;
+
+    writeFileSync(shell, "#!/bin/sh\necho synthetic-secret >&2\nexit 17\n");
+    const fallback = await launchAgentEnvironment();
+    process.env.SERVICE_OVERRIDE = "daemon-choice";
+    assert.deepEqual(fallback, {
+      extraEnv: { SHELL_ONLY: "second", SERVICE_OVERRIDE: "shell-choice" },
+      missing: ["CREDENTIAL_ALIAS"],
+      unread: ["MISSING_NAME"],
+    });
+    assert.deepEqual(warnings.mock.calls.map(({ arguments: args }) => args[0]), [
+      "[agent-environment] Login shell read attempt 1/2: login shell failed (exit code 17)",
+      "[agent-environment] Login shell read attempt 2/2: login shell failed (exit code 17)",
+    ]);
+
+    writeFileSync(shell, '#!/bin/sh\nexec /bin/sh -c "$2"\n');
+    assert.deepEqual(await launchAgentEnvironment(), {
+      extraEnv: { SERVICE_OVERRIDE: "daemon-choice" },
+      missing: ["SHELL_ONLY", "MISSING_NAME", "CREDENTIAL_ALIAS"],
+    });
+    // A successful read that observes an unset value revokes its cached fallback.
+    writeFileSync(shell, "#!/bin/sh\nexit 0\n");
+    assert.deepEqual(await launchAgentEnvironment(), {
+      extraEnv: { SERVICE_OVERRIDE: "daemon-choice" },
+      missing: ["CREDENTIAL_ALIAS"],
+      unread: ["SHELL_ONLY", "MISSING_NAME"],
+    });
+    assert.match(warnings.mock.calls.at(-1)!.arguments[0], /incomplete/);
+  });
+
+  await t.test("switching to an unavailable shell drops the old shell's cache and logs only ENOENT", async (t) => {
+    const warnings = t.mock.method(console, "warn", () => {});
+    profile("old-shell-value");
+    assert.equal((await launchAgentEnvironment())?.extraEnv.SHELL_ONLY, "old-shell-value");
+    process.env.SHELL = join(dir, "unavailable");
+    assert.deepEqual(await launchAgentEnvironment(), {
+      extraEnv: { SERVICE_OVERRIDE: "daemon-choice" },
+      missing: ["CREDENTIAL_ALIAS"],
+      unread: ["SHELL_ONLY", "MISSING_NAME"],
+    });
+    assert.deepEqual(warnings.mock.calls.map(({ arguments: args }) => args), [
+      ["[agent-environment] Login shell read attempt 1/2: login shell failed (ENOENT)"],
+      ["[agent-environment] Login shell read attempt 2/2: login shell failed (ENOENT)"],
+    ]);
+  });
+
+  for (const [reason, command] of [
+    ["signal SIGTERM", 'kill -TERM "$$"'],
+    ["output limit exceeded", "exec /bin/dd if=/dev/zero bs=65536 count=17"],
+  ] as const) {
+    await t.test(`a login-shell probe logs ${reason} without exposing shell output`, async (t) => {
+      const warnings = t.mock.method(console, "warn", () => {});
+      process.env.SHELL = shell;
+      saveAgentEnvironment(["SHELL_ONLY"]);
+      writeFileSync(shell, [
+        "#!/bin/sh",
+        "export SHELL_ONLY=synthetic-shell-secret",
+        '/bin/sh -c "$2"',
+        command,
+      ].join("\n"));
+      assert.deepEqual(await launchAgentEnvironment(), { extraEnv: {}, missing: [], unread: ["SHELL_ONLY"] });
+      assert.deepEqual(warnings.mock.calls.map(({ arguments: args }) => args), [
+        [`[agent-environment] Login shell read attempt 1/2: login shell failed (${reason})`],
+        [`[agent-environment] Login shell read attempt 2/2: login shell failed (${reason})`],
+      ]);
+    });
+  }
+
+  await t.test("a first failed read backs off before recovering a shell-only value without a cached fallback", async (t) => {
+    let failureAt = 0;
+    const warnings = t.mock.method(console, "warn", () => { failureAt = performance.now(); });
     process.env.SHELL = shell;
     process.env.SERVICE_OVERRIDE = "";
     saveAgentEnvironment(["SERVICE_OVERRIDE"]);
+    writeFileSync(shell, [
+      "#!/bin/sh",
+      'if [ ! -f "$0.retried" ]; then : > "$0.retried"; exit 17; fi',
+      "export SERVICE_OVERRIDE=shell-choice",
+      'exec /bin/sh -c "$2"',
+    ].join("\n"));
     assert.deepEqual(await launchAgentEnvironment(), { extraEnv: { SERVICE_OVERRIDE: "shell-choice" }, missing: [] });
+    assert.equal(warnings.mock.callCount(), 1);
+    assert.ok(performance.now() - failureAt >= 200, "the retry should give the login shell time to recover");
     assert.deepEqual((await agentEnvironmentPresence()).variables, [{ name: "SERVICE_OVERRIDE", present: true, source: "loginShell" }]);
+  });
+
+  await t.test("an older shell read cannot restore a value that a newer read found unset", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    saveAgentEnvironment(["SHELL_ONLY"]);
+    writeFileSync(shell, [
+      "#!/bin/sh",
+      "unset SHELL_ONLY",
+      'case "$MC_TEST_SHELL_READ_ORDER" in',
+      '  older) while [ ! -f "$0.release" ]; do /bin/sleep 0.01; done; export SHELL_ONLY=older-value ;;',
+      '  failed) exit 17 ;;',
+      "esac",
+      'exec /bin/sh -c "$2"',
+    ].join("\n"));
+
+    process.env.MC_TEST_SHELL_READ_ORDER = "older";
+    const older = launchAgentEnvironment();
+    try {
+      process.env.MC_TEST_SHELL_READ_ORDER = "newer";
+      assert.deepEqual(await launchAgentEnvironment(), { extraEnv: {}, missing: ["SHELL_ONLY"] });
+    } finally {
+      writeFileSync(shell + ".release", "");
+      await older;
+    }
+    assert.deepEqual(await older, { extraEnv: { SHELL_ONLY: "older-value" }, missing: [] });
+
+    process.env.MC_TEST_SHELL_READ_ORDER = "failed";
+    assert.deepEqual(await launchAgentEnvironment(), { extraEnv: {}, missing: [], unread: ["SHELL_ONLY"] });
   });
 });
 
@@ -135,8 +262,10 @@ test("terminal handoff enforces SDK isolation before either launch command execu
     // Deliberately enter below Settings validation. Isolation must hold at the process boundary.
     extraEnv: { FIXTURE_TOKEN: secret, MISSION_API_TOKEN: secret, MISSION_PORT: "spoofed-port", MISSION_SCOUT_SESSION_LOCATOR: secret, TMUX_PANE: "wrong-pane" },
     missing: ["MISSING_NAME"],
+    unread: ["UNREAD_NAME"],
   };
-  const sdk = sdkSubprocessEnv({}, dir, dir, named);
+  const sdk = sdkSubprocessEnv({ UNREAD_NAME: "stale" }, dir, dir, named);
+  assert.equal(sdk.UNREAD_NAME, undefined);
   assert.equal(sdk.MISSION_API_TOKEN, undefined);
   assert.equal(sdk.MISSION_SCOUT_SESSION_LOCATOR, undefined);
   assert.equal(sdk.TMUX_PANE, undefined);
@@ -149,10 +278,11 @@ test("terminal handoff enforces SDK isolation before either launch command execu
     const env = process.env;
     const matches = require("node:crypto").createHash("sha256").update(env.FIXTURE_TOKEN ?? "").digest("hex") === ${JSON.stringify(digest)};
     process.exitCode = matches && !env.MISSION_TERMINAL_HANDOFF_TICKET && !env.MISSION_API_TOKEN && !env.MISSION_SCOUT_SESSION_LOCATOR
-      && env.MISSION_PORT !== "spoofed-port" && env.MISSING_NAME === undefined && env.TMUX_PANE === "%real" ? 0 : 1;
+      && env.MISSION_PORT !== "spoofed-port" && env.MISSING_NAME === undefined && env.UNREAD_NAME === undefined
+      && env.TMUX_PANE === "%real" ? 0 : 1;
   `);
   const agent = [process.execPath, probe];
-  const pane = { ...process.env, MISSING_NAME: "stale", TMUX_PANE: "%real" };
+  const pane = { ...process.env, MISSING_NAME: "stale", UNREAD_NAME: "stale", TMUX_PANE: "%real" };
   // Check dispatch wrapper entry as well as the final agent, before the wrapper can repair its environment.
   const checkEntry = 'if [ -n "${FIXTURE_TOKEN+x}${MISSION_API_TOKEN:-}${MISSION_SCOUT_SESSION_LOCATOR:-}" ] || [ "${MISSION_PORT:-}" = spoofed-port ]; then exit 42; fi; exec "$@"';
 

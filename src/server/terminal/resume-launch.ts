@@ -56,7 +56,9 @@ export async function launchPreparedResume<T>(
       writeResumeEnvironmentSocket(prepared.lease, handoff.path);
     }
     attempted = true;
-    expected = expectTerminalLaunchWorkUnit(prepared.stateHome, prepared.workUnitId, prepared.conversationKey, named?.missing);
+    expected = expectTerminalLaunchWorkUnit(
+      prepared.stateHome, prepared.workUnitId, prepared.conversationKey, named?.missing, named?.unread,
+    );
     const result = await launch({ name: input.name, cwd: prepared.cwd,
       argv: handoff ? handoff.authorize(prepared.wrappedArgv) : prepared.wrappedArgv, stateHome: prepared.stateHome });
     if (result.outcome === "launched") settleTerminalLaunchWorkUnit(expected, "succeeded");

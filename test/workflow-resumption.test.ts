@@ -2665,3 +2665,34 @@ test("a failure whose new count cannot be stored is logged, keeps counting here,
   h.duringProbe.fn = null;
   await h.manager.stop();
 });
+
+test("readiness reasons that change in pairs cannot grow the Timeline past the repeat window", async () => {
+  const h = await personaFeedbackRun("pairwise-readiness", "v-pairwise-readiness", "auto");
+  h.store.setRunState(h.runId, "blocked", "capture_interrupted", { error: "interrupted by restart" });
+  let tick = 0;
+  // Reason A twice, B twice, C twice, ...: every reason repeats exactly once, so each would
+  // qualify as "the reason now" the moment it repeats.
+  (h.manager as unknown as { resumeEvidenceReadiness: (runId: string, now: number) => Promise<void> })
+    .resumeEvidenceReadiness = async (runId) => {
+      if (runId === h.runId) throw new Error(`reservation ${Math.floor(tick / 2)} is locked`);
+    };
+  const events = () => h.store.listEvents(h.runId)
+    .filter((event) => event.kind === "evidence_readiness_resumption_failed").length;
+  const atFailure = new Map<number, number>();
+  await capturingErrors(async () => {
+    for (tick = 0; tick < 300; tick++) {
+      await h.manager.sweepResumptions(SETTLED());
+      atFailure.set(tick + 1, events());
+    }
+  });
+  delete (h.manager as unknown as { resumeEvidenceReadiness?: unknown }).resumeEvidenceReadiness;
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "capture_interrupted", "the readiness branch blocked");
+  // Within the window every pair is recorded once: four reasons in the first eight failures,
+  // then one per pair (at its repeat) through the 32nd - sixteen in all.
+  assert.equal(atFailure.get(32), 16);
+  // Past it, only powers of two add an entry: 64, 128 and 256.
+  assert.equal(atFailure.get(63), 16);
+  assert.equal(atFailure.get(64), 17);
+  assert.equal(atFailure.get(300), 19);
+  await h.manager.stop();
+});

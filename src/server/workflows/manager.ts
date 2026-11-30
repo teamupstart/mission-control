@@ -731,6 +731,14 @@ const RESUMPTION_FAILURE_BLOCK_AFTER_ANY = 32;
  */
 const RESUMPTION_FAILURE_EVENTS_UNCAPPED = 8;
 
+/**
+ * Consecutive failures through which a changed reason is still written once it repeats. Past it,
+ * changed reasons are sampled only at powers of two. Without this, reasons that change in pairs
+ * would each repeat once and add an entry every two failures - forever on the evidence-readiness
+ * branch, which never blocks. A parked run is blocked by the 32nd failure anyway.
+ */
+const RESUMPTION_FAILURE_EVENTS_ON_REPEAT_UNTIL = 32;
+
 /** 1, 2, 4, 8, ...: the points at which a repeating failure is logged or sampled. */
 function isPowerOfTwo(n: number): boolean {
   return n > 0 && (n & (n - 1)) === 0;
@@ -9691,8 +9699,9 @@ export class WorkflowManager {
    * PRECEDING event of this kind is compared, as `recordResumptionWithheld` does, so a reason
    * that changes and then changes back is recorded each time it becomes the current one -
    * through the first `RESUMPTION_FAILURE_EVENTS_UNCAPPED` failures in a row. After that a
-   * changed reason is recorded once it repeats, and otherwise only at powers of two, so a
-   * message that changes on every attempt cannot grow the Timeline by one entry per sweep.
+   * changed reason is recorded once it repeats, through `RESUMPTION_FAILURE_EVENTS_ON_REPEAT_UNTIL`
+   * failures in a row, and otherwise only at powers of two, so neither a message that changes on
+   * every attempt nor reasons that change in pairs can grow the Timeline by one entry per sweep.
    * The log line is written on the first failure and then at each power of two of consecutive
    * failures (2, 4, 8, ...), whatever the reason, so three hundred failures read as nine lines.
    */
@@ -9746,9 +9755,10 @@ export class WorkflowManager {
           && (previous.submissionId ?? null) === (submission?.id ?? null)
           && previous.fingerprint === fingerprint;
         // A changed reason is recorded freely at first, then only once it has repeated (it is
-        // the reason now) or at a power of two (a reason that never repeats is still sampled).
+        // the reason now) while the run is still short, and always at a power of two (a reason
+        // that never repeats is still sampled). Bounded however the reasons change.
         const worthRecording = consecutive <= RESUMPTION_FAILURE_EVENTS_UNCAPPED
-          || count === 2
+          || (count === 2 && consecutive <= RESUMPTION_FAILURE_EVENTS_ON_REPEAT_UNTIL)
           || isPowerOfTwo(consecutive);
         if (!repeated && worthRecording) {
           this.store.appendEvent(run.id, kind, {

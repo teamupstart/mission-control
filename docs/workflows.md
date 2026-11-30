@@ -2503,9 +2503,10 @@ classified code and its message, bounded to one line. An identical failure on th
 (the same code and the same original message, compared before the message is shortened or folded
 onto one line for storage) records nothing new. A different reason is recorded when it becomes
 the current one, for the first eight failures in a row. After that, a changed reason is recorded
-once it repeats, and otherwise only at the 16th, 32nd, 64th failure and so on, so a failure whose
-message changes on every attempt (a timestamp, a PID, a temp path) adds a bounded number of
-entries rather than one per sweep.
+once it repeats, through the 32nd failure in a row, and otherwise only at the 16th, 32nd, 64th
+failure and so on. So a failure whose message changes on every attempt (a timestamp, a PID, a temp
+path), or whose reasons change in pairs, adds a bounded number of entries rather than one per
+sweep, even on the evidence-readiness branch, which never blocks.
 
 What happens next depends on which attempt failed. For a **parked run** (`waiting_for_session`),
 the sweep keeps retrying, so a transient failure clears by itself, but not indefinitely. It blocks

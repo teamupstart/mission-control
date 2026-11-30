@@ -132,12 +132,14 @@ import {
   PromptedRecoveryStateSchema,
   PromptedCompletionDispositionSchema,
   type HtmlBlockPathStep,
+  type InspectorReviewGrant,
   type PromptedCompletionDisposition,
   type PromptedRecoveryClaim,
   type PromptedRecoveryDelivery,
 } from "@shared/protocol.ts";
 import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
 import { isInspectorLegacyPosted } from "@shared/inspector-findings.ts";
+import { INSPECTOR_MAX_EXTRA_REVIEWS } from "@shared/inspector.ts";
 import { nextShipRecoveryAt } from "./foreman/ship-shepherd.ts";
 import { readPersistedEnum } from "@shared/schedules.ts";
 import {
@@ -347,7 +349,9 @@ let db: DatabaseSync | undefined;
 // 69: pin a terminal dispatch's recovery receipt on its task before backend submission.
 // 70: record the goal-context policy, pending reply recheck and recent instruction provenance.
 // 71: persist a workflow run's resumption failure streak (parked run or evidence readiness).
-export const CURRENT_DATABASE_SCHEMA_VERSION = 71;
+// 72: record one operator-authorized review allowance grant per adopted GitHub pull request.
+// 73: distinguish unread login-shell variables from confirmed missing names on terminal launches.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 73;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -582,7 +586,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       launch_home TEXT PRIMARY KEY,
       directory_id TEXT NOT NULL,
       session_id TEXT UNIQUE,
-      missing_names TEXT NOT NULL
+      missing_names TEXT NOT NULL,
+      unread_names TEXT
     );
 
     CREATE TABLE IF NOT EXISTS session_agent_bindings (
@@ -2535,6 +2540,17 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_inspector_prs_state ON inspector_prs(state);
 
+    -- One immutable recovery receipt per PR, independent of review and workflow history.
+    CREATE TABLE IF NOT EXISTS inspector_review_grants (
+      pr_key TEXT PRIMARY KEY NOT NULL REFERENCES inspector_prs(key),
+      request_id TEXT NOT NULL UNIQUE,
+      expected_head_sha TEXT NOT NULL,
+      additional_reviews INTEGER NOT NULL CHECK (additional_reviews BETWEEN 1 AND ${INSPECTOR_MAX_EXTRA_REVIEWS}),
+      reason TEXT NOT NULL,
+      granted_at INTEGER NOT NULL,
+      granted_by TEXT NOT NULL CHECK (granted_by = 'operator')
+    );
+
     -- The Inspector's PROVENANCE ledger: one row per ISSUE per PR, not per comment.
     --
     -- The unique index is the dedup, and it is here rather than in code on purpose:
@@ -3927,6 +3943,7 @@ function outstandingFileCommentIndexSql(): string {
  * idempotent - this block runs on every start, not just on an upgrade.
  */
 function migrate(d: DatabaseSync): void {
+  addColumn(d, "terminal_launch_warnings", "unread_names", "TEXT");
   addColumn(d, "workflow_versions", "source_snapshot_fingerprint", "TEXT");
   const pending = d.prepare(`SELECT id, graph_json FROM workflow_versions
     WHERE source_snapshot_fingerprint IS NULL AND id > ? ORDER BY id LIMIT 32`);
@@ -18203,6 +18220,23 @@ export function getInspectorPr(key: string, db = openDb()): InspectorPr | null {
     | InspectorPrRow
     | undefined;
   return r ? rowToInspectorPr(r) : null;
+}
+
+export function getInspectorReviewGrant(by: "pr" | "request", key: string): InspectorReviewGrant | null {
+  return (openDb().prepare(
+    `SELECT pr_key AS prKey, request_id AS requestId, expected_head_sha AS expectedHeadSha,
+            additional_reviews AS additionalReviews, reason, granted_at AS grantedAt, granted_by AS grantedBy
+       FROM inspector_review_grants WHERE ${by === "pr" ? "pr_key" : "request_id"} = ?`,
+  ).get(key) as InspectorReviewGrant | undefined) ?? null;
+}
+
+export function insertInspectorReviewGrant(grant: InspectorReviewGrant): void {
+  openDb().prepare(
+    `INSERT INTO inspector_review_grants
+       (pr_key, request_id, expected_head_sha, additional_reviews, reason, granted_at, granted_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(grant.prKey, grant.requestId, grant.expectedHeadSha, grant.additionalReviews,
+    grant.reason, grant.grantedAt, grant.grantedBy);
 }
 
 /**

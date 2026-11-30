@@ -1,9 +1,10 @@
 import type { WorktreeClaimVariableSource } from "@shared/worktrees.ts";
 
-/** The selected values and missing names for a single agent launch. */
+/** The selected values and unresolved names for a single agent launch. */
 export interface NamedAgentEnvironment {
   extraEnv: Record<string, string>;
   missing: string[];
+  unread?: string[];
 }
 
 /** Where a named variable's value may come from, in the order they are consulted. */

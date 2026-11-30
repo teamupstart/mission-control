@@ -642,6 +642,7 @@ export class SdkSupervisor {
           id,
           agent: input.agent,
           missingEnvironment: namedEnvironment?.missing,
+          unreadEnvironment: namedEnvironment?.unread,
           name: input.name,
           cwd: input.cwd,
           permissionMode: input.permissionMode,
@@ -1854,6 +1855,7 @@ export class SdkSupervisor {
           id: row.id,
           agent: row.agent,
           missingEnvironment: namedEnvironment?.missing,
+          unreadEnvironment: namedEnvironment?.unread,
           name: restoredName(row, task?.title ?? null),
           cwd: row.cwd,
           // An idle resume emits a binding but owes no assistant/result frame, so carry the

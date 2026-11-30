@@ -1920,11 +1920,11 @@ test("a transcript that grew is not a repair, even when the capture is reached",
  * error's CLASS, which for a generic `Error` is the word `Error`. Nothing reached the run, and
  * the next tick wrote the same line again - hundreds of times for one run in the field.
  *
- * The reason now lands on the run as an event when it changes (within the first eight failures
- * in a row; later changes are recorded once they repeat or at powers of two); the log line
- * carries the classified code and the bounded, quoted message, and summarizes repeats at
- * powers of two; and below the block threshold the run is left where it was, because the next
- * sweep must still be free to succeed.
+ * The reason now lands on the run as an event when it changes: freely for the first eight
+ * failures in a row, then once a new reason repeats (through the 32nd failure in a row) and
+ * otherwise only at a power of two. The log line carries the classified code and the bounded,
+ * quoted message, and summarizes repeats at powers of two; and below the block threshold the
+ * run is left where it was, because the next sweep must still be free to succeed.
  */
 test("a resumption that throws records its reason once and summarizes repeats", async () => {
   const h = await personaFeedbackRun("resume-throws", "v-resume-throws", "auto");

@@ -52,6 +52,7 @@ export interface TerminalLaunchWorkUnit {
    */
   readonly conversationKey: string | null;
   readonly missingEnvironment?: string[];
+  readonly unreadEnvironment?: string[];
   readonly expectedAt: number;
 }
 
@@ -98,9 +99,12 @@ export function expectTerminalLaunchWorkUnit(
   workUnitId: string | null,
   conversationKey: string | null = null,
   missingEnvironment?: string[],
+  unreadEnvironment?: string[],
 ): TerminalLaunchWorkUnit {
   sweep();
-  const decision: TerminalLaunchWorkUnit = { launchHome, workUnitId, conversationKey, missingEnvironment, expectedAt: Date.now() };
+  const decision: TerminalLaunchWorkUnit = {
+    launchHome, workUnitId, conversationKey, missingEnvironment, unreadEnvironment, expectedAt: Date.now(),
+  };
   pending.push(decision);
   noteSize();
   return decision;

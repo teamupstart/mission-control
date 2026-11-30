@@ -705,6 +705,14 @@ function backlogPlannerCitingIds(prompt) {
 }
 
 function headlessAnswer(prompt) {
+  if (prompt.includes("You are GitHub Inspector") && prompt.includes("E2E_INSPECTOR_GRANT_")) {
+    const fixed = prompt.includes("+E2E_INSPECTOR_GRANT_FIXED");
+    const prior = /- ([a-f0-9]+) - review\.txt:/.exec(prompt)?.[1];
+    return JSON.stringify({ summary: fixed ? "Reviewed the repair" : "Found a placeholder",
+      findings: fixed ? [] : [{ path: "review.txt", line: 1, severity: "major",
+        title: "Replace placeholder", body: "The review file contains a placeholder." }],
+      resolved: fixed && prior ? [prior] : [] });
+  }
   const planner = backlogPlannerCitingIds(prompt);
   if (planner !== null) return planner;
   // Foreman's completion verifier, for a session whose objective carries the marker. Without

@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_WORKFLOW_POLICY } from "../src/shared/workflow.ts";
+import { DEFAULT_WORKFLOW_POLICY, emptyWorkflowCommandView } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-local-inspector-cap-engine-");
@@ -68,13 +68,17 @@ async function waitFor(check: () => boolean, timeoutMs = 10_000): Promise<void> 
   }
 }
 
-async function review(t: TestContext, id: string, model: string) {
+async function review(t: TestContext, id: string, model: string, timing?: {
+  simulatedReviewMs: number;
+  timeoutMs: number | null;
+}) {
   setInspectorConfig({ enabled: true, localReview: true, runner: "claude", model });
   const source = largeSubmission(t);
   const store: Store = seed(id, source.repo);
   const submissionId = `submission-${id}`;
   await capture(store, submissionId, source);
-  const launched: string[] = [];
+  const launched: ProviderLaunch["request"]["execution"][] = [];
+  const wallNow = Date.now;
   const executor = new LocalPersonaWorkloadExecutor({
     materializer: WorkflowRepositoryArtifactService.forRoot(store),
     repositoryMcpBundle: "/fixture/repository-mcp.mjs",
@@ -84,8 +88,11 @@ async function review(t: TestContext, id: string, model: string) {
     providerEnvironment: async () => ({}),
     providers: {
       claude: async (launch: ProviderLaunch) => {
-        launched.push(launch.request.execution.model ?? "");
+        launched.push(launch.request.execution);
         await audit(launch);
+        // Advance wall time to the provider's return so the real executor and supervisor
+        // check the verdict against the deadline without a 15-minute test.
+        if (timing) t.mock.method(Date, "now", () => wallNow() + timing.simulatedReviewMs);
         return { verdict: clean, usage };
       },
       codex: async () => { throw new Error("Local Inspector is configured for Claude"); },
@@ -94,6 +101,9 @@ async function review(t: TestContext, id: string, model: string) {
   const engine = new WorkflowEngine(store, undefined, {
     workflowPolicy: () => ({ ...DEFAULT_WORKFLOW_POLICY, checksEnabled: true, repoAllowlist: [source.repo] }),
     repositoryExecutor: executor,
+    ...(timing && {
+      workflowCommand: (slot) => ({ ...emptyWorkflowCommandView(slot), timeoutMs: timing.timeoutMs }),
+    }),
   });
   t.after(async () => { await engine.stop(); });
   engine.start();
@@ -115,5 +125,20 @@ test("a 1M-window review model reviews the same submission under the 1,000,000-b
   const { attempt, launched } = await review(t, "cap-wide", "claude-sonnet-5");
   assert.equal(attempt?.state, "completed", attempt?.error ?? "");
   assert.match(JSON.stringify(attempt?.output), /"status":"passed"/);
-  assert.equal(launched[0], "claude-sonnet-5", "the engine's selected model is the one the review ran on");
+  assert.equal(launched[0]?.model, "claude-sonnet-5", "the engine's selected model is the one the review ran on");
 });
+
+for (const { id, timeoutMs, state } of [
+  { id: "old-timeout", timeoutMs: 600_000, state: "error" },
+  { id: "default-timeout", timeoutMs: null, state: "completed" },
+] as const) {
+  test(`Local Inspector Sonnet 5.5 xhigh: a simulated 15-minute review is ${state === "error" ? "rejected at the old deadline" : "accepted with the new default"}`, { timeout: 30_000 }, async t => {
+    const model = "claude-sonnet-5-5";
+    const simulatedReviewMs = 15 * 60_000;
+    const { attempt, launched } = await review(t, id, model, { simulatedReviewMs, timeoutMs });
+    assert.deepEqual(launched, [{ provider: "claude", model, effort: "xhigh" }]);
+    assert.equal(attempt?.state, state, attempt?.error ?? "");
+    if (state === "error") assert.match(attempt?.error ?? "", /deadline/);
+    else assert.match(JSON.stringify(attempt?.output), /"status":"passed"/);
+  });
+}

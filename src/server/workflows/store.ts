@@ -8109,11 +8109,18 @@ export class WorkflowStore {
     },
     /** Which threshold fired, recorded on the `resumption_blocked` entry. */
     rule: "identical" | "consecutive",
+    /**
+     * The parked phase the failing attempt observed. A run that has since moved to another
+     * phase, even one still under `waiting_for_session` (a reattachment's
+     * `reattached_resubmit_required`), keeps that newer state.
+     */
+    expectedPhase: string | null,
     now = Date.now(),
   ): WorkflowRun | null {
     return this.mutate(() => {
       const run = this.getRun(runId);
       if (!run || run.status !== "waiting_for_session") return null;
+      if (expectedPhase !== null && run.currentPhase !== expectedPhase) return null;
       const blocked = this.setRunState(
         run.id,
         "blocked",

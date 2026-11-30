@@ -745,6 +745,11 @@ interface ResumptionAttempt {
   prior: WorkflowResumptionFailureStreak | null;
   /** The submission the attempt read before its first await: the one a failure is charged to. */
   attempted: WorkflowSubmission | null;
+  /**
+   * The parked phase the attempt observed. A block is written only while the run is still in
+   * it, so a transition that lands mid-attempt (a reattachment, say) is never overwritten.
+   */
+  observedPhase: string | null;
 }
 
 /** 1, 2, 4, 8, ...: the points at which a repeating failure is logged or sampled. */
@@ -906,6 +911,11 @@ export class WorkflowManager {
    * write per run per tick.
    */
   private readonly resumptionFailures = new Map<string, WorkflowResumptionFailureStreak | null>();
+  /**
+   * Runs whose resumption bookkeeping committed but whose publication threw. The next sweep
+   * publishes them again; nothing about the committed write is repeated.
+   */
+  private readonly resumptionUnpublished = new Set<string>();
   private sessionActionSweepRunning = false;
   private readonly pendingActionContinuations = new Map<string, Promise<void>>();
   /** Immutable trees are reusable; unknown objects retry after a short cooldown. */
@@ -9551,6 +9561,13 @@ export class WorkflowManager {
       for (const runId of this.resumptionFailures.keys()) {
         if (!listed.has(runId)) this.resumptionFailures.delete(runId);
       }
+      // A snapshot, then cleared: a publication that fails again re-adds its run for the NEXT
+      // sweep, and must not be visited a second time in this one.
+      const unpublished = new Set(this.resumptionUnpublished);
+      this.resumptionUnpublished.clear();
+      for (const runId of unpublished) {
+        if (listed.has(runId)) this.publishRunContained(runId);
+      }
       for (const run of runs) {
         const binding = this.store.getBinding(run.bindingId);
         if (binding && transferForNote(binding.noteKey)) continue;
@@ -9612,6 +9629,25 @@ export class WorkflowManager {
   }
 
   /**
+   * Publish a run whose resumption state has already been written, without letting a failed
+   * publication abort the sweep or undo what was committed. A failure is logged and retried on
+   * the next sweep.
+   */
+  private publishRunContained(runId: string): void {
+    try {
+      this.publishRun(runId);
+    } catch (publishError) {
+      this.resumptionUnpublished.add(runId);
+      workflowLog("error", {
+        event: "resumption_publish_failed",
+        run: runId,
+        error: workflowErrorCode(publishError),
+        message: resumptionFailureMessage(publishError),
+      });
+    }
+  }
+
+  /**
    * The run's streak as this process knows it, read through the cache. See `resumptionFailures`.
    *
    * A stored streak marked `pending` is read as NO streak. `armResumptionAttempt` marks it
@@ -9650,9 +9686,10 @@ export class WorkflowManager {
       // failure is charged to the submission it was attempting - not to one a resubmission
       // created while it ran.
       const attempted = this.store.latestSubmission(runId);
+      const observedPhase = this.store.getRun(runId)?.currentPhase ?? null;
       const prior = this.resumptionFailureStreak(runId);
       if (prior !== null) this.store.setResumptionFailureStreak(runId, { ...prior, pending: true });
-      return { prior, attempted };
+      return { prior, attempted, observedPhase };
     } catch (armError) {
       workflowLog("error", {
         event: "resumption_attempt_unarmed",
@@ -9827,7 +9864,7 @@ export class WorkflowManager {
             error: message,
             fingerprint,
           }, now);
-          this.publishRun(run.id);
+          this.publishRunContained(run.id);
         }
       } catch (recordError) {
         // Recording the reason must never turn one failed run into a failed sweep.
@@ -9853,9 +9890,11 @@ export class WorkflowManager {
     }
     if (kind !== "resumption_failed") return;
     if (count >= RESUMPTION_FAILURE_BLOCK_AFTER) {
-      this.blockFailedResumption(runId, submission, code, message, count, "identical", now);
+      this.blockFailedResumption(runId, submission, attempt.observedPhase, code, message, count, "identical", now);
     } else if (consecutive >= RESUMPTION_FAILURE_BLOCK_AFTER_ANY) {
-      this.blockFailedResumption(runId, submission, code, message, consecutive, "consecutive", now);
+      this.blockFailedResumption(
+        runId, submission, attempt.observedPhase, code, message, consecutive, "consecutive", now,
+      );
     }
   }
 
@@ -9877,6 +9916,8 @@ export class WorkflowManager {
     runId: string,
     /** The submission the failures were charged to, as `recordResumptionFailure` read it. */
     submission: WorkflowSubmission | null,
+    /** The parked phase the failing attempt observed; see `ResumptionAttempt.observedPhase`. */
+    observedPhase: string | null,
     code: string,
     message: string,
     attempts: number,
@@ -9892,7 +9933,7 @@ export class WorkflowManager {
         attempts,
         code,
         error: message,
-      }, rule, now);
+      }, rule, observedPhase, now);
     } catch (blockError) {
       workflowLog("error", {
         event: "resumption_block_failed",
@@ -9905,7 +9946,6 @@ export class WorkflowManager {
     if (!blocked) return;
     // `blockForResumptionFailure` cleared the stored streak in the block's own transaction.
     this.resumptionFailures.set(runId, null);
-    this.publishRun(runId);
     workflowLog("error", {
       event: "resumption_blocked",
       run: runId,
@@ -9915,6 +9955,9 @@ export class WorkflowManager {
       attempt: attempts,
       state: rule,
     });
+    // After the log, and contained: the block is committed, so a publication that fails is
+    // retried on the next sweep rather than aborting this one or writing the block again.
+    this.publishRunContained(runId);
   }
 
   private async resumeEvidenceReadiness(runId: string, now: number): Promise<void> {
@@ -10124,23 +10167,33 @@ export class WorkflowManager {
     reason: WorkflowResumptionWithheldReason,
     now: number,
   ): void {
-    // The IMMEDIATELY PRECEDING withheld entry, not any matching one. See above: a match
-    // further back is a reason this round has already left, and skipping the write because of
-    // it would leave that older reason standing as the newest thing the header can read.
-    const priorWithheld = this.store.listEvents(run.id)
-      .filter((event) => event.kind === "resumption_withheld")
-      .at(-1);
-    const payload = priorWithheld?.payload;
-    if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-      const sameSubmission = (payload.submissionId ?? null) === (submission?.id ?? null);
-      if (sameSubmission && payload.reason === reason) return;
+    // An audit entry that cannot be written is logged and contained. Letting it throw would
+    // make the resumption attempt look failed, so a session that is merely busy would count
+    // toward the resumption-failure block, and the probe that would find it idle never runs.
+    try {
+      // The IMMEDIATELY PRECEDING withheld entry, not any matching one. See above: a match
+      // further back is a reason this round has already left, and skipping the write because
+      // of it would leave that older reason standing as the newest thing the header can read.
+      const payload = this.store.latestEvent(run.id, "resumption_withheld")?.payload;
+      if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+        const sameSubmission = (payload.submissionId ?? null) === (submission?.id ?? null);
+        if (sameSubmission && payload.reason === reason) return;
+      }
+      this.store.appendEvent(run.id, "resumption_withheld", {
+        submissionId: submission?.id ?? null,
+        round: submission?.round ?? null,
+        reason,
+      }, now);
+    } catch (auditError) {
+      workflowLog("error", {
+        event: "resumption_withheld_unrecorded",
+        run: run.id,
+        error: workflowErrorCode(auditError),
+        message: resumptionFailureMessage(auditError),
+      });
+      return;
     }
-    this.store.appendEvent(run.id, "resumption_withheld", {
-      submissionId: submission?.id ?? null,
-      round: submission?.round ?? null,
-      reason,
-    }, now);
-    this.publishRun(run.id);
+    this.publishRunContained(run.id);
   }
 
   /**

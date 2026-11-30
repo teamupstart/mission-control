@@ -2250,7 +2250,7 @@ test("a run that left waiting_for_session before the block is written is not blo
   h.store.setRunState(h.runId, "blocked", "capture_interrupted", { error: "interrupted by restart" });
   const moved = h.store.getRun(h.runId)!;
 
-  assert.equal(h.store.blockForResumptionFailure(h.runId, reason, "identical"), null);
+  assert.equal(h.store.blockForResumptionFailure(h.runId, reason, "identical", null), null);
   const after = h.store.getRun(h.runId)!;
   assert.equal(after.status, "blocked");
   assert.equal(after.currentPhase, "capture_interrupted", "the stale block overwrote the newer state");
@@ -2258,7 +2258,7 @@ test("a run that left waiting_for_session before the block is written is not blo
   assert.equal(h.store.listEvents(h.runId).some((event) => event.kind === "resumption_blocked"), false);
 
   // A run that no longer exists at all is refused the same way, writing nothing.
-  assert.equal(h.store.blockForResumptionFailure("no-such-run", reason, "identical"), null);
+  assert.equal(h.store.blockForResumptionFailure("no-such-run", reason, "identical", null), null);
   assert.equal(h.store.listEvents("no-such-run").length, 0);
   await h.manager.stop();
 });
@@ -2510,6 +2510,8 @@ test("an evidence-readiness streak is kept apart from the parked-run count and c
   const parked = h.store.resumptionFailureStreak(h.runId);
   assert.equal(parked?.kind, "resumption_failed");
   assert.equal(parked?.count, 1);
+  // Both counts restart with the branch: the any-reason count is not carried over either.
+  assert.equal(parked?.consecutive, 1);
   h.duringProbe.fn = null;
   await h.manager.stop();
 });
@@ -2823,5 +2825,88 @@ test("a failed metadata read while recording a failure is logged and does not ab
   assert.ok(lines.some((line) => line.includes(`event=resumption_failed run=${h.runId}`)
     && line.includes('message="boom: the repository could not be read"')), lines.join("\n"));
   assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session");
+  await h.manager.stop();
+});
+
+test("a withheld entry that cannot be written does not count as a failed resumption", async () => {
+  const h = await personaFeedbackRun("withheld-audit-fails", "v-withheld-audit-fails", "auto");
+  // The session is still working (no Stop yet), so every sweep withholds with session_busy.
+  const restore = failAppendFor(h, "resumption_withheld");
+  const lines = await capturingErrors(async () => {
+    for (let tick = 0; tick < 10; tick++) await h.manager.sweepResumptions(SETTLED());
+  });
+  restore();
+  assert.ok(lines.some((line) => line.includes(`event=resumption_withheld_unrecorded run=${h.runId}`)), lines.join("\n"));
+  assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session", "audit failures blocked a busy session's run");
+  assert.equal(h.store.listEvents(h.runId).some((event) => event.kind === "resumption_failed"), false);
+  assert.equal(h.store.resumptionFailureStreak(h.runId), null);
+  // The session settles with new work: the run resumes as it always would.
+  h.head.sha = "head-2";
+  reportIdle(h, "withheld-audit-fails", h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(h.runId).length, 2, "the run did not resume once the session was idle");
+  await h.manager.stop();
+});
+
+test("a reattachment that lands during the eighth failing attempt survives the block", async () => {
+  const h = await personaFeedbackRun("reattach-race", "v-reattach-race", "auto");
+  h.head.sha = "head-2";
+  reportIdle(h, "reattach-race", h.agentSessionId, h.paneId);
+  let probes = 0;
+  h.duringProbe.fn = () => {
+    probes += 1;
+    // The eighth attempt is in flight when the run is reattached: still waiting_for_session,
+    // but in a phase the attempt never saw.
+    if (probes === 8) {
+      h.store.setRunState(h.runId, "waiting_for_session", "reattached_resubmit_required", {
+        priorNoteKey: h.agentSessionId,
+        noteKey: `${h.agentSessionId}-new`,
+      });
+    }
+    throw new Error("boom: the repository could not be read");
+  };
+  await capturingErrors(async () => {
+    for (let tick = 0; tick < 8; tick++) await h.manager.sweepResumptions(SETTLED());
+  });
+  h.duringProbe.fn = null;
+  assert.equal(probes, 8);
+  const run = h.store.getRun(h.runId)!;
+  assert.equal(run.status, "waiting_for_session");
+  assert.equal(run.currentPhase, "reattached_resubmit_required", "the block overwrote the reattachment");
+  assert.equal(h.store.listEvents(h.runId).some((event) => event.kind === "resumption_blocked"), false);
+  await h.manager.stop();
+});
+
+test("a publication that fails after the block commits is retried without blocking again", async () => {
+  const h = await personaFeedbackRun("publish-fails", "v-publish-fails", "auto");
+  h.head.sha = "head-2";
+  reportIdle(h, "publish-fails", h.agentSessionId, h.paneId);
+  h.duringProbe.fn = () => { throw new Error("boom: the repository could not be read"); };
+  await capturingErrors(async () => {
+    for (let tick = 0; tick < 7; tick++) await h.manager.sweepResumptions(SETTLED());
+  });
+  h.duringProbe.fn = null;
+  const manager = h.manager as unknown as { publishRun: (runId: string) => void };
+  const realPublish = manager.publishRun.bind(h.manager);
+  const published: string[] = [];
+  let failing = true;
+  manager.publishRun = (runId: string) => {
+    if (failing && runId === h.runId) throw new Error("summary read failed");
+    published.push(runId);
+    realPublish(runId);
+  };
+  h.duringProbe.fn = () => { throw new Error("boom: the repository could not be read"); };
+  const lines = await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
+  h.duringProbe.fn = null;
+  assert.equal(h.store.getRun(h.runId)?.status, "blocked");
+  assert.ok(lines.some((line) => line.includes(`event=resumption_blocked run=${h.runId}`)), "the block was not logged");
+  assert.ok(lines.some((line) => line.includes(`event=resumption_publish_failed run=${h.runId}`)
+    && line.includes('message="summary read failed"')), lines.join("\n"));
+  // The next sweep publishes the blocked run again, and writes no second block.
+  failing = false;
+  await h.manager.sweepResumptions(SETTLED());
+  assert.ok(published.includes(h.runId), "the failed publication was not retried");
+  assert.equal(h.store.listEvents(h.runId).filter((event) => event.kind === "resumption_blocked").length, 1);
+  delete (h.manager as unknown as { publishRun?: unknown }).publishRun;
   await h.manager.stop();
 });

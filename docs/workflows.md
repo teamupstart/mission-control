@@ -2509,19 +2509,24 @@ path), or whose reasons change in pairs, adds a bounded number of entries rather
 sweep, even on the evidence-readiness branch, which never blocks.
 
 What happens next depends on which attempt failed. For a **parked run** (`waiting_for_session`),
-the sweep keeps retrying, so a transient failure clears by itself, but not indefinitely. It blocks
-the run after eight consecutive *identical* failures (about two minutes at the 15-second sweep),
-or after 32 consecutive failures of *any* reason (about eight minutes), so a persistent failure
-whose message varies (a timestamp, a PID, a temp path) is caught too. Both counts are kept on the
-run row, so a daemon restart does not start them over, and both reset when an attempt stops
-failing; the identical count also restarts when the reason changes. The block puts the run in
-`resumption_failed`, carrying the latest reason, and records a `resumption_blocked` entry naming
-the rule that fired (`identical` or `consecutive`). The runs rail reads **automatic resumption
-failed**, and the next round is the operator's to start from the run page, exactly as it would
-have been from the parked state. Any GitHub Inspector gate the parked run held is kept. An
-**evidence-readiness** failure is never blocked by either count: the run is already in a state
-its readiness handoff owns, so the sweep keeps retrying it on every pass, with the reason on the
-Timeline and the repeats summarized in the log.
+the sweep keeps retrying, so a transient failure clears by itself, but not indefinitely. It
+blocks the run after eight consecutive *identical* failures (about two minutes at the 15-second
+sweep), or after 32 consecutive failures of *any* reason (about eight minutes), so a persistent
+failure whose message varies (a timestamp, a PID, a temp path) is caught too. Both counts are
+kept on the run row, so a recorded count survives a daemon restart; an attempt the restart
+interrupted, whose outcome is unknown, starts the count over instead. Both reset when an attempt
+stops failing; the identical count also restarts when the reason changes. A failure from an
+attempt whose round was superseded while it ran is not counted, and the block is written only
+while the run is still in the parked phase that attempt saw, so a reattachment that lands
+meanwhile stays in place. The block puts the run in `resumption_failed`, carrying the latest
+reason, and records a `resumption_blocked` entry naming the rule that fired (`identical` or
+`consecutive`). The runs rail reads **automatic resumption failed**, and the next round is the
+operator's to start from the run page, exactly as it would have been from the parked state. Any
+GitHub Inspector gate the parked run held is kept. An **evidence-readiness** failure is never
+blocked by either count: the run is already in a state its readiness handoff owns, so it stays
+eligible for automatic retry without a count-based block, with the reason on the Timeline and
+the repeats summarized in the log. A pass on which the daemon cannot mark the previous count
+pending logs `resumption_attempt_unarmed` and skips that run until the next pass.
 
 The daemon log line carries the classified code in `error` and the message in a
 quoted `message` field, bounded to 200 characters. It logs the first failure with `attempt=1` and

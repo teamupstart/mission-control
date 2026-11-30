@@ -105,11 +105,15 @@ export async function runWithProviderEvents<P>(
   let finalResponse = "";
   let usage: Record<string, unknown> | null = null;
   let completed = false;
+  let lastDiagnostic: ProviderFailure | undefined;
   for await (const event of events) {
     if (event.type === "turn.failed" && "error" in event) throw new ProviderFailure(event.error.message);
     // A repository workload can retry its transport inside the same provider session.
     // Its result is authoritative only at turn.completed or turn.failed.
-    if (diagnostics === "fail" && event.type === "error" && "message" in event) throw new Error(event.message);
+    if (event.type === "error" && "message" in event) {
+      if (diagnostics === "fail") throw new Error(event.message);
+      lastDiagnostic = new ProviderFailure(event.message);
+    }
     if (event.type === "item.completed" && "item" in event && event.item.type === "agent_message") {
       finalResponse = event.item.text ?? "";
     }
@@ -118,7 +122,7 @@ export async function runWithProviderEvents<P>(
       if ("usage" in event) usage = event.usage;
     }
   }
-  if (!completed) throw new Error("codex sdk stream ended before turn.completed");
+  if (!completed) throw lastDiagnostic ?? new Error("codex sdk stream ended before turn.completed");
   return { finalResponse, usage };
 }
 

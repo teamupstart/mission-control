@@ -1,5 +1,6 @@
+import { scrubSecrets } from "../util/scrub-secrets.ts";
 /** A failure emitted by a provider, rather than by the local runner or its timeout. */
-export type ProviderFailureKind = "retryable" | "token_exhausted";
+export type ProviderFailureKind = "retryable" | "token_exhausted" | "authentication";
 
 const TOKEN_EXHAUSTION_CODES = new Set([
   "budget_exhausted",
@@ -37,15 +38,21 @@ export function isProviderCapacityMessage(message: string): boolean {
   return /\b(?:at capacity|overloaded(?:_error)?|repeated 529|529 overloaded|experiencing high load|temporarily limiting requests)\b/i.test(message);
 }
 
+function classifyProviderFailure(message: string, code?: string | null): ProviderFailureKind {
+  if (/\b(?:not logged in|401 unauthorized|invalid api key|invalid_api_key|authentication_error|missing bearer or basic authentication)\b/i.test(message))
+    return "authentication";
+  return isTokenExhaustion(message, code) ? "token_exhausted" : "retryable";
+}
+
 export class ProviderFailure extends Error {
   readonly kind: ProviderFailureKind;
 
   constructor(message: string, code?: string | null, kind?: ProviderFailureKind) {
-    const normalized = message.replace(/\s+/g, " ").trim();
+    const normalized = scrubSecrets(message.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")).replace(/\s+/g, " ").trim();
     const bounded = normalized.slice(0, 300) || "Provider returned an error";
     super(bounded);
     this.name = "ProviderFailure";
-    this.kind = kind ?? (isTokenExhaustion(normalized, code) ? "token_exhausted" : "retryable");
+    this.kind = kind ?? classifyProviderFailure(message, code);
   }
 }
 
@@ -53,12 +60,14 @@ export class ProviderFailure extends Error {
 export function claudeProviderFailure(frame: Record<string, unknown>): ProviderFailure | null {
   if (frame.type !== "result" || frame.is_error !== true) return null;
   const reason = typeof frame.terminal_reason === "string" ? frame.terminal_reason : "";
+  const result = typeof frame.result === "string" ? frame.result : "";
   const errors = Array.isArray(frame.errors)
     ? frame.errors.filter((value): value is string => typeof value === "string").join("; ")
     : "";
   if (!["api_error", "model_error", "blocking_limit", "rapid_refill_breaker", "prompt_too_long", "budget_exhausted"].includes(reason)) return null;
   const subtype = typeof frame.subtype === "string" ? frame.subtype : "error";
-  return new ProviderFailure(`Claude ${subtype} (${reason})${errors ? `: ${errors}` : ""}`, reason);
+  const detail = [...new Set([result, errors].filter(Boolean))].join("; ");
+  return new ProviderFailure(`Claude ${subtype} (${reason})${detail ? `: ${detail}` : ""}`, reason);
 }
 
 export function providerFailureKind(error: unknown): ProviderFailureKind | null {

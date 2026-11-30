@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { AGENT_ENVIRONMENT_FLAG } from "@shared/feature-flag-registry.ts";
 import { AgentEnvironmentConfigSchema } from "@shared/protocol.ts";
@@ -9,6 +10,16 @@ import { probeLoginShellPath } from "./executables/locator.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { resolveNamedVariable, type NamedAgentEnvironment } from "./executables/named-variable.ts";
 import { rememberTerminalLaunchWarning } from "./terminal-launch-warnings.ts";
+
+const LOGIN_SHELL_RETRY_DELAY_MS = 250;
+
+// One saved selection, at most 32 values, scoped to the daemon process and login shell.
+let shellCache: {
+  key: string;
+  values: Record<string, string>;
+  nextRead: number;
+  lastSuccess: Record<string, number>;
+} | undefined;
 
 function configuredNames(): string[] {
   const entry = APP_CONFIG_ENTRIES.agentEnvironment;
@@ -28,24 +39,57 @@ export function saveAgentEnvironment(names: string[], expectedRevision?: string)
   }
   const config = AgentEnvironmentConfigSchema.parse({ names });
   setAppConfig(APP_CONFIG_ENTRIES.agentEnvironment, config);
+  if (shellCache?.key !== shellCacheKey(config.names)) shellCache = undefined;
   return { ok: true, selection: selection(config.names) };
 }
 
-/** A fresh, bounded probe. Secret values never enter the executable locator's cached snapshot. */
+function shellCacheKey(names: string[]): string {
+  return JSON.stringify([process.env.SHELL, names]);
+}
+
+async function readLoginShellVariables(env: NodeJS.ProcessEnv, names: string[]): Promise<Record<string, string> | undefined> {
+  const attempts = 2;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const shell = await probeLoginShellPath(env, undefined, names);
+    if (shell.variables) return shell.variables;
+    const reason = shell.problem ?? "login shell failed";
+    const detail = shell.failureDetail ? ` (${shell.failureDetail})` : "";
+    console.warn(`[agent-environment] Login shell read attempt ${attempt}/${attempts}: ${reason}${detail}`);
+    if (attempt < attempts) await delay(LOGIN_SHELL_RETRY_DELAY_MS);
+  }
+  return undefined;
+}
+
+/** Read afresh and use the last successful values only if both attempts fail. */
 async function resolveEnvironment(names: string[]) {
-  const absent = names.filter((name) => !process.env[name]);
-  const shell = absent.length ? await probeLoginShellPath(process.env, undefined, absent) : null;
-  const sources = { daemonEnv: process.env, loginShell: shell?.variables ?? {}, daemonToken: readToken() };
+  const key = shellCacheKey(names);
+  if (shellCache?.key !== key) shellCache = { key, values: {}, nextRead: 0, lastSuccess: {} };
+  const cache = shellCache;
+  const read = ++cache.nextRead;
+  const daemonEnv = { ...process.env };
+  const absent = new Set(names.filter((name) => !daemonEnv[name]));
+  const shell = absent.size ? await readLoginShellVariables(daemonEnv, [...absent]) : {};
+  const sources = { daemonEnv, loginShell: shell ?? cache.values, daemonToken: readToken() };
   const variables: WorktreeClaimVariableView[] = [];
   const extraEnv: Record<string, string> = {};
   const missing: string[] = [];
+  const unread: string[] = [];
   for (const name of names) {
     const resolved = resolveNamedVariable(name, sources);
     variables.push({ name, present: !!resolved, source: resolved?.source ?? null });
     if (resolved) extraEnv[name] = resolved.value;
+    else if (!shell && absent.has(name)) unread.push(name);
     else missing.push(name);
+
+    // A successful probe can refresh only the names it checked. Compare reads per name
+    // so overlapping probes cannot overwrite newer values or revive a confirmed unset.
+    if (shell && absent.has(name) && read > (cache.lastSuccess[name] ?? 0)) {
+      cache.lastSuccess[name] = read;
+      if (resolved) cache.values[name] = resolved.value;
+      else delete cache.values[name];
+    }
   }
-  return { variables, extraEnv, missing };
+  return { variables, extraEnv, missing, unread };
 }
 
 export async function agentEnvironmentPresence(saved = selection(configuredNames())) {
@@ -56,14 +100,14 @@ export async function agentEnvironmentPresence(saved = selection(configuredNames
 
 export async function launchAgentEnvironment(resident = false): Promise<NamedAgentEnvironment | undefined> {
   if (resident || !featureEnabled(AGENT_ENVIRONMENT_FLAG)) return undefined;
-  const { variables, extraEnv, missing } = await resolveEnvironment(configuredNames());
-  return variables.length ? { extraEnv, missing } : undefined;
+  const { variables, extraEnv, missing, unread } = await resolveEnvironment(configuredNames());
+  return variables.length ? { extraEnv, missing, ...(unread.length ? { unread } : {}) } : undefined;
 }
 
 export async function terminalLaunchEnvironment(launchHome: string, resident: boolean) {
   const named = await launchAgentEnvironment(resident);
-  if (named?.missing.length) {
-    try { rememberTerminalLaunchWarning(launchHome, named.missing); }
+  if (named && (named.missing.length || named.unread?.length)) {
+    try { rememberTerminalLaunchWarning(launchHome, named.missing, named.unread); }
     catch { console.warn("[agent-environment] Could not persist the terminal launch warning for rediscovery"); }
   }
   return named;

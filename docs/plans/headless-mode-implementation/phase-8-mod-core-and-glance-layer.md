@@ -10,7 +10,7 @@ Source: `plan.md` (section 0), `phased-plan.md`. Common rules: `phased-plan.md` 
 
 **4. Steps.** Read spec 7.10, 7.12, 7.21 and the design review. Build the adapter as a thin layer over pure functions: flag follow, `modApi` check before anything registers, daemon-down message, poll, toast for new items only, band and status only while something needs the person, pane open at start.
 
-**4a. Reason line (plan revision 19, section 0.9).** When the mod is installed but cannot do its job it draws one line above the prompt through the same `AbovePrompt` hook (`ModHost.hint`; copy from `bannerReasonLine` in `src/shared/home-dispatch-banner.ts`): the daemon is not running, or headless mode is off. It is drawn once, cleared by the next successful tick, and never drawn when the daemon answered but declined the launcher. A version mismatch keeps the banner's own line.
+**4a. Reason line.** The mod's reason line above the prompt (daemon unreachable, headless mode off, launcher failure) is specified once, in `plan.md` section 0.9; this phase implements it in `core.ts` and the `AbovePrompt` render in `register.ts`, and nothing here restates the contract.
 
 **5. Tests.** `node:test` with the fake host and fake daemon: flag off shows only the one reason line (no banner, band, status, pane or toast) and clears it when the flag returns, daemon down draws its reason line once per outage, pane opened once at start, toasts for new items only, band and status only while something needs you, banner text, inert on mismatch, `paneOpen` and `paneClose` under the fake host. Run `claude plugin test` locally and attach the output to the pull request.
 

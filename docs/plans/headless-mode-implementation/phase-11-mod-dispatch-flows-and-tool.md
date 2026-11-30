@@ -16,4 +16,4 @@ Source: `plan.md` (section 0), `phased-plan.md`. Common rules: `phased-plan.md` 
 
 **7. Handoff.** P14's loop proof starts a task through these flows.
 
-**Launcher failure (plan revision 19, section 0.9).** A launcher flow that throws logs to the debug channel and also draws one line above the prompt pointing to `/mission-dispatch` (`reportLauncherFailure`). Outcomes where the daemon declined to offer the launcher stay silent.
+**Launcher failure.** A launcher flow that throws is reported through `reportLauncherFailure`; the line it draws and the outcomes that stay silent are specified in `plan.md` section 0.9.

@@ -40,9 +40,13 @@ main thread and take one snapshot of its JavaScript stack; within that cooldown 
 counts the stall. With the worker not running, no capture is attempted at all, and the main thread
 notices the stall afterwards from timer drift. The snapshot pauses the main thread, typically for a
 millisecond or two. If the inspector does not confirm the resume within 10 seconds, the watchdog
-disconnects its session, which releases the thread. Every line the daemon writes to `daemon.log`
-starts with an ISO-8601 UTC timestamp, the same format as the Electron main process's own lines, so
-a gap in the log is a gap in time you can measure. Look in `daemon.log` for:
+disconnects its session, which releases the thread. The watchdog resumes only pauses it requested:
+a breakpoint or exception pause is never taken as its own. While the daemon has an inspector server
+open, as when started with `--inspect`, another debugger's explicit pause would look the same as
+the watchdog's, so the snapshot is skipped and the capture rests on the profile. Every line the
+daemon writes to `daemon.log` starts with an ISO-8601 UTC timestamp, the same format as the
+Electron main process's own lines, so a gap in the log is a gap in time you can measure. Look in
+`daemon.log` for:
 
 ```text
 2026-11-29T13:50:14.700Z [watchdog] event_loop_blocking ms=5003 since=2026-11-29T13:50:09.697Z capture=started report=/Users/me/.mission-control/diagnostics/loop-stalls/loop-stall-2026-11-29T13-50-09-697Z-4242.json

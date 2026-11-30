@@ -91,6 +91,12 @@ export interface LoopWatchdogWorkerData {
    * the daemon.
    */
   workerFault?: { kind: "error" | "exit"; afterMs: number };
+  /**
+   * The daemon has an inspector server open (`inspector.url()`), so another debugger can attach,
+   * and its explicit pauses would be indistinguishable from the snapshot's. The snapshot is then
+   * skipped, and the capture rests on the profile.
+   */
+  debuggerAttachable?: boolean;
 }
 
 /**
@@ -195,6 +201,20 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 
 interface PausedParams {
   callFrames: Array<{ functionName: string; location: { scriptId: string; lineNumber: number; columnNumber?: number } }>;
+  /** `other` for an explicit `Debugger.pause`; `exception`, `assert` and the like otherwise. */
+  reason?: string;
+  /** Set when a breakpoint caused the pause. */
+  hitBreakpoints?: string[];
+}
+
+/**
+ * Whether a pause can be one this watchdog requested. `Debugger.pause` pauses with reason `other`
+ * and no breakpoint; a breakpoint, an exception or an assertion is always someone else's. An
+ * explicit pause from another client looks the same as ours, which is why the snapshot is skipped
+ * while another debugger can attach (`debuggerAttachable`).
+ */
+export function couldBeRequestedPause(params: { reason?: string; hitBreakpoints?: string[] }): boolean {
+  return params.reason === "other" && (params.hitBreakpoints?.length ?? 0) === 0;
 }
 
 /** The part of `inspector.Session` the sampler uses, so a test can stand in for the main isolate. */
@@ -239,10 +259,14 @@ export class MainThreadSampler {
       this.scripts.set(scriptId, url);
     });
     this.session.on("Debugger.paused", (event) => {
+      const params = event.params as PausedParams;
+      // A breakpoint, exception or assertion pause belongs to whoever set it up: never take it as
+      // ours, never resume it. A waiting snapshot keeps waiting; its own pause lands after it.
+      if (!couldBeRequestedPause(params)) return;
       const waiter = this.waiter;
       this.waiter = null;
       if (waiter) {
-        waiter(event.params as PausedParams);
+        waiter(params);
       } else if (this.abandonedPauses > 0) {
         // A pause this watchdog asked for and then stopped waiting for - its snapshot gave up on
         // the request or on the pause itself - must never leave the main thread stopped.
@@ -302,13 +326,19 @@ export class MainThreadSampler {
       this.waiter = (params) => { landed = true; resolve(params); };
     });
     let params: PausedParams;
+    // A request the inspector answered with an error will never pause anything, so it is not owed
+    // a resume; one that timed out, or was accepted but never landed, still may.
+    let rejected = false;
     try {
-      await withTimeout(this.post("Debugger.pause"), this.protocolTimeoutMs, "Debugger.pause");
+      await withTimeout(this.post("Debugger.pause").catch((error: unknown) => {
+        rejected = true;
+        throw error;
+      }), this.protocolTimeoutMs, "Debugger.pause");
       params = await withTimeout(paused, this.pauseTimeoutMs, "the main thread pausing");
     } catch (error) {
       // Whichever step gave up, nobody waits for this pause any more: a late one is resumed.
       this.waiter = null;
-      if (!landed) this.abandonedPauses += 1;
+      if (!landed && !rejected) this.abandonedPauses += 1;
       // The pause can land before its own request answers, and that request can then still fail
       // or time out. The main thread is stopped by then and cannot end the stall by itself, so it
       // is resumed here, or the session disconnected if even that fails.
@@ -406,6 +436,7 @@ class StallEpisode {
   private readonly heartbeat: BigInt64Array;
   private readonly beatAtStart: bigint;
   private readonly maxProfileMs: number;
+  private readonly debuggerAttachable: boolean;
   /** The most bytes a profile may take, so that after pruning one capture fits the retention budget. */
   private readonly profileBudgetBytes: number;
   private readonly reportDir: string;
@@ -429,6 +460,7 @@ class StallEpisode {
   constructor(data: LoopWatchdogWorkerData, heartbeat: BigInt64Array, beatAtStart: bigint,
     startedAt: number, blockedMs: number, capture: boolean) {
     this.heartbeat = heartbeat;
+    this.debuggerAttachable = data.debuggerAttachable === true;
     this.beatAtStart = beatAtStart;
     this.maxProfileMs = data.maxProfileMs;
     this.profileBudgetBytes = Math.max(0, data.reportsMaxBytes - LOOP_STALL_REPORT_HEADROOM_BYTES);
@@ -499,6 +531,10 @@ class StallEpisode {
   }
 
   private async snapshot(sampler: MainThreadSampler, blockedMs: number): Promise<void> {
+    if (this.debuggerAttachable) {
+      this.noteError("snapshot: skipped, because an inspector server is open and another debugger's pause would look like the watchdog's");
+      return;
+    }
     try {
       const { frames, pauseLatencyMs, beatAtPause, releaseError } = await sampler.snapshot(() => Atomics.load(this.heartbeat, 0));
       if (releaseError) this.noteError(`snapshot: ${releaseError}`);

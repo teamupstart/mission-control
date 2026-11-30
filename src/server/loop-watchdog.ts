@@ -25,6 +25,7 @@
  */
 import { monitorEventLoopDelay, performance, type IntervalHistogram } from "node:perf_hooks";
 import { mkdirSync } from "node:fs";
+import { url as inspectorUrl } from "node:inspector";
 import { Worker } from "node:worker_threads";
 import { STDOUT_LINE_STATE } from "./log-timestamps.ts";
 import type {
@@ -81,6 +82,8 @@ export interface LoopWatchdogOptions {
   summaryEveryMs?: number;
   /** Test seam: one of the worker's inspector steps fails. */
   inspectorFaultForTest?: InspectorFault;
+  /** Test seam: whether another debugger can attach; the daemon reads `inspector.url()`. */
+  debuggerAttachableForTest?: boolean;
   /** Test seam: the running worker throws or exits after this long. */
   workerFaultForTest?: { kind: "error" | "exit"; afterMs: number };
 }
@@ -202,6 +205,8 @@ export function startLoopWatchdog(options: LoopWatchdogOptions): LoopWatchdog {
       stdoutLineState: STDOUT_LINE_STATE,
       inspectorFault: options.inspectorFaultForTest,
       workerFault: options.workerFaultForTest,
+      // Read on the main thread, which owns the inspector server; a worker cannot see it.
+      debuggerAttachable: options.debuggerAttachableForTest ?? inspectorUrl() !== undefined,
     };
     // The same module-relative URL resolves beside `src/server/loop-watchdog.ts` in development
     // and beside the `dist/server/index.mjs` bundle in a build. `execArgv: []` keeps the

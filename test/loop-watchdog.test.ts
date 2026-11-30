@@ -617,7 +617,9 @@ function fakeSession(answer: (method: string) => "ok" | "never" | "error") {
     },
     disconnect() { state.disconnected = true; },
   };
-  const pause = () => listeners.get("Debugger.paused")!({ params: { callFrames: [] } });
+  // An explicit pause by default, the kind `Debugger.pause` causes; a test passes others.
+  const pause = (params: { reason?: string; hitBreakpoints?: string[] } = { reason: "other" }) =>
+    listeners.get("Debugger.paused")!({ params: { callFrames: [], ...params } });
   return { session, posted, pause, state };
 }
 
@@ -1151,10 +1153,75 @@ test("a pause that belongs to another debugger is never resumed by the watchdog"
   const sampler = new MainThreadSampler(null, { session: fake.session, protocolTimeoutMs: 50, pauseTimeoutMs: 50 });
   await sampler.open();
   // A developer's debugger is stopped at a breakpoint; enabling the Debugger domain reports it.
+  fake.pause({ reason: "other", hitBreakpoints: ["1:10:0:app.js"] });
+  // And one with no request of ours outstanding, of the explicit kind.
   fake.pause();
   await settleMicrotasks();
   assert.equal(fake.posted.includes("Debugger.resume"), false, "theirs to resume");
   assert.equal(fake.state.disconnected, false);
+});
+
+test("a breakpoint pause during a waiting snapshot is neither taken nor resumed; the snapshot's own pause still lands", async () => {
+  const fake = fakeSession(() => "ok");
+  const sampler = new MainThreadSampler(null, { session: fake.session, protocolTimeoutMs: 1_000, pauseTimeoutMs: 1_000 });
+  await sampler.open();
+  const snapshot = sampler.snapshot(() => 0n);
+  await settleMicrotasks();
+  // Another debugger's breakpoint and exception pauses arrive while the snapshot waits.
+  fake.pause({ reason: "other", hitBreakpoints: ["1:10:0:app.js"] });
+  fake.pause({ reason: "exception" });
+  await settleMicrotasks();
+  assert.equal(fake.posted.includes("Debugger.resume"), false, "not taken as the snapshot's, not resumed");
+  // Once they resume, the watchdog's own explicit pause lands and satisfies the snapshot.
+  fake.pause();
+  const result = await snapshot;
+  assert.equal(result.releaseError, null);
+  assert.equal(fake.posted.filter((m) => m === "Debugger.resume").length, 1, "only its own pause was resumed");
+});
+
+test("a pause request the inspector rejected is owed nothing: a later explicit pause is left alone", async () => {
+  const fake = fakeSession((method) => (method === "Debugger.pause" ? "error" : "ok"));
+  const sampler = new MainThreadSampler(null, { session: fake.session, protocolTimeoutMs: 50, pauseTimeoutMs: 50 });
+  await sampler.open();
+  await assert.rejects(sampler.snapshot(() => 0n), /Debugger\.pause refused/);
+  // Nothing of ours can land now; an explicit pause after this is another client's.
+  fake.pause();
+  await settleMicrotasks();
+  assert.equal(fake.posted.includes("Debugger.resume"), false);
+});
+
+test("an abandoned request is matched only by an explicit pause, never by an exception pause", async () => {
+  const fake = fakeSession((method) => (method === "Debugger.pause" ? "never" : "ok"));
+  const sampler = new MainThreadSampler(null, { session: fake.session, protocolTimeoutMs: 50, pauseTimeoutMs: 50 });
+  await sampler.open();
+  await assert.rejects(sampler.snapshot(() => 0n), /Debugger\.pause timed out/);
+  fake.pause({ reason: "exception" });
+  await settleMicrotasks();
+  assert.equal(fake.posted.includes("Debugger.resume"), false, "an exception pause is not the abandoned request");
+  fake.pause();
+  await settleMicrotasks();
+  assert.equal(fake.posted.at(-1), "Debugger.resume", "the late explicit pause is, and is resumed");
+});
+
+test("while another debugger can attach, the snapshot is skipped and the profile carries the capture", async () => {
+  const reportDir = join(tempDir("mission-loop-watchdog-debugger-attachable-"), "loop-stalls");
+  const stalls: LoopStallRecord[] = [];
+  const watchdog = startLoopWatchdog({
+    thresholdMs: 1_000, reportDir, onStall: (r) => stalls.push(r), log: () => {}, workerLogsToStdout: false,
+    debuggerAttachableForTest: true,
+  });
+  try {
+    assert.equal(await watchdog.ready, true);
+    blockTheMainThreadSynchronously(CAPTURE_BLOCK_MS);
+    const stall = await nextStall(stalls, 1);
+    const report = JSON.parse(readFileSync(stall.reportPath!, "utf8")) as LoopStallReport;
+    assert.equal(report.snapshot, null, "no pause was requested");
+    assert.match(report.error ?? "", /^snapshot: skipped, because an inspector server is open/);
+    assert.equal(stall.capture, "captured", "the profile carries it");
+    assert.ok(report.profile!.hottest.length > 0);
+  } finally {
+    await watchdog.stop();
+  }
 });
 
 test("the watchdog alone does not keep a process alive", () => {

@@ -97,7 +97,7 @@ function managedSettingsPath(deps: SetupDeps): string {
 const ok = (name: string, message: string): DoctorCheck => ({ name, status: "ok", message });
 const warn = (name: string, message: string, fix: string): DoctorCheck => ({ name, status: "warn", message, fix });
 
-export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps): Promise<DoctorCheck[]> {
+export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps, listing?: Promise<Awaited<ReturnType<typeof readInstalledMod>>> | null): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = [];
   const version = claude ? parseVersion(claude.version) : null;
 
@@ -168,7 +168,7 @@ export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps
     const probe = async (): Promise<DoctorCheck> => {
       const reinstall = "Run `mctl setup`, then run `mctl doctor` again.";
       try {
-        const listed = deps.runCache?.installed ?? (await readInstalledMod(claude, deps));
+        const listed = (await listing) ?? deps.runCache?.installed ?? (await readInstalledMod(claude, deps));
         if ("error" in listed) return warn("mods-can-load", "cannot tell whether the mod loads: " + oneLine(listed.error), "Check that claude runs, then run `mctl doctor` again.");
         const mod = listed.mod;
         if (!mod) return warn("mods-can-load", `${MOD_PLUGIN_ID} is not installed, so its hooks cannot load`, reinstall);

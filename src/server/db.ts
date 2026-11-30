@@ -346,7 +346,8 @@ let db: DatabaseSync | undefined;
 // 68: missing variable names for one terminal launch, bound to its discovered process.
 // 69: pin a terminal dispatch's recovery receipt on its task before backend submission.
 // 70: record the goal-context policy, pending reply recheck and recent instruction provenance.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 70;
+// 71: persist a workflow run's resumption failure streak (parked run or evidence readiness).
+export const CURRENT_DATABASE_SCHEMA_VERSION = 71;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1507,7 +1508,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       check_budget_epoch_round INTEGER,
       intent_json           TEXT,
       run_criteria_json     TEXT,
-      intent_provenance_json TEXT
+      intent_provenance_json TEXT,
+      resumption_failure_json TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_trigger
       ON workflow_runs(trigger_key);
@@ -4273,6 +4275,31 @@ function migrate(d: DatabaseSync): void {
   // this means the row is intact and suspicious - so it is a column of its own rather than a
   // value folded into the other.
   addColumn(d, "workflow_runs", "intent_provenance_json", "TEXT");
+
+  // ---- Resumption failure streak --------------------------------------------------------
+  //
+  // The consecutive failures the resumption sweep has seen for one run, on either branch: a
+  // parked `waiting_for_session` run or an evidence-readiness handoff, told apart by the
+  // stored kind. Two counts: the run of one identical reason, and every failure whatever the
+  // reason. Only the parked-run streak blocks, after `RESUMPTION_FAILURE_BLOCK_AFTER`
+  // identical failures or `RESUMPTION_FAILURE_BLOCK_AFTER_ANY` of any reason, and storing it
+  // is what lets those counts survive daemon restarts; a readiness streak only paces the
+  // summarized log lines and Timeline entries.
+  // Nullable with no default and no backfill: a run written before this column existed has
+  // no streak, which is exactly what it had in memory.
+  addColumn(d, "workflow_runs", "resumption_failure_json", "TEXT");
+  // A parked run's streak ends with the parked state, in the same write that ends it, whoever
+  // makes that write. Without this, a run that left `waiting_for_session` and came back before
+  // the sweep next looked would carry its old count into the new parked state.
+  d.exec(`
+    CREATE TRIGGER IF NOT EXISTS workflow_run_resumption_streak_leaves_parked
+    AFTER UPDATE OF status ON workflow_runs
+    WHEN OLD.status = 'waiting_for_session' AND NEW.status <> 'waiting_for_session'
+      AND NEW.resumption_failure_json IS NOT NULL
+    BEGIN
+      UPDATE workflow_runs SET resumption_failure_json = NULL WHERE id = NEW.id;
+    END;
+  `);
 
   // ---- SessionAction continuation segments -------------------------------------------
   //

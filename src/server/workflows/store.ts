@@ -3123,6 +3123,37 @@ type SubmissionCapture = {
   readiness?: WorkflowEvidenceReadinessResult | null;
 };
 
+/**
+ * The resumption failures the sweep has seen in a row for one run, as two counts - `count`, the
+ * run of the current reason, and `consecutive`, every failure whatever the reason - on either
+ * of its two branches: `resumption_failed` for a parked `waiting_for_session` run, and
+ * `evidence_readiness_resumption_failed` for an evidence-readiness handoff. `kind` keeps the
+ * two apart, so one branch never continues the other's count, and only the parked-run count
+ * can block a run. See "Workflow resumption failure streak" in docs/database-and-migrations.md.
+ *
+ * `fingerprint` is the failure's identity over its full message, so the count is of one
+ * reason repeating, not of failures in general.
+ */
+export const WorkflowResumptionFailureStreakSchema = z.object({
+  kind: z.enum(["resumption_failed", "evidence_readiness_resumption_failed"]),
+  submissionId: z.string().nullable(),
+  fingerprint: z.string().min(1),
+  /** The run of the CURRENT reason (`fingerprint`): what the identical-failure block counts. */
+  count: z.number().int().positive(),
+  /**
+   * Every failure since this branch last succeeded on this round, whatever the reason. Paces
+   * the log, caps Timeline entries, and on the parked-run branch blocks at 32.
+   */
+  consecutive: z.number().int().positive(),
+  /**
+   * Set before each resumption attempt and replaced only by that attempt's failure, so a
+   * pending streak is one whose latest attempt has no known outcome. Readers do not continue
+   * it. See `WorkflowManager.armResumptionAttempt`.
+   */
+  pending: z.boolean(),
+}).strict();
+export type WorkflowResumptionFailureStreak = z.infer<typeof WorkflowResumptionFailureStreakSchema>;
+
 export class WorkflowStore {
   /** Publish domain writes before commit, including nested writes in an outer transaction. */
   private mutate<T>(
@@ -8056,6 +8087,91 @@ export class WorkflowStore {
   }
 
   /**
+   * Block a parked run whose automatic resumption kept failing - eight times in a row for the
+   * same reason (`rule: "identical"`) or 32 times in a row for any reasons (`rule:
+   * "consecutive"`) - and record the block, naming the rule, in ONE transaction: a run is
+   * never blocked without the `resumption_blocked` entry that explains it, and an entry is
+   * never written for a block that did not happen.
+   *
+   * Compare-and-set on `waiting_for_session`. A human resubmission or a Foreman claim can move
+   * the run while the sweep runs, and that newer state wins: `null` means nothing was written.
+   * Any GitHub Inspector gate the parked run held is carried across, as `blockForRoundLimit`
+   * carries it, so a resubmitted round still knows its pull request.
+   */
+  blockForResumptionFailure(
+    runId: string,
+    reason: {
+      submissionId: string | null;
+      round: number | null;
+      attempts: number;
+      code: string;
+      error: string;
+    },
+    /** Which threshold fired, recorded on the `resumption_blocked` entry. */
+    rule: "identical" | "consecutive",
+    /**
+     * The parked phase the failing attempt observed. A run that has since moved to another
+     * phase, even one still under `waiting_for_session` (a reattachment's
+     * `reattached_resubmit_required`), keeps that newer state.
+     */
+    expectedPhase: string | null,
+    now = Date.now(),
+  ): WorkflowRun | null {
+    return this.mutate(() => {
+      const run = this.getRun(runId);
+      if (!run || run.status !== "waiting_for_session") return null;
+      if (expectedPhase !== null && run.currentPhase !== expectedPhase) return null;
+      const blocked = this.setRunState(
+        run.id,
+        "blocked",
+        "resumption_failed",
+        withInspectorGate({ ...reason }, inspectorGateState(run)),
+        now,
+      );
+      this.appendEvent(run.id, "resumption_blocked", { ...reason, rule, parkedPhase: run.currentPhase }, now);
+      // The streak that earned the block ends with it, in the same transaction.
+      this.setResumptionFailureStreak(run.id, null);
+      return blocked;
+    }, () => null);
+  }
+
+  /**
+   * The resumption failure streak recorded for a run, or null when there is none.
+   *
+   * Holds either branch's streak (see `WorkflowResumptionFailureStreakSchema`). Durable so the
+   * parked-run block thresholds count across daemon restarts: an in-memory count started over
+   * at every restart, and a daemon that restarted more often than a threshold would never
+   * block a parked run that kept failing forever. A value this build cannot read is no
+   * streak, so it can only delay a block, never cause one.
+   */
+  resumptionFailureStreak(runId: string): WorkflowResumptionFailureStreak | null {
+    const row = this.db.prepare(
+      `SELECT resumption_failure_json FROM workflow_runs WHERE id = ?`,
+    ).get(runId) as { resumption_failure_json: string | null } | undefined;
+    if (!row?.resumption_failure_json) return null;
+    try {
+      const parsed = WorkflowResumptionFailureStreakSchema.safeParse(JSON.parse(row.resumption_failure_json));
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Replace a run's resumption failure streak, or clear it with null.
+   *
+   * A bookkeeping column, deliberately outside `setRunState`: it moves neither the run's
+   * state nor `updated_at`, and no reader of the run summary sees it, so it publishes no
+   * mutation of its own.
+   */
+  setResumptionFailureStreak(runId: string, streak: WorkflowResumptionFailureStreak | null): void {
+    const value = streak === null ? null : JSON.stringify(WorkflowResumptionFailureStreakSchema.parse(streak));
+    this.db.prepare(
+      `UPDATE workflow_runs SET resumption_failure_json = ? WHERE id = ?`,
+    ).run(value, runId);
+  }
+
+  /**
    * Replace one run's operator-disabled verdict node set and append its audit events, in
    * one transaction - or report `null` when the run had already finished.
    *
@@ -11213,6 +11329,14 @@ export class WorkflowStore {
       signals: provenance.signals,
       reason: provenance.reason,
     }, provenance.classifiedAt, `run-intent-classified:${runId}`);
+  }
+
+  /** The newest event of one kind on a run, read with a bounded query rather than the Timeline. */
+  latestEvent(runId: string, kind: string): WorkflowEvent | null {
+    const row = this.db.prepare(
+      `SELECT * FROM workflow_events WHERE run_id = ? AND event_kind = ? ORDER BY id DESC LIMIT 1`,
+    ).get(runId, kind);
+    return row ? parseWorkflowEventRow(row) : null;
   }
 
   listEvents(runId: string): WorkflowEvent[] {

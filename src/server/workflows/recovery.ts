@@ -46,6 +46,7 @@ export const WORKFLOW_PHASE_RECOVERY = {
   pr_handoff_prepare_error: "resume",
   preflight_refinement_exhausted: "resume",
   reattached_resubmit_required: "resume",
+  resumption_failed: "resume",
   round_limit: "dismiss",
   session_action: "resume",
   session_action_blocked: "resume",

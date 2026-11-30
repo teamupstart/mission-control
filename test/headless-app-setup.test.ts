@@ -983,13 +983,17 @@ test("installing again over an owned shim never makes mctl absent and writes not
     const probe = () => { seen.push(readdirSync(join(home, ".local", "bin")).sort()); if (!existsSync(path)) missing += 1; };
     let stop = false;
     const reader = (async () => { while (!stop) { probe(); await new Promise((resolve) => setImmediate(resolve)); } })();
-    for (let i = 0; i < 25; i += 1) {
-      const result = await installMctlShim({ executable: app.executable, appRoot: app.appRoot, home, beforePublish: async () => probe() });
-      assert.equal(result.ok, true);
-      probe();
+    try {
+      for (let i = 0; i < 25; i += 1) {
+        const result = await installMctlShim({ executable: app.executable, appRoot: app.appRoot, home, beforePublish: async () => probe() });
+        assert.equal(result.ok, true);
+        probe();
+      }
+    } finally {
+      // Stop and wait for the reader before the folder goes, so a failed assertion cannot leave it running.
+      stop = true;
+      await reader;
     }
-    stop = true;
-    await reader;
     assert.equal(missing, 0, "mctl was never absent");
     assert.ok(seen.every((names) => names.every((name) => name === "mctl" || name.startsWith("mctl.tmp-"))), "no aside copy ever existed");
     assert.deepEqual(readdirSync(join(home, ".local", "bin")), ["mctl"]);
@@ -1106,13 +1110,12 @@ test("a staged mod counts as current only when the whole tree matches, not just 
     assert.equal(await publishedIsCurrent(source, published), false, "a stray published file is a difference");
     rmSync(join(published, "stray.txt"));
     assert.equal(await publishedIsCurrent(source, published), true);
-    // And app start stages again when only such a file differs.
+    // And app start stages again, over an existing destination, when only such a file differs.
     writeFileSync(join(source, "mission-control", "skills", "new.md"), "# newer\n");
-    const dest = join(root, "state", "mod");
     const log: string[] = [];
-    assert.equal(await stageModAtStart({ flagOn: async () => true, source, dest, log: (l) => log.push(l) }), "staged");
-    assert.equal(readFileSync(join(dest, "mission-control", "skills", "new.md"), "utf8"), "# newer\n");
-    assert.equal(await stageModAtStart({ flagOn: async () => true, source, dest, log: (l) => log.push(l) }), "current");
+    assert.equal(await stageModAtStart({ flagOn: async () => true, source, dest: published, log: (l) => log.push(l) }), "staged");
+    assert.equal(readFileSync(join(published, "mission-control", "skills", "new.md"), "utf8"), "# newer\n", "the existing destination holds the new bytes");
+    assert.equal(await stageModAtStart({ flagOn: async () => true, source, dest: published, log: (l) => log.push(l) }), "current");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -1317,4 +1320,82 @@ test("a probe memo that throws does not keep the failure, and a probe in flight 
   const failing = createModsProbeMemo(10_000);
   await assert.rejects(failing("k", async () => { throw new Error("boom"); }), /boom/);
   assert.deepEqual(await failing("k", async () => check), check, "a rejected probe is not kept, and is not left in flight");
+});
+
+test("an install request while a setup run is in progress is refused with 409", async () => {
+  const m = await machine();
+  try {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    const steps: SetupStep[] = SETUP_STEPS.map((real) => ({
+      id: real.id, owner: real.owner, implemented: true,
+      run: async () => { if (real.id === "daemon") { started(); await gate; } return { id: real.id, status: "ok" as const, message: real.id + " ok" }; },
+    }));
+    const app = new Hono();
+    registerHeadlessSetupRoutes(app, { ...m.deps, steps }, async (_c, next) => next());
+    const post = (path: string, body: unknown) => app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const first = post("/api/headless/setup/run", {});
+    await running;
+    assert.equal((await post("/api/headless/setup/shim", {})).status, 409);
+    assert.equal(existsSync(mctlShimPath(m.home)), false, "nothing was installed while the run was in progress");
+    release();
+    await first;
+    assert.equal((await post("/api/headless/setup/shim", {})).status, 200);
+  } finally { await m.cleanup(); }
+});
+
+test("the settings checks read user settings from CLAUDE_CONFIG_DIR when it is set", async () => {
+  const m = await machine();
+  try {
+    const dir = join(m.home, "alt-claude");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ disableAllHooks: true }));
+    // The default location has nothing; the configured one blocks hooks.
+    assert.equal((await runChecks(resolveDeps(m.deps.setup()))).find((c) => c.name === "mods-user-switch")!.status, "ok");
+    m.env.CLAUDE_CONFIG_DIR = dir;
+    const check = (await runChecks(resolveDeps(m.deps.setup()))).find((c) => c.name === "mods-user-switch")!;
+    assert.equal(check.status, "warn");
+    assert.ok((check.fix ?? "").includes(join(dir, "settings.json")), "the fix names the file Claude actually reads");
+  } finally { await m.cleanup(); }
+});
+
+test("a later healthy app copy wins over an earlier one that cannot be inspected, in readiness as in the script", async () => {
+  const home = tempDir("mission-shim-inspect-later-");
+  try {
+    const first = makeApp(join(home, "first"));
+    const searched = join(home, "Applications");
+    mkdirSync(searched, { recursive: true });
+    makeApp(searched, "Mission Control.app");
+    assert.equal((await installMctlShim({ executable: first.executable, appRoot: first.appRoot, home, searchDirs: [searched] })).ok, true);
+    const bin = join(home, ".local", "bin");
+    const scriptDir = join(first.appRoot, "dist", "cli");
+    chmodSync(scriptDir, 0o000);
+    try {
+      assert.equal((await mctlCommandState({ home, loginPath: bin })).state, "ready");
+      assert.equal(runShim(mctlShimPath(home), home).code, 0);
+      // With no healthy copy left, the inspection error is what is reported.
+      rmSync(join(searched, "Mission Control.app"), { recursive: true });
+      assert.equal((await mctlCommandState({ home, loginPath: bin })).state, "unreadable");
+    } finally { chmodSync(scriptDir, 0o755); }
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("the shim skips an app whose executable path is a directory", () => {
+  const home = tempDir("mission-shim-dir-exe-");
+  try {
+    const first = makeApp(join(home, "first"));
+    const searched = join(home, "Applications");
+    mkdirSync(searched, { recursive: true });
+    const second = makeApp(searched, "Mission Control.app");
+    const shim = join(home, "mctl");
+    writeFileSync(shim, renderMctlShim({ executable: first.executable, appRoot: first.appRoot, searchDirs: [searched] }));
+    // The recorded executable path becomes a searchable directory.
+    rmSync(first.executable);
+    mkdirSync(first.executable);
+    const ran = runShim(shim, home);
+    assert.equal(ran.code, 0);
+    assert.ok(ran.out.includes(second.script), ran.out);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

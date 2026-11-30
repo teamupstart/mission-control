@@ -86,7 +86,7 @@ export function renderMctlShim(source: MctlShimSource): string {
       dir.startsWith("$HOME/") ? `"${dir}/${name}"` : shellQuote(join(dir, name)))),
   ];
   const found = [
-    '  if [ -x "$app/$EXECUTABLE_REL" ] && [ -f "$app/$SCRIPT_REL" ] && [ -r "$app/$SCRIPT_REL" ]; then',
+    '  if [ -f "$app/$EXECUTABLE_REL" ] && [ -x "$app/$EXECUTABLE_REL" ] && [ -f "$app/$SCRIPT_REL" ] && [ -r "$app/$SCRIPT_REL" ]; then',
     `    exec env ${atRunTime} "$@"`,
     "  fi",
   ];
@@ -348,13 +348,25 @@ async function shimFindsApp(content: string, home: string, search: ShimAppSearch
   if (!verified) return false;
   const layout = layoutOf({ executable: verified.executable, appRoot: verified.appRoot });
   if ("problem" in layout) return false;
-  const works = (app: string): boolean => runnableOrAbsent(join(app, layout.executableRel)) && readableFileOrAbsent(join(app, layout.scriptRel));
+  // A place that cannot be inspected is remembered, and the search goes on: the script would skip it and
+  // run a healthy copy further along. The error is reported only if nothing works.
+  let inspectionError: unknown = null;
+  const works = (app: string): boolean => {
+    try {
+      return runnableOrAbsent(join(app, layout.executableRel)) && readableFileOrAbsent(join(app, layout.scriptRel));
+    } catch (error) {
+      inspectionError ??= error;
+      return false;
+    }
+  };
   const recorded = verified.searchDirs?.map((dir) => (dir.startsWith("$HOME/") ? join(home, dir.slice("$HOME/".length)) : dir));
   const dirs = search.searchDirs ?? recorded ?? ["/Applications", join(home, "Applications")];
   const candidates = [layout.bundle, ...dirs.flatMap((dir) => [APP_BUNDLE_NAME, LEGACY_APP_BUNDLE_NAME].map((name) => join(dir, name)))];
   if (candidates.some(works)) return true;
   // Spotlight is the last resort, and only when the default places are in use, as in the script.
-  return search.searchDirs === undefined && verified.searchDirs === undefined && (await spotlightApps()).some(works);
+  if (search.searchDirs === undefined && verified.searchDirs === undefined && (await spotlightApps()).some(works)) return true;
+  if (inspectionError !== null) throw inspectionError;
+  return false;
 }
 
 /**

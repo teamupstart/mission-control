@@ -153,7 +153,10 @@ export function registerHeadlessSetupRoutes(
     if (!parsed.ok) return parsed.res;
     const source = deps.app();
     if (!source) return c.json({ error: "This daemon was not started by the Mission Control app, so it cannot say which app the mctl command should run." }, 409);
-    const result = await installMctlShim({ ...source, home: deps.home() });
+    // The same guard as the other actions: a setup run in progress and an install never overlap.
+    const outcome = await exclusive(() => installMctlShim({ ...source, home: deps.home() }));
+    if (outcome.busy) return busy(c);
+    const result = outcome.value;
     if (result.ok) return c.json(result);
     const status = result.reason === "not-ours" ? 409 : result.reason === "not-an-app" ? 409 : 500;
     return c.json(result, status);

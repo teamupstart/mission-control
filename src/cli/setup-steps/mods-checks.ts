@@ -112,12 +112,15 @@ export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps
     checks.push(ok("mods-version", `claude ${claude!.version} supports mods`));
   }
 
-  const user = readSettings(join(deps.home, ".claude", "settings.json"));
+  // Claude reads user settings from CLAUDE_CONFIG_DIR when it is set, else from ~/.claude.
+  const configDir = deps.env.CLAUDE_CONFIG_DIR?.trim() || join(deps.home, ".claude");
+  const userSettingsFile = join(configDir, "settings.json");
+  const user = readSettings(userSettingsFile);
   if ("error" in user) {
     checks.push(warn("mods-user-switch", `cannot tell whether hooks are disabled: ${user.error}`, "Fix or remove that file, then run `mctl doctor` again."));
   } else {
     checks.push(valuesOf(user)?.disableAllHooks === true
-      ? warn("mods-user-switch", "disableAllHooks is true in your Claude settings, which also silences Mission Control's hooks", "Remove `disableAllHooks` from ~/.claude/settings.json.")
+      ? warn("mods-user-switch", "disableAllHooks is true in your Claude settings, which also silences Mission Control's hooks", "Remove `disableAllHooks` from " + userSettingsFile + ".")
       : ok("mods-user-switch", "disableAllHooks is not set in your Claude settings"));
   }
 

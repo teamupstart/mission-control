@@ -128,9 +128,11 @@ test("end-of-speech delay saves shorter and longer choices independently and sur
   await expect(cancel).toHaveValue("4");
 });
 
-test("reopening Voice settings preserves pending Clear and indicator saves, their errors, and retry", async ({ dashboard: page, daemon }) => {
+test("reopening Voice settings preserves pending Clear and indicator saves, their errors, and retry", async ({ page, daemon }) => {
   await enableVoice(daemon);
-  expect((await say(daemon, "Retained test utterance")).ok).toBe(true);
+  // Seed history before a browser connects so this capture doesn't depend on
+  // a dictation focus reply while the dashboard's Voice handlers start up.
+  expect(await (await say(daemon, "Retained test utterance")).json()).toEqual({ accepted: true });
   await page.goto(daemon.baseURL + "/#/settings/voice");
   const history = page.getByRole("region", { name: "Recently heard" });
   const clear = history.getByRole("button", { name: "Clear" });

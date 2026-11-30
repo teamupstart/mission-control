@@ -38,8 +38,9 @@ export const DISPATCH_TOOL = "start_dispatch";
 export const DISPATCH_TOOL_ID = `mcp__${MOD_NAME}__${DISPATCH_TOOL}`;
 
 /**
- * Whether the launcher (the Start dialog offered as a session opens, spec 7.4) may run. Its gate
- * is spike S10 or S11, answered by the owner in Commonroom; no answer was recorded when P11 was
- * built, so it is off. Turning it on is this one value plus the call in `register.ts`.
+ * Whether the launcher (the Start dialog offered as a session opens, spec 7.4) may run. Spike S10
+ * passed on Claude Code 2.1.331: `$.ui.ask` opens from `session.start`, before the first prompt, and
+ * a dismissed dialog rejects, so it is told apart from an answer. The daemon still decides per
+ * session (`offerLauncher`), and everything stays inert with the headless-mode flag off.
  */
-export const LAUNCHER_ENABLED = false;
+export const LAUNCHER_ENABLED = true;

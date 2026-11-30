@@ -57,6 +57,12 @@ export interface DispatchInput {
   intent?: DispatchIntent;
   /** A path or a workspace repository name; the daemon resolves it (7.20). */
   repo?: string;
+  /**
+   * The flow is the launcher (7.4). A dismissed Start dialog and Work in this session both mean
+   * "carry on with my own work", so they end without the "Cancelled" line a person who chose to
+   * dispatch and then backed out is given.
+   */
+  launcher?: boolean;
 }
 
 /** The line for a call that did not reach a daemon that answers, or the daemon's own refusal. */
@@ -389,6 +395,7 @@ export async function runDispatchFlow(host: FlowHost, session: FlowSession, inpu
   const start = pagesOf(first.value.questions, "start");
   if (start.length > 0) {
     const pick = await askPages(host, start, session);
+    if (input.launcher && (pick.kind !== "pick" || pick.value === "work-here")) return { outcome: "cancelled", line: CANCELLED_LINE };
     if (pick.kind !== "pick") return stop(host, session);
     if (pick.value === "check-in") {
       if (session.live && !session.live()) return ended();

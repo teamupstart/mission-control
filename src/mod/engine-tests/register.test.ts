@@ -833,3 +833,39 @@ test('the pane commands drive the drawn pane: check shows Tasks, inbox shows Nee
   await open('mc-1')
   expect(waiting(await drawn())).toBe(true)
 })
+
+// ------------------------------------------------------------------ the launcher (spec 7.4, spike S10)
+// The Start dialog opens from `session.start` through the real hooks module as the registration answer
+// arrives, and a session that already has user turns is told to the daemon as a resume.
+
+const OFFERED = (n) => JSON.stringify({ ...JSON.parse(registration(1, n)), offerLauncher: true })
+
+test('the launcher: a fresh session asks Start from session.start, and a dismissed dialog files nothing', async ($, on) => {
+  const seen = dispatchWorld(on)
+  const posted = []
+  seen.reply = (url, body) => { if (url.endsWith('/dispatch/sessions')) { posted.push(body); return OFFERED(1) } if (url.endsWith('/dispatch/dispatch-options')) return JSON.stringify({ questions: [{ id: 'start', header: 'Start', question: 'What do you want to do?', options: [{ value: 'dispatch', label: 'Dispatch a task' }, { value: 'check-in', label: 'Check in on my tasks' }, { value: 'work-here', label: 'Work in this session' }] }] }); return undefined }
+  seen.asked = []
+  on('session.turns', () => ({ value: 0 }))
+  // The engine reads a dismissed dialog as a rejected ask.
+  on('tool.call', (_, e) => { if (e.tool !== 'AskUserQuestion') return undefined; seen.asked.push(e.questions[0].header); return { deny: 'dismissed' } })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => seen.asked.length > 0)
+  expect(seen.asked).toEqual(['Start'])
+  expect(posted[0].source).toBe('startup')
+  expect(posted[0].launcherDisabled).toBe(false)
+  expect(posted[0].beforeFirstPrompt).toBe(true)
+  expect((seen.bodies ?? []).some((b) => b.url.endsWith('/dispatch/drafts'))).toBe(false)
+})
+
+test('the launcher: a session with earlier user turns registers as a resume and is not offered the dialog', async ($, on) => {
+  const seen = dispatchWorld(on)
+  const posted = []
+  seen.reply = (url, body) => { if (url.endsWith('/dispatch/sessions')) { posted.push(body); return registration(1, 1) } return undefined }
+  seen.asked = []
+  on('session.turns', () => ({ value: 3 }))
+  on('tool.call', (_, e) => { if (e.tool === 'AskUserQuestion') { seen.asked.push(e.questions[0].header); return { deny: 'dismissed' } } return undefined })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => posted.length > 0)
+  expect(posted[0].source).toBe('resume')
+  expect(seen.asked).toEqual([])
+})

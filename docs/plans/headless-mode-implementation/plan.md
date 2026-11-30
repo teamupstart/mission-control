@@ -42,12 +42,13 @@ What the person can do after each merged phase:
 - After P12: the pane shows their tasks on launch, Needs you first, then Tasks with the workflow stage line. They answer, approve or request changes in the pane.
 - After P11: `/mission-dispatch` and the tool start a task, and `inbox`, `check` and `pane` open the pane. The loop works for a hand-loaded mod.
 - After P14: `mctl setup` installs the mod on a clean machine, `mctl doctor` names what is wrong, and the automated loop test runs.
+- After the launcher (spike S10 passed on Claude Code 2.1.331): opening a new interactive session shows the Start dialog on its own, before the first prompt, with no `/mission-dispatch` typed. It is not offered on resume, clear or compact, in a non-interactive run, inside a worker, in a session already offered it, or when a prompt was typed first; dismissing it means Work in this session.
 
 Manual walkthrough (owned by P14, run once by a person, flag on, dashboard closed, daemon running, a repository with at least one task already dispatched from Claude):
 
 1. Run `mctl setup`; it installs the mod. Run `mctl doctor`; all kept checks pass.
-2. Open Claude Code in the repository. The banner appears and the Mission Control pane opens, docked or inline, listing Needs you and Tasks with state glyphs.
-3. Type `/mission-dispatch`, describe a task, confirm. A new row appears in Tasks within one poll (5 seconds).
+2. Open Claude Code in the repository. The Start dialog appears before you type anything (the launcher): `Dispatch a task`, `Check in on my tasks`, `Work in this session`. Pick `Work in this session` (or press Esc): the banner appears and the Mission Control pane opens, docked or inline, listing Needs you and Tasks with state glyphs. Quit and open Claude Code again.
+3. This time pick `Dispatch a task`, then Kind (ship, bugfix, plan, scout or document), After work, and Repo if asked. The prompt box fills with `/mission-dispatch `; type the description and confirm. No `/mission-dispatch` was typed to start. A new row appears in Tasks within one poll (5 seconds). Resuming a session (`claude --continue`) or running `/clear` shows no launcher.
 4. Keep working in Claude. When the task asks a question or proposes a plan, a toast appears, the band shows `1` and the status entry names it, and the item appears in Needs you.
 5. Press `1` (or run `/mission-dispatch inbox`). Answer the question, or approve the plan with two presses (focus, then Enter on the button showing the revision); a receipt shows and the item leaves Needs you.
 6. When the task finishes, a toast says so and its Tasks row shows ready with its result (PR or summary). `/mission-dispatch check <task>` opens the pane on that row.

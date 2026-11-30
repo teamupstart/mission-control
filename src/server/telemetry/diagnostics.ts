@@ -107,6 +107,10 @@ export function observeLoopStall(input: {
       max_delay_ms: whole(input.maxDelayMs),
       capture: input.capture,
     },
+    // When the stall ended, not when its record arrived: the worker reports only after it has
+    // stopped the profile and closed its session, seconds later, and the exported span would
+    // otherwise end - and, with its duration, start - that much too late.
+    occurredAt: whole(input.startedAt + input.blockedMs),
     now: input.now,
   });
 }

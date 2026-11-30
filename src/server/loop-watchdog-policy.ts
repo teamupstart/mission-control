@@ -204,10 +204,16 @@ export function loopStallProfileName(reportName: string): string {
 export const LOOP_STALL_TEMP_SUFFIX = ".tmp";
 
 /** A capture's stem, for a report or its profile; null for any other file. */
+/** `loop-stall-<ISO time with - for : and .>-<pid>`, exactly as `loopStallReportName` writes it. */
+const GENERATED_STEM = /^loop-stall-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-\d+$/;
+
 function captureStem(name: string): string | null {
   if (!name.startsWith(LOOP_STALL_REPORT_PREFIX)) return null;
   for (const suffix of [LOOP_STALL_REPORT_SUFFIX, LOOP_STALL_PROFILE_SUFFIX]) {
-    if (name.endsWith(suffix)) return name.slice(0, -suffix.length);
+    if (!name.endsWith(suffix)) continue;
+    const stem = name.slice(0, -suffix.length);
+    // Only names this watchdog generates: an operator's `loop-stall-notes.json` is not a capture.
+    return GENERATED_STEM.test(stem) ? stem : null;
   }
   return null;
 }
@@ -255,14 +261,20 @@ export function reportsToPrune(entries: readonly ReportEntry[], options: { keep?
   const newestFirst = [...captures].sort(([a], [b]) => (a < b ? 1 : a > b ? -1 : 0)).map(([, files]) => files);
   const [newest, ...older] = newestFirst;
   if (!newest) return prune;
-  // The newest capture: its report first, then its profile, each only while it fits.
+  // The newest capture: its report first, then its profile while it fits. A profile is never kept
+  // without the report that describes it, so a report that cannot fit takes its profile with it.
   let bytes = 0;
-  const reportFirst = [...newest].sort((a, b) => Number(a.name.endsWith(LOOP_STALL_PROFILE_SUFFIX)) - Number(b.name.endsWith(LOOP_STALL_PROFILE_SUFFIX)));
-  for (const file of reportFirst) {
-    if (bytes + file.size <= maxBytes) bytes += file.size;
+  const report = newest.find((f) => f.name.endsWith(LOOP_STALL_REPORT_SUFFIX));
+  const profiles = newest.filter((f) => f.name.endsWith(LOOP_STALL_PROFILE_SUFFIX));
+  const reportKept = report !== undefined && report.size <= maxBytes;
+  if (report && reportKept) bytes += report.size;
+  else if (report) prune.push(report.name);
+  for (const file of profiles) {
+    if (reportKept && bytes + file.size <= maxBytes) bytes += file.size;
     else prune.push(file.name);
   }
-  let kept = 1;
+  // It holds a slot only if it is still there.
+  let kept = reportKept ? 1 : 0;
   let full = false;
   for (const files of older) {
     const size = files.reduce((sum, f) => sum + f.size, 0);
@@ -333,18 +345,24 @@ export const CLOCK_AGREEMENT_US = 5_000_000;
  */
 export function stallEndBound(input: {
   beatAtStart: bigint;
-  beatNow: bigint;
+  readBeatNow: () => bigint;
   profileStartUs: number;
   startedAtHrUs: number;
   readBeatTimeNs: (slot: number) => bigint;
   ringSlots?: number;
 }): { untilUs: number | null; bounded: boolean } {
   const ringSlots = input.ringSlots ?? HEARTBEAT_RING_SLOTS;
-  if (input.beatNow === input.beatAtStart) return { untilUs: null, bounded: true };
+  const beatNow = input.readBeatNow();
+  if (beatNow === input.beatAtStart) return { untilUs: null, bounded: true };
   if (Math.abs(input.profileStartUs - input.startedAtHrUs) > CLOCK_AGREEMENT_US) return { untilUs: null, bounded: false };
   const first = input.beatAtStart + 1n;
-  if (input.beatNow - first >= BigInt(ringSlots)) return { untilUs: null, bounded: false };
-  return { untilUs: Number(input.readBeatTimeNs(heartbeatTimeSlot(first, ringSlots)) / 1000n), bounded: true };
+  const lapped = (now: bigint) => now - first >= BigInt(ringSlots);
+  if (lapped(beatNow)) return { untilUs: null, bounded: false };
+  const timeNs = input.readBeatTimeNs(heartbeatTimeSlot(first, ringSlots));
+  // The heartbeat may have lapped the ring while the slot was read, overwriting it with a later
+  // beat's time: re-read the counter, and use the time only if the slot still held the first beat.
+  if (lapped(input.readBeatNow())) return { untilUs: null, bounded: false };
+  return { untilUs: Number(timeNs / 1000n), bounded: true };
 }
 
 /**

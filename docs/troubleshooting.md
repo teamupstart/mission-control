@@ -54,10 +54,11 @@ if the daemon is killed before it recovers. A full or closed output pipe drops i
 still be recorded elsewhere, but none of it is certain: the second line is written only when the
 loop comes back, and the same pipe can drop it too; a report exists only when a capture was
 attempted (not `rate_limited`) and its report could be written and kept within the size budget;
-telemetry records the stall on recovery, and only when collection is on. On the second line, `top`
-is the snapshot's innermost frame, or, when the snapshot has no usable frame (it is missing,
-failed, or landed after the stall and kept none), the innermost frame of the profile's hottest
-stack.
+telemetry records the stall on recovery, only when collection is on, and only once the worker's
+result reaches the main thread: a shutdown that stops the watchdog first discards a capture still
+in progress. On the second line, `top` is the snapshot's innermost frame, or, when the snapshot has
+no usable frame (it is missing, failed, or landed after the stall and kept none), the innermost
+frame of the profile's hottest stack.
 
 A capture is a `.json` report and, when the profile could be saved, a `.cpuprofile` beside it under
 the same name. The report holds up to 40 of the snapshot's innermost frames and the profile's five
@@ -118,7 +119,9 @@ Reading the recovery line and the report:
   report that could not be written or kept shows `report=none`. A stall that is one long native
   call, such as a single large `node:sqlite` statement or an `execSync`, ends this way: neither the
   profile nor the snapshot can reach the main thread until the call returns, so both land after the
-  stall and are marked `stale`. The stall's duration, log line and telemetry are still recorded.
+  stall and are marked `stale`, or, if the call outlasts the inspector's 10-second request timeout,
+  are missing from the report with a timeout in its `error`. The stall's duration, log line and
+  telemetry are still recorded.
 - `capture=unavailable` means the watchdog's worker was not running: it could not start, or it
   failed or exited later. The stall was noticed afterwards from timer drift, with no stack. An
   earlier `[watchdog] capture worker did not start`, `capture worker failed` or `capture worker

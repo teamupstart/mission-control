@@ -77,8 +77,14 @@ export function installLogTimestamps(
     const decoder = new StringDecoder("utf8");
     const write = function (this: NodeJS.WriteStream, chunk: unknown, ...rest: unknown[]): boolean {
       let text: string;
-      if (typeof chunk === "string") {
+      const encoding = typeof rest[0] === "string" ? rest[0] : undefined;
+      if (typeof chunk === "string" && (!encoding || /^utf-?8$/i.test(encoding))) {
         text = chunk;
+      } else if (typeof chunk === "string") {
+        // A string written with another encoding (`hex`, `base64`, `latin1`) is that encoding's
+        // bytes: decode them first, or the stamp would be decoded as hex or base64 too.
+        text = decoder.write(Buffer.from(chunk, encoding as BufferEncoding));
+        rest[0] = "utf8";
       } else if (chunk instanceof Uint8Array) {
         text = decoder.write(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
         // The bytes' encoding argument, if any, no longer describes what is written.

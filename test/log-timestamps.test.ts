@@ -40,11 +40,15 @@ test("the installed wrapper stamps string and byte writes alike, and restores th
   stream.write(euro.subarray(0, 7));
   stream.write(new Uint8Array(euro.subarray(7)));
   stream.write("after\n", "utf8");
+  // A string in another encoding is decoded before stamping: hex "68690a" is "hi\n".
+  stream.write("68690a", "hex");
+  stream.write(Buffer.from("base64 line\n").toString("base64"), "base64");
   restore();
   assert.equal(stream.write, original);
   stream.write("unstamped\n");
   assert.deepEqual(written, [
-    `${STAMP} hello\n`, `${STAMP} raw bytes\n`, `${STAMP} price `, "\u20ac5\n", `${STAMP} after\n`, "unstamped\n",
+    `${STAMP} hello\n`, `${STAMP} raw bytes\n`, `${STAMP} price `, "\u20ac5\n", `${STAMP} after\n`,
+    `${STAMP} hi\n`, `${STAMP} base64 line\n`, "unstamped\n",
   ]);
 });
 
@@ -98,12 +102,14 @@ test("in a stamped process, the watchdog's in-stall line lands on its own line e
   const reportDir = join(tempDir("mission-log-timestamps-watchdog-"), "loop-stalls");
   const script = `await import(${JSON.stringify(stamping)});
 const { startLoopWatchdog } = await import(${JSON.stringify(watchdog)});
+// The watchdog never keeps a process alive by itself: hold this one, boundedly, for the result.
+const keepalive = setTimeout(() => process.exit(2), 20_000);
 const w = startLoopWatchdog({ thresholdMs: 1000, reportDir: ${JSON.stringify(reportDir)}, log: (l) => console.log(l),
-  onStall: () => { process.stdout.write(" resumed\\n"); void w.stop().then(() => process.exit(0)); } });
-setTimeout(() => {
-  process.stdout.write(Buffer.from("partial line before the block"));
-  const until = Date.now() + 2500; while (Date.now() < until);
-}, 600);`;
+  onStall: () => { clearTimeout(keepalive); process.stdout.write(" resumed\\n"); void w.stop().then(() => process.exit(0)); } });
+// Block only once the worker is polling, however slow the machine.
+if (!(await w.ready)) process.exit(3);
+process.stdout.write(Buffer.from("partial line before the block"));
+const until = Date.now() + 2500; while (Date.now() < until);`;
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 30_000 });
   assert.equal(result.status, 0, result.stderr);
   const lines = result.stdout.trimEnd().split("\n");

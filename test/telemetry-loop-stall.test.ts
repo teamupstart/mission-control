@@ -35,8 +35,8 @@ beforeEach(() => {
 const stall = { startedAt: 1_796_000_000_000, blockedMs: 152_003.4, p99DelayMs: 151_994, maxDelayMs: 152_010, capture: "captured" as const };
 
 function journal() {
-  return openDb().prepare("SELECT name, source_kind, facts_json FROM telemetry_journal").all() as unknown as Array<{
-    name: string; source_kind: string; facts_json: string;
+  return openDb().prepare("SELECT name, source_kind, facts_json, occurred_at FROM telemetry_journal").all() as unknown as Array<{
+    name: string; source_kind: string; facts_json: string; occurred_at: number;
   }>;
 }
 
@@ -63,6 +63,8 @@ test("with collection on, a stall is one journal fact, and reporting the same st
   assert.equal(rows[0]!.name, "mission.daemon.loop_stall");
   assert.equal(rows[0]!.source_kind, "mission.daemon");
   assert.deepEqual(JSON.parse(rows[0]!.facts_json), { duration_ms: 152_003, p99_delay_ms: 151_994, max_delay_ms: 152_010, capture: "captured" });
+  // The fact is dated when the stall ended, not when its record arrived.
+  assert.equal(rows[0]!.occurred_at, Math.round(stall.startedAt + stall.blockedMs));
   // A different stall in the same boot is its own fact.
   assert.equal(observeLoopStall({ ...stall, startedAt: stall.startedAt + 60_000, capture: "rate_limited" }).kind, "accepted");
   assert.equal(journal().length, 2);

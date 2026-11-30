@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { tempDir } from "./temp-root.mjs";
 import {
@@ -134,6 +136,16 @@ test("retention keeps the newest captures within the count and byte budget, and 
     { keep: 10, maxBytes: 500 }), [newestProfile], "the report and the older 1-byte capture still fit");
   assert.deepEqual(reportsToPrune([{ name: names[4]!, size: 9_999 }, { name: names[3]!, size: 1 }], { keep: 10, maxBytes: 10 }),
     [names[4]], "a report that alone is over the budget is not kept either; the older capture that fits is");
+  // A report that cannot fit takes its profile with it, even when the profile alone would fit,
+  // and a capture that is not kept holds no slot: with keep 1, the older capture that fits stays.
+  assert.deepEqual(reportsToPrune([
+    { name: names[4]!, size: 9_999 }, { name: loopStallProfileName(names[4]!), size: 5 }, { name: names[3]!, size: 1 },
+  ], { keep: 1, maxBytes: 10 }), [names[4], loopStallProfileName(names[4]!)]);
+  // Only generated names are captures: an operator's look-alike files are neither counted nor removed.
+  assert.deepEqual(reportsToPrune([
+    { name: names[4]!, size: 100 }, { name: "loop-stall-notes.json", size: 9_999 }, { name: "loop-stall-notes.json.tmp", size: 9_999 },
+    { name: "loop-stall-2026-11-29T13-50-00-000Z-x.json", size: 9_999 },
+  ], { keep: 1, maxBytes: 1_000 }), []);
   // A report and its profile are one capture: counted once, sized together, pruned together.
   const paired = names.slice(2).flatMap((name) => [{ name, size: 50 }, { name: loopStallProfileName(name), size: 150 }]);
   assert.deepEqual(reportsToPrune(paired, { keep: 2, maxBytes: 10_000 }), [loopStallProfileName(names[2]!), names[2]]);
@@ -241,6 +253,8 @@ test("a synthetic block writes a CPU profile and a report naming the blocking fu
   try {
     await settle(600);
     assert.equal(watchdog.capturing, true);
+    assert.equal(await watchdog.ready, true, "the worker reported its first poll");
+    assert.ok(lines.some((l) => /^\[watchdog\] capture worker ready threshold_ms=1000$/.test(l)), JSON.stringify(lines));
     // Healthy: the loop idles past the threshold and nothing is captured.
     await settle(1_500);
     assert.deepEqual(stalls, []);
@@ -260,6 +274,9 @@ test("a synthetic block writes a CPU profile and a report naming the blocking fu
     assert.equal(report.version, 2);
     assert.equal(report.capture, "captured");
     assert.equal(report.pid, process.pid);
+    // Owner-only: the report holds the daemon's call stacks.
+    assert.equal(statSync(first.reportPath).mode & 0o777, 0o600);
+    assert.equal(statSync(reportDir).mode & 0o777, 0o700);
     assert.ok(report.endedAt);
     // The profile: written beside the report, sampled while the main thread was blocked.
     const profile = report.profile!;
@@ -443,19 +460,20 @@ test("a report that cannot be written fails the capture and points at no file", 
   });
   try {
     await settle(600);
-    // The directory exists, but nothing can be created in it: the disk-full or permission case.
-    chmodSync(reportDir, 0o500);
+    // The report directory is replaced by a plain file, so nothing can be written inside it - for
+    // any user, root included, which a permission change would not achieve.
+    rmSync(reportDir, { recursive: true });
+    writeFileSync(reportDir, "");
     blockTheMainThreadSynchronously(1_800);
     const stall = await nextStall(stalls, 1);
     assert.equal(stall.capture, "failed");
     assert.equal(stall.reportPath, null);
     assert.equal(stall.topFrame, null);
-    assert.match(stall.error ?? "", /^report: .*EACCES/);
-    assert.deepEqual(readdirSync(reportDir), []);
+    assert.match(stall.error ?? "", /^report: .*ENOTDIR/);
+    assert.equal(statSync(reportDir).isFile(), true, "nothing was written");
     const line = lines.find((l) => l.startsWith("[watchdog] event_loop_blocked"));
-    assert.match(line ?? "", / capture=failed report=none error="report: .*EACCES/);
+    assert.match(line ?? "", / capture=failed report=none error="report: .*ENOTDIR/);
   } finally {
-    chmodSync(reportDir, 0o700);
     await watchdog.stop();
   }
 });
@@ -836,14 +854,18 @@ test("the stall's end is placed on the profile's clock only when the ring still 
   const times = new Map<number, bigint>([[1 + Number(11n % 8n), 5_000_000_000n]]);
   const base = { beatAtStart: 10n, profileStartUs: 4_000_000, startedAtHrUs: 4_000_100, readBeatTimeNs: (slot: number) => times.get(slot) ?? 0n, ringSlots: 8 };
   // Still stalled: every sample is the stall's.
-  assert.deepEqual(stallEndBound({ ...base, beatNow: 10n }), { untilUs: null, bounded: true });
+  assert.deepEqual(stallEndBound({ ...base, readBeatNow: () => 10n }), { untilUs: null, bounded: true });
   // Recovered, and the first beat after the stall (11) is still in the ring.
-  assert.deepEqual(stallEndBound({ ...base, beatNow: 12n }), { untilUs: 5_000_000, bounded: true });
-  assert.deepEqual(stallEndBound({ ...base, beatNow: 18n }), { untilUs: 5_000_000, bounded: true });
+  assert.deepEqual(stallEndBound({ ...base, readBeatNow: () => 12n }), { untilUs: 5_000_000, bounded: true });
+  assert.deepEqual(stallEndBound({ ...base, readBeatNow: () => 18n }), { untilUs: 5_000_000, bounded: true });
   // Eight beats on, beat 11's slot has been overwritten: the end can no longer be placed.
-  assert.deepEqual(stallEndBound({ ...base, beatNow: 19n }), { untilUs: null, bounded: false });
+  assert.deepEqual(stallEndBound({ ...base, readBeatNow: () => 19n }), { untilUs: null, bounded: false });
   // A profile clock that does not match hrtime cannot be bounded either.
-  assert.deepEqual(stallEndBound({ ...base, beatNow: 12n, startedAtHrUs: 4_000_000 + 5_000_001 }), { untilUs: null, bounded: false });
+  assert.deepEqual(stallEndBound({ ...base, readBeatNow: () => 12n, startedAtHrUs: 4_000_000 + 5_000_001 }), { untilUs: null, bounded: false });
+  // The heartbeat laps the ring while the slot is being read (18 before, 19 after): the slot may
+  // now hold beat 19's time, so the end is not placed.
+  const reads = [18n, 19n];
+  assert.deepEqual(stallEndBound({ ...base, readBeatNow: () => reads.shift() ?? 19n }), { untilUs: null, bounded: false });
 });
 
 test("only a profile that began inside the stall and is bounded to it may stand for the stall", () => {
@@ -954,8 +976,9 @@ for (const [kind, logged] of [
       assert.equal(watchdog.capturing, true, "the worker started");
       await settle(800);
       assert.equal(watchdog.capturing, false, "the failure was noticed");
-      assert.equal(lines.filter((l) => l.startsWith("[watchdog] capture worker")).length, 1, JSON.stringify(lines));
-      assert.match(lines.find((l) => l.startsWith("[watchdog] capture worker")) ?? "", logged);
+      const failures = lines.filter((l) => l.startsWith("[watchdog] capture worker") && !l.startsWith("[watchdog] capture worker ready"));
+      assert.equal(failures.length, 1, JSON.stringify(lines));
+      assert.match(failures[0] ?? "", logged);
       blockTheMainThreadSynchronously(1_600);
       const stall = await nextStall(stalls, 1);
       assert.equal(stall.capture, "unavailable");
@@ -973,15 +996,20 @@ for (const [kind, logged] of [
 test("a deletion that fails is skipped and reported as not removed, and a later pass removes the file", () => {
   const dir = tempDir("mission-loop-watchdog-delete-fault-");
   const names = [0, 1, 2].map((i) => loopStallReportName(Date.UTC(2026, 10, 29, 13, 50, i), 42));
-  for (const name of names) writeFileSync(join(dir, name), "x".repeat(100));
+  writeFileSync(join(dir, names[2]!), "x".repeat(100));
+  // The two older captures cannot be unlinked: each is a non-empty directory, which `unlink`
+  // refuses for any user, root included.
+  for (const name of [names[0]!, names[1]!]) {
+    mkdirSync(join(dir, name));
+    writeFileSync(join(dir, name, "held"), "x");
+  }
   const retention = { keep: 1, maxBytes: 1_000_000 };
-  // A directory nothing can be removed from: the permission or busy-volume case.
-  chmodSync(dir, 0o500);
-  try {
-    assert.deepEqual(pruneLoopStallReports(dir, retention), [], "nothing left the directory, so nothing is reported removed");
-    assert.deepEqual(readdirSync(dir).sort(), [...names].sort(), "the files the pass wanted gone are still there");
-  } finally {
-    chmodSync(dir, 0o700);
+  assert.deepEqual(pruneLoopStallReports(dir, retention), [], "nothing left the directory, so nothing is reported removed");
+  assert.deepEqual(readdirSync(dir).sort(), [...names].sort(), "the captures the pass wanted gone are still there");
+  // Once they are removable, the next pass removes them.
+  for (const name of [names[0]!, names[1]!]) {
+    rmSync(join(dir, name), { recursive: true });
+    writeFileSync(join(dir, name), "x".repeat(100));
   }
   assert.deepEqual(pruneLoopStallReports(dir, retention), [names[1], names[0]], "the next pass removes them");
   assert.deepEqual(readdirSync(dir), [names[2]]);
@@ -1095,6 +1123,56 @@ test("a profile that only started after the stall ended is marked stale and is n
   }
 });
 
+test("a worker that exits after the main thread saw the stall end, before reporting it, still has the stall recorded", async () => {
+  const reportDir = join(tempDir("mission-loop-watchdog-exit-before-report-"), "loop-stalls");
+  const stalls: LoopStallRecord[] = [];
+  const watchdog = startLoopWatchdog({
+    thresholdMs: 1_000, reportDir, onStall: (r) => stalls.push(r), log: () => {}, workerLogsToStdout: false,
+    // The snapshot answers only after 3s, so the worker is still finishing the capture when it
+    // exits at 2.5s, after the 1.5s block has ended.
+    inspectorFaultForTest: "snapshot_slow", workerFaultForTest: { kind: "exit", afterMs: 2_500 },
+  });
+  try {
+    assert.equal(await watchdog.ready, true);
+    blockTheMainThreadSynchronously(1_500);
+    const stall = await nextStall(stalls, 1);
+    assert.equal(stall.capture, "unavailable");
+    assert.equal(stall.error, "the capture worker stopped before reporting this stall");
+    assert.ok(stall.blockedMs >= 1_000 && stall.blockedMs <= 2_500, `blocked ${stall.blockedMs}ms`);
+    await settle(500);
+    assert.equal(stalls.length, 1, "recorded once");
+  } finally {
+    await watchdog.stop();
+  }
+});
+
+test("a pause that belongs to another debugger is never resumed by the watchdog", async () => {
+  const fake = fakeSession(() => "ok");
+  const sampler = new MainThreadSampler(null, { session: fake.session, protocolTimeoutMs: 50, pauseTimeoutMs: 50 });
+  await sampler.open();
+  // A developer's debugger is stopped at a breakpoint; enabling the Debugger domain reports it.
+  fake.pause();
+  await settleMicrotasks();
+  assert.equal(fake.posted.includes("Debugger.resume"), false, "theirs to resume");
+  assert.equal(fake.state.disconnected, false);
+});
+
+test("the watchdog alone does not keep a process alive", () => {
+  const watchdogModule = fileURLToPath(new URL("../src/server/loop-watchdog.ts", import.meta.url));
+  const reportDir = join(tempDir("mission-loop-watchdog-unref-"), "loop-stalls");
+  // Nothing else holds this process open: once the script ends, it must exit, with the worker
+  // and its listeners still attached.
+  const script = `const { startLoopWatchdog } = await import(${JSON.stringify(watchdogModule)});
+startLoopWatchdog({ thresholdMs: 1000, reportDir: ${JSON.stringify(reportDir)}, log: () => {}, workerLogsToStdout: false });
+console.log("started");`;
+  const started = Date.now();
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 20_000 });
+  assert.equal(result.signal, null, `the process had to be killed: ${result.stderr}`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "started");
+  assert.ok(Date.now() - started < 10_000, `it exited on its own, after ${Date.now() - started}ms`);
+});
+
 test("without the worker, the heartbeat's own drift still records a stall, with no stack", async () => {
   const stalls: LoopStallRecord[] = [];
   // A report directory that cannot be created stops the worker before it starts.
@@ -1107,6 +1185,7 @@ test("without the worker, the heartbeat's own drift still records a stall, with 
   });
   try {
     assert.equal(watchdog.capturing, false);
+    assert.equal(await watchdog.ready, false, "a worker that never started is never ready");
     assert.match(lines[0] ?? "", /capture worker did not start/);
     await settle(400);
     blockTheMainThreadSynchronously(1_600);

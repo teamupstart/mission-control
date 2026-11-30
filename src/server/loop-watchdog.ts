@@ -27,7 +27,9 @@ import { monitorEventLoopDelay, performance, type IntervalHistogram } from "node
 import { mkdirSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { STDOUT_LINE_STATE } from "./log-timestamps.ts";
-import type { InspectorFault, LoopStallCapture, LoopStallMessage, LoopWatchdogWorkerData } from "./loop-watchdog-capture.ts";
+import type {
+  InspectorFault, LoopStallCapture, LoopStallMessage, LoopWatchdogReadyMessage, LoopWatchdogWorkerData,
+} from "./loop-watchdog-capture.ts";
 import {
   LOOP_DELAY_SUMMARY_MS,
   LOOP_STALL_CAPTURE_COOLDOWN_MS,
@@ -86,8 +88,17 @@ export interface LoopWatchdogOptions {
 export interface LoopWatchdog {
   /** Whether the capturing worker is running. False before it starts and after it fails. */
   readonly capturing: boolean;
+  /** True once the worker's first poll ran, so detection is live; false if it never will. */
+  readonly ready: Promise<boolean>;
   stop(): Promise<void>;
 }
+
+/**
+ * How long a stall the main thread saw end stays owed to the worker. Past it the worker has had
+ * time to report it (its longest finalisation is a 30s pause wait plus 10s protocol steps); a
+ * gap it never reports was not a stall at all, such as a host sleep.
+ */
+const PENDING_STALL_MS = 90_000;
 
 const ms = (ns: number) => Math.round(ns / 1e6);
 
@@ -107,7 +118,23 @@ export function startLoopWatchdog(options: LoopWatchdogOptions): LoopWatchdog {
   let previousWindow: { p99: number; max: number } | null = null;
   let windowStartedAt = Date.now();
   let stopped = false;
+  let stopping: Promise<void> | null = null;
   let capturing = false;
+  // A stall the main thread saw end while the worker was running, until the worker reports it.
+  // If the worker fails or exits first, this is all that is left of it.
+  let pending: { startedAt: number; blockedMs: number; expiresAt: number } | null = null;
+  let settleReady: (ready: boolean) => void = () => {};
+  const ready = new Promise<boolean>((resolve) => { settleReady = resolve; });
+  const workerGone = () => {
+    capturing = false;
+    settleReady(false);
+    const owed = pending;
+    pending = null;
+    if (owed && !stopped && Date.now() <= owed.expiresAt) {
+      finish({ startedAt: owed.startedAt, blockedMs: owed.blockedMs, capture: "unavailable", reportPath: null, topFrame: null,
+        error: "the capture worker stopped before reporting this stall" });
+    }
+  };
 
   const finish = (record: Omit<LoopStallRecord, "p99DelayMs" | "maxDelayMs">) => {
     stalls += 1;
@@ -142,6 +169,8 @@ export function startLoopWatchdog(options: LoopWatchdogOptions): LoopWatchdog {
     // and this timer cannot.
     if (!capturing && blockedMs >= options.thresholdMs) {
       finish({ startedAt: Date.now() - blockedMs, blockedMs, capture: "unavailable", reportPath: null, topFrame: null, error: null });
+    } else if (blockedMs >= options.thresholdMs) {
+      pending = { startedAt: Date.now() - blockedMs, blockedMs, expiresAt: Date.now() + PENDING_STALL_MS };
     }
   }, LOOP_WATCHDOG_HEARTBEAT_MS);
   heartbeatTimer.unref();
@@ -179,24 +208,34 @@ export function startLoopWatchdog(options: LoopWatchdogOptions): LoopWatchdog {
     // daemon's own loader and flags out of the worker.
     worker = new Worker(new URL("./loop-watchdog-worker.mjs", import.meta.url), { workerData, execArgv: [] });
     capturing = true;
-    worker.unref();
-    worker.on("message", (message: LoopStallMessage) => {
-      if (stopped || message?.type !== "stall") return;
+    worker.on("message", (message: LoopStallMessage | LoopWatchdogReadyMessage) => {
+      if (stopped) return;
+      if (message?.type === "ready") {
+        log(`[watchdog] capture worker ready threshold_ms=${options.thresholdMs}`);
+        settleReady(true);
+        return;
+      }
+      if (message?.type !== "stall") return;
+      pending = null;
       finish({
         startedAt: message.startedAt, blockedMs: message.blockedMs, capture: message.capture,
         reportPath: message.reportPath, topFrame: message.topFrame, error: message.error,
       });
     });
     worker.on("error", (error) => {
-      capturing = false;
-      log(`[watchdog] capture worker failed; stalls are still logged, without a stack: ${error.message}`);
+      if (!stopped) log(`[watchdog] capture worker failed; stalls are still logged, without a stack: ${error.message}`);
+      workerGone();
     });
     worker.on("exit", (code) => {
       if (capturing && !stopped) log(`[watchdog] capture worker exited with code ${code}; stalls are still logged, without a stack`);
-      capturing = false;
+      workerGone();
     });
+    // After the listeners: adding the first `message` listener refs the worker's port again, and
+    // the watchdog must never keep an otherwise idle process alive.
+    worker.unref();
   } catch (error) {
     capturing = false;
+    settleReady(false);
     log(`[watchdog] capture worker did not start; stalls are still logged, without a stack: ${
       error instanceof Error ? error.message : String(error)}`);
   }
@@ -205,14 +244,23 @@ export function startLoopWatchdog(options: LoopWatchdogOptions): LoopWatchdog {
     get capturing() {
       return capturing;
     },
-    async stop() {
-      if (stopped) return;
-      stopped = true;
-      clearInterval(heartbeatTimer);
-      clearInterval(summaryTimer);
-      histogram.disable();
-      capturing = false;
-      await worker?.terminate();
+    ready,
+    stop() {
+      stopping ??= stopOnce();
+      return stopping;
     },
   };
+
+  async function stopOnce(): Promise<void> {
+    clearInterval(heartbeatTimer);
+    clearInterval(summaryTimer);
+    // A result the worker already posted is delivered before the worker goes, so its stall is
+    // logged and recorded; a capture still in progress when the worker is terminated is lost.
+    await new Promise((resolve) => setImmediate(resolve));
+    stopped = true;
+    histogram.disable();
+    capturing = false;
+    settleReady(false);
+    await worker?.terminate();
+  }
 }

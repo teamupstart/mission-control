@@ -41,8 +41,9 @@
  * thread that cannot relay anything right now.
  */
 import { Session } from "node:inspector";
-import { mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { parentPort } from "node:worker_threads";
 import { foreignLine } from "./log-timestamps.ts";
 import {
@@ -105,6 +106,11 @@ const SLOW_SNAPSHOT_FAULT_MS = 3_000;
 
 /** What the worker could get. `unavailable` is the main thread's own, when this worker is not running. */
 export type LoopStallCapture = "captured" | "rate_limited" | "failed";
+
+/** Sent once, from the first polling tick: detection is running. */
+export interface LoopWatchdogReadyMessage {
+  type: "ready";
+}
 
 export interface LoopStallMessage {
   type: "stall";
@@ -213,6 +219,8 @@ export class MainThreadSampler {
   private readonly protocolTimeoutMs: number;
   private readonly pauseTimeoutMs: number;
   private waiter: ((params: PausedParams) => void) | null = null;
+  /** Pauses this sampler requested whose snapshot gave up before they landed. */
+  private abandonedPauses = 0;
   /** Set once `release()` has disconnected the session; nothing is posted after that. */
   private released = false;
 
@@ -233,10 +241,16 @@ export class MainThreadSampler {
     this.session.on("Debugger.paused", (event) => {
       const waiter = this.waiter;
       this.waiter = null;
-      if (waiter) waiter(event.params as PausedParams);
-      // A pause nobody is waiting for any more - one that landed after its snapshot gave up,
-      // whether on the request or on the pause itself - must never leave the main thread stopped.
-      else this.resumeOrRelease().catch(() => {});
+      if (waiter) {
+        waiter(event.params as PausedParams);
+      } else if (this.abandonedPauses > 0) {
+        // A pause this watchdog asked for and then stopped waiting for - its snapshot gave up on
+        // the request or on the pause itself - must never leave the main thread stopped.
+        this.abandonedPauses -= 1;
+        this.resumeOrRelease().catch(() => {});
+      }
+      // Any other pause belongs to someone else: a developer's debugger stopped at a breakpoint is
+      // reported to this session when its Debugger domain is enabled, and is theirs to resume.
     });
     // Only the profiler's domain here, so the profile can start as early in the stall as possible.
     // The Debugger domain replays a `scriptParsed` event for every loaded script, which takes the
@@ -294,6 +308,7 @@ export class MainThreadSampler {
     } catch (error) {
       // Whichever step gave up, nobody waits for this pause any more: a late one is resumed.
       this.waiter = null;
+      if (!landed) this.abandonedPauses += 1;
       // The pause can land before its own request answers, and that request can then still fail
       // or time out. The main thread is stopped by then and cannot end the stall by itself, so it
       // is resumed here, or the session disconnected if even that fails.
@@ -375,7 +390,8 @@ export class MainThreadSampler {
 function writeAtomically(path: string, text: string): void {
   const temp = `${path}${LOOP_STALL_TEMP_SUFFIX}`;
   try {
-    writeFileSync(temp, text);
+    // Owner-only: a report holds the daemon's call stacks, and the state home may be traversable.
+    writeFileSync(temp, text, { mode: 0o600 });
     renameSync(temp, path);
   } catch (error) {
     rmSync(temp, { force: true });
@@ -559,7 +575,7 @@ class StallEpisode {
    */
   private stallEndUs(profile: CpuProfile): { untilUs: number | null; bounded: boolean } {
     return stallEndBound({
-      beatAtStart: this.beatAtStart, beatNow: Atomics.load(this.heartbeat, 0),
+      beatAtStart: this.beatAtStart, readBeatNow: () => Atomics.load(this.heartbeat, 0),
       profileStartUs: profile.startTime, startedAtHrUs: this.profileStartedAtHrUs,
       readBeatTimeNs: (slot) => Atomics.load(this.heartbeat, slot),
     });
@@ -684,18 +700,26 @@ export function runLoopWatchdogWorker(data: LoopWatchdogWorkerData): void {
   const limiter = new CaptureRateLimiter(data.cooldownMs);
   const retention = { keep: data.reportsKept, maxBytes: data.reportsMaxBytes };
   try {
-    mkdirSync(data.reportDir, { recursive: true });
+    mkdirSync(data.reportDir, { recursive: true, mode: 0o700 });
+    // `mode` applies only to a directory this call creates; tighten one that already existed.
+    chmodSync(data.reportDir, 0o700);
   } catch {
     // Reports will fail to write; detection and the log lines still work.
   }
   pruneLoopStallReports(data.reportDir, retention);
   let episode: StallEpisode | null = null;
+  let announced = false;
 
   setInterval(() => {
+    if (!announced) {
+      announced = true;
+      parentPort?.postMessage({ type: "ready" } satisfies LoopWatchdogReadyMessage);
+    }
     const beat = Atomics.load(heartbeat, 0);
     for (const event of tracker.tick(Date.now(), beat)) {
       if (event.kind === "blocked") {
-        const capture = limiter.tryAcquire(Date.now());
+        // Monotonic, so a wall clock that steps backwards cannot hold the cooldown shut.
+        const capture = limiter.tryAcquire(performance.now());
         episode = new StallEpisode(data, heartbeat, beat, event.startedAt, event.blockedMs, capture);
         logLine(data, `[watchdog] event_loop_blocking ms=${event.blockedMs} since=${episode.report.startedAt} ` +
           `capture=${capture ? "started" : "rate_limited"} report=${episode.path ?? "none"}`);

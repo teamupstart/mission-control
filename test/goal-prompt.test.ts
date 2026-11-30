@@ -397,6 +397,28 @@ test("recent instruction provenance is bounded by age and count, and says what i
   assert.notEqual(promptDigest("ok go ahead"), promptDigest("ok, go ahead"));
 });
 
+test("the capture band admits its own turn exactly from 2 s before to 60 s after capture", () => {
+  // The band is inclusive at both edges and refuses one millisecond beyond either.
+  const T = 1_000_000_000;
+  const at = (ts: number) => windowOf([
+    turn("1", "user", "What should the cap be?", { ts: T - 600_000 }),
+    turn("2", "assistant", "Recommendation.", { ts: T - 300_000 }),
+    turn("3", "user", "ok go ahead", { ts }),
+  ]);
+  const outside = { text: null, unavailable: "outside the window", clipped: false };
+  assert.equal(answeredReply(at(T - 2_000), "ok go ahead", T, { repeats: [] })?.text, "Recommendation.");
+  assert.deepEqual(answeredReply(at(T - 2_001), "ok go ahead", T, { repeats: [] }), outside);
+  assert.equal(answeredReply(at(T + 60_000), "ok go ahead", T, { repeats: [] })?.text, "Recommendation.");
+  assert.deepEqual(answeredReply(at(T + 60_001), "ok go ahead", T, { repeats: [] }), outside);
+  // A known repeat is refused through the full span two bands can share, and no further.
+  const twoBands = 2_000 + 60_000;
+  const repeated = { text: null, unavailable: "repeated", clipped: false };
+  assert.deepEqual(answeredReply(at(T), "ok go ahead", T, { repeats: [T + twoBands] }), repeated);
+  assert.deepEqual(answeredReply(at(T), "ok go ahead", T, { repeats: [T - twoBands] }), repeated);
+  assert.equal(answeredReply(at(T), "ok go ahead", T, { repeats: [T + twoBands + 1] })?.text, "Recommendation.");
+  assert.equal(answeredReply(at(T), "ok go ahead", T, { repeats: [T - twoBands - 1] })?.text, "Recommendation.");
+});
+
 test("a matched turn without evidence of time is not this instruction's", () => {
   const T = 1_000_000_000;
   // No timestamp on the only matching turn, though the instruction has a capture time.

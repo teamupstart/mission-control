@@ -327,16 +327,10 @@ export interface SessionViewProps {
    */
   cardShortcutBySession?: ReadonlyMap<string, string>;
   /**
-   * The call sign each session's card and rail row is titled by while voice can hear it
-   * (`voiceCardsShowSpokenNames`). App-owned and EMPTY otherwise, so a layout never decides when
-   * a spoken name applies; an absent session keeps its ordinary title.
-   */
-  cardCallSignBySession?: ReadonlyMap<string, string>;
-  /**
    * The call sign each session's card and rail row draws BESIDE its title while Always-on
-   * listens (`voiceCardCallSignMode` is `element`), in the operator's `callSignCardStyle`.
-   * App-owned and EMPTY otherwise; a session is in this map or in `cardCallSignBySession`,
-   * never both.
+   * listens or the Push-to-talk shortcut is held (`voiceCardsShowCallSigns`), in the operator's
+   * `callSignCardStyle`. App-owned and EMPTY otherwise, so a layout never decides when a spoken
+   * name applies. A card's title is always the session's own.
    */
   cardCallSignElementBySession?: ReadonlyMap<string, string>;
   /**

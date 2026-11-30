@@ -75,7 +75,7 @@ function tile(resident: Mark | null, flag = true, callSign?: string): string {
       onDropError: () => {},
       onDropConfirm: () => {},
       resident,
-      callSign,
+      callSignElement: callSign,
     }),
   );
 }
@@ -86,7 +86,7 @@ function railRow(resident: Mark | null, callSign?: string): string {
     selected: false,
     onSelect: () => {},
     resident,
-    callSign,
+    callSignElement: callSign,
   }));
 }
 
@@ -221,12 +221,13 @@ test("the panel offers two checkboxes only while the flag is on, and its preview
   assert.ok(both.includes("resident-chip has-expanded-name"), "the preview chip does not expand");
 });
 
-test("a card's title, its Open label and its rail row name an agent by one precedence: listening title, call sign, ordinary name", () => {
+test("a card's title, its Open label and its rail row name an agent by one precedence: listening title, then ordinary name, never the call sign", () => {
   const cases: [Mark | null, string | undefined, string][] = [
     // A resident task never carries a call sign today (`sessionCallSign`); if one ever did, every
     // surface would still agree on the resident's listening title.
     [CALLED, "Atlas", "&quot;Scout&quot;"],
-    [null, "Atlas", "Atlas"],
+    // A call sign is drawn beside the title, never in its place.
+    [null, "Atlas", "triage-loop"],
     [null, undefined, "triage-loop"],
   ];
   for (const [resident, callSign, name] of cases) {

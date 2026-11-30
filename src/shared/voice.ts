@@ -278,17 +278,14 @@ export function voiceCardsShowSpokenNames(state: Pick<VoiceState, "mode" | "push
 }
 
 /**
- * How a session card shows its call sign while voice can hear it (`voiceCardsShowSpokenNames`):
- * `title` in the dedicated Push-to-talk mode, waiting for the shortcut or held, where the call
- * sign replaces the title because the next hold may address any card; `element` while
- * Always-on listens, where the card keeps the session's title and draws the call sign beside it
- * in the operator's `callSignCardStyle`; null otherwise. Resident cards are not affected.
+ * Whether a session card draws its call sign beside its title, in the operator's
+ * `callSignCardStyle`: while Always-on listens, and while the dedicated Push-to-talk shortcut is
+ * held. The card always keeps the session's own title. Between holds, and while muted, auto-muted
+ * (even while a call hold is down), unavailable or off, it draws no call sign. Resident cards are
+ * not affected.
  */
-export type VoiceCardCallSignMode = "title" | "element";
-
-export function voiceCardCallSignMode(state: Pick<VoiceState, "mode" | "pushToTalkSession"> | null | undefined): VoiceCardCallSignMode | null {
-  if (!voiceCardsShowSpokenNames(state)) return null;
-  return state?.mode === "listening" ? "element" : "title";
+export function voiceCardsShowCallSigns(state: Pick<VoiceState, "mode" | "pushToTalkSession"> | null | undefined): boolean {
+  return state?.mode === "listening" || (state?.mode === "push-to-talk" && !!state.pushToTalkSession);
 }
 
 export const VoiceListenerDirectiveSchema = z.object({

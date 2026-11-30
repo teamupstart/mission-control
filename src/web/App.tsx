@@ -15,7 +15,7 @@ import { useVoiceSurface, VoiceCardOutlet, voicePortal } from "./components/Voic
 import { VoiceCardHost } from "./components/VoiceCardHost.tsx";
 import { launchResident } from "./residents/launch.ts";
 import { VoiceIndicator, VoiceWindowProvider } from "./components/VoiceIndicators.tsx";
-import { VOICE_FLAG, voiceCapable, voiceCardCallSignMode, voiceCardsShowSpokenNames } from "@shared/voice.ts";
+import { VOICE_FLAG, voiceCapable, voiceCardsShowCallSigns, voiceCardsShowSpokenNames } from "@shared/voice.ts";
 import { mutedAuthorKeys, replyTarget, reportToRead, type ReportItem as AgentReport } from "@shared/reports.ts";
 import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
@@ -1534,21 +1534,20 @@ export function App(): React.JSX.Element {
     () => residentDrawerEntries(residentRuns, residentProfiles, sessions, spokenCardNames, residentBySession),
     [residentRuns, residentProfiles, sessions, spokenCardNames, residentBySession],
   );
-  // Push-to-talk titles a session's card by its call sign; Always-on keeps the title and draws
-  // the call sign beside it. One map or the other, from the same rule (`voiceCardCallSignMode`).
-  const callSignMode = voiceCardCallSignMode(voice);
+  // The fleet filter matches a call sign whenever voice can hear you (`voiceCardsShowSpokenNames`).
+  // A session card keeps its title and draws its call sign beside it only while Always-on listens
+  // or the Push-to-talk shortcut is held (`voiceCardsShowCallSigns`).
   const allCallSigns = useMemo(() => {
     const out = new Map<string, string>();
-    if (!callSignMode) return out;
+    if (!spokenCardNames) return out;
     for (const session of sessions) {
       const callSign = sessionCallSign(session);
       if (callSign) out.set(session.id, callSign);
     }
     return out;
-  }, [sessions, callSignMode]);
+  }, [sessions, spokenCardNames]);
   const noCallSigns = useMemo(() => new Map<string, string>(), []);
-  const cardCallSigns = callSignMode === "title" ? allCallSigns : noCallSigns;
-  const cardCallSignElements = callSignMode === "element" ? allCallSigns : noCallSigns;
+  const cardCallSignElements = voiceCardsShowCallSigns(voice) ? allCallSigns : noCallSigns;
   // The filter and both card surfaces share each run's feedback across menu and card unmounts.
   const [residentLoopFeedback, setResidentLoopFeedback] = useState<ReadonlyMap<string, ResidentLoopFeedback>>(() => new Map());
   const updateResidentLoopFeedback = useCallback((runId: string, feedback: ResidentLoopFeedback) => {
@@ -4086,7 +4085,6 @@ export function App(): React.JSX.Element {
     pipelineRunByKey,
     pipelineCommissionById,
     cardShortcutBySession: cardShortcuts,
-    cardCallSignBySession: cardCallSigns,
     cardCallSignElementBySession: cardCallSignElements,
     residentBySession,
     residentLoopFeedbackFor: (runId) => ({

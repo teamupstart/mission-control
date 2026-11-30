@@ -4464,12 +4464,12 @@ export const BackgroundAgentsStyleSchema = z.enum(BACKGROUND_AGENTS_STYLES);
 export type BackgroundAgentsStyle = (typeof BACKGROUND_AGENTS_STYLES)[number];
 
 /**
- * How a session's call sign is drawn on its Board card while Always-on is listening, when the
- * card keeps the session's title (`docs/voice.md#call-signs-on-always-on-cards`): a muted line
- * under the title, a pill after it, a chip before it, a tab on the card's top border, or not at
- * all. `off` hides the element only: the call sign stays saved and voice still routes to it.
- * Push-to-talk titles a card by its call sign whatever this says. Persisted on operators'
- * machines, so append-only for the reason `TASK_KIND_HEADER_STYLES` is. The order is the
+ * How a session's call sign is drawn on its Board card while Always-on is listening or the
+ * Push-to-talk shortcut is held, when the card keeps the session's title
+ * (`docs/voice.md#call-signs-on-cards`): a muted line under the title, a pill after it, a chip
+ * before it, a tab on the card's top border, or not at all. `off` hides the element only: the
+ * call sign stays saved and voice still routes to it. Persisted on operators' machines, so
+ * append-only for the reason `TASK_KIND_HEADER_STYLES` is. The order is the
  * picker's order.
  */
 export const CALL_SIGN_CARD_STYLES = ["subtitle", "badge", "chip", "tab", "off"] as const;

@@ -583,7 +583,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       launch_home TEXT PRIMARY KEY,
       directory_id TEXT NOT NULL,
       session_id TEXT UNIQUE,
-      missing_names TEXT NOT NULL
+      missing_names TEXT NOT NULL,
+      unread_names TEXT
     );
 
     CREATE TABLE IF NOT EXISTS session_agent_bindings (

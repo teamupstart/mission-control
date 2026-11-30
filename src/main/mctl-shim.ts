@@ -4,6 +4,7 @@ import { execFile } from "node:child_process";
 import { link, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { APP_BUNDLE_NAME, LEGACY_APP_BUNDLE_NAME } from "@shared/app-naming.mjs";
+import { FIXED_OS_EXECUTABLES } from "../server/executables/catalog.ts";
 import { integrationRuntime, ownedInvocation } from "./integration-runtime.ts";
 
 /**
@@ -330,7 +331,8 @@ export interface ShimAppSearch {
 
 function spotlightApps(): Promise<string[]> {
   return new Promise((resolveApps) => {
-    execFile("mdfind", ["kMDItemCFBundleIdentifier == 'com.mission-control.app'"], { timeout: 5000 }, (error, stdout) => {
+    const executable = FIXED_OS_EXECUTABLES.mdfind;
+    execFile(executable, ["kMDItemCFBundleIdentifier == 'com.mission-control.app'"], { timeout: 5000 }, (error, stdout) => {
       resolveApps(error ? [] : stdout.split("\n").filter((line) => line !== ""));
     });
   });

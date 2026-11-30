@@ -6,10 +6,10 @@
 
 | | |
 |---|---|
-| What this plan delivers | The current Commonroom spec "FR-05 Headless Mode (Claude Code mod, CLI)", version 18, rebuilt around the round 2 design, with acceptance criteria, contracts and work packages ready to build. Version 8 was the first publication; versions 9 to 11 are review repairs; version 12 added the Codex review gate; version 13 makes that gate consistent with the rest of the spec; versions 14 to 18 repair its readiness contract (section 10). This plan tracks the spec. The spec, not this plan, is the implementation contract: where they differ, the current spec version wins. |
+| What this plan delivers | As of version 18 (historical; the current spec is version 23, see the Spec row and section 11): the Commonroom spec "FR-05 Headless Mode (Claude Code mod, CLI)", version 18, rebuilt around the round 2 design, with acceptance criteria, contracts and work packages ready to build. Version 8 was the first publication; versions 9 to 11 are review repairs; version 12 added the Codex review gate; version 13 makes that gate consistent with the rest of the spec; versions 14 to 18 repair its readiness contract (section 10). This plan tracks the spec. The spec, not this plan, is the implementation contract: where they differ, the current spec version wins. |
 | Spec | Commonroom, workspace Meta Harness, spec `d2cdf331-4f03-4c77-957d-246cfde0017c` (current version 23, section 11) |
 | Base | Version 7, 157,764 characters, sha256 `4767b767...1db38` (verified before editing) |
-| Current text | The complete version 18 text, 236,444 characters, sha256 `feece382...9e514`, at `.evidence/fr05-v8/spec-v18.md` (gitignored), with every earlier version and each repair script beside it |
+| Text of version 18 (historical snapshot) | The complete version 18 text, 236,444 characters, sha256 `feece382...9e514`, at `.evidence/fr05-v8/spec-v18.md` (gitignored), with every earlier version and each repair script beside it |
 | Design inputs | "Headless mode, round 2: Mission Control drawn natively inside Claude Code" (claude.ai artifact `2dJEKTxXd9Hzi9zDgDayZo`), and its linked "Round 2 Design Review" (`RJ3ixtnr45t7cQ3L7PbGjH`), both 2026-11-19 |
 | Code checked | `main` at `d4cf02cb2`: session transcript and send routes, resident routes and `ResidentRunSummary`, `WORKFLOW_RUN_STATUSES`, the Claude Code 2.1.329 mod API types |
 | Not done here | No code. Publication to Commonroom is done (section 8). |

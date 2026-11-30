@@ -195,6 +195,8 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     }
     // `noticed` is cleared by the first successful inbox poll, not here: a token the inbox keeps
     // refusing would otherwise notice again on every reconnect.
+    // The daemon answered: whatever the line said is over, even when it then turns this mod away.
+    showReason(null);
     // This daemon no longer serves a mod this old (or the mod is newer than the daemon's floor
     // allows): show nothing and stop polling. `mctl doctor` names the mismatch.
     if (answer.value.minModApi > MOD_API) {
@@ -203,8 +205,6 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
       stopClock = null;
       return;
     }
-    // The daemon answered: whatever the line said is over, and the banner takes its place.
-    showReason(null);
     registration = answer.value;
     phase = "active";
     await host.paneState.set("registration", registration);

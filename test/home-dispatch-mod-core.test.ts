@@ -105,6 +105,24 @@ test("daemon down: one visible line per outage, cleared when the daemon starts",
   assert.equal(fake.bands.at(-1), undefined);
 });
 
+test("a daemon that returns but turns this mod away clears the daemon-down line and goes inert", async () => {
+  let incompatible = false;
+  const daemon = createFakeDaemon({
+    routes: { "POST /dispatch/sessions": () => ({ body: { ...CANNED_REGISTRATION, minModApi: incompatible ? MOD_API + 1 : 1 } }) },
+  });
+  const fake = createFakeModHost({ daemon });
+  const core = createModCore(fake.host, FACTS);
+  daemon.setDown(true);
+  await core.start();
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")]);
+  incompatible = true;
+  daemon.setDown(false);
+  await core.tick();
+  assert.equal(core.phase(), "inert");
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined]);
+  assert.equal(fake.activeClocks(), 0);
+});
+
 test("headless mode off: one visible line, cleared when the flag comes back, and again if it goes off mid-session", async () => {
   const { daemon, fake, core } = setup({ flag: false });
   await core.start();

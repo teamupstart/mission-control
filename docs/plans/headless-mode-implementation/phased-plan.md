@@ -21,7 +21,7 @@ One pull request per phase, to `main`, behind the `headless-mode` flag. No stack
 |---|---|---|---|---|---|
 | P8 | `phase-8-mod-core-and-glance-layer.md` | mod adapter, host, client, flag following, inbox poll, toasts, band with its `1 Open` button, banner, the real `paneOpen` and `paneClose`, **opens the pane at session start**, `mod-calls` smoke check | P5 merged | P5 | none (S14, S18, S19 soft) |
 | P11 | `phase-11-mod-dispatch-flows-and-tool.md` | `/mission-dispatch` (fast path, description, confirm), `inbox`, `check` and `pane` arguments, `start_dispatch` tool, launcher part gated | P8 merged | P8 | S10 or S11 for the launcher part only |
-| P12 | `phase-12-mission-control-pane.md` | the pane, cut to two tabs: **Needs you** (first) and **Tasks**; answer, approve and request changes in the pane; docked and inline forms | P8 merged | P8 | none (S21, S22 soft) |
+| P12 | `phase-12-mission-control-pane.md` | the pane: **Needs you** (`i`, first) and **Tasks** (`t`) always, and **Workflows** (`w`), **Residents** (`r`) and chat inside Needs you only while the `headless-pane-extras` preview is on (spec v22 and v23, D63); answer in place, approve a plan with Enter on the focused button, and request changes in the pane; docked and inline forms | P8 merged | P8 | none (S21, S22 soft) |
 | P14 | `phase-14-setup-doctor-and-mod-install.md` | `mctl setup` and `mctl doctor` reduced to: find `claude`, stage and install the mod, version probe, daemon and flag check; plus the Claude-session loop proof | P8 merged | P11 and P12 | none (S17, S18 soft) |
 
 Dependency graph:

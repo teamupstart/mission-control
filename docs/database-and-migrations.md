@@ -353,10 +353,11 @@ resumption sweep has seen for one run: which branch failed (`resumption_failed` 
 `waiting_for_session` run, `evidence_readiness_resumption_failed` for an evidence-readiness
 handoff), the submission, a fingerprint of the full error, two counts, and a `pending` flag.
 `count` is the run of the current reason; `consecutive` is every failure since that branch last
-succeeded on the round, whatever the reason, and only paces the log and caps Timeline entries.
+succeeded on the round, whatever the reason, and also paces the log and caps Timeline entries.
 Both branches keep a streak, and a failure on one branch never continues the other's counts.
-Only the parked-run branch blocks, and only on `count`: after eight identical failures it blocks
-the run and clears the streak in the same transaction. An evidence-readiness streak only paces
+Only the parked-run branch uses them to block: after eight identical failures, or 32
+consecutive failures of any reason, it blocks the run and clears the streak in the same
+transaction. An evidence-readiness streak only paces
 the summarized log lines and Timeline entries and is never blocked on. The streak is stored so the parked-run block
 counts across daemon restarts.
 

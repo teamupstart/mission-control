@@ -1970,7 +1970,7 @@ test("a resumption that throws records its reason once and summarizes repeats", 
     assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session", "seven failures blocked the run");
 
     // A different reason is a new fact: recorded on the Timeline, and it restarts the
-    // identical count toward the block. The log keeps pacing by every failure in a row.
+    // identical count toward the block. The any-reason count and the log keep going.
     reason = "boom: a different reason";
     await h.manager.sweepResumptions(SETTLED());
     assert.equal(failures().length, 2);
@@ -2054,6 +2054,7 @@ test("eight identical resumption failures block the run with the reason, and a r
     attempts: 8,
     code: "Error",
     error: "boom: the repository could not be read",
+    rule: "identical",
     parkedPhase: "persona_feedback",
   });
   assert.equal(
@@ -2062,7 +2063,7 @@ test("eight identical resumption failures block the run with the reason, and a r
     "the block re-recorded the failure",
   );
   assert.ok(
-    logged.some((line) => line.includes(`event=resumption_blocked run=${h.runId}`) && line.endsWith("attempt=8")),
+    logged.some((line) => line.includes(`event=resumption_blocked run=${h.runId}`) && line.endsWith("attempt=8 state=identical")),
     logged.join("\n"),
   );
   const { blockedPhaseClause } = await import("../src/shared/workflow-lifecycle.ts");
@@ -2248,7 +2249,7 @@ test("a run that left waiting_for_session before the block is written is not blo
   h.store.setRunState(h.runId, "blocked", "capture_interrupted", { error: "interrupted by restart" });
   const moved = h.store.getRun(h.runId)!;
 
-  assert.equal(h.store.blockForResumptionFailure(h.runId, reason), null);
+  assert.equal(h.store.blockForResumptionFailure(h.runId, reason, "identical"), null);
   const after = h.store.getRun(h.runId)!;
   assert.equal(after.status, "blocked");
   assert.equal(after.currentPhase, "capture_interrupted", "the stale block overwrote the newer state");
@@ -2256,7 +2257,7 @@ test("a run that left waiting_for_session before the block is written is not blo
   assert.equal(h.store.listEvents(h.runId).some((event) => event.kind === "resumption_blocked"), false);
 
   // A run that no longer exists at all is refused the same way, writing nothing.
-  assert.equal(h.store.blockForResumptionFailure("no-such-run", reason), null);
+  assert.equal(h.store.blockForResumptionFailure("no-such-run", reason, "identical"), null);
   assert.equal(h.store.listEvents("no-such-run").length, 0);
   await h.manager.stop();
 });
@@ -2512,32 +2513,66 @@ test("an evidence-readiness streak is kept apart from the parked-run count and c
   await h.manager.stop();
 });
 
-test("a failure whose message changes on every attempt keeps the Timeline and log bounded", async () => {
+test("a failure whose message changes on every attempt stays bounded and is blocked after 32 in a row", async () => {
   const h = await personaFeedbackRun("varying-message", "v-varying-message", "auto");
   h.head.sha = "head-2";
   reportIdle(h, "varying-message", h.agentSessionId, h.paneId);
   let tick = 0;
   // The same underlying failure, stamped differently every time: every attempt is a new
-  // reason, so before the cap it added one Timeline entry per sweep, without end.
+  // reason, so the identical rule never fires and, before the cap, each sweep added an entry.
   h.duringProbe.fn = () => { throw new Error(`lock held by pid ${4000 + tick} at t=${tick}`); };
   const failures = () => h.store.listEvents(h.runId).filter((event) => event.kind === "resumption_failed");
   const lines = await capturingErrors(async () => {
-    for (tick = 0; tick < 40; tick++) await h.manager.sweepResumptions(SETTLED());
+    for (tick = 0; tick < 31; tick++) await h.manager.sweepResumptions(SETTLED());
   });
-  // The first eight reasons, then samples at 16 and 32: ten entries for forty failures.
-  assert.equal(failures().length, 10);
-  assert.deepEqual(
-    failures().slice(8).map((event) => (event.payload as { error: string }).error),
-    ["lock held by pid 4015 at t=15", "lock held by pid 4031 at t=31"],
-  );
-  const mine = lines.filter((line) => line.includes(`event=resumption_failed run=${h.runId}`));
-  assert.deepEqual(mine.map((line) => /attempt=(\d+)/.exec(line)?.[1]), ["1", "2", "4", "8", "16", "32"]);
-  // Blocking stays the operator's rule: only 8 IDENTICAL failures block, so these do not.
-  assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session");
+  // 31 failures, none identical: still parked, the identical count never left 1...
+  assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session", "fewer than 32 varying failures blocked the run");
   assert.deepEqual(
     { count: h.store.resumptionFailureStreak(h.runId)?.count, consecutive: h.store.resumptionFailureStreak(h.runId)?.consecutive },
-    { count: 1, consecutive: 40 },
+    { count: 1, consecutive: 31 },
   );
+  // ...and the Timeline holds the first eight reasons and the sample at 16, not 31 entries.
+  assert.equal(failures().length, 9);
+  const mine = lines.filter((line) => line.includes(`event=resumption_failed run=${h.runId}`));
+  assert.deepEqual(mine.map((line) => /attempt=(\d+)/.exec(line)?.[1]), ["1", "2", "4", "8", "16"]);
+
+  // The 32nd failure in a row blocks, whatever its message, and says which rule fired.
+  const blockLines = await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
+  const run = h.store.getRun(h.runId)!;
+  assert.equal(run.status, "blocked");
+  assert.equal(run.currentPhase, "resumption_failed");
+  assert.equal((run.gateState as { attempts?: number }).attempts, 32);
+  assert.equal((run.gateState as { error?: string }).error, "lock held by pid 4031 at t=31");
+  const blocked = h.store.listEvents(h.runId).find((event) => event.kind === "resumption_blocked");
+  assert.equal((blocked?.payload as { rule?: string } | undefined)?.rule, "consecutive");
+  assert.ok(blockLines.some((line) => line.includes(`event=resumption_blocked run=${h.runId}`)
+    && line.endsWith("attempt=32 state=consecutive")), blockLines.join("\n"));
+  // Sampled at 32 as well: ten entries for thirty-two failures.
+  assert.equal(failures().length, 10);
+  h.duringProbe.fn = null;
+  await h.manager.stop();
+});
+
+test("31 varying failures and then one success leave the any-reason count at zero", async () => {
+  const h = await personaFeedbackRun("varying-resets", "v-varying-resets", "auto");
+  h.head.sha = "head-2";
+  reportIdle(h, "varying-resets", h.agentSessionId, h.paneId);
+  let tick = 0;
+  h.duringProbe.fn = () => { throw new Error(`lock held at t=${tick}`); };
+  await capturingErrors(async () => {
+    for (tick = 0; tick < 31; tick++) await h.manager.sweepResumptions(SETTLED());
+  });
+  // One attempt that does not throw (the work is unchanged, so it is withheld and parked).
+  h.duringProbe.fn = null;
+  h.head.sha = "head-1";
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.resumptionFailureStreak(h.runId), null);
+  // The next varying failure is the first of a new run of failures, not the 32nd.
+  h.head.sha = "head-2";
+  h.duringProbe.fn = () => { throw new Error(`lock held at t=${tick}`); };
+  await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
+  assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session", "a success did not reset the any-reason count");
+  assert.equal(h.store.resumptionFailureStreak(h.runId)?.consecutive, 1);
   h.duringProbe.fn = null;
   await h.manager.stop();
 });

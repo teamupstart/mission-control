@@ -715,6 +715,16 @@ function externallySourced(run: WorkflowRun): boolean {
 const RESUMPTION_FAILURE_BLOCK_AFTER = 8;
 
 /**
+ * Consecutive failures of ANY reason after which the sweep blocks a parked round, however much
+ * their messages differ, by the operator's decision. The identical-failure rule above cannot see
+ * a failure whose message carries a timestamp, a PID, a temp path or a SHA: every attempt reads
+ * as a new reason, so its count never climbs. Thirty-two sweeps is about eight minutes of
+ * nothing but failures - four times the identical threshold, so a run that only flaps between
+ * distinct errors for a while is not blocked by a coincidence of reasons.
+ */
+const RESUMPTION_FAILURE_BLOCK_AFTER_ANY = 32;
+
+/**
  * Consecutive failures through which every change of reason is written to the Timeline. Past
  * it, a reason that has not repeated is recorded only at powers of two, so a failure whose
  * message changes on every attempt adds a bounded number of entries rather than one per sweep.
@@ -9670,9 +9680,11 @@ export class WorkflowManager {
    *
    * The sweep retries a failed resumption on its next pass, because a failure can be
    * transient. On a parked round it stops and blocks the run (`blockFailedResumption`) after
-   * `RESUMPTION_FAILURE_BLOCK_AFTER` consecutive identical failures, so a persistent failure
-   * reaches an operator instead of retrying for days. Only identical failures count toward
-   * the block, by the operator's decision; `consecutive` paces the log and caps the Timeline.
+   * `RESUMPTION_FAILURE_BLOCK_AFTER` consecutive identical failures, or after
+   * `RESUMPTION_FAILURE_BLOCK_AFTER_ANY` consecutive failures of any reason - the second rule
+   * is for a failure whose message carries a timestamp, a PID or a path and so never repeats
+   * exactly - so a persistent failure reaches an operator instead of retrying for days.
+   * `consecutive` also paces the log and caps the Timeline.
    * Either way the reason is no longer lost. The error message goes into a run event, which
    * is where the evidence-preparation branch already keeps its own, so it reaches run detail
    * and the history JSON. The daemon log line carries the classified code, the message
@@ -9778,14 +9790,17 @@ export class WorkflowManager {
         attempt: consecutive,
       });
     }
-    if (kind === "resumption_failed" && count >= RESUMPTION_FAILURE_BLOCK_AFTER) {
-      this.blockFailedResumption(runId, code, message, count, now);
+    if (kind !== "resumption_failed") return;
+    if (count >= RESUMPTION_FAILURE_BLOCK_AFTER) {
+      this.blockFailedResumption(runId, code, message, count, "identical", now);
+    } else if (consecutive >= RESUMPTION_FAILURE_BLOCK_AFTER_ANY) {
+      this.blockFailedResumption(runId, code, message, consecutive, "consecutive", now);
     }
   }
 
   /**
-   * Stop retrying a parked round whose resumption has failed the same way too many times in
-   * a row, and say so where the operator looks.
+   * Stop retrying a parked round whose resumption has failed too many times in a row - the
+   * same way, or at all - and say so where the operator looks.
    *
    * The block is `resumption_failed`, carrying the reason, so the triage column, the alert a
    * block raises and run detail all name it. Its recovery is `resume`: the operator's
@@ -9802,6 +9817,8 @@ export class WorkflowManager {
     code: string,
     message: string,
     attempts: number,
+    /** Which threshold fired: `identical` failures, or `consecutive` failures of any reason. */
+    rule: "identical" | "consecutive",
     now: number,
   ): void {
     const submission = this.store.latestSubmission(runId);
@@ -9813,7 +9830,7 @@ export class WorkflowManager {
         attempts,
         code,
         error: message,
-      }, now);
+      }, rule, now);
     } catch (blockError) {
       workflowLog("error", {
         event: "resumption_block_failed",
@@ -9834,6 +9851,7 @@ export class WorkflowManager {
       error: code,
       message,
       attempt: attempts,
+      state: rule,
     });
   }
 

@@ -3141,7 +3141,7 @@ export const WorkflowResumptionFailureStreakSchema = z.object({
   count: z.number().int().positive(),
   /**
    * Every failure since this branch last succeeded on this round, whatever the reason. Paces
-   * the log and caps Timeline entries; it never blocks a run.
+   * the log, caps Timeline entries, and on the parked-run branch blocks at 32.
    */
   consecutive: z.number().int().positive(),
   /**
@@ -8090,6 +8090,8 @@ export class WorkflowStore {
       code: string;
       error: string;
     },
+    /** Which threshold fired, recorded on the `resumption_blocked` entry. */
+    rule: "identical" | "consecutive",
     now = Date.now(),
   ): WorkflowRun | null {
     return this.mutate(() => {
@@ -8102,7 +8104,7 @@ export class WorkflowStore {
         withInspectorGate({ ...reason }, inspectorGateState(run)),
         now,
       );
-      this.appendEvent(run.id, "resumption_blocked", { ...reason, parkedPhase: run.currentPhase }, now);
+      this.appendEvent(run.id, "resumption_blocked", { ...reason, rule, parkedPhase: run.currentPhase }, now);
       // The streak that earned the block ends with it, in the same transaction.
       this.setResumptionFailureStreak(run.id, null);
       return blocked;

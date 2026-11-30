@@ -19,7 +19,8 @@
  * its line on a fresh line (`foreignLine`), and marks stdout at a line start afterwards, so the
  * main thread's next write is stamped as the new line it now is.
  *
- * Installed by `daemon-log-timestamps.ts`, the first import of the daemon entry, so lines
+ * Installed by `daemon-log-timestamps.ts`, imported by the daemon entry right after the
+ * state-dir migration (which writes nothing) and before anything that logs, so lines
  * written while the rest of the daemon's modules load are stamped as well.
  */
 import { StringDecoder } from "node:string_decoder";

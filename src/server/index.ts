@@ -1,13 +1,14 @@
-// Before anything can log: timestamps every stdout and stderr line, so daemon.log can be read
-// against a clock (issue #1843). It imports nothing that resolves state. See log-timestamps.ts.
-import "./daemon-log-timestamps.ts";
-// FIRST of the imports that touch state, and above every other local import: renames a state
-// dir from an older name onto ~/.mission-control. ES modules evaluate imports in source order, so this runs
+// FIRST, and above every other local import: renames a state dir from an older name
+// onto ~/.mission-control. ES modules evaluate imports in source order, so this runs
 // before ./config.ts resolves STATE_DIR - move it down and the daemon would open its db
 // under a path that is about to be renamed. See migrate-state.ts.
 import "./migrate-state.ts";
-// Second, for the same reason: it adds the system certificate store to the default TLS roots
-// before any later import can open a connection. See system-trust-startup.ts.
+// Next, before anything else can log: timestamps every stdout and stderr line, so daemon.log
+// can be read against a clock (issue #1843). The migration above writes nothing, and this
+// imports nothing that resolves state. See log-timestamps.ts.
+import "./daemon-log-timestamps.ts";
+// Then, for the migration's reason: it adds the system certificate store to the default TLS
+// roots before any later import can open a connection. See system-trust-startup.ts.
 import "./system-trust-startup.ts";
 import { reconcileTerminalEnvironmentHandoffs, stopTerminalEnvironmentHandoffs } from "./terminal/environment-handoff.ts";
 import { unseenReportsNote } from "@shared/reports.ts";

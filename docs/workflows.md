@@ -2496,6 +2496,30 @@ the same verdicts, so no round has been spent." A run that will not resume itsel
 clause that matters most - *this review does not resume on its own, so the next round is yours
 to start.*
 
+**A resumption that fails says why, once.** When the sweep's attempt to resume a parked run
+throws, or its attempt to resume an evidence-readiness handoff does, the run's Timeline records
+a `resumption_failed` (or `evidence_readiness_resumption_failed`) entry with the error's
+classified code and its message, bounded to one line. An identical failure on the same round
+(the same code and the same original message, compared before the message is shortened or folded
+onto one line for storage)
+records nothing new; a different reason is recorded when it becomes the current one.
+
+What happens next depends on which attempt failed. For a **parked run** (`waiting_for_session`),
+the sweep keeps retrying, so a transient failure clears by itself, but only for eight consecutive
+identical failures (about two minutes at the 15-second sweep), counted on the run row so a daemon
+restart does not start the count over. After that it stops and blocks the run in
+`resumption_failed`, carrying the reason, and records a `resumption_blocked` entry. The runs rail
+reads **automatic resumption failed**, and the next round is the operator's to start from the run
+page, exactly as it would have been from the parked state. Any GitHub Inspector gate the parked
+run held is kept. An **evidence-readiness** failure is never blocked by this count: the run is
+already in a state its readiness handoff owns, so the sweep keeps retrying it on every pass, with
+the reason on the Timeline and the repeats summarized in the log.
+
+The daemon log line carries the classified code in `error` and the message in a
+quoted `message` field, bounded to 200 characters. It logs the first failure with `attempt=1` and
+then summarizes repeats at each power of two (`attempt=2`, `4`, `8` and so on), so hundreds of
+identical failures read as a handful of lines.
+
 **A parked round that nothing has moved sends exactly one reminder.** Under `Live` delivery,
 45 minutes after the repair packet was delivered with the repository still untouched, the
 daemon re-delivers the packet as a `parked_repair_reminder`, once per parked round. It is not

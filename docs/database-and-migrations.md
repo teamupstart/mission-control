@@ -345,3 +345,26 @@ task before the daemon submits the terminal command. Acknowledgement or failure 
 field in the same transaction that records the outcome. After an interrupted submission,
 startup uses the receipt to check whether the wrapper could still be running. Existing tasks
 upgrade with an empty receipt field.
+
+## Workflow resumption failure streak
+
+Schema 70 adds `workflow_runs.resumption_failure_json`, the consecutive identical failures the
+resumption sweep has seen for one run: which branch failed (`resumption_failed` for a parked
+`waiting_for_session` run, `evidence_readiness_resumption_failed` for an evidence-readiness
+handoff), the submission, a fingerprint of the full error, the count, and a `pending` flag.
+Both branches keep a streak, and a failure on one branch never continues the other's count.
+Only the parked-run branch uses the count to block: after eight identical failures it blocks
+the run and clears the streak in the same transaction. An evidence-readiness streak only feeds
+the summarized log lines and is never blocked on. The streak is stored so the parked-run block
+counts across daemon restarts.
+
+Before each attempt on a run with a streak, the sweep marks it `pending`, and only a failure of
+that attempt replaces it with the next count. A pending streak is never continued, so a success
+whose clear failed, or an attempt a restart interrupted, starts the count over instead of
+blocking early. Either branch clears its streak when its attempt stops failing. Any other run
+the sweep reaches, one that is neither `waiting_for_session` nor in an evidence-readiness state,
+has its streak cleared on that pass. The sweep skips runs whose binding is being transferred and
+runs the evidence-preparation recovery owns before either branch, so their streak is left as it
+is until they reach one of those states. A run that moves from `waiting_for_session` into an
+evidence-readiness state is in the readiness branch from then on, so a readiness failure records
+a new streak there rather than clearing. Existing runs upgrade with no streak.

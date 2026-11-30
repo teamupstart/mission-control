@@ -344,7 +344,8 @@ let db: DatabaseSync | undefined;
 // 67: preserve additional SDK checkout grants across driver and daemon lifetimes.
 // 68: missing variable names for one terminal launch, bound to its discovered process.
 // 69: pin a terminal dispatch's recovery receipt on its task before backend submission.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 69;
+// 70: persist a parked workflow run's consecutive resumption failure streak.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 70;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1502,7 +1503,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       check_budget_epoch_round INTEGER,
       intent_json           TEXT,
       run_criteria_json     TEXT,
-      intent_provenance_json TEXT
+      intent_provenance_json TEXT,
+      resumption_failure_json TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_trigger
       ON workflow_runs(trigger_key);
@@ -4268,6 +4270,17 @@ function migrate(d: DatabaseSync): void {
   // this means the row is intact and suspicious - so it is a column of its own rather than a
   // value folded into the other.
   addColumn(d, "workflow_runs", "intent_provenance_json", "TEXT");
+
+  // ---- Resumption failure streak --------------------------------------------------------
+  //
+  // The consecutive identical failures the resumption sweep has seen for one run, on either
+  // branch: a parked `waiting_for_session` run or an evidence-readiness handoff, told apart
+  // by the stored kind. Only the parked-run streak blocks, after
+  // `RESUMPTION_FAILURE_BLOCK_AFTER` identical failures, and storing it is what lets that
+  // count survive daemon restarts; a readiness streak only paces the summarized log lines.
+  // Nullable with no default and no backfill: a run written before this column existed has
+  // no streak, which is exactly what it had in memory.
+  addColumn(d, "workflow_runs", "resumption_failure_json", "TEXT");
 
   // ---- SessionAction continuation segments -------------------------------------------
   //

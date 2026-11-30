@@ -905,12 +905,20 @@ export class WorkflowManager {
   private resumptionRunning = false;
   /**
    * A cache of each run's durable resumption failure streak, parked-run or evidence-readiness,
-   * for `recordResumptionFailure`. `null` means the run is known to have none. The streak
-   * itself lives on the run row (`WorkflowStore.resumptionFailureStreak`), so the parked-run
-   * block threshold counts across daemon restarts; this map only spares the sweep a read and a
-   * write per run per tick.
+   * for `recordResumptionFailure`. `streak: null` means the run is known to have none. The
+   * streak itself lives on the run row (`WorkflowStore.resumptionFailureStreak`), so the
+   * parked-run block thresholds count across daemon restarts; this map only spares the sweep a
+   * read and a write per run per tick.
+   *
+   * Each entry is valid only for the run row it was taken against (`updatedAt`). A run that
+   * changed state since - left `waiting_for_session` and came back between two sweeps, say -
+   * is read from its row again, where the `workflow_run_resumption_streak_leaves_parked`
+   * trigger has already ended the old streak.
    */
-  private readonly resumptionFailures = new Map<string, WorkflowResumptionFailureStreak | null>();
+  private readonly resumptionFailures = new Map<
+    string,
+    { streak: WorkflowResumptionFailureStreak | null; updatedAt: number | null }
+  >();
   /**
    * Runs whose resumption bookkeeping committed but whose publication threw. The next sweep
    * publishes them again; nothing about the committed write is repeated.
@@ -9617,13 +9625,13 @@ export class WorkflowManager {
             this.recordResumptionFailure(run.id, "evidence_readiness_resumption_failed", error, readinessAttempt, now);
             continue;
           }
-          this.clearResumptionFailureStreak(run.id, true);
+          this.clearResumptionFailureStreak(run.id, true, null);
           continue;
         }
         // Cheapest possible first cut, off the rows already in hand. Everything past this
         // point re-reads the run under `resumableRun`, which is where the real gates live.
         if (run.status !== "waiting_for_session") {
-          this.clearResumptionFailureStreak(run.id, false);
+          this.clearResumptionFailureStreak(run.id, false, run.updatedAt);
           continue;
         }
         const attempt = this.armResumptionAttempt(run.id);
@@ -9634,7 +9642,7 @@ export class WorkflowManager {
           this.recordResumptionFailure(run.id, "resumption_failed", error, attempt, now);
           continue;
         }
-        this.clearResumptionFailureStreak(run.id, true);
+        this.clearResumptionFailureStreak(run.id, true, null);
       }
     } finally {
       this.resumptionRunning = false;
@@ -9669,12 +9677,12 @@ export class WorkflowManager {
    * daemon may have stopped mid-attempt. Continuing it could count a failure that is not
    * consecutive, and so block early; dropping it can only delay a block.
    */
-  private resumptionFailureStreak(runId: string): WorkflowResumptionFailureStreak | null {
+  private resumptionFailureStreak(runId: string, updatedAt: number | null): WorkflowResumptionFailureStreak | null {
     const cached = this.resumptionFailures.get(runId);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined && updatedAt !== null && cached.updatedAt === updatedAt) return cached.streak;
     const stored = this.store.resumptionFailureStreak(runId);
     const known = stored && !stored.pending ? stored : null;
-    this.resumptionFailures.set(runId, known);
+    this.resumptionFailures.set(runId, { streak: known, updatedAt });
     return known;
   }
 
@@ -9699,8 +9707,9 @@ export class WorkflowManager {
       // failure is charged to the submission it was attempting - not to one a resubmission
       // created while it ran.
       const attempted = this.store.latestSubmission(runId);
-      const observedPhase = this.store.getRun(runId)?.currentPhase ?? null;
-      const prior = this.resumptionFailureStreak(runId);
+      const observed = this.store.getRun(runId);
+      const observedPhase = observed?.currentPhase ?? null;
+      const prior = this.resumptionFailureStreak(runId, observed?.updatedAt ?? null);
       if (prior !== null) this.store.setResumptionFailureStreak(runId, { ...prior, pending: true });
       return { prior, attempted, observedPhase };
     } catch (armError) {
@@ -9728,9 +9737,19 @@ export class WorkflowManager {
    * If even that mark cannot be written, the cache forgets the run, so the next sweep re-reads
    * the stored streak and tries again before anything can continue it in this process.
    */
-  private clearResumptionFailureStreak(runId: string, armed: boolean): void {
-    const known = this.resumptionFailures.get(runId);
-    this.resumptionFailures.set(runId, null);
+  private clearResumptionFailureStreak(
+    runId: string,
+    armed: boolean,
+    /** The run row's `updatedAt` as the sweep read it; see `resumptionFailures`. */
+    updatedAt: number | null,
+  ): void {
+    const cached = this.resumptionFailures.get(runId);
+    // After an attempt, the entry the arm step validated moments ago is current. Otherwise it
+    // is trusted only for the row it was taken against.
+    const known = cached !== undefined && (armed || (updatedAt !== null && cached.updatedAt === updatedAt))
+      ? cached.streak
+      : undefined;
+    this.resumptionFailures.set(runId, { streak: null, updatedAt });
     let marked = armed;
     try {
       if (known === null) return;
@@ -9845,7 +9864,7 @@ export class WorkflowManager {
     };
     // Cached first, so a failed write below still counts this failure for this process. On
     // disk the attempt's `pending` mark then stands, which a restart reads as no streak.
-    this.resumptionFailures.set(runId, streak);
+    this.resumptionFailures.set(runId, { streak, updatedAt: run?.updatedAt ?? null });
     if (run) {
       try {
         this.store.setResumptionFailureStreak(run.id, streak);
@@ -9958,7 +9977,7 @@ export class WorkflowManager {
     }
     if (!blocked) return;
     // `blockForResumptionFailure` cleared the stored streak in the block's own transaction.
-    this.resumptionFailures.set(runId, null);
+    this.resumptionFailures.set(runId, { streak: null, updatedAt: blocked.updatedAt });
     workflowLog("error", {
       event: "resumption_blocked",
       run: runId,

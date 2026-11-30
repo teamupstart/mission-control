@@ -4288,6 +4288,18 @@ function migrate(d: DatabaseSync): void {
   // Nullable with no default and no backfill: a run written before this column existed has
   // no streak, which is exactly what it had in memory.
   addColumn(d, "workflow_runs", "resumption_failure_json", "TEXT");
+  // A parked run's streak ends with the parked state, in the same write that ends it, whoever
+  // makes that write. Without this, a run that left `waiting_for_session` and came back before
+  // the sweep next looked would carry its old count into the new parked state.
+  d.exec(`
+    CREATE TRIGGER IF NOT EXISTS workflow_run_resumption_streak_leaves_parked
+    AFTER UPDATE OF status ON workflow_runs
+    WHEN OLD.status = 'waiting_for_session' AND NEW.status <> 'waiting_for_session'
+      AND NEW.resumption_failure_json IS NOT NULL
+    BEGIN
+      UPDATE workflow_runs SET resumption_failure_json = NULL WHERE id = NEW.id;
+    END;
+  `);
 
   // ---- SessionAction continuation segments -------------------------------------------
   //

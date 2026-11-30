@@ -2733,15 +2733,28 @@ test("a failure from an attempt whose round was superseded mid-attempt is not ch
   await h.manager.stop();
 });
 
+/** Make the evidence-readiness attempt for `h.runId` throw, or stop throwing with `null`. */
+function failReadiness(h: Harness & { runId: string }, message: string | null): void {
+  const manager = h.manager as unknown as { resumeEvidenceReadiness?: (runId: string, now: number) => Promise<void> };
+  if (message === null) {
+    delete manager.resumeEvidenceReadiness;
+    return;
+  }
+  manager.resumeEvidenceReadiness = async (runId) => {
+    if (runId === h.runId) throw new Error(message);
+  };
+}
+
 test("a streak cleared outside both tracked states is marked pending first, so a failed clear cannot be continued after a restart", async () => {
+  // A readiness streak: the parked-state trigger does not reach it, so the out-of-branch clear
+  // is what ends it when the run leaves the readiness states.
   const h = await personaFeedbackRun("offbranch-clear", "v-offbranch-clear", "auto");
-  const parkedDetail = h.store.getRun(h.runId)!.gateState;
-  h.head.sha = "head-2";
-  reportIdle(h, "offbranch-clear", h.agentSessionId, h.paneId);
-  h.duringProbe.fn = () => { throw new Error("boom: the repository could not be read"); };
+  h.store.setRunState(h.runId, "blocked", "capture_interrupted", { error: "interrupted by restart" });
+  failReadiness(h, "readiness boom");
   await capturingErrors(async () => {
     for (let tick = 0; tick < 7; tick++) await h.manager.sweepResumptions(SETTLED());
   });
+  failReadiness(h, null);
   assert.deepEqual(
     { count: h.store.resumptionFailureStreak(h.runId)?.count, pending: h.store.resumptionFailureStreak(h.runId)?.pending },
     { count: 7, pending: false },
@@ -2756,25 +2769,24 @@ test("a streak cleared outside both tracked states is marked pending first, so a
     { count: h.store.resumptionFailureStreak(h.runId)?.count, pending: h.store.resumptionFailureStreak(h.runId)?.pending },
     { count: 7, pending: true },
   );
-  // A restart, and the run is parked again: the next identical failure is the first, not the 8th.
+  // A restart, and the run is back in a readiness state: the next identical failure is the first.
   forgetInMemoryStreaks(h);
-  h.store.setRunState(h.runId, "waiting_for_session", "persona_feedback", parkedDetail);
+  h.store.setRunState(h.runId, "blocked", "capture_interrupted", { error: "interrupted by restart" });
+  failReadiness(h, "readiness boom");
   await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
-  assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session", "an old count blocked the run early");
+  failReadiness(h, null);
   assert.equal(h.store.resumptionFailureStreak(h.runId)?.count, 1);
-  h.duringProbe.fn = null;
   await h.manager.stop();
 });
 
 test("when even the out-of-branch pending mark fails, the next sweep re-reads the streak and clears it", async () => {
   const h = await personaFeedbackRun("offbranch-mark-fails", "v-offbranch-mark-fails", "auto");
-  h.head.sha = "head-2";
-  reportIdle(h, "offbranch-mark-fails", h.agentSessionId, h.paneId);
-  h.duringProbe.fn = () => { throw new Error("boom: the repository could not be read"); };
+  h.store.setRunState(h.runId, "blocked", "capture_interrupted", { error: "interrupted by restart" });
+  failReadiness(h, "readiness boom");
   await capturingErrors(async () => {
     for (let tick = 0; tick < 3; tick++) await h.manager.sweepResumptions(SETTLED());
   });
-  h.duringProbe.fn = null;
+  failReadiness(h, null);
   h.store.setRunState(h.runId, "blocked", "session_disappeared", { reason: "session_lost" });
   const restore = failStreakWrites(h, () => true);
   await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
@@ -2959,5 +2971,62 @@ test("an evidence-preparation failure whose publication throws does not end the 
   );
   delete (h.manager as unknown as { resumeEvidencePreparation?: unknown }).resumeEvidencePreparation;
   delete (h.manager as unknown as { publishRun?: unknown }).publishRun;
+  await h.manager.stop();
+});
+
+for (const restart of [false, true]) {
+  test(`a run that leaves waiting_for_session and returns before the next sweep starts a new count${restart ? ", across a restart" : ""}`, async () => {
+    const id = restart ? "leave-return-restart" : "leave-return";
+    const h = await personaFeedbackRun(id, `v-${id}`, "auto");
+    const parkedDetail = h.store.getRun(h.runId)!.gateState;
+    h.head.sha = "head-2";
+    reportIdle(h, id, h.agentSessionId, h.paneId);
+    h.duringProbe.fn = () => { throw new Error("boom: the repository could not be read"); };
+    await capturingErrors(async () => {
+      for (let tick = 0; tick < 7; tick++) await h.manager.sweepResumptions(SETTLED());
+    });
+    assert.equal(h.store.resumptionFailureStreak(h.runId)?.count, 7);
+
+    // Every streak write fails from here: no pending mark and no clear can land. The run
+    // leaves the parked state and comes back before any sweep sees it gone.
+    const restore = failStreakWrites(h, () => true);
+    h.store.setRunState(h.runId, "blocked", "session_disappeared", { reason: "session_lost" });
+    // The transition itself ended the stored streak, whoever wrote it.
+    assert.equal(h.store.resumptionFailureStreak(h.runId), null);
+    h.store.setRunState(h.runId, "waiting_for_session", "persona_feedback", parkedDetail);
+    restore();
+    if (restart) forgetInMemoryStreaks(h);
+
+    // The next identical failure is the first of the new parked state, not the eighth.
+    await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
+    assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_session", "the old count blocked the run early");
+    assert.equal(h.store.resumptionFailureStreak(h.runId)?.count, 1);
+    h.duringProbe.fn = null;
+    await h.manager.stop();
+  });
+}
+
+test("the streak survives writes that keep the run parked, and ends with any write that leaves it", async () => {
+  const h = await personaFeedbackRun("trigger-scope", "v-trigger-scope", "auto");
+  const run = h.store.getRun(h.runId)!;
+  const streak = {
+    kind: "resumption_failed" as const,
+    submissionId: h.store.latestSubmission(h.runId)!.id,
+    fingerprint: "f".repeat(32),
+    count: 3,
+    consecutive: 3,
+    pending: false,
+  };
+  h.store.setResumptionFailureStreak(h.runId, streak);
+  // Still parked: a state write that keeps waiting_for_session leaves the count alone.
+  h.store.setRunState(h.runId, "waiting_for_session", run.currentPhase as "persona_feedback", run.gateState);
+  assert.deepEqual(h.store.resumptionFailureStreak(h.runId), streak);
+  // Leaving the parked state ends it in the same write.
+  h.store.setRunState(h.runId, "blocked", "session_disappeared", { reason: "session_lost" });
+  assert.equal(h.store.resumptionFailureStreak(h.runId), null);
+  // A readiness streak, outside the parked state, is not touched by status changes there.
+  h.store.setResumptionFailureStreak(h.runId, { ...streak, kind: "evidence_readiness_resumption_failed" });
+  h.store.setRunState(h.runId, "blocked", "capture_interrupted", { error: "interrupted" });
+  assert.equal(h.store.resumptionFailureStreak(h.runId)?.kind, "evidence_readiness_resumption_failed");
   await h.manager.stop();
 });

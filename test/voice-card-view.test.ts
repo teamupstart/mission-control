@@ -105,7 +105,7 @@ test("the floating pill stacks every open countdown oldest first and drops the s
   assert.match(popover, /Voice message/);
 });
 
-test("only a delivered receipt with per-recipient rows renders the Dismiss control", () => {
+test("only a delivered or queued receipt with per-recipient rows renders the Dismiss control", () => {
   const withDismiss: VoiceCardActions = { ...actions, dismiss() {} };
   const render = (card: VoiceCard, cardActions: VoiceCardActions = withDismiss) => renderToStaticMarkup(createElement(VoiceCardView, { card, actions: cardActions, operation }));
   const base = { reason: "exact", deadline: null, candidates: [], openQuestions: 0 } satisfies Partial<VoiceCard>;
@@ -114,10 +114,14 @@ test("only a delivered receipt with per-recipient rows renders the Dismiss contr
     { target: will, text: "stop", command: "stop", outcome: "sent" }] };
   assert.match(render(split), /aria-label="Dismiss: Sent to Steve, Stop sent to Will"/);
   assert.match(render(split), /class="vc-dismiss"/);
-  for (const state of ["pending", "resolving", "unsure", "queued", "held", "not-running", "cancelled", "failed"] as const) {
+  for (const state of ["pending", "resolving", "unsure", "held", "not-running", "cancelled", "failed"] as const) {
     assert.doesNotMatch(render({ ...base, id: state, state, deadline: state === "pending" ? Date.now() + 4000 : null,
       parts: [{ target, text: "check CI" }] }), /vc-dismiss/, state);
   }
+  // A queued receipt dismisses too, and names what it said in the control's label.
+  const queued = render({ ...base, id: "queued", state: "queued", parts: [{ target, text: "check CI" }] });
+  assert.match(queued, /class="vc-dismiss"/);
+  assert.match(queued, /aria-label="Dismiss: Queued for Steve"/);
   // A submitted voice answer shows the daemon's sentence, not a Sent to row.
   assert.doesNotMatch(render({ ...base, id: "answer", state: "sent", reason: "voice-answer", detail: "Answer submitted.", parts: [{ target, text: "yes" }] }), /vc-dismiss/);
   // A surface without the action renders the receipt without a control.

@@ -118,3 +118,22 @@ for (const surface of ["pill", "popover"] as const) {
     await expect(page.getByRole("status")).toHaveCount(0);
   });
 }
+
+test("clicking a Queued card dismisses it at once", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon);
+  const steve = await runningAgent(page, daemon, "Steve");
+  const session = daemon.baseURL + "/api/sessions/" + encodeURIComponent(steve.id);
+  expect((await page.request.post(session + "/send", { data: { text: "E2E_HOLD_TURN_UNTIL_RELEASED", submit: true, origin: "human" } })).ok()).toBe(true);
+  await say(daemon, "Steve, check the receipt");
+  await page.getByRole("status").filter({ hasText: "Steve" }).getByRole("button", { name: "Send now" }).click();
+  const queued = page.getByRole("status").filter({ hasText: "Queued behind Steve" });
+  await expect(queued).toBeVisible();
+  const dismiss = queued.getByRole("button", { name: "Dismiss: Queued behind Steve’s current turn" });
+  await expect(dismiss).toHaveAccessibleDescription("Dismiss this confirmation");
+  await page.mouse.move(0, 0);
+  await captureCard(page, "dismiss-queued-before");
+  await queued.click({ position: { x: 24, y: 12 } });
+  await expect(queued).toHaveCount(0);
+  await page.mouse.move(0, 0);
+  await captureCard(page, "dismiss-queued-after");
+});

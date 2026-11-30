@@ -1921,7 +1921,8 @@ test("a transcript that grew is not a repair, even when the capture is reached",
  * the next tick wrote the same line again - hundreds of times for one run in the field.
  *
  * The reason now lands on the run as an event when it changes (within the first eight failures
- * in a row; later changes are recorded once they repeat or at powers of two); the log line
+ * in a row; later changes are recorded once they repeat, through the 32nd failure in a row, or
+ * at powers of two); the log line
  * carries the classified code and the bounded, quoted message, and summarizes repeats at
  * powers of two; and below the block threshold the run is left where it was, because the next
  * sweep must still be free to succeed.

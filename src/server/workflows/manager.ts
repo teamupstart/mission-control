@@ -716,9 +716,9 @@ const RESUMPTION_FAILURE_BLOCK_AFTER = 8;
 
 /**
  * Consecutive failures of ANY reason after which the sweep blocks a parked round, however much
- * their messages differ, by the operator's decision. The identical-failure rule above cannot see
- * a failure whose message carries a timestamp, a PID, a temp path or a SHA: every attempt reads
- * as a new reason, so its count never climbs. Thirty-two sweeps is about eight minutes of
+ * their messages differ. The identical-failure rule above cannot see a failure whose message
+ * carries a timestamp, a PID, a temp path or a SHA: every attempt reads as a new reason, so its
+ * count never climbs. Thirty-two sweeps is about eight minutes of
  * nothing but failures - four times the identical threshold, so a run that only flaps between
  * distinct errors for a while is not blocked by a coincidence of reasons.
  */
@@ -784,7 +784,11 @@ function resumptionFailureMessage(error: unknown): string {
     : line;
 }
 
-/** The whole failure, as one line and NOT bounded: the input to its fingerprint. */
+/**
+ * The whole failure as one line, not yet bounded: the input to the displayed reason
+ * (`resumptionFailureMessage`). Not the fingerprint's input, which hashes the raw text so two
+ * messages that only fold alike here still count as different failures.
+ */
 function resumptionFailureLine(error: unknown): string {
   // oxlint-disable-next-line eslint/no-control-regex -- A run event is one line; control bytes break it.
   return resumptionFailureRaw(error).replace(/[\u0000-\u001f\u007f]+/g, " ").trim() || "unknown";

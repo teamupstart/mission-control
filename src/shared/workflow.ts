@@ -3225,7 +3225,7 @@ export const WORKFLOW_COMMAND_DEFAULT_TIMEOUT_MS: Record<WorkflowCheckSlot, numb
   build: 10 * 60_000,
   documentation: 10 * 60_000,
   coderabbit: 45 * 60_000,
-  inspector: 10 * 60_000,
+  inspector: 20 * 60_000,
 };
 
 export function effectiveWorkflowCommandTimeoutMs(

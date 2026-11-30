@@ -122,6 +122,7 @@ export interface FakePullRequest {
   reviewThreads?: { nodes: unknown[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
   issueComments?: { nodes: unknown[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
   reviewError?: boolean;
+  diff?: string;
   /** Absolute path of the worktree whose `gh pr list` should report this pull request. */
   cwd: string;
   url: string;
@@ -863,6 +864,10 @@ if (argv[0] === "--version") {
   const pair = (argv[1] || "").split("/compare/")[1];
   if (statuses[pair]) process.stdout.write(statuses[pair] + "\\n");
   else { process.stderr.write("HTTP 404: No common ancestor (fake)\\n"); process.exitCode = 1; }
+} else if (argv[0] === "api" && argv.includes("Accept: application/vnd.github.v3.diff")) {
+  const pr = scriptedPrs().find(p => typeof p.diff === "string" && p.cwd === process.cwd() && argv[1] === "repos/" +
+    new URL(p.url).pathname.slice(1).replace("/pull/", "/pulls/"));
+  process.stdout.write(pr?.diff ?? "");
 } else if (argv[0] === "api" && argv[1] === "user") {
   // The Inspector's identity check (\`gh api user --jq .login\`): a fixed bot login, so a
   // spec that arms the Inspector reaches its merge gate instead of abstaining.

@@ -840,6 +840,11 @@ export function ConsoleDetail({
           Missing agent environment variables at launch: {session.missingEnvironment.join(", ")}
         </p>
       )}
+      {environmentOn && !!session.unreadEnvironment?.length && (
+        <p className="settings-error" role="status">
+          Could not read your login shell at launch to resolve {session.unreadEnvironment.join(", ")}.
+        </p>
+      )}
       {/* Gated on the invite, not just on `drawerOpen`: this is Foreman's record of a
           session it is in, and the header's one action is to leave. A session it has been
           removed from renders the invite affordance alone (the rail below), so the slot

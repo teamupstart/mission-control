@@ -33,10 +33,13 @@ export interface BuiltinResident {
 }
 
 /** Everything a built-in states besides the document. Sections omitted take schema defaults. */
-type BuiltinResidentSettings = Omit<ResidentProfileRevisionInput, "identity" | "persona" | "instructions">;
+type BuiltinResidentSettings = Omit<ResidentProfileRevisionInput, "identity" | "persona" | "instructions"> & {
+  identity?: Pick<ResidentProfileRevisionInput["identity"], "referenceName">;
+};
 
 const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
   "bug-fix-inspector": {
+    identity: { referenceName: "Bugfix" },
     mcp: { nativeSources: "pinned" },
     execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
     loop: { delaySeconds: 2700, minDelaySeconds: 2700, maxDelaySeconds: 2700, spendCapUsd: 20 },
@@ -75,6 +78,7 @@ export function builtinResidentsFrom(
       settings: NewResidentProfileSettingsSchema.parse({
         ...rest,
         identity: {
+          ...rest.identity,
           name: personaNameFromMarkdown(source.instructionsMarkdown, source.slug),
           description: personaDescriptionFromMarkdown(source.instructionsMarkdown, RESIDENT_LIMITS.descriptionLength),
         },

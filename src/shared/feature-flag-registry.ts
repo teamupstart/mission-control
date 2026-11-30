@@ -67,6 +67,7 @@ export const NATIVE_LEASE_AUTO_RETURN_FLAG_ID = "native-lease-auto-return" as co
  * it on again by hand. See `docs/feature-flags.md#opt-in-flags`.
  */
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
+export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 export const SESSION_SETTINGS_FLAG_ID = "session-settings-mcp" as const;
 
 /**
@@ -78,6 +79,15 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
 export const FEATURE_FLAGS = [
+  {
+    id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,
+    label: "Inspector review recovery",
+    description: "Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can enable recovery of an exhausted GitHub Inspector allowance.",
+    keywords: ["github", "inspector", "review", "allowance", "recovery"],
+  },
   {
     id: SESSION_SETTINGS_FLAG_ID,
     label: "Session settings through MCP",

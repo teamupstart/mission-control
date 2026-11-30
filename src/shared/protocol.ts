@@ -133,7 +133,7 @@ import type {
 import type { StackStanding } from "./stacking.ts";
 import { supportsAdvisor, supportsEffort } from "./harness-capabilities.ts";
 import { HARNESS_MODEL_INPUT_MODES } from "./model.ts";
-import { INSPECTOR_LIMITS, INSPECTOR_POSTURES } from "./inspector.ts";
+import { INSPECTOR_LIMITS, INSPECTOR_MAX_EXTRA_REVIEWS, INSPECTOR_POSTURES } from "./inspector.ts";
 import {
   DEFAULT_WORKFLOW_BINDING_DEFAULTS,
   DEFAULT_WORKFLOW_POLICY,
@@ -3145,6 +3145,20 @@ export interface ResolveFindingsResult {
  * checked rather than trusted.
  */
 export const INSPECTOR_PR_KEY_PATTERN = /^[\w.-]+\/[\w.-]+#\d{1,10}$/;
+
+export const GrantInspectorReviewsSchema = z.strictObject({
+  prKey: z.string().max(300).regex(INSPECTOR_PR_KEY_PATTERN),
+  expectedHeadSha: z.string().regex(/^[0-9a-f]{40}$/),
+  requestId: z.uuid(),
+  additionalReviews: z.number().int().min(1).max(INSPECTOR_MAX_EXTRA_REVIEWS),
+  reason: z.string().trim().min(1).max(500),
+});
+export type GrantInspectorReviews = z.infer<typeof GrantInspectorReviewsSchema>;
+
+export interface InspectorReviewGrant extends GrantInspectorReviews {
+  grantedAt: number;
+  grantedBy: "operator";
+}
 
 export const InspectorCommentSchema = z.object({
   id: z.string(),

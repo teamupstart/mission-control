@@ -44,6 +44,7 @@ test("an existing goal table gains the durable intent columns", () => {
     "pending_prompts",
     "context_policy",
     "recent_prompts",
+    "context_pending",
   ]) {
     assert.ok(names.has(name), `missing migrated column ${name}`);
   }
@@ -63,6 +64,7 @@ test("a legacy model goal remains a resolved initial objective after migration",
   assert.equal(goal.contextPolicy, undefined);
   // Nor any recent-instruction provenance: an older build kept none.
   assert.equal(goal.recentPrompts, undefined);
+  assert.equal(goal.contextPending, undefined);
 });
 
 test("a legacy unresolved revision gap becomes a fail-closed queue barrier", () => {

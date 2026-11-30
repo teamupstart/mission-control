@@ -1513,6 +1513,13 @@ export interface SessionGoal {
    * instruction answers, and cleared when a new instruction is captured. Server-side only.
    */
   contextPolicy?: number;
+  /**
+   * Set on an `unclear` verdict judged while the reply its instruction answers was missing for
+   * a reason that can clear: the turn not yet written, out of view, or its ownership not yet
+   * provable. The refiner offers that verdict once more as soon as the reply can be quoted whole.
+   * Cleared by any later verdict or captured instruction. Server-side only.
+   */
+  contextPending?: true;
   /** Accepted standalone release timestamp. Queue instructions started later still apply. */
   handoffReleasedAt?: number;
   /** When the actual deliverable last changed, excluding handoff restrictions. */

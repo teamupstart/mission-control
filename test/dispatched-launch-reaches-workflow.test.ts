@@ -1155,7 +1155,8 @@ type ApprovalScenario =
   | "Mission Control turn between recommendations" | "approval right after another human turn"
   | "earlier approval elided behind a later repeat" | "repeat of a resolved approval"
   | "parked repeat of a resolved approval" | "repeat after the record evicted it"
-  | "evicted approval in the head, repeat elided";
+  | "evicted approval in the head, repeat elided" | "approval classified before its turn was written"
+  | "ambiguous approval classified before its turn was written";
 
 for (const scenario of [
   "tail recommendation", "head recommendation", "direct implementation",
@@ -1168,7 +1169,8 @@ for (const scenario of [
   "Mission Control turn between recommendations", "approval right after another human turn",
   "earlier approval elided behind a later repeat", "repeat of a resolved approval",
   "parked repeat of a resolved approval", "repeat after the record evicted it",
-  "evicted approval in the head, repeat elided",
+  "evicted approval in the head, repeat elided", "approval classified before its turn was written",
+  "ambiguous approval classified before its turn was written",
 ] as const satisfies readonly ApprovalScenario[]) {
   test(`recommendation approval through the goal model and prompted worker: ${scenario}`, async (t) => {
     const slug = `recommendation-${scenario.replaceAll(" ", "-")}`;
@@ -1178,6 +1180,8 @@ for (const scenario of [
     const transcriptPath = join(home, `${slug}.jsonl`);
     const parked = scenario.startsWith("parked");
     /** Parked rows whose earlier verdict already saw everything the classifier can now be shown. */
+    const writtenLate = scenario === "approval classified before its turn was written"
+      || scenario === "ambiguous approval classified before its turn was written";
     const notReconsidered = scenario === "parked short referent" || scenario === "parked reply at the cap"
       || scenario === "parked over-long reply" || scenario === "parked repeat of a resolved approval";
     const headElided = scenario === "evicted approval in the head, repeat elided";
@@ -1188,6 +1192,7 @@ for (const scenario of [
     const answer = scenario === "head recommendation"
       ? `**Recommendation:** if the Inspector runs on a 1M-token model, ${CAP_RECOMMENDATION}.\n\n${RECOMMENDATION_FIXTURE.answer}`
       : scenario === "multiple recommendations" || scenario === "parked genuine ambiguity"
+        || scenario === "ambiguous approval classified before its turn was written"
         ? `${RECOMMENDATION_FIXTURE.answer}\n\n**Alternative recommendation:** ${COMPETING_RECOMMENDATION}.`
         : scenario === "artifact-only recommendation"
           ? withRecommendation(ARTIFACT_RECOMMENDATION)
@@ -1520,6 +1525,23 @@ for (const scenario of [
         // The verdict is written synchronously after the reply; let that poll finish.
         await quietPolls();
       }
+    } else if (writtenLate) {
+      // The approval is classified before the agent's transcript records it: its reply cannot
+      // be shown, so the verdict is unclear - and waits, rather than settling for good.
+      const approvalAt = turns.findIndex(([role, text]) => role === "user" && text === approval);
+      recordTranscript(turns.slice(0, approvalAt));
+      refiner = startGoalRefiner(d.registry);
+      await waitForRevision(approvalRevision);
+      assert.equal(readGoal()?.relationship, "unclear");
+      assert.ok(promptSection(classifications[before]!, REPLY_SECTION)?.includes("outside the conversation window"));
+      assert.equal(getSessionGoal(d.noteKey)?.contextPending, true, "the verdict durably waits for its reply");
+      assert.equal(await tick(), false, "an unclear verdict still holds the implementation");
+      // The turn lands; the very next poll offers the same revision once more, with its reply.
+      recordTranscript(turns);
+      await waitFor("the verdict is rechecked once its reply arrives", () => classifications.length === before + 2);
+      await quietPolls();
+      assert.ok(promptSection(classifications[before + 1]!, REPLY_SECTION)?.includes(CAP_RECOMMENDATION));
+      assert.equal(getSessionGoal(d.noteKey)?.contextPending, undefined, "a verdict that saw its reply is final");
     } else {
       refiner = startGoalRefiner(d.registry);
       await waitForRevision(approvalRevision);
@@ -1529,6 +1551,7 @@ for (const scenario of [
     assert.equal(readGoal()?.openingPrompt, question);
 
     const ambiguous = scenario === "multiple recommendations" || scenario === "parked genuine ambiguity"
+      || scenario === "ambiguous approval classified before its turn was written"
       || scenario === "over-long reply with hidden competitor" || outsideWindow || packetBetween || humanBefore
       || elidedRepeat || repeatsResolved || notReconsidered;
     writes.length = 0;
@@ -1643,7 +1666,7 @@ for (const scenario of [
       assert.ok(answered);
       assert.ok(answered.includes("too long to quote whole, so its referent is not shown"));
       assert.ok(!answered.includes(CAP_RECOMMENDATION) && !answered.includes(COMPETING_RECOMMENDATION));
-    } else if (!notReconsidered && scenario !== "direct implementation" && scenario !== "head recommendation") {
+    } else if (!notReconsidered && !writtenLate && scenario !== "direct implementation" && scenario !== "head recommendation") {
       const answered = promptSection(classifications[before]!, REPLY_SECTION);
       assert.ok(answered, "the prompt carries the reply the approval answers");
       assert.ok(answered.includes(scenario === "artifact-only recommendation" ? ARTIFACT_RECOMMENDATION : CAP_RECOMMENDATION));
@@ -1672,7 +1695,7 @@ for (const scenario of [
     assert.equal(classifications.length, settled, "repeated evaluation after restart spends no model call");
     assert.equal(classificationAttempts, settledAttempts, "not even an attempted one");
     if (!parked) {
-      assert.equal(settled, before + 1 + Number(held) + Number(elidedRepeat) + (evicted ? 32 : 0),
+      assert.equal(settled, before + 1 + Number(held) + Number(elidedRepeat) + Number(writtenLate) + (evicted ? 32 : 0),
         "each human revision was classified once");
     }
   });

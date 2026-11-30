@@ -347,8 +347,10 @@ function amendmentPreservationFailure(
 
 /**
  * The latest instruction's resolved `unclear` verdict, offered once more when it was judged
- * before the classifier could see the reply it answers AND that reply was clipped from what
- * the classifier was shown. Null for anything else.
+ * without the reply it answers and that reply can now be quoted whole: either the verdict
+ * predates the reply section and the reply was clipped from what the classifier was shown, or
+ * it was judged under the current policy while the reply was missing for a reason that can clear
+ * (`contextPending`). Null for anything else.
  *
  * This is the supported recovery for a session parked by that clipping - a finished
  * implementation idle because "go forward with your recommendation" reached the model without
@@ -372,7 +374,7 @@ function clippedVerdictDue(
     goal.resolvedPromptRevision !== goal.promptRevision ||
     goal.promptRevision < 2 ||
     !goal.prompt ||
-    (goal.contextPolicy ?? 0) >= GOAL_CONTEXT_POLICY
+    ((goal.contextPolicy ?? 0) >= GOAL_CONTEXT_POLICY && !goal.contextPending)
   ) return null;
   const pending: PendingRefinement = {
     goal,
@@ -389,7 +391,9 @@ function clippedVerdictDue(
   const window = readGoalWindow(s);
   const reply = answeredReply(window, goal.prompt, goal.latestPromptAcceptedAt,
     promptProvenance(goal, pending.prompt));
-  if (!window || !reply?.clipped || reply.text === null) {
+  // A pending verdict saw no reply at all, so any reply now quotable is new; an older verdict
+  // saw each turn's first 400 characters, so only a clipped reply is.
+  if (!window || reply?.text == null || (!goal.contextPending && !reply.clipped)) {
     contextChecked.set(s.id, key);
     return null;
   }
@@ -448,6 +452,14 @@ async function refine(
         }
         return;
       }
+      const window = pending.window ?? readGoalWindow(s);
+      const provenance = promptProvenance(goal, prompt);
+      // Whether this classification will see no reply for a reason that can clear later: the
+      // transcript unreadable, the instruction or its reply not yet in view, or its own turn
+      // not yet provable. Too long, repeated and no-reply cases are final and never rechecked.
+      const answered = prompt.revision === 1 ? undefined : answeredReply(window, prompt.prompt, prompt.acceptedAt, provenance);
+      const replyMayArrive = answered === null ||
+        (answered?.text === null && (answered.unavailable === "outside the window" || answered.unavailable === "unverifiable"));
       const r = await runJobStructured<typeof GoalSchema>(
         "goal",
         buildGoalPrompt({
@@ -455,9 +467,9 @@ async function refine(
           currentObjective: goal.objective,
           initial: prompt.revision === 1,
           prompt: prompt.prompt,
-          window: pending.window ?? readGoalWindow(s),
+          window,
           ...(prompt.acceptedAt === undefined ? {} : { promptAcceptedAt: prompt.acceptedAt }),
-          promptProvenance: promptProvenance(goal, prompt),
+          promptProvenance: provenance,
         }),
         (raw) => parseModelJson(raw, GoalSchema),
         "Goal",
@@ -561,7 +573,7 @@ async function refine(
           current.relationship !== "unclear" ||
           current.prompt !== prompt.prompt ||
           current.objectiveVersion !== goal.objectiveVersion ||
-          (current.contextPolicy ?? 0) >= GOAL_CONTEXT_POLICY
+          ((current.contextPolicy ?? 0) >= GOAL_CONTEXT_POLICY && !current.contextPending)
         ) return;
         // Names the session and revision, never instruction text (see the amendment log).
         console.log(`[goal] ${s.id}: reconsidered revision ${prompt.revision}, judged unclear before its answered reply was visible`);
@@ -687,6 +699,8 @@ async function refine(
         resolvedPromptRevision: prompt.revision,
         pendingPrompts: current.pendingPrompts.slice(1),
         contextPolicy: GOAL_CONTEXT_POLICY,
+        // Only a final `unclear` pauses wrap-up, so only it waits for its reply to arrive.
+        contextPending: relationship === "unclear" && current.pendingPrompts.length <= 1 && replyMayArrive ? true : null,
       }, prompt.prompt);
       failedFor.delete(s.id);
       transportAttempts.delete(s.id);

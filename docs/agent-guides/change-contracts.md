@@ -1229,9 +1229,13 @@ stored relationship. Only the refiner writes it, through `Registry.resolveGoal`,
 `GOAL_CONTEXT_POLICY` from `src/server/goal/prompt.ts`. `captureAcceptedPrompt` clears it with
 the verdict it described, and it is not part of `SetGoalSchema`. The refiner offers an already
 resolved revision again only through `clippedVerdictDue`: the latest revision, judged
-`unclear`, nothing pending, a policy below the current one, and an answered reply that the
-per-message cap clipped and that still fits `REPLY_CAP` whole. That offer opens no revision and writes nothing until its verdict,
-which passes the same compare-and-set as a queued revision. A future `GOAL_CONTEXT_POLICY`
+`unclear`, nothing pending, and either a policy below the current one with an answered reply
+that the per-message cap clipped, or `context_pending` (`SessionGoal.contextPending`). In both
+cases the reply must now fit `REPLY_CAP` whole. The refiner sets `context_pending` only on a
+final `unclear` judged while the reply was missing for a reason that can clear: no readable
+window, `outside the window`, or `unverifiable`. Any later verdict or captured instruction
+clears it. The offer opens no revision and writes nothing until its verdict, which passes the
+same compare-and-set as a queued revision. A future `GOAL_CONTEXT_POLICY`
 bump must say in `clippedVerdictDue` what the new policy newly shows. A bump alone must never
 re-ask settled verdicts.
 

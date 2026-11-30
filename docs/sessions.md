@@ -2157,7 +2157,10 @@ characters the conversation section shows but short enough to quote whole, the i
 reconsidered once: the same instruction at the same revision,
 with nothing written until the new verdict returns. A check that finds nothing to reconsider is
 repeated when the session's transcript changes, so a reply recorded after the first look is
-still found. The daemon log records the session and
+still found. The same applies to a new approval reconciled before its own turn reached the
+transcript: it is judged unclear because its reply is not yet in view, waits for that reply,
+and is reconsidered once as soon as the reply can be shown. An approval whose reply was shown
+and still judged unclear is never asked again. The daemon log records the session and
 revision. An approval that is still ambiguous stays unclear and is not asked again, and a short
 reply the earlier verdict already saw whole keeps its verdict. **Accept objective as is**
 remains available in either case.

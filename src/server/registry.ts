@@ -11163,6 +11163,7 @@ export class Registry extends EventEmitter {
       rationale: null,
       // The verdict this clears was the only thing the policy described.
       contextPolicy: null,
+      contextPending: null,
       promptRevision: revision,
       ...(unclearHead ? { resolvedPromptRevision: unclearHead.revision - 1 } : {}),
       pendingPrompts: [
@@ -11227,7 +11228,7 @@ export class Registry extends EventEmitter {
    */
   resolveGoal(
     id: string,
-    patch: SetGoal & { contextPolicy?: number },
+    patch: SetGoal & { contextPolicy?: number; contextPending?: true | null },
     instruction: string,
     now = Date.now(),
   ): SessionGoal | null {
@@ -11350,6 +11351,7 @@ export class Registry extends EventEmitter {
       handoffReleasedAt?: number;
       latestPromptAcceptedAt?: number;
       contextPolicy?: number | null;
+      contextPending?: true | null;
       recentPrompts?: GoalRecentPrompt[];
       recentPromptsSince?: number;
     },
@@ -11368,6 +11370,7 @@ export class Registry extends EventEmitter {
     const latestPromptAcceptedAt = patch.latestPromptAcceptedAt
       ?? (patch.prompt === undefined || patch.prompt === prev?.prompt ? prev?.latestPromptAcceptedAt : undefined);
     const contextPolicy = patch.contextPolicy !== undefined ? patch.contextPolicy : prev?.contextPolicy;
+    const contextPending = patch.contextPending !== undefined ? patch.contextPending : prev?.contextPending;
     const recentPrompts = patch.recentPrompts ?? prev?.recentPrompts;
     const recentPromptsSince = patch.recentPrompts ? patch.recentPromptsSince : prev?.recentPromptsSince;
     const deliverableChanged = objective !== (prev?.objective ?? null)
@@ -11400,6 +11403,7 @@ export class Registry extends EventEmitter {
       ...(handoffReleasedAt === undefined ? {} : { handoffReleasedAt }),
       ...(latestPromptAcceptedAt === undefined ? {} : { latestPromptAcceptedAt }),
       ...(contextPolicy === undefined || contextPolicy === null ? {} : { contextPolicy }),
+      ...(contextPending ? { contextPending: true as const } : {}),
       ...(recentPrompts?.length ? { recentPrompts } : {}),
       ...(recentPromptsSince === undefined ? {} : { recentPromptsSince }),
       deliverableUpdatedAt: deliverableChanged ? acceptedAt : prev?.deliverableUpdatedAt ?? prev?.updatedAt ?? now,

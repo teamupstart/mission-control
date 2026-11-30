@@ -381,3 +381,32 @@ test("waitForPromptAcceptedAtCwd ignores a `working` session at a DIFFERENT cwd"
 
   assert.equal(await accepted, false, "someone else's prompt is not evidence about mine");
 });
+
+test("terminal turn-one delivery rechecks the deadline after readiness and before retrying a paste", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const { mkSession, mkTask } = await import("./helpers/session-fixture.ts");
+  let admitting = false;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const session = mkSession({ state: "idle", cwd: CWD });
+  let sends = 0;
+  const registry = {
+    getSession: () => session,
+    waitForPromptAcceptedAtCwd: () => Promise.resolve(false),
+    setTaskProvisioningSource: () => {},
+  } as unknown as InstanceType<typeof Registry>;
+  const dispatcher = new Dispatcher(registry, undefined, {
+    inject: async () => {
+      sends++;
+      admitting = false;
+      return { ok: true, pasted: true, submitVerified: true };
+    },
+  });
+  const deliver = (dispatcher as unknown as {
+    deliverIntent(id: string, intent: string, cwd: string, instrumented: boolean, task: ReturnType<typeof mkTask>): Promise<void>;
+  }).deliverIntent.bind(dispatcher);
+  await assert.rejects(deliver(session.id, "work", CWD, true, mkTask()), LiveRunDraining);
+  assert.equal(sends, 0, "readiness completion cannot start a late task prompt");
+  admitting = true;
+  await assert.rejects(deliver(session.id, "work", CWD, true, mkTask()), LiveRunDraining);
+  assert.equal(sends, 1, "an unacknowledged paste is not retried after expiry");
+});

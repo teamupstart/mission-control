@@ -2616,6 +2616,7 @@ export class Dispatcher {
     task: Task,
   ): Promise<void> {
     for (let attempt = 1; ; attempt++) {
+      liveRun.assertCanStart();
       // Preflight before subscribing. If the process already exited, there will be no
       // prompt acknowledgement and no reason to retain a listener until its timeout.
       const session = this.requireLiveSession(sessionId);
@@ -2632,7 +2633,12 @@ export class Dispatcher {
           session,
           intent,
           undefined,
-          () => taskPlanInputProblem(task) ?? this.registry.promptResourceBlockerForSession(session.id),
+          (phase) => {
+            // Once pasted, finish that admitted submission. A fresh paste or a full prompt
+            // retry must still fit the instance window, even after readiness awaited hooks.
+            if (phase !== "submit") liveRun.assertCanStart();
+            return taskPlanInputProblem(task) ?? this.registry.promptResourceBlockerForSession(session.id);
+          },
         );
       } catch (err) {
         acceptanceAbort?.abort();

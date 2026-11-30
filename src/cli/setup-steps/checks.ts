@@ -50,6 +50,8 @@ export interface InstalledMod {
   scope: string;
   enabled: boolean;
   errors: string[];
+  /** Where Claude Code unpacked the plugin, when the listing says. */
+  installPath: string | null;
 }
 
 /** The mod as `claude plugin list --json` shows it, `null` when absent, or an error string. */
@@ -71,7 +73,7 @@ export async function readInstalledMod(claude: ClaudeCli, deps: SetupDeps): Prom
   let first: InstalledMod | null = null;
   for (const row of rows) {
     if (typeof row !== "object" || row === null) continue;
-    const entry = row as { id?: unknown; name?: unknown; version?: unknown; scope?: unknown; enabled?: unknown; errors?: unknown };
+    const entry = row as { id?: unknown; name?: unknown; version?: unknown; scope?: unknown; enabled?: unknown; errors?: unknown; installPath?: unknown };
     if ((entry.id ?? entry.name) !== MOD_PLUGIN_ID) continue;
     // Readiness is never inferred from a missing field: an entry without its scope or enabled state
     // says nothing about either, so it is reported rather than treated as installed.
@@ -81,7 +83,7 @@ export async function readInstalledMod(claude: ClaudeCli, deps: SetupDeps): Prom
     if (entry.errors !== undefined && (!Array.isArray(entry.errors) || !entry.errors.every((error: unknown) => typeof error === "string"))) {
       return { error: "`claude plugin list --json` lists " + MOD_PLUGIN_ID + " with invalid load errors" };
     }
-    const mod = { version: entry.version, scope: entry.scope, enabled: entry.enabled, errors: (entry.errors ?? []) as string[] };
+    const mod = { version: entry.version, scope: entry.scope, enabled: entry.enabled, errors: (entry.errors ?? []) as string[], installPath: typeof entry.installPath === "string" && entry.installPath ? entry.installPath : null };
     if (mod.scope === "user") return { mod };
     first ??= mod;
   }

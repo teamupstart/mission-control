@@ -122,12 +122,28 @@ test("the Inspector reference-name upgrade preserves the prior pinned revision",
     },
   };
   store.reconcileBuiltinResidentProfiles([prior], 1);
-  store.reconcileBuiltinResidentProfiles([current], 2);
+  const customSettings = {
+    ...prior.settings,
+    identity: { ...prior.settings.identity, referenceName: "Triage" },
+  };
+  assert.equal(
+    store.updateResidentProfile({ id, expectedRevision: 1, settings: customSettings, at: 2 }).status,
+    "builtin",
+  );
+  store.createResidentProfile({
+    id: "inspector-copy",
+    settings: { ...customSettings, identity: { ...customSettings.identity, name: "Bug Fix Inspector copy" } },
+    at: 2,
+  });
+  store.reconcileBuiltinResidentProfiles([current], 3);
 
   const upgraded = store.getResidentProfile(id)!;
   assert.equal(upgraded.revision, 2);
   assert.equal(upgraded.settings.identity.referenceName, "Bugfix");
   assert.equal(store.residentProfileRevision(id, 1)?.identity.referenceName, undefined);
+  const copy = store.getResidentProfile("inspector-copy")!;
+  assert.equal(copy.settings.identity.referenceName, "Triage");
+  assert.equal(copy.revision, 1);
 });
 
 test("a document without settings, or settings without a document, fails at load", () => {

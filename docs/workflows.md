@@ -3215,7 +3215,8 @@ drawers.
 
 ## Local Inspector Command (preview)
 
-Enable **Local Inspector** in Settings > Feature flags, then turn on **Review in the workflow
+Enable **Local Inspector** in Settings > Feature flags; it is opt-in, so **Enable all feature
+flags** and Alpha updates leave it off. Then turn on **Review in the workflow
 before the pull request opens** in Settings > GitHub Inspector. Add **Command · Local Inspector**
 to a custom or duplicated workflow before its **Pull Request** action, then publish and bind the
 new version. The Inspector must be on, and Workflow Commands must be enabled for the repository

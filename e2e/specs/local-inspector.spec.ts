@@ -52,7 +52,7 @@ const inspectorGraph = {
 };
 
 const flag = (daemon: DaemonHandle, enabled: boolean) =>
-  api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector", enabled }, "PUT");
+  api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector-opt-in", enabled }, "PUT");
 const setting = "Review in the workflow before the pull request opens";
 const commandUrl = "/api/workflow-commands/inspector";
 

@@ -171,7 +171,7 @@ beforeEach(() => {
   rejecting = false;
   answers = [];
   setShippingConfig({ autoMerge: false, codeRabbitAutoResolve: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector", enabled: false });
+  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
 });
 
 after(() => {
@@ -343,7 +343,7 @@ test("in Dry run, a head recorded from a local match that stops matching gets it
 /** YOLO armed in this repository, and the Inspector's Local review setting on behind its flag. */
 function yolo(): void {
   setShippingConfig({ autoMerge: true, soakMinutes: 0, repoAllowlist: [project], codeRabbitAutoResolve: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector", enabled: true });
+  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: true });
   setInspectorConfig({ localReview: true });
   assert.equal(getInspectorConfig().localReview, true);
 }

@@ -127,7 +127,7 @@ test("only an allowed tool execution can create a dispatch draft and return the 
   const noop = () => {};
   const engine = {
     env: { get: async name => name === "MISSION_API_TOKEN" ? FAKE_TOKEN : undefined },
-    fs: { read: async () => FAKE_TOKEN }, session: { id: async () => FAKE_SESSION_ID },
+    fs: { read: async () => FAKE_TOKEN }, session: { id: async () => FAKE_SESSION_ID, turns: async () => 0 },
     command: { register: async () => {} }, tool: { register: async () => {} },
     http: { fetch: async (url, init) => daemon.handle(init?.method ?? "GET", url,
       init?.body ? JSON.parse(init.body) : undefined, init?.headers) },
@@ -619,10 +619,10 @@ test("every route the flows call is on the daemon's own list and every failure r
   assert.equal(await runStartDispatchTool(off.fake.host, SESSION, { brief: "x" }), "Mission Control headless mode is turned off.");
 });
 
-test("the launcher follows the recorded gate: off by default, and on only when enabled and offered", async () => {
-  assert.equal(LAUNCHER_ENABLED, false);
+test("the launcher follows its gate: on by default (S11 met the merge gate), and it opens only when enabled and offered", async () => {
+  assert.equal(LAUNCHER_ENABLED, true);
   const off = world();
-  assert.equal(await runLauncher(off.fake.host, SESSION, { offerLauncher: true }), null);
+  assert.equal(await runLauncher(off.fake.host, SESSION, { offerLauncher: true }, false), null);
   assert.equal(off.fake.dialogs.length, 0);
   assert.equal(off.daemon.requests.length, 0);
 

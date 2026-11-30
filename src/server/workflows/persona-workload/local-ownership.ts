@@ -51,9 +51,9 @@ export class LocalRepositoryWorkloadOwnership {
     const accounting = { usage: result.usage ?? {}, providerRunId: result.providerRunId };
     if (result.status === "completed") return { verdict: result.result.verdict, ...accounting };
     if (result.code === "invalid_verdict") return { verdict: null, ...accounting };
-    if (result.providerFailure) throw new ProviderFailure(result.code, null, result.providerFailure);
+    if (result.providerFailure) throw new ProviderFailure(result.diagnostic ?? result.code, null, result.providerFailure);
     if (result.capabilityReason) throw new RepositoryCapabilityError(result.capabilityReason);
-    throw new Error(result.code);
+    throw new Error(result.diagnostic ?? result.code);
   }
 
   private clearEmptyGroup(id: string, pid: number, identity: string) {

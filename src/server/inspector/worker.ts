@@ -38,7 +38,7 @@ import type {
 } from "@shared/types.ts";
 import type { PipelineRun } from "@shared/pipeline.ts";
 import type { InspectorConfig } from "@shared/protocol.ts";
-import { getInspectorConfig, inspectorExecution } from "./config.ts";
+import { getInspectorConfig, inspectorExecution, inspectorModel } from "./config.ts";
 import { readBrief } from "./brief.ts";
 import { changedPaths, commentableLines } from "./diff-lines.ts";
 import { buildReplyPrompt, promptedOpenRows } from "./prompt.ts";
@@ -49,7 +49,7 @@ import {
   parseMarker,
   reviewHeader,
 } from "./marker.ts";
-import { scrubSecrets } from "./scrub.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { maybeMerge } from "../shipping/merge.ts";
 import { reviewBaseChanged } from "@shared/shipping.ts";
 import { activeStackGitHub, useStackGitHub, type StackGitHub } from "../stacking/github.ts";
@@ -159,7 +159,6 @@ export const TIMEOUT_MS = Number(envVar("INSPECTOR_TIMEOUT_MS") ?? 1_200_000);
  */
 export const REPLY_TIMEOUT_MS = Number(envVar("INSPECTOR_REPLY_TIMEOUT_MS") ?? 300_000);
 export { resolveMaxDiffBytes } from "./review-core.ts";
-const MAX_DIFF_BYTES = resolveMaxDiffBytes();
 /**
  * Replies we will write in one thread before we stop.
  *
@@ -582,9 +581,10 @@ function threadsAwaitingUs(
  */
 type TickDiff = () => Promise<GhResult<{ diff: string; truncated: boolean }>>;
 
-function diffOncePerTick(dir: string, pr: InspectorPr): TickDiff {
+function diffOncePerTick(dir: string, pr: InspectorPr, cfg: InspectorConfig): TickDiff {
   let fetched: ReturnType<TickDiff> | null = null;
-  return () => (fetched ??= fetchDiff(dir, pr.owner, pr.repo, pr.number, MAX_DIFF_BYTES));
+  // The cap follows the model this tick's review and replies run on, read when the diff is.
+  return () => (fetched ??= fetchDiff(dir, pr.owner, pr.repo, pr.number, resolveMaxDiffBytes(inspectorModel(cfg).id)));
 }
 
 /**
@@ -795,7 +795,7 @@ async function processPr(
       return null;
     })
     : null;
-  const readDiff = diffOncePerTick(dir, pr);
+  const readDiff = diffOncePerTick(dir, pr, cfg);
   let acted = false;
   const resolvedThreadIds = new Set<string>();
 

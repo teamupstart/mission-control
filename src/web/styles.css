@@ -1682,6 +1682,7 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
   min-width: 0;
 }
 
+.wf-run-row-workflow,
 .wf-run-row-session,
 .wf-run-row-repo,
 .wf-run-row-gate,

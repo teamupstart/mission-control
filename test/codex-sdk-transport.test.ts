@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 
 import { codexRunner, configureCodexRunnerTransport } from "../src/server/llm/codex.ts";
-import { killLiveCodexSdkRuns, runCodexSdkOneShot } from "../src/server/llm/codex-sdk.ts";
+import { killLiveCodexSdkRuns, runCodexSdkOneShot, runWithProviderEvents } from "../src/server/llm/codex-sdk.ts";
+import { ProviderFailure } from "../src/server/llm/provider-failure.ts";
 import { testTempRoot } from "./temp-root.mjs";
 
 /**
@@ -85,6 +86,25 @@ test("an empty final response is an error rather than an empty answer", async ()
       }),
     /no final response/i,
   );
+});
+
+test("a Codex repository stream ending without a terminal event preserves the last authentication diagnostic", async () => {
+  const diagnostic = "Unexpected status 401 Unauthorized";
+  const thread = {
+    run: async () => assert.fail("expected the streamed SDK transport"),
+    runStreamed: async () => ({
+      events: (async function* () {
+        yield { type: "error" as const, message: "Reconnecting to provider" };
+        yield { type: "error" as const, message: diagnostic };
+      })(),
+    }),
+  };
+  await assert.rejects(runWithProviderEvents(thread, "review", {}, "await_terminal"), (error: unknown) => {
+    assert.ok(error instanceof ProviderFailure);
+    assert.equal(error.kind, "authentication");
+    assert.equal(error.message, diagnostic);
+    return true;
+  });
 });
 
 test("an SDK turn.failed event retains provider origin and token exhaustion", async () => {

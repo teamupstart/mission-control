@@ -51,7 +51,7 @@ function setup(opts: { flag?: boolean; interactive?: boolean } = {}) {
 
 const daemonPaths = (daemon: ReturnType<typeof createFakeDaemon>) => daemon.requests.map((r) => `${r.method} ${r.path}`);
 
-test("flag off: the mod shows and opens nothing, and registers nothing", async () => {
+test("flag off: the mod shows only the reason line, and opens and registers nothing", async () => {
   const { daemon, fake, core } = setup({ flag: false });
   await core.start();
   await core.tick();

@@ -3745,6 +3745,10 @@ export class WorkflowManager {
       };
     }
     const inspectorGate = this.store.inspectorGateForRoundGrant(run, latest, now);
+    // Shipping uses workflowRunGaveUp's round > maxRepairRounds check. Raising the limit
+    // alone can turn workflow-gate-spent into workflow-gate-pending while Inspector still
+    // skips the blocked run. Restore waiting_for_new_head in the same write so the
+    // pending veto points to a gate its observer can actually advance.
     const restore = inspectorGate
       ? { status: "waiting_for_new_head" as const, phase: "inspector_findings" as const,
           gateState: inspectorGate as unknown as WorkflowJson }

@@ -2896,6 +2896,18 @@ closed, mismatched, non-live, or unavailable evidence keeps the ordinary grant l
 
 #### Legacy Inspector grant recovery
 
+A grant to an exhausted Inspector findings gate rechecks the pinned PR even when the last
+completed submission ran the full workflow. The first Inspector-only repair follows the
+published findings policy and the same exact-head review as later repairs.
+
+If an older daemon recorded `repair_rounds_granted` with `resumed: null` before that
+first repair, retry `POST /api/workflow-runs/:id/grant-rounds` with the original
+`requestId` and `rounds`. The daemon checks the gate entry, Inspector round-limit event,
+submission, granted budget and Command budget epoch. A matching replay records one
+`inspector_grant_resumed` event and requests a fresh PR observation. The original grant
+receipt and round history stay intact. **Resubmit** on the still-blocked run is also available
+for an ordinary full-workflow repair within the granted budget.
+
 After verifying from the timeline that a legacy grant selected the cached head, an authorized
 operator can send `recheck-inspector` with a new `requestId` and the recovery parameter shown below.
 

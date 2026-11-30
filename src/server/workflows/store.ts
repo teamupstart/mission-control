@@ -56,6 +56,7 @@ import {
   WorkflowRunIntentSnapshotSchema,
   WorkflowRunStatusSchema,
   WorkflowContextSnapshotSchema,
+  WorkflowInspectorGateStateSchema,
   WorkflowCheckEvidenceSchema,
   WorkflowEvidenceImageSchema,
   WorkflowEvidenceTextArtifactSchema,
@@ -143,6 +144,7 @@ import {
   workflowInspectorGateNeedsFreshReview,
   workflowInspectorOnlyRepair,
   workflowRoundLimitParkedPhase,
+  decodeWorkflowRunLifecycle,
   workflowRunLifecycleViolation,
   type WorkflowRunPhase,
 } from "@shared/workflow-lifecycle.ts";
@@ -8240,6 +8242,61 @@ export class WorkflowStore {
           SET check_budget_epoch_round = ?, updated_at = ?
         WHERE id = ? AND status NOT IN ('completed', 'cancelled', 'failed')`,
     ).run(round, now, id);
+  }
+
+  /** The Inspector observer blocks with its bare gate. A parked round can carry the
+   * same gate beside its own budget and belongs to the session resumption path. */
+  inspectorGateForRoundGrant(run: WorkflowRun, latest: WorkflowSubmission, now: number): WorkflowInspectorGateState | null {
+    const lifecycle = decodeWorkflowRunLifecycle(runLifecycleRecord(run));
+    const gate = lifecycle.gate;
+    if (!lifecycle.executable || !gate?.prKey || !gate.failedHeadSha || latest.status !== "completed") return null;
+    if (latest.mode === "full_workflow" && lifecycle.detail.kind !== "none") return null;
+    const policy = this.getWorkflowVersionById(run.workflowVersionId)?.completionPolicy;
+    if (!workflowInspectorOnlyRepair(policy, gate)) return null;
+    if (latest.mode === "full_workflow" && (gate.waitReason !== "findings"
+        || gate.targetHeadSha !== gate.failedHeadSha || !gate.findingFingerprints.length)) return null;
+    // Gate compare-and-set uses the serialized schema order.
+    return WorkflowInspectorGateStateSchema.parse({
+      ...gate, lastObservedAt: null,
+      grantObservation: { minimumObservedAt: gate.lastObservedAt === null ? now : gate.lastObservedAt + 1, requestedAt: now },
+    });
+  }
+
+  /** Return the original grant on retry. Only finish an old missing handoff when its
+   * entry, exhaustion and unresumed grant still describe this completed submission. */
+  replayRepairRoundGrant(runId: string, requestId: string, now: number):
+    { run: WorkflowRun; resumedPrKey?: string } | null {
+    return transaction(this.db, () => {
+      const events = this.listEvents(runId);
+      const grant = events.find(e => e.kind === "repair_rounds_granted" && this.eventPayload(e).requestId === requestId);
+      if (!grant) return null;
+      const run = this.mustRun(runId);
+      const latest = this.latestSubmission(runId);
+      const unchanged = { run };
+      const receipt = this.eventPayload(grant);
+      if (run.status !== "blocked" || run.currentPhase !== "round_limit"
+          || latest?.mode !== "full_workflow" || receipt.resumed !== null
+          || receipt.round !== latest.round || receipt.from !== latest.round - 1
+          || receipt.to !== run.maxRepairRounds || latest.round > run.maxRepairRounds
+          || run.checkBudgetEpochRound !== latest.round + 1) return unchanged;
+      const entry = events.findLast(e => e.kind === "inspector_gate_entered");
+      const limit = events.findLast(e => e.kind === "inspector_round_limit");
+      const lastGrant = events.findLast(e => e.kind === "repair_rounds_granted" || e.kind === "inspector_grant_resumed");
+      if (lastGrant !== grant || !entry || !limit || entry.id >= limit.id || limit.id >= grant.id
+          || this.eventPayload(entry).submissionId !== latest.id
+          || this.eventPayload(limit).maxRepairRounds !== receipt.from) return unchanged;
+
+      const gate = inspectorGateState(run);
+      const state = this.inspectorGateForRoundGrant(run, latest, now);
+      if (!gate || !state?.prKey || gate.enteredAt !== entry.timestamp) return unchanged;
+      const restored = this.updateInspectorGate({
+        runId: run.id, expectedState: gate, state,
+        status: "waiting_for_new_head", phase: "inspector_findings", now,
+      });
+      if (!restored) return unchanged;
+      this.appendEvent(run.id, "inspector_grant_resumed", { requestId, submissionId: latest.id, round: latest.round }, now);
+      return { run: restored, resumedPrKey: state.prKey };
+    });
   }
 
   grantRunRepairRounds(

@@ -1,5 +1,6 @@
 import type { HomeDispatchInbox, HomeSessionRegistration, HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { bandFor, nextAttention, statusFor, type AttentionMemory } from "./attention.ts";
+import { bannerReasonLine, type BannerReason } from "@shared/home-dispatch-banner.ts";
 import { bannerLines } from "./banner.ts";
 import { checkHealth, fetchInbox, registerSession, type DaemonResult } from "./client.ts";
 import { LAUNCHER_ENABLED, MOD_API, POLL_INTERVAL_MS } from "./constants.ts";
@@ -20,7 +21,7 @@ import type { CoreHost } from "./host.ts";
  *               `MOD_API`), or this is not an interactive session. Nothing is shown or polled.
  */
 
-/** The one message for a daemon that is not running, shown once per outage. */
+/** The notice a dispatch flow shows when the daemon is not running (the start-up line is `bannerReasonLine`). */
 export const DAEMON_DOWN_NOTICE = "Mission Control is not running. Start it with `mctl daemon`, or open the Mission Control app.";
 
 /** The one message for a refused token, shown once per refusal. */
@@ -72,16 +73,25 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
   let paneOpened = false;
   let beforeFirstPrompt = true;
   let launcherRun = false;
-  let noticed: "down" | "token" | null = null;
+  let noticed: "token" | null = null;
+  /** The reason line this core drew (7.21), so it clears only its own line and never a launcher failure's. */
+  let reason: BannerReason | null = null;
   let busy = false;
   /** Set by `stop()`: work already in flight finishes without touching the display or the pane. */
   let stopped = false;
   let stopClock: (() => void) | null = null;
 
-  const notifyOnce = (kind: "down" | "token"): void => {
-    if (noticed === kind) return;
-    noticed = kind;
-    host.notice(kind === "down" ? DAEMON_DOWN_NOTICE : TOKEN_REFUSED_NOTICE);
+  const notifyOnce = (): void => {
+    if (noticed === "token") return;
+    noticed = "token";
+    host.notice(TOKEN_REFUSED_NOTICE);
+  };
+
+  /** One visible line above the prompt (7.21), drawn once per cause; `null` takes back the line this core drew. */
+  const showReason = (next: BannerReason | null): void => {
+    if (reason === next) return;
+    reason = next;
+    host.hint(next ? bannerReasonLine(next) : undefined);
   };
 
   /** Back to showing nothing: the flag went off, or the daemon went away mid-session. */
@@ -89,6 +99,7 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     host.band(undefined);
     host.status(undefined);
     host.banner(undefined);
+    showReason(null);
     memory = null;
     lastInbox = null;
     void host.paneState.set("inbox", null).catch(() => {});
@@ -126,10 +137,11 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     }
     // A transient bad reply keeps what is shown; the next tick tries again.
     if (result.kind === "error") return;
-    if (result.kind === "down") notifyOnce("down");
-    if (result.kind === "unauthorized") notifyOnce("token");
-    // `off`: the flag was turned off while the session ran. Show nothing, and watch for it coming back.
+    if (result.kind === "unauthorized") notifyOnce();
+    // `off`: the flag was turned off while the session ran. Say so, and watch for it coming back.
     toConnecting();
+    if (result.kind === "down") showReason("daemon-down");
+    if (result.kind === "off") showReason("headless-off");
   };
 
   /**
@@ -153,10 +165,10 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
   const connect = async (): Promise<void> => {
     const health = await checkHealth(host);
     if (stopped) return;
-    if (health.kind === "down") return notifyOnce("down");
+    if (health.kind === "down") return showReason("daemon-down");
     if (health.kind === "off") {
       noticed = null;
-      return;
+      return showReason("headless-off");
     }
     const answer: DaemonResult<HomeSessionRegistrationAnswer> = await registerSession(host, {
       sessionId: facts.sessionId,
@@ -171,8 +183,12 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
       launcherDisabled: !LAUNCHER_ENABLED,
     });
     if (stopped) return;
-    if (answer.kind === "down") return notifyOnce("down");
-    if (answer.kind === "unauthorized") return notifyOnce("token");
+    if (answer.kind === "down") return showReason("daemon-down");
+    if (answer.kind === "unauthorized") return notifyOnce();
+    if (answer.kind === "off") {
+      noticed = null;
+      return showReason("headless-off");
+    }
     if (answer.kind !== "ok") {
       noticed = null;
       return;
@@ -187,6 +203,8 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
       stopClock = null;
       return;
     }
+    // The daemon answered: whatever the line said is over, and the banner takes its place.
+    showReason(null);
     registration = answer.value;
     phase = "active";
     await host.paneState.set("registration", registration);

@@ -2,7 +2,7 @@
 
 Source: `plan.md` (section 0), `phased-plan.md`. Common rules: `phased-plan.md` section 4. Spec v21 (sha256 `1fd49cff22923784a63151d622d0bcc3b83729f912dce2b6530d059821f661c3`). Branch from `main`; start only after P5 has merged, then `git rebase --onto origin/main <old base>`.
 
-**1. Outcome.** With the flag on, the mod loads in Claude Code, registers the session with the daemon, polls the inbox, and opens the Mission Control pane as Claude launches, with the start-up banner. It tells the person when something needs them: a toast for each new item, the band with its `1` button (which opens the pane on Needs you), and a quiet status entry. With the flag off, or on a `modApi` mismatch, it shows nothing. Until P12 lands the pane shows a placeholder.
+**1. Outcome.** With the flag on, the mod loads in Claude Code, registers the session with the daemon, polls the inbox, and opens the Mission Control pane as Claude launches, with the start-up banner. It tells the person when something needs them: a toast for each new item, the band with its `1` button (which opens the pane on Needs you), and a quiet status entry. With the flag off it shows only the one reason line of 4a (no banner, band, status entry or pane); on a `modApi` mismatch it is inert and shows nothing. Until P12 lands the pane shows a placeholder.
 
 **2. Entry.** P5 merged (the banner builder in `src/shared/home-dispatch-banner.ts`). P3 and P4 are already on `main`. No hard gate. S14, S18 and S19 are soft, and so is a new one: whether a pane can be opened from `session.start`. If it cannot, the banner and the band's `1` button open it and the pull request says so.
 
@@ -10,8 +10,10 @@ Source: `plan.md` (section 0), `phased-plan.md`. Common rules: `phased-plan.md` 
 
 **4. Steps.** Read spec 7.10, 7.12, 7.21 and the design review. Build the adapter as a thin layer over pure functions: flag follow, `modApi` check before anything registers, daemon-down message, poll, toast for new items only, band and status only while something needs the person, pane open at start.
 
-**5. Tests.** `node:test` with the fake host and fake daemon: flag off shows nothing, daemon down message, pane opened once at start, toasts for new items only, band and status only while something needs you, banner text, inert on mismatch, `paneOpen` and `paneClose` under the fake host. Run `claude plugin test` locally and attach the output to the pull request.
+**4a. Reason line (plan revision 19, section 0.9).** When the mod is installed but cannot do its job it draws one line above the prompt through the same `AbovePrompt` hook (`ModHost.hint`; copy from `bannerReasonLine` in `src/shared/home-dispatch-banner.ts`): the daemon is not running, or headless mode is off. It is drawn once, cleared by the next successful tick, and never drawn when the daemon answered but declined the launcher. A version mismatch keeps the banner's own line.
 
-**6. Exit.** The mod builds and loads under the fake host; the smoke allowlist passes; nothing is shown with the flag off.
+**5. Tests.** `node:test` with the fake host and fake daemon: flag off shows only the one reason line (no banner, band, status, pane or toast) and clears it when the flag returns, daemon down draws its reason line once per outage, pane opened once at start, toasts for new items only, band and status only while something needs you, banner text, inert on mismatch, `paneOpen` and `paneClose` under the fake host. Run `claude plugin test` locally and attach the output to the pull request.
+
+**6. Exit.** The mod builds and loads under the fake host; the smoke allowlist passes; with the flag off the mod shows only the one reason line of 4a ("Headless mode is off") and no banner, band, status entry or pane.
 
 **7. Handoff.** P11 adds flows and P12 replaces the placeholder view, each with one registration line in `register.ts`; P12 changes no `paneOpen` signature. Whichever merges second rebases; the merge is mechanical.

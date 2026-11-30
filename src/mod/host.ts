@@ -90,6 +90,8 @@ export interface ModHost {
   band: (band: ModBand | undefined) => void;
   /** The start-up banner lines above the prompt (7.21); `undefined` removes them. */
   banner: (lines: readonly string[] | undefined) => void;
+  /** One line above the prompt saying why the mod cannot do its job (7.21); `undefined` removes it. */
+  hint: (line: string | undefined) => void;
   /** Puts text in the prompt box without sending it (`$.prompt.fill`, spike S12). */
   /**
    * Resolves `false` (or throws) when the prompt box could not be filled, so the flow asks for
@@ -126,5 +128,5 @@ export interface CorePaneState {
  */
 export type CoreHost = Pick<
   ModHost,
-  "notice" | "toast" | "status" | "band" | "banner" | "fetch" | "clockEvery" | "paneOpen" | "paneClose"
+  "notice" | "toast" | "status" | "band" | "banner" | "hint" | "fetch" | "clockEvery" | "paneOpen" | "paneClose"
 > & { paneState: CorePaneState };

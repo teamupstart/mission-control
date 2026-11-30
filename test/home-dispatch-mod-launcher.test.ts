@@ -8,6 +8,8 @@ import test from "node:test";
 import { LAUNCHER_ENABLED, MOD_VERSION } from "../src/mod/constants.ts";
 import { createModCore, type ModSessionFacts } from "../src/mod/core.ts";
 import { launcherStarter, runDispatchCommand } from "../src/mod/flows/command.ts";
+import { reportLauncherFailure } from "../src/mod/flows/failure.ts";
+import { bannerReasonLine } from "../src/shared/home-dispatch-banner.ts";
 import { createFlowGate } from "../src/mod/flows/gate.ts";
 import type { FlowSession } from "../src/mod/flows/routes.ts";
 import type { ModAskAnswer, ModAskQuestion } from "../src/mod/host.ts";
@@ -37,7 +39,7 @@ interface World {
   drafts: Map<string, { id: string; kind: keyof typeof TASK_KIND_INFO; words: string }>;
 }
 
-function world(options: { knownSession?: boolean; onError?: (error: unknown) => void; facts?: Partial<ModSessionFacts>; worker?: boolean; offeredBefore?: boolean; answers?: (q: ModAskQuestion) => ModAskAnswer } = {}) {
+function world(options: { knownSession?: boolean; onError?: (error: unknown) => void; facts?: Partial<ModSessionFacts>; worker?: boolean; offeredBefore?: boolean; answers?: (q: ModAskQuestion) => ModAskAnswer; daemonVersion?: string } = {}) {
   const state: World = { offered: new Set(options.offeredBefore ? [FAKE_SESSION_ID] : []), filed: [], tasks: [], drafts: new Map() };
   const facts = { ...FACTS, ...options.facts };
   const summary = (draft: { id: string; kind: keyof typeof TASK_KIND_INFO; words: string }): HomeDispatchDraftSummary => {
@@ -60,7 +62,7 @@ function world(options: { knownSession?: boolean; onError?: (error: unknown) => 
           registeredHomeSession: options.worker !== true,
         });
         if (offerLauncher) state.offered.add(registration.sessionId);
-        return { body: { ...CANNED_REGISTRATION, offerLauncher, created: options.knownSession !== true } };
+        return { body: { ...CANNED_REGISTRATION, ...(options.daemonVersion ? { daemonVersion: options.daemonVersion } : {}), offerLauncher, created: options.knownSession !== true } };
       },
       "POST /dispatch/drafts": (request) => {
         const body = HomeDispatchDraftCreateSchema.parse(request.body);
@@ -248,4 +250,39 @@ test("dismissing the Start dialog is Work in this session: nothing is sent, file
   assert.deepEqual(w.fake.prompts, []);
   assert.deepEqual(w.fake.notices, []);
   assert.deepEqual(w.fake.paneOpens.filter((o) => o.focus), [], "no focused pane either");
+});
+
+test("end to end: a fresh interactive session with a reachable daemon shows the three banner lines and the Start page, and Work in this session leaves the first prompt unchanged", async () => {
+  const w = world({ daemonVersion: MOD_VERSION, answers: () => ({ kind: "pick", label: "Work in this session" }) });
+  await w.core.start();
+  await w.settle();
+  const banner = w.fake.banners.find((lines) => lines !== undefined)!;
+  assert.equal(banner.length, 3);
+  assert.match(banner[0]!, /^◆ Mission Control {3}● Claude Code$/);
+  assert.match(banner[1]!, /^Dispatch, check on and answer tasks/);
+  assert.match(banner[2]!, /waiting on you \| I will ask how you want to start$/);
+  assert.equal(w.starts().length, 1);
+  assert.equal(w.fake.dialogs[0]!.question, "What do you want to do?");
+  assert.deepEqual(w.fake.hints, [], "a healthy start draws no reason line");
+  assert.deepEqual([w.fake.prompts, w.fake.modelWrites, w.fake.notices], [[], [], []]);
+  assert.equal(w.daemon.requests.filter((r) => r.pattern === "/dispatch/drafts").length, 0);
+});
+
+test("a launcher that throws logs to debug and draws one line pointing to /mission-dispatch", async () => {
+  const debug: string[] = [];
+  const w = world();
+  const failing = launcherStarter(
+    () => ({ host: w.fake.host, session: w.session, gate: w.gate }),
+    (error, session) => reportLauncherFailure(w.fake.host, (text) => debug.push(text), error, session),
+  );
+  w.fake.host.ask = async () => { throw new Error("the dialog host failed"); };
+  failing({ offerLauncher: true });
+  await w.settle();
+  assert.equal(debug.length, 1);
+  assert.match(debug[0]!, /the launcher threw: .*the dialog host failed/);
+  assert.deepEqual(w.fake.hints, [bannerReasonLine("launcher-failed")]);
+  assert.match(w.fake.hints[0]!, /\/mission-dispatch/);
+  // A session that ended in the meantime says nothing to whichever session is current now.
+  reportLauncherFailure(w.fake.host, () => {}, new Error("late"), { live: () => false });
+  assert.equal(w.fake.hints.length, 1);
 });

@@ -478,6 +478,7 @@ export type FakeHostCall =
   | { type: "status"; text: string | undefined }
   | { type: "band"; band: ModBand | undefined }
   | { type: "banner"; lines: readonly string[] | undefined }
+  | { type: "hint"; line: string | undefined }
   | { type: "fillPrompt"; text: string }
   | { type: "fetch"; path: string; init: ModFetchInit | undefined }
   | { type: "modelWrite"; write: ModModelWrite }
@@ -510,6 +511,7 @@ export interface FakeModHost {
   statuses: (string | undefined)[];
   bands: (ModBand | undefined)[];
   banners: (readonly string[] | undefined)[];
+  hints: (string | undefined)[];
   prompts: string[];
   fetches: { path: string; init: ModFetchInit | undefined }[];
   modelWrites: ModModelWrite[];
@@ -536,7 +538,7 @@ export function createFakeModHost(options: FakeModHostOptions = {}): FakeModHost
   const calls: FakeHostCall[] = [];
   const record = <T extends FakeHostCall>(call: T): T => { calls.push(call); return call; };
   const out: FakeModHost = {
-    calls, dialogs: [], notices: [], toasts: [], statuses: [], bands: [], banners: [], prompts: [], fetches: [],
+    calls, dialogs: [], notices: [], toasts: [], statuses: [], bands: [], banners: [], hints: [], prompts: [], fetches: [],
     modelWrites: [], paneOpens: [], paneCloses: 0, links: [], views: [],
     state: { ...options.initialState },
     host: undefined as unknown as ModHost,
@@ -564,6 +566,7 @@ export function createFakeModHost(options: FakeModHostOptions = {}): FakeModHost
     status: (text) => { record({ type: "status", text }); out.statuses.push(text); },
     band: (band) => { record({ type: "band", band }); out.bands.push(band); },
     banner: (lines) => { record({ type: "banner", lines }); out.banners.push(lines); },
+    hint: (line) => { record({ type: "hint", line }); out.hints.push(line); },
     fillPrompt: (text) => { record({ type: "fillPrompt", text }); out.prompts.push(text); },
     fetch: async (path, init): Promise<ModFetchResult> => {
       record({ type: "fetch", path, init });

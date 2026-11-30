@@ -2,7 +2,7 @@ import { dispatchIntentFor } from "@shared/home-dispatch.ts";
 import type { CoreHost, CoreStateKey, ModAskAnswer, ModAskQuestion, ModBand, ModHost, ModPaneOpen, ModPaneTab, ModState } from "./host.ts";
 import { createModCore, type ModCore } from "./core.ts";
 import { DAEMON_REQUEST_DEADLINE_MS, DISPATCH_COMMAND, DISPATCH_TOOL, DISPATCH_TOOL_ID, MOD_VERSION, PANE_REQUEST_ID } from "./constants.ts";
-import { FLOW_FAILED_TEXT, reportFlowFailure } from "./flows/failure.ts";
+import { FLOW_FAILED_TEXT, reportFlowFailure, reportLauncherFailure } from "./flows/failure.ts";
 import { FLOW_BUSY_TEXT, createFlowGate, type FlowGate } from "./flows/gate.ts";
 import { START_DISPATCH_DESCRIPTION, START_DISPATCH_SCHEMA, intentNudge, launcherStarter, runDispatchCommand, runStartDispatchTool } from "./flows/index.ts";
 import { daemonBaseUrl, readDaemonToken, type DaemonEnv } from "./daemon-link.ts";
@@ -35,7 +35,7 @@ export function register(on: EngineOn, _options: unknown): void {
   let flowHost: FlowHostType | null = null;
   // One flow at a time for the session; a new session gets a new gate, so a stale flow never blocks it.
   let flowGate: FlowGate = createFlowGate();
-  const view: GlanceView = { banner: undefined, band: undefined, status: undefined, pane: null };
+  const view: GlanceView = { banner: undefined, hint: undefined, band: undefined, status: undefined, pane: null };
 
   // Each session start or end invalidates the work of the one before it: a startup still awaiting
   // the engine or the daemon checks its number again after every await and drops out when stale.
@@ -98,7 +98,7 @@ export function register(on: EngineOn, _options: unknown): void {
       // and a dismissed dialog is Work in this session: nothing is sent.
       onLauncher: launcherStarter(
         () => (flowHost && flowSession ? { host: flowHost, session: flowSession, gate: flowGate } : null),
-        (error, session) => { if (flowHost) reportFlowFailure(flowHost, (text) => $.ui.log(text, { to: "debug" }), error, session); },
+        (error, session) => { if (flowHost) reportLauncherFailure(flowHost, (text) => $.ui.log(text, { to: "debug" }), error, session); },
       ),
     });
     core = started;
@@ -150,10 +150,11 @@ export function register(on: EngineOn, _options: unknown): void {
 
   // The banner and the band, above the prompt (7.12, 7.21): nothing while neither is set.
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
-    if (e.props?.hasSurvey || (!view.banner && !view.band)) return next(e);
+    if (e.props?.hasSurvey || (!view.banner && !view.hint && !view.band)) return next(e);
     const { Box, Text, Button } = $.ui.resolve(e);
     const rows: unknown[] = [];
     for (const line of view.banner ?? []) rows.push(Text({ dimColor: true, children: line }));
+    if (view.hint) rows.push(Text({ color: "warning", children: view.hint }));
     const band = view.band;
     if (band) {
       rows.push(
@@ -248,7 +249,7 @@ function logRegistrationFailure($: Engine, what: "command" | "tool", error: unkn
 
 /** What the command and the tool say when headless mode is not connected (flag off, daemon down, modApi mismatch). */
 const FLOW_UNAVAILABLE_TEXT = "Mission Control headless mode is not available in this session.";
-type FlowHostType = Pick<ModHost, "ask" | "notice" | "toast" | "fetch" | "fillPrompt" | "paneOpen" | "paneState">;
+type FlowHostType = Pick<ModHost, "ask" | "notice" | "hint" | "toast" | "fetch" | "fillPrompt" | "paneOpen" | "paneState">;
 
 // The pane and the flows are exported so the built `hooks/register.js` carries them: a later
 // phase's registration lines call them, and the build keeps whatever the entry point reaches.
@@ -258,6 +259,8 @@ export { runDispatchCommand, runDispatchFlow, runLauncher, runStartDispatchTool 
 /** What the render hooks draw: written by the host's `banner` and `band`, read by `ui.render`. */
 interface GlanceView {
   banner: readonly string[] | undefined;
+  /** The line saying why the mod cannot do its job (7.21). */
+  hint: string | undefined;
   band: ModBand | undefined;
   /** The status entry as last set, so a new session clears it only if one was shown. */
   status: string | undefined;
@@ -416,8 +419,9 @@ function describeFailure(where: string, error: unknown): string {
 /** Clears the shared glance view and the status entry, and asks for a redraw. */
 function wipeGlance($: Engine, view: GlanceView): void {
   // A session that drew nothing has nothing to wipe: the inert path makes no engine call at all.
-  if (view.banner === undefined && view.band === undefined && view.status === undefined) return;
+  if (view.banner === undefined && view.hint === undefined && view.band === undefined && view.status === undefined) return;
   view.banner = undefined;
+  view.hint = undefined;
   view.band = undefined;
   if (view.status !== undefined) $.ui.status(undefined);
   view.status = undefined;
@@ -521,6 +525,10 @@ async function createHost($: Engine, view: GlanceView, session: HostSession): Pr
     },
     banner: (lines) => {
       view.banner = lines;
+      redraw();
+    },
+    hint: (line) => {
+      view.hint = line;
       redraw();
     },
     fetch: async (path, init) => {

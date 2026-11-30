@@ -1,3 +1,4 @@
+import { bannerReasonLine } from "@shared/home-dispatch-banner.ts";
 import type { ModHost } from "../host.ts";
 import type { FlowSession } from "./routes.ts";
 
@@ -21,4 +22,21 @@ export function reportFlowFailure(
   // a dispatch that person never started: the debug line above is all it leaves.
   if (session?.live && !session.live()) return;
   host.notice(FLOW_FAILED_TEXT);
+}
+
+/**
+ * A launcher that threw (spec 7.4): the debug log keeps the detail, and the person gets one line above
+ * the prompt pointing at the command. Unlike a command the person ran, nobody asked for the launcher,
+ * so it says so quietly instead of adding a notice to the conversation.
+ */
+export function reportLauncherFailure(
+  host: Pick<ModHost, "hint">,
+  debug: (text: string) => void,
+  error: unknown,
+  session?: Pick<FlowSession, "live">,
+): void {
+  const detail = error instanceof Error ? (error.stack ?? error.message).split("\n").slice(0, 4).join(" | ") : String(error);
+  debug(`mission-control: the launcher threw: ${detail}`);
+  if (session?.live && !session.live()) return;
+  host.hint(bannerReasonLine("launcher-failed"));
 }

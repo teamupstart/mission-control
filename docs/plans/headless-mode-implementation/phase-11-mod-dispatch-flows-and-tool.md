@@ -15,3 +15,5 @@ Source: `plan.md` (section 0), `phased-plan.md`. Common rules: `phased-plan.md` 
 **6. Exit.** Dispatch works against the fakes: a task exists on the fake daemon after the confirm; the launcher follows the recorded answer; the pane arguments do not error with P8's placeholder in place.
 
 **7. Handoff.** P14's loop proof starts a task through these flows.
+
+**Launcher failure (plan revision 19, section 0.9).** A launcher flow that throws logs to the debug channel and also draws one line above the prompt pointing to `/mission-dispatch` (`reportLauncherFailure`). Outcomes where the daemon declined to offer the launcher stay silent.

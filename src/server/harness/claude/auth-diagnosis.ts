@@ -10,9 +10,24 @@ import { scrubSecrets } from "../../util/scrub-secrets.ts";
  * a login problem. This module reads the real cause, so the refusal can say it instead.
  */
 
-/** Claude Code's own advice for a login it cannot use, quoted from its error text. */
+/**
+ * Claude Code's own advice for a claude.ai login it cannot use, quoted from its error text. Only
+ * `claude auth status` establishes that the run authenticates with such a login, so only its
+ * diagnosis carries this remedy.
+ */
 export const CLAUDE_LOGIN_REMEDY =
   "Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs";
+
+/**
+ * The advice for a failure the process reported about itself. That text does not say which
+ * credential the run used - a claude.ai login, an API key, or a cloud provider's - so the remedy
+ * names the command that does, and the fix for each.
+ */
+export const CLAUDE_CREDENTIAL_REMEDY =
+  "Run `claude auth status` to see which credential this run uses, then sign in again with `claude auth login`, or replace the API key or cloud provider credential, and launch again";
+
+/** Where a diagnosis came from, which decides the remedy it can honestly give. */
+export type ClaudeAuthSource = "login-status" | "session-output";
 
 const AUTH_FAILURE_TEXT =
   /\b(?:failed to authenticate|not logged in|authentication_error|authentication_failed|invalid api key|invalid_api_key|401 unauthorized|oauth token (?:has )?expired|please run \/login|claude auth login)\b/i;
@@ -77,10 +92,18 @@ export async function readClaudeAuthProblem(
 
 /**
  * The predicate of a refusal for a session that cannot authenticate ("cannot authenticate to
- * Claude: ..."), with the remedy when Claude Code's own text lacks one.
+ * Claude: ..."), with a remedy when Claude Code's own text lacks one.
+ *
+ * `login-status` is a verdict on the run's claude.ai login, read from `claude auth status`, so it
+ * gets the sign-in remedy. `session-output` is the process's own failure text, which an expired
+ * login, a revoked API key and a rejected Bedrock or Vertex credential can all produce; telling
+ * an API-key resident to run `claude auth login` would fix nothing, so it gets advice that names
+ * each credential.
  */
-export function claudeAuthProblem(detail: string): string {
+export function claudeAuthProblem(detail: string, source: ClaudeAuthSource): string {
   const reason = detail.replace(/[.\s]+$/, "");
-  const remedy = /claude auth login/i.test(reason) ? "" : `. ${CLAUDE_LOGIN_REMEDY}`;
+  const remedy = /claude auth login/i.test(reason)
+    ? ""
+    : `. ${source === "login-status" ? CLAUDE_LOGIN_REMEDY : CLAUDE_CREDENTIAL_REMEDY}`;
   return `cannot authenticate to Claude: ${reason}${remedy}`;
 }

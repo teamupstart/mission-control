@@ -1637,7 +1637,7 @@ async function residentMcpUnconfirmed(
   observedAuth: () => string | null,
 ): Promise<string | null> {
   const authBefore = observedAuth();
-  if (authBefore) return claudeAuthProblem(authBefore);
+  if (authBefore) return claudeAuthProblem(authBefore, "session-output");
   if (!query.mcpServerStatus) return "cannot report its MCP servers, so their set cannot be confirmed";
   const whole = Math.max(1, Math.round(settleMs / 1000));
   const seconds = `${whole} second${whole === 1 ? "" : "s"}`;
@@ -1647,7 +1647,7 @@ async function residentMcpUnconfirmed(
     // The login outranks whatever the servers say: a process that cannot authenticate reports
     // them missing or unanswered, which is not their fault.
     const auth = observedAuth();
-    if (auth) return claudeAuthProblem(auth);
+    if (auth) return claudeAuthProblem(auth, "session-output");
     if (answer === "rejected") return "could not report its MCP servers, so their set cannot be confirmed";
     if (answer === "timeout") return `did not report its MCP servers within ${seconds}`;
     const problem = residentMcpStatusProblem(answer, allowed, exact);
@@ -1696,7 +1696,7 @@ async function verifyResidentMcp(
   // arrives. Before blaming a server, wait - bounded - for the process to say how its start went.
   if (!observed.authFailure()) await settlesWithin(observed.outcome, outcomeMs);
   const auth = observed.authFailure();
-  throw new Error(`${RESIDENT_SUBJECT} ${auth ? claudeAuthProblem(auth) : problem}`);
+  throw new Error(`${RESIDENT_SUBJECT} ${auth ? claudeAuthProblem(auth, "session-output") : problem}`);
 }
 
 const RESIDENT_SUBJECT = "this resident's Claude Code session";
@@ -1729,7 +1729,7 @@ async function refuseUnauthenticatedResident(
 ): Promise<void> {
   if (!deps.authProblem) return;
   const problem = await deps.authProblem(executable, env, cwd).catch(() => null);
-  if (problem) throw new Error(`${RESIDENT_SUBJECT} ${claudeAuthProblem(problem)}`);
+  if (problem) throw new Error(`${RESIDENT_SUBJECT} ${claudeAuthProblem(problem, "login-status")}`);
 }
 
 export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSpec {

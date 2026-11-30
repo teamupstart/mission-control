@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   claudeAuthProblem,
   claudeAuthStatusProblem,
+  CLAUDE_CREDENTIAL_REMEDY,
   CLAUDE_LOGIN_REMEDY,
   isClaudeAuthFailureText,
   readClaudeAuthProblem,
@@ -146,7 +147,7 @@ test("an authentication error thrown by the query stream names the login, not an
   await assert.rejects(spec(scriptedQuery([], [], thrown)).launch(sdkOptions()), (error: Error) => {
     assert.equal(
       error.message,
-      `this resident's Claude Code session cannot authenticate to Claude: Claude Code process exited with code 1: Failed to authenticate. OAuth token has expired. ${CLAUDE_LOGIN_REMEDY}`,
+      `this resident's Claude Code session cannot authenticate to Claude: Claude Code process exited with code 1: Failed to authenticate. OAuth token has expired. ${CLAUDE_CREDENTIAL_REMEDY}`,
     );
     assert.doesNotMatch(error.message, /MCP server/);
     return true;
@@ -158,12 +159,29 @@ test("an authentication error thrown by the query stream names the login, not an
   );
 });
 
+test("a resident whose API key is rejected is not told to sign in to claude.ai", async () => {
+  // A resident on ANTHROPIC_API_KEY: `claude auth status` has no login lifetime to judge, and
+  // the process reports the rejected key itself, with no servers.
+  const frames = [{
+    type: "assistant", session_id: "s-key", parent_tool_use_id: null, error: "authentication_failed",
+    message: { content: [{ type: "text", text: "Invalid API key · Fix external API key" }] },
+  }];
+  await assert.rejects(spec(scriptedQuery(frames, []), async () => null).launch(sdkOptions()), (error: Error) => {
+    assert.equal(
+      error.message,
+      `this resident's Claude Code session cannot authenticate to Claude: Invalid API key · Fix external API key. ${CLAUDE_CREDENTIAL_REMEDY}`,
+    );
+    assert.doesNotMatch(error.message, /setup-token|CLAUDE_CODE_OAUTH_TOKEN|MCP server/);
+    return true;
+  });
+});
+
 test("an error result alone is enough to name the login", async () => {
   const frames = [{ type: "result", subtype: "success", session_id: "s-2", is_error: true, terminal_reason: "api_error", result: "Not logged in · Please run /login" }];
   const missingMission = [{ name: "linear", status: "connected" }];
   await assert.rejects(
     spec(scriptedQuery(frames, missingMission)).launch(sdkOptions()),
-    new RegExp(`^Error: this resident's Claude Code session cannot authenticate to Claude: Not logged in · Please run /login\\. ${escape(CLAUDE_LOGIN_REMEDY)}$`),
+    new RegExp(`^Error: this resident's Claude Code session cannot authenticate to Claude: Not logged in · Please run /login\\. ${escape(CLAUDE_CREDENTIAL_REMEDY)}$`),
   );
 });
 
@@ -319,8 +337,14 @@ test("`claude auth status` readings: signed out, expired, current and unreadable
 });
 
 test("the refusal adds the remedy only when Claude Code's own text lacks it", () => {
-  assert.equal(claudeAuthProblem("Not logged in."), `cannot authenticate to Claude: Not logged in. ${CLAUDE_LOGIN_REMEDY}`);
-  assert.equal(claudeAuthProblem(EXPIRED_TEXT), `cannot authenticate to Claude: ${EXPIRED_TEXT}`);
+  // `claude auth status` judged the claude.ai login itself, so signing in again is the fix.
+  assert.equal(claudeAuthProblem("Claude Code is not signed in", "login-status"), `cannot authenticate to Claude: Claude Code is not signed in. ${CLAUDE_LOGIN_REMEDY}`);
+  // The process's own text does not say which credential failed, so the advice covers each.
+  assert.equal(claudeAuthProblem("Not logged in.", "session-output"), `cannot authenticate to Claude: Not logged in. ${CLAUDE_CREDENTIAL_REMEDY}`);
+  assert.equal(claudeAuthProblem("Invalid API key", "session-output"), `cannot authenticate to Claude: Invalid API key. ${CLAUDE_CREDENTIAL_REMEDY}`);
+  // Claude Code's own remedy is never repeated, whichever the source.
+  assert.equal(claudeAuthProblem(EXPIRED_TEXT, "session-output"), `cannot authenticate to Claude: ${EXPIRED_TEXT}`);
+  assert.equal(claudeAuthProblem(EXPIRED_TEXT, "login-status"), `cannot authenticate to Claude: ${EXPIRED_TEXT}`);
   assert.equal(isClaudeAuthFailureText(EXPIRED_TEXT), true);
   assert.equal(isClaudeAuthFailureText("API Error: 401 {\"type\":\"authentication_error\"}"), true);
   assert.equal(isClaudeAuthFailureText("could not connect to its MCP server linear"), false);
@@ -430,7 +454,7 @@ test("a resumed process that exits on its login after the servers were read name
   setTimeout(() => query.fail(new Error("Claude Code process exited with code 1: Failed to authenticate. OAuth token has expired")), 150);
   await assert.rejects(
     lateSpec(query).launch(sdkOptions({ prompt: undefined, resume: "s-late" })),
-    new RegExp(`^Error: this resident's Claude Code session cannot authenticate to Claude: Claude Code process exited with code 1: Failed to authenticate\\. OAuth token has expired\\. ${escape(CLAUDE_LOGIN_REMEDY)}$`),
+    new RegExp(`^Error: this resident's Claude Code session cannot authenticate to Claude: Claude Code process exited with code 1: Failed to authenticate\\. OAuth token has expired\\. ${escape(CLAUDE_CREDENTIAL_REMEDY)}$`),
   );
 });
 

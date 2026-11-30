@@ -883,9 +883,12 @@ below apply to them and to Mission Control's server:
   the run's own output for an authentication failure. Before a start is refused over a server,
   it waits up to 10 seconds for the process to report how its start went, so a login failure
   that arrives after the server list still counts. Either one refuses the start with the
-  login error instead of an MCP server, and says to run `claude auth login`, or
-  `claude setup-token` with `CLAUDE_CODE_OAUTH_TOKEN` for unattended runs. A status that cannot
-  be read does not refuse the start.
+  authentication error instead of an MCP server. An expired or missing claude.ai login found by
+  `claude auth status` says to run `claude auth login`, or `claude setup-token` with
+  `CLAUDE_CODE_OAUTH_TOKEN` for unattended runs. A failure the run reported itself, which an
+  API key or cloud provider credential can also cause, says to check the run's credential with
+  `claude auth status` and fix whichever it uses. A status that cannot be read does not refuse
+  the start.
   When a remote server reached through the launcher does not connect, Claude Code's MCP log for
   the run's workspace has the launcher's reason, with the transport's error code. A code such as `SELF_SIGNED_CERT_IN_CHAIN`
   says the server presented a certificate chain the launcher does not trust; the common cause is

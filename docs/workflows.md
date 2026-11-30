@@ -939,8 +939,9 @@ Saving a slot replaces its default, complete override list, run budget, timeout,
 skip-or-block policies in one compare-and-swap, so the parts are never stored apart and a
 second window's save is refused rather than silently overwriting unsaved typing.
 
-Each slot also carries a timeout from one minute through two hours. A null setting keeps the
-existing slot default: sixty minutes for `test`, and ten minutes for every other shipped slot.
+Each slot also carries a timeout from one minute through two hours. A null setting uses the
+slot default of 60 minutes for `test`, 45 minutes for CodeRabbit, 20 minutes for Local Inspector,
+and 10 minutes for the remaining slots.
 The effective value is frozen when an attempt starts. A later catalog edit cannot change a
 running process or rewrite a completed result.
 
@@ -3284,7 +3285,7 @@ finding outside the new diff requires an audited read of its file or confirmatio
 exact path is absent from the submitted worktree.
 
 The defaults in **Library > Commands > Local Inspector** are **Major and above**, **10 executions
-per run**, a **10-minute timeout** and **Block for operator action** on exhaustion. Lower-severity
+per run**, a **20-minute timeout** and **Block for operator action** on exhaustion. Lower-severity
 findings are advisory. Blocking findings return a repair packet to the session. The session can
 repair and resubmit before the workflow opens a pull request or runs CI. The workflow's repair
 limit applies to those rounds. A repository review spends an execution once its provider

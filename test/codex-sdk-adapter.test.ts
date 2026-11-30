@@ -2,8 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import {
@@ -21,6 +20,7 @@ import type { AppServerTransport } from "../src/server/harness/codex/app-server/
 import type { SdkEvent, SdkSessionHandle } from "../src/server/harness/types.ts";
 import { CodexSubagents } from "../src/server/harness/codex/subagents.ts";
 import { CompactionError } from "../src/server/harness/compaction.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: this adapter is the only thing standing between `codex app-server` and
 // every surface in the app, and three of its decisions are the difference between an
@@ -201,7 +201,7 @@ async function launch(
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
 test("a resumed resident retains its measured native backstop after the catalog disappears", async t => {
-  const home = mkdtempSync(join(tmpdir(), "codex-resident-backstop-"));
+  const home = tempDir("codex-resident-backstop-");
   const previous = process.env.CODEX_HOME;
   process.env.CODEX_HOME = home;
   t.after(() => { if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous; rmSync(home, { recursive: true, force: true }); });
@@ -2075,6 +2075,97 @@ test("JSONL framing preserves a UTF-8 code point split across chunks", async () 
     frames.push(frame);
   }
   assert.deepEqual(frames, [{ text: "café" }]);
+});
+
+async function framesOf(chunks: Iterable<Buffer> | AsyncIterable<Buffer>, maxFrameChars?: number): Promise<unknown[]> {
+  const frames: unknown[] = [];
+  for await (const frame of readFrames({ stdout: Readable.from(chunks) }, { error: null }, maxFrameChars)) {
+    frames.push(frame);
+  }
+  return frames;
+}
+
+test("JSONL framing reassembles frames however the bytes are chunked", async () => {
+  const stream = [
+    '{"id":1}\n{"id":2}\n',
+    "\n   \n",
+    "not json at all\n",
+    '{"id":3,"pad":"',
+    "x".repeat(40),
+    "y".repeat(40),
+    '"}',
+    "\n",
+    '{"id":4}\r\n',
+    '{"id":5,"unfinished":',
+  ].join("");
+  const whole = Buffer.from(stream);
+  const expected = [{ id: 1 }, { id: 2 }, { id: 3, pad: `${"x".repeat(40)}${"y".repeat(40)}` }, { id: 4 }];
+  // The same bytes cut into every chunk size from one byte up, so a boundary lands on every
+  // position: inside a frame, on a newline, and just after one.
+  for (const size of [1, 2, 3, 7, 16, 64, whole.length]) {
+    const chunks: Buffer[] = [];
+    for (let at = 0; at < whole.length; at += size) chunks.push(whole.subarray(at, at + size));
+    assert.deepEqual(await framesOf(chunks), expected, `chunk size ${size}`);
+  }
+});
+
+test("JSONL framing holds a frame of exactly the ceiling and refuses one char past it", async () => {
+  const frameOf = (chars: number): string => `{"r":"${"x".repeat(chars - 8)}"}`;
+  const limit = 4 * 1024 * 1024;
+  const exact = frameOf(limit);
+  assert.equal(exact.length, limit);
+  const accepted = await framesOf([Buffer.from(`${exact}\n`)], limit);
+  assert.equal((accepted[0] as { r: string }).r.length, limit - 8);
+
+  await assert.rejects(framesOf([Buffer.from(`${frameOf(limit + 1)}\n`)], limit), /longer than 4 MiB/);
+});
+
+test("JSONL framing names an oversized frame instead of surfacing the engine's string error", async () => {
+  const limit = 4 * 1024 * 1024;
+  const huge = Buffer.alloc(64 * 1024, "x");
+  const delivered: unknown[] = [];
+  async function* stream(): AsyncGenerator<Buffer> {
+    yield Buffer.from('{"id":"before"}\n{"r":"');
+    for (let sent = 0; sent <= limit; sent += huge.length) yield huge;
+    yield Buffer.from('"}\n{"id":"after"}\n');
+  }
+  await assert.rejects(
+    async () => {
+      for await (const frame of readFrames({ stdout: Readable.from(stream()) }, { error: null }, limit)) {
+        delivered.push(frame);
+      }
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.ok(!(err instanceof RangeError), "the engine's own RangeError must not be what the operator reads");
+      assert.doesNotMatch(err.message, /Invalid string length/);
+      assert.match(err.message, /longer than 4 MiB/);
+      assert.match(err.message, /history/);
+      return true;
+    },
+  );
+  assert.deepEqual(delivered, [{ id: "before" }], "frames that finished before the oversized one are still delivered");
+});
+
+test("JSONL framing reads one very large frame in linear time", async () => {
+  // Searching the whole unfinished line again for every chunk is quadratic in the frame: this
+  // one took about 3.5 seconds that way and takes about 50 ms now. The bound is 30x the
+  // current cost so a slow runner does not flake it, and under the quadratic cost even on a
+  // fast one, so the regression cannot pass it. A functional test cannot see this: the
+  // quadratic reader returns the same frames, only later.
+  const chunk = Buffer.alloc(64 * 1024, "x");
+  const chunks = 1024;
+  async function* stream(): AsyncGenerator<Buffer> {
+    yield Buffer.from('{"r":"');
+    for (let at = 0; at < chunks; at++) yield chunk;
+    yield Buffer.from('"}\n');
+  }
+  const startedAt = performance.now();
+  const frames = await framesOf(stream());
+  const elapsedMs = performance.now() - startedAt;
+  assert.equal(frames.length, 1);
+  assert.equal((frames[0] as { r: string }).r.length, chunk.length * chunks);
+  assert.ok(elapsedMs < 1500, `64 MiB frame took ${Math.round(elapsedMs)} ms`);
 });
 
 test("file change summaries name kinds and moved paths without patch text", () => {

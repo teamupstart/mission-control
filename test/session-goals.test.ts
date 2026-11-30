@@ -1,16 +1,15 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import type { HookIngest } from "../src/shared/protocol.ts";
 import type { SessionGoal } from "../src/shared/types.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { GOAL_MAX_CHARS } from "../src/shared/goal.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Isolate the db in a throwaway home before config.ts resolves the state dir.
-const home = mkdtempSync(join(tmpdir(), "mission-goals-"));
+const home = tempDir("mission-goals-");
 process.env.HARNESS_HOME = home;
 const { openDb, getSessionGoal, loadSessionGoals, upsertSessionGoal, pruneSessionGoals, readSessionGoalSteering } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -764,4 +763,47 @@ test("accepting needs a goal and an objective", () => {
   r.upsertGoal(s.id, { promptRevision: 1, pendingPrompts: [{ revision: 1, prompt: null }] });
   assert.deepEqual(r.acceptGoalObjective(s.id), { accepted: false });
   assert.equal(r.getGoal(s.id)?.resolvedPromptRevision, 0, "a refused accept writes nothing");
+});
+
+test("a Goal written before the recent-instruction record seeds what it knows and no more", async () => {
+  const { promptDigest, promptProvenance } = await import("../src/server/goal/prompt.ts");
+  const { s } = withSession("legacy-recent-prompts", "%12");
+  const accepted = Date.now() - 5_000;
+  // The row an earlier build left: two revisions, the latest's text and capture time, no record.
+  const legacy: SessionGoal = {
+    noteKey: s.id, text: "Investigate the cap", source: "model", objective: "Investigate the cap",
+    openingPrompt: "What is the cap?", prompt: "ok go ahead", focus: "Proceed", relationship: "unclear",
+    rationale: "Not visible.", objectiveVersion: 1, promptRevision: 2, resolvedPromptRevision: 2,
+    pendingPrompts: [], latestPromptAcceptedAt: accepted, updatedAt: accepted,
+  };
+  upsertSessionGoal(legacy);
+  const reopened = new Registry();
+  reopened.applyDiscovery([mkDiscovered({ syntheticId: s.id, cwd: s.cwd! })]);
+  assert.equal(reopened.getGoal(s.id)?.recentPrompts, undefined);
+  // Its two revisions are both accounted for - the opening question and the latest approval -
+  // so its history is complete without the record, and nothing else used the approval's words.
+  assert.deepEqual(promptProvenance(reopened.getGoal(s.id)!, { revision: 2, prompt: "ok go ahead" }), { repeats: [] });
+  // A revision it cannot account for leaves its history unknown.
+  assert.equal(promptProvenance({ ...reopened.getGoal(s.id)!, promptRevision: 3, prompt: "ok go ahead" },
+    { revision: 3, prompt: "ok go ahead" }).completeAfter, Number.POSITIVE_INFINITY);
+  // An accounted-for revision with the same words, and no capture time, is a repeat.
+  assert.deepEqual(promptProvenance({ ...reopened.getGoal(s.id)!, openingPrompt: "ok go ahead" },
+    { revision: 2, prompt: "ok go ahead" }), { repeats: [null] });
+
+  const now = accepted + 5_000;
+  const captured = reopened.captureAcceptedPrompt(s.id, "ok go ahead", s.id, now);
+  // Its latest instruction is seeded, and history is complete only after its capture instant:
+  // another revision captured in that same millisecond would be unrecorded.
+  assert.deepEqual(captured?.recentPrompts, [
+    { revision: 2, digest: promptDigest("ok go ahead"), acceptedAt: accepted },
+    { revision: 3, digest: promptDigest("ok go ahead"), acceptedAt: now },
+  ]);
+  assert.equal(captured?.recentPromptsSince, accepted);
+  assert.deepEqual(promptProvenance(captured!, { revision: 3, prompt: "ok go ahead" }),
+    { repeats: [accepted], completeAfter: accepted });
+  // Durable across a restart.
+  const again = new Registry();
+  again.applyDiscovery([mkDiscovered({ syntheticId: s.id, cwd: s.cwd! })]);
+  assert.deepEqual(again.getGoal(s.id)?.recentPrompts, captured?.recentPrompts);
+  assert.equal(again.getGoal(s.id)?.recentPromptsSince, accepted);
 });

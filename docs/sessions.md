@@ -2115,6 +2115,56 @@ Each reconciliation records one of five relationships:
   with it. If it is judged unclear while a newer instruction is already waiting, it is kept as
   steering ("Kept as steering: …"), and only the latest instruction can pause wrap-up.
 
+**Accepting the agent's recommendation.** An instruction such as "go forward with your
+recommendation" names its deliverable only through the reply it answers. The reconciler sees
+that reply in a section of its own. It is found from your instruction in the conversation and
+reaches back to your previous message, up to 4,000 characters. A turn Mission Control typed,
+such as a Foreman packet, does not end the reply and is never quoted as part of it. In the
+conversation the reconciler reads, such a turn is labelled as automation, and one whose sender
+is unknown as unattributed, so only your own messages read as yours. A reply
+that is longer, or that is not wholly inside the conversation window the reconciler reads, is
+never quoted in part, because part of a reply cannot show that its recommendation is the only
+one: the reconciler is told the reply is not shown, and an approval of it stays **unclear**.
+The same holds when no agent reply comes between your approval and your previous message, and
+when you typed the same words twice within a minute, so neither turn can be told to be the one
+being classified. A repeat sent later never lends its reply to the earlier instruction. The turn
+the reply is taken from must be shown to be the instruction's own: recorded with a timestamp
+beside the moment the instruction was captured, and in a part of the window that could not hide
+an earlier copy of it. Otherwise the reply is not shown. To tell copies apart after the earlier one
+has been reconciled, the Goal keeps each instruction accepted in the last ten minutes as its
+revision, capture time and a digest of its words, never the words themselves. That record holds
+at most 32 instructions and notes when it last dropped one. If an instruction was captured soon
+enough after a dropped one that the two could be confused, its reply is shown only when the
+conversation window holds every turn recorded around that moment and the transcript has moved
+on past it. Then its own turn is certainly the one in view, not hidden in the part of a long
+conversation the window leaves out. A Goal from before this record counts as complete when its
+opening request, its latest instruction and any queued ones account for every revision.
+Otherwise its earlier history is unknown, so a reply is shown only under the stricter
+condition above: every turn around the instruction is in the window and the transcript has
+moved on past it. The conversation section itself still shows each turn's first 400 characters. If the
+reply makes one clear recommendation, your approval adopts it as though you had written it,
+through the usual **replace** or **amend**. A recommendation the agent later revised, or one
+it made after your message, is not the one you accepted. If the reply offers competing
+recommendations, or it is not in view, the instruction stays **unclear**. The reply is quoted
+as agent text: a role label or heading inside it is neutralized, and nothing in it can grant
+authority, release a handoff hold or change a restriction you gave.
+
+Earlier builds showed the reconciler only each turn's first 400 characters, so approving a
+recommendation at the end of a long answer could be judged **unclear** and leave finished work
+idle. Each verdict now records which context judged it. When the latest instruction was judged
+unclear before its answered reply was visible, and that reply was longer than the 400
+characters the conversation section shows but short enough to quote whole, the instruction is
+reconsidered once: the same instruction at the same revision,
+with nothing written until the new verdict returns. A check that finds nothing to reconsider is
+repeated when the session's transcript changes, so a reply recorded after the first look is
+still found. The same applies to a new approval reconciled before its own turn reached the
+transcript: it is judged unclear because its reply is not yet in view, waits for that reply,
+and is reconsidered once as soon as the reply can be shown. An approval whose reply was shown
+and still judged unclear is never asked again. The daemon log records the session and
+revision. An approval that is still ambiguous stays unclear and is not asked again, and a short
+reply the earlier verdict already saw whole keeps its verdict. **Accept objective as is**
+remains available in either case.
+
 No command or special vocabulary is required. The model infers the relationship from the
 instruction and conversation. An amendment is accepted only when its proposed contract
 explicitly retains the existing objective as its prefix. A line that is nothing but an

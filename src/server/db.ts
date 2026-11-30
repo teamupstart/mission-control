@@ -179,9 +179,10 @@ import { askPreviewForWire } from "@shared/foreman-ask.ts";
 import type { CheapAction, Divergence, SkipReason } from "@shared/foreman.ts";
 import { normalizeLabels } from "@shared/task.ts";
 import { isWorkUnitId } from "@shared/work-unit.ts";
-import { parseLaunchFailure } from "@shared/launch-failure.ts";
+import { parseLaunchFailure, PendingTerminalLaunchSchema, type PendingTerminalLaunch } from "@shared/launch-failure.ts";
 import { parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
+import type { GoalRecentPrompt } from "@shared/types.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
 import {
   parseReviewEnvelope,
@@ -342,7 +343,10 @@ let db: DatabaseSync | undefined;
 // 65: preserve resident reference-name provenance in reports and mutes.
 // 66: remember verified departure for task worktree retention.
 // 67: preserve additional SDK checkout grants across driver and daemon lifetimes.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 67;
+// 68: missing variable names for one terminal launch, bound to its discovered process.
+// 69: pin a terminal dispatch's recovery receipt on its task before backend submission.
+// 70: record the goal-context policy, pending reply recheck and recent instruction provenance.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 70;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -573,6 +577,13 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_events_session ON session_events(session_id, ts);
 
+    CREATE TABLE IF NOT EXISTS terminal_launch_warnings (
+      launch_home TEXT PRIMARY KEY,
+      directory_id TEXT NOT NULL,
+      session_id TEXT UNIQUE,
+      missing_names TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS session_agent_bindings (
       session_id       TEXT PRIMARY KEY,  -- the synthetic id (tty+pid+start)
       agent_session_id TEXT NOT NULL,     -- what the agent calls itself: the note/queue key
@@ -663,6 +674,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       home_backend  TEXT,               -- exact creator, NULL for automatic or legacy launches
       terminal_resource_id TEXT,
       terminal_launch TEXT,
+      pending_terminal_submission TEXT,
       session_id    TEXT,
       -- Which recurring mission filed this task, and for which instant. All three NULL
       -- on every task a human dispatched, an MCP call created, or a task source swept -
@@ -936,6 +948,9 @@ function createSchemaObjects(d: DatabaseSync): void {
       focus                   TEXT,              -- compact latest instruction
       relationship            TEXT,              -- initial | steer | amend | replace | unclear
       rationale               TEXT,              -- why the latest relationship was chosen
+      context_policy          INTEGER,           -- goal-context policy that judged it; NULL before one
+      context_pending         INTEGER,           -- 1: judged unclear while its answered reply was missing
+      recent_prompts          TEXT NOT NULL DEFAULT '[]', -- recent accepted revisions: digest + time
       objective_version       INTEGER NOT NULL DEFAULT 0,
       prompt_revision         INTEGER NOT NULL DEFAULT 0,
       resolved_prompt_revision INTEGER NOT NULL DEFAULT 0,
@@ -4510,6 +4525,7 @@ function migrate(d: DatabaseSync): void {
   repairBacklogRanks(d);
   addColumn(d, "tasks", "terminal_resource_id", "TEXT");
   addColumn(d, "tasks", "terminal_launch", "TEXT");
+  addColumn(d, "tasks", "pending_terminal_submission", "TEXT");
   // The exact backend an explicitly configured dispatch used. Nullable with no backfill:
   // every historical row used Automatic, and preserving that answer keeps its existing
   // multi-backend liveness and cleanup policy intact.
@@ -5311,6 +5327,14 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "session_goals", "focus", "TEXT");
   addColumn(d, "session_goals", "relationship", "TEXT");
   addColumn(d, "session_goals", "rationale", "TEXT");
+  // Which goal-context policy judged the stored relationship. NULL on every row written before
+  // the classifier saw the reply an instruction answers; the refiner reads that as policy 0.
+  addColumn(d, "session_goals", "context_policy", "INTEGER");
+  // An `unclear` verdict judged before the reply it answers could be read; rechecked once it can.
+  addColumn(d, "session_goals", "context_pending", "INTEGER");
+  // Recently accepted instructions (revision, text digest, capture time), kept after they
+  // resolve so an identical turn typed just before or after one can be told from its own.
+  addColumn(d, "session_goals", "recent_prompts", "TEXT NOT NULL DEFAULT '[]'");
   addColumn(d, "session_goals", "objective_version", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "session_goals", "prompt_revision", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "session_goals", "resolved_prompt_revision", "INTEGER NOT NULL DEFAULT 0");
@@ -7972,6 +7996,9 @@ export function upsertTask(
          home_backend=excluded.home_backend,
          terminal_resource_id=excluded.terminal_resource_id, session_id=excluded.session_id,
          terminal_launch=excluded.terminal_launch,
+         pending_terminal_submission=CASE WHEN excluded.status='dispatching' AND excluded.home_name IS NULL
+           AND excluded.session_id IS NULL AND excluded.dispatched_at IS tasks.dispatched_at
+           THEN tasks.pending_terminal_submission END,
          schedule_id=excluded.schedule_id,
          schedule_occurrence_id=excluded.schedule_occurrence_id,
          scheduled_for=excluded.scheduled_for,
@@ -8094,6 +8121,24 @@ export function getTaskTitles(ids: readonly string[]): Map<string, string> {
     .prepare(`SELECT id, title FROM tasks WHERE id IN (${unique.map(() => "?").join(", ")})`)
     .all(...unique) as unknown as { id: string; title: string }[];
   return new Map(rows.map((row) => [row.id, row.title]));
+}
+
+/** This journal belongs to the attempt. The task write that records a home or failure clears it atomically. */
+export function recordTerminalSubmission(taskId: string, submission: PendingTerminalLaunch): void {
+  const result = openDb().prepare(`UPDATE tasks SET pending_terminal_submission = ?
+    WHERE id = ? AND status = 'dispatching' AND home_name IS NULL AND session_id IS NULL`)
+    .run(JSON.stringify(submission), taskId);
+  if (!result.changes) throw new Error("Terminal dispatch is no longer awaiting submission");
+}
+
+export function pendingTerminalSubmissions(): Map<string, PendingTerminalLaunch> {
+  const result = new Map<string, PendingTerminalLaunch>();
+  for (const row of openDb().prepare(`SELECT id, pending_terminal_submission FROM tasks
+    WHERE pending_terminal_submission IS NOT NULL AND status = 'dispatching' AND home_name IS NULL AND session_id IS NULL`).all()) {
+    try { result.set(String(row.id), PendingTerminalLaunchSchema.parse(JSON.parse(String(row.pending_terminal_submission)))); }
+    catch { /* An unreadable receipt cannot authorize recovery. */ }
+  }
+  return result;
 }
 
 export function getTask(id: string): Task | undefined {
@@ -13113,6 +13158,9 @@ interface SessionGoalRow {
   handoff_released_at: number | null;
   deliverable_updated_at: number | null;
   latest_prompt_accepted_at: number | null;
+  context_policy: number | null;
+  context_pending: number | null;
+  recent_prompts: string | null;
   opening_prompt: string | null;
   note_key: string;
   text: string | null;
@@ -13169,6 +13217,29 @@ function pendingGoalPrompts(r: SessionGoalRow): SessionGoal["pendingPrompts"] {
   ];
 }
 
+/**
+ * `{ since, entries }`, or a bare entry list. A malformed or legacy value reads as empty:
+ * provenance this build did not write is unknown, which `promptProvenance` treats as incomplete.
+ */
+function recentGoalPrompts(raw: string | null): { recentPrompts?: GoalRecentPrompt[]; recentPromptsSince?: number } {
+  try {
+    const value = JSON.parse(raw || "[]") as unknown;
+    const record = value && typeof value === "object" && !Array.isArray(value)
+      ? value as { since?: unknown; entries?: unknown } : { entries: value };
+    const parsed = record.entries;
+    if (!Array.isArray(parsed)) return {};
+    const since = Number.isSafeInteger(record.since) ? { recentPromptsSince: record.since as number } : {};
+    const valid = parsed.flatMap((entry): GoalRecentPrompt[] => {
+      const { revision, digest, acceptedAt } = (entry ?? {}) as Partial<GoalRecentPrompt>;
+      return Number.isSafeInteger(revision) && Number(revision) > 0 && typeof digest === "string" &&
+        Number.isSafeInteger(acceptedAt) ? [{ revision: revision!, digest, acceptedAt: acceptedAt! }] : [];
+    });
+    return valid.length ? { recentPrompts: valid, ...since } : {};
+  } catch {
+    return {};
+  }
+}
+
 function rowToGoal(r: SessionGoalRow): SessionGoal {
   return {
     noteKey: r.note_key,
@@ -13194,6 +13265,9 @@ function rowToGoal(r: SessionGoalRow): SessionGoal {
       r.resolved_prompt_revision || (r.prompt && r.source === "model" ? 1 : 0),
     pendingPrompts: pendingGoalPrompts(r),
     ...(r.latest_prompt_accepted_at === null ? {} : { latestPromptAcceptedAt: r.latest_prompt_accepted_at }),
+    ...(Number.isSafeInteger(r.context_policy) ? { contextPolicy: r.context_policy! } : {}),
+    ...(r.context_pending === 1 ? { contextPending: true as const } : {}),
+    ...recentGoalPrompts(r.recent_prompts),
     ...(r.handoff_released_at === null ? {} : { handoffReleasedAt: r.handoff_released_at }),
     ...(r.deliverable_updated_at === null ? {} : { deliverableUpdatedAt: r.deliverable_updated_at }),
     updatedAt: r.updated_at,
@@ -13206,8 +13280,9 @@ export function upsertSessionGoal(g: SessionGoal): void {
       `INSERT INTO session_goals
          (note_key, text, source, objective, opening_prompt, prompt, focus, relationship, rationale,
           objective_version, prompt_revision, resolved_prompt_revision, pending_prompts, updated_at,
-          handoff_released_at, deliverable_updated_at, latest_prompt_accepted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          handoff_released_at, deliverable_updated_at, latest_prompt_accepted_at, context_policy,
+          recent_prompts, context_pending)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(note_key) DO UPDATE SET
          text=excluded.text, source=excluded.source, objective=excluded.objective,
          opening_prompt=COALESCE(session_goals.opening_prompt, excluded.opening_prompt),
@@ -13218,13 +13293,18 @@ export function upsertSessionGoal(g: SessionGoal): void {
          pending_prompts=excluded.pending_prompts,
          handoff_released_at=excluded.handoff_released_at,
          deliverable_updated_at=excluded.deliverable_updated_at,
-         latest_prompt_accepted_at=excluded.latest_prompt_accepted_at, updated_at=excluded.updated_at`,
+         latest_prompt_accepted_at=excluded.latest_prompt_accepted_at,
+         context_policy=excluded.context_policy, recent_prompts=excluded.recent_prompts,
+         context_pending=excluded.context_pending,
+         updated_at=excluded.updated_at`,
     )
     .run(
       g.noteKey, g.text, g.source, g.objective, g.openingPrompt, g.prompt, g.focus, g.relationship,
       g.rationale, g.objectiveVersion, g.promptRevision, g.resolvedPromptRevision,
       JSON.stringify(g.pendingPrompts), g.updatedAt, g.handoffReleasedAt ?? null,
-      g.deliverableUpdatedAt ?? null, g.latestPromptAcceptedAt ?? null,
+      g.deliverableUpdatedAt ?? null, g.latestPromptAcceptedAt ?? null, g.contextPolicy ?? null,
+      JSON.stringify({ since: g.recentPromptsSince ?? null, entries: g.recentPrompts ?? [] }),
+      g.contextPending ? 1 : null,
     );
 }
 

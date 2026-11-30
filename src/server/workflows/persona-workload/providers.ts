@@ -1,4 +1,4 @@
-import { claudeProviderFailure } from "../../llm/provider-failure.ts";
+import { claudeProviderFailure, ProviderFailure } from "../../llm/provider-failure.ts";
 import { runWithProviderEvents } from "../../llm/codex-sdk.ts";
 import { execFile } from "node:child_process";
 import { z } from "zod";
@@ -39,6 +39,17 @@ export class RepositoryCapabilityError extends Error {
     super(reason);
   }
 }
+/** The worker and the in-process executor report the same bounded, scrubbed failure. */
+export function repositoryProviderError(error: unknown): Extract<PersonaWorkloadResult, {status: "failed"}> {
+  if (error instanceof RepositoryCapabilityError) {
+    return { status: "failed", code: "capability_mismatch", capabilityReason: error.reason };
+  }
+  const failure = error instanceof ProviderFailure ? error : new ProviderFailure(
+    error instanceof Error ? error.message : "Repository provider worker failed");
+  return { status: "failed", code: failure.kind === "authentication" ? "provider_authentication_required" : "provider_unavailable", diagnostic: failure.message,
+    ...(error instanceof ProviderFailure || failure.kind === "authentication" ? { providerFailure: failure.kind } : {}) };
+}
+
 export const REPOSITORY_TOOL_NAMES = REPOSITORY_OPERATION_IDS.map(
   (name) => `mcp__repository__${name}`,
 );
@@ -89,11 +100,42 @@ export function codexRepositoryConfig(mcp: RepositoryProviderLaunch["mcp"]) {
     },
   };
 }
-// Native tool inventories are not a stable SDK API. Upgrade this allowlist only with the executable probe.
-const VERIFIED_PROVIDER_BUILDS = {
-  codex: "codex-cli 0.166.0",
-  claude: "2.1.319 (Claude Code)",
-} as const;
+type RepositoryProviderName = PersonaWorkloadRequest["execution"]["provider"];
+type ProviderVersion = readonly [major: number, minor: number, patch: number];
+/**
+ * The oldest build of each CLI whose read-only repository tool setup the executable probe
+ * verified. Newer builds are trusted to keep that setup, so each one is accepted here and still
+ * has to pass the startup tool-inventory, MCP server and effort checks, which refuse an extra
+ * tool with their own reason. To raise a floor, run
+ * `node --import tsx scripts/probe-repository-providers.mjs` against the new build and update
+ * the version here once its isolation assertions pass.
+ */
+const MINIMUM_PROVIDER_BUILDS: Record<
+  RepositoryProviderName,
+  { pattern: RegExp; minimum: ProviderVersion }
+> = {
+  codex: { pattern: /^codex-cli (\d{1,9})\.(\d{1,9})\.(\d{1,9})$/, minimum: [0, 166, 0] },
+  claude: { pattern: /^(\d{1,9})\.(\d{1,9})\.(\d{1,9}) \(Claude Code\)$/, minimum: [2, 1, 319] },
+};
+/**
+ * Whether `--version` output names a build at or above the provider's floor. Components compare
+ * numerically, so 2.1.1000 is newer than 2.1.319. Output in any other shape, including a
+ * prerelease suffix or another CLI's banner, is refused.
+ */
+export function isSupportedProviderBuild(
+  provider: RepositoryProviderName,
+  versionOutput: string,
+): boolean {
+  const { pattern, minimum } = MINIMUM_PROVIDER_BUILDS[provider];
+  const match = pattern.exec(versionOutput.trim());
+  if (!match) return false;
+  const version = match.slice(1, 4).map(Number);
+  for (const [index, floor] of minimum.entries()) {
+    const component = version[index]!;
+    if (component !== floor) return component > floor;
+  }
+  return true;
+}
 function providerProbe(
   executable: string,
   args: string[],
@@ -123,10 +165,7 @@ async function verifyProviderBuild(launch: RepositoryProviderLaunch) {
     launch,
     4096,
   );
-  if (
-    stdout.trim() !==
-    VERIFIED_PROVIDER_BUILDS[launch.request.execution.provider]
-  )
+  if (!isSupportedProviderBuild(launch.request.execution.provider, stdout))
     throw new RepositoryCapabilityError("unverified_build");
 }
 function toml(value: unknown): string {

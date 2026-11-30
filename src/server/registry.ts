@@ -1,5 +1,7 @@
 import { noteWorktreeUse } from "./worktrees/use-reservation.ts";
 import { explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
+import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
+import type { GoalRecentPrompt } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { INBOX_FLAG } from "@shared/inbox.ts";
@@ -388,6 +390,7 @@ import { retroSummary } from "./retro-worthiness.ts";
 import { pruneDelegatedTurns } from "./delegated-turns.ts";
 import { pruneExpiredSpokenTurns, spokenLedger } from "./delivery-ledgers.ts";
 import { emittedWorkUnitId, isWorkUnitId } from "@shared/work-unit.ts";
+import { pruneTerminalLaunchWarnings, restoreTerminalLaunchWarning } from "./terminal-launch-warnings.ts";
 import { takeTerminalLaunchWorkUnit, type TerminalLaunchWorkUnit } from "./terminal-launch-work-units.ts";
 import { claimReviewDeliveryEcho, expireReviewDeliveryEchoes, pruneReviewDeliveries } from "./review-deliveries.ts";
 
@@ -479,6 +482,8 @@ export interface SdkSessionRegistration {
    * by a registration that launched nothing, which leaves the record as it was.
    */
   launchWorkUnitId?: string | null;
+  /** Only the names unavailable to this launch. */
+  missingEnvironment?: string[];
   /** `sdk:<uuid>`, minted by the supervisor and durable across a daemon restart. */
   id: string;
   agent: AgentType;
@@ -908,6 +913,26 @@ function bucketedAge(ms: number | null): number | null {
 }
 
 /**
+ * The recent-instruction record after one more capture. A Goal written before the record existed
+ * knows only its latest instruction, so that one is seeded and history is complete only after its
+ * capture instant; a Goal with nothing captured yet is complete from the start.
+ */
+function recentPromptHistory(
+  prev: SessionGoal | null,
+  next: GoalRecentPrompt,
+): { recentPrompts: GoalRecentPrompt[]; recentPromptsSince?: number } {
+  if (prev?.recentPrompts?.length || !prev || prev.promptRevision < 1) {
+    return withRecentPrompt(prev?.recentPrompts, prev?.recentPromptsSince, next);
+  }
+  const known = prev.prompt && prev.latestPromptAcceptedAt !== undefined
+    ? [{ revision: prev.promptRevision, digest: promptDigest(prev.prompt), acceptedAt: prev.latestPromptAcceptedAt }]
+    : [];
+  // Complete only AFTER the seeded instant: another revision captured in that same millisecond
+  // would be unrecorded, so captures at the instant itself count as unknown.
+  return withRecentPrompt(known, known[0]?.acceptedAt ?? next.acceptedAt, next);
+}
+
+/**
  * In-memory source of truth for live sessions and pending reviews. Emits a
  * `ServerEvent` on every change; the SSE layer forwards those to browsers.
  *
@@ -918,6 +943,8 @@ function bucketedAge(ms: number | null): number | null {
  */
 export class Registry extends EventEmitter {
   private sessions = new Map<string, Session>();
+  /** A successful partial lookup (null) is checked again when the wrapper home appears. */
+  private readonly checkedWarningHomes = new Map<string, string | null>();
   /** Accepted steers the agent has not read yet, by note key. See `recordSteeredTurn`. */
   private readonly steered = new Map<string, SteeredTurn[]>();
   /** The last few receipts per note key, for the conversation's "received" label. */
@@ -3153,6 +3180,11 @@ export class Registry extends EventEmitter {
       // keeps the whole dashboard current.
       console.error("[registry] queue prune failed:", err);
     }
+    try {
+      pruneTerminalLaunchWarnings(this.sessions);
+    } catch {
+      console.warn("[registry] Could not prune terminal launch warnings");
+    }
     // Independently caught so housekeeping cannot stop the discovery sweep.
     try {
       pruneEpisodes(now - EPISODE_RETENTION_MS);
@@ -3211,6 +3243,7 @@ export class Registry extends EventEmitter {
       // definition. An SDK session never passes through here at all - it arrives through
       // `registerSdkSession`, which is the only other door into this map.
       runtime: "terminal",
+      missingEnvironment: prev?.missingEnvironment,
       // Resolved below with note/goal, once the overlay may have supplied the binding
       // that decides the key.
       foremanInvite: null,
@@ -3386,7 +3419,20 @@ export class Registry extends EventEmitter {
       this.moveLaunchWorkUnitKey(boundBeforeSight, noteKeyFor(base));
     }
     if (!prev) {
-      takeTerminalLaunchWorkUnit(d.missionLaunchHome, (launched) => this.installHandedLaunchWorkUnit(base, launched, now));
+      takeTerminalLaunchWorkUnit(d.missionLaunchHome, (launched) => {
+        this.installHandedLaunchWorkUnit(base, launched, now);
+        base.missingEnvironment = launched.missingEnvironment;
+      });
+    }
+    const checkedHome = this.checkedWarningHomes.get(d.syntheticId);
+    if (d.startedAt && (checkedHome === undefined || (checkedHome === null && d.missionLaunchHome))) {
+      try {
+        const missing = restoreTerminalLaunchWarning(d.syntheticId, d.missionLaunchHome);
+        if (missing) base.missingEnvironment = missing;
+        if (missing !== null) this.checkedWarningHomes.set(d.syntheticId, d.missionLaunchHome ?? null);
+      } catch {
+        // Publish the session with its current warning and retry the failed read or bind on the next scan.
+      }
     }
     // Resolve the note + queue only after the overlay may have supplied
     // agentSessionId, so their key (which prefers agentSessionId) is stable.
@@ -3503,6 +3549,7 @@ export class Registry extends EventEmitter {
       id: input.id,
       agent: input.agent,
       runtime: "sdk",
+      missingEnvironment: input.missingEnvironment,
       configuredModel: input.configuredModel ?? null,
       // Resolved below with note/goal. Ordinarily `"sdk"` with no stored row - Mission
       // Control runs this session by definition - unless a `'withdrawn'` tombstone says
@@ -7625,6 +7672,7 @@ export class Registry extends EventEmitter {
     this.announcedPrs.delete(id);
     this.hookSubagents.delete(id);
     this.discoveredIdentity.delete(id);
+    this.checkedWarningHomes.delete(id);
     this.clearSessionEffortTracking(id);
     this.permissionModeFreshnessGuards.delete(id);
     this.statusLineTimestamps.delete(id);
@@ -11108,10 +11156,14 @@ export class Registry extends EventEmitter {
     return this.mergeGoal(id, {
       ...(releasesHandoff ? { handoffReleasedAt: now } : {}),
       latestPromptAcceptedAt: now,
+      ...recentPromptHistory(prev, { revision, digest: promptDigest(raw), acceptedAt: now }),
       prompt: raw,
       focus: goalLine(raw),
       relationship: null,
       rationale: null,
+      // The verdict this clears was the only thing the policy described.
+      contextPolicy: null,
+      contextPending: null,
       promptRevision: revision,
       ...(unclearHead ? { resolvedPromptRevision: unclearHead.revision - 1 } : {}),
       pendingPrompts: [
@@ -11169,8 +11221,17 @@ export class Registry extends EventEmitter {
     return this.mergeGoal(id, patch, now);
   }
 
-  /** The refiner's successful classification, still under its synchronous revision guard. */
-  resolveGoal(id: string, patch: SetGoal, instruction: string, now = Date.now()): SessionGoal | null {
+  /**
+   * The refiner's successful classification, still under its synchronous revision guard.
+   * `contextPolicy` records which goal-context policy produced the verdict; it is not part of
+   * `SetGoal`, so no other writer can claim a verdict saw context it did not.
+   */
+  resolveGoal(
+    id: string,
+    patch: SetGoal & { contextPolicy?: number; contextPending?: true | null },
+    instruction: string,
+    now = Date.now(),
+  ): SessionGoal | null {
     const session = this.sessions.get(id);
     if (!session) return null;
     // An `unclear` verdict while newer instructions already wait is this instruction's last
@@ -11198,7 +11259,12 @@ export class Registry extends EventEmitter {
           rationale: (patch.rationale ?? "").slice(0, WORKFLOW_STEERING_LIMITS.rationale), timestamp: now }
       : undefined;
     const goal = this.getGoal(id);
-    const acceptedAt = goal?.pendingPrompts.find((p) => p.revision === revision)?.acceptedAt;
+    const queued = goal?.pendingPrompts.find((p) => p.revision === revision);
+    // A reconsidered verdict has no queue entry: its instruction is the latest accepted one,
+    // so the latest capture time is that instruction's own.
+    const acceptedAt = queued
+      ? queued.acceptedAt
+      : revision !== undefined && revision === goal?.promptRevision ? goal.latestPromptAcceptedAt : undefined;
     // Legacy prompts may lack a capture time. Keep the prior
     // deliverable cutoff rather than treating the later model write as a new instruction.
     return this.mergeGoal(id, patch, now, steering, acceptedAt ?? goal?.deliverableUpdatedAt ?? goal?.updatedAt);
@@ -11280,7 +11346,15 @@ export class Registry extends EventEmitter {
   /** Opening provenance is private to accepted-prompt capture, not part of SetGoal. */
   private mergeGoal(
     id: string,
-    patch: SetGoal & { openingPrompt?: string; handoffReleasedAt?: number; latestPromptAcceptedAt?: number },
+    patch: SetGoal & {
+      openingPrompt?: string;
+      handoffReleasedAt?: number;
+      latestPromptAcceptedAt?: number;
+      contextPolicy?: number | null;
+      contextPending?: true | null;
+      recentPrompts?: GoalRecentPrompt[];
+      recentPromptsSince?: number;
+    },
     now: number,
     steering?: WorkflowSteeringNote | WorkflowSteeringNote[],
     acceptedAt = now,
@@ -11295,6 +11369,10 @@ export class Registry extends EventEmitter {
     const handoffReleasedAt = patch.handoffReleasedAt ?? prev?.handoffReleasedAt;
     const latestPromptAcceptedAt = patch.latestPromptAcceptedAt
       ?? (patch.prompt === undefined || patch.prompt === prev?.prompt ? prev?.latestPromptAcceptedAt : undefined);
+    const contextPolicy = patch.contextPolicy !== undefined ? patch.contextPolicy : prev?.contextPolicy;
+    const contextPending = patch.contextPending !== undefined ? patch.contextPending : prev?.contextPending;
+    const recentPrompts = patch.recentPrompts ?? prev?.recentPrompts;
+    const recentPromptsSince = patch.recentPrompts ? patch.recentPromptsSince : prev?.recentPromptsSince;
     const deliverableChanged = objective !== (prev?.objective ?? null)
       && withoutHandoffRestrictions(objective ?? "") !== withoutHandoffRestrictions(prev?.objective ?? "");
     const next: SessionGoal = {
@@ -11324,6 +11402,10 @@ export class Registry extends EventEmitter {
           : prev?.pendingPrompts ?? [],
       ...(handoffReleasedAt === undefined ? {} : { handoffReleasedAt }),
       ...(latestPromptAcceptedAt === undefined ? {} : { latestPromptAcceptedAt }),
+      ...(contextPolicy === undefined || contextPolicy === null ? {} : { contextPolicy }),
+      ...(contextPending ? { contextPending: true as const } : {}),
+      ...(recentPrompts?.length ? { recentPrompts } : {}),
+      ...(recentPromptsSince === undefined ? {} : { recentPromptsSince }),
       deliverableUpdatedAt: deliverableChanged ? acceptedAt : prev?.deliverableUpdatedAt ?? prev?.updatedAt ?? now,
       updatedAt: changed ? now : prev?.updatedAt ?? now,
     };
@@ -12839,6 +12921,7 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   // record with nothing else on the card changing, and the reuse guard on Foreman's side
   // reads it from the snapshot.
   launchWorkUnitId: byValue,
+  missingEnvironment: byJson,
   sessionControlEnabled: byValue,
   sessionInspectionOnly: byValue,
   // Nested, and moves on its own: an ask arriving or settling changes nothing else on the session.

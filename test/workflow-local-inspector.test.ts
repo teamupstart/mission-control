@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InspectorVerdictSchema, type LocalInspectorFinding } from "../src/shared/inspector-review.ts";
 import { emptyWorkflowCommandView, type WorkflowCommandArtifactDescriptor } from "../src/shared/workflow.ts";
 import { planLocalReview } from "../src/server/inspector/verdict.ts";
 import { runCheck, type RunCheckInput } from "../src/server/workflows/checks.ts";
+import { tempDir } from "./temp-root.mjs";
 
 const major = { path: "./app.ts", line: 42, severity: "major", title: "Handle the empty result", body: "The next call receives undefined." } as const;
 const minor = { ...major, severity: "minor", title: "Report the fallback" } as const;
@@ -101,7 +101,7 @@ test("Local Inspector handles Block and Skip for exhaustion and returns a missin
 });
 
 test("Local Inspector uses the pinned diff and carries findings, while an oversized patch or provider error blocks", async t => {
-  const root = mkdtempSync(join(tmpdir(), "mission-local-inspector-"));
+  const root = tempDir("mission-local-inspector-");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
   git("init", "-q");
@@ -250,6 +250,73 @@ test("Local Inspector uses the pinned diff and carries findings, while an oversi
   assert.match(oversized.kind === "action_required" ? oversized.reason : "", /diff exceeds the Inspector byte cap/);
   assert.equal(calls, 2);
   assert.equal(releases, 3);
+});
+
+test("Local Inspector sizes its diff cap from the review model's context window, inclusive at 1,000,000 bytes", async t => {
+  const root = tempDir("mission-local-inspector-cap-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const keys = ["INSPECTOR_MAX_DIFF_BYTES", "MISSION_INSPECTOR_MAX_DIFF_BYTES", "FLEET_INSPECTOR_MAX_DIFF_BYTES", "HARNESS_INSPECTOR_MAX_DIFF_BYTES"];
+  const saved = keys.map(key => [key, process.env[key]] as const);
+  t.after(() => { for (const [key, value] of saved) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+  for (const key of keys) delete process.env[key];
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim();
+  const commit = (...args: string[]) => git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", ...args);
+  git("init", "-q");
+  writeFileSync(join(root, "README"), "base\n");
+  git("add", "-A");
+  commit("-m", "base");
+  const base = git("rev-parse", "HEAD");
+  // `pad` bytes of padding on the module's last line move the patch by exactly `pad` bytes.
+  const body = "export const line = \"x\";\n".repeat(20_000);
+  let head = "";
+  const submit = (pad: number, amend: boolean) => {
+    writeFileSync(join(root, "large.ts"), `${body}// ${"p".repeat(pad)}\n`);
+    git("add", "-A");
+    commit(...(amend ? ["--amend", "--no-edit"] : ["-m", "submitted"]));
+    head = git("rev-parse", "HEAD");
+  };
+  // The patch bytes the stage counts: what follows the NUL-delimited raw section, read the same way.
+  const patchBytes = () => {
+    const out = execFileSync("git", ["-C", root, "diff", "--raw", "-z", "--patch", "--no-renames", "--no-ext-diff",
+      "--no-textconv", "--no-color", "--no-relative", "--submodule=short", base, head, "--"], { maxBuffer: 64 * 1024 * 1024 });
+    return out.length - (out.indexOf("\0\0") + 2);
+  };
+
+  const input = preflight();
+  let reviewed = 0;
+  const run = (model: string) => runCheck({
+    ...input, cwd: root, repoRoot: root, headSha: head, policy: { checksEnabled: true, repoAllowlist: [root] },
+    reserveRun: () => ({ granted: true, spent: 0, release: () => {} }),
+    localInspector: {
+      ...input.localInspector!, hasArtifact: () => true, goal: "Add the large module", round: 1, model,
+      compare: async () => ({ head, mergeBase: base, baseRef: "origin/main", baseTip: base, empty: false, error: null }),
+      previous: () => ({ findings: [] }),
+      review: async () => { reviewed++; return JSON.stringify({ summary: "", findings: [] }); },
+    },
+  });
+  const blocked = (result: Awaited<ReturnType<typeof run>>) =>
+    assert.match(result.kind === "action_required" ? result.reason : "", /diff exceeds the Inspector byte cap/);
+
+  // About 500 KB: over the 200k-window default and under the 1M-window default.
+  submit(0, false);
+  assert.ok(patchBytes() > 400_000 && patchBytes() < 1_000_000);
+  blocked(await run("claude-sonnet-4-5"));
+  assert.equal(reviewed, 0, "a 200k-window model blocks before any review");
+  const wide = await run("claude-sonnet-5");
+  assert.equal(wide.kind === "outcome" && wide.outcome.status, "passed");
+  assert.equal(reviewed, 1, "a 1M-window model reviews the same diff");
+
+  // Exactly at the 1M-window cap the diff is reviewed; one byte over, it blocks.
+  submit(1_000_000 - patchBytes(), true);
+  assert.equal(patchBytes(), 1_000_000, "the fixture patch sits exactly on the cap");
+  const atCap = await run("claude-sonnet-5");
+  assert.equal(atCap.kind === "outcome" && atCap.outcome.status, "passed");
+  assert.equal(reviewed, 2, "a 1,000,000-byte patch is reviewed");
+  const pad = readFileSync(join(root, "large.ts"), "utf8").length - body.length - 4;
+  submit(pad + 1, true);
+  assert.equal(patchBytes(), 1_000_001, "the fixture patch is one byte over the cap");
+  blocked(await run("claude-sonnet-5"));
+  assert.equal(reviewed, 2, "a 1,000,001-byte patch blocks before any review");
 });
 
 function preflight(): RunCheckInput {

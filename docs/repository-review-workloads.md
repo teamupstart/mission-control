@@ -341,10 +341,18 @@ Code Mode's transport wrappers remain, but their callable registry contains only
 repository tools. MCP annotations declare closed, non-destructive reads. A preflight rejects
 any extra enabled MCP server.
 
-Native inventories are not a stable SDK API. These adapters therefore fail closed unless the
-executable is a verified build: `codex-cli 0.166.0` or `2.1.319 (Claude Code)`. This exact allowlist,
-rather than an assumed minimum version, is a deliberate Phase 1 deviation. An upgrade requires
-rerunning the executable probe and updating the allowlist after its isolation assertions pass.
+Native inventories are not a stable SDK API. These adapters therefore fail closed unless
+`<cli> --version` names a build at or above the oldest verified build for its provider:
+`codex-cli 0.166.0` for Codex and `2.1.319 (Claude Code)` for Claude Code. The version is
+parsed from that provider's own banner and compared numerically by major, minor and patch
+component, so `2.1.1000` is newer than `2.1.319`. An older build, a prerelease suffix, or output
+in any other shape fails with `unverified_build`. Newer builds are trusted to keep the read-only
+repository tool setup, but the minimum does not replace the other isolation checks: every build
+still faces the Claude initialization inventory check, the Codex MCP server preflight and the
+effort checks, so a build that exposes an extra tool is refused with its own reason. To raise a
+floor, run `node --import tsx scripts/probe-repository-providers.mjs` against the new build, then
+update `MINIMUM_PROVIDER_BUILDS` in `src/server/workflows/persona-workload/providers.ts` after its
+isolation assertions pass.
 An unsupported build, tool inventory or effort returns `capability_mismatch` with a closed
 reason code. Script-based CLI launchers resolve `env node` through a private link to the
 configured Node runtime.
@@ -356,3 +364,9 @@ It uses the real installed SDK/CLI paths against localhost model fixtures, spend
 tokens, and verifies native images, multiple calls, exact callable inventories, matching line,
 raw-byte and diff ranges, terminal results, cancellation and lease release. The source MCP and
 reader tests run without provider binaries. `npm run smoke` verifies both built MCP entrypoints.
+
+## Provider sign-in
+
+Local Inspector and personas with read access resolve the selected provider's credentials before materializing the repository. Explicit daemon credentials take precedence. Claude accepts `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` and can reuse the current macOS user's standard Claude Code Keychain login. Codex accepts `OPENAI_API_KEY` and can reuse a ChatGPT file login from the daemon's Codex home. Each attempt gets a private Codex home with access and identity tokens. Refresh and rotation stay with the original CLI. The repository MCP receives a scrubbed environment.
+
+If a login is missing or expired, sign in again with the named provider or configure its credential in the daemon launcher. Restart the daemon after changing its launcher environment, then retry the review. A GUI launch may have different environment variables from an interactive shell.

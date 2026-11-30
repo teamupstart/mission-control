@@ -11,7 +11,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { MOD_VERSION, POLL_INTERVAL_MS } from "../src/mod/constants.ts";
 import { createModCore, type ModSessionFacts } from "../src/mod/core.ts";
-import { runDispatchCommand } from "../src/mod/flows/command.ts";
+import { launcherStarter, runDispatchCommand } from "../src/mod/flows/command.ts";
+import { createFlowGate } from "../src/mod/flows/gate.ts";
 import type { ModAskAnswer, ModAskQuestion } from "../src/mod/host.ts";
 import { createPaneController } from "../src/mod/pane/controller.ts";
 import type { PaneView } from "../src/mod/pane/types.ts";
@@ -54,7 +55,7 @@ function inboxOf(items: HomeDispatchInboxItem[]): HomeDispatchInbox {
  * one source of truth: a dispatch adds to it, an answer settles in it, and a test scripts the
  * task the way the real worker would (raise a question, finish).
  */
-function loop(options: { seed?: HomeDispatchInboxItem[]; answers?: (q: ModAskQuestion) => ModAskAnswer; placed?: boolean } = {}) {
+function loop(options: { seed?: HomeDispatchInboxItem[]; answers?: (q: ModAskQuestion) => ModAskAnswer; placed?: boolean; launcher?: boolean } = {}) {
   const tasks: HomeDispatchInboxItem[] = [...(options.seed ?? [])];
   const posts: Record<string, unknown>[] = [];
   const drafts = new Map<string, { id: string; kind: keyof typeof TASK_KIND_INFO; words: string }>();
@@ -110,7 +111,9 @@ function loop(options: { seed?: HomeDispatchInboxItem[]; answers?: (q: ModAskQue
   const answers = options.answers ?? ((q: ModAskQuestion): ModAskAnswer =>
     q.header === "Confirm" ? { kind: "pick", label: "Start now" } : { kind: "pick", label: q.options[0]!.label });
   const fake = createFakeModHost({ daemon, answers, placed: options.placed });
-  const core = createModCore(fake.host, FACTS);
+  // The launcher, wired as the adapter wires it (spec 7.4): the daemon offers it on the registration answer.
+  const gate = createFlowGate();
+  const core = createModCore(fake.host, FACTS, options.launcher ? { onLauncher: launcherStarter(() => ({ host: fake.host, session: SESSION, gate }), (error) => { throw error; }) } : {});
   let redraws = 0;
   const ctl = createPaneController({
     host: fake.host,
@@ -171,6 +174,25 @@ test("at session start the pane opens on Needs you, with the banner, and shows N
   for (const line of inline.lines) assert.ok(line.length <= 100, "inline line over 100 columns: " + line.length);
   w.ctl.selectTab("tasks");
   assert.match(text(w.draw("inline", 100)), /● flaky test +running/);
+});
+
+test("the launcher opens as Claude launches, and Dispatch through the description lands one task in the pane", async () => {
+  const w = loop({ launcher: true });
+  await w.core.start();
+  for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  // Before any prompt: the banner is up, the pane is open, and Start is the first dialog.
+  assert.equal(w.fake.banners.length, 1);
+  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Start", "Kind", "After work"]);
+  assert.deepEqual(w.fake.prompts, ["/mission-dispatch "]);
+  assert.deepEqual(w.filed, []);
+
+  // The description typed after the guided choices is the task, and the pane lists it after one poll.
+  await runDispatchCommand(w.fake.host, SESSION, "add retries to the webhook client");
+  assert.deepEqual(w.filed, ["start"]);
+  assert.deepEqual(w.tasks.map((t) => t.taskId), ["mc-new1"]);
+  await w.poll();
+  w.ctl.selectTab("tasks");
+  assert.match(text(w.draw()), /● add retries to the webhook client +running/);
 });
 
 test("dispatching from the conversation files a task that the pane's Tasks lists after one poll", async () => {

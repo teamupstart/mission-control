@@ -66,7 +66,7 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_INSPECTOR_MODEL` | `claude-sonnet-5` | GitHub Inspector: the model both the review and the follow-up replies run on. **Settings → Models** wins where it is set, then this, then the shipped default. Named rather than left to the `claude` CLI: an unset `--model` inherits whatever that CLI defaults to, which is the priciest tier available and is not recorded anywhere |
 | `MISSION_INSPECTOR_TIMEOUT_MS` | `1200000` | GitHub Inspector: hard cap on one review. Far larger than the Foreman reviewer's 120s because this one has tool round-trips inside it: a 10KB five-file diff measured 225s on Opus and 272s on Sonnet, so a wire near either is a guaranteed failure rather than a safety net - the run is killed, the head never advances, and the PR climbs the retry backoff having produced nothing. Those timings are at default effort; a review now runs at `xhigh`, which is unmeasured, so the cap was doubled from 600000 |
 | `MISSION_INSPECTOR_REPLY_TIMEOUT_MS` | `300000` | GitHub Inspector: hard cap on one follow-up reply - a smaller job than a review, but the same shape (the diff in the prompt, the same read-only tools), so it was sized from the same measurements as the review's ceiling. It runs at the provider's default effort, so it did not move when the review cap doubled for `xhigh` |
-| `INSPECTOR_MAX_DIFF_BYTES` | `400000` | GitHub Inspector: cap on the diff put in a prompt, in UTF-8 **bytes** - so a diff of CJK, emoji or box-drawing content counts the 3-4 bytes each of those costs, and the cut lands on a character boundary rather than halfway through one. Read bare, unlike every other row here; `MISSION_INSPECTOR_MAX_DIFF_BYTES` (and the `FLEET_` / `HARNESS_` forms) still work and win where both are set. A refactor past this isn't reviewable in one pass anyway; the prompt says it was truncated so the model never concludes anything from the absence. Separately, a diff too large to hold in memory at all (16MB) is declined rather than reviewed - the PR is parked, and a later push that shrinks it below the ceiling gets reviewed |
+| `INSPECTOR_MAX_DIFF_BYTES` | `400000`, or `1000000` on a 1M-token model | GitHub Inspector and Local Inspector: cap on the diff put in a prompt, in UTF-8 **bytes**. Unset, it follows the context window of the Inspector model in **Settings → Models**: `1000000` for a model with a 1M-token window (the shipped `claude-sonnet-5` is one), `400000` for a 200k-token window or a model whose window is unknown. Set, it replaces both defaults. Counted in bytes - so a diff of CJK, emoji or box-drawing content counts the 3-4 bytes each of those costs, and the cut lands on a character boundary rather than halfway through one. Read bare, unlike every other row here; `MISSION_INSPECTOR_MAX_DIFF_BYTES` (and the `FLEET_` / `HARNESS_` forms) still work and win where both are set. A refactor past this isn't reviewable in one pass anyway; the GitHub Inspector's prompt says it was truncated so the model never concludes anything from the absence, while the Local Inspector blocks the submission for the operator instead of reviewing part of it. Separately, a diff too large to hold in memory at all (16MB) is declined rather than reviewed - the PR is parked, and a later push that shrinks it below the ceiling gets reviewed |
 | `MISSION_CODEX_BIN` | `codex` | Codex CLI path override - both for dispatched agents and for every headless `codex exec` the app runs when Codex is the selected [provider](models.md) |
 | `MISSION_CODEX_TRANSPORT` | `exec` | Codex's headless wire protocol, the mirror of `MISSION_CLAUDE_TRANSPORT`: `exec` spawns `codex exec` and decodes its `--json` stream by hand; `sdk` drives the same binary through `@openai/codex-sdk` and reads typed thread events instead. The stored `llm.codexTransport` choice wins where set, then this environment fallback, then `exec`. **This is a parsing choice, not a faster path.** The SDK spawns the same executable, so both transports pay the identical model round trip - measured on `gpt-5.6-luna`, a title call is 4.5-7.7s wall of which only ~0.3-0.6s is the process. Pinning `sdk` buys typed events and a supported cancellation path; it does not buy latency, and it must not be chosen to fix a slow dispatch. The SDK is always pinned to the same binary `MISSION_CODEX_BIN` names, because installing it drops a second, differently versioned `codex` into `node_modules` and an unpinned SDK would silently run that one instead. Tool grants and image attachments are refused on `sdk` rather than dropped |
 | `MISSION_CODEX_TIMEOUT_MS` | `120000` | hard cap on a single headless `codex exec`, the mirror of `MISSION_CLAUDE_TIMEOUT_MS`. A caller that sets its own budget (the GitHub Inspector, the Goal refiner, the dispatch titler) passes it instead |
@@ -561,6 +561,32 @@ See [orphaned task checkouts](worktrees-and-checks.md#orphaned-task-checkouts).
 
 See [task worktree retention](worktrees-and-checks.md#task-worktree-retention) for deadline
 recomputation, grace periods, and the destructive cleanup boundary.
+
+## Agent environment
+
+Enable **Agent environment** in Settings > Feature flags. In Settings > Harnesses, find **Agent environment** below
+the per-harness model and effort controls. Enter a name and select **Add variable**. Each addition
+is saved immediately. Select **Delete** beside a name to remove it from future launches. For example, a repository can reference `MY_TOKEN` in a
+Claude MCP header or as a Codex `bearer_token_env_var`.
+
+Each managed launch or managed resume reads the listed names from the daemon, then probes the
+login shell for any empty or unset names. Changes to shell exports take effect on the next
+launch. Settings reports presence and source. A missing variable leaves the session running
+and appears in its details. A running terminal session keeps its launch warning across daemon
+restarts. The setting and its backups contain only names. `CODEX_HOME` is
+reserved because Mission Control selects the Codex profile for each session.
+
+If another Settings tab saves a different list first, the older tab reloads the saved names
+and shows a conflict message. You can then edit the current list.
+
+The preview adds selected variables to the usual launch environment. Terminal launches
+transfer them through a private one-use Unix socket. The pane must present the random ticket
+delivered with its launch command. An invalid ticket leaves the handoff available to the pane.
+The terminal backend and processes that can inspect its launch command are trusted. A pane has two minutes to collect its
+environment. If the handoff expires, the pane reports the failure and you can start a new
+launch. Resuming an unmanaged terminal conversation skips the lookup. Embedded Pi receives
+the variables in its shell tool environment. Residents continue to use profile secrets.
+Disabling the preview stops future lookups and retains the saved list.
 
 ## Voice listener backend
 

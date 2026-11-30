@@ -95,6 +95,14 @@ head of each question card. The first of these that is set wins:
 4. the session name;
 5. "a session".
 
+The attention inbox's row headers and its split list are the exception to rank 1. A call sign or
+reference name there never replaces the title: the header prints the agent's resident profile name,
+task title or session name, then the spoken name in quotes beside it, drawn by the board card's own
+call sign badge (`CallSignMark`, its Trailing badge in a header and the Console rail's compact pill in
+a list row, where the title is cut short before the pill is). A question card inside the inbox
+leaves the name to its row header and draws no name line of its own. `agentNamePair` in
+`src/shared/display-name.ts` splits the two names; with voice off there is no pill.
+
 With the flag off every surface names an agent exactly as it did before: the inbox, the snoozed
 row and the review modal print the session name, alert titles print the task title or else the
 session name, and question cards print no name line. The tray shows counts only, so it has no
@@ -355,6 +363,12 @@ read**, **Accept**, **Nudge** and the rest work exactly as described above.
   marked ↗, and their pane shows what the inbox knows with the button that goes there.
 - **Parked menus are answered in the pane.** A session parked on a terminal menu shows the menu's
   numbered options in the pane, the same prompt the review modal draws.
+- **Plan forms keep every control.** A managed plan's final bundle shows **Approve all future
+  bundles for this task** beside **Submit** in the pane, as it does in the review modal, and
+  checking it while approving grants the same standing approval (see
+  [managed plans](managed-plans.md)). It appears only on a final bundle bound to a task; a
+  bundle already approved by a standing approval asks only its remaining questions, without it.
+  `e2e/specs/inbox-split-standing-approval.spec.ts` covers this.
 - **Dismiss narrows to one question.** A question row's **Dismiss** in the pane hides that one
   question, because a row's dismissal is kept per question.
 - **Reports stay in step.** Selecting a report opens it on screen, the same open report a voice

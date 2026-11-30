@@ -914,8 +914,8 @@ function bucketedAge(ms: number | null): number | null {
 
 /**
  * The recent-instruction record after one more capture. A Goal written before the record existed
- * knows only its latest instruction, so that one is seeded and history is complete only after the
- * moment just before it; a Goal with nothing captured yet is complete from the start.
+ * knows only its latest instruction, so that one is seeded and history is complete only after its
+ * capture instant; a Goal with nothing captured yet is complete from the start.
  */
 function recentPromptHistory(
   prev: SessionGoal | null,
@@ -927,7 +927,9 @@ function recentPromptHistory(
   const known = prev.prompt && prev.latestPromptAcceptedAt !== undefined
     ? [{ revision: prev.promptRevision, digest: promptDigest(prev.prompt), acceptedAt: prev.latestPromptAcceptedAt }]
     : [];
-  return withRecentPrompt(known, (known[0]?.acceptedAt ?? next.acceptedAt) - 1, next);
+  // Complete only AFTER the seeded instant: another revision captured in that same millisecond
+  // would be unrecorded, so captures at the instant itself count as unknown.
+  return withRecentPrompt(known, known[0]?.acceptedAt ?? next.acceptedAt, next);
 }
 
 /**

@@ -869,8 +869,10 @@ function headlessAnswer(prompt) {
     });
   }
   if (prompt.includes("You reconcile the intent of an AI coding session")) {
+    // The instruction ends at the next section, whichever follows it: the answered reply, the
+    // conversation, or the closing directive.
     const objective = prompt.match(
-      /## The specific unresolved instruction to classify now\n([\s\S]*?)(?:\n\n## Conversation|\n\nNow output)/,
+      /## The specific unresolved instruction to classify now\n([\s\S]*?)(?:\n\n## |\n\nNow output)/,
     )?.[1]?.trim() || "Complete the e2e task";
     if (objective === "skip the E2E for now, the harness is broken") {
       return JSON.stringify({ relationship: "steer", objective: "Ship the steering context feature",

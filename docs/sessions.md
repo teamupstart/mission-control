@@ -2136,9 +2136,10 @@ enough after a dropped one that the two could be confused, its reply is shown on
 conversation window holds every turn recorded around that moment and the transcript has moved
 on past it. Then its own turn is certainly the one in view, not hidden in the part of a long
 conversation the window leaves out. A Goal from before this record counts as complete when its
-opening request, its latest instruction and any queued ones account for every revision;
-otherwise it is treated the same way. The
-conversation section itself still shows each turn's first 400 characters. If the
+opening request, its latest instruction and any queued ones account for every revision.
+Otherwise its earlier history is unknown, so a reply is shown only under the stricter
+condition above: every turn around the instruction is in the window and the transcript has
+moved on past it. The conversation section itself still shows each turn's first 400 characters. If the
 reply makes one clear recommendation, your approval adopts it as though you had written it,
 through the usual **replace** or **amend**. A recommendation the agent later revised, or one
 it made after your message, is not the one you accepted. If the reply offers competing

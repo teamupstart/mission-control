@@ -1476,11 +1476,11 @@ for (const scenario of [
         providerDown = true;
         const parkedRow = getSessionGoal(d.noteKey);
         refiner = startGoalRefiner(d.registry);
-        await waitFor("the provider was tried", () => outageAttempts > 0);
+        // The refiner's three transport attempts all run before it latches; a fourth never does.
+        await waitFor("all three transport attempts ran", () => outageAttempts >= 3);
         await quietPolls();
-        const tried = outageAttempts;
         await quietPolls();
-        assert.equal(outageAttempts, tried, "bounded attempts, then latched for this daemon");
+        assert.equal(outageAttempts, 3, "exactly three attempts, then latched for this daemon");
         assert.deepEqual(getSessionGoal(d.noteKey), parkedRow);
         assert.equal(await tick(), false);
         refiner();
@@ -1673,6 +1673,93 @@ for (const scenario of [
     }
   });
 }
+
+test("a parked reconsideration classifies the window that passed its check, even if the transcript then vanishes", async (t) => {
+  const slug = "recommendation-window-race";
+  const question = RECOMMENDATION_FIXTURE.openingPrompt;
+  const approval = RECOMMENDATION_FIXTURE.approval;
+  const d = dispatch(slug, { title: "Investigate local inspector diff size limit", intent: question, kind: "bugfix", workflowId: "w" }, false);
+  const transcriptPath = join(home, `${slug}.jsonl`);
+  const record = (turns: Array<["user" | "assistant", string]>) => writeFileSync(transcriptPath, turns.map(([role, content], index) =>
+    JSON.stringify({ type: role, uuid: String(index), timestamp: new Date(Date.now() + index).toISOString(), message: { role, content } }),
+  ).join("\n") + "\n");
+  const waitFor = async (what: string, done: () => boolean) => {
+    const until = Date.now() + 4000;
+    while (!done() && Date.now() < until) await delay(10);
+    assert.ok(done(), what);
+  };
+  const readGoal = () => d.registry.getGoal(d.sessionId);
+
+  // Revision 1 settled. Revision 2, the approval, parked `unclear` by an earlier build, while
+  // the agent's transcript had not yet recorded the approval, so the first check finds nothing.
+  d.registry.upsertGoal(d.sessionId, {
+    objective: RECOMMENDATION_FIXTURE.investigationObjective, text: "Investigate the Inspector diff cap",
+    relationship: "initial", objectiveVersion: 1, resolvedPromptRevision: 1, pendingPrompts: [], source: "model",
+  });
+  record([["user", question], ["assistant", RECOMMENDATION_FIXTURE.answer]]);
+  submitEcho(d.registry, d.noteKey, approval, Date.now(), transcriptPath);
+  d.registry.upsertGoal(d.sessionId, {
+    relationship: "unclear", rationale: RECOMMENDATION_FIXTURE.liveRationale,
+    resolvedPromptRevision: 2, pendingPrompts: [], source: "model",
+  });
+  assert.equal(readGoal()?.promptRevision, 2);
+  assert.equal(resolvedSessionIntent(readGoal()), null);
+
+  // Two other sessions in the same daemon hold both of the refiner's model slots.
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  for (const name of ["blocker-1", "blocker-2"]) {
+    d.registry.registerSdkSession({ id: `sdk:${name}`, agent: "claude", name, cwd: "/repo", gitBranch: "feature", gitRoot: "/repo", repoRoot: "/repo" });
+    d.registry.bindLaunchedAgentSession(`sdk:${name}`, "claude", `agent:${name}`);
+    d.registry.captureAcceptedPrompt(`sdk:${name}`, `Blocker task for ${name}.`, `agent:${name}`, Date.now());
+  }
+  let blockers = 0;
+  const reconsidered: string[] = [];
+  t.after(configureClaudeRunnerTransport(() => "sdk", {
+    executable: async () => "/fake/bin/claude",
+    env: () => ({ PATH: "/usr/bin" }),
+    query: async ({ prompt }) => {
+      assert.ok(typeof prompt === "string");
+      let reply: object;
+      if (prompt.includes("name: blocker-")) {
+        blockers++;
+        await gate;
+        reply = { relationship: "initial", objective: "Blocker task.", goal: "Blocker task", focus: "Blocker task", reason: "Opening instruction" };
+      } else {
+        reconsidered.push(prompt);
+        const answered = promptSection(prompt, REPLY_SECTION);
+        reply = answered?.includes(CAP_RECOMMENDATION)
+          ? { relationship: "replace", objective: CAP_OBJECTIVE, goal: "Raise the Inspector diff cap", focus: "Implement the recommendation", reason: "The human approved the one recommendation in the reply it answers" }
+          : { relationship: "unclear", objective: RECOMMENDATION_FIXTURE.investigationObjective, goal: "Investigate the Inspector diff cap", focus: "Proceed", reason: RECOMMENDATION_FIXTURE.liveRationale };
+      }
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { type: "result", subtype: "success", is_error: false, result: JSON.stringify(reply), structured_output: reply };
+        },
+      };
+    },
+  }));
+  const refiner = startGoalRefiner(d.registry);
+  t.after(() => refiner());
+  await waitFor("both model slots are held", () => blockers === 2);
+  await delay(100);
+  assert.equal(reconsidered.length, 0, "nothing to reconsider before the approval is recorded");
+
+  // The approval reaches the transcript; the next poll's check passes and the reconsideration
+  // queues behind the held slots. Then the transcript vanishes before its prompt is built.
+  record([["user", question], ["assistant", RECOMMENDATION_FIXTURE.answer], ["user", approval], ["assistant", "Implemented."]]);
+  await delay(150);
+  unlinkSync(transcriptPath);
+  release();
+  await waitFor("the reconsideration ran", () => reconsidered.length === 1);
+  await waitFor("its verdict was recorded", () => readGoal()?.relationship !== "unclear");
+
+  // The verdict was judged on the window that passed the check: the reply was in its prompt.
+  assert.ok(promptSection(reconsidered[0]!, REPLY_SECTION)?.includes(CAP_RECOMMENDATION));
+  assert.equal(readGoal()?.relationship, "replace");
+  assert.equal(resolvedSessionIntent(readGoal())?.objective, CAP_OBJECTIVE);
+  assert.equal(getSessionGoal(d.noteKey)?.contextPolicy, 1);
+});
 
 const receiptExcludedCheckouts = ["unborn HEAD", "embedded checkout", "skip-worktree entry", "gitlink"] as const;
 

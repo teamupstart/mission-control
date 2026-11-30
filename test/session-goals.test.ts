@@ -792,17 +792,18 @@ test("a Goal written before the recent-instruction record seeds what it knows an
 
   const now = accepted + 5_000;
   const captured = reopened.captureAcceptedPrompt(s.id, "ok go ahead", s.id, now);
-  // Its latest instruction is seeded, and history is complete only from just before it.
+  // Its latest instruction is seeded, and history is complete only after its capture instant:
+  // another revision captured in that same millisecond would be unrecorded.
   assert.deepEqual(captured?.recentPrompts, [
     { revision: 2, digest: promptDigest("ok go ahead"), acceptedAt: accepted },
     { revision: 3, digest: promptDigest("ok go ahead"), acceptedAt: now },
   ]);
-  assert.equal(captured?.recentPromptsSince, accepted - 1);
+  assert.equal(captured?.recentPromptsSince, accepted);
   assert.deepEqual(promptProvenance(captured!, { revision: 3, prompt: "ok go ahead" }),
-    { repeats: [accepted], completeAfter: accepted - 1 });
+    { repeats: [accepted], completeAfter: accepted });
   // Durable across a restart.
   const again = new Registry();
   again.applyDiscovery([mkDiscovered({ syntheticId: s.id, cwd: s.cwd! })]);
   assert.deepEqual(again.getGoal(s.id)?.recentPrompts, captured?.recentPrompts);
-  assert.equal(again.getGoal(s.id)?.recentPromptsSince, accepted - 1);
+  assert.equal(again.getGoal(s.id)?.recentPromptsSince, accepted);
 });

@@ -6,6 +6,7 @@ import { EvaluationDebounce } from "../util/debounce.ts";
 import { GOAL_OPERATOR_HANDOFF_ONLY, GOAL_UNSUPPORTED, goalLine, hasOperatorHandoffHold } from "@shared/goal.ts";
 import type { Registry } from "../registry.ts";
 import type { Session, SessionGoal } from "@shared/types.ts";
+import type { TranscriptWindow } from "../harness/types.ts";
 import { answeredReply, buildGoalPrompt, GOAL_CONTEXT_POLICY, GoalSchema, promptProvenance } from "./prompt.ts";
 import { goalTranscriptSize, readGoalWindow } from "./source.ts";
 import { contextualHandoffRestriction, explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./handoff-restrictions.ts";
@@ -145,9 +146,11 @@ export function startGoalRefiner(registry: Registry): () => void {
     try {
       const live = registry.liveSessions();
       for (const s of live) {
+        // Before the due check, which may read the transcript: a session already classifying
+        // has nothing to gain from it until that call settles.
+        if (refining.has(s.id)) continue;
         const pending = dueForRefine(registry, s, failedFor, contextChecked);
         if (!pending) continue;
-        if (refining.has(s.id)) continue;
         // Claimed only once everything else says go, because a claim consumes the window
         // whether or not any work follows it.
         if (!debounce.claim(s.id)) continue;
@@ -242,6 +245,13 @@ interface PendingRefinement {
    * written until a verdict returns, so a restart mid-call simply offers it again.
    */
   reconsider?: true;
+  /**
+   * For a reconsideration, the window whose answered reply passed the check. The prompt is built
+   * from this window, not from a later read, so the verdict it stamps is always one that saw the
+   * reply: a transcript that changes or vanishes meanwhile cannot leave a policy stamp on a
+   * verdict judged without it.
+   */
+  window?: TranscriptWindow;
 }
 
 function failureKey(pending: PendingRefinement): string {
@@ -376,13 +386,14 @@ function clippedVerdictDue(
   const key = `${failureKey(pending)}:${goal.objectiveVersion}:${goalTranscriptSize(s) ?? "none"}`;
   if (failedFor.get(s.id) === failureKey(pending) || contextChecked.get(s.id) === key) return null;
   // A reply too long to quote whole is still not shown, so asking again could change nothing.
-  const reply = answeredReply(readGoalWindow(s), goal.prompt, goal.latestPromptAcceptedAt,
+  const window = readGoalWindow(s);
+  const reply = answeredReply(window, goal.prompt, goal.latestPromptAcceptedAt,
     promptProvenance(goal, pending.prompt));
-  if (!reply?.clipped || reply.text === null) {
+  if (!window || !reply?.clipped || reply.text === null) {
     contextChecked.set(s.id, key);
     return null;
   }
-  return pending;
+  return { ...pending, window };
 }
 
 /** The oldest unresolved prompt, or null when there is nothing safe to reconcile. */
@@ -444,7 +455,7 @@ async function refine(
           currentObjective: goal.objective,
           initial: prompt.revision === 1,
           prompt: prompt.prompt,
-          window: readGoalWindow(s),
+          window: pending.window ?? readGoalWindow(s),
           ...(prompt.acceptedAt === undefined ? {} : { promptAcceptedAt: prompt.acceptedAt }),
           promptProvenance: promptProvenance(goal, prompt),
         }),

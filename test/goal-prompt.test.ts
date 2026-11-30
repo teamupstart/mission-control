@@ -361,6 +361,35 @@ test("a Goal from before the record is complete when its revisions are all accou
     Number.POSITIVE_INFINITY);
 });
 
+test("a record complete only after an instant treats captures at that instant as unknown", () => {
+  // A legacy row seeds its latest revision at L and is complete only after L, so another
+  // identical revision captured at L itself is unrecorded. Its turn, at the last millisecond of
+  // its band (L + 60 s), is the only match in B's band when B is captured at L + 62 s and B's
+  // own turn is elided.
+  const L = 1_000_000_000;
+  const B = L + 62_000;
+  const window = windowOf([
+    turn("1", "user", "Opening question", { ts: L - 3_600_000 }),
+    turn("2", "assistant", "The unrecorded revision's recommendation.", { ts: L - 60_000 }),
+    turn("3", "user", "ok go ahead", { ts: L + 60_000 }),
+    turn("4", "assistant", "Working.", { ts: L + 60_010 }),
+    turn("90", "assistant", "Done.", { ts: B + 600_000 }),
+  ], true, 4);
+  assert.deepEqual(answeredReply(window, "ok go ahead", B, { repeats: [], completeAfter: L }),
+    { text: null, unavailable: "unverifiable", clipped: false });
+  // Captured well after the seeded instant, so the record covers B's whole band: B's own turn
+  // is the one in view, and the result is unchanged.
+  const later = L + 62_001;
+  const own = windowOf([
+    turn("1", "user", "Opening question", { ts: L - 3_600_000 }),
+    turn("2", "assistant", "B's recommendation.", { ts: later - 30_000 }),
+    turn("3", "user", "ok go ahead", { ts: later + 8 }),
+    turn("4", "assistant", "Working.", { ts: later + 20 }),
+    turn("90", "assistant", "Done.", { ts: later + 600_000 }),
+  ], true, 4);
+  assert.equal(answeredReply(own, "ok go ahead", later, { repeats: [], completeAfter: L })?.text, "B's recommendation.");
+});
+
 test("a Goal from before the record proves nothing about its resolved revisions", () => {
   // No record at all on a Goal that already has revisions: earlier captures are unknown.
   const legacy = promptProvenance({ pendingPrompts: [], promptRevision: 2 }, { revision: 2, prompt: "ok go ahead" });

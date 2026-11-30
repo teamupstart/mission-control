@@ -1241,7 +1241,8 @@ instruction accepted in the last ten minutes, at most 32, never its text, stored
 (`recentPromptsSince`): the record is complete only for captures after it. Only
 `captureAcceptedPrompt` appends to it, through `withRecentPrompt`, which moves `since` past
 every entry it drops by age or count; a row from before the record is seeded with its latest
-instruction only. No verdict or acceptance rewrites it. `promptProvenance` reads it beside the
+instruction only, and is complete only after that instruction's capture instant. No verdict or
+acceptance rewrites it. `promptProvenance` reads it beside the
 pending queue for both the ordinary classification and the parked recheck. A Goal with
 revisions but no record is complete only when `openingPrompt` (revision 1), `prompt` (the
 latest) and the queue account for every revision; otherwise it is complete after nothing. When

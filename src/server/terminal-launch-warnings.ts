@@ -1,6 +1,12 @@
 import { lstatSync } from "node:fs";
 import { AgentEnvironmentConfigSchema } from "@shared/protocol.ts";
+import type { Session } from "@shared/types.ts";
 import { openDb } from "./db.ts";
+
+type RestoredTerminalLaunchWarning = {
+  missingEnvironment: Session["missingEnvironment"];
+  unreadEnvironment: Session["unreadEnvironment"];
+};
 
 /** A recreated directory at the same launch path cannot claim an earlier launch's warning. */
 function directoryId(home: string): string | null | undefined {
@@ -23,7 +29,10 @@ export function rememberTerminalLaunchWarning(home: string, missing: string[], u
 }
 
 /** Bind once by wrapper ancestry. Later sightings use the same tty, PID and process start time. */
-export function restoreTerminalLaunchWarning(sessionId: string, home?: string | null) {
+export function restoreTerminalLaunchWarning(
+  sessionId: string,
+  home?: string | null,
+): RestoredTerminalLaunchWarning | null | undefined {
   const db = openDb();
   let row = db.prepare("SELECT launch_home, missing_names, unread_names FROM terminal_launch_warnings WHERE session_id = ?")
     .get(sessionId);

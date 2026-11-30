@@ -3431,7 +3431,10 @@ export class Registry extends EventEmitter {
     if (d.startedAt && (checkedHome === undefined || (checkedHome === null && d.missionLaunchHome))) {
       try {
         const warning = restoreTerminalLaunchWarning(d.syntheticId, d.missionLaunchHome);
-        if (warning) Object.assign(base, warning);
+        if (warning) {
+          base.missingEnvironment = warning.missingEnvironment;
+          base.unreadEnvironment = warning.unreadEnvironment;
+        }
         if (warning !== null) this.checkedWarningHomes.set(d.syntheticId, d.missionLaunchHome ?? null);
       } catch {
         // Publish the session with its current warning and retry the failed read or bind on the next scan.

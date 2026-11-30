@@ -5343,7 +5343,7 @@ export function WorkflowRuns({
         <div className="wf-run-list" role="list" aria-label="Workflow runs">
           {ordered.map((run) => (
             <div role="listitem" key={run.id}>
-              <Tooltip label={`Open this ${run.workflowName} run - ${runTriageSentence(run)}`}>
+              <Tooltip label={`Open ${run.sessionName ? `${run.sessionName} (${run.workflowName})` : `this ${run.workflowName}`} run - ${runTriageSentence(run)}`}>
                 <button
                   ref={(node) => {
                     if (node) runRows.current.set(run.id, node);
@@ -5354,9 +5354,12 @@ export function WorkflowRuns({
                   onClick={() => onSelectRun(run.id)}
                 >
                   <span className="wf-run-row-head">
-                    <strong>{run.workflowName}</strong>
+                    <strong>{run.sessionName || run.workflowName}</strong>
                     <span className="wf-run-version">v{run.workflowVersion}</span>
                   </span>
+                  {run.sessionName && (
+                    <span className="wf-run-row-workflow">{run.workflowName}</span>
+                  )}
                   <span className={`workflow-chip workflow-${workflowRunTone(run)}`}>
                     {runStatusLabel(run.status)}
                   </span>

@@ -1,11 +1,13 @@
-# FR-05 headless mode, spec versions 8 to 18: Mission Control drawn natively in Claude Code
+# FR-05 headless mode, spec versions 8 to 23: Mission Control drawn natively in Claude Code
 
 > **Scheduling note.** The phases that build this design are now cut down to a minimal Claude-session loop. See `docs/plans/headless-mode-implementation/plan.md` section 0 and `phased-plan.md`. This document stays the design history.
+>
+> **Round 2 update (spec versions 22 and 23, D63).** The pane and glance layer follow the round 2 design: Needs you is `i`, answering expands in place, spans carry semantic roles, the Workflows, Residents and chat extras sit behind the `headless-pane-extras` preview, Esc in chat is best effort with `b Back` guaranteed, and the status entry is removed (spec 7.12). Section 11 below states each decision. Sections 1 to 10 are kept as the history of versions 8 to 18; where they differ from section 11, section 11 wins.
 
 | | |
 |---|---|
 | What this plan delivers | The current Commonroom spec "FR-05 Headless Mode (Claude Code mod, CLI)", version 18, rebuilt around the round 2 design, with acceptance criteria, contracts and work packages ready to build. Version 8 was the first publication; versions 9 to 11 are review repairs; version 12 added the Codex review gate; version 13 makes that gate consistent with the rest of the spec; versions 14 to 18 repair its readiness contract (section 10). This plan tracks the spec. The spec, not this plan, is the implementation contract: where they differ, the current spec version wins. |
-| Spec | Commonroom, workspace Meta Harness, spec `d2cdf331-4f03-4c77-957d-246cfde0017c` |
+| Spec | Commonroom, workspace Meta Harness, spec `d2cdf331-4f03-4c77-957d-246cfde0017c` (current version 23, section 11) |
 | Base | Version 7, 157,764 characters, sha256 `4767b767...1db38` (verified before editing) |
 | Current text | The complete version 18 text, 236,444 characters, sha256 `feece382...9e514`, at `.evidence/fr05-v8/spec-v18.md` (gitignored), with every earlier version and each repair script beside it |
 | Design inputs | "Headless mode, round 2: Mission Control drawn natively inside Claude Code" (claude.ai artifact `2dJEKTxXd9Hzi9zDgDayZo`), and its linked "Round 2 Design Review" (`RJ3ixtnr45t7cQ3L7PbGjH`), both 2026-11-19 |
@@ -16,15 +18,15 @@
 
 Walking back from the design, which the request names as the final experience. Where a drawn frame and a tested replacement in the review differ, the review wins: there is no Alt+I hotkey and no overlay floating over the conversation.
 
-1. **Glance.** While Claude keeps working, a toast says a worker asks a question. The band above the prompt reads `mission-control: 4 need you` with a `1` button. A plain status line carries the counts. Both go away when nothing needs the person.
+1. **Glance.** While Claude keeps working, a toast says a worker asks a question. The band above the prompt reads a worst-state glyph, `Mission Control  4 waiting · 0 blocked · 2 running`, and a `1 Open` button. There is no status line entry since version 22. The band goes away when nothing needs the person.
 2. **One pane.** `1` at an empty prompt, `/mission-dispatch inbox`, or the launcher's Check in opens the Mission Control pane. Claude Code draws it docked on the right when its fullscreen layout has room, and inline above the prompt otherwise. It is the same in iTerm2, Terminal.app, tmux and herdr.
-3. **Four tabs.** Needs you (`i`), Tasks (`t`), Workflows (`w`) and Residents (`r`).
+3. **Four tabs.** Needs you (`i`), Tasks (`t`), Workflows (`w`) and Residents (`r`). Since version 22 the last two, and chat, are a preview (section 11).
    - Needs you lists every decision, oldest first: task questions, plans and reviews to approve, and resident requests, then blocked workflow runs.
-   - Tasks groups work as needs you, running (with slots), ready (with the PR and its checks), and queued and shelved counts.
+   - Tasks groups work as running (with slots) and ready (with the PR and its checks), then one line of queued and shelved counts. Needs you items are not repeated there (version 22).
    - Workflows shows each run's stage strip `start › work › review › pr › merge` with its checks and any blocked reason.
    - Residents shows each loop's state (working, waiting on you, waiting for wake, paused) with Run now and Pause or Resume.
-4. **Answer in place.** A question's options are buttons `1` to `9`. Write an answer is a text field in the pane. A plan is approved by pressing Enter twice on a focused `Approve rev {hash}` button.
-5. **Chat and come back.** Chat turns the pane into that worker's or resident's live conversation, read from the daemon, with the question pinned on top. The person's words go to the worker unchanged. Esc or Back returns to Needs you on the next item.
+4. **Answer in place.** The focused Needs you row opens under itself. A question's options are buttons `1` to `9` on one row, and digits answer the open item. Write an answer is a text field in the pane. A plan is approved by a focused primary `Approve rev {hash}` button confirmed with Enter, with no hotkey (version 22; the earlier two-press arming is not built).
+5. **Chat and come back.** Chat turns the pane into that worker's or resident's live conversation, read from the daemon, with the question pinned on top. The person's words go to the worker unchanged. A visible `b Back` returns to the list; Esc is best effort (version 22).
 6. **Codex reviews (version 12).** When the after work reviews on Codex, the confirm summary says so. Unless `reviews ready` covers that workflow's reviewers, it shows one warning: a failed prerequisite, no recent reading, a failed review path, an unverified review path, or (if spike S27 finds account switches can be invisible) reviews verified earlier for a named account, each with its fix. Start now always stays (v15, v17). The Workflows tab shows one row per reviewer with its model, state and time. A reviewer that fails because Codex is missing or signed out blocks the run at once with the fix, instead of retrying for up to 10 minutes. `mctl setup` and `mctl doctor` check the Codex prerequisites where the reviews run, with no model tokens, and report `Codex can start`. Only `mctl doctor --live`, one real reviewer call per pinned model through the reviewers' own runner, reports `reviews ready` (v14). That result is cleared when the Codex version, the account, or any reviewer's model or transport changes (v15). A mod read still starts no process: it spots a changed binary or sign-in by checking file timestamps, and until `mctl` re-reads Codex, the confirm says `Codex not checked recently` instead of claiming ready (v16). One cache age, 10 minutes, applies everywhere (v17). If S27 finds account switches can be invisible, every `mctl` read re-checks the sign-in, even within that age, so `mctl doctor` reports `reviews ready` only for the account it just read (v18).
 7. **Unchanged from version 7:** the launcher, the dispatch dialogs, the description, the confirm, `start_dispatch`, the banner, `mctl` reads and runs, repository task skills, and subagents. Since version 10 the launcher ships only when spike S10 or S11 passes (section 10).
 
@@ -51,8 +53,7 @@ flowchart LR
 ```mermaid
 flowchart TD
   INBOX[GET /dispatch/inbox, read only] --> TOAST[Toasts]
-  INBOX --> BAND[Band: n need you, 1 button]
-  INBOX --> STATUS[Status entry, only while something needs you]
+  INBOX --> BAND[Band: glyph, counts, 1 Open button]
   INBOX --> PANE[Pane tabs]
   RES[GET /dispatch/residents] --> PANE
   TR[GET /dispatch/tasks/id/transcript every 1.5 s] --> CHAT[Chat and follow view]
@@ -66,8 +67,8 @@ flowchart TD
 | Area | Versions 8 to 18 | Change from version 7 |
 |---|---|---|
 | Mod: pane | `$.ui.open({ id: "mission" })` drawn by one `ui.render` hook on `Pane`, branching on `placement` (dock, inline, widget) and sized to `bodyColumns`. `ui.close` hook for Esc to Back. Source in `src/mod/pane/`. | **New** (7.22 to 7.24) |
-| Mod: band | `ui.render` on `AbovePrompt`: the banner until the first prompt, then `{n} need you` with a `Button` hotkey `1`, only while something needs the person. Coloured text, never a coloured row. | Replaces the waiting row |
-| Mod: status entry | `$.ui.status` set only while something needs the person, plain text, cleared otherwise. | S13 answered (L37) |
+| Mod: band | `ui.render` on `AbovePrompt`: the banner until the first prompt, then a worst-state glyph, `Mission Control  {w} waiting · {b} blocked · {r} running` and a `1 Open` `Button`, only while something needs the person. Coloured text spans, never a coloured row. | Replaces the waiting row |
+| Mod: status entry | Removed in version 22 (spec 7.12): `$.ui.status` is never called. The band carries the counts. | S13 answered (L37); removed by D63 |
 | Mod: toasts | Adds resident requests and blocked runs. Never held by the pane. | Extended |
 | Mod: dialogs | Dispatch only (launcher, kind, after work, repo, confirm). | Answers and approvals moved to the pane |
 | Mod: command | `inbox` (alias `check`), `pane`, `{taskId}` open the pane. | `pick` and `answer {taskId} {text}` withdrawn |
@@ -94,7 +95,7 @@ The draft rewrites these features. Every other feature keeps its version 7 crite
 |---|---|
 | F2 | Accepted once WP11 adds the agents step and WP18 the Codex step, each with its doctor checks; WP7 delivers the rest of setup (v10, v13) |
 | F3 | Check in on my tasks opens the pane on Needs you. The launcher has an S10 or S11 merge gate, with no fallback that lets a first prompt reach the model (v10) |
-| F4 | Rewritten: toasts within one poll; band and status entry only while something needs the person; "needs you" defined as waiting plus blocked; one inbox response behind every surface |
+| F4 | Rewritten: toasts within one poll; the band only while something needs the person (no status entry since version 22); "needs you" defined as waiting plus blocked; one inbox response behind every surface |
 | F5 | Rewritten: pick, write an answer and chat all in the pane; two-press `Approve rev {hash}` for plans, diff reviews and plain plan reviews (v10); receipts; chat while a question is pending, through the `chat_first` fallback and an S16 merge gate (v10); who may answer includes this repository's residents and residents with no repository (v9) |
 | F6 | `mctl logs` reads, and `logs -f` streams, the authorized transcript routes; several messages in one session appear as they arrive (v10, v11) |
 | F8 | Replaced: "Follow workers and residents from the pane": Tasks, Workflows and Residents tabs, a live follow view, workers on their dashboard runtime, no multiplexer |
@@ -116,7 +117,7 @@ The draft rewrites these features. Every other feature keeps its version 7 crite
 | WP10 | Withdrawn (D50) |
 | WP7 | Every setup and doctor step except agents (WP11, v10) and Codex (WP18, v13) |
 | WP11 | Subagent lines for the pane, plus the agents setup step and doctor check; merges after WP7, WP14 and WP17 (v10) |
-| WP13 | Adds the `Pane` and `ui.close` seams, the `PluginState` contract, the band and the quiet status entry |
+| WP13 | Adds the `Pane` and `ui.close` seams, the `PluginState` contract and the band (the status entry was removed in version 22) |
 | WP14 | Dispatch flows only; the pane-opening arguments call WP17. The launcher merges only behind the S10 or S11 gate (v10). Draws the confirm summary's Codex line from the readiness route, so it merges after WP18 (v13) |
 | **WP16** | **New**: residents and chat routes, including the transcript stream (`src/server/home-dispatch/residents.ts`, `chat.ts`); merges behind the S16 gate |
 | **WP17** | **New**: the pane (`src/mod/pane/*`), including the reviewer rows and harness mark (v12) |
@@ -132,7 +133,7 @@ Merge waves: (1) WP1; (2) WP2a, WP2b, WP3, WP8, WP18; (3) WP13, WP16, WP6a; (4) 
   - D50: nothing depends on tmux or herdr.
   - D51: residents are in scope.
   - D52: how the pane opens, with no Alt hotkey.
-  - D53: two-press approvals and a quiet glance layer.
+  - D53: two-press approvals and a quiet glance layer. Version 22 narrows it: approval is a focused primary button confirmed with Enter, and the glance layer is the band only (D63).
   - D54 to D57 (v12): only the daemon starts Codex; reviewer calls stay one-shots tracked as rows; readiness is checked in the daemon with no tokens; a missing or signed-out Codex fails fast.
   - D21 and D22 are withdrawn by D50. D26 is amended by D48, D39 by D48, D49 and D53, and D43 by D53. D53 changes only how attention is shown, so D43's rule that the owned hook, the `mission-control` MCP server and the status line wrapper are unchanged in v1 still holds. No ID is renumbered.
 - **New lessons** L32 to L39 record the round 2 spike results and the facts about `main` above. L40 to L43 (v12) record the Codex headless scout.
@@ -202,3 +203,29 @@ Versions 9 to 11 are repairs from the Plan Validation workflow. Version 12 came 
 | 18 | `feece382...` | **When mctl re-reads the Codex account:** while `CODEX_AUTH_MTIME_RELIABLE` is false, every `cli` read runs `codex login status`, even when the cache is fresh, at no token cost. `CodexReadiness` adds `accountVerified` (S27 says switches are visible, or this `cli` read just ran `codex login status`), and `reviewsReady` requires it. Mod reads therefore never claim ready when S27 is no, and `mctl doctor` reports `reviews ready` only for the account it just read; a changed account clears the review path. Invalidation case (d) now runs `mctl doctor` within the cache age after an unchanged-mtime account switch. The CLI refresh row, the Invalidation table, Cost and the S27 row are updated. |
 
 The decisions recorded on revision 1 are unchanged. Versions 9 to 11 and 13 to 18 make the spec match those decisions and its own contracts. Version 12 brought the Codex decisions D54 to D57, which are recorded in the spec as owner decisions from the Codex headless scout.
+
+## 11. Round 2 pane and glance layer (spec version 22, D63)
+
+Spec version 22 follows the round 2 design (frames R1 to R3, D and I1 to I3, and its 2026-11-19 spike review; where they disagree, the review wins). It was published from version 21 by the pane pull request, from the operator's decisions below. The implementation is `src/mod/pane/` and the glance layer in `src/mod/attention.ts`.
+
+| Decision | What the spec and the mod now say |
+|---|---|
+| Tabs | `i` Needs you, `t` Tasks, `w` Workflows, `r` Residents. `i` replaces `n`. Needs you replaces the overlay (I1 to I3). Tasks is drawn like R1: `RUNNING` and `READY` sections with counts, one `queued` and `shelved` summary line, a slot meter, cost and age right-aligned, and a coloured stage rail `start > work > review > pr > merge`. |
+| Answering | The focused Needs you row opens in place with its question and the answer buttons on one row. Digits answer that item, and focus moves to the next item after an answer. Plan approval is a focused primary button confirmed with Enter, with no hotkey. The inline form shows a one-line count summary, the focused item expanded, and `+{n} more`. |
+| Names | `agentNamePair` (`src/shared/display-name.ts`): the title in bold, then the call sign quoted. A task id is never shown. The inbox item gains an optional `callSign`, present only while voice is on. |
+| Colour | A line is spans `{ text, role }`. `roleStyle` in `src/mod/pane/roles.ts` is the one map from role to theme key: waiting to `warning`, blocked to `error`, running to `claude`, ready to `success`, workflow name to `suggestion`, meta to `dimColor`. No hex value. The glyphs `▲ ✗ ● ✓ ◌` carry the meaning without colour. Aligned columns use `Box` rows with `justifyContent: "space-between"`. |
+| Extras | Workflows, Residents and chat sit behind the `headless-pane-extras` preview flag (`docs/feature-flags.md`). Workflows reads the inbox's `run` fields and Residents reads `GET /dispatch/residents`. Chat is inside Needs you over `GET /dispatch/tasks/{taskId}/transcript` and `POST /dispatch/tasks/{taskId}/send`: the question is pinned on top, the header names the worker, a visible `b Back` always returns to the list, and Esc is best effort (the mod refuses the close and refocuses). If Esc fails the person is never stranded and the draft is never lost. |
+| Glance layer | The band only. The `$.ui.status` entry is removed (spec 7.12). The band is a worst-state glyph, `Mission Control  N waiting · N blocked · N running`, and a `1 Open` button, only while something waits. Text is coloured, never the row. |
+| Key hints | Each view ends in one footer line, for example `↑↓ move · 1-9 answer · c chat`. |
+
+**Daemon routes.** The residents, transcript, transcript stream and send routes are real (`src/server/home-dispatch/residents.ts` and `chat.ts`). Each is gated by the `headless-pane-extras` flag and advertises `home-dispatch-pane-extras-v1` in `GET /api/health`. Each resolves the caller under the home-session rules, then reads or delivers through the existing `/api/sessions/:id/transcript`, `/send` and `/api/residents/runs/:id/{action}` handlers in process (through the app itself, so their own refusals apply). The pane still degrades to "not available from this Mission Control yet" for a 404 or 501 from an older daemon, and never claims there are no residents. `test/home-dispatch-chat-http.test.ts` covers the rules.
+
+### Version table, continued
+
+| Version | sha256 | Repairs |
+|---|---|---|
+| 19 to 21 | | Recorded in `docs/plans/headless-mode-implementation/plan.md` section 0: PR #1559 alignment (19), the shaping field D60 (20), and the Claude-session loop cut D61 and D62 (21, sha256 `1fd49cff22923784a63151d622d0bcc3b83729f912dce2b6530d059821f661c3`). |
+| 22 | `ac883ceef7d9...` (full: `ac883ceef7d977ab847b0854e395dfcd42011fc6e80c975a65769c6094b44665`, 249,152 characters) | **Round 2 pane and glance layer (D63).** Section 1.3b is new. Edited 1.3a, 7.12 (the status entry is removed and the band is redefined), 7.22 (tabs, colour and layout, answering in place, plan approval, Tasks, Esc and Back, tests), 7.23 (the header names the worker, a visible Back, the preview gate), F4 and F19, and the purpose. Published directly from version 21 by the same agent identity as versions 8 to 21. Read back: the stored sha256 matches the length and hash the publish call returned. |
+| 23 | `3e28f4832bcd...` (full: `3e28f4832bcd3af94231f38e25ca30e48baf4a008e6e35d1ef033617f05bd31a`, 249,914 characters) | **Removes what version 22 left contradicting D63.** F5's plan and review approvals, 7.22's diff and plain plan review row and D53 now say a focused primary `Approve rev {hash}` button confirmed with Enter, with no hotkey and no second press. F5's chat bullet says a visible `b Back` always returns and Esc is best effort with the draft never lost. F5's receipt and demo name the worker by its title, never a task id. D43 and D53 no longer promise a status entry, and D63 is a row in section 9. Published from version 22 by the same agent identity, 2026-11-30. |
+
+Versions 22 and 23 together are the spec for this pane. The daemon side of the extras (the residents, transcript, transcript stream and send routes behind `headless-pane-extras`) is implemented in `src/server/home-dispatch/residents.ts` and `chat.ts`; the spec's 7.23 and 7.24 already describe those routes.

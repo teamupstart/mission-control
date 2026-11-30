@@ -186,6 +186,8 @@ function inspectorPr(key: string, url: string, sessionId: string, now: number): 
 }
 
 interface SeedOptions {
+  /** Enter the gate from the last affordable full-workflow repair. */
+  lastFullRepair?: boolean;
   captureHead?: () => string;
   policy?: "none" | "restart_workflow" | "inspector_only";
   missingPrAction?: "wait" | "offer_prepare_pr" | "prepare_pr";
@@ -244,7 +246,7 @@ async function seed(over: SeedOptions = {}) {
   const defaults = {
     triggerMode: "manual" as const,
     deliveryMode: over.deliveryMode ?? "preview",
-    maxRepairRounds: 3,
+    maxRepairRounds: over.lastFullRepair ? 1 : 3,
   };
   const locals = over.localInspectors ?? (over.localInspector ? [over.localInspector] : []);
   const graph = {
@@ -333,9 +335,10 @@ async function seed(over: SeedOptions = {}) {
     sessionRepoRoot: over.bindingRepoRoot === undefined ? "/repo" : over.bindingRepoRoot,
     triggerMode: "manual",
     deliveryMode: over.deliveryMode ?? "preview",
-    maxRepairRounds: 3,
+    maxRepairRounds: defaults.maxRepairRounds,
     now,
   });
+  const initialId = over.lastFullRepair ? `initial-${suffix}` : ids.submission;
   store.createInitialSubmission(
     {
       id: ids.run,
@@ -346,7 +349,7 @@ async function seed(over: SeedOptions = {}) {
       now,
     },
     {
-      id: ids.submission,
+      id: initialId,
       triggerSource: "manual",
       triggerKey: `manual:${ids.binding}:request`,
       context: {},
@@ -354,6 +357,13 @@ async function seed(over: SeedOptions = {}) {
       now,
     },
   );
+  if (over.lastFullRepair) {
+    store.setSubmissionState(initialId, "completed", now);
+    store.createRepairSubmission({
+      id: ids.submission, runId: ids.run, round: 2, triggerSource: "manual",
+      triggerKey: `manual:${ids.binding}:repair`, context: {}, evidence: {}, now,
+    });
+  }
   const captured = context(head, over.dirty ?? false, agent);
   Object.assign(captured.evidence, over.evidence);
   store.updateSubmissionCapture(ids.submission, {
@@ -3280,6 +3290,142 @@ async function spentInspectorGrant(options: SeedOptions = {}) {
   store.appendEvent(ids.run, "inspector_round_limit", { maxRepairRounds: 1 }, now + 4);
   const grant = () => manager.grantRepairRounds(ids.run, { requestId: "buy-two", rounds: 2 }, now + 10);
   return { ...seeded, stale, grant };
+}
+
+async function spentFullWorkflowGate() {
+  const seeded = await seed({ policy: "inspector_only", lastFullRepair: true, captureHead: () => "repaired" });
+  const { manager, ids, store, key, head } = seeded;
+  updateInspectorPr(key, { headSha: head, lastAttemptSha: head, reviewPosture: "live",
+    lastReviewedAt: Date.now() }, Date.now());
+  upsertInspectorComment({ id: `full-finding-${key}`, prKey: key, fingerprint: "full-finding", path: "src/file.ts",
+    line: 1, title: "Fix needed", body: "Still open", severity: "major", round: 1,
+    status: "open", replies: 0, answeredCommentId: null, createdAt: Date.now(), updatedAt: Date.now() });
+  signal(seeded, head, seeded.now + 10);
+  await manager.settleBackgroundWork();
+  assert.equal(store.getRun(ids.run)?.status, "waiting_for_new_head");
+  signal(seeded, "repaired", seeded.now + 11);
+  await manager.settleBackgroundWork();
+  assert.equal(store.getRun(ids.run)?.currentPhase, "round_limit");
+  return seeded;
+}
+
+function applyHistoricalGrant(seeded: Awaited<ReturnType<typeof spentFullWorkflowGate>>) {
+  const request = { requestId: "two-rounds", rounds: 2 };
+  seeded.store.grantRunRepairRounds(seeded.ids.run, 3, null, 3, { kind: "repair_rounds_granted",
+    payload: { requestId: request.requestId, from: 1, to: 3, round: 2, resumed: null } });
+  return request;
+}
+
+for (const legacy of [false, true]) {
+  test(`full workflow Inspector gate resumes after ${legacy ? "replaying an applied" : "a new"} grant`, async () => {
+    const seeded = await spentFullWorkflowGate();
+    const { manager, store, ids, head, key } = seeded;
+    try {
+      const request = legacy ? applyHistoricalGrant(seeded) : { requestId: "new-grant", rounds: 2 };
+      const parent = store.latestSubmission(ids.run);
+      if (legacy) {
+        await manager.stop();
+        manager.start();
+        await manager.settleBackgroundWork();
+        assert.equal(manager.grantRepairRounds(ids.run, { ...request, requestId: "unrelated" }).ok, false);
+      }
+      scriptGitHub("OPEN", head);
+      const result = manager.grantRepairRounds(ids.run, request);
+      assert.ok(result.ok);
+      assert.equal(result.value.status, "waiting_for_new_head");
+      assert.equal(result.idempotent ?? false, legacy);
+      assert.ok(manager.grantRepairRounds(ids.run, request).ok);
+      await manager.settleBackgroundWork();
+      assert.deepEqual(store.latestSubmission(ids.run), parent, "unchanged head keeps the granted round");
+      assert.equal(store.getRun(ids.run)?.status, "waiting_for_new_head");
+      const observedAt = Date.now() + 1;
+      updateInspectorPr(key, { headSha: "repaired", cleanReviewHeadSha: "repaired" }, observedAt);
+      signal(seeded, "repaired", observedAt);
+      await manager.settleBackgroundWork();
+      const repair = store.latestSubmission(ids.run)!;
+      assert.deepEqual([repair.mode, repair.round, repair.prHeadSha], ["inspector_only", 3, "repaired"]);
+      assert.deepEqual(store.getSubmission(ids.submission), parent);
+      assert.equal(store.getRun(ids.run)?.currentPhase, "inspector_findings");
+      db.prepare("UPDATE inspector_comments SET status = 'resolved' WHERE pr_key = ?").run(key);
+      signal(seeded, "repaired", observedAt + 1);
+      await manager.settleBackgroundWork();
+      assert.equal(store.getRun(ids.run)?.status, "completed");
+      assert.equal(store.getRun(ids.run)?.maxRepairRounds, 3);
+      assert.equal(store.getRun(ids.run)?.checkBudgetEpochRound, 3);
+      assert.equal(eventCount(seeded, "repair_rounds_granted"), 1);
+      assert.equal(eventCount(seeded, "inspector_grant_resumed"), Number(legacy));
+    } finally { scriptGitHub(null); await manager.stop(); }
+  });
+}
+
+for (const deliveryMode of ["preview", "live"] as const) {
+  test(`a parked full-workflow round carrying Inspector findings keeps its ${deliveryMode} resumption policy`, async () => {
+    const seeded = await spentFullWorkflowGate();
+    const { manager, store, ids } = seeded;
+    try {
+      const gate = store.getRun(ids.run)!.gateState;
+      const parked = store.setRunState(ids.run, "waiting_for_session", "persona_feedback", gate);
+      store.blockForRoundLimit(parked);
+      store.updateBinding(ids.binding, { deliveryMode });
+      const result = manager.grantRepairRounds(ids.run, { requestId: "parked", rounds: 2 });
+      assert.ok(result.ok);
+      assert.equal(result.value.status, deliveryMode === "live" ? "waiting_for_session" : "blocked");
+      assert.equal(result.value.currentPhase, deliveryMode === "live" ? "persona_feedback" : "round_limit");
+      assert.equal(result.value.maxRepairRounds, 3);
+    } finally { await manager.stop(); }
+  });
+}
+
+test("ordinary Resubmit opens a full review from the already-granted blocked gate", async () => {
+  const seeded = await spentFullWorkflowGate();
+  const { manager, store, ids } = seeded;
+  try {
+    const grant = applyHistoricalGrant(seeded);
+    const recovery = store.runSummary(ids.run)?.recovery;
+    assert.ok(recovery?.operations.includes("resubmit"));
+    const resumed = await manager.resubmit(ids.run, { requestId: "ordinary-repair", evidence: [] });
+    assert.ok(resumed.ok, JSON.stringify(resumed));
+    assert.equal(resumed.value.submission.mode, "full_workflow");
+    assert.equal(resumed.value.submission.round, 3);
+    const retry = manager.grantRepairRounds(ids.run, grant);
+    assert.ok(retry.ok && retry.idempotent);
+    assert.equal(eventCount(seeded, "inspector_grant_resumed"), 0);
+  } finally { await manager.stop(); }
+});
+
+for (const hold of ["terminal", "different block", "published tree changed", "superseded receipt", "different epoch"] as const) {
+  test(`an already-applied grant replay leaves the run unchanged: ${hold}`, async () => {
+    const seeded = await spentFullWorkflowGate();
+    const { manager, store, ids } = seeded;
+    try {
+      const request = applyHistoricalGrant(seeded);
+      const gate = store.getRun(ids.run)!.gateState as unknown as WorkflowInspectorGateState;
+      switch (hold) {
+        case "terminal":
+          store.cancelRun(ids.run, "cancelled:test");
+          break;
+        case "different block":
+          store.setRunState(ids.run, "blocked", "inspector_head_mismatch", workflowJson(gate));
+          break;
+        case "published tree changed":
+          store.setRunState(ids.run, "blocked", "round_limit", workflowJson({ ...gate,
+            reviewedContent: { submissionId: ids.submission, headSha: gate.failedHeadSha,
+              treeOid: "a".repeat(40), publishedTreeOid: "b".repeat(40) } }));
+          break;
+        case "superseded receipt":
+          store.appendEvent(ids.run, "inspector_round_limit", { maxRepairRounds: 3 });
+          break;
+        case "different epoch":
+          store.setRunCheckBudgetEpoch(ids.run, 2);
+          break;
+      }
+      const before = store.getRun(ids.run);
+      const retry = manager.grantRepairRounds(ids.run, request);
+      assert.ok(retry.ok && retry.idempotent);
+      assert.deepEqual(store.getRun(ids.run), before);
+      assert.equal(eventCount(seeded, "inspector_grant_resumed"), 0);
+    } finally { await manager.stop(); }
+  });
 }
 
 test("grant reobserves the pinned PR after an unobserved push before spending the round", async () => {

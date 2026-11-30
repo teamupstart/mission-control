@@ -107,7 +107,7 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     drawReason();
   };
 
-  /** Back to showing nothing: the flag went off, or the daemon went away mid-session. */
+  /** Back to connecting: the flag went off, or the daemon went away mid-session. The glance view is cleared; the caller then draws the reason line. */
   const clearGlance = (): void => {
     host.band(undefined);
     host.status(undefined);

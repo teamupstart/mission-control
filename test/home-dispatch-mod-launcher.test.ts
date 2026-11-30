@@ -301,7 +301,11 @@ test("one owner for the reason line: a daemon outage replaces a launcher failure
   w.daemon.setDown(false);
   await w.core.tick();
   assert.equal(w.fake.hints.at(-1), undefined);
-  // A launcher that fails while the daemon is down does not overwrite the connection's line, and a clear never removes one it did not draw.
+  // A launcher failure reported while the daemon is unreachable is ignored: the connection's line is the one that matters.
+  w.daemon.setDown(true);
+  await w.core.tick();
+  const outageLine = w.fake.hints.at(-1);
   w.core.launcherFailed();
-  assert.equal(w.fake.hints.at(-1), bannerReasonLine("launcher-failed"));
+  assert.equal(w.fake.hints.at(-1), outageLine);
+  assert.equal(outageLine, bannerReasonLine("daemon-down"));
 });

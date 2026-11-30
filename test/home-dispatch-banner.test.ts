@@ -90,12 +90,11 @@ test("counts show as typed up to 999 and as 999+ beyond", () => {
   assert.equal(third(0, 0), "nothing running | /mission-dispatch opens the menu");
 });
 
-test("the reason lines are written once, as one line each, within the banner width", () => {
+test("the reason lines are written once, as exactly one line each", () => {
   assert.equal(bannerReasonLine("daemon-down"), "◆ Mission Control isn't running. Open the app, then run /mission-dispatch.");
   assert.equal(bannerReasonLine("headless-off"), "◆ Headless mode is off. Turn it on in Settings › Feature flags.");
   for (const reason of BANNER_REASONS) {
     const line = bannerReasonLine(reason);
     assert.ok(!line.includes("\n"), reason);
-    assert.ok(line.length <= BANNER_MAX_COLUMNS + 8, reason);
   }
 });

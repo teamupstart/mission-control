@@ -132,6 +132,8 @@ export interface LoopStallSnapshot {
 export interface LoopStallProfileSummary {
   /** The `.cpuprofile` beside this report, or null when it could not be written. */
   path: string | null;
+  /** When profiling began: when `Profiler.start` answered. */
+  startedAt: string;
   /** From asking the profiler to start to its starting. Large means the interrupt landed late. */
   startLatencyMs: number;
   /**
@@ -236,10 +238,20 @@ export class MainThreadSampler {
       // whether on the request or on the pause itself - must never leave the main thread stopped.
       else this.resumeOrRelease().catch(() => {});
     });
+    // Only the profiler's domain here, so the profile can start as early in the stall as possible.
+    // The Debugger domain replays a `scriptParsed` event for every loaded script, which takes the
+    // longest; it is enabled just before the snapshot, the one step that needs it.
     await withTimeout(this.post("Profiler.enable"), this.protocolTimeoutMs, "Profiler.enable");
     await withTimeout(this.post("Profiler.setSamplingInterval", { interval: LOOP_STALL_PROFILE_INTERVAL_US }),
       this.protocolTimeoutMs, "Profiler.setSamplingInterval");
+  }
+
+  private debuggerEnabled = false;
+
+  private async enableDebugger(): Promise<void> {
+    if (this.debuggerEnabled) return;
     await withTimeout(this.post("Debugger.enable"), this.protocolTimeoutMs, "Debugger.enable");
+    this.debuggerEnabled = true;
   }
 
   /** Resolves once the profiler is sampling, with how long that took to land. */
@@ -269,6 +281,7 @@ export class MainThreadSampler {
   }> {
     if (this.fault === "snapshot") throw new Error("Debugger.pause failed (test fault)");
     if (this.fault === "snapshot_slow") await new Promise((resolve) => setTimeout(resolve, SLOW_SNAPSHOT_FAULT_MS));
+    await this.enableDebugger();
     const requested = Date.now();
     let landed = false;
     const paused = new Promise<PausedParams>((resolve) => {
@@ -340,7 +353,7 @@ export class MainThreadSampler {
 
   async close(): Promise<void> {
     if (this.released) return;
-    for (const method of ["Debugger.disable", "Profiler.disable"]) {
+    for (const method of this.debuggerEnabled ? ["Debugger.disable", "Profiler.disable"] : ["Profiler.disable"]) {
       try {
         await withTimeout(this.post(method), this.protocolTimeoutMs, method);
       } catch {
@@ -461,7 +474,7 @@ class StallEpisode {
     this.profileStartedInStall = Atomics.load(this.heartbeat, 0) === this.beatAtStart;
     this.profileStartedAtHrUs = Number(process.hrtime.bigint() / 1000n);
     this.report.profile = {
-      path: null, startLatencyMs, boundedToStall: true, samplesAfterStall: 0,
+      path: null, startedAt: new Date(this.profileStartedAt).toISOString(), startLatencyMs, boundedToStall: true, samplesAfterStall: 0,
       durationMs: 0, samples: 0, jsSamples: 0, hottest: [], stale: false,
     };
     this.profileTimer = setTimeout(() => { void this.stopProfile(); }, this.maxProfileMs);

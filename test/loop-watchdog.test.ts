@@ -222,6 +222,13 @@ function nextStall(stalls: LoopStallRecord[], count: number, timeoutMs = 10_000)
 
 const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * How long a block that must be captured lasts: detection takes the 1s threshold, and the rest
+ * leaves the inspector time to start the profile and take the snapshot inside the stall even on a
+ * loaded CI runner, where that has taken more than 1.5s.
+ */
+const CAPTURE_BLOCK_MS = 3_500;
+
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 test("a synthetic block writes a CPU profile and a report naming the blocking function, a log line and a stall record; a second one inside the cooldown is not captured", async () => {
@@ -239,11 +246,11 @@ test("a synthetic block writes a CPU profile and a report naming the blocking fu
     assert.deepEqual(stalls, []);
     assert.deepEqual(readdirSync(reportDir), []);
 
-    blockTheMainThreadSynchronously(2_500);
+    blockTheMainThreadSynchronously(CAPTURE_BLOCK_MS);
     const first = await nextStall(stalls, 1);
     assert.equal(first.capture, "captured");
     assert.equal(first.error, null);
-    assert.ok(first.blockedMs >= 1_000 && first.blockedMs <= 3_500, `blocked ${first.blockedMs}ms`);
+    assert.ok(first.blockedMs >= 1_000 && first.blockedMs <= CAPTURE_BLOCK_MS + 1_000, `blocked ${first.blockedMs}ms`);
     assert.match(first.topFrame ?? "", /^blockTheMainThreadSynchronously \(.*loop-watchdog\.test\.ts:\d+:\d+\)$/);
     assert.ok(first.maxDelayMs >= 1_000, `histogram max ${first.maxDelayMs}ms`);
     assert.ok(first.reportPath && existsSync(first.reportPath));
@@ -292,9 +299,9 @@ test("a configured cooldown of 0 captures a second stall that the default would 
   });
   try {
     await settle(600);
-    blockTheMainThreadSynchronously(1_800);
+    blockTheMainThreadSynchronously(CAPTURE_BLOCK_MS);
     assert.equal((await nextStall(stalls, 1)).capture, "captured");
-    blockTheMainThreadSynchronously(1_800);
+    blockTheMainThreadSynchronously(CAPTURE_BLOCK_MS);
     const second = await nextStall(stalls, 2);
     assert.equal(second.capture, "captured", "no cooldown: the second stall is captured too");
     assert.ok(second.reportPath && existsSync(second.reportPath));
@@ -351,7 +358,7 @@ test("a snapshot that fails after the profile started still captures from the pr
   });
   try {
     await settle(600);
-    blockTheMainThreadSynchronously(2_500);
+    blockTheMainThreadSynchronously(CAPTURE_BLOCK_MS);
     const stall = await nextStall(stalls, 1);
     assert.equal(stall.capture, "captured", "the profile alone carries the capture");
     assert.equal(stall.error, null);
@@ -378,7 +385,7 @@ test("a profile that cannot be stopped still captures from the snapshot, and sav
   });
   try {
     await settle(600);
-    blockTheMainThreadSynchronously(2_000);
+    blockTheMainThreadSynchronously(CAPTURE_BLOCK_MS);
     const stall = await nextStall(stalls, 1);
     assert.equal(stall.capture, "captured", "the snapshot alone carries the capture");
     assert.equal(stall.error, null);
@@ -479,7 +486,7 @@ test("a profile that cannot be written leaves the report, says why, and claims n
   });
   try {
     await settle(600);
-    const occupied = blockAndOccupyTheProfilePath(reportDir, 2_500);
+    const occupied = blockAndOccupyTheProfilePath(reportDir, CAPTURE_BLOCK_MS);
     assert.ok(occupied, "the report appeared while the main thread was still blocked");
     const stall = await nextStall(stalls, 1);
     // The snapshot still names the function, so the capture stands; only the profile is lost.
@@ -511,7 +518,7 @@ test("a profile over the byte budget is summarised in the report and not saved, 
   });
   try {
     await settle(600);
-    blockTheMainThreadSynchronously(2_500);
+    blockTheMainThreadSynchronously(CAPTURE_BLOCK_MS);
     const stall = await nextStall(stalls, 1);
     assert.equal(stall.capture, "captured");
     const report = JSON.parse(readFileSync(stall.reportPath!, "utf8")) as LoopStallReport;
@@ -690,8 +697,8 @@ test("on the real main thread, a failed resume after the snapshot releases the t
     await settle(600);
     // If disconnecting did not release the paused thread, this call would never return.
     const started = Date.now();
-    blockTheMainThreadSynchronously(2_500);
-    assert.ok(Date.now() - started < 4_000, `the block took ${Date.now() - started}ms: the pause was released promptly`);
+    blockTheMainThreadSynchronously(CAPTURE_BLOCK_MS);
+    assert.ok(Date.now() - started < CAPTURE_BLOCK_MS + 1_500, `the block took ${Date.now() - started}ms: the pause was released promptly`);
     const stall = await nextStall(stalls, 1);
     assert.equal(stall.capture, "captured", "the snapshot's frames were kept");
     assert.match(stall.topFrame ?? "", /^blockTheMainThreadSynchronously \(/);
@@ -916,7 +923,8 @@ test("a report that retention has to remove fails the capture and points at no f
   });
   try {
     await settle(600);
-    blockTheMainThreadSynchronously(2_000);
+    // The snapshot must land inside the stall to grow the report past the budget.
+    blockTheMainThreadSynchronously(CAPTURE_BLOCK_MS);
     const stall = await nextStall(stalls, 1);
     assert.equal(stall.capture, "failed", "nothing durable holds the stack");
     assert.equal(stall.reportPath, null);

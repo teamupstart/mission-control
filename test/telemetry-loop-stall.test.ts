@@ -87,7 +87,8 @@ test("a real stall, through the watchdog wired to telemetry as the daemon wires 
   });
   try {
     await new Promise((resolve) => setTimeout(resolve, 600));
-    blockTheMainThreadSynchronously(2_000);
+    // Long enough for the capture to land inside the stall even on a loaded CI runner.
+    blockTheMainThreadSynchronously(3_500);
     const until = Date.now() + 10_000;
     while (results.length === 0 && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
     assert.deepEqual(results.map((r) => r.kind), ["accepted"]);
@@ -97,7 +98,7 @@ test("a real stall, through the watchdog wired to telemetry as the daemon wires 
     const facts = JSON.parse(rows[0]!.facts_json) as Record<string, unknown>;
     assert.deepEqual(Object.keys(facts).sort(), ["capture", "duration_ms", "max_delay_ms", "p99_delay_ms"]);
     assert.equal(facts.capture, "captured");
-    assert.ok(Number(facts.duration_ms) >= 1_000 && Number(facts.duration_ms) <= 3_000, `duration_ms ${facts.duration_ms}`);
+    assert.ok(Number(facts.duration_ms) >= 1_000 && Number(facts.duration_ms) <= 4_500, `duration_ms ${facts.duration_ms}`);
     assert.ok(Number(facts.p99_delay_ms) >= 1_000, `p99_delay_ms ${facts.p99_delay_ms}`);
     assert.ok(Number(facts.max_delay_ms) >= Number(facts.p99_delay_ms));
     // The fact matches the daemon.log line for the same stall.

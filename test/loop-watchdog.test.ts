@@ -1245,19 +1245,32 @@ test("a stall result the worker posted before shutdown is still logged and recor
   const stalls: LoopStallRecord[] = [];
   const lines: string[] = [];
   const watchdog = startLoopWatchdog({
-    thresholdMs: 2_000, reportDir, onStall: (r) => stalls.push(r), log: (l) => lines.push(l), workerLogsToStdout: false,
+    thresholdMs: 3_000, reportDir, onStall: (r) => stalls.push(r), log: (l) => lines.push(l), workerLogsToStdout: false,
   });
   assert.equal(await watchdog.ready, true);
-  blockTheMainThreadSynchronously(3_500);
+  blockTheMainThreadSynchronously(4_500);
   // One turn of the loop: the overdue heartbeat fires, so the worker sees the stall end.
   await new Promise((resolve) => setTimeout(resolve, 0));
-  // Busy again, but for less than the threshold: the worker finishes the capture and posts its
-  // result while this thread cannot run the message handler.
-  blockTheMainThreadSynchronously(1_500);
-  const reportName = readdirSync(reportDir).find((name) => name.endsWith(".json"));
-  assert.ok(reportName, "the capture wrote a report");
-  const report = JSON.parse(readFileSync(join(reportDir, reportName), "utf8")) as LoopStallReport;
-  assert.ok(report.endedAt, "the worker finished the capture, so its result is posted and waiting");
+  // Busy again, for less than the threshold, until the worker has finished the capture: it posts
+  // its result while this thread cannot run the message handler. The wait stays synchronous - an
+  // await would let the handler run and skip the shutdown path - and it spins in short chunks of
+  // the plain spin, which keeps taking the inspector interrupts the worker's finish needs.
+  const finishedReport = (): { name: string; report: LoopStallReport } | null => {
+    const name = readdirSync(reportDir).find((n) => n.endsWith(".json"));
+    if (!name) return null;
+    const report = JSON.parse(readFileSync(join(reportDir, name), "utf8")) as LoopStallReport;
+    return report.endedAt ? { name, report } : null;
+  };
+  const waitUntil = Date.now() + 2_800;
+  let finished = finishedReport();
+  while (!finished && Date.now() < waitUntil) {
+    blockTheMainThreadSynchronously(50);
+    finished = finishedReport();
+  }
+  assert.ok(finished, "the worker finished the capture within the wait, still under the threshold");
+  // The result is posted right after the final report write.
+  blockTheMainThreadSynchronously(100);
+  const reportName = finished.name;
   assert.equal(stalls.length, 0, "and the main thread has not handled it yet");
   // Shutdown starts before the handler runs.
   const stopping = watchdog.stop();

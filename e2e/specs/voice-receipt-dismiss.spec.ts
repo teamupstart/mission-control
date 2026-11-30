@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
-import { say } from "../fixtures/voice.ts";
+import { say, voiceToken } from "../fixtures/voice.ts";
 
 /** Deliver at once, so each utterance settles straight into a Sent receipt. */
 async function immediateDelivery(page: Page, daemon: DaemonHandle) {
@@ -136,4 +136,30 @@ test("clicking a Queued card dismisses it at once", async ({ dashboard: page, da
   await expect(queued).toHaveCount(0);
   await page.mouse.move(0, 0);
   await captureCard(page, "dismiss-queued-after");
+});
+
+test("a dismissed Queued card does not hide the Held card when a blocking question opens", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon);
+  const steve = await runningAgent(page, daemon, "Steve");
+  const session = daemon.baseURL + "/api/sessions/" + encodeURIComponent(steve.id);
+  expect((await page.request.post(session + "/send", { data: { text: "E2E_HOLD_TURN_UNTIL_RELEASED", submit: true, origin: "human" } })).ok()).toBe(true);
+  await say(daemon, "Steve, check the queued build");
+  await page.getByRole("status").filter({ hasText: "Steve" }).getByRole("button", { name: "Send now" }).click();
+  const queued = page.getByRole("status").filter({ hasText: "Queued behind Steve" });
+  await expect(queued).toBeVisible();
+  await queued.click({ position: { x: 24, y: 12 } });
+  await expect(queued).toHaveCount(0);
+
+  const title = "Which build should I check?";
+  const ask = await page.request.post(daemon.baseURL + "/mcp/reviews", {
+    headers: { "x-harness-token": voiceToken(daemon) },
+    data: { env: {}, cwd: steve.cwd, kind: "input", title, body: title, asyncCapable: true, convertible: true },
+  });
+  expect(ask.ok(), await ask.text()).toBe(true);
+  const held = page.getByRole("status").filter({ hasText: "Held for Steve" });
+  await expect(held).toBeVisible();
+  await expect(held).toContainText(title);
+  await expect(held.getByRole("button", { name: "Open question" })).toBeEnabled();
+  await page.mouse.move(0, 0);
+  await captureCard(page, "dismiss-queued-then-held");
 });

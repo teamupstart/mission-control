@@ -67,7 +67,7 @@ import { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } from "./tasks.ts";
 import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
-import { createDaemonRetentionObserver } from "./task-worktree-retention.ts";
+import { createDaemonRetentionObserver, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
 import { SdkSupervisor } from "./sdk/supervisor.ts";
 import { startDiscoveryAfterSdkRestore } from "./sdk/startup.ts";
 import { PendingTurnManager } from "./pending-turns.ts";
@@ -719,6 +719,9 @@ let stopPoller = () => {};
 // ensemble recovery register before retention, so their reconciliation starts first.
 const retentionObserver = createDaemonRetentionObserver(registry, tasks);
 registry.onSessionsObserved(() => retentionObserver.start());
+// A finished task's pool slots are observed as soon as the task or its session leaves, rather
+// than at the next six-hourly pass. Off, and silent, unless `native-lease-auto-return` is on.
+const stopNativeLeaseNudges = subscribeNativeLeaseReturns(registry, retentionObserver);
 // Off unless MISSION_AGENTS_SHADOW_MS is set; returns a no-op stopper when disabled.
 const stopAgentsShadow = startAgentsShadow(registry);
 const stopPrPoller = startPrPoller(registry);
@@ -1239,6 +1242,7 @@ async function shutdown(): Promise<void> {
   // Before `worktrees.stop()`, for the reason the workflow engine is: a probe in flight is
   // reading checkouts the allocator is about to reconcile, and one still running past that
   // would report "unreadable" about trees that were healthy when it started.
+  stopNativeLeaseNudges();
   await retentionObserver.stop();
   // Owed closures are durable, so stopping the sweep loses nothing: the next daemon picks up
   // any recurring mission run whose agent it has not yet observed leave.

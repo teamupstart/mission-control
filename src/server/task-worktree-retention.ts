@@ -4,6 +4,7 @@ import { SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID } from "@shared/feature-flag-registr
 import { featureEnabled } from "./feature-flags/index.ts";
 import { checkoutDiagnosticClass, orphanedWorktreeReclaimMode, worktreeCleanupReportOnly } from "./worktrees/orphaned-task-checkout.ts";
 import { getWorktreesConfig } from "./worktrees/config.ts";
+import { holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled, nativeLeaseAutoReturnMode } from "./worktrees/native-lease-return.ts";
 import { RETENTION_DAY_MS, TASK_RETENTION_DEFAULT_DAYS, RETENTION_OBSERVE_INTERVAL_MS, worktreeRetentionCutoff } from "@shared/worktree-retention.ts";
 import {
   claimTaskWorktreeCleanup,
@@ -117,6 +118,7 @@ export async function backgroundWorktreeRetentionStatus(
   return {
     mode: backgroundWorktreeCleanupMode(),
     orphanReclaim: orphanedWorktreeReclaimMode(),
+    nativeLeaseReturn: nativeLeaseAutoReturnMode(),
     entries,
     total: rows.length,
   };
@@ -138,6 +140,12 @@ export { RETENTION_OBSERVE_INTERVAL_MS };
 
 /** How many checkouts are probed at once. Bounded so a large stale fleet stays background work. */
 export const RETENTION_PROBE_CONCURRENCY = 4;
+
+/**
+ * How long a nudge waits before it runs, so the burst of events a finishing task produces is
+ * one targeted pass rather than one per event.
+ */
+export const RETENTION_NUDGE_DELAY_MS = 3_000;
 
 /**
  * The first retry delay after a due cleanup fails, and the ceiling it doubles toward.
@@ -262,8 +270,15 @@ export interface RetentionObserverDeps {
   departure?: {
     useBlocker: (task: Task) => string | null;
     occupancyBlocker: (task: Task) => Promise<string | null>;
-    canReclaim?: (row: TaskWorktreeRetentionRow) => boolean;
+    /** `early` is a claim taken before the window ended, which the window cannot veto. */
+    canReclaim?: (row: TaskWorktreeRetentionRow, early?: boolean) => boolean;
     readonly reportOnlyBlocker?: (task: Task, path: string) => Promise<string | null>;
+    /**
+     * Null when this task's checkouts can go back before the window ends: it holds only native
+     * pool slots and each is proved clean and published right now. Otherwise a reason, and the
+     * window decides as it always did. Absent means no task is ever returned early.
+     */
+    earlyReturnBlocker?: (task: Task) => Promise<string | null>;
   };
   cleanup?: RetentionCleanupDeps;
 }
@@ -288,7 +303,8 @@ export const defaultRetentionObserverDeps: Omit<RetentionObserverDeps, "listTask
 export function createDaemonRetentionObserver(
   registry: Pick<Registry, "listTasks" | "refreshTaskAutomaticCleanup">,
   tasks: Pick<TaskManager, "backgroundWorktreeUseBlocker" | "backgroundWorktreeOccupancyBlocker" |
-    "backgroundWorktreeReportOnly" | "backgroundWorktreeActivity" | "enqueueRetentionCleanup">,
+    "backgroundWorktreeReportOnly" | "backgroundWorktreeActivity" | "enqueueRetentionCleanup" |
+    "backgroundNativeEarlyReturnBlocker">,
   now = Date.now,
 ): TaskWorktreeRetentionObserver {
   const retentionMs = () => backgroundWorktreeCleanupMode() === "configured"
@@ -305,9 +321,10 @@ export function createDaemonRetentionObserver(
     departure: {
       useBlocker: (task) => tasks.backgroundWorktreeUseBlocker(task),
       occupancyBlocker: (task) => tasks.backgroundWorktreeOccupancyBlocker(task),
-      canReclaim: (row) => backgroundWorktreeCleanupMode() !== "report-only"
+      canReclaim: (row, early) => backgroundWorktreeCleanupMode() !== "report-only"
         && row.unownedSince !== null
-        && worktreeRetentionCutoff(row.lastChangedAt, row.unownedSince, retentionMs()) <= now(),
+        && (early === true || worktreeRetentionCutoff(row.lastChangedAt, row.unownedSince, retentionMs()) <= now()),
+      earlyReturnBlocker: (task) => tasks.backgroundNativeEarlyReturnBlocker(task),
       get reportOnlyBlocker() {
         return backgroundWorktreeCleanupMode() === "report-only" ? reportOnlyBlocker : undefined;
       },
@@ -334,7 +351,14 @@ export class TaskWorktreeRetentionObserver {
   private stopped = false;
   private started = false;
   private cancelTimer: (() => void) | null = null;
-  private pass: Promise<RetentionPassResult> | null = null;
+  /**
+   * Every pass, full or targeted, runs after all those queued before it. Passes never overlap,
+   * so no tree is probed by two at once, and none waits on one queued AFTER it, so there is no
+   * cycle to deadlock on. Never rejects.
+   */
+  private queue: Promise<unknown> = Promise.resolve();
+  private readonly nudged = new Set<string>();
+  private cancelNudge: (() => void) | null = null;
 
   constructor(deps: RetentionObserverDeps) {
     this.deps = deps;
@@ -371,19 +395,50 @@ export class TaskWorktreeRetentionObserver {
 
   private tick(): void {
     if (this.stopped) return;
-    this.pass = this.runPass()
+    void this.serialized(() => this.runPass())
       .catch((err) => {
         console.error("[retention] observation pass failed:", err);
-        return { observed: 0, pruned: 0, outcomes: {}, cleanups: {} };
       })
       .finally(() => {
-        this.pass = null;
         if (this.stopped) return;
         this.cancelTimer = this.deps.schedule(() => {
           this.cancelTimer = null;
           this.tick();
         }, this.deps.intervalMs);
       });
+  }
+
+  private serialized<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(run);
+    this.queue = result.catch(() => {});
+    return result;
+  }
+
+  /**
+   * Observe these tasks soon, instead of at the next scheduled pass. Used when something just
+   * happened that can end a task's use of its checkouts: it finished, or its session left.
+   *
+   * Nothing here is authorization. The targeted pass runs the same observation, the same
+   * departure proof and the same guarded reclaim as the full one; it only runs sooner. Calls
+   * inside the delay coalesce into one pass, which queues behind any pass already in flight.
+   */
+  nudge(taskIds: Iterable<string>): void {
+    if (!this.started || this.stopped) return;
+    for (const id of taskIds) this.nudged.add(id);
+    if (this.nudged.size === 0 || this.cancelNudge) return;
+    this.cancelNudge = this.deps.schedule(() => {
+      this.cancelNudge = null;
+      this.serialized(() => this.runNudged())
+        .catch((err) => console.error("[retention] targeted pass failed:", err));
+    }, RETENTION_NUDGE_DELAY_MS);
+  }
+
+  /** Takes whatever was nudged by the time it actually runs, so queued nudges coalesce. */
+  private async runNudged(): Promise<void> {
+    const ids = new Set(this.nudged);
+    this.nudged.clear();
+    if (this.stopped || ids.size === 0) return;
+    await this.runPass(ids);
   }
 
   /**
@@ -398,7 +453,10 @@ export class TaskWorktreeRetentionObserver {
     this.stopped = true;
     this.cancelTimer?.();
     this.cancelTimer = null;
-    await this.pass?.catch(() => {});
+    this.cancelNudge?.();
+    this.cancelNudge = null;
+    this.nudged.clear();
+    await this.queue;
   }
 
   /**
@@ -410,11 +468,12 @@ export class TaskWorktreeRetentionObserver {
    * first means the observation loop never spends a Git probe on a task whose row is about to
    * be dropped anyway.
    */
-  async runPass(): Promise<RetentionPassResult> {
+  async runPass(only?: ReadonlySet<string>): Promise<RetentionPassResult> {
     const outcomes: Record<string, number> = {};
     const cleanups: Record<string, number> = {};
     let pruned = 0;
-    for (const id of this.deps.listOrphans()) {
+    // A targeted pass only ever observes the tasks it was asked about; the full pass prunes.
+    for (const id of only ? [] : this.deps.listOrphans()) {
       if (this.stopped) break;
       this.deps.deleteRow(id);
       pruned += 1;
@@ -424,7 +483,7 @@ export class TaskWorktreeRetentionObserver {
     // and then failed on the terminal home holds no worktree, so the seeding rule would drop it
     // from the sweep entirely and its row would sit in `retry` with nothing ever coming back
     // for it. `observe` refuses to seed a clock for one of these; it only finishes them.
-    const candidates = this.deps.listTasks().filter(isRetentionRetryable);
+    const candidates = this.deps.listTasks().filter((task) => isRetentionRetryable(task) && (!only || only.has(task.id)));
     let next = 0;
     const worker = async (): Promise<void> => {
       while (!this.stopped) {
@@ -543,11 +602,25 @@ export class TaskWorktreeRetentionObserver {
       || fingerprint.kind !== "known"
       || row.generation !== after
       || row.fingerprint !== fingerprint.digest
-      || row.cleanupDueAt > now
       || (row.retryAt !== null && row.retryAt > now)
       || row.cleanupState === "claimed"
     ) {
       return { outcome: result.outcome, due: null };
+    }
+    if (row.cleanupDueAt > now) {
+      // Not due by the window. A task whose native pool slots are all proved clean and
+      // published right now does not have to wait for it: the slot is a shared, bounded
+      // resource and holding it for a finished task is what starves the pool. This only ever
+      // brings a return forward after a verified departure; whatever the proof refuses leaves
+      // the window exactly as it was.
+      const early = row.unownedSince !== null && row.cleanupDueAt !== 0 && departure?.earlyReturnBlocker
+        ? (await departure.earlyReturnBlocker(current)) === null
+        : false;
+      if (!early) return { outcome: result.outcome, due: null };
+      return {
+        outcome: result.outcome,
+        due: { taskId: task.id, generation: after, fingerprint: fingerprint.digest, row, early: true },
+      };
     }
     return {
       outcome: result.outcome,
@@ -593,7 +666,7 @@ export class TaskWorktreeRetentionObserver {
     const cleanup = this.deps.cleanup;
     if (!cleanup || this.stopped) return null;
     const departure = this.deps.departure;
-    const policyAllowsReturn = () => departure?.canReclaim?.(due.row) ?? true;
+    const policyAllowsReturn = () => departure?.canReclaim?.(due.row, due.early) ?? true;
     if (!policyAllowsReturn()) return null;
     const token = cleanup.mintToken();
     const claim = cleanup.claim({
@@ -603,6 +676,7 @@ export class TaskWorktreeRetentionObserver {
       token,
       now: this.deps.now(),
       requireDeparture: Boolean(this.deps.departure),
+      early: due.early,
     });
     // Refused claims are ordinary, not errors: another pass or another daemon got there first,
     // the deadline moved, or the task was replaced between the probe and the transaction.
@@ -615,6 +689,7 @@ export class TaskWorktreeRetentionObserver {
       probe: (task) => this.deps.probe(task),
       abandoned: () => this.stopped,
       claimIsCurrent: departure ? () => policyAllowsReturn() && cleanup.readRow(due.taskId)?.claimToken === token : undefined,
+      early: due.early,
     });
 
     const now = this.deps.now();
@@ -652,6 +727,15 @@ export class TaskWorktreeRetentionObserver {
         return "ownership-changed";
       }
       default: {
+        // An early attempt refused before anything moved is not a failed cleanup: the window was
+        // never up, so there is nothing to back off from. The claim goes back and the deadline
+        // stays exactly where it was. Once the window is up, the ordinary backoff applies, and
+        // so it does to an early attempt that failed part-way, which needs its survivors adopted.
+        if (due.early && (outcome.kind === "validation-unknown" || outcome.kind === "archive-refused")) {
+          cleanup.release(due.taskId, token, now);
+          cleanup.refreshSummary(due.taskId);
+          return `early-${outcome.kind}`;
+        }
         await this.deferWithRemaining(due, token, now, outcome.detail);
         cleanup.refreshSummary(due.taskId);
         return outcome.kind;
@@ -767,4 +851,40 @@ interface DueCleanup {
   generation: string;
   fingerprint: string;
   row: TaskWorktreeRetentionRow;
+  /** Brought forward by `earlyReturnBlocker`, not by the window. */
+  early?: boolean;
+}
+
+/**
+ * Nudge the observer whenever a finished task could have just stopped using its pool slots: a
+ * task reached a terminal state, or a session left. Only tasks that hold nothing but native
+ * pool slots are named, and only while `native-lease-auto-return` is on, so with the flag off
+ * this does nothing at all. Returns the unsubscribe.
+ */
+export function subscribeNativeLeaseReturns(
+  registry: Pick<Registry, "listTasks" | "subscribe">,
+  observer: Pick<TaskWorktreeRetentionObserver, "nudge">,
+  enabled: () => boolean = nativeLeaseAutoReturnEnabled,
+): () => void {
+  const nativeOnly = (task: Task): boolean => isRetentionRetryable(task) && holdsOnlyNativeLeases(task);
+  // Observing a task refreshes its cleanup summary, which is itself a `task_upsert`. Only a
+  // change to the task's status or its resources can end its use of a pool slot, so only that
+  // nudges; without this each observation could ask for the next.
+  const seen = new Map<string, string>();
+  return registry.subscribe((event) => {
+    if (event.type === "task_upsert") {
+      const task = event.task;
+      if (!nativeOnly(task)) {
+        seen.delete(task.id);
+        return;
+      }
+      if (!enabled()) return;
+      const key = `${task.status}\0${taskResourceGeneration(task)}`;
+      if (seen.get(task.id) === key) return;
+      seen.set(task.id, key);
+      observer.nudge([task.id]);
+    } else if (event.type === "session_remove" && enabled()) {
+      observer.nudge(registry.listTasks().filter(nativeOnly).map((task) => task.id));
+    }
+  });
 }

@@ -790,7 +790,9 @@ and every foreign lease has been reviewed. `MISSION_POOL_REAP_MS` is retired and
 
 Final completion records the outcome and closes the owned session. Kill requests a stop, and
 the normal exit handling settles a task whose session disappears. All three paths leave the
-checkout for background retention. The initial handoff to a shipping workflow keeps the
+checkout for background retention. A task that holds only native pool slots can leave sooner,
+and its slots stop being held for ever once the window ends; see
+[Pool slots of finished tasks](#pool-slots-of-finished-tasks). The initial handoff to a shipping workflow keeps the
 checkout while the workflow owns the work.
 
 The clock starts at the first verified owner-free observation after the last tracked session
@@ -842,7 +844,8 @@ Neither carries a checkout path or claim data: a census entry is named by its `r
 repository `position`. The census reports checkout metadata and task or check provenance when
 available. It provides
 review evidence for unowned directories, check residue and broken Git links. Those entries
-do not authorize cleanup. `retention.orphanReclaim` reports `off`, `report-only` or `enforce`
+do not authorize cleanup. `retention.nativeLeaseReturn` reports the same three values for
+[pool slots of finished tasks](#pool-slots-of-finished-tasks). `retention.orphanReclaim` reports `off`, `report-only` or `enforce`
 for the [orphaned-checkout class](#orphaned-task-checkouts), and each entry's `checkouts` list
 gives every held checkout's `position`, `provider` and `class`: what is on disk there right now,
 `registered`, `absent`, `dangling-link` or `no-link`. It is read from the filesystem for each
@@ -962,6 +965,68 @@ legacy home with no recorded backend all stay held, as before.
 from local objects only. It records what it would do, such as
 `report only: orphaned checkout would be removed after archiving 2 local-only file(s)`, and
 never archives, fetches or deletes.
+
+#### Pool slots of finished tasks
+
+A native pool slot is a shared, bounded resource. Holding one for a finished task through the
+whole retention window starves the pool: with ten slots, ten tasks that ended days ago leave
+every new dispatch to fall back to a cold disposable worktree, and those are then held for the
+same window. **Settings > Feature flags > Return worktree pool slots automatically**
+(`native-lease-auto-return`) lets retention return a finished task's slots sooner. It applies
+only to a terminal task (done, failed or cancelled) whose every checkout is a native pool lease.
+A task that also holds a disposable or Treehouse checkout keeps the ordinary rules for all of
+them.
+
+**What a slot's return keeps.** The allocator's return resets to the remote default and cleans
+without `-x`, so ignored dependency and build caches survive it, and the previous occupant's
+branch ref stays where it was. For a pool slot, retention therefore stops counting ignored files
+as local work. Without the flag it still does, so a slot with an installed `node_modules` is
+refused with `checkout has uncommitted, untracked or ignored work` at every attempt, and no
+warm slot can ever be returned by retention.
+
+**Early return.** Once the daemon has verified, as for any retention clock, that the last
+tracked user has left, it proves each slot read-only and right now:
+
+- no tracked change, no untracked file that is not ignored, no unfinished merge or rebase, and
+  no hidden index flag;
+- no process in the slot and no live terminal home;
+- every commit published: reachable from a ref of `origin` after a fresh fetch, or exactly the
+  head the daemon recorded for a merged pull request on the task's branch. The second case
+  covers a squash merge whose branch was then deleted, which leaves the commits on no `origin`
+  ref at all.
+
+A task that passes is claimed at once, with no window to wait out, and returned through the same
+guarded reclaim as any retention cleanup, which proves everything again before it resets. A task
+that does not pass is left exactly as it was: no claim is taken, no backoff is recorded, and its
+deadline is the one it earned. The proof runs when a task reaches a terminal state or a session
+leaves, a few seconds later and coalesced, as well as on the six-hourly pass, so a slot goes back
+when its task ends and not up to six hours after.
+
+**After the window.** When the deadline arrives and the slot still holds local work, retention
+no longer holds it for ever. In order:
+
+1. Every uncommitted and untracked file that is not ignored is archived as a `checkout` archive
+   in the [library](archives.md), and the archive is verified.
+2. The activity guards that already bracket the provider, which hash the content of every
+   modified and untracked file, confirm nothing changed since the claim's probe.
+3. The allocator resets the slot, while the library holds the archive present and re-verified.
+   An operator's delete of that archive waits until the reset has finished, and an archive that
+   is gone or no longer holds the files stops the reset before it starts.
+
+Commits are not archived: they stay on the slot's branch, which the reset keeps. A slot whose
+unpublished commits are on a detached HEAD is therefore held, because after the reset nothing
+would reference them. Also held, with a bounded reason that becomes the row's blocker: an
+unresolved merge conflict, a nested repository, a symbolic link or special file among the local
+files, a path that is not valid text, a file past the read limit, staged content that is not
+also what is on disk (staged and then edited, or staged and then deleted), and a process in the
+slot. A refused or failed archive resets nothing; the failure is retried on the ordinary 1 hour, doubling
+to a day, schedule.
+
+The window is the one every task has: it starts at the verified departure, and a change to the
+slot's Git-visible state starts it again. Two things never change. A disposable checkout with
+local work is still held, and `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` still returns,
+archives and fetches nothing, whatever the flag says. Manual **Return** and **Destroy** keep
+their own previews and acknowledgements.
 
 ### Check leases
 

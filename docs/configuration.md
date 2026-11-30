@@ -559,6 +559,11 @@ home is proved absent. Report-only mode evaluates both classes whether or not th
 records what it would do as the retention blocker, and never archives, fetches or deletes.
 See [orphaned task checkouts](worktrees-and-checks.md#orphaned-task-checkouts).
 
+**Return worktree pool slots automatically** in **Settings > Feature flags** changes what the
+window means for a finished task's native pool slots: they can return before it ends, and local
+files no longer hold them past it. See
+[Pool slots of finished tasks](worktrees-and-checks.md#pool-slots-of-finished-tasks).
+
 See [task worktree retention](worktrees-and-checks.md#task-worktree-retention) for deadline
 recomputation, grace periods, and the destructive cleanup boundary.
 

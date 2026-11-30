@@ -119,6 +119,7 @@ import {
   orphanedWorktreeReclaimMode,
   proveOrphanedContent,
   removeOrphanedTaskCheckout,
+  type LocalOnlyFile,
   type OrphanReturnEvidence,
   type RecordedPullRequestLookup,
 } from "./worktrees/orphaned-task-checkout.ts";
@@ -174,7 +175,13 @@ import {
   taskResourceGeneration,
 } from "./task-resource-generation.ts";
 import { defaultWorktreeActivityDeps, readFailureClass, taskActivityFingerprint, worktreeActivityFingerprint, type ActivityFingerprint } from "./git/worktree-activity.ts";
-import { worktreeRegistrationBlocker, worktreeReturnBlocker, type ReadReturnActivity } from "./git/worktree-return-safety.ts";
+import {
+  worktreeRegistrationBlocker,
+  worktreeReturnBlocker,
+  type ReadReturnActivity,
+  type ReturnBlockerOptions,
+} from "./git/worktree-return-safety.ts";
+import { collectNativeLocalWork, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
 import {
@@ -593,6 +600,12 @@ export interface AutomaticReclaimRequest {
   abandoned?: () => boolean;
   /** Re-read the durable claim after asynchronous checks and before each provider action. */
   claimIsCurrent?: () => boolean;
+  /**
+   * The claim was taken before the retention window ended, for a task whose native pool slots
+   * were proved clean and published. Such an attempt never discards or archives local work: a
+   * refusal simply leaves the task waiting for the window, which is why it is never penalised.
+   */
+  early?: boolean;
 }
 
 /**
@@ -7178,9 +7191,9 @@ export class TaskManager {
     });
   }
 
-  /** What one orphaned checkout's local-only files are archived as. */
+  /** What one checkout's local-only files, an orphan's or a pool slot's, are archived as. */
   private checkoutPreservation(task: Task, ref: TaskRepoRef,
-    evidence: Pick<Extract<OrphanReturnEvidence, { kind: "orphaned" }>, "commit" | "localOnly">): CheckoutPreservation {
+    evidence: { commit: string | null; localOnly: readonly LocalOnlyFile[] }): CheckoutPreservation {
     return {
       taskId: task.id,
       title: `Local files left in ${task.title}`.slice(0, 200),
@@ -7312,6 +7325,8 @@ export class TaskManager {
     readActivity?: ReadReturnActivity,
     /** The provider boundary, after the archive step. See `orphanedCheckoutSafety`. */
     final = false,
+    /** Uncommitted and untracked files of a native slot are held by a verified archive. */
+    preservedLocalWork = false,
   ): Promise<string | null> {
     const ref = taskRepoRefs(task).find((entry) => entry.worktreePath === path);
     if (!ref) return "task checkout ownership changed";
@@ -7338,7 +7353,111 @@ export class TaskManager {
     if (registration) return registration;
     return (this.startupDeps.returnBlocker ?? worktreeReturnBlocker)(path, {
       fetch, strictIndex: true, readActivity, expectedBranch: ref.provider === "git" ? ref.branch : undefined,
+      ...this.nativeReturnOptions(task, ref, preservedLocalWork),
     });
+  }
+
+  /**
+   * What differs about a native pool slot, and only while `native-lease-auto-return` is on.
+   *
+   * Its return keeps ignored files and the previous occupant's branch ref, so neither blocks it.
+   * A merged pull request's recorded head counts as published, because squash merging and
+   * branch deletion leave the task's commits on no `origin` ref at all. Everything else keeps
+   * the disposable-checkout rules.
+   */
+  private nativeReturnOptions(task: Task, ref: TaskRepoRef, preservedLocalWork: boolean): ReturnBlockerOptions {
+    // A task that also holds a disposable or Treehouse checkout is never an early or stale
+    // candidate, so none of its checkouts gets the pool rules either.
+    if (ref.provider !== "mission" || !holdsOnlyNativeLeases(task) || !nativeLeaseAutoReturnEnabled()) return {};
+    const pullRequest = this.orphanPullRequest(task, ref);
+    return {
+      ignoredFiles: "allow",
+      publishedHead: pullRequest && pullRequest !== "ambiguous" ? pullRequest.headSha : null,
+      localWork: preservedLocalWork ? "preserved" : "block",
+    };
+  }
+
+  /**
+   * Null when a finished task's pool slots can go back now, without waiting for the retention
+   * window: the flag is on, nothing but native leases is held, no process or terminal home is
+   * in them, and every one is clean and published under the ordinary return rules. Anything
+   * else is a reason, and the window applies as it always did. Read-only.
+   */
+  async backgroundNativeEarlyReturnBlocker(task: Task): Promise<string | null> {
+    if (!nativeLeaseAutoReturnEnabled()) return "automatic pool slot return is off";
+    if (!holdsOnlyNativeLeases(task)) return "the task holds a checkout that is not a native pool lease";
+    const occupied = await this.backgroundWorktreeOccupancyBlocker(task);
+    if (occupied) return occupied;
+    for (const ref of taskRepoRefs(task)) {
+      if (!ref.worktreePath) continue;
+      const blocked = await this.backgroundWorktreeSafety(task, ref.worktreePath, true);
+      if (blocked) return blocked;
+    }
+    return null;
+  }
+
+  /**
+   * Archive the uncommitted and untracked files of every native slot the task holds, before the
+   * slot is reset. A slot with no local files needs no archive. Commits are not archived: the
+   * slot's return keeps the branch they are on, and a slot whose unpublished commits would be
+   * unreachable is refused by the safety check instead.
+   *
+   * Nothing here needs to prove the files unchanged afterwards. The claim's activity
+   * fingerprint hashes the content of every modified and untracked file, and it is compared
+   * again before the provider is reached and at its boundary, so a write after the claim's
+   * probe aborts the attempt before anything is reset.
+   */
+  private async preserveNativeLocalWork(task: Task): Promise<
+    { ok: true; held: CheckoutPreservation[] } | { ok: false; error: string }
+  > {
+    const held: CheckoutPreservation[] = [];
+    for (const ref of taskRepoRefs(task)) {
+      if (ref.provider !== "mission" || !ref.worktreePath) continue;
+      const work = await collectNativeLocalWork(ref.worktreePath);
+      if (work.kind === "held") return { ok: false, error: work.reason };
+      if (work.files.length === 0) continue;
+      if (!this.archives?.preserveCheckoutFiles || !this.archives.withCheckoutFilesHeld) {
+        return { ok: false, error: "local files in the pool slot need the archive library" };
+      }
+      const preservation: CheckoutPreservation = {
+        ...this.checkoutPreservation(task, ref, { commit: await headCommit(ref.worktreePath), localOnly: work.files }),
+        source: "pool-slot",
+      };
+      const preserved = await this.archives.preserveCheckoutFiles(preservation);
+      if (!preserved.ok) return { ok: false, error: preserved.error };
+      held.push(preservation);
+    }
+    return { ok: true, held };
+  }
+
+  /**
+   * Run `release` while each of these archives is guaranteed present and verified, so an
+   * operator's delete cannot land between proving the files are archived and the reset that
+   * discards them. An archive that is gone, or no longer holds its files, stops the reset before
+   * it starts, and `refused` receives a bounded reason that becomes the row's blocker.
+   */
+  private async holdingArchives(
+    held: readonly CheckoutPreservation[],
+    release: () => Promise<void>,
+    refused: (reason: string) => void,
+  ): Promise<void> {
+    if (held.length === 0) return release();
+    const archives = this.archives;
+    let entered = false;
+    const innermost = async (): Promise<void> => {
+      entered = true;
+      await release();
+    };
+    const hold = held.reduceRight<() => Promise<void>>(
+      (inner, preservation) => () => archives!.withCheckoutFilesHeld!(preservation, inner),
+      innermost,
+    );
+    try {
+      await hold();
+    } catch (error) {
+      if (!entered) refused("the archive of the slot's local files could not be held through the reset");
+      throw error;
+    }
   }
 
   /**
@@ -7445,13 +7564,20 @@ export class TaskManager {
         };
         let blocked = lifecycleBlocker(before);
         if (blocked) return { kind: "validation-unknown", detail: blocked };
+        // The stale-lease backstop: this claim waited out the whole window, the task holds only
+        // native pool slots, and `native-lease-auto-return` is on. Local work no longer holds
+        // such a slot; it is archived first, below, and the activity guards that already bracket
+        // the provider keep proving it unchanged. An early claim never takes this path, and
+        // neither does any other provider.
+        const backstop = Boolean(request.claimIsCurrent) && !request.early &&
+          nativeLeaseAutoReturnEnabled() && holdsOnlyNativeLeases(before);
         const preflight = await activityUnchanged(before);
         if (preflight) return preflight;
         if (request.claimIsCurrent) {
           blocked = await this.backgroundWorktreeOccupancyBlocker(before) ?? checkOwner();
           if (blocked) return { kind: "validation-unknown", detail: blocked };
           for (const path of paths) {
-            blocked = await this.backgroundWorktreeSafety(before, path, true) ?? checkOwner();
+            blocked = await this.backgroundWorktreeSafety(before, path, true, undefined, false, backstop) ?? checkOwner();
             if (blocked) return { kind: "validation-unknown", detail: blocked };
           }
         }
@@ -7474,6 +7600,12 @@ export class TaskManager {
             return { kind: "archive-refused", detail: preserved.error ?? "local-only files could not be archived" };
           }
         }
+        let heldArchives: readonly CheckoutPreservation[] = [];
+        if (backstop) {
+          const nativePreserved = await this.preserveNativeLocalWork(this.registry.getTask(taskId) ?? before);
+          if (!nativePreserved.ok) return { kind: "archive-refused", detail: nativePreserved.error };
+          heldArchives = nativePreserved.held;
+        }
 
         // --- guard 2: the trees about to be removed, and what is in them, right now ---
         const current = this.registry.getTask(taskId) ?? getDurableTask(taskId);
@@ -7493,7 +7625,7 @@ export class TaskManager {
         const beforeReturn = request.claimIsCurrent ? async (path: string): Promise<string | null> => {
           const refusal = checkOwner();
           if (refusal) return (blocked = refusal);
-          const safety = await this.backgroundWorktreeSafety(current, path, true, undefined, true);
+          const safety = await this.backgroundWorktreeSafety(current, path, true, undefined, true, backstop);
           if (safety) return (blocked = safety);
           const occupied = await this.backgroundWorktreeOccupancyBlocker(current, path);
           if (occupied) return (blocked = occupied);
@@ -7506,9 +7638,12 @@ export class TaskManager {
             if (activity.digest !== checkoutActivity?.get(path)) return { blocker: "Git activity changed during cleanup" };
             return { head: activity.head ?? null };
           };
+          const nativeRef = taskRepoRefs(current).find((ref) => ref.worktreePath === path);
           const finalSafety = await (gitRef
             ? this.backgroundWorktreeSafety(current, path, false, readActivity, true)
-            : worktreeReturnBlocker(path, { strictIndex: true, readActivity }));
+            : worktreeReturnBlocker(path, {
+              strictIndex: true, readActivity, ...(nativeRef ? this.nativeReturnOptions(current, nativeRef, backstop) : {}),
+            }));
           if (finalSafety) return (blocked = finalSafety);
           const finalBlocker = checkOwner();
           if (finalBlocker) blocked = finalBlocker;
@@ -7524,10 +7659,10 @@ export class TaskManager {
           // that to let an operator's dispatch acquire ahead of maintenance, which is the
           // ordering that keeps a large stale fleet from standing in front of live work.
           const teardown = this.startupDeps.teardown ?? teardownWorktree;
-          await teardown(current, this.legacyWorktrees, "background", this.worktrees, beforeReturn,
+          await this.holdingArchives(heldArchives, () => teardown(current, this.legacyWorktrees, "background", this.worktrees, beforeReturn,
             request.claimIsCurrent
               ? this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; })
-              : {});
+              : {}), (reason) => { blocked ??= reason; });
         } catch (error) {
           const partial = getDurableTask(taskId);
           if (!stillOwns(partial)) {

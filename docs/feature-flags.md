@@ -52,6 +52,17 @@ off switch of its own. Its session policy is protected: a session can read it bu
 `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates both classes from read-only evidence
 whatever the flag says. See [Orphaned task checkouts](worktrees-and-checks.md#orphaned-task-checkouts).
 
+**Return worktree pool slots automatically** (`native-lease-auto-return`) returns a finished
+task's native pool slots without waiting out the retention window: at once when every slot is
+clean and published, and after the window even when files are left in them, which are archived
+first. Without it retention cannot return a warm pool slot at all, because it counts ignored
+dependency caches as local work. It is its own flag for the reason `orphaned-worktree-reclaim`
+is: it adds a class of unattended return, and the window flag only chooses a duration. Its
+session policy is protected. `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` disables both halves
+whatever the flag says. See [Pool slots of finished tasks](worktrees-and-checks.md#pool-slots-of-finished-tasks).
+`test/native-lease-auto-return.test.ts` covers both halves against real checkouts, and
+`e2e/specs/native-lease-auto-return-flag.spec.ts` covers the persisted, live dashboard toggle.
+
 **Local Inspector** (`local-inspector-opt-in`) exposes the pre-PR workflow stage, its Command
 tuning and the Local review setting in GitHub Inspector. It uses the repository workload
 independently of the Persona repository access preview. Turning the flag off hides its authoring
@@ -230,6 +241,7 @@ authority require an operator. Each new feature flag declares its session policy
 | --- | --- | --- | --- |
 | `seven-day-worktree-cleanup` | preview | Seven-day task worktree retention. Off uses the configured window | [Worktrees and checks](worktrees-and-checks.md#task-worktree-retention) |
 | `orphaned-worktree-reclaim` | preview | Automatic retention of disposable task checkouts Git no longer recognizes, after archiving their local-only files, and of tasks whose terminal home is proved absent. Off holds both classes as before | [Worktrees and checks](worktrees-and-checks.md#orphaned-task-checkouts) |
+| `native-lease-auto-return` | preview | Return of a finished task's native pool slots before the retention window when clean and published, and after it with local files archived first. Off holds them for the window and refuses warm slots as before | [Worktrees and checks](worktrees-and-checks.md#pool-slots-of-finished-tasks) |
 | `background-reasoning-effort` | preview | Per-call effort settings for background jobs, Foreman and GitHub Inspector. Turning it off suspends the saved overrides for new calls | [Models](models.md#reasoning-effort-for-background-work) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `resident-active-hours` | preview | A resident's active hours | [Residents](residents.md#active-hours) |

@@ -1,3 +1,4 @@
+import { liveRun } from "../live-run.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
@@ -229,6 +230,11 @@ export class SdkSupervisor {
   /** Disposable state owned until the corresponding driver event stream ends. */
   private stateHomes = new Map<string, string>();
   private unfinishedTurns = new Map<string, number>();
+
+  hasInFlightWork(): boolean {
+    return this.startOwnership.size > 0 || this.acceptingTurns.size > 0
+      || [...this.unfinishedTurns.values()].some(count => count > 0);
+  }
   private acceptingTurns = new Set<string>();
   /**
    * Accepted launch-window prompts held until the driver reports their native Goal key, each
@@ -389,14 +395,15 @@ export class SdkSupervisor {
    * no card ever appearing leaves the task `running` for ever with nothing to look at.
    */
   async restore(): Promise<void> {
+    using _operation = liveRun.track();
     this.prepareRestore();
-    if (this.restorePromise) return this.restorePromise;
+    if (this.restorePromise) return await this.restorePromise;
     const rows = this.preparedRestoreRows!;
     const restoring = (async () => {
       for (const row of rows) {
         // Shutdown owns the in-flight row below. It must also prevent the next prepared row
         // from launching, which is why this check sits immediately before each serial step.
-        if (this.shuttingDown) break;
+        if (this.shuttingDown || !liveRun.allowsStart()) break;
         // BEFORE the resume, so the card this row produces is recognised as a continuation
         // rather than reported as a session somebody just started. An inert restoring
         // projection is not yet a usable session, and the two must not share one count.
@@ -476,7 +483,7 @@ export class SdkSupervisor {
       }
     })();
     this.restorePromise = restoring;
-    return restoring;
+    return await restoring;
   }
 
   /**
@@ -564,6 +571,8 @@ export class SdkSupervisor {
     gitRoot?: string | null;
     repoRoot?: string | null;
   }): Promise<Session> {
+    using _operation = liveRun.track();
+    liveRun.assertCanStart();
     const extraDirs = (input.extraDirs ?? []).map((path) => canonicalWorktreePath(resolve(input.cwd, path)));
     using reservation = reserveWorktreeUse([input.cwd, ...extraDirs]);
     if (!reservation) throw new Error("automatic cleanup currently owns this checkout");
@@ -590,13 +599,15 @@ export class SdkSupervisor {
     try {
       const residentStateDir = await residentStateForTask(input.taskId);
       namedEnvironment = await launchAgentEnvironment(!!residentStateDir || !!input.residentMcp);
+      const residentCompaction = await residentNativeCompactionForTask(input.taskId);
+      liveRun.assertCanStart();
       handle = await spec.launch({
         cwd: input.cwd,
         stateHome,
         prompt: input.prompt,
         residentStateDir,
         namedEnvironment,
-        residentCompaction: await residentNativeCompactionForTask(input.taskId),
+        residentCompaction,
         model: input.model,
         effort: input.effort,
         advisorModel: input.advisorModel,
@@ -864,6 +875,7 @@ export class SdkSupervisor {
       return Promise.reject(new Error("its conversation is still being reopened. Send again once it has resumed"));
     }
     return this.serialize(id, async (handle) => {
+      liveRun.assertCanStart();
       const blocked = transferForSource(id) ? TRANSFER_HOLD_REASON : beforeSend?.();
       if (blocked) throw new Error(blocked);
       const unfinished = this.unfinishedTurns.get(id) ?? 0;
@@ -936,6 +948,7 @@ export class SdkSupervisor {
     // row for the next idle transition, which the binding produces.
     if (this.unboundWakes.has(id)) return Promise.resolve(null);
     return this.serialize(id, async (handle) => {
+      liveRun.assertCanStart();
       const blocked = transferForSource(id) ? TRANSFER_HOLD_REASON : beforeSend?.();
       if (blocked) throw new Error(blocked);
       const unfinished = this.unfinishedTurns.get(id) ?? 0;
@@ -965,9 +978,11 @@ export class SdkSupervisor {
   /** Maintenance stays inside the same serialized driver boundary as human and loop input. */
   compact(id: string, focus: string, beforeSend?: () => string | null): Promise<number> {
     return this.serialize(id, async (handle) => {
+      liveRun.assertCanStart();
       const blocked = transferForSource(id) ? TRANSFER_HOLD_REASON : beforeSend?.();
       if (blocked) throw new Error(blocked);
       if (!handle.compact) throw new Error("This harness cannot compact between iterations.");
+      using _operation = liveRun.track();
       const result = await handle.compact(focus);
       const current = this.registry.getSession(id);
       const window = result.contextWindow ?? current?.meta?.contextWindow;
@@ -1307,6 +1322,8 @@ export class SdkSupervisor {
    * row is live again; binding it back to its task is the caller's.
    */
   async wake(id: string, conversation: string, ownerTaskId: string | null = null): Promise<Session> {
+    using _operation = liveRun.track();
+    liveRun.assertCanStart();
     if (this.shuttingDown) throw new Error("Mission Control is shutting down");
     if (this.handles.has(id)) throw new Error("its agent is already running");
     if (this.waking.has(id)) throw new Error("it is already resuming");
@@ -1787,6 +1804,8 @@ export class SdkSupervisor {
     try {
       const residentStateDir = await residentStateForTask(row.taskId);
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
+      const residentCompaction = await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit);
+      if (!liveRun.allowsStart()) throw new ResumeDeferred("The instance is draining; resume on the next startup.");
       const handle = await spec.launch({
         namedEnvironment,
         cwd: row.cwd,
@@ -1795,7 +1814,7 @@ export class SdkSupervisor {
         // agent start the task over on top of whatever it had already done.
         prompt: "",
         residentStateDir,
-        residentCompaction: await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit),
+        residentCompaction,
         model: row.model,
         effort: row.effort,
         // From the row, not the task: the relaunch renders the flag layer the first launch
@@ -1914,7 +1933,7 @@ export class SdkSupervisor {
         this.registry.endManagedPipelineLaunch(task.id, row.id);
       }
     }
-    if (row.turnInProgress) {
+    if (row.turnInProgress && liveRun.allowsStart()) {
       // BEFORE the send, not after it. This send is the one non-human delivery in the daemon
       // that was never written down at all: `send` already declines to seed a Goal from it -
       // no `acceptedGoal` is passed - but the agent's own prompt hook echoes the text straight
@@ -2194,7 +2213,7 @@ export class SdkSupervisor {
   /** Send the continuation, through the same idle-only boundary every automated turn uses. */
   private async fireCapacityRetry(id: string, handle: SdkSessionHandle, token: object): Promise<void> {
     const waiting = this.capacityRetries.get(id);
-    if (waiting?.token !== token) return;
+    if (waiting?.token !== token || !liveRun.allowsStart()) return;
     if ((this.pauseGate(id) || this.heldByPause(id)) && this.handles.get(id) === handle && !this.shuttingDown) {
       // Paused by the operator - frozen, or held where there is no process to freeze (Pi, whose
       // driver runs inside the daemon and so never trips `pauseGate`). The retry is an automated

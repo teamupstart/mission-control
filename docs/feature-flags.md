@@ -72,6 +72,11 @@ controls and skips the stage when a saved workflow reaches it. It is an
 operator, including those on alpha and those who had switched it on, and each turns it on again
 by hand. See [Local Inspector Command](workflows.md#local-inspector-command-preview).
 
+**Timed live runs** (`live-duration`) enables the startup-only
+[`MISSION_LIVE_DURATION`](configuration.md#timed-live-runs-preview) admission window. It is
+operator-protected and opt-in: Enable all leaves it off. Turning the preview on or off
+cannot alter a deadline already installed in the running daemon.
+
 ## Operator controls
 
 Open **Settings > Feature flags**, directly after Setup. Preview features appear in one

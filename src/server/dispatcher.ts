@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { reserveWorktreeUse } from "./worktrees/use-reservation.ts";
 import { taskPlanDiscovery, taskPlanInputProblem } from "./plans/inputs.ts";
 import type { ResidentMcpLaunch } from "./harness/types.ts";
@@ -480,8 +481,13 @@ export class Dispatcher {
   }
 
   async dispatch(taskId: string, options: TaskDispatchOptions = {}): Promise<void> {
+    using _admission = liveRun.track();
     const task = this.registry.getTask(taskId);
     if (!task) return;
+    if (!liveRun.allowsStart()) {
+      if (task.status === "dispatching") this.patch(taskId, { status: "backlog" });
+      return;
+    }
     using worktreeUse = reserveWorktreeUse(taskRepoRefs(task).flatMap((ref) => ref.worktreePath ? [ref.worktreePath] : []));
     if (!worktreeUse) return;
     // This attempt's identity, for the shaping commit: a later dispatch of the same task
@@ -528,15 +534,21 @@ export class Dispatcher {
       recordTerminalSubmission(taskId, record);
       submitted = record;
     };
-    const ownsLaunch = () => currentAttempt() && this.stillDispatching(taskId);
+    const ownsLaunch = () => {
+      liveRun.assertCanStart();
+      return currentAttempt() && this.stillDispatching(taskId);
+    };
     const spawnTerminal = (label: string, cwd: string, command: string, args: readonly string[], options?: {
       stateHome: string; backend: string | null; extraEnv: Record<string, string>;
       fallback: readonly string[] | null; named?: NamedAgentEnvironment;
-    }) => (this.deps.spawn ?? spawnUniquely)(
-      label, taskId.slice(0, 6), cwd, command, args,
-      options?.stateHome, options?.backend, options?.extraEnv, options?.fallback, options?.named,
-      this.deps.homeDeps, ownsLaunch, beforeSubmit,
-    );
+    }) => {
+      liveRun.assertCanStart();
+      return (this.deps.spawn ?? spawnUniquely)(
+        label, taskId.slice(0, 6), cwd, command, args,
+        options?.stateHome, options?.backend, options?.extraEnv, options?.fallback, options?.named,
+        this.deps.homeDeps, ownsLaunch, beforeSubmit,
+      );
+    };
     const recordHome = (home: SpawnedHome) => {
       this.patch(taskId, homeRecord(home));
       if (submitted) discardTerminalReceipt(submitted.receipt);
@@ -738,6 +750,7 @@ export class Dispatcher {
           { primary: task.repoRoot, extras: task.extraRepos.map((entry) => entry.repoRoot) },
           baseSha,
         );
+        liveRun.assertCanStart();
         ({ primary: wt, extras, claimWarnings } = await this.provisionAll(task, taskId, slug, shortId, bases));
         backlogRecoveryEligible = false;
         // Record every worktree BEFORE spawning, so a spawn failure can still tear them down.
@@ -1432,6 +1445,22 @@ export class Dispatcher {
         if (cur.status === "cancelled") {
           await this.teardownTaskResources(taskId, cur, cur.error);
         }
+        return;
+      }
+      if (err instanceof LiveRunDraining) {
+        // No agent crossed the launch gate. Return provisioned resources through their owner
+        // before restoring the queue entry; expiry never records a task failure.
+        const returned = await this.teardownTaskResources(taskId, cur, cur.error,
+          () => currentAttempt() && this.stillDispatching(taskId));
+        const latest = this.registry.getTask(taskId);
+        if (currentAttempt() && latest?.status === "dispatching") {
+          this.patch(taskId, {
+            status: task.status === "failed" ? "failed" : "backlog",
+            error: returned ? task.error : latest.error,
+            dispatchedAt: task.dispatchedAt,
+          });
+        }
+        observeDispatchFinished({ taskId, workUnitId, ...dispatchFacts(resolution, task), outcome: "superseded" });
         return;
       }
       observeDispatchFinished({
@@ -2374,6 +2403,7 @@ export class Dispatcher {
     // Asked once more at the start itself: preparing the launch above awaits, and a later attempt
     // that took the task meanwhile must not have this attempt's turn one handed to a worker.
     if (!currentAttempt()) return null;
+    liveRun.assertCanStart();
     const session = await supervisor.start({
       ...(sessionId ? { sessionId } : {}),
       agent: task.agent,

@@ -1,3 +1,4 @@
+import { liveRun } from "./live-run.ts";
 import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environment.ts";
 import { isDeepStrictEqual } from "node:util";
 import { disposableWorktreeCensus } from "./worktrees/disposable-census.ts";
@@ -1997,6 +1998,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     c.json({
       ok: true,
       service: "mission-control",
+      liveRun: liveRun.state,
       version: SERVICE_VERSION,
       pid: process.pid,
       capabilities: advertisedDaemonCapabilities({ headlessMode: featureEnabled(HEADLESS_MODE_FLAG_ID), paneExtras: featureEnabled(HEADLESS_PANE_EXTRAS_FLAG_ID) }),

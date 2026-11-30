@@ -285,6 +285,31 @@ depends on how the daemon was started:
 The daemon reads its environment once, when it starts, so a variable set or changed afterwards
 reaches shapers only after a restart. `GET /api/shaping` reports it as `unset` until then.
 
+
+## Timed live runs (preview)
+
+Enable **Settings > Feature flags > Timed live runs**, then start the daemon with
+`MISSION_LIVE_DURATION=1h30m npm start`. The environment variable is read only at daemon
+startup. It accepts composed integer `h`, `m`, `s` units, such as `45s`, `90m`, `2h` or
+`1h30m`, from one second through 30 days. Invalid values, or a duration with the preview
+disabled, refuse startup. With no value, runs remain unbounded. This operational setting
+is process configuration, never a session-writable setting or a saved countdown.
+
+One monotonic deadline bounds the instance's admission window from process startup.
+Restarting an internal scheduler does not renew it. At expiry, `/api/health` reports
+`liveRun: "draining"` and the daemon logs that it is draining. Queued tasks, workflow
+attempts, pending messages and capacity retries stop starting. Launch preparation rechecks
+the deadline before handing work to a runtime. Queued and retryable work remains available
+for the next daemon startup; expiry does not fail or complete it.
+
+Active turns and workflow executions finish, record their ordinary results and release
+resources. Once those operations have settled, the daemon follows its existing clean
+shutdown path and exits 0, including when idle at expiry. There is no forced drain timeout.
+A task waiting for human input can therefore keep a run draining indefinitely. SIGINT,
+SIGTERM and desktop Quit retain their existing immediate shutdown behavior. Changing the
+preview during a run cannot extend or remove a deadline already installed at startup.
+
+
 ## Shaper sign-in storage
 
 A shaper's sign-in is kept in the macOS Keychain, or in the daemon's memory where there is

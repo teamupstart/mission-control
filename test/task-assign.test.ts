@@ -2373,3 +2373,18 @@ test("a session whose pane changes while the handover is shaped is not pasted a 
     setShaping(false);
   }
 });
+
+test("draining refuses backlog assignment even with pause and disabled overrides", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  t.mock.method(liveRun, "allowsStart", () => false);
+  const registry = new Registry();
+  const task = mkTask({ id: "duration-assignment", status: "backlog" });
+  registry.upsertTask(task);
+  const before = registry.getTask(task.id);
+  const manager = new TaskManager(registry);
+  t.after(() => manager.stop());
+  const result = await manager.assign(task.id, "idle-session", { overridePauseHold: true, overrideDisabled: true });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.error ?? "", /draining/);
+  assert.deepEqual(registry.getTask(task.id), before);
+});

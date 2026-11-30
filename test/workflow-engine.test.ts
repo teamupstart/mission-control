@@ -4074,3 +4074,39 @@ for (const { id, description, query, severity } of [
     assert.match(JSON.stringify(store.latestAttemptForNode(third, "inspect")?.output), /"status":"passed"/);
   });
 }
+
+test("live duration drains the running Persona, keeps its normal verdict and leaves queued work for restart", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const store = seedSubmission("duration-drain", graph);
+  let finish!: (value: string) => void;
+  let calls = 0;
+  const result = new Promise<string>(resolve => { finish = resolve; });
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 1,
+    runnerFor: () => ({ ...claudeRunner, run: async () => { calls++; return result; } }),
+    resolveExecution: () => ({
+      runner: { id: "claude", source: "config", unknown: null },
+      model: { id: "fake-model", source: "config" },
+    }),
+  });
+  t.after(() => engine.stop());
+  engine.start();
+  engine.activateSubmission("submission-duration-drain");
+  await waitFor(() => calls === 1);
+  admitting = false;
+  assert.equal(engine.hasInFlightWork(), true);
+  finish(JSON.stringify({ verdict: "pass", summary: "Completed normally during drain", approvalDetails: { reason: "Intent met", evidence: [] }, confidence: 0.9 }));
+  await waitFor(() => !engine.hasInFlightWork());
+  const attempts = store.listAttempts("submission-duration-drain").filter(attempt => attempt.nodeId === "p1" || attempt.nodeId === "p2");
+  assert.equal(calls, 1, "a scheduler slot released after expiry cannot start its queued sibling");
+  assert.equal(attempts.filter(attempt => attempt.state === "completed").length, 1);
+  assert.equal(attempts.filter(attempt => attempt.state === "queued").length, 1);
+  assert.equal(Number((openDb().prepare("SELECT count(*) AS n FROM workflow_llm_calls WHERE run_id = ? AND state = ?").get("run-duration-drain", "succeeded") as { n: number }).n), 1);
+  // Restarting the worker reuses admission, rather than granting another live window.
+  await engine.stop();
+  engine.start();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(calls, 1);
+});

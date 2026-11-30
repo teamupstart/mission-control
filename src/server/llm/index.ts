@@ -1,3 +1,4 @@
+import { liveRun } from "../live-run.ts";
 import { observeLlmFailure } from "./observations.ts";
 import { DEFAULT_LLM_RUNNER_ID, LLM_RUNNER_IDS } from "@shared/llm.ts";
 import type { LlmRunner, LlmRunnerId } from "@shared/llm.ts";
@@ -59,6 +60,8 @@ export function killLiveLlmRuns(): void {
 // A daemon observer may describe failures. The HTTP-only Foreman installs no database sink.
 export function observedRunner(runner: LlmRunner): LlmRunner {
   return { ...runner, async run(prompt, opts) {
+    liveRun.assertCanStart();
+    using _operation = liveRun.track();
     try { return await runner.run(prompt, opts); }
     catch (error) {
       observeLlmFailure(error);

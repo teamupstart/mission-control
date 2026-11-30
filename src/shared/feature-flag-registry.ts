@@ -84,7 +84,18 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
+export const LIVE_DURATION_FLAG_ID = "live-duration" as const;
+
 export const FEATURE_FLAGS = [
+  {
+    id: LIVE_DURATION_FLAG_ID,
+    label: "Timed live runs",
+    description: "Allow MISSION_LIVE_DURATION to limit new work, drain active work and shut down cleanly. Takes effect at daemon startup.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can configure automatic daemon shutdown.",
+    keywords: ["duration", "deadline", "drain", "shutdown"],
+  },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,
     label: "Inspector review recovery",

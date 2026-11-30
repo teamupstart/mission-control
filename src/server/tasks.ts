@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { underTestRunner } from "./util/test-runner.ts";
 import { getSdkSession, listSdkSessions, sdkSessionIsLive } from "./sdk/store.ts";
 import { CheckLeaseStore } from "./workflows/check-lease.ts";
@@ -3489,6 +3490,7 @@ export class TaskManager {
     creationPolicy?: TaskCreationPolicy,
     workUnit?: TaskWorkUnitSource,
   ): Task {
+    if (!liveRun.allowsStart() && !input.backlog) throw new LiveRunDraining();
     const creator = taskKindCreator(input.kind);
     const refusal = taskKindBacklogRefusal(input.kind);
     if (creator === "resident-launch") {
@@ -4000,6 +4002,7 @@ export class TaskManager {
    */
   async dispatch(id: string, options: DispatchOptions = {}): Promise<DispatchOutcome> {
     await this.titling.get(id);
+    if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message };
     // Read only AFTER the wait - the task may have been cancelled or removed during it.
     const found = this.registry.getTask(id);
     if (!found) return { ok: false, error: "no such task" };
@@ -4162,6 +4165,7 @@ export class TaskManager {
       // The launch hold asked again, in front of the launch: stacked readiness above can wait
       // on GitHub, and Pause all or a priority session may have begun meanwhile. The same claim
       // and the same refusal as the first check.
+      if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message, task: this.registry.getTask(id) ?? t };
       const heldNow = options.overridePauseHold === true ? null : this.launchHold();
       if (heldNow) return { ok: false, error: heldNow, task: this.registry.getTask(id) ?? t, launchHeld: true };
       void this.dispatcher.dispatch(id, launch);
@@ -4236,6 +4240,7 @@ export class TaskManager {
 
   /** Reserve and launch the one Mission Control-owned successor to a retryable failure. */
   async retryPipelineAttempt(id: string, input: PipelineRetry): Promise<PipelineRecoveryOutcome> {
+    if (!liveRun.allowsStart()) return { ok: false, code: "task_conflict", error: new LiveRunDraining().message };
     const task = this.registry.getTask(id);
     if (!task) return { ok: false, code: "task_conflict", error: "no such task" };
     if (!conductorIntegrationEnabled()) {
@@ -5279,6 +5284,8 @@ export class TaskManager {
    * window they hold open is where this method's ordering rules can be broken.
    */
   async assign(id: string, sessionId: string, opts: AssignOptions = {}): Promise<AssignOutcome> {
+    using _operation = liveRun.track();
+    if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message, scope: "task" };
     const found = this.registry.getTask(id);
     if (!found) return { ok: false, error: "no such task", scope: "task" };
     // First, as in `dispatch`: an older row gets its work unit before this assign reads it.
@@ -5686,6 +5693,7 @@ export class TaskManager {
       };
     }
 
+    if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message, scope: "task" };
     const done = await reset(s);
     if (!done.ok) {
       return { ok: false, error: `could not reset that agent's checkout - ${done.error}`, scope: "session" };
@@ -5918,7 +5926,8 @@ export class TaskManager {
           this.registry.getSession(s.id) ?? s,
           withTaskContext(unshapedTurn, shaping.section),
           undefined,
-          () => taskPlanInputProblem(ready) ?? this.registry.promptResourceBlockerForSession(s.id) ?? sessionChanged(),
+          () => (!liveRun.allowsStart() ? new LiveRunDraining().message : null)
+            ?? taskPlanInputProblem(ready) ?? this.registry.promptResourceBlockerForSession(s.id) ?? sessionChanged(),
         );
       } catch (err) {
         discardScoutPromptBoundary(boundary);

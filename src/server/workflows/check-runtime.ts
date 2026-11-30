@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import { CodeRabbitResultParser, CODERABBIT_RESULT_LIMITS } from "./coderabbit-result.ts";
 import { reviewChangedPaths, type ReviewChangedPaths } from "./review-comparison.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -326,6 +327,11 @@ export class CheckRuntime {
         reason: `the ${request.slot} check was cancelled before its Command started`,
         ranNothing: true,
       };
+    }
+
+    if (!liveRun.allowsStart()) {
+      await this.settle(attempt.attemptId, "empty");
+      throw new LiveRunDraining();
     }
 
     const parser = request.coderabbit ? new CodeRabbitResultParser(attempt.attemptId, request.coderabbit.severity, changedPaths) : null;

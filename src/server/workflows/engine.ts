@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import { ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
 import { LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
@@ -514,6 +515,8 @@ export class WorkflowEngine {
   private pumping = false;
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlight = new Set<Promise<void>>();
+
+  hasInFlightWork(): boolean { return this.inFlight.size > 0; }
   private scheduledAttempts = new Set<string>();
   private readonly scheduledCodeRabbitRuns = new Set<string>();
   /**
@@ -1008,7 +1011,7 @@ export class WorkflowEngine {
   }
 
   private async pump(): Promise<void> {
-    if (this.stopped || this.pumping) return;
+    if (this.stopped || this.pumping || !liveRun.allowsStart()) return;
     this.pumping = true;
     try {
       const schedulingNow = this.now();
@@ -1122,6 +1125,8 @@ export class WorkflowEngine {
     checkLimitHeld = false,
     checkSlot?: CheckSlot,
   ): Promise<void> {
+    if (!liveRun.allowsStart()) return;
+    using _operation = liveRun.track();
     const resolved = this.resolveAttempt(initial);
     if (!resolved) return;
     const { submission, run, version, node } = resolved;
@@ -1242,8 +1247,10 @@ export class WorkflowEngine {
     // Set when the call that just failed overlapped a host suspension. Read once per
     // execution, right after `runStructured` returns.
     let hostSuspended = false;
+    let deferred = false;
     const observer: StructuredAttemptObserver = {
       start: (attempt, request) => {
+        if (!liveRun.allowsStart()) { deferred = true; return false; }
         if (
           this.store.getRun(run.id)?.status !== "running"
           || this.store.getSubmission(submission.id)?.status !== "running"
@@ -1331,17 +1338,24 @@ export class WorkflowEngine {
       const correction = violation
         ?? (replyMiss ? `the prior reply ${replyMissClause(replyMiss)}` : "the prior reply could not be executed or parsed");
       const result = await runStructured(
-        (request) => readRepository ? this.repositoryReview.run({
-          attemptId: claimed.id, submissionId: submission.id, persona: node.persona, prompt: request,
-          accounting: { runId: run.id, purpose: "persona_review", attempt: index + 1, callId: callIds.get(index + 1)! },
-          execution: { provider: execution.runner.id, model: execution.model.id, ...(effort ? { effort } : {}) },
-          images: [...images], deadline: Date.now() + Math.min(PERSONA_TIMEOUT_MS, remainingMs),
-        }, this.checkShutdown.signal) : runner!.run(request, {
-          model: execution.model.id,
-          ...(effort ? { effort } : {}),
-          timeoutMs: Math.min(PERSONA_TIMEOUT_MS, remainingMs),
-          images,
-        }),
+        async (request) => {
+          try {
+            return await (readRepository ? this.repositoryReview.run({
+              attemptId: claimed.id, submissionId: submission.id, persona: node.persona, prompt: request,
+              accounting: { runId: run.id, purpose: "persona_review", attempt: index + 1, callId: callIds.get(index + 1)! },
+              execution: { provider: execution.runner.id, model: execution.model.id, ...(effort ? { effort } : {}) },
+              images: [...images], deadline: Date.now() + Math.min(PERSONA_TIMEOUT_MS, remainingMs),
+            }, this.checkShutdown.signal) : runner!.run(request, {
+              model: execution.model.id,
+              ...(effort ? { effort } : {}),
+              timeoutMs: Math.min(PERSONA_TIMEOUT_MS, remainingMs),
+              images,
+            }));
+          } catch (error) {
+            if (error instanceof LiveRunDraining) deferred = true;
+            throw error;
+          }
+        },
         index === 0 ? prompt : `${prompt}\n\nCorrection required: ${correction}. Return a complete valid review. Classify substantive findings honestly; registration and access issues cannot become author repairs.`,
         (raw) => {
           const reply = parsePersonaVerdictReply(raw, currentImageIds, currentArtifactIds, currentCheckAttemptIds, readRepository);
@@ -1364,6 +1378,12 @@ export class WorkflowEngine {
         claimed.reviewInput || readRepository ? { shapeGuaranteed: true } : undefined,
       );
       if (result.kind === "ok") { verdict = result.value; break; }
+      if (deferred) {
+        this.store.deferAttempt(claimed.id, initial);
+        this.onRunChanged(run.id);
+        return;
+      }
+
       if (readRepository && this.repositoryReview.pendingCancellations(run.id, node.id).length) {
         this.handleInfrastructureFailure(claimed, run.id, result.reason, true);
         return;
@@ -1586,6 +1606,11 @@ export class WorkflowEngine {
         scheduledSlot,
         abort.signal,
       );
+    } catch (error) {
+      if (!(error instanceof LiveRunDraining)) throw error;
+      this.store.releaseCheckRun(claimed.id, node.slot);
+      this.store.deferAttempt(claimed.id, initial);
+      this.onRunChanged(run.id);
     } finally {
       if (this.checkAttemptAborts.get(claimed.id) === abort) this.checkAttemptAborts.delete(claimed.id);
     }
@@ -1747,6 +1772,7 @@ export class WorkflowEngine {
          * locatability are all asked first, and none of them may spend a run.
          */
         reserveRun: () => {
+          liveRun.assertCanStart();
           const reservation = this.store.reserveCheckRun(
             run.id,
             claimed.id,
@@ -1770,6 +1796,7 @@ export class WorkflowEngine {
         // supervisor's durable identity by attempt id, and `claimed.id` is that id.
       }, deps);
     } catch (error) {
+      if (error instanceof LiveRunDraining) throw error;
       // A throw out of the runner is infrastructure by definition: nothing about the change
       // under review can be concluded from a gate that could not be asked.
       const reason = error instanceof Error ? error.message : String(error);

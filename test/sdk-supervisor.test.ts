@@ -3693,3 +3693,49 @@ test("a capacity failure with a queued turn keeps the cycle open until that turn
   assert.equal(card?.workCycle?.active, false);
   assert.equal(card?.workCycle?.generation, generation! + 1);
 });
+
+test("drain holds capacity retries for next startup and lets an active SDK result settle normally", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"], now: 1_000_000 });
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start(START);
+  assert.equal(supervisor.hasInFlightWork(), true);
+  admitting = false;
+  await assert.rejects(supervisor.send(session.id, { text: "must remain unsent" }), /draining/);
+  handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+  await drain();
+  assert.equal(supervisor.hasInFlightWork(), false, "a pending retry is not an active call");
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true, "unfinished retry is durable across shutdown");
+  const sends = handle.sent.length;
+  t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+  await drain();
+  assert.equal(handle.sent.length, sends, "deadline blocks the retry's send");
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+});
+
+test("a successful active SDK turn persists completion after live expiry before shutdown", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  const session = await supervisor.start(START);
+  t.after(() => supervisor.stopAll());
+  t.mock.method(liveRun, "allowsStart", () => false);
+  assert.equal(supervisor.hasInFlightWork(), true);
+  handle.push({ kind: "turn_done", usage: null });
+  await drain();
+  assert.equal(handle.stopped, false, "expiry cannot cancel the active handle");
+  assert.equal(supervisor.hasInFlightWork(), false);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+  await supervisor.stopAll();
+  assert.equal(getSdkSession(session.id)?.status, "suspended");
+});

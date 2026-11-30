@@ -9944,6 +9944,19 @@ export class WorkflowStore {
     }, (result) => result ? { kind: "attempt", id: result.id, now } : null);
   }
 
+  /** Release an unstarted claim at the instance deadline without consuming its retry state. */
+  deferAttempt(id: string, previous: WorkflowNodeAttempt): void {
+    this.mutate(() => {
+      this.db.prepare(`UPDATE workflow_node_attempts
+        SET state = ?, retry_at = ?, started_at = ?, finished_at = ?, error = ?,
+            runner_id = ?, model_id = ?, effort = ?, effort_unsupported = ?
+        WHERE id = ? AND state = 'running'`).run(
+        previous.state, previous.retryAt, previous.startedAt, previous.finishedAt, previous.error,
+        previous.runner, previous.model, previous.effort, previous.effortUnsupported, id,
+      );
+    }, () => ({ kind: "attempt", id, now: Date.now() }));
+  }
+
   finishAttempt(
     id: string,
     input: {

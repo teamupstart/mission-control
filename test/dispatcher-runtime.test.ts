@@ -759,3 +759,32 @@ test("a cancel landing mid-launch stops the driver it just started", async () =>
   assert.deepEqual(supervisor.stopped, ["sdk:1"]);
   assert.equal(registry.getTask("task-cancel")?.status, "cancelled");
 });
+
+test("drain leaves queued dispatch untouched and defers a launch whose preparation crosses the deadline", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const registry = new Registry();
+  const repo = seedRepo("duration-repo");
+  const task = mkTask({ id: "duration-preparing", status: "dispatching", repoRoot: repo, title: "Deadline preparation" });
+  registry.upsertTask(task);
+  const supervisor = fakeSupervisor(registry);
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  let cleaned = false;
+  const dispatcher = new Dispatcher(registry, async () => { cleaned = true; }, {
+    supervisor,
+    missionMcpDescriptor: async () => {
+      admitting = false;
+      return MISSION_DESCRIPTOR;
+    },
+    verifyMissionMcpTools: async () => ({ ok: true }),
+  });
+  await dispatcher.dispatch(task.id);
+  assert.equal(cleaned, true, "provisioning is returned through the normal resource owner");
+  assert.equal(registry.getTask(task.id)?.status, "backlog");
+  assert.equal(registry.getTask(task.id)?.error, task.error);
+  assert.deepEqual(supervisor.starts, [], "no SDK driver starts after preparation exceeds the deadline");
+  const before = registry.getTask(task.id);
+  await dispatcher.dispatch(task.id);
+  assert.deepEqual(registry.getTask(task.id), before, "queued work is preserved throughout drain");
+  assert.equal(liveRun.inFlight, 0);
+});

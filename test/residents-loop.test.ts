@@ -1099,3 +1099,20 @@ test("a window that closes while a compaction runs sends no wake after it; the w
     assert.match(f.calls.at(-1)!, /mission-resident:run:2/, "the held wake goes out when Monday's window opens");
   } finally { activeHours(false); }
 });
+
+test("a resident compaction refused at the live deadline remains owed without a failure or pause", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = fixture();
+  f.patch({ meta: meta({ contextPct: 95 }) });
+  f.setCompact(async () => { admitting = false; throw new LiveRunDraining(); });
+  const loop = f.loop();
+  const claims = f.rows().length;
+  await loop.runNow("run");
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(openDb().prepare("SELECT compaction_failures FROM resident_runs WHERE id = ?").get("run")?.compaction_failures, 0);
+  assert.equal(f.run().pauseReason, null);
+  assert.equal(f.rows().length, claims, "no wake was claimed after expiry");
+  assert.ok(f.run().nextWakeAt !== null || f.run().runRequestedAt !== null);
+});

@@ -10,6 +10,8 @@ import "./daemon-log-timestamps.ts";
 // Then, for the migration's reason: it adds the system certificate store to the default TLS
 // roots before any later import can open a connection. See system-trust-startup.ts.
 import "./system-trust-startup.ts";
+import { configureLiveRun, liveRun, parseLiveDuration, watchLiveRun } from "./live-run.ts";
+import { LIVE_DURATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { reconcileTerminalEnvironmentHandoffs, stopTerminalEnvironmentHandoffs } from "./terminal/environment-handoff.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
@@ -177,6 +179,11 @@ await initializeExecutableEnvironment();
 // the kernel while leaving the metadata available to explain who owned the previous run.
 const stateOwnership = acquireStateOwnership();
 const database = openDb();
+const liveDuration = parseLiveDuration(process.env.MISSION_LIVE_DURATION);
+if (liveDuration !== undefined && !featureEnabled(LIVE_DURATION_FLAG_ID)) {
+  throw new Error("Enable the Timed live runs preview before configuring MISSION_LIVE_DURATION");
+}
+configureLiveRun(liveDuration);
 // The desktop window's launch colour follows the stored skin, whoever stored it.
 syncWindowBackground();
 for (const problem of pendingPlanWriteWarnings()) console.warn("Plan write recovery:", problem);
@@ -978,6 +985,7 @@ function watchDesktopVoice() {
 }
 
 let shutdownStarted = false;
+let stopLiveRun = () => {};
 let telemetry: TelemetryService | null = null;
 let loopWatchdog: LoopWatchdog | null = null;
 
@@ -1008,6 +1016,13 @@ function startDaemonLoopWatchdog(): void {
 }
 
 const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) => {
+  stopLiveRun = watchLiveRun(liveRun, () =>
+    !registry.sessionsObserved()
+      || sdkSessions.hasInFlightWork()
+      || workflows.engine.hasInFlightWork()
+      || registry.liveSessions().some(session => session.runtime === "terminal"
+        && (session.state === "working" || session.state === "starting" || session.workCycle?.active === true)),
+  () => void shutdown());
   // First, so a stall anywhere in the startup work below is already observed.
   startDaemonLoopWatchdog();
   if (process.platform === "darwin") stopDesktopVoice = watchDesktopVoice();
@@ -1200,6 +1215,7 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
 async function shutdown(): Promise<void> {
   if (shutdownStarted) return;
   shutdownStarted = true;
+  stopLiveRun();
   const shutdownStartedAt = Date.now();
   // Before anything tears a session down, so the departures that follow are attributed to the
   // daemon stopping rather than reported as endings with no known reason.

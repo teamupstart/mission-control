@@ -1548,3 +1548,20 @@ test('an already aborted check acquires no worktree and never reaches platform l
   assert.deepEqual(f.pool.calls, []);
   assert.deepEqual(liveRows(), []);
 });
+
+test("a check that crosses the live deadline during lease preparation releases its tree without spawning", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const f = fixture();
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const acquire = f.leases.acquireForAttempt.bind(f.leases);
+  t.mock.method(f.leases, "acquireForAttempt", async (...args: Parameters<typeof acquire>) => {
+    const path = await acquire(...args);
+    admitting = false;
+    return path;
+  });
+  const { ref, result } = run(f, { command: [process.execPath, "-e", "throw new Error('must not run')"] });
+  await assert.rejects(result, LiveRunDraining);
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+  assert.deepEqual(f.pool.trees.filter(tree => tree.state === "leased"), []);
+});

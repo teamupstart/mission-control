@@ -34,7 +34,7 @@ test("a version 53 database gains an empty terminal warning store and retains it
   } finally { db.close(); }
 });
 
-test("a version 71 terminal warning retains its missing names and starts without unread names", async () => {
+test("a version 72 terminal warning retains its missing names and starts without unread names", async () => {
   const { upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
   const db = new DatabaseSync(":memory:");
   try {
@@ -42,7 +42,7 @@ test("a version 71 terminal warning retains its missing names and starts without
       launch_home TEXT PRIMARY KEY, directory_id TEXT NOT NULL, session_id TEXT UNIQUE, missing_names TEXT NOT NULL
     );
     INSERT INTO terminal_launch_warnings VALUES ('/fixture', '1:2', 'proc:fixture', '["MISSING"]');
-    PRAGMA user_version = 71;`);
+    PRAGMA user_version = 72;`);
     upgradeDatabaseToCurrentSchema(db);
     const warning = db.prepare("SELECT missing_names, unread_names FROM terminal_launch_warnings").get();
     assert.equal(warning?.missing_names, '["MISSING"]');

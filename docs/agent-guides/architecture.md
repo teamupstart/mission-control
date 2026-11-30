@@ -648,7 +648,15 @@ The GitHub Inspector stays in the daemon so it is present in packaged Electron b
 
 The GitHub Inspector comment marker `mission-inspector:v1` is append-only because it already exists on GitHub. Parse a future version alongside it rather than replacing it.
 
-The GitHub Inspector's poll is also the only place a PR's remote state is READ. Its tick writes what it saw - `observed_head_sha`, `observed_state`, `head_ref_name` - onto the adoption ledger beside `head_sha`, which records only what the last completed review was about. That split matters: "has the branch reached the pull request yet" is a question the review head cannot answer, and it is the question a `pull_request` session action must answer before downstream stages read fresh evidence. Anything else that needs a PR's remote state reads those columns; adding a second poller would double the API cost of every open PR to answer a question this one already answers.
+The GitHub Inspector owns recurring PR observation. Its tick writes `observed_head_sha`,
+`observed_state` and `head_ref_name` onto the adoption ledger beside `head_sha`, which records
+the last completed review. The `pull_request` session action uses the observed columns to check
+whether the branch reached the PR before downstream stages read fresh evidence.
+
+The review allowance recovery preview does a narrow, read-only GitHub ref check when an
+operator requests a grant. The transaction records the receipt and releases any backoff
+earned by the cap. The regular sweep still owns PR observations and completed reviews. Before
+applying a recovered review, it confirms GitHub still reports the head and base it reviewed.
 
 
 ### CodeRabbit observation and delivery

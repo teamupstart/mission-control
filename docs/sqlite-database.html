@@ -426,7 +426,7 @@
       <header class="hero">
         <p class="eyebrow">Mission Control / operator reference / 2026-08-16</p>
         <h1>A field guide to <code>harness.db</code></h1>
-        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 145 cataloged application tables owns.</p>
+        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 146 cataloged application tables owns.</p>
         <div class="launch" aria-label="Database shell command">
           <code>make db</code>
           <span>read-only shell</span>
@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>145</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>146</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -663,10 +663,11 @@ LIMIT 20;
             </details>
 
             <details class="family">
-              <summary><strong>Inspector</strong><span>2 tables</span></summary>
+              <summary><strong>Inspector</strong><span>3 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>inspector_prs</code><p>The pull requests Mission Control is allowed to inspect, plus last reviewed head, last observed remote state, retry state, merge posture, and adoption provenance.</p></div>
                 <div class="table-row"><code>inspector_comments</code><p>One deduplicated finding per pull request fingerprint, with path, line, title, scrubbed body, severity, round, reply state, and status.</p></div>
+                <div class="table-row"><code>inspector_review_grants</code><p>One recovery receipt per exhausted pull request, recording the operator's request ID, expected head, additional review count, reason, and grant time.</p></div>
               </div>
             </details>
 

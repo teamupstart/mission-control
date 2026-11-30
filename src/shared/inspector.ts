@@ -12,6 +12,8 @@ import type { ThinkingLevel } from "./types.ts";
 const INSPECTOR_MAX_ROUNDS = 100;
 const INSPECTOR_MAX_COMMENTS_PER_ROUND = 20;
 
+export const INSPECTOR_MAX_EXTRA_REVIEWS = 10;
+
 export const INSPECTOR_LIMITS = {
   maxRounds: INSPECTOR_MAX_ROUNDS,
   maxCommentsPerRound: INSPECTOR_MAX_COMMENTS_PER_ROUND,

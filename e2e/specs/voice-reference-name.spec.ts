@@ -42,6 +42,18 @@ const setFlag = (daemon: DaemonHandle, id: string, enabled: boolean) =>
 
 const referenceNameOf = (scope: Locator) => scope.getByRole("textbox", { name: "Reference name", exact: true });
 
+test("Bug Fix Inspector ships with Bugfix as its reference name", async ({ dashboard: page, daemon }) => {
+  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice", "bug-fix-inspector"]) {
+    await setFlag(daemon, id, true);
+  }
+  await page.goto(`${daemon.baseURL}/#/residents/builtin%3Abug-fix-inspector`);
+  const editor = page.getByRole("region", { name: "Resident profile Bug Fix Inspector" });
+  const identity = editor.getByRole("region", { name: "Identity", exact: true });
+  await expect(identity.getByLabel("Name", { exact: true })).toHaveValue("Bug Fix Inspector");
+  await expect(referenceNameOf(identity)).toHaveValue("Bugfix");
+  await shoot(identity, "bug-fix-inspector-reference-name");
+});
+
 test("a reference name set on a resident's profile is checked as it is typed, survives a restart, and the roster says it", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1500, height: 1100 });

@@ -1,10 +1,14 @@
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Registry } from "../src/server/registry.ts";
 import type { InspectorComment } from "../src/shared/types.ts";
+import type { GrantInspectorReviews } from "../src/shared/protocol.ts";
+import type { InspectorStartOptions } from "../src/server/inspector/worker.ts";
+import type { RouteDeps } from "../src/server/routes.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Drive the real Inspector loop through fake `gh` and Claude binaries. Environment
@@ -33,7 +37,7 @@ writeFileSync(
   `#!/usr/bin/env node
 const chunks = [];
 process.stdin.on("data", (c) => chunks.push(c));
-process.stdin.on("end", () => {
+process.stdin.on("end", async () => {
   const prompt = Buffer.concat(chunks).toString("utf8");
   if (prompt.includes('"resolved": true | false')) {
     const answer = {
@@ -47,6 +51,17 @@ process.stdin.on("end", () => {
   const countPath = process.env.FAKE_REVIEW_COUNT_PATH;
   const count = Number(fs.readFileSync(countPath, "utf8")) + 1;
   fs.writeFileSync(countPath, String(count));
+  const releasePath = process.env.FAKE_RELEASE_REVIEW_PATH;
+  while (releasePath && !fs.existsSync(releasePath)) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  if (process.env.FAKE_MOVE_DURING_REVIEW) {
+    const statePath = process.env.FAKE_GITHUB_STATE;
+    const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    Object.assign(state, JSON.parse(process.env.FAKE_MOVE_DURING_REVIEW));
+    fs.writeFileSync(statePath + ".move", JSON.stringify(state));
+    fs.renameSync(statePath + ".move", statePath);
+  }
   const verdict = {
     summary: "Nothing else to flag.",
     findings: count === 1 ? JSON.parse(process.env.FAKE_FIRST_FINDINGS || "[]") : [],
@@ -80,6 +95,7 @@ const save = (state) => {
 };
 
 if (args[0] === "api" && args[1] === "user") {
+  if (load().unknownLogin) process.exit(1);
   process.stdout.write("operator\\n");
 } else if (args.includes("graphql")) {
   const query = args.find((arg) => arg.startsWith("query=")) || "";
@@ -95,10 +111,17 @@ if (args[0] === "api" && args[1] === "user") {
     state.threadResolved = true;
     state.actions.push("resolved thread T_1");
     save(state);
+    const releasePath = process.env.FAKE_RELEASE_RESOLUTION_PATH;
+    if (releasePath) {
+      const pause = new Int32Array(new SharedArrayBuffer(4));
+      while (!fs.existsSync(releasePath)) Atomics.wait(pause, 0, 0, 10);
+    }
     process.stdout.write(JSON.stringify({ data: { resolveReviewThread: { thread: { isResolved: true } } } }));
   } else {
-    state.sweeps += 1;
-    save(state);
+    if (query.includes("reviewThreads")) {
+      state.sweeps += 1;
+      save(state);
+    } else if (state.unknownRefs) process.exit(1);
     const threads = state.threadBody ? [{
       id: "T_1",
       isResolved: state.threadResolved,
@@ -109,10 +132,11 @@ if (args[0] === "api" && args[1] === "user") {
       data: {
         repository: {
           pullRequest: {
-            state: "OPEN",
+            state: state.prState,
             headRefOid: state.headSha,
             headRefName: "feature",
-            baseRefName: "main",
+            baseRefName: state.baseRefName,
+            baseRefOid: state.baseSha,
             repository: { defaultBranchRef: { name: "main" } },
             isDraft: false,
             title: "Inspector finding resolution",
@@ -151,7 +175,10 @@ if (args[0] === "api" && args[1] === "user") {
     state.posts.push(payload);
     state.reviews.push({ body: payload.body, author: { login: "operator" }, commit: { oid: payload.commit_id } });
     state.actions.push("accepted review for " + payload.commit_id);
+    const lostResponse = state.loseReviewResponse;
+    state.loseReviewResponse = false;
     save(state);
+    if (lostResponse) process.exit(1);
     process.stdout.write("{}");
   });
 } else if (args.some((a) => /\\/merge$/.test(a))) {
@@ -180,13 +207,18 @@ if (args[0] === "api" && args[1] === "user") {
 chmodSync(ghPath, 0o755);
 
 const {
+  closeDb,
   openDb,
   getInspectorPr,
   loadInspectorComments,
   resolveInspectorFindings,
   updateInspectorPr,
   upsertInspectorComment,
+  upgradeDatabaseToCurrentSchema,
 } = await import("../src/server/db.ts");
+const { applyFeatureFlagIntent, reloadFeatureFlags } = await import("../src/server/feature-flags/index.ts");
+const { INSPECTOR_REVIEW_RECOVERY_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { buildApp } = await import("../src/server/routes.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
 const { adoptPr, startInspector } = await import("../src/server/inspector/worker.ts");
@@ -204,6 +236,12 @@ interface FakeComment {
 
 interface FakeGithubState {
   headSha: string;
+  prState: "OPEN" | "CLOSED" | "MERGED";
+  baseRefName: string;
+  baseSha: string;
+  unknownLogin?: boolean;
+  unknownRefs?: boolean;
+  loseReviewResponse?: boolean;
   threadBody: string | null;
   threadComments: FakeComment[];
   threadResolved: boolean;
@@ -219,6 +257,9 @@ interface FakeGithubState {
 function writeGithubState(state: Partial<FakeGithubState>): void {
   const full: FakeGithubState = {
     headSha: "head-fixed",
+    prState: "OPEN",
+    baseRefName: "main",
+    baseSha: "a".repeat(40),
     threadBody: null,
     threadComments: [],
     threadResolved: false,
@@ -242,10 +283,11 @@ function readGithubState(): FakeGithubState {
 }
 
 let stopAtSweepEnd: (() => void) | null = null;
-function registryStub(): Registry {
+function registryStub(inspectionUpdated?: Registry["inspectionUpdated"]): Registry {
   return {
     onPrOpened: () => () => {},
     onPipelineRun: () => () => {},
+    inspectionUpdated,
     refreshInspections: () => { stopAtSweepEnd?.(); },
     snapshot: () => ({ sessions: [] }),
   } as unknown as Registry;
@@ -278,12 +320,12 @@ async function stopAndSettle(stop: () => void): Promise<void> {
   });
 }
 
-async function runOneSweep(): Promise<void> {
+async function runOneSweep(options?: InspectorStartOptions, inspectionUpdated?: Registry["inspectionUpdated"]): Promise<void> {
   let stop = () => {};
   const finished = new Promise<void>((resolve) => {
     stopAtSweepEnd = () => { stop(); stopAtSweepEnd = null; resolve(); };
   });
-  stop = startInspector(registryStub());
+  stop = startInspector(registryStub(inspectionUpdated), options);
   await finished;
 }
 
@@ -343,12 +385,14 @@ function armConsent(): void {
 }
 
 beforeEach(() => {
-  openDb().exec("DELETE FROM inspector_prs; DELETE FROM inspector_comments; DELETE FROM app_config");
+  openDb().exec("DELETE FROM inspector_review_grants; DELETE FROM inspector_prs; DELETE FROM inspector_comments; DELETE FROM app_config");
+  reloadFeatureFlags();
   resetAuthenticatedLogin();
   delete process.env.FAKE_RESOLVED;
   delete process.env.FAKE_REPLY;
   delete process.env.FAKE_FIRST_FINDINGS;
   delete process.env.FAKE_EMPTY_DIFF;
+  delete process.env.FAKE_MOVE_DURING_REVIEW;
   writeFileSync(reviewCountPath, "0");
 });
 
@@ -394,6 +438,374 @@ test("an incomplete same-commit review still respects the review-round limit", a
   assert.equal(readFileSync(reviewCountPath, "utf8"), "0");
   assert.equal(readGithubState().posts.length, 0);
   assert.equal(readGithubState().merged, false, "incomplete provenance cannot ship before recovery");
+});
+
+const recoveryPath = "/api/inspector/review-allowance";
+const operatorHeaders = { host: "127.0.0.1:7317", "content-type": "application/json" };
+const recoveryApp = buildApp({ registry: registryStub(), reviews: {}, tasks: {}, queues: {} } as RouteDeps);
+const headA = "1".repeat(40);
+const headB = "2".repeat(40);
+const headC = "3".repeat(40);
+const headD = "4".repeat(40);
+
+function requestFor(prKey: string, expectedHeadSha = headA): GrantInspectorReviews {
+  return { prKey, expectedHeadSha, requestId: randomUUID(), additionalReviews: 2, reason: "Review the repair" };
+}
+
+async function grantReviews(body: GrantInspectorReviews, headers: Record<string, string> = {}): Promise<Response> {
+  return recoveryApp.request(recoveryPath, { method: "POST", headers: { ...operatorHeaders, ...headers }, body: JSON.stringify(body) });
+}
+
+async function allowance(prKey: string) {
+  const res = await recoveryApp.request(`${recoveryPath}?pr=${encodeURIComponent(prKey)}`, { headers: operatorHeaders });
+  assert.equal(res.status, 200);
+  return res.json() as Promise<NonNullable<ReturnType<typeof import("../src/server/inspector/review-allowance.ts").inspectorReviewAllowance>>>;
+}
+
+function enableRecovery(enabled = true): void {
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID, enabled }).ok);
+}
+
+function seedExhausted(key: string): void {
+  updateInspectorPr(key, { round: 100, headSha: "prior-head", reviewPosture: "live", reviewComplete: true }, Date.now());
+}
+
+test("the real worker stops at 100, spends only the granted reviews on fresh heads, then stops at 102", async () => {
+  writeGithubState({ headSha: headA });
+  armConsent();
+  enableRecovery();
+  const options: InspectorStartOptions = { workflowGate: () => "spent" };
+  const key = adopt(610);
+  const other = adopt(611);
+  seedExhausted(other);
+  updateInspectorPr(key, { round: 99, headSha: "prior-head", reviewPosture: "live" }, Date.now());
+  const db = openDb();
+  db.exec("DROP TABLE inspector_review_grants; PRAGMA user_version = 71");
+  upgradeDatabaseToCurrentSchema(db);
+  assert.equal((await allowance(key)).completedReviews, 99, "upgrading legacy state preserves its cumulative count");
+  assert.equal((await grantReviews(requestFor(key))).status, 409);
+  await runOneSweep(options);
+  assert.equal(getInspectorPr(key)?.round, 100);
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, headA);
+  assert.equal(readFileSync(reviewCountPath, "utf8"), "1");
+
+  writeGithubState({ ...readGithubState(), headSha: headB });
+  await runOneSweep(options);
+  assert.equal(getInspectorPr(key)?.observedHeadSha, headB);
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, headA);
+  assert.match(getInspectorPr(key)?.lastError ?? "", /stopped after 100 rounds/);
+  assert.equal(readFileSync(reviewCountPath, "utf8"), "1");
+  assert.equal(readGithubState().posts.length, 1);
+  assert.equal((await allowance(key)).exhausted, true);
+
+  const input = requestFor(key, headB);
+  // Lose the first response and retry concurrently. The only winner owns the same durable receipt.
+  const before = getInspectorPr(key);
+  const [first, second] = await Promise.all([grantReviews(input), grantReviews(input)]);
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  const receipts = [await first.json(), await second.json()];
+  assert.deepEqual(receipts.map(r => r.idempotent).sort(), [false, true]);
+  assert.deepEqual(receipts[0].grant, receipts[1].grant);
+  assert.equal(receipts[0].grant.grantedBy, "operator");
+  assert.equal(getInspectorPr(key)?.headSha, before?.headSha);
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, before?.cleanReviewHeadSha);
+  assert.equal(getInspectorPr(key)?.mergeBlock, before?.mergeBlock);
+  assert.equal((await allowance(key)).remainingReviews, 2);
+  assert.equal((await allowance(other)).limit, 100);
+  assert.equal(readFileSync(reviewCountPath, "utf8"), "1", "a grant never runs the worker");
+  assert.equal((await grantReviews({ ...input, additionalReviews: 1 })).status, 409);
+  assert.equal((await grantReviews({ ...input, prKey: other })).status, 409);
+
+  closeDb();
+  assert.deepEqual((await allowance(key)).grant, receipts[0].grant);
+  writeGithubState({ ...readGithubState(), headSha: headC });
+  let duringSweep: Promise<Response> | undefined;
+  await runOneSweep(options, (prKey, observed) => {
+    if (prKey === key && observed === headC) duringSweep ??= grantReviews(input);
+  });
+  assert.ok(duringSweep);
+  assert.deepEqual(await (await duringSweep).json(), { grant: receipts[0].grant, idempotent: true });
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, headC);
+  assert.equal(getInspectorPr(key)?.round, 101);
+  assert.equal((await allowance(key)).remainingReviews, 1);
+  assert.equal((await grantReviews(requestFor(key, headC))).status, 409);
+
+  await runOneSweep(options);
+  assert.equal(getInspectorPr(key)?.mergeBlock, "workflow-gate-spent");
+  assert.equal(getInspectorPr(key)?.round, 101, "the same completed head does not use another slot");
+  assert.equal(readGithubState().merged, false);
+  writeGithubState({ ...readGithubState(), headSha: headD, loseReviewResponse: true });
+  await runOneSweep(options);
+  assert.equal(getInspectorPr(key)?.round, 102);
+  assert.equal((await allowance(key)).remainingReviews, 0);
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, null, "GitHub's lost response is still unconfirmed");
+  assert.ok(getInspectorPr(key)?.nextAttemptAt);
+  // Make the pending retry due in the fixture. The real worker must reconcile the marker.
+  updateInspectorPr(key, { nextAttemptAt: null }, Date.now());
+  await runOneSweep(options);
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, headD);
+  assert.equal(getInspectorPr(key)?.round, 102);
+
+  const nextHead = "5".repeat(40);
+  writeGithubState({ ...readGithubState(), headSha: nextHead });
+  await runOneSweep(options);
+  assert.equal(getInspectorPr(key)?.observedHeadSha, nextHead);
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, headD);
+  assert.match(getInspectorPr(key)?.lastError ?? "", /stopped after 102 rounds/);
+  assert.equal(getInspectorPr(other)?.round, 100);
+  assert.equal(getInspectorPr(other)?.cleanReviewHeadSha, null);
+  assert.equal(readFileSync(reviewCountPath, "utf8"), "3");
+  assert.deepEqual(readGithubState().posts.map(post => post.commit_id), [headA, headC, headD]);
+  assert.match(readGithubState().posts[2]!.body, /round 102/i);
+  assert.equal(readGithubState().merged, false);
+  assert.equal((await grantReviews(requestFor(key, nextHead))).status, 409);
+});
+
+test("the operator route refuses invalid, unauthorized, unconsented and stale grants without mutation", async () => {
+  writeGithubState({ headSha: headA });
+  armConsent();
+  const key = adopt(612);
+  seedExhausted(key);
+  const input = requestFor(key);
+  const before = getInspectorPr(key);
+  assert.equal((await grantReviews(input)).status, 404, "the opt-in preview is off by default");
+  enableRecovery();
+  for (const additionalReviews of [-1, 0, 1.5, 11]) {
+    assert.equal((await grantReviews({ ...input, additionalReviews })).status, 400);
+  }
+  assert.equal((await grantReviews({ ...input, prKey: "mission/control#999" })).status, 404);
+  assert.equal((await grantReviews({ ...input, expectedHeadSha: headB })).status, 409);
+  for (const [header, value] of [
+    ["x-harness-token", "machine-token"], ["x-mission-operation-actor", "agent"],
+    ["origin", "https://foreign.example"], ["host", "foreign.example"], ["content-type", "text/plain"],
+  ] as const) {
+    assert.equal((await grantReviews(input, { [header]: value })).status, 403);
+  }
+  for (const cfg of [{ enabled: false }, { enabled: true, mode: "dry-run" as const }, { mode: "live" as const, repoAllowlist: [] }]) {
+    setInspectorConfig(cfg);
+    assert.equal((await grantReviews(input)).status, 409);
+  }
+  armConsent();
+  writeGithubState({ headSha: headA, unknownRefs: true });
+  assert.equal((await grantReviews(input)).status, 502);
+  for (const prState of ["CLOSED", "MERGED"] as const) {
+    writeGithubState({ headSha: headA, prState });
+    assert.equal((await grantReviews(input)).status, 409);
+  }
+  resetAuthenticatedLogin();
+  writeGithubState({ headSha: headA, unknownLogin: true });
+  assert.equal((await grantReviews(input)).status, 502);
+  assert.equal((await allowance(key)).grant, null);
+  assert.deepEqual(getInspectorPr(key), before);
+  assert.equal(readFileSync(reviewCountPath, "utf8"), "0");
+  assert.deepEqual(readGithubState().posts, []);
+  writeGithubState({ headSha: headA, prState: "CLOSED" });
+  await runOneSweep();
+  assert.equal(getInspectorPr(key)?.state, "closed");
+  assert.equal((await grantReviews(input)).status, 409, "the worker-retired row stays closed");
+});
+
+test("a granted slot waits for live consent and survives head or base movement during the real review", async () => {
+  writeGithubState({ headSha: headA });
+  armConsent();
+  enableRecovery();
+  const key = adopt(613);
+  seedReviewedPr(key, "dc436b4e2f", { round: 97, replies: 2 });
+  seedExhausted(key);
+  const findings = loadInspectorComments(key);
+  const input = { ...requestFor(key), additionalReviews: 1 };
+  assert.equal((await grantReviews(input)).status, 200);
+  assert.deepEqual(loadInspectorComments(key), findings);
+  enableRecovery(false);
+  await runOneSweep();
+  enableRecovery();
+  setInspectorConfig({ mode: "dry-run" });
+  await runOneSweep();
+  assert.equal(readFileSync(reviewCountPath, "utf8"), "0");
+  assert.equal(getInspectorPr(key)?.round, 100);
+
+  armConsent();
+  for (const move of [{ headSha: headB }, { baseSha: "b".repeat(40) }]) {
+    process.env.FAKE_MOVE_DURING_REVIEW = JSON.stringify(move);
+    await runOneSweep();
+    assert.equal(getInspectorPr(key)?.round, 100);
+    assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, null);
+    assert.deepEqual(loadInspectorComments(key), findings);
+  }
+  delete process.env.FAKE_MOVE_DURING_REVIEW;
+  await runOneSweep();
+  assert.equal(readFileSync(reviewCountPath, "utf8"), "3");
+  assert.equal(getInspectorPr(key)?.headSha, headB);
+  assert.equal(getInspectorPr(key)?.reviewedBaseSha, "b".repeat(40));
+  assert.equal(getInspectorPr(key)?.round, 101);
+  assert.deepEqual(loadInspectorComments(key), findings, "an empty verdict does not adjudicate the earlier finding");
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, null);
+  assert.deepEqual(readGithubState().posts, []);
+});
+
+test("the real worker discards a recovered verdict when Live consent is withdrawn during the model call", async () => {
+  writeGithubState({ headSha: headA });
+  armConsent();
+  enableRecovery();
+  const key = adopt(615);
+  seedExhausted(key);
+  assert.equal((await grantReviews({ ...requestFor(key), additionalReviews: 1 })).status, 200);
+  const releasePath = join(temp, "release-consent-review");
+  process.env.FAKE_RELEASE_REVIEW_PATH = releasePath;
+  const sweep = runOneSweep();
+  try {
+    await waitFor("the recovered review model call to start", () => readFileSync(reviewCountPath, "utf8") === "1");
+    setInspectorConfig({ mode: "dry-run" });
+  } finally {
+    writeFileSync(releasePath, "");
+    delete process.env.FAKE_RELEASE_REVIEW_PATH;
+    await sweep;
+  }
+  assert.equal(getInspectorPr(key)?.observedHeadSha, headA);
+  assert.equal(getInspectorPr(key)?.headSha, "prior-head");
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, null);
+  assert.equal((await allowance(key)).remainingReviews, 1);
+  assert.deepEqual(loadInspectorComments(key), []);
+  assert.deepEqual(readGithubState().posts, []);
+});
+
+test("the real worker abandons a recovered review when Live consent is withdrawn during thread resolution", async () => {
+  const fingerprint = "dc436b4e2f";
+  const marker = formatMarker({ id: "finding-1", fingerprint, round: 4 });
+  writeGithubState({
+    headSha: headA, threadBody: marker,
+    threadComments: [{ databaseId: 101, body: marker, createdAt: "2026-07-23T12:00:00Z", author: { login: "operator" } }],
+  });
+  armConsent();
+  enableRecovery();
+  const key = adopt(619);
+  seedReviewedPr(key, fingerprint);
+  seedExhausted(key);
+  assert.equal((await grantReviews({ ...requestFor(key), additionalReviews: 1 })).status, 200);
+  process.env.FAKE_RESOLVED = JSON.stringify([fingerprint]);
+  process.env.FAKE_FIRST_FINDINGS = JSON.stringify([
+    { path: "src/example.ts", line: 1, title: "New finding", body: "Needs attention", severity: "major" },
+  ]);
+  const releasePath = join(temp, "release-consent-resolution");
+  process.env.FAKE_RELEASE_RESOLUTION_PATH = releasePath;
+  const sweep = runOneSweep();
+  try {
+    await waitFor("GitHub to accept the resolution while its reply is held", () => readGithubState().threadResolved);
+    assert.equal(loadInspectorComments(key)[0]?.resolutionPending, true);
+    setInspectorConfig({ mode: "dry-run" });
+  } finally {
+    writeFileSync(releasePath, "");
+    delete process.env.FAKE_RELEASE_RESOLUTION_PATH;
+    await sweep;
+  }
+
+  assert.deepEqual(readGithubState().posts, [], "the new finding must not be sent to GitHub");
+  assert.deepEqual(readGithubState().actions, ["resolved thread T_1"]);
+  assert.deepEqual(loadInspectorComments(key).map(row => [row.fingerprint, row.status, row.resolutionPending ?? false]),
+    [[fingerprint, "resolved", false]]);
+  assert.equal(getInspectorPr(key)?.headSha, "prior-head");
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, null);
+  assert.equal((await allowance(key)).completedReviews, 100);
+  assert.equal((await allowance(key)).remainingReviews, 1);
+});
+
+test("the real worker reports a post-model GitHub ref lookup failure and preserves the recovery slot", async () => {
+  writeGithubState({ headSha: headA });
+  armConsent();
+  enableRecovery();
+  const key = adopt(616);
+  seedExhausted(key);
+  assert.equal((await grantReviews({ ...requestFor(key), additionalReviews: 1 })).status, 200);
+  // The fake model makes only the lightweight ref query fail as it returns its verdict.
+  process.env.FAKE_MOVE_DURING_REVIEW = JSON.stringify({ unknownRefs: true });
+  await runOneSweep();
+  const pr = getInspectorPr(key);
+  assert.ok(pr);
+  assert.equal(readFileSync(reviewCountPath, "utf8"), "1");
+  assert.equal(pr.observedHeadSha, headA);
+  assert.equal(pr.lastError, "could not confirm the recovery review's current head and base");
+  assert.ok((pr.nextAttemptAt ?? 0) > pr.updatedAt);
+  assert.equal(pr.headSha, "prior-head");
+  assert.equal(pr.cleanReviewHeadSha, null);
+  assert.equal((await allowance(key)).remainingReviews, 1);
+  assert.deepEqual(readGithubState().posts, []);
+});
+
+test("the maximum grant permits exactly ten more completed reviews and the real worker stops at 110", async () => {
+  writeGithubState({ headSha: headA });
+  armConsent();
+  setShippingConfig({ autoMerge: false });
+  enableRecovery();
+  const key = adopt(617);
+  seedExhausted(key);
+  assert.equal((await grantReviews({ ...requestFor(key), additionalReviews: 10 })).status, 200);
+  const granted = await allowance(key);
+  assert.equal(granted.limit, 110);
+  assert.equal(granted.remainingReviews, 10);
+
+  const reviewedHeads = Array.from({ length: 10 }, (_, index) => (index + 1).toString(16).padStart(40, "0"));
+  for (const [index, headSha] of reviewedHeads.entries()) {
+    writeGithubState({ ...readGithubState(), headSha });
+    await runOneSweep();
+    assert.equal(getInspectorPr(key)?.round, 101 + index);
+    assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, headSha);
+  }
+
+  writeGithubState({ ...readGithubState(), headSha: headB });
+  await runOneSweep();
+  const stopped = await allowance(key);
+  assert.equal(stopped.observedHeadSha, headB);
+  assert.equal(stopped.completedReviews, 110);
+  assert.equal(stopped.remainingReviews, 0);
+  assert.equal(stopped.exhausted, true);
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, reviewedHeads.at(-1));
+  assert.equal(getInspectorPr(key)?.lastError, "stopped after 110 rounds");
+  assert.equal(readFileSync(reviewCountPath, "utf8"), "10");
+  assert.deepEqual(readGithubState().posts.map(post => post.commit_id), reviewedHeads);
+});
+
+test("the real worker discards a recovered verdict when the PR closes during the model call", async () => {
+  writeGithubState({ headSha: headA });
+  armConsent();
+  enableRecovery();
+  const key = adopt(618);
+  seedExhausted(key);
+  assert.equal((await grantReviews({ ...requestFor(key), additionalReviews: 1 })).status, 200);
+  // The fake model closes the PR before handing its verdict back to the worker.
+  process.env.FAKE_MOVE_DURING_REVIEW = JSON.stringify({ prState: "CLOSED" });
+  await runOneSweep();
+  assert.equal(readGithubState().prState, "CLOSED");
+  assert.equal(readFileSync(reviewCountPath, "utf8"), "1");
+  assert.equal(getInspectorPr(key)?.observedState, "OPEN", "the sweep started while the PR was still open");
+  assert.equal(getInspectorPr(key)?.headSha, "prior-head");
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, null);
+  assert.equal((await allowance(key)).remainingReviews, 1);
+  assert.deepEqual(readGithubState().posts, []);
+});
+
+test("competing grant IDs commit one receipt and the real worker retires a closed PR with unused reviews", async () => {
+  writeGithubState({ headSha: headA });
+  armConsent();
+  enableRecovery();
+  const key = adopt(614);
+  seedExhausted(key);
+  const retryAt = Date.now() + 300_000;
+  updateInspectorPr(key, { lastError: "temporary GitHub failure", nextAttemptAt: retryAt }, Date.now());
+  const requests = [requestFor(key), { ...requestFor(key), additionalReviews: 10 }];
+  const results = await Promise.all(requests.map(input => grantReviews(input)));
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
+  const winner = requests[results.findIndex(result => result.ok)]!;
+  assert.equal(getInspectorPr(key)?.nextAttemptAt, retryAt, "a grant preserves backoff unrelated to the cap");
+  assert.equal((await allowance(key)).remainingReviews, winner.additionalReviews);
+
+  writeGithubState({ headSha: headA, prState: "CLOSED" });
+  await runOneSweep();
+  assert.equal(getInspectorPr(key)?.state, "closed");
+  assert.equal(getInspectorPr(key)?.round, 100);
+  assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, null);
+  assert.equal(readFileSync(reviewCountPath, "utf8"), "0");
+  assert.equal((await grantReviews(winner)).status, 200, "the receipt can be recovered after the PR closes");
 });
 
 test("an unreviewable live diff reports a bounded recovery wait instead of pending clean publication", async () => {

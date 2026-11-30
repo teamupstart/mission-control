@@ -150,7 +150,7 @@ import { DatabaseBackupService } from "./database-backups/service.ts";
 import { startDatabaseBackupLoop } from "./database-backups/loop.ts";
 import { StorageHealthService } from "./storage-health.ts";
 import { getStorageAlertState, getStorageLimitsConfig, setStorageAlertState } from "./storage-limits.ts";
-import { remeasureGrowthFor, StorageUsageMonitor } from "./storage-usage.ts";
+import { StorageUsageMonitor } from "./storage-usage.ts";
 import { idleCacheSelection } from "./storage-pools.ts";
 import { initializeExecutableEnvironment } from "./executables/locator.ts";
 import {
@@ -591,9 +591,6 @@ let stopShaperSignIns = async () => {};
 const storageUsage: StorageUsageMonitor = new StorageUsageMonitor({
   root: STATE_DIR,
   onChange: () => storageHealth.recompute(),
-  // While a storage limit is set, losing as much free space as is left before the next threshold
-  // (at most a GiB) starts an early walk, so the limit warning does not wait for the six-hourly one.
-  remeasureGrowthBytes: (measured) => remeasureGrowthFor(getStorageLimitsConfig(), measured),
   // The floor is judged on every free-space check, not only once the reading moves 64 MiB.
   volumeThresholds: () => {
     const floor = getStorageLimitsConfig().freeFloorBytes;
@@ -1047,11 +1044,13 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   stopDatabaseBackups = startDatabaseBackupLoop(databaseBackups);
   // After the shaping events are wired at module load. With either flag off it reads nothing.
   stopShaperSignIns = startShaperSignIns();
-  // The first walk waits out startup's own disk work; then one every six hours, and the free
-  // space every minute, which is cheap and is what a low-space warning needs to be timely.
+  // The first walk waits out startup's own disk work; then one every two hours, and never
+  // sooner on its own: a walk saturates the disk for minutes, so lost free space (which swap
+  // and every other program on the volume also cause) no longer starts one. The free space is
+  // read every minute, which is cheap and is what a low-space warning needs to be timely.
   stopStorageUsage = storageUsage.start({
     firstMeasureMs: 2 * 60 * 1_000,
-    measureEveryMs: 6 * 60 * 60 * 1_000,
+    measureEveryMs: 2 * 60 * 60 * 1_000,
     volumeEveryMs: 60 * 1_000,
   });
   // Adopt every review the store still believes is running, so a daemon restart RESUMES a

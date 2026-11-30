@@ -57,17 +57,13 @@ take minutes. A state directory reached through a symlink is resolved first, so 
 what the link points at; symlinks inside it are never followed. When a walk finishes, the backup
 folder is summed again on the spot, so a copy captured while the walk was elsewhere is counted
 in the measurement it publishes. The daemon runs one `du -k -x -d 3` walk in a child process two minutes after it
-starts and every six hours after that, and **Measure now** runs one on request. While a storage
-limit is set, the free-space check also watches for growth: once the volume has lost as much free
-space, since the last walk began, as was left between the measured total and the next threshold
-(the warning, then the limit itself), and never more than a GiB, the walk runs again then, at most
-once every 15 minutes. A quarter-GiB limit is therefore re-checked after the few MiB that can cross
-it, and the limit warning does not wait for the six-hourly walk. Lost free space is net of every
-program on the volume, so the state directory can grow while something else frees as much; for
-that, while a limit is set the walk also runs on age alone, at least hourly and every 15 minutes
-once the measured total is within a GiB of its next threshold. Growth on this volume always shows up as
-lost free space first; space other programs take can trigger an early walk too, which the 15-minute
-spacing bounds. The page shows
+starts and every two hours after that, and **Measure now** runs one on request. Nothing else starts
+a walk: not lost free space, which swap and every other program on the volume also cause, and not
+the age of the last measurement. A walk is millions of metadata reads, so it runs at the lowest
+priority the platform offers: under the macOS `background` QoS clamp (`taskpolicy -c background`),
+which throttles its disk I/O, or in the Linux idle I/O class (`ionice -c 3`). Where neither launcher
+is installed it runs as plain `du`. Between walks the measured total can trail the state directory
+by up to two hours, and so can the storage limit warning, which is judged against it. The page shows
 when the last measurement finished and how long it took, and keeps showing it while the next one
 runs. A walk that cannot read some entries reports that its sizes may be low; one that fails
 keeps the last good measurement. The backups category always reflects the copies the backup

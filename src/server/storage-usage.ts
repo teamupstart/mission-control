@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import {
@@ -8,7 +8,6 @@ import {
   type StorageUsage,
   type StorageVolume,
 } from "@shared/storage-health.ts";
-import { storageWarnAtBytes, type StorageLimitsConfig } from "@shared/storage-limits.ts";
 import { run, type RunResult } from "./util/exec.ts";
 
 /**
@@ -44,43 +43,6 @@ const SETTLED_AT_FINISH = ["backups/database"];
  * is always taken at once, however small the move, so the floor is judged on every check.
  */
 const VOLUME_STEP_BYTES = 64 * 1024 * 1024;
-
-/**
- * Between scheduled walks, a storage limit is judged against the last measured total, and the
- * state directory can grow by gigabytes in that time. Growth on this volume always shows up as
- * lost free space first, which the minute-by-minute check already reads for free. So once the
- * volume has lost enough since the last walk began to carry the total across the next threshold,
- * the walk runs again then instead of hours later. This is the most that "enough" ever is.
- */
-const REMEASURE_GROWTH_BYTES = 1024 ** 3;
-
-/** The soonest a growth-triggered walk may follow the last one, which bounds its disk cost. */
-const REMEASURE_MIN_INTERVAL_MS = 15 * 60 * 1_000;
-
-/**
- * Lost free space is net of every program on the volume: the state directory can grow while
- * something else frees as much, and the volume never shows it. So while a storage limit is set
- * the walk also runs on age alone: at least this often, and every `REMEASURE_MIN_INTERVAL_MS`
- * while the measured total is within a GiB of its next threshold. A growth past the warning
- * therefore surfaces within the hour, and within a quarter of it once close, whatever the
- * volume's free space did. Without a limit, the six-hourly walk is the only one.
- */
-const LIMIT_SET_MAX_AGE_MS = 60 * 60 * 1_000;
-
-/**
- * How much growth since the last walk can carry `measuredTotalBytes` across the next storage
- * threshold, capped at 1 GiB; null without a storage limit. The thresholds are the warning, then
- * the limit itself, whose message changes from "near" to "over". Sized from the distance left,
- * so a quarter-GiB limit is caught after the few MiB that cross it, not after a whole GiB. Once
- * past both, the cap keeps the "over" figure current.
- */
-export function remeasureGrowthFor(limits: StorageLimitsConfig, measuredTotalBytes: number): number | null {
-  const warnAt = storageWarnAtBytes(limits);
-  if (warnAt === null || limits.limitBytes === null) return null;
-  const next = [warnAt, limits.limitBytes].find((threshold) => threshold > measuredTotalBytes);
-  if (next === undefined) return REMEASURE_GROWTH_BYTES;
-  return Math.max(1, Math.min(REMEASURE_GROWTH_BYTES, next - measuredTotalBytes));
-}
 
 export interface StorageMeasurement {
   measuredAt: number;
@@ -120,17 +82,10 @@ export interface StorageUsageDeps {
   /** Whether a measured slot directory still holds anything. */
   slotPresent?: (path: string) => boolean;
   /**
-   * How much free space the volume must lose, since the last walk began, before an early walk
-   * runs, given that walk's measured total; or null for never. The daemon answers with
-   * `remeasureGrowthFor` over the saved limits. Absent: never.
-   */
-  remeasureGrowthBytes?: (measuredTotalBytes: number) => number | null;
-  /**
    * Free-space levels a reading must never be held across: the free-space floor. A reading on
    * the other side of one replaces the held one at once, whatever the 64 MiB step says.
    */
   volumeThresholds?: () => number[];
-  remeasureMinIntervalMs?: number;
   now?: () => number;
   /** Called whenever the measurement, its state or the volume moved. */
   onChange: () => void;
@@ -170,11 +125,39 @@ function walkRoot(root: string): string {
   }
 }
 
+/** macOS's QoS launcher and Linux's I/O scheduler class tool, where each platform ships them. */
+const TASKPOLICY = "/usr/sbin/taskpolicy";
+const IONICE = "/usr/bin/ionice";
+
+/**
+ * The walk's command line, at the lowest priority the platform offers. A walk is millions of
+ * metadata reads. At normal priority it saturates the disk for minutes and starves everything
+ * else on the machine, the daemon's own synchronous SQLite reads included, so it is clamped to
+ * background: on macOS the `background` QoS clamp, which throttles its disk I/O and keeps it
+ * off the performance cores; on Linux the idle I/O class, which is served only when no other
+ * process wants the disk. Where neither launcher exists the walk runs as plain `du`.
+ */
+export function throttledDuCommand(
+  platform: NodeJS.Platform,
+  root: string,
+  launcherPresent: (path: string) => boolean = existsSync,
+): { bin: string; args: string[] } {
+  const du = ["du", "-k", "-x", "-d", String(MEASURE_DEPTH), root];
+  if (platform === "darwin" && launcherPresent(TASKPOLICY)) {
+    return { bin: TASKPOLICY, args: ["-c", "background", ...du] };
+  }
+  if (platform === "linux" && launcherPresent(IONICE)) {
+    return { bin: IONICE, args: ["-c", "3", ...du] };
+  }
+  return { bin: du[0]!, args: du.slice(1) };
+}
+
 async function duListing(root: string): Promise<DiskUsageListing> {
   const resolved = walkRoot(root);
+  const command = throttledDuCommand(process.platform, resolved);
   const result: RunResult = await run(
-    "du",
-    ["-k", "-x", "-d", String(MEASURE_DEPTH), resolved],
+    command.bin,
+    command.args,
     { timeoutMs: MEASURE_TIMEOUT_MS, maxBuffer: MEASURE_MAX_BUFFER },
   );
   if (result.outcomeUnknown) {
@@ -333,8 +316,6 @@ export class StorageUsageMonitor {
   private error: string | null = null;
   private volumeReading: StorageVolume | null = null;
   private lastMeasureStartedAt: number | null = null;
-  /** Free space when the last successful walk began: the baseline growth is measured from. */
-  private freeAtLastMeasure: number | null = null;
   private readonly listDirectories: (root: string) => Promise<DiskUsageListing>;
   private readonly directoryBytes: (path: string) => number | null;
   private readonly fileBytes: (path: string) => number | null;
@@ -401,7 +382,6 @@ export class StorageUsageMonitor {
   measure(): Promise<void> {
     if (this.running) return this.running;
     const started = this.now();
-    const freeAtStart = this.volumeReading?.freeBytes ?? null;
     this.lastMeasureStartedAt = started;
     this.running = (async () => {
       try {
@@ -416,7 +396,6 @@ export class StorageUsageMonitor {
           measuredAt: finished,
           durationMs: Math.max(0, finished - started),
         });
-        this.freeAtLastMeasure = freeAtStart;
         this.error = null;
       } catch (error) {
         this.error = errorMessage(error);
@@ -434,7 +413,6 @@ export class StorageUsageMonitor {
   async checkVolume(): Promise<void> {
     try {
       const reading = await this.readVolume(this.deps.root);
-      this.remeasureIfGrown(reading.freeBytes);
       const previous = this.volumeReading;
       const crossed = previous !== null && (this.deps.volumeThresholds?.() ?? [])
         .some((level) => (previous.freeBytes < level) !== (reading.freeBytes < level));
@@ -447,28 +425,6 @@ export class StorageUsageMonitor {
     } catch (error) {
       console.warn(`[mission-control] storage volume check failed: ${errorMessage(error)}`);
     }
-  }
-
-  /**
-   * Start an early walk, while a storage limit is set, when the volume has lost enough free space
-   * since the last walk began that the state directory may have crossed its next threshold, or
-   * when the last walk is old enough (`LIMIT_SET_MAX_AGE_MS`, or the minimum interval when close
-   * to a threshold) that growth hidden by space freed elsewhere could have. The minimum interval
-   * bounds what either costs.
-   */
-  private remeasureIfGrown(freeBytes: number): void {
-    if (!this.last || this.running || this.lastMeasureStartedAt === null) return;
-    const needed = this.deps.remeasureGrowthBytes?.(this.last.totalBytes) ?? null;
-    if (needed === null) return;
-    const age = this.now() - this.lastMeasureStartedAt;
-    const minInterval = this.deps.remeasureMinIntervalMs ?? REMEASURE_MIN_INTERVAL_MS;
-    if (age < minInterval) return;
-    // Close to a threshold (less than the 1 GiB cap left), the walk is due every interval;
-    // otherwise once its age reaches the hour. Either way, no net free-space loss is needed.
-    const maxAge = needed < REMEASURE_GROWTH_BYTES ? minInterval : LIMIT_SET_MAX_AGE_MS;
-    const lostEnough = this.freeAtLastMeasure !== null && this.freeAtLastMeasure - freeBytes >= needed;
-    if (!lostEnough && age < maxAge) return;
-    void this.measure();
   }
 
   /**

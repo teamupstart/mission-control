@@ -13,6 +13,33 @@ import type { DoctorCheck } from "./types.ts";
  * a failing check is reported as `warn` and never `fail` (plan 6.3, P14 and the soft spikes).
  */
 
+/**
+ * Lets a caller that reads often (the desktop app's readiness read) share one live `claude plugin test`
+ * between reads. `mctl doctor` passes none, so it always asks Claude Code afresh.
+ */
+export type ModsProbeMemo = (key: string, run: () => Promise<DoctorCheck>) => Promise<DoctorCheck>;
+
+/**
+ * A memo that keeps each probe's answer for `ttlMs` and gives every read that arrives while one is in
+ * flight that same pending answer, so overlapping reads never start overlapping probes.
+ */
+export function createModsProbeMemo(ttlMs: number, now: () => number = Date.now): ModsProbeMemo {
+  const answers = new Map<string, { at: number; check: DoctorCheck }>();
+  const inFlight = new Map<string, Promise<DoctorCheck>>();
+  return async (key, run) => {
+    const pending = inFlight.get(key);
+    if (pending) return pending;
+    const kept = answers.get(key);
+    if (kept && now() - kept.at < ttlMs) return kept.check;
+    const started = run().then((check) => {
+      answers.set(key, { at: now(), check });
+      return check;
+    }).finally(() => { inFlight.delete(key); });
+    inFlight.set(key, started);
+    return started;
+  };
+}
+
 export const MODS_CHECK_NAMES = [
   "mods-version", "mods-user-switch", "mods-managed-policy", "mods-sideload-policy",
   "mods-stale-env", "mods-traffic", "mods-can-load",
@@ -134,18 +161,21 @@ export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps
   } else {
     // An empty folder, so the answer is about Claude Code itself and not about a project's own settings.
     // A probe that cannot start or runs out of time is an answer too, never a failure of the whole read.
-    let empty: string | null = null;
-    try {
-      empty = await mkdtemp(join(tmpdir(), "mission-mods-"));
-      const result = await deps.exec(claude.path, ["plugin", "test"], { cwd: empty, timeoutMs: 30_000 });
-      checks.push(result.code === 0
-        ? ok("mods-can-load", "`claude plugin test` says mods can load")
-        : warn("mods-can-load", "`claude plugin test` did not say mods can load: " + oneLine(result.stderr || result.stdout || "exit " + result.code), "Check the mods lines above, then run `mctl doctor` again."));
-    } catch (error) {
-      checks.push(warn("mods-can-load", "`claude plugin test` could not be run: " + oneLine(error instanceof Error ? error.message : String(error)), "Check that claude runs, then run `mctl doctor` again."));
-    } finally {
-      if (empty) await rm(empty, { recursive: true, force: true }).catch(() => undefined);
-    }
+    const probe = async (): Promise<DoctorCheck> => {
+      let empty: string | null = null;
+      try {
+        empty = await mkdtemp(join(tmpdir(), "mission-mods-"));
+        const result = await deps.exec(claude.path, ["plugin", "test"], { cwd: empty, timeoutMs: 30_000 });
+        return result.code === 0
+          ? ok("mods-can-load", "`claude plugin test` says mods can load")
+          : warn("mods-can-load", "`claude plugin test` did not say mods can load: " + oneLine(result.stderr || result.stdout || "exit " + result.code), "Check the mods lines above, then run `mctl doctor` again.");
+      } catch (error) {
+        return warn("mods-can-load", "`claude plugin test` could not be run: " + oneLine(error instanceof Error ? error.message : String(error)), "Check that claude runs, then run `mctl doctor` again.");
+      } finally {
+        if (empty) await rm(empty, { recursive: true, force: true }).catch(() => undefined);
+      }
+    };
+    checks.push(deps.modsProbe ? await deps.modsProbe(claude.path + "@" + claude.version, probe) : await probe());
   }
   return checks;
 }

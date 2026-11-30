@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import type { Hono, MiddlewareHandler } from "hono";
 import { runChecks } from "../cli/setup-steps/checks.ts";
+import { createModsProbeMemo, type ModsProbeMemo } from "../cli/setup-steps/mods-checks.ts";
 import { resolveDeps, type SetupDeps } from "../cli/setup-steps/context.ts";
 import { runSetup, runSetupStepById } from "../cli/setup-steps/run.ts";
 import { SETUP_STEPS } from "../cli/setup-steps/index.ts";
@@ -31,6 +32,11 @@ export interface HeadlessSetupDeps {
   /** The running app's binary and root, or null when the daemon was not started by the app. */
   app: () => MctlShimSource | null;
   steps?: readonly SetupStep[];
+  /**
+   * Shares the live `claude plugin test` between readiness reads, so a panel that loads or polls does not
+   * start a Claude process per read. Only the passive read uses it; the setup actions always probe afresh.
+   */
+  modsProbe?: ModsProbeMemo;
   /** Where the `mctl` shim may look for the app; tests narrow it so a real install does not answer. */
   appSearch?: { searchDirs?: readonly string[] };
 }
@@ -38,6 +44,8 @@ export interface HeadlessSetupDeps {
 export function defaultHeadlessSetupDeps(): HeadlessSetupDeps {
   return {
     setup: () => ({ env: { ...process.env, PATH: loginShellPath() }, runCache: {} }),
+    // One minute: a person who just fixed something sees it next time they look, and a poll costs nothing.
+    modsProbe: createModsProbeMemo(60_000),
     loginPath: loginShellPath,
     home: () => process.env.HOME ?? homedir(),
     app: () => {
@@ -110,7 +118,7 @@ function checkRow(check: DoctorCheck): HeadlessReadinessRow {
 
 /** One row per headless setup check, in `mctl setup` order. */
 export async function headlessReadiness(deps: HeadlessSetupDeps): Promise<HeadlessReadiness> {
-  const setupDeps = resolveDeps(deps.setup());
+  const setupDeps = resolveDeps({ ...deps.setup(), ...(deps.modsProbe ? { modsProbe: deps.modsProbe } : {}) });
   const [command, checks] = await Promise.all([
     mctlCommandState({ home: deps.home(), loginPath: deps.loginPath(), ...(deps.appSearch ? { app: deps.appSearch } : {}) }),
     runChecks(setupDeps),

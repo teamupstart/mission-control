@@ -12,7 +12,7 @@ import { runChecks } from "../src/cli/setup-steps/checks.ts";
 import { resolveDeps } from "../src/cli/setup-steps/context.ts";
 import { SETUP_STEPS } from "../src/cli/setup-steps/index.ts";
 import { run as runModStep } from "../src/cli/setup-steps/mod.ts";
-import { MODS_CHECK_NAMES, checkForemanLaunchAgent } from "../src/cli/setup-steps/mods-checks.ts";
+import { MODS_CHECK_NAMES, checkForemanLaunchAgent, createModsProbeMemo } from "../src/cli/setup-steps/mods-checks.ts";
 import { runSetup } from "../src/cli/setup-steps/run.ts";
 import type { SetupStep } from "../src/cli/setup-steps/types.ts";
 import { bundledModSource, headlessFlagOnAt, stageBundledModAtStart, stageModAtStart } from "../src/main/headless-mod-stage.ts";
@@ -1260,4 +1260,61 @@ test("the shim is written whole as a sibling file first and then published under
     assert.deepEqual(readdirSync(bin), ["mctl"]);
     assert.ok(statSync(join(bin, "mctl")).mode & 0o100, "executable");
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("the readiness read shares one live claude probe between reads, and the setup actions never use the shared answer", async () => {
+  const m = await machine();
+  try {
+    const probes = () => m.claude.invocations().filter((i) => i.argv[0] === "plugin" && i.argv[1] === "test").length;
+    let clock = 1_000;
+    const deps: HeadlessSetupDeps = { ...m.deps, modsProbe: createModsProbeMemo(60_000, () => clock) };
+    // Three reads at once start one probe, and the next reads inside the window start none.
+    await Promise.all([headlessReadiness(deps), headlessReadiness(deps), headlessReadiness(deps)]);
+    assert.equal(probes(), 1, "overlapping reads share the one in-flight probe");
+    await headlessReadiness(deps);
+    clock += 59_000;
+    await headlessReadiness(deps);
+    assert.equal(probes(), 1, "reads inside the window reuse the answer");
+    // The kept answer is the real one, shown on every row.
+    assert.equal((await headlessReadiness(deps)).rows.find((r) => r.id === "mods-can-load")!.state, "ok");
+    // After the window, one new probe, which sees a change.
+    m.claude.update({ failures: { test: { exitCode: 1, stderr: "now failing", times: 5 } } });
+    clock += 2_000;
+    const later = await headlessReadiness(deps);
+    assert.equal(probes(), 2);
+    assert.equal(later.rows.find((r) => r.id === "mods-can-load")!.state, "unknown");
+    // A different claude (another path or version) is a different key, so it is probed on its own.
+    m.claude.update({ version: "2.2.1", failures: {} });
+    await headlessReadiness(deps);
+    assert.equal(probes(), 3);
+    // Without a memo (the default for mctl, and for the setup actions) every run probes afresh.
+    const before = probes();
+    await headlessReadiness(m.deps);
+    await headlessReadiness(m.deps);
+    assert.equal(probes(), before + 2);
+    // The routes: the setup run does not reuse the memo even when the read has one.
+    const app = new Hono();
+    registerHeadlessSetupRoutes(app, deps, async (_c, next) => next());
+    const afterRead = probes();
+    await app.request("/api/headless/setup/step", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "doctor" }) });
+    await app.request("/api/headless/setup/step", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "doctor" }) });
+    assert.equal(probes(), afterRead + 2, "each setup action probes afresh");
+  } finally { await m.cleanup(); }
+});
+
+test("a probe memo that throws does not keep the failure, and a probe in flight is shared", async () => {
+  let runs = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const memo = createModsProbeMemo(10_000);
+  const check = { name: "mods-can-load", status: "ok" as const, message: "ok" };
+  const slow = () => { runs += 1; return gate.then(() => check); };
+  const first = memo("k", slow);
+  const second = memo("k", slow);
+  release();
+  assert.deepEqual(await Promise.all([first, second]), [check, check]);
+  assert.equal(runs, 1);
+  const failing = createModsProbeMemo(10_000);
+  await assert.rejects(failing("k", async () => { throw new Error("boom"); }), /boom/);
+  assert.deepEqual(await failing("k", async () => check), check, "a rejected probe is not kept, and is not left in flight");
 });

@@ -225,7 +225,9 @@ handed to an agent that is already running, because the opener starts a new conv
 Foreman never ships a chat, so the [completion policy](#when-a-run-finishes-but-its-task-does-not)
 decides when a run ends. Under **Leave it open**, the chat stays open for you to continue, and with the
 default `skip-active` overlap policy the next run is skipped until you choose **Complete**. Under
-**Complete the task automatically**, the run completes once Foreman sees the agent has answered.
+**Complete the task automatically**, the run completes once Foreman sees the agent has answered,
+unless the chat has a tracked pull request. In that case the session stays open, including after
+the pull request is merged or closed, and you can choose **Complete** when the conversation is over.
 Only a mission files a chat into the backlog. A chat you dispatch yourself still launches immediately,
 and a mission-filed chat cannot be returned to the backlog from its session.
 

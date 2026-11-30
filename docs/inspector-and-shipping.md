@@ -1013,8 +1013,9 @@ holds any pull request.
 
 **Chat tasks are exempt from merge-driven completion.** A merged pull request stays recorded
 on the session and in its repository PR history, and still satisfies matching dependencies.
-The chat stays running with the same conversation and checkout, even while idle and regardless
-of the Shipping close-session setting. Use **Complete & close** when the conversation is over.
+The chat stays running with the same conversation and checkout when a pull request merges or
+closes without merging, even while idle and regardless of the Shipping close-session setting.
+Use **Complete & close** when the conversation is over.
 If its agent disappears, normal failure and worktree retention rules apply; a later merge does
 not upgrade a failed or cancelled chat to done.
 

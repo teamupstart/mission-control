@@ -41,7 +41,7 @@ function world(on, { flag, minModApi = 1 }) {
     const sent = e.init?.body ? JSON.parse(e.init.body) : null
     if (sent) (seen.bodies ??= []).push({ url: e.url, body: sent })
     const text = seen.reply?.(e.url, sent) ?? (e.url.endsWith('/api/health') ? HEALTH(seen.flag) : e.url.endsWith('/dispatch/sessions') ? registration(minModApi, ++seen.registrations) : seen.inbox)
-    return { value: { status: 200, ok: true, headers: {}, text } }
+    return { value: { status: seen.statusFor?.(e.url) ?? 200, ok: true, headers: {}, text } }
   })
   on('state.get', (_, e) => ({ value: { value: seen.state[e.key], version: 1 } }))
   on('state.set', async (_, e) => { (seen.setKeys ??= []).push(e.key); if (seen.holdSetKey === e.key && seen.holdSet) { const hold = seen.holdSet; seen.holdSet = null; await hold } seen.state[e.key] = e.value; return { value: { isSet: true, version: 2 } } })
@@ -927,4 +927,84 @@ test('the launcher: a turn count that cannot be read registers as a resume and o
   await settle(() => posted.length > 0)
   expect(posted[0].source).toBe('resume')
   expect(seen.asked).toEqual([])
+})
+
+// ------------------------------------------------------------------ reason lines (spec 7.21)
+// The adapter stores the line a controller sets, draws it in the AbovePrompt row, and takes it away.
+
+const DOWN_LINE = "◆ Mission Control isn't running. Open the app, then run /mission-dispatch."
+const OFF_LINE = '◆ Headless mode is off. Turn it on in Settings › Feature flags.'
+const LAUNCHER_LINE = '◆ The Mission Control start menu could not open. Run /mission-dispatch.'
+const reasonText = async (ui) => (await ui.find({ type: 'Text', text: /◆ (Mission Control isn't|Headless mode is off|The Mission Control start menu)/ }))?.text
+
+test('reason line: a daemon that is not running draws one line above the prompt, and recovery removes it', async ($, on) => {
+  const seen = world(on, { flag: true })
+  seen.reply = () => { throw new Error('connection refused') }
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => seen.urls.length > 0)
+  let ui = await $.ui.mount(ABOVE)
+  expect(await reasonText(ui)).toBe(DOWN_LINE)
+  await ui.unmount()
+  // The daemon starts: the next poll registers, the line goes and the banner takes its place.
+  seen.reply = undefined
+  seen.clock.advance(5000)
+  await settle(() => seen.statuses.length > 0)
+  ui = await $.ui.mount(ABOVE)
+  expect(await reasonText(ui)).toBe(undefined)
+  expect(await ui.find({ type: 'Text', text: /Dispatch, check on/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('reason line: a daemon lost during registration (health answered) draws the daemon-down line, and recovery removes it', async ($, on) => {
+  const seen = world(on, { flag: true })
+  seen.lost = true
+  seen.reply = (url) => { if (seen.lost && url.endsWith('/dispatch/sessions')) throw new Error('connection reset'); return undefined }
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => seen.urls.some((u) => u.endsWith('/dispatch/sessions')))
+  expect(seen.urls.some((u) => u.endsWith('/api/health'))).toBe(true)
+  let ui = await $.ui.mount(ABOVE)
+  expect(await reasonText(ui)).toBe(DOWN_LINE)
+  await ui.unmount()
+  seen.lost = false
+  seen.clock.advance(5000)
+  await settle(() => seen.statuses.length > 0)
+  ui = await $.ui.mount(ABOVE)
+  expect(await reasonText(ui)).toBe(undefined)
+  await ui.unmount()
+})
+
+test('reason line: registration answering that headless mode is off draws its line, and a later success removes it', async ($, on) => {
+  const seen = world(on, { flag: true })
+  seen.statusFor = (url) => (url.endsWith('/dispatch/sessions') && seen.off ? 404 : 200)
+  seen.off = true
+  seen.reply = (url) => (url.endsWith('/dispatch/sessions') && seen.off ? JSON.stringify({ feature: 'headless-mode' }) : undefined)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => seen.urls.some((u) => u.endsWith('/dispatch/sessions')))
+  let ui = await $.ui.mount(ABOVE)
+  expect(await reasonText(ui)).toBe(OFF_LINE)
+  await ui.unmount()
+  seen.off = false
+  seen.clock.advance(5000)
+  await settle(() => seen.statuses.length > 0)
+  ui = await $.ui.mount(ABOVE)
+  expect(await reasonText(ui)).toBe(undefined)
+  await ui.unmount()
+})
+
+test('reason line: a launcher that throws logs to debug and draws the line pointing to /mission-dispatch', async ($, on) => {
+  const seen = dispatchWorld(on)
+  seen.reply = (url) => { if (url.endsWith('/dispatch/sessions')) return OFFERED(1); if (url.endsWith('/dispatch/dispatch-options')) return JSON.stringify({ questions: [{ id: 'start', header: 'Start', question: 'What do you want to do?', options: [{ value: 'dispatch', label: 'Dispatch a task' }, { value: 'check-in', label: 'Check in on my tasks' }, { value: 'work-here', label: 'Work in this session' }] }] }); return undefined }
+  on('session.turns', () => ({ value: 0 }))
+  // Check in on my tasks opens the pane; a pane that cannot be targeted throws out of the flow, not out of the dialog.
+  on('tool.call', (_, e) => (e.tool === 'AskUserQuestion' ? { result: { questions: e.questions, answers: { [e.questions[0].question]: 'Check in on my tasks' } }, text: 'answered' } : undefined))
+  // The engine refuses every pane open: the session's own open is caught, the launcher's is a throw out of the flow.
+  seen.failOpen = true
+  seen.logs = []
+  on('ui.log', (_, e) => { seen.logs.push(e); return { value: undefined } })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => seen.logs.length > 0)
+  expect(seen.logs.filter((l) => l.to === 'debug' && /mission-control: the launcher threw/.test(l.text)).length).toBe(1)
+  const ui = await $.ui.mount(ABOVE)
+  expect(await reasonText(ui)).toBe(LAUNCHER_LINE)
+  await ui.unmount()
 })

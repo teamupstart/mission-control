@@ -4,8 +4,10 @@ import test from "node:test";
 import { AGENT_TYPES } from "../src/shared/types.ts";
 import {
   BANNER_MAX_COLUMNS,
+  BANNER_REASONS,
   HARNESS_BANNER_MARKS,
   MISSION_CONTROL_MARK,
+  bannerReasonLine,
   dispatchBanner,
   dispatchBannerPlain,
 } from "../src/shared/home-dispatch-banner.ts";
@@ -86,4 +88,13 @@ test("counts show as typed up to 999 and as 999+ beyond", () => {
   assert.equal(third(999, 999), "999 running | 999 waiting on you | /mission-dispatch opens the menu");
   assert.equal(third(1000, 1000), "999+ running | 999+ waiting on you | /mission-dispatch opens the menu");
   assert.equal(third(0, 0), "nothing running | /mission-dispatch opens the menu");
+});
+
+test("the reason lines are written once, as exactly one line each", () => {
+  assert.equal(bannerReasonLine("daemon-down"), "◆ Mission Control isn't running. Open the app, then run /mission-dispatch.");
+  assert.equal(bannerReasonLine("headless-off"), "◆ Headless mode is off. Turn it on in Settings › Feature flags.");
+  for (const reason of BANNER_REASONS) {
+    const line = bannerReasonLine(reason);
+    assert.ok(!line.includes("\n"), reason);
+  }
 });

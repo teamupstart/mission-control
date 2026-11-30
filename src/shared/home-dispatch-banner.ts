@@ -92,6 +92,29 @@ class LineBuilder {
   }
 }
 
+/**
+ * Why the mod cannot do its job (spec 7.21): one visible line above the prompt, drawn in the
+ * banner's row after any banner lines, so a person who installed the mod can tell why something
+ * did not work. With the daemon unreachable or headless mode off no banner is drawn, so the line
+ * stands alone; a launcher failure happens after registration, so it shows beneath the banner.
+ * A daemon that answered but chose not to offer the launcher (a resume, a non-interactive run,
+ * `dispatch.launcher.prompt` off) is a correct outcome and has no reason. A version mismatch is not here: it keeps the
+ * banner's own `MISMATCH` line.
+ */
+export const BANNER_REASONS = ["daemon-down", "headless-off", "launcher-failed"] as const;
+export type BannerReason = (typeof BANNER_REASONS)[number];
+
+const REASON_TEXT: Record<BannerReason, string> = {
+  "daemon-down": "Mission Control isn't running. Open the app, then run /mission-dispatch.",
+  "headless-off": "Headless mode is off. Turn it on in Settings › Feature flags.",
+  "launcher-failed": "The Mission Control start menu could not open. Run /mission-dispatch.",
+};
+
+/** The one visible line for a reason, marked with the Mission Control mark like the banner's first line. */
+export function bannerReasonLine(reason: BannerReason): string {
+  return `${MISSION_CONTROL_MARK} ${REASON_TEXT[reason]}`;
+}
+
 /** The three banner lines. */
 export function dispatchBanner(input: DispatchBannerInput): BannerLine[] {
   const identity = AGENT_IDENTITY[input.harness];

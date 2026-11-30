@@ -1,12 +1,13 @@
 // Headless mode phase 8: the mod core. The controller, the glance layer and the daemon link run
 // against the fake host and the fake daemon, so no engine and no model tokens are involved.
 import assert from "node:assert/strict";
+import { bannerReasonLine } from "../src/shared/home-dispatch-banner.ts";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { bandFor, nextAttention, statusFor } from "../src/mod/attention.ts";
 import { bannerLines } from "../src/mod/banner.ts";
 import { MOD_API, MOD_VERSION } from "../src/mod/constants.ts";
-import { createModCore, DAEMON_DOWN_NOTICE, type ModSessionFacts } from "../src/mod/core.ts";
+import { createModCore, type ModSessionFacts } from "../src/mod/core.ts";
 import { daemonBaseUrl, readDaemonToken, tokenFileCandidates } from "../src/mod/daemon-link.ts";
 import type { ModState } from "../src/mod/host.ts";
 import type { HomeDispatchInbox } from "../src/shared/home-dispatch.ts";
@@ -50,12 +51,13 @@ function setup(opts: { flag?: boolean; interactive?: boolean } = {}) {
 
 const daemonPaths = (daemon: ReturnType<typeof createFakeDaemon>) => daemon.requests.map((r) => `${r.method} ${r.path}`);
 
-test("flag off: the mod shows and opens nothing, and registers nothing", async () => {
+test("flag off: the mod shows only the reason line, and opens and registers nothing", async () => {
   const { daemon, fake, core } = setup({ flag: false });
   await core.start();
   await core.tick();
   assert.equal(core.phase(), "connecting");
-  assert.deepEqual(fake.calls.filter((c) => c.type !== "fetch"), []);
+  // The only thing drawn is the one line saying why, and it is drawn once.
+  assert.deepEqual(fake.calls.filter((c) => c.type !== "fetch"), [{ type: "hint", line: bannerReasonLine("headless-off") }]);
   assert.deepEqual(daemonPaths(daemon), ["GET /api/health", "GET /api/health"]);
 });
 
@@ -81,23 +83,142 @@ test("the flag turning on later connects without a restart, and turning off clea
   assert.equal(fake.paneOpens.length, 2);
 });
 
-test("daemon down: one notice per outage, then it connects when the daemon starts", async () => {
+test("daemon down: one visible line per outage, cleared when the daemon starts", async () => {
   const { daemon, fake, core } = setup();
   daemon.setDown(true);
   await core.start();
   await core.tick();
   await core.tick();
-  assert.deepEqual(fake.notices, [DAEMON_DOWN_NOTICE]);
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")]);
+  assert.match(fake.hints[0]!, /^◆ Mission Control isn't running\. Open the app, then run \/mission-dispatch\.$/);
+  assert.deepEqual(fake.notices, []);
   assert.equal(fake.paneOpens.length, 0);
   daemon.setDown(false);
   await core.tick();
   assert.equal(core.phase(), "active");
-  assert.deepEqual(fake.notices, [DAEMON_DOWN_NOTICE]);
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined]);
+  assert.ok(fake.banners.at(-1), "the normal banner takes the line's place");
   // A second outage says so again.
   daemon.setDown(true);
   await core.tick();
-  assert.deepEqual(fake.notices, [DAEMON_DOWN_NOTICE, DAEMON_DOWN_NOTICE]);
+  assert.deepEqual(fake.hints.slice(2), [bannerReasonLine("daemon-down")]);
   assert.equal(fake.bands.at(-1), undefined);
+});
+
+test("a daemon that returns but turns this mod away clears the daemon-down line and goes inert", async () => {
+  let incompatible = false;
+  const daemon = createFakeDaemon({
+    routes: { "POST /dispatch/sessions": () => ({ body: { ...CANNED_REGISTRATION, minModApi: incompatible ? MOD_API + 1 : 1 } }) },
+  });
+  const fake = createFakeModHost({ daemon });
+  const core = createModCore(fake.host, FACTS);
+  daemon.setDown(true);
+  await core.start();
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")]);
+  incompatible = true;
+  daemon.setDown(false);
+  await core.tick();
+  assert.equal(core.phase(), "inert");
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined]);
+  assert.equal(fake.activeClocks(), 0);
+});
+
+test("a daemon that answers health but refuses the token clears the stale reason line (the token notice names the cause)", async () => {
+  let refuse = false;
+  const daemon = createFakeDaemon({
+    routes: { "POST /dispatch/sessions": () => (refuse ? { status: 401, body: { error: "bad token" } } : { body: CANNED_REGISTRATION }) },
+  });
+  const fake = createFakeModHost({ daemon });
+  const core = createModCore(fake.host, FACTS);
+  daemon.setDown(true);
+  await core.start();
+  refuse = true;
+  daemon.setDown(false);
+  await core.tick();
+  assert.equal(core.phase(), "connecting");
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined]);
+  assert.match(fake.notices.at(-1)!, /mctl doctor/);
+});
+
+test("a transient registration failure (500) keeps the reason line until a registration succeeds", async () => {
+  let failing = false;
+  const daemon = createFakeDaemon({
+    routes: { "POST /dispatch/sessions": () => (failing ? { status: 500, body: { error: "boom" } } : { body: CANNED_REGISTRATION }) },
+  });
+  const fake = createFakeModHost({ daemon });
+  const core = createModCore(fake.host, FACTS);
+  daemon.setDown(true);
+  await core.start();
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")]);
+  failing = true;
+  daemon.setDown(false);
+  await core.tick();
+  await core.tick();
+  assert.equal(core.phase(), "connecting");
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")], "still visible: nothing has recovered yet");
+  failing = false;
+  await core.tick();
+  assert.equal(core.phase(), "active");
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined]);
+});
+
+test("headless mode off: one visible line, cleared when the flag comes back, and again if it goes off mid-session", async () => {
+  const { daemon, fake, core } = setup({ flag: false });
+  await core.start();
+  await core.tick();
+  assert.deepEqual(fake.hints, ["◆ Headless mode is off. Turn it on in Settings › Feature flags."]);
+  daemon.setFlag(true);
+  await core.tick();
+  assert.deepEqual(fake.hints.at(-1), undefined);
+  assert.equal(core.phase(), "active");
+  daemon.setFlag(false);
+  await core.tick();
+  assert.equal(fake.hints.at(-1), bannerReasonLine("headless-off"));
+  assert.equal(fake.banners.at(-1), undefined);
+});
+
+test("headless mode off answered by registration (health is fine): one visible line, cleared by the next successful tick", async () => {
+  let off = true;
+  const daemon = createFakeDaemon({
+    routes: {
+      "POST /dispatch/sessions": () => (off ? { status: 404, body: { feature: "headless-mode" } } : { body: CANNED_REGISTRATION }),
+    },
+  });
+  const fake = createFakeModHost({ daemon });
+  const core = createModCore(fake.host, FACTS);
+  await core.start();
+  await core.tick();
+  assert.equal(core.phase(), "connecting");
+  assert.deepEqual(fake.hints, [bannerReasonLine("headless-off")]);
+  assert.deepEqual(fake.notices, []);
+  off = false;
+  await core.tick();
+  assert.equal(core.phase(), "active");
+  assert.deepEqual(fake.hints, [bannerReasonLine("headless-off"), undefined]);
+});
+
+test("a daemon that answers but does not offer the launcher draws no reason line", async () => {
+  for (const source of ["resume", "clear", "compact"] as const) {
+    const fake = createFakeModHost({ daemon: createFakeDaemon({}) });
+    const core = createModCore(fake.host, { ...FACTS, source });
+    await core.start();
+    assert.deepEqual(fake.hints, [], source);
+  }
+  const quiet = setup({ interactive: false });
+  await quiet.core.start();
+  assert.deepEqual(quiet.fake.hints, []);
+  const off = createFakeDaemon({ routes: { "POST /dispatch/sessions": () => ({ body: { ...CANNED_REGISTRATION, offerLauncher: false } }) } });
+  const fake = createFakeModHost({ daemon: off });
+  await createModCore(fake.host, FACTS).start();
+  assert.deepEqual(fake.hints, []);
+});
+
+test("a version mismatch keeps the banner's own line and draws no reason", async () => {
+  const mismatched = createFakeDaemon({ routes: { "POST /dispatch/sessions": () => ({ body: { ...CANNED_REGISTRATION, banner: undefined, daemonVersion: "0.0.0-other" } }) } });
+  const fake = createFakeModHost({ daemon: mismatched });
+  await createModCore(fake.host, FACTS).start();
+  assert.deepEqual(fake.hints, []);
+  assert.match(fake.banners.at(-1)![2]!, /mod and daemon versions differ/);
 });
 
 test("the pane opens once at session start, unfocused on Needs you, and not again on later polls", async () => {
@@ -237,8 +358,9 @@ test("a bad inbox reply keeps what is shown, then the next good one updates it",
 test("the first prompt touches nothing while the flag is off or after a modApi mismatch", async () => {
   const off = setup({ flag: false });
   await off.core.start();
+  const drawnAtStart = off.fake.calls.length;
   off.core.promptSubmitted();
-  assert.deepEqual(off.fake.calls.filter((c) => c.type !== "fetch"), []);
+  assert.deepEqual(off.fake.calls.slice(drawnAtStart), []);
 
   const daemon = createFakeDaemon({
     routes: { "POST /dispatch/sessions": () => ({ body: { ...CANNED_REGISTRATION, minModApi: MOD_API + 1 } }) },

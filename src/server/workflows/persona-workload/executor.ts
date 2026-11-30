@@ -1,3 +1,4 @@
+import { repositoryCredentialKeys } from "./credentials.ts";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
 import { FIXED_OS_EXECUTABLES } from "../../executables/catalog.ts";
 import { openRepositoryAuditJournal } from "./audit-journal.ts";
@@ -22,7 +23,7 @@ import type {
   RepositoryArtifactMaterializer,
   RepositoryViewLease,
 } from "./contracts.ts";
-import { REPOSITORY_PROVIDERS, RepositoryCapabilityError, type RepositoryProvider } from "./providers.ts";
+import { REPOSITORY_PROVIDERS, repositoryProviderError, type RepositoryProvider } from "./providers.ts";
 
 interface Job {
   request: PersonaWorkloadRequest;
@@ -44,7 +45,7 @@ export interface LocalPersonaWorkloadExecutorOptions {
   ownWorkspace?: (workloadId: string, path: string) => void;
   /** Explicit provider authentication only. Never pass the daemon environment or Mission credentials. */
   providerEnvironment: (
-    provider: "claude" | "codex",
+    provider: "claude" | "codex", privateHome: string,
   ) => Promise<Record<string, string>>;
   providers?: Record<"claude" | "codex", RepositoryProvider>;
 }
@@ -183,6 +184,24 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         locator: request.artifact.locator,
         digest: request.artifact.digest,
       };
+      root = await mkdtemp(join(tmpdir(), "mission-repository-workload-"));
+      if (this.options.ownWorkspace) {
+        this.options.ownWorkspace(request.workloadId, root);
+        registeredHome = true;
+      }
+      const cwd = join(root, "provider");
+      await mkdir(cwd);
+      const privateHome = join(root, "credentials");
+      await mkdir(privateHome, { mode: 0o700 });
+      result = { status: "failed", code: "provider_unavailable" };
+      const auth = await this.options.providerEnvironment(
+        request.execution.provider, privateHome,
+      );
+      const allowed = new Set(repositoryCredentialKeys(request.execution.provider));
+      if (Object.keys(auth).some((k) => !allowed.has(k)))
+        throw Error("Unexpected provider credential family");
+      job.controller.signal.throwIfAborted();
+      result = { status: "failed", code: "artifact_unavailable" };
       lease = await this.options.materializer.materialize(
         identity,
         job.controller.signal,
@@ -198,13 +217,6 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         throw Error("artifact identity mismatch");
       job.controller.signal.throwIfAborted();
       emit({ type: "repository_verified" });
-      root = await mkdtemp(join(tmpdir(), "mission-repository-workload-"));
-      if (this.options.ownWorkspace) {
-        this.options.ownWorkspace(request.workloadId, root);
-        registeredHome = true;
-      }
-      const cwd = join(root, "provider");
-      await mkdir(cwd);
       const auditPath = join(root, "audit.jsonl"),
         descriptor = join(root, "descriptor.json");
       await writeFile(auditPath, "", { mode: 0o600 });
@@ -232,16 +244,6 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
           job.controller.abort();
         });
       }, 50);
-      const auth = await this.options.providerEnvironment(
-        request.execution.provider,
-      );
-      const allowed = new Set([
-        "ANTHROPIC_API_KEY",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-        "OPENAI_API_KEY",
-      ]);
-      if (Object.keys(auth).some((k) => !allowed.has(k)))
-        throw Error("Unexpected provider credential family");
       let providerPath = "/usr/bin:/bin";
       if (isAbsolute(this.options.nodeBinary)) {
         // Resolve env-node launchers without exposing every executable next to the host's Node.
@@ -253,7 +255,7 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
       const env = {
         ...auth,
         HOME: cwd,
-        CODEX_HOME: cwd,
+        CODEX_HOME: privateHome,
         CLAUDE_CONFIG_DIR: cwd,
         PATH: providerPath,
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
@@ -324,9 +326,8 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         ...(providerRunId ? { providerRunId } : {}),
       });
     } catch (error) {
-      if (error instanceof ProviderFailure) result = { status: "failed", code: "provider_unavailable", providerFailure: error.kind };
-      if (error instanceof RepositoryCapabilityError)
-        result = { status: "failed", code: "capability_mismatch", capabilityReason: error.reason };
+      if (error instanceof ProviderFailure || (result.status === "failed" && result.code === "provider_unavailable"))
+        result = repositoryProviderError(error);
     } finally {
       clearTimeout(timer);
       clearInterval(auditTimer);

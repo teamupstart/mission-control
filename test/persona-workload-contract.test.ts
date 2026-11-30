@@ -1,3 +1,5 @@
+import { repositoryProviderEnvironment } from "../src/server/workflows/persona-workload/credentials.ts";
+import { ProviderFailure } from "../src/server/llm/provider-failure.ts";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
@@ -128,8 +130,14 @@ function executor(
 test("both resolved providers get one isolated launch, safe audit replay and one append-only result kind", async () => {
   for (const provider of ["claude", "codex"] as const) {
     let launches = 0;
+    let privateHome = "";
     const f = executor(async (launch) => {
       launches++;
+      privateHome = launch.env.CODEX_HOME!;
+      assert.notEqual(privateHome, launch.cwd);
+      if (provider === "claude") assert.equal(launch.env.CLAUDE_CODE_OAUTH_TOKEN, "access");
+      else assert.equal(JSON.parse(await readFile(join(privateHome, "auth.json"), "utf8")).tokens.refresh_token, "");
+
       assert.equal(launch.request.execution.model, "node-override");
       assert.notEqual(launch.cwd, process.cwd());
       assert.equal(launch.env.MISSION_HOME, undefined);
@@ -169,7 +177,10 @@ test("both resolved providers get one isolated launch, safe audit replay and one
         }),
       );
       return { verdict: pass, usage: { input_tokens: 1, output_tokens: 1 } };
-    });
+    }, { providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, {
+      env: {}, readClaudeLogin: async () => '{"claudeAiOauth":{"accessToken":"access"}}',
+      readCodexLogin: async () => '{"tokens":{"access_token":"access","id_token":"id","account_id":"account","refresh_token":"private"}}',
+    }) });
     const req = request(provider);
     const events = await collect(
       f.instance.dispatch(req, new AbortController().signal),
@@ -195,6 +206,7 @@ test("both resolved providers get one isolated launch, safe audit replay and one
       await collect(f.instance.dispatch(req, new AbortController().signal)),
       events,
     );
+    await assert.rejects(readFile(join(privateHome, "auth.json")), { code: "ENOENT" });
     assert.equal(launches, 1);
     assert.equal(f.materializations, 1);
     assert.equal(f.released, 1);
@@ -759,4 +771,16 @@ test("expired and cancelled-before-dispatch work never launches; iterator abando
     (await abandoned.instance.reconcile("workload", 0)).state,
     "terminal",
   );
+});
+
+test("credential preflight blocks either provider before repository materialization", async () => {
+  for (const provider of ["claude", "codex"] as const) {
+    const f = executor(async () => assert.fail("provider launched"), {
+      providerEnvironment: async () => { throw new ProviderFailure("Sign in to " + provider, null, "authentication"); },
+    });
+    const events = await collect(f.instance.dispatch(request(provider), new AbortController().signal));
+    assert.equal(f.materializations, 0);
+    assert.deepEqual(events.map(e => e.type), ["accepted", "terminal"]);
+    assert.match(JSON.stringify(events.at(-1)), /"providerFailure":"authentication"/);
+  }
 });

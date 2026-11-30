@@ -93,6 +93,7 @@ export interface WorkflowRecoveryContext {
   bindingHasOtherRun: boolean;
   /** The current block owns a prepared, unsent Inspector feedback packet. */
   recoverableInspectorFeedback?: boolean;
+  credentialRepairRequired?: boolean;
   /**
    * The current block is a `session_lost` session action the run can observe again.
    *
@@ -196,6 +197,7 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
   }
   if (policy === "retry" && infrastructureRecoveryAvailable(c, c.latest, c.attempts.some((a) => a.state === "error"))) {
     recovery.operations.push("retry");
+    if (c.credentialRepairRequired) return recovery;
     recovery.primary = "retry";
     recovery.triage = "retry";
     return recovery;

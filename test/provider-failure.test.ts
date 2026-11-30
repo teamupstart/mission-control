@@ -26,6 +26,10 @@ test("Claude result frames establish provider origin; local failures do not", ()
   assert.equal(claudeProviderFailure({ type: "result", is_error: true, terminal_reason: "api_error" })?.kind, "retryable");
   assert.equal(claudeProviderFailure({ type: "result", is_error: true, terminal_reason: "prompt_too_long" })?.kind, "token_exhausted");
   assert.equal(claudeProviderFailure({ type: "result", is_error: true, terminal_reason: "api_error", errors: ["Usage limit reached for this account"] })?.kind, "token_exhausted");
+  const authentication = claudeProviderFailure({ type: "result", is_error: true, terminal_reason: "api_error",
+    result: "Not logged in", errors: ["Request rejected"] });
+  assert.equal(authentication?.kind, "authentication");
+  assert.match(authentication.message, /Not logged in; Request rejected/);
   assert.equal(claudeProviderFailure({ type: "result", is_error: true, errors: ["Usage limit reached for this account"] }), null);
   assert.equal(claudeProviderFailure({ type: "result", is_error: true, terminal_reason: "tool_error" }), null);
   assert.equal(claudeProviderFailure({ type: "result", is_error: true, terminal_reason: "tool_error", errors: ["prompt exceeds model token limit"] }), null);

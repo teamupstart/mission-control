@@ -5,6 +5,8 @@ import { expect, test } from "../fixtures/test.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 
+test.use({ daemonEnv: { OPENAI_API_KEY: "fixture", ANTHROPIC_API_KEY: "fixture" } });
+
 async function captureState(page: Page, state: string, target = page.getByRole("region", { name: "Repository queries" })) {
   if (!process.env.MC_E2E_EVIDENCE) return;
   const directory = artifactsDir("persona-repository-access");
@@ -129,6 +131,8 @@ const scenarios = [
   { title: "MCP failure retries and blocks without a verdict", provider: "claude", marker: "E2E_REPOSITORY_MCP_FAILURE" },
   { title: "a read-enabled review retains the rejected verdict and corrects it against the same digest", provider: "codex", marker: "E2E_REVIEW_CORRECTION" },
   { title: "retained history exposes the boundary and withholds omitted commit information", provider: "codex", marker: "E2E_HISTORY_LIMIT" },
+  { title: "a read-enabled persona blocks after Claude rejects its login", provider: "claude", marker: "E2E_INSPECTOR_REJECT_LOGIN" },
+  { title: "a read-enabled persona blocks after Codex rejects its login", provider: "codex", marker: "E2E_INSPECTOR_REJECT_LOGIN" },
   { title: "provider token exhaustion blocks the read-enabled review immediately", provider: "claude", marker: "E2E_REPOSITORY_QUOTA" },
   { title: "a historical omitted grant uses ordinary prompt review without a capture or query", provider: "claude", marker: "E2E_PASS_VERDICT" },
 ] as const;
@@ -280,6 +284,25 @@ for (const { title, provider, marker } of scenarios) {
         await expect(selected.getByRole("mark")).toBeFocused();
       }
       await captureState(dashboard, "citation-query", history.getByRole("mark"));
+      return;
+    }
+    if (marker === "E2E_INSPECTOR_REJECT_LOGIN") {
+      await expect.poll(async () => (await detail()).run.currentPhase).toBe("infrastructure_error");
+      const blocked = await detail();
+      expect(blocked.run.status).toBe("blocked");
+      const calls = blocked.llmCalls.filter((call: { purpose: string }) => call.purpose === "persona_review");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ runner: provider, state: "failed", errorCode: "provider_authentication_required" });
+      const attempt = blocked.attempts.find((a: { id: string }) => a.id === calls[0].nodeAttemptId);
+      expect(attempt).toMatchObject({ nodeId: "review", state: "error", verdict: null });
+      expect(attempt.error).toContain(provider === "claude" ? "Not logged in" : "401 Unauthorized");
+      expect(attempt.error).toContain(provider === "claude" ? "Sign in to Claude" : "Sign in to Codex");
+      expect(blocked.summary.recovery.operations).toContain("retry");
+      expect(blocked.summary.recovery).toMatchObject({ primary: null, triage: null });
+      const started = withDaemonDb(daemon, db => db.prepare(
+        "SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_started'",
+      ).get(calls[0].id));
+      expect(started).toBeTruthy();
       return;
     }
     if (marker === "E2E_REPOSITORY_QUOTA") {

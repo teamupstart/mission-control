@@ -556,7 +556,8 @@ export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
     status: z.literal("failed"),
     providerRunId: id.optional(),
     capabilityReason: capabilityReason.optional(),
-    providerFailure: z.enum(["retryable", "token_exhausted"]).optional(),
+    providerFailure: z.enum(["retryable", "token_exhausted", "authentication"]).optional(),
+    diagnostic: z.string().max(300).optional(),
     usage: boundedRecord(
       z.string().max(100),
       z.number().nonnegative().finite(),
@@ -571,6 +572,7 @@ export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
       "cancelled",
       "deadline",
       "capability_mismatch",
+      "provider_authentication_required",
     ]),
   }),
 ]);

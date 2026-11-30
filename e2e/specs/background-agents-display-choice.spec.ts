@@ -191,6 +191,14 @@ test("one radio switches the board card and the conversation between sub-cards a
     "nothing hangs beneath the card under Chip and popover",
   ).toBe(false);
 
+  // Give the first placement case room below the measured chip even when the board header grows.
+  const tall = dashboard.viewportSize()!;
+  const initialChip = (await chip.boundingBox())!;
+  await dashboard.setViewportSize({
+    width: tall.width,
+    height: Math.max(tall.height, Math.ceil(2 * (initialChip.y + initialChip.height) + 40)),
+  });
+
   // Clicking the chip opens the agent list, and does not open the session behind it.
   await chip.click();
   const popover = dashboard.getByRole("dialog", { name: "Background agents" });
@@ -237,7 +245,6 @@ test("one radio switches the board card and the conversation between sub-cards a
   // A chip in the lower half opens its list ABOVE itself, so a card low on the board never
   // pushes the list off the bottom of the window. The window is shortened until the same chip
   // sits below the middle, rather than relying on where a second card happens to land.
-  const tall = dashboard.viewportSize()!;
   const chipTop = (await chip.boundingBox())!.y;
   await dashboard.setViewportSize({ width: tall.width, height: Math.floor(chipTop * 2 - 40) });
   await expect(chip).toBeInViewport();

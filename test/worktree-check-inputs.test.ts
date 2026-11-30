@@ -7,6 +7,7 @@ import { test, type TestContext } from "node:test";
 import {
   inspectPooledCheckInputs,
   nodePackageLocation,
+  SHIPPED_FILE_CHECK_CONCURRENCY,
   SHIPPED_NODE_PACKAGE_GO,
   type ShippedNodePackageGo,
 } from "../src/server/worktrees/check-inputs.ts";
@@ -165,6 +166,29 @@ test("Go in node_modules that no installed package version is pinned to ship sti
   for (const entry of listed) assert.ok(unexplained.includes(JSON.parse(entry)), entry);
   assert.match(result.reason, /1 more shipped by installed Node packages were not counted/);
   for (const file of residue) assert.equal(readFileSync(join(path, file), "utf8"), "package old\n");
+});
+
+test("a slot with many more pinned package copies than the read limit checks every one and keeps each result", async (t) => {
+  const path = fixture(t);
+  const copies = SHIPPED_FILE_CHECK_CONCURRENCY * 3 + 5;
+  const edited: string[] = [];
+  for (let i = 0; i < copies; i++) {
+    const root = `apps/w${String(i).padStart(3, "0")}/node_modules/flatted`;
+    const file = `${root}/golang/pkg/flatted/flatted.go`;
+    install(path, root, [file]);
+    // Spread the edits through the scan, so a lost or reordered result would show.
+    if (i % 7 === 3) {
+      writeFileSync(join(path, file), "package flatted // edited\n");
+      edited.push(file);
+    }
+  }
+  const result = await inspectPooledCheckInputs(path, PINNED);
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.match(result.reason, new RegExp(`${edited.length} ignored Go source file\\(s\\)`));
+  assert.match(result.reason, new RegExp(`${copies - edited.length} more shipped by installed Node packages were not counted`));
+  const listed: string[] = (result.reason.match(/"[^"]*"/g) ?? []).map((entry) => JSON.parse(entry));
+  assert.deepEqual(listed, edited.slice(0, 8), "exactly the edited copies are listed, in scan order");
 });
 
 // Both the shipped Go file and its package's manifest are read only up to 1 MiB.

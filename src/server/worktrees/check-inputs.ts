@@ -2,11 +2,18 @@ import { createHash } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
+import { createLimiter } from "../llm/structured.ts";
 import { describeCommandFailure, run } from "../util/exec.ts";
 
 const NODE_MODULES = "node_modules";
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_SHIPPED_FILE_BYTES = 1024 * 1024;
+/**
+ * How many shipped-file checks one scan runs at once. Each reads a manifest and a Go file, and
+ * a read that fails (`EMFILE` included) counts the file as unexplained, so a slot holding many
+ * copies of a pinned package must not open them all together.
+ */
+export const SHIPPED_FILE_CHECK_CONCURRENCY = 16;
 
 /**
  * Go files one published version of a Node package ships: each path inside the package, with
@@ -157,7 +164,9 @@ export async function inspectPooledCheckInputs(
   }
   const found = result.stdout.split("\0").filter(Boolean);
   const manifests = new Map<string, Promise<{ name: string; version: string } | null>>();
-  const explained = await Promise.all(found.map((entry) => shippedByInstalledNodePackage(path, entry, shipped, manifests)));
+  const limit = createLimiter(SHIPPED_FILE_CHECK_CONCURRENCY);
+  const explained = await Promise.all(found.map((entry) =>
+    limit(() => shippedByInstalledNodePackage(path, entry, shipped, manifests))));
   const paths = found.filter((_, index) => !explained[index]);
   if (paths.length === 0) return { ok: true };
   const allowed = found.length - paths.length;

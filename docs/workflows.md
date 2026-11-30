@@ -467,7 +467,7 @@ creates for dispatched tasks. A binding or run that already exists keeps the bud
 when it was created; use the binding dialog or **Grant rounds** on a blocked run to change
 those. **Reset to** returns to the value this build ships, and a later build's new default is
 then followed again. The value is stored in the daemon's database through
-`PUT /api/workflows/:id/round-limit`, which accepts only `{ "maxRepairRounds": 1-20 | null }`
+`PUT /api/workflows/:id/round-limit`, which accepts only `{ "maxRepairRounds": 1-40 | null }`
 and refuses a workflow you own (edit and publish its draft instead). Settings backups do not
 carry it yet.
 

@@ -9952,7 +9952,7 @@ export class WorkflowStore {
             runner_id = ?, model_id = ?, effort = ?, effort_unsupported = ?
         WHERE id = ? AND state = 'running'`).run(
         previous.state, previous.retryAt, previous.startedAt, previous.finishedAt, previous.error,
-        previous.runner, previous.model, previous.effort, previous.effortUnsupported, id,
+        previous.runner, previous.model, previous.effort ?? null, previous.effortUnsupported ?? null, id,
       );
     }, () => ({ kind: "attempt", id, now: Date.now() }));
   }

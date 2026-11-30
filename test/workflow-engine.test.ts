@@ -4110,3 +4110,37 @@ test("live duration drains the running Persona, keeps its normal verdict and lea
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(calls, 1);
 });
+
+test("a Persona claimed before expiry returns to its original queued state when preparation reaches the deadline", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  let resolved = false;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const store = seedSubmission("duration-claimed", graph);
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 1,
+    runnerFor: () => {
+      resolved = true;
+      admitting = false;
+      return { ...claudeRunner, run: async () => assert.fail("a deferred provider must never run") };
+    },
+    resolveExecution: () => ({
+      runner: { id: "claude", source: "config", unknown: null },
+      model: { id: "fake-model", source: "config" },
+    }),
+  });
+  t.after(() => engine.stop());
+  engine.start();
+  engine.activateSubmission("submission-duration-claimed");
+  await waitFor(() => resolved && !engine.hasInFlightWork());
+  const attempts = store.listAttempts("submission-duration-claimed").filter(attempt => attempt.persona);
+  assert.equal(attempts.length, 2);
+  for (const attempt of attempts) {
+    assert.equal(attempt.state, "queued");
+    assert.equal(attempt.startedAt, null);
+    assert.equal(attempt.finishedAt, null);
+    assert.equal(attempt.runner, null);
+    assert.equal(attempt.model, null);
+    assert.equal(attempt.error, null);
+  }
+});

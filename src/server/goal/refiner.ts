@@ -6,8 +6,8 @@ import { EvaluationDebounce } from "../util/debounce.ts";
 import { GOAL_OPERATOR_HANDOFF_ONLY, GOAL_UNSUPPORTED, goalLine, hasOperatorHandoffHold } from "@shared/goal.ts";
 import type { Registry } from "../registry.ts";
 import type { Session, SessionGoal } from "@shared/types.ts";
-import { buildGoalPrompt, GoalSchema } from "./prompt.ts";
-import { readGoalWindow } from "./source.ts";
+import { answeredReply, buildGoalPrompt, GOAL_CONTEXT_POLICY, GoalSchema, promptProvenance } from "./prompt.ts";
+import { goalTranscriptSize, readGoalWindow } from "./source.ts";
 import { contextualHandoffRestriction, explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./handoff-restrictions.ts";
 import { clampPrompt } from "../util/prompt-text.ts";
 
@@ -131,13 +131,21 @@ export function startGoalRefiner(registry: Registry): () => void {
    * which is the cheap, correct side of that trade.
    */
   const transportAttempts = new Map<string, { key: string; attempts: number }>();
+  /**
+   * Legacy `unclear` verdicts already found to need no reconsideration, keyed like `failedFor`
+   * plus the transcript size that answer was read from. Spares the window read on every poll
+   * while the transcript is unchanged; one that grows is read again, so a reply still being
+   * written when first inspected is found once it lands. A restart reads each one once more,
+   * the same cheap side of the trade `failedFor` takes. No model call is ever made on this path.
+   */
+  const contextChecked = new Map<string, string>();
 
   const tick = (): void => {
     if (stopped) return;
     try {
       const live = registry.liveSessions();
       for (const s of live) {
-        const pending = dueForRefine(registry, s, failedFor);
+        const pending = dueForRefine(registry, s, failedFor, contextChecked);
         if (!pending) continue;
         if (refining.has(s.id)) continue;
         // Claimed only once everything else says go, because a claim consumes the window
@@ -157,6 +165,7 @@ export function startGoalRefiner(registry: Registry): () => void {
       const liveIds = new Set(live.map((x) => x.id));
       for (const id of failedFor.keys()) if (!liveIds.has(id)) failedFor.delete(id);
       for (const id of transportAttempts.keys()) if (!liveIds.has(id)) transportAttempts.delete(id);
+      for (const id of contextChecked.keys()) if (!liveIds.has(id)) contextChecked.delete(id);
       const now = Date.now();
       // `sessionsObserved` before the window, not inside it: this tick runs before the poller's
       // first sweep has returned, and claiming the hour on a sweep the registry is going to
@@ -227,6 +236,12 @@ export function startGoalRefiner(registry: Registry): () => void {
 interface PendingRefinement {
   goal: SessionGoal;
   prompt: SessionGoal["pendingPrompts"][number];
+  /**
+   * The revision is already resolved `unclear` under an older goal-context policy, and is
+   * offered once more because the model can now see what that verdict could not. Nothing is
+   * written until a verdict returns, so a restart mid-call simply offers it again.
+   */
+  reconsider?: true;
 }
 
 function failureKey(pending: PendingRefinement): string {
@@ -320,18 +335,71 @@ function amendmentPreservationFailure(
     : null;
 }
 
+/**
+ * The latest instruction's resolved `unclear` verdict, offered once more when it was judged
+ * before the classifier could see the reply it answers AND that reply was clipped from what
+ * the classifier was shown. Null for anything else.
+ *
+ * This is the supported recovery for a session parked by that clipping - a finished
+ * implementation idle because "go forward with your recommendation" reached the model without
+ * the recommendation. A reply still too long to quote whole is not offered. It re-asks the same
+ * question about the same human revision, with its text, capture time and objective version
+ * unchanged; it opens no revision and writes nothing
+ * until a verdict returns. Every gate after it is the ordinary one: the verdict is the model's
+ * reading of the HUMAN instruction, a genuinely ambiguous approval comes back `unclear` again,
+ * and the stamped policy means no verdict is ever re-rolled. A short reply the old classifier
+ * already saw whole is left exactly as judged.
+ */
+function clippedVerdictDue(
+  s: Session,
+  goal: SessionGoal,
+  failedFor: Map<string, string>,
+  contextChecked: Map<string, string>,
+): PendingRefinement | null {
+  if (
+    goal.relationship !== "unclear" ||
+    goal.pendingPrompts.length > 0 ||
+    goal.resolvedPromptRevision !== goal.promptRevision ||
+    goal.promptRevision < 2 ||
+    !goal.prompt ||
+    (goal.contextPolicy ?? 0) >= GOAL_CONTEXT_POLICY
+  ) return null;
+  const pending: PendingRefinement = {
+    goal,
+    prompt: {
+      revision: goal.promptRevision,
+      prompt: goal.prompt,
+      ...(goal.latestPromptAcceptedAt === undefined ? {} : { acceptedAt: goal.latestPromptAcceptedAt }),
+    },
+    reconsider: true,
+  };
+  const key = `${failureKey(pending)}:${goal.objectiveVersion}:${goalTranscriptSize(s) ?? "none"}`;
+  if (failedFor.get(s.id) === failureKey(pending) || contextChecked.get(s.id) === key) return null;
+  // A reply too long to quote whole is still not shown, so asking again could change nothing.
+  const reply = answeredReply(readGoalWindow(s), goal.prompt, goal.latestPromptAcceptedAt,
+    promptProvenance(goal, pending.prompt));
+  if (!reply?.clipped || reply.text === null) {
+    contextChecked.set(s.id, key);
+    return null;
+  }
+  return pending;
+}
+
 /** The oldest unresolved prompt, or null when there is nothing safe to reconcile. */
 function dueForRefine(
   registry: Registry,
   s: Session,
   failedFor: Map<string, string>,
+  contextChecked: Map<string, string>,
 ): PendingRefinement | null {
   if (GOAL_UNSUPPORTED[s.agent]) return null;
   const goal = registry.getGoal(s.id);
   if (!goal?.prompt) return null;
   // The revision pair gates completion; the persisted prompt list preserves the content and
   // order behind that gap. The objective's display source cannot represent either fact.
-  if (goal.resolvedPromptRevision >= goal.promptRevision) return null;
+  if (goal.resolvedPromptRevision >= goal.promptRevision) {
+    return clippedVerdictDue(s, goal, failedFor, contextChecked);
+  }
   const prompt = goal.pendingPrompts[0] ?? {
     // A defensive fail-closed barrier for an in-memory fixture or corrupt row that claims an
     // unresolved gap without its durable prompt queue.
@@ -377,6 +445,8 @@ async function refine(
           initial: prompt.revision === 1,
           prompt: prompt.prompt,
           window: readGoalWindow(s),
+          ...(prompt.acceptedAt === undefined ? {} : { promptAcceptedAt: prompt.acceptedAt }),
+          promptProvenance: promptProvenance(goal, prompt),
         }),
         (raw) => parseModelJson(raw, GoalSchema),
         "Goal",
@@ -469,7 +539,22 @@ async function refine(
       // without moving `promptRevision` or `objectiveVersion`, so the resolved revision is the
       // fact that says this verdict arrived too late to apply.
       const current = registry.getGoal(s.id);
-      if (
+      if (pending.reconsider) {
+        // The same parked verdict, still parked: any new instruction, acceptance or verdict
+        // since the offer makes this answer late, exactly as for a queued revision.
+        if (
+          !current ||
+          current.pendingPrompts.length > 0 ||
+          current.promptRevision !== prompt.revision ||
+          current.resolvedPromptRevision !== prompt.revision ||
+          current.relationship !== "unclear" ||
+          current.prompt !== prompt.prompt ||
+          current.objectiveVersion !== goal.objectiveVersion ||
+          (current.contextPolicy ?? 0) >= GOAL_CONTEXT_POLICY
+        ) return;
+        // Names the session and revision, never instruction text (see the amendment log).
+        console.log(`[goal] ${s.id}: reconsidered revision ${prompt.revision}, judged unclear before its answered reply was visible`);
+      } else if (
         current?.pendingPrompts[0]?.revision !== prompt.revision ||
         current.pendingPrompts[0].prompt !== prompt.prompt ||
         current.objectiveVersion !== goal.objectiveVersion ||
@@ -581,7 +666,8 @@ async function refine(
         source: "model",
         // While a newer instruction waits, the UI keeps showing that latest captured focus.
         // Resolving an older transition must not make the drawer appear to move backwards.
-        focus: current.pendingPrompts.length === 1
+        // A reconsidered verdict has nothing queued behind it, so it is the latest focus too.
+        focus: current.pendingPrompts.length <= 1
           ? requestsRelease ? goalLine(prompt.prompt) : r.value.focus
           : current.focus,
         relationship,
@@ -589,6 +675,7 @@ async function refine(
         objectiveVersion,
         resolvedPromptRevision: prompt.revision,
         pendingPrompts: current.pendingPrompts.slice(1),
+        contextPolicy: GOAL_CONTEXT_POLICY,
       }, prompt.prompt);
       failedFor.delete(s.id);
       transportAttempts.delete(s.id);

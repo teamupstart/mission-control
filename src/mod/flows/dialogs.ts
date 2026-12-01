@@ -1,4 +1,4 @@
-import type { DispatchOption } from "@shared/dispatch-options.ts";
+import { MORE_OPTION, type DispatchOption } from "@shared/dispatch-options.ts";
 import type { HomeDispatchOptionsResponse } from "@shared/home-dispatch.ts";
 import type { ModHost } from "../host.ts";
 
@@ -25,16 +25,42 @@ export function pagesOf(questions: readonly Question[], id: Question["id"]): Que
   return questions.filter((question) => question.id === id);
 }
 
+/** The dialog tool takes at most this many options per question, Back and More... included. */
+export const MAX_DIALOG_OPTIONS = 4;
+
+/**
+ * The pages to show for a question. Without Back they are the daemon's own. With Back, a daemon page
+ * of four leaves no room for it under the dialog tool's limit, so the same options are dealt out again
+ * in the same order and wording, as many to a page as leave room for `More...` and Back. Nothing is
+ * reordered, reworded, added or dropped; only where the page breaks moves.
+ */
+function pagesToShow(pages: readonly Question[], back: boolean): Question[] {
+  const first = pages[0];
+  if (!back || !first) return [...pages];
+  // A single page of four has no `More...` of its own, and the re-dealt pages need one.
+  const more = pages.flatMap((page) => page.options).find((option) => option.value === "more") ?? MORE_OPTION;
+  const options = pages.flatMap((page) => page.options).filter((option) => option.value !== "more");
+  const dealt: Question[] = [];
+  let rest = options;
+  // The last page holds Back and up to three; every earlier one holds `More...`, Back and two.
+  while (rest.length > MAX_DIALOG_OPTIONS - 1) {
+    dealt.push({ ...first, options: [...rest.slice(0, MAX_DIALOG_OPTIONS - 2), more] });
+    rest = rest.slice(MAX_DIALOG_OPTIONS - 2);
+  }
+  dealt.push({ ...first, options: rest });
+  return dealt;
+}
+
 /**
  * Shows a question's pages as the daemon built them, word for word and in its order (7.5, 7.11).
  * `More...` moves to the next page and anything else ends the question. The mod never reorders
- * or rewords an option.
+ * or rewords an option. With `back`, the mod's Back is appended to every page and the pages are dealt
+ * out again so none passes the dialog tool's four options (see `pagesToShow`).
  */
 export async function askPages(host: Asker, pages: readonly Question[], session?: { live?: () => boolean }, back = false): Promise<Picked> {
-  for (const page of pages) {
-    // Back is the mod's, appended after the daemon's options (never among them, never reworded);
-    // a daemon option that already says "Back" keeps its meaning and no mod Back is added.
-    const withBack = back && !page.options.some((option: DispatchOption) => option.label === BACK_LABEL);
+  // A daemon option that already says "Back" keeps its meaning and no mod Back is added.
+  const withBack = back && !pages.some((page) => page.options.some((option: DispatchOption) => option.label === BACK_LABEL));
+  for (const page of pagesToShow(pages, withBack)) {
     const answer = await host.ask({
       header: page.header,
       question: page.question,

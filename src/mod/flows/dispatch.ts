@@ -170,15 +170,20 @@ export async function createDraftAsking(
   host: FlowHost,
   session: FlowSession,
   fields: Parameters<typeof createDraft>[2],
-  options: { back: boolean },
+  options: { back: boolean; onRepo?: (accepted: string | undefined) => void },
 ): Promise<Outcome<HomeDispatchDraftSummary> | { ok: false; kind: "cancelled" } | { ok: false; kind: "back" }>;
 export async function createDraftAsking(
   host: FlowHost,
   session: FlowSession,
   fields: Parameters<typeof createDraft>[2],
-  options: { back?: boolean } = {},
+  options: { back?: boolean; onRepo?: (accepted: string | undefined) => void } = {},
 ): Promise<Outcome<HomeDispatchDraftSummary> | { ok: false; kind: "cancelled" } | { ok: false; kind: "back" }> {
-  return retryRepository(host, session, (repo) => createDraft(host, session, repo === undefined ? fields : { ...fields, repo }), { askFirst: false, ...(options.back ? { back: true } : {}), ...(fields.repo === undefined ? {} : { keep: fields.repo }) });
+  const attempt = async (repo: string | undefined) => {
+    const created = await createDraft(host, session, repo === undefined ? fields : { ...fields, repo });
+    if (created.ok) options.onRepo?.(repo ?? fields.repo);
+    return created;
+  };
+  return retryRepository(host, session, attempt, { askFirst: false, ...(options.back ? { back: true } : {}), ...(fields.repo === undefined ? {} : { keep: fields.repo }) });
 }
 
 /** Fills the prompt box for the description (S12): the flow then waits, or `null` when it cannot be filled and a dialog must ask. */
@@ -424,6 +429,7 @@ async function runSteps(
   let needsRepoText = false;
   let needsDescDialog = false;
   let repoUpdated = false;
+  let kindShown = false;
   let step: Step = draft ? "confirm" : first && pagesOf(first, "start").length > 0 ? "start" : "kind";
 
   const next = (from: Step): Step => (changing && from === "after" ? "confirm" : STEPS[STEPS.indexOf(from) + 1]!);
@@ -483,7 +489,9 @@ async function runSteps(
     }
 
     if (step === "kind") {
-      if (input.kind !== undefined && !changing) { step = next(step); continue; }
+      // A given kind skips this question on the way forward only; Back (or Change something) to it shows it.
+      if (input.kind !== undefined && !changing && !kindShown) { step = next(step); continue; }
+      kindShown = true;
       let pages = first ? pagesOf(first, "kind") : [];
       if (pages.length === 0) {
         // Change something at a draft whose kind was given: the kinds are asked as the daemon builds them.
@@ -616,7 +624,11 @@ async function runSteps(
           ...(context === undefined ? {} : { context }),
           ...(input.intent === undefined ? {} : { intent: input.intent }),
         },
-        { back: canBack() },
+        {
+          back: canBack(),
+          // The repository the daemon accepted may be one typed after a refusal: that is the answer kept.
+          onRepo: (accepted) => { if (accepted !== undefined) answers.repo = accepted; },
+        },
       );
       if (!created.ok) {
         if (created.kind === "back") { await goBack(step); continue; }
@@ -641,10 +653,11 @@ async function runSteps(
 
     const summary = draft;
     host.notice(summary.text);
-    const options = input.intent === "backlog"
-      ? [CONFIRM_BACKLOG, CONFIRM_START, CONFIRM_CHANGE, CONFIRM_CANCEL]
-      : [CONFIRM_START, CONFIRM_BACKLOG, CONFIRM_CHANGE, CONFIRM_CANCEL];
-    const answer = await host.ask({ header: "Confirm", question: "Start this task?", options: canBack() ? [...options, CONFIRM_BACK] : options });
+    const choices = input.intent === "backlog" ? [CONFIRM_BACKLOG, CONFIRM_START] : [CONFIRM_START, CONFIRM_BACKLOG];
+    // The dialog tool takes four options. Back takes the fourth, so Cancel is Esc there (it only ever means
+    // leave the flow); with no Back to show, Cancel is the fourth option as before.
+    const options = canBack() ? [...choices, CONFIRM_CHANGE, CONFIRM_BACK] : [...choices, CONFIRM_CHANGE, CONFIRM_CANCEL];
+    const answer = await host.ask({ header: "Confirm", question: "Start this task?", options });
     if (answer.kind !== "pick" || answer.label === CONFIRM_CANCEL.label) return end();
     if (answer.label === CONFIRM_START.label) return file(host, session, summary, "start");
     if (answer.label === CONFIRM_BACKLOG.label) return file(host, session, summary, "backlog");

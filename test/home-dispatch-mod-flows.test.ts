@@ -186,8 +186,8 @@ test("the confirm shows the draft's own summary and offers Start now first", asy
   const { fake } = world();
   await runDispatchCommand(fake.host, SESSION, "ship add retries");
   const confirm = fake.dialogs.find((d) => d.header === "Confirm")!;
-  // The mod's Back comes last, after a dialog that was not the first.
-  assert.deepEqual(confirm.options.map((o) => o.label), ["Start now", "Save to backlog", "Change something", "Cancel", "Back"]);
+  // The mod's Back comes last, after a dialog that was not the first, and takes the fourth place Cancel had (Esc cancels).
+  assert.deepEqual(confirm.options.map((o) => o.label), ["Start now", "Save to backlog", "Change something", "Back"]);
   assert.ok(fake.notices.some((n) => n.startsWith("Repo: /fake/repo\nKind: ship")));
   // There is no Codex line: Codex readiness is deferred (phased-plan 6).
   assert.ok(fake.notices.every((n) => !/codex/i.test(n)));
@@ -1307,7 +1307,7 @@ test("a More... answered after the session ended opens no further page", async (
   assert.equal(createdDrafts(daemon).length, 0);
 
   // With the session still there, More... shows the next page as before.
-  const live = world({ host: { answers: (q) => ({ kind: "pick", label: q.options.find((o) => o.label === "More...")?.label ?? q.options.filter((o) => o.label !== "Back").at(-1)!.label }) } });
+  const live = world({ host: { answers: (q) => q.header === "Confirm" ? { kind: "pick", label: "Start now" } : ({ kind: "pick", label: q.options.find((o) => o.label === "More...")?.label ?? q.options.filter((o) => o.label !== "Back").at(-1)!.label }) } });
   await runDispatchCommand(live.fake.host, { ...SESSION, live: () => true }, "hello there");
   assert.equal(live.fake.dialogs.filter((d) => d.header === "Kind").length, 2);
 });
@@ -1469,10 +1469,16 @@ function scripted(script: Script) {
   return (question: ModAskQuestion): ModAskAnswer => {
     const [header, answer] = script[index++] ?? [question.header, { kind: "dismissed" } as ModAskAnswer];
     assert.equal(question.header, header, `dialog ${index}`);
+    assertDialogFits(question);
     if (answer === "first") return { kind: "pick", label: question.options[0]!.label };
     if (typeof answer === "string") return { kind: "pick", label: question.options.find((o) => o.label.startsWith(answer.slice(5)))!.label };
     return answer;
   };
+}
+
+/** The dialog tool takes two to four options; a fifth is rejected and ends the flow. */
+function assertDialogFits(question: ModAskQuestion) {
+  assert.ok(question.options.length >= 2 && question.options.length <= 4, `${question.header} has ${question.options.length} options`);
 }
 
 const BACK_PICK: ModAskAnswer = { kind: "pick", label: "Back" };
@@ -1493,7 +1499,9 @@ test("every dialog after the first ends with Back, the first has none, and the d
   // Kind as the daemon built it (the same dialog without any Back), in its order.
   const plain = world({ host: { answers: scripted([["Kind", "first"]]) } });
   await runDispatchFlow(plain.fake.host, SESSION, { entry: "command" });
-  assert.deepEqual(labels(dialogs[1]!).slice(0, -1), labels(plain.fake.dialogs[0]!));
+  // Same options, same order and wording; only where the page breaks moves, to leave room for Back.
+  const words = (question: ModAskQuestion) => labels(question).filter((l) => l !== "More..." && l !== "Back");
+  assert.deepEqual(words(dialogs[1]!), words(plain.fake.dialogs[0]!).slice(0, words(dialogs[1]!).length));
   assert.equal(startedCount(filed), 1);
 });
 
@@ -1507,6 +1515,7 @@ test("Back from each step returns to the one before it, keeps the answers, and c
         answers: (q) => {
           const at = n++;
           assert.equal(q.header, sequence[at], `${full[from]} #${at}`);
+          assertDialogFits(q);
           if (at === from) return BACK_PICK;
           if (q.header === "Task") {
             // Asked again after Back: what was typed is offered back, so nothing is retyped.
@@ -1645,4 +1654,49 @@ test("a repository given up front and refused is offered back as Keep what I typ
   await runDispatchFlow(fake.host, SESSION, { entry: "command", kind: "ship", words: "add retries", repo: "webhooks" });
   const repo = fake.dialogs.find((d) => d.header === "Repo")!;
   assert.equal(repo.options.find((o) => o.label === "Keep what I typed")?.description, "webhooks");
+});
+
+test("no dialog passes four options with Back, a full daemon page is dealt out again in order, and every option stays reachable", async () => {
+  // After a first dialog, so Back is on every page: the Kind pages are four options plus More... from the daemon.
+  const seen: string[] = [];
+  let asked = 0;
+  const { fake, daemon } = world({
+    host: {
+      answers: (q) => {
+        assertDialogFits(q);
+        if (++asked > 40) throw new Error(`loop ${q.header}: ${labels(q).join("|")}`);
+        if (q.header === "Confirm") return { kind: "pick", label: "Start now" };
+        if (q.header === "Kind") {
+          seen.push(...labels(q).filter((l) => l !== "More..." && l !== "Back"));
+          const more = q.options.find((o) => o.label === "More...");
+          return { kind: "pick", label: more ? more.label : q.options.filter((o) => o.label !== "Back").at(-1)!.label };
+        }
+        return { kind: "pick", label: q.options[0]!.label };
+      },
+    },
+  });
+  await runDispatchFlow(fake.host, SESSION, { entry: "first-message", launcher: true, words: "hello there" });
+  const plain = world({ host: { answers: (q) => q.header === "Confirm" ? { kind: "pick", label: "Start now" } : q.header !== "Kind" ? { kind: "pick", label: q.options[0]!.label } : { kind: "pick", label: q.options.find((o) => o.label === "More...")?.label ?? q.options.at(-1)!.label } } });
+  await runDispatchCommand(plain.fake.host, SESSION, "hello there");
+  const daemonKinds = plain.fake.dialogs.filter((d) => d.header === "Kind").flatMap(labels).filter((l) => l !== "More...");
+  assert.deepEqual(seen, daemonKinds);
+  assert.equal(createdDrafts(daemon).length, 1);
+});
+
+test("Back to a Kind that a given kind skipped shows it, and the repository accepted after a refusal is the one kept", async () => {
+  const { fake, daemon } = world({
+    refuseRepo: ["webhooks"],
+    host: {
+      answers: scripted([
+        ["After work", "first"], ["Repo", { kind: "other", text: "/fake/other" }], ["Confirm", "pick:Change something"],
+        ["Kind", "pick:bugfix"], ["After work", "first"], ["Confirm", BACK_PICK], ["After work", BACK_PICK],
+        ["Kind", "pick:ship"], ["After work", "first"], ["Confirm", "pick:Start now"],
+      ]),
+    },
+  });
+  await runDispatchFlow(fake.host, SESSION, { entry: "command", kind: "ship", words: "add retries", repo: "webhooks" });
+  // Kind was shown again on the way back instead of being skipped, and every recreated draft carries the accepted repo.
+  assert.deepEqual(fake.dialogs.map((d) => d.header), ["After work", "Repo", "Confirm", "Kind", "After work", "Confirm", "After work", "Kind", "After work", "Confirm"]);
+  const repos = createdDrafts(daemon).map((r) => (r.body as { repo?: string }).repo).filter((r) => r !== "webhooks");
+  assert.ok(repos.length >= 2 && repos.every((r) => r === "/fake/other"));
 });

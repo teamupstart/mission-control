@@ -3,6 +3,7 @@ import type { Handler } from "hono";
 import {
   HomeDispatchInboxQuerySchema,
   INBOX_STATES,
+  type HomeDispatchGlobal,
   type HomeDispatchInbox,
   type HomeDispatchInboxItem,
   type InboxState,
@@ -271,6 +272,8 @@ export function buildInbox(
   now: number = Date.now(),
   /** Where an item's `shaping` comes from; the stub until task-shaping Phase 2 lands. Tests inject their own. */
   shapingOf: (task: Task) => InboxShaping | undefined = shapingFor,
+  /** Every task, whatever started it: the global view. Off for every caller-scoped inbox. */
+  everyOrigin = false,
 ): HomeDispatchInbox {
   const { caller } = resolved;
   const tasks = deps.registry.listTasks();
@@ -283,7 +286,9 @@ export function buildInbox(
   for (const task of tasks) {
     const origin = origins.get(task.id) ?? NO_ORIGIN;
     const resident = residents.get(task.id);
-    if (resolved.allRepos) {
+    if (everyOrigin) {
+      // The global view counts every task the dashboard lists, started anywhere.
+    } else if (resolved.allRepos) {
       if (origin.originSurface === null) continue;
     } else if (canReadTask(caller, origin, { residentVisible: resident !== undefined })) {
       continue;
@@ -342,7 +347,7 @@ export function buildInbox(
     for (const review of furtherPending) items.push(furtherPendingItem(review, item, resident !== undefined));
   }
 
-  items.push(...unattributedItems(deps, resolved, origins));
+  if (!everyOrigin) items.push(...unattributedItems(deps, resolved, origins));
 
   const needsYou = needsYouOrder(items);
   const counts = Object.fromEntries(INBOX_STATES.map((s) => [s, 0])) as Record<InboxState, number>;
@@ -350,6 +355,25 @@ export function buildInbox(
   const byId = new Map(items.map((i) => [i.taskId, i]));
   const dashboardOnly = needsYou.filter((id) => byId.get(id)?.pending?.dashboardOnly).length;
   return { items, needsYou, counts, slots: slotsOf(deps), dashboardOnly };
+}
+
+/**
+ * The global block of the inbox: every task in Mission Control counted by the inbox's own state
+ * rules, with Foreman's slots. A pure read, like the rest of the inbox.
+ */
+export function globalCounts(
+  deps: Pick<HomeDispatchDeps, "registry" | "workflows">,
+  now: number = Date.now(),
+): HomeDispatchGlobal {
+  const everything = buildInbox(
+    deps,
+    { caller: { surface: "cli", repoRoot: null }, sessionId: null, allRepos: true },
+    now,
+    () => undefined,
+    true,
+  );
+  const { running, waiting, blocked, queued, ready } = everything.counts;
+  return { running, waiting, blocked, queued, ready, slots: everything.slots };
 }
 
 /**
@@ -372,5 +396,5 @@ export const inboxHandler: HomeDispatchHandler = (deps): Handler => async (c) =>
   if (!query.success) return c.json({ error: "invalid query" }, 400);
   const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
   if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
-  return c.json(buildInbox(deps, outcome.resolved));
+  return c.json({ ...buildInbox(deps, outcome.resolved), global: globalCounts(deps) });
 };

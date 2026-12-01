@@ -191,12 +191,29 @@ export const HomeDispatchInboxItemSchema = z.object({
 });
 export type HomeDispatchInboxItem = z.infer<typeof HomeDispatchInboxItemSchema>;
 
+/**
+ * What is in flight across the whole of Mission Control, whoever started it. The home-scoped
+ * fields of the inbox answer only for the caller's own tasks; this block counts every task with
+ * the same state rules (`inboxStateFor`) and takes the slots from Foreman's own count, so it
+ * agrees with the Electron app. Optional so an older daemon's answer still parses.
+ */
+export const HomeDispatchGlobalSchema = z.object({
+  running: Count,
+  waiting: Count,
+  blocked: Count,
+  queued: Count,
+  ready: Count,
+  slots: z.object({ used: Count, ceiling: Count }),
+});
+export type HomeDispatchGlobal = z.infer<typeof HomeDispatchGlobalSchema>;
+
 export const HomeDispatchInboxSchema = z.object({
   items: z.array(HomeDispatchInboxItemSchema),
   needsYou: z.array(Text),
   counts: z.record(InboxStateSchema, Count),
   slots: z.object({ used: Count, ceiling: Count }),
   dashboardOnly: Count,
+  global: HomeDispatchGlobalSchema.optional(),
 });
 export type HomeDispatchInbox = z.infer<typeof HomeDispatchInboxSchema>;
 

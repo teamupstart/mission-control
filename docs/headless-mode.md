@@ -29,6 +29,20 @@ With the preview on and the mod installed, Claude Code opens a Mission Control p
 
 Workflows, Residents and chat are the **Headless mode pane extras** preview (`headless-pane-extras`, Settings > Feature flags). It does nothing unless Headless mode is also on. With the preview off the daemon refuses the residents, transcript and send routes, and the extra tabs are not drawn.
 
+## One global status
+
+`GET /dispatch/inbox` keeps its home-scoped fields (`items`, `needsYou`, `counts`, `dashboardOnly`) and gains an additive `global` block: `running`, `waiting`, `blocked`, `queued`, `ready` and `slots` (`used` and `ceiling`). It counts every task in Mission Control, whoever started it, with the inbox's own state rules, and takes slots from Foreman's agent count and its `maxSessions` ceiling, the numbers the Electron app shows. Residents without a pending request count as ordinary running tasks here. Older daemons omit the block, so readers treat it as optional.
+
+`mctl status` reads it:
+
+```sh
+mctl status          # one line per state, then slots
+mctl status --json   # the global block as JSON
+mctl status --line   # Mission Control  3 running · 1 waiting · 4/20 slots
+```
+
+`--line` shows running and waiting always, and blocked, ready and queued only when above zero, so it is safe to call from your own statusline script. `--json` and `--line` give up after 1.5 seconds and, when the daemon is down, the flag is off or the daemon is too old, print nothing and exit 1, so a statusline never hangs or shows an error. Plain `mctl status` prints the reason to stderr. The band will reuse the same formatter (`src/shared/home-dispatch-status.ts`).
+
 ## The packaged app
 
 With the `headless-mode` flag on, the desktop app stages its bundled mod to `{stateDir}/mod/` each time it starts, by writing a sibling folder and renaming it into place. Staging does not install the mod. If the installed version differs from the staged one, `mctl doctor` reports `mod-current` as failed and `mctl setup` replaces the install.

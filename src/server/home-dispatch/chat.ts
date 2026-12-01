@@ -39,7 +39,7 @@ function reach(deps: HomeDispatchDeps, resolved: ResolvedCaller, taskId: string,
   const task = deps.registry.getTask(taskId);
   if (!task) return { ok: false, status: 404, error: `no such task ${taskId}` };
   const { caller } = resolved;
-  const residentVisible = caller.surface === "home-session" && visibleResidents(deps, caller.repoRoot).has(task.id);
+  const residentVisible = caller.surface === "home-session" && visibleResidents(deps, caller).has(task.id);
   const origin = taskOriginOf(task.id);
   const denied = message ? canMessageTask(caller, origin, { residentVisible }) : canReadTask(caller, origin, { residentVisible });
   if (denied) return { ok: false, status: 403, error: denied.reason };

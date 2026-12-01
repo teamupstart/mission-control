@@ -22,13 +22,13 @@ export const listResidentsHandler: AppHandler = (deps) => async (c) => {
   if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
   const { caller } = outcome.resolved;
   if (caller.surface === "cli") return c.json({ error: "residents are listed to a home session" }, 403);
-  const visible = visibleResidents(deps, caller.repoRoot);
+  const visible = visibleResidents(deps, caller);
   // A resident that has a request waiting is in the inbox's `needsYou`: the same answer, never a second count.
   const inbox = buildInbox(deps, outcome.resolved);
   const needing = new Set(
     inbox.needsYou.map((id) => inbox.items.find((i) => i.taskId === id)?.resident?.runId).filter((r): r is string => Boolean(r)),
   );
-  const residents: HomeDispatchResident[] = [...visible.values()].map(({ run, name, builtIn, repos }) => {
+  const residents: HomeDispatchResident[] = [...visible.values()].map(({ run, name, builtIn, repos, identity }) => {
     const sessionId = deps.registry.getTask(run.taskId)?.sessionId;
     const live = sessionId ? deps.registry.getSession(sessionId) : undefined;
     return {
@@ -37,6 +37,7 @@ export const listResidentsHandler: AppHandler = (deps) => async (c) => {
       name,
       builtIn,
       repos,
+      ...identity,
       loopState: run.loopState,
       needsYou: needing.has(run.id),
       iteration: run.iteration,
@@ -65,7 +66,7 @@ export const residentActionHandler: AppHandler = (deps, app) => async (c) => {
   const { caller } = outcome.resolved;
   if (caller.surface === "cli") return c.json({ error: "residents are controlled from a home session" }, 403);
   const runId = c.req.param("runId") ?? "";
-  const seen = [...visibleResidents(deps, caller.repoRoot).values()].some((r) => r.run.id === runId);
+  const seen = [...visibleResidents(deps, caller).values()].some((r) => r.run.id === runId);
   if (!seen) return c.json({ error: "no resident run this session can see" }, 403);
   const reply = await app.request("/api/residents/runs/" + encodeURIComponent(runId) + "/" + action, {
     method: "POST",

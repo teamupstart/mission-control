@@ -6,6 +6,7 @@ import type {
   HomeDispatchTranscript,
 } from "@shared/home-dispatch.ts";
 import { needsYouItems } from "../attention.ts";
+import { groupedOrder } from "./groups.ts";
 import { fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, type DaemonResult } from "../client.ts";
 import type { CoreHost, ModPaneTab } from "../host.ts";
 import { plain } from "./text.ts";
@@ -176,7 +177,9 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
   const needsYou = (): HomeDispatchInboxItem[] => {
     const inbox = deps.getInbox();
     if (!inbox) return [];
-    return needsYouItems(inbox).filter((item) => !(item.pending && answered.has(askKey(item.pending.reviewId, item.pending.revisionHash))));
+    // This repository's items first, then the rest, each keeping the daemon's order: the order the pane draws,
+    // so the default focus, the arrow keys and "the next item after an answer" all walk one list.
+    return groupedOrder(needsYouItems(inbox).filter((item) => !(item.pending && answered.has(askKey(item.pending.reviewId, item.pending.revisionHash)))));
   };
 
   const clearEntry = (): void => {

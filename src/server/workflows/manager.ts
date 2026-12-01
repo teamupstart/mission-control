@@ -6539,7 +6539,7 @@ export class WorkflowManager {
     const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : null;
     const eligible = this.automaticEvidencePreparation(binding, latest) && !this.captureLocks.has(binding.noteKey)
       && session && settledIdle(session, now, this.options.resumptionSettleMs ?? WORKFLOW_RESUMPTION_SETTLE_MS)
-      && reportBucket(session, this.registry.snapshot().sessions) !== "needs-you"
+      && reportBucket(session, this.registry.sessionList()) !== "needs-you"
       // An outstanding request_input question, snoozed or not, holds evidence preparation too.
       && !this.registry.completionHeldByQuestion(session)
       && !hasBlocker(session)
@@ -7151,7 +7151,7 @@ export class WorkflowManager {
     if (this.sessionActionSweepRunning) return;
     this.sessionActionSweepRunning = true;
     try {
-      const sessions = this.registry.snapshot().sessions;
+      const sessions = this.registry.sessionList();
       for (const attempt of this.store.listWaitingActionAttempts()) {
         try {
           await this.observeSessionAction(attempt.id, sessions, now);
@@ -7330,7 +7330,7 @@ export class WorkflowManager {
       || !currentSession || currentSession.lastActivity !== session.lastActivity
       || currentSession.state !== session.state || noteKeyFor(currentSession) !== anchor.noteKey) return;
     // Discovery dialogs and pending reviews can change without lifecycle activity.
-    if (reportBucket(currentSession, this.registry.snapshot().sessions) === "needs-you") {
+    if (reportBucket(currentSession, this.registry.sessionList()) === "needs-you") {
       this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
       return;
     }
@@ -7388,7 +7388,7 @@ export class WorkflowManager {
     for (const attempt of this.store.listWaitingActionAttempts()) {
       if (!attempt.sessionAction) continue;
       if (!completionWatchesPullRequests(attempt.sessionAction.completion.kind)) continue;
-      const sessions = this.registry.snapshot().sessions;
+      const sessions = this.registry.sessionList();
       this.trackBackgroundTask(
         this.observeSessionAction(attempt.id, sessions, now).catch((error) => {
           workflowLog("error", {
@@ -9543,7 +9543,7 @@ export class WorkflowManager {
     if (this.resumptionRunning) return;
     this.resumptionRunning = true;
     try {
-      const sessions = this.registry.snapshot().sessions;
+      const sessions = this.registry.sessionList();
       const runs = this.store.listRuns();
       const listed = new Set(runs.map((run) => run.id));
       for (const runId of this.resumptionFailures.keys()) {
@@ -10375,7 +10375,7 @@ export class WorkflowManager {
     const probe = await this.probeRepository(scheduledBinding, scheduledSubmission).catch(() => null);
     if (!probe) return;
 
-    const eligible = this.resumableRun(runId, this.registry.snapshot().sessions, now);
+    const eligible = this.resumableRun(runId, this.registry.sessionList(), now);
     if (eligible.withheld !== undefined) return;
     const { run, binding, latest: submission } = eligible;
     const version = this.store.getWorkflowVersionById(run.workflowVersionId);

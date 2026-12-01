@@ -89,11 +89,11 @@ test("worst state: blocked beats waiting beats running, and nothing is null", ()
   assert.equal(worstState(inboxOf([BLOCKED])), "blocked");
 });
 
-test("the band: worst-state glyph, then the shared status line, then 1 Open while something waits, and a dim row without a button when nothing does", () => {
+test("the band: worst-state glyph, then the shared status line, then 1 Open while something waits, and a dim row with the same toggle when nothing does", () => {
   const idle = bandFor(inboxOf([]))!;
   assert.equal(idle.text, "Mission Control  0 running · 0 waiting · 0/4 slots");
-  assert.equal(idle.button, undefined);
-  assert.equal(bandFor(inboxOf([RUNNING, READY]))!.button, undefined, "running work alone is the idle row");
+  assert.deepEqual(idle.button, { label: "1 Open", hotkey: "1" }, "the idle row carries the pane toggle too");
+  assert.equal(bandFor(inboxOf([RUNNING, READY]))!.glyph, "", "running work alone is the idle row");
   assert.equal(bandFor(inboxOf([RUNNING, READY]))!.text, "Mission Control  1 running · 0 waiting · 1 ready · 1/4 slots");
 
   const waiting = bandFor(inboxOf([QUESTION, PLAN, RUNNING]))!;

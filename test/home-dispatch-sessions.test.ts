@@ -258,7 +258,7 @@ function depsWith(over: { sessions?: unknown[]; tasks?: unknown[] }): Deps {
   return {
     registry: {
       getSession: (id: string) => list.find((s) => s.id === id),
-      snapshot: () => ({ sessions: list }),
+      sessionList: () => list,
       listTasks: () => over.tasks ?? [],
     },
   } as unknown as Deps;

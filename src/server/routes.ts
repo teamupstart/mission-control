@@ -2374,7 +2374,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       : undefined,
   });
 
-  app.get("/api/sessions", (c) => c.json(registry.snapshot().sessions));
+  app.get("/api/sessions", (c) => c.json(registry.sessionList()));
 
   // --- Pausing sessions: one session, Pause all, and the priority session ---
   registerPauseRoutes(app, pauses);
@@ -7901,7 +7901,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       queue,
       episodeKey: resolvedSessionIntent(registry.getGoal(session.id))?.episodeKey ?? null,
       humanOwnsSession:
-        reportBucket(session, registry.snapshot().sessions) === "needs-you"
+        reportBucket(session, registry.sessionList()) === "needs-you"
         || Boolean(session.note && noteAwaitsYou(session.note.disposition)),
       workflowOwnsSession: activeWorkflowOwnsSession(runs),
       workflowEvidenceEligible: manager.agentEvidenceBinding(session.id) !== null,
@@ -8238,7 +8238,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       planStorage: cfg.planStorage,
       grillFirstKinds: cfg.grillFirstKinds,
       skills: catalog.skills.map((s) => ({ ...s, enabled: skillEnabled(cfg, s.id) })),
-      pending: pendingReloads(registry.snapshot().sessions, getSkillsAcks(), cfg),
+      pending: pendingReloads(registry.sessionList(), getSkillsAcks(), cfg),
       // Catalog problems plus a fresh look at the DISK. The drift check is what keeps a
       // failed STARTUP reconcile from being invisible: its problems had no PUT to answer,
       // so they went to a console nobody reads, and every toggle would render on while

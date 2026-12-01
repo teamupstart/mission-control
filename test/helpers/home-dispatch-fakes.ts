@@ -517,6 +517,12 @@ export interface FakeModHost {
   modelWrites: ModModelWrite[];
   paneOpens: ModPaneOpen[];
   paneCloses: number;
+  /** Whether the fake pane is open now: set by `paneOpen`, cleared by `paneClose` or `closeByPerson`. */
+  paneIsOpen: boolean;
+  /** Wire to the core's `paneStateChanged`, as the real adapter does, so the band and banner redraw. */
+  onPaneChange: (() => void) | undefined;
+  /** The person closes the pane (ctrl+x x). */
+  closeByPerson: () => void;
   links: string[];
   /** Every view drawn, with the placement and size it was drawn for. */
   views: { props: PaneProps; view: PaneView }[];
@@ -539,7 +545,7 @@ export function createFakeModHost(options: FakeModHostOptions = {}): FakeModHost
   const record = <T extends FakeHostCall>(call: T): T => { calls.push(call); return call; };
   const out: FakeModHost = {
     calls, dialogs: [], notices: [], toasts: [], bands: [], banners: [], hints: [], prompts: [], fetches: [],
-    modelWrites: [], paneOpens: [], paneCloses: 0, links: [], views: [],
+    modelWrites: [], paneOpens: [], paneCloses: 0, paneIsOpen: false, onPaneChange: undefined, closeByPerson: () => { out.paneIsOpen = false; out.onPaneChange?.(); }, links: [], views: [],
     state: { ...options.initialState },
     host: undefined as unknown as ModHost,
     drawPane: undefined as unknown as FakeModHost["drawPane"],
@@ -589,9 +595,12 @@ export function createFakeModHost(options: FakeModHostOptions = {}): FakeModHost
     paneOpen: async (opts) => {
       record({ type: "paneOpen", opts });
       out.paneOpens.push(opts);
+      out.paneIsOpen = true;
+      out.onPaneChange?.();
       return { isPlaced: options.placed ?? true };
     },
-    paneClose: () => { record({ type: "paneClose" }); out.paneCloses += 1; },
+    paneClose: () => { record({ type: "paneClose" }); out.paneCloses += 1; out.paneIsOpen = false; out.onPaneChange?.(); },
+    paneIsOpen: () => out.paneIsOpen,
     paneState: {
       get: async (key) => out.state[key],
       set: async (key, value) => { out.state[key] = value; },

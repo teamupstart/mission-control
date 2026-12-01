@@ -88,6 +88,11 @@ export function nextAttention(
   return { toasts, memory: { asks, states } };
 }
 
+/** The band button that toggles the pane: its hotkey, and the label for each state. */
+export const PANE_HOTKEY = "1";
+export const PANE_BUTTON_OPEN = `${PANE_HOTKEY} Open`;
+export const PANE_BUTTON_CLOSE = `${PANE_HOTKEY} Close`;
+
 /**
  * The counts the band shows: the inbox's `global` block, so the band agrees with the Electron app and
  * `mctl status --line`. A daemon from before that block answers without it, and then the band falls back
@@ -120,16 +125,18 @@ const SEGMENT_ROLE: Record<StatusSegmentKind, PaneRole> = {
  * The band above the prompt (spec 7.12), always on while the person is connected. Two states, one
  * set of numbers (`statusSegments`, shared with `mctl status --line`):
  *
- * - Needs you: a worst-state glyph, the coloured status line and the `1 Open` button, while any task
+ * - Needs you: a worst-state glyph, the coloured status line and the `1 Open` (or `1 Close`) button, while any task
  *   anywhere waits or is blocked.
- * - Idle: one dim row with the same line and no button, so a person sees what is in flight without opening
- *   anything. The person's setting (`prefs.idleBandHidden`) turns this row off.
+ * - Idle: one dim row with the same line and the same `1` toggle, so a person sees what is in flight and can
+ *   open or close the pane from it. The person's setting (`prefs.idleBandHidden`) turns this row off.
  *
  * The text is coloured by role and the row never is, so a person's theme decides the colours and a
  * monochrome terminal still reads the glyphs. Nothing here decides "daemon down" or "flag off": the
  * core clears the band in those phases and never calls this.
  */
-export function bandFor(inbox: HomeDispatchInbox): ModBand | undefined {
+export function bandFor(inbox: HomeDispatchInbox, paneOpen = false): ModBand | undefined {
+  // The pane toggle (spec 7.22): one key, labelled with what it does now. It is on both rows, so the key never vanishes while idle.
+  const button = { label: paneOpen ? PANE_BUTTON_CLOSE : PANE_BUTTON_OPEN, hotkey: PANE_HOTKEY };
   const global = globalOf(inbox);
   const needsYou = global.waiting + global.blocked > 0;
   const segments = statusSegments(global);
@@ -141,6 +148,7 @@ export function bandFor(inbox: HomeDispatchInbox): ModBand | undefined {
       role: "meta",
       spans: [span(line, "meta")],
       text: line,
+      button,
     };
   }
   const glyph = global.blocked > 0 ? STATE_GLYPH.blocked : STATE_GLYPH.waiting;
@@ -154,6 +162,6 @@ export function bandFor(inbox: HomeDispatchInbox): ModBand | undefined {
     role: glyph.role,
     spans,
     text: `${glyph.glyph} ${spansText(spans)}`,
-    button: { label: "1 Open", hotkey: "1" },
+    button,
   };
 }

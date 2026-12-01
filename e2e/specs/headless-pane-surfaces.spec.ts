@@ -84,6 +84,7 @@ async function stand(page: Page, daemon: DaemonHandle, cwd: string): Promise<{ h
   const notices: string[] = [];
   let placement: ModPanePlacement = "dock";
   let columns = 110;
+  let paneIsOpen = false;
 
   const host = {
     fetch: async (path: string, init?: { method?: "GET" | "POST"; body?: unknown }) => {
@@ -102,8 +103,9 @@ async function stand(page: Page, daemon: DaemonHandle, cwd: string): Promise<{ h
       const timer = setInterval(() => void Promise.resolve(tick()).catch(() => undefined), ms);
       return () => clearInterval(timer);
     },
-    paneOpen: async () => ({ isPlaced: true }),
-    paneClose: () => undefined,
+    paneOpen: async () => { paneIsOpen = true; core.paneStateChanged(); return { isPlaced: true }; },
+    paneClose: () => { paneIsOpen = false; core.paneStateChanged(); },
+    paneIsOpen: () => paneIsOpen,
     paneState: { set: async () => undefined },
   };
 
@@ -152,8 +154,9 @@ async function stand(page: Page, daemon: DaemonHandle, cwd: string): Promise<{ h
   render = async () => {
     handlers.clear(); typed.clear(); submitted.clear(); next = 0;
     const view = renderPane(host, { placement, bodyColumns: columns, tab: ctl.view().tab, ctl });
-    const pane = html(drawNodes(ui, view));
-    const bandHtml = band ? html(drawBand(ui, band, () => undefined)) : "";
+    // A closed pane draws nothing, as the engine takes it away; its state stays in the controller.
+    const pane = paneIsOpen ? html(drawNodes(ui, view)) : "";
+    const bandHtml = band ? html(drawBand(ui, band, () => void core.togglePane())) : "";
     if (page.isClosed()) return;
     await page.evaluate(([p, b]) => {
       const active = (document.activeElement as HTMLInputElement | null)?.dataset?.key ?? null;
@@ -251,10 +254,10 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
   await h.render();
   const pane = page.getByLabel("Mission Control pane");
 
-  // Nothing waits yet: Needs you says so, the band is the dim idle row with no Open button, and the four tabs are offered with their keys.
+  // Nothing waits yet: Needs you says so, the band is the dim idle row with its pane toggle (Close, the pane being open), and the four tabs are offered with their keys.
   await expect(pane.getByText("Nothing needs you right now.")).toBeVisible();
   await expect(page.locator("#band")).toContainText("0 waiting");
-  await expect(page.locator("#band").getByRole("button", { name: "1 Open" })).toHaveCount(0);
+  await expect(page.locator("#band").getByRole("button", { name: "1 Close" })).toBeVisible();
   for (const tab of ["i Needs you", "t Tasks", "w Workflows", "r Residents"]) await expect(pane.getByRole("button", { name: tab })).toBeVisible();
 
   // A worker asks a question. The band and the row appear; the first row is open in place, answers on one row.
@@ -265,7 +268,7 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
   await expect(band).toBeVisible();
   await expect(band).toContainText("Mission Control");
   await expect(band).toContainText("1 waiting");
-  await expect(band.getByRole("button", { name: "1 Open" })).toBeVisible();
+  await expect(band.getByRole("button", { name: "1 Close" })).toBeVisible();
   // The glyph is the worst state, and it is text: it reads without colour. Colour sits on the counts, never on the row.
   await expect(band.locator('[data-theme="warning"]').first()).toBeVisible();
   await expect(band.locator("[data-background]")).toHaveCount(0);
@@ -322,7 +325,25 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
   await h.render();
   await expect(pane.getByText("Nothing needs you right now.")).toBeVisible();
   await expect(page.locator("#band")).toContainText("0 waiting");
-  await expect(page.locator("#band").getByRole("button", { name: "1 Open" })).toHaveCount(0);
+  await expect(page.locator("#band").getByRole("button", { name: "1 Close" })).toBeVisible();
+
+  // The one toggle: pressing Close closes the pane (its state is kept) and the label reads Open; pressing again opens it.
+  await page.locator("#band").getByRole("button", { name: "1 Close" }).click();
+  await expect(async () => {
+    await h.render();
+    await expect(page.locator("#band").getByRole("button", { name: "1 Open" })).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 10_000 });
+  await expect(pane.getByRole("button", { name: "t Tasks" })).toHaveCount(0);
+  await core.tick();
+  expect(core.phase()).toBe("active");
+  await h.render();
+  await expect(pane.getByRole("button", { name: "t Tasks" })).toHaveCount(0);
+  await page.locator("#band").getByRole("button", { name: "1 Open" }).click();
+  await expect(async () => {
+    await h.render();
+    await expect(page.locator("#band").getByRole("button", { name: "1 Close" })).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 10_000 });
+  await expect(pane.getByRole("button", { name: "t Tasks" })).toBeVisible();
 
   // Tasks: sections with counts, the slot meter, and the stage rail, coloured by state.
   await pane.getByRole("button", { name: "t Tasks" }).click();

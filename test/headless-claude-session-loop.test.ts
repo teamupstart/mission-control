@@ -214,7 +214,7 @@ test("dispatching from the conversation files a task that the pane's Tasks lists
 test("a question raises one toast, the band and a Needs you row, and answering it in the pane posts the answer with its receipt", async () => {
   const w = loop({ seed: [task({ taskId: "mc-r", title: "flaky test", state: "running" })] });
   await w.core.start();
-  assert.equal(w.fake.bands.at(-1)?.button, undefined, "nothing needs the person yet, so only the idle row");
+  assert.equal(w.fake.bands.at(-1)?.glyph, "", "nothing needs the person yet, so only the idle row");
 
   w.set("mc-r", { state: "waiting", pending: QUESTION });
   await w.poll();
@@ -234,7 +234,7 @@ test("a question raises one toast, the band and a Needs you row, and answering i
   assert.equal(w.ctl.needsYou().length, 0, "the answered row left Needs you");
   assert.match(text(after), /Nothing needs you right now\./);
   await w.poll();
-  assert.equal(w.fake.bands.at(-1)?.button, undefined, "the band drops to the idle row once nothing needs the person");
+  assert.equal(w.fake.bands.at(-1)?.glyph, "", "the band drops to the idle row once nothing needs the person");
 });
 
 test("approving a plan names its revision, refuses a stale one, and sends the current revision's hash", async () => {

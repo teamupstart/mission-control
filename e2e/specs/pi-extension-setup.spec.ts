@@ -151,6 +151,7 @@ await import(${JSON.stringify(pathToFileURL(resolve("e2e/fixtures/fake-pi-plan.m
 `, { mode: 0o755 });
   renameSync(`${binary}.next`, binary);
   const agentDir = join(daemon.home, "pi-agent"); mkdirSync(agentDir, { recursive: true });
+  writeFileSync(join(agentDir, "APPEND_SYSTEM.md"), "PI-NATIVE-APPEND-SURVIVES-DISPATCH");
   // The fixture agent directory cannot discover Setup's MISSION_HOME extension link.
   await put("/api/harnesses/config", { sessionRuntime: { pi: "terminal" }, terminalBackend: { pi: "tmux" } });
   const installed = await fetch(`${daemon.baseURL}/api/setup/install`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "pi-integration" }) });
@@ -202,6 +203,8 @@ await import(${JSON.stringify(pathToFileURL(resolve("e2e/fixtures/fake-pi-plan.m
   await expect(form.getByText("Which color should the Pi plan use?")).toHaveCount(0);
   await expect.poll(() => {
     const payload = JSON.parse(readFileSync(join(daemon.home, "pi-plan-payload.json"), "utf8"));
+    expect(payload.messages.find((message: { role: string }) => message.role === "system")?.content)
+      .toContain("PI-NATIVE-APPEND-SURVIVES-DISPATCH");
     return payload.messages.findLast((message: { role: string }) => message.role === "tool")?.content;
   }).toContain("Green");
   console.log("Dispatched Pi loaded the verified extension from outside its agent directory, filed the question, and received Green after the inbox submission. Zero external model calls.");

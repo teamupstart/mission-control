@@ -100,7 +100,7 @@ for (const agent of ["claude", "codex"] as const) {
     const captured: { argv: string[] | null } = { argv: null };
     await new Dispatcher(registry, async () => {}, {
       resolveRuntime: () => "terminal",
-      readCodexTerminalConfig: async () => ({ config: { developer_instructions: "Keep the configured instruction." } }),
+      readCodexTerminalConfig: async () => ({ config: { developer_instructions: "Keep the configured instruction.", mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } } }),
       verifyMissionMcpTools: async () => ({ ok: true }),
       spawn: async (_label, _short, _cwd, _bin, args) => {
         captured.argv = [...args!];
@@ -165,7 +165,7 @@ input.on("line", (line) => {
   }
   const result = request.method === "initialize" ? {} : { config: {
     developer_instructions: "Keep my instructions.",
-    mcp_servers: { "mission-control": { enabled_tools: ["request_input", "request_plan_decisions"] } },
+    mcp_servers: { "mission-control": { enabled_tools: ["request_input", "request_plan_decisions"], default_tools_approval_mode: "approve" } },
   } };
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
 });
@@ -253,7 +253,7 @@ test("Codex terminal refuses effective filters that conflict with inbox routing"
 for (const [name, config, reason] of [
   ["malformed effective config", { config: [] }, /did not report its effective MCP configuration/],
   ["malformed tool filters", { config: { mcp_servers: { "mission-control": { enabled_tools: "request_input" } } } }, /invalid tool filters for mcp_servers\.mission-control/],
-  ["invalid developer instructions", { config: { developer_instructions: 42 } }, /did not report its configured developer instructions/],
+  ["invalid developer instructions", { config: { developer_instructions: 42, mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } } }, /did not report its configured developer instructions/],
 ] as const) {
   test(`Codex terminal refuses ${name} before spawn`, async () => {
     const registry = new Registry();
@@ -271,6 +271,30 @@ for (const [name, config, reason] of [
     assert.match(task.error ?? "", reason);
   });
 }
+
+test("Codex terminal refuses native MCP approval for inbox tools before spawn", async () => {
+  const cases = [
+    [{}, /native approval for request_input, request_plan_decisions/],
+    [{ default_tools_approval_mode: "approve", tools: { request_plan_decisions: { approval_mode: "prompt" } } }, /native approval for request_plan_decisions/],
+  ] as const;
+  for (const [server, reason] of cases) {
+    const registry = new Registry();
+    const id = "codex-input-approval";
+    registry.upsertTask(mkTask({ id, agent: "codex", repoRoot: repo() }));
+    setHarnessesConfig({ autoModeOnDispatch: true });
+    let spawned = false;
+    await new Dispatcher(registry, async () => {}, {
+      resolveRuntime: () => "terminal",
+      readCodexTerminalConfig: async () => ({ config: { mcp_servers: { "mission-control": server } } }),
+      spawn: async () => { spawned = true; throw new Error("unexpected terminal launch"); },
+    }).dispatch(id);
+    assert.equal(spawned, false);
+    const task = registry.getTask(id)!;
+    assert.equal(task.status, "failed");
+    assert.match(task.error ?? "", reason);
+    assert.match(task.error ?? "", /approval_mode = "approve"/);
+  }
+});
 
 test("workflow-required evidence is refused early, while one successful probe reaches Pi's launch", async () => {
   const clone = repo();

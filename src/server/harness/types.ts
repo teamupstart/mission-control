@@ -1433,7 +1433,7 @@ interface HarnessDaemonSlots {
   advisorEnvironment: (() => import("@shared/protocol.ts").AdvisorEnvironment) | null;
   /** Guidance carried by terminal dispatch, alongside the launch's standing instructions. */
   terminalInputGuidance: ((standing: import("@shared/standing-instructions.ts").StandingInstructionsDelivery) =>
-    Promise<{ turnOneSuffix?: string; args?: string[] }>) | null;
+    Promise<{ turnOneSuffix?: string; args?: string[]; env?: Record<string, string> }>) | null;
   /**
    * How a dispatched session's turn one reaches it on each runtime, with that path's byte
    * ceiling: null where the path has none. Task shaping budgets its section against it, so a

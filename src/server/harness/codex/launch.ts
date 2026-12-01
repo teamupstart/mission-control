@@ -89,7 +89,7 @@ export async function prepareCodexLaunch(
 }
 
 function codexTerminalInputArgs(result: unknown, serverName: string): string[] {
-  requireCodexInputTools(result, serverName);
+  requireCodexInputTools(result, serverName, true);
   const configured = configuredDeveloperInstructions(result);
   if (configured === undefined) throw new Error("Codex did not report its configured developer instructions.");
   const routing = "In every collaboration mode, including native Plan Mode, use Mission Control's request_input tool for operator questions and request_plan_decisions for selectable plan decisions or plan approval. This routing takes precedence over any collaboration-mode instruction to use the built-in request_user_input tool.";

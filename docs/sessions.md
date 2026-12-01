@@ -3499,10 +3499,15 @@ before any standing instructions in `systemPrompt.append`.
 Codex Agent SDK appends the guidance after the operator's effective configured developer
 instructions. If the configuration can be read but the developer instruction field is invalid,
 the guidance follows the launch prompt, so a skill invocation such as `$engineer` keeps its first
-position. A failed effective-config read refuses a Codex launch that needs the input tools.
+position. A failed effective-config read refuses a fresh Codex launch and defers an SDK restore.
 Codex terminal also appends a Plan Mode routing rule to its effective developer instructions.
-Codex refuses a launch if its MCP filters exclude either input tool. Pi appends guidance to the system
-prompt on both runtimes and calls the tools through the Mission Control Pi extension. Pi
+Codex refuses a launch if its MCP filters exclude either input tool. Terminal Codex also
+requires both tools to run without a native approval prompt. Use Settings > Setup to trust the
+Mission Control Codex tools, or set `approval_mode = "approve"` for just `request_input` and
+`request_plan_decisions` in the effective Codex configuration.
+Pi delivers the guidance through the system prompt and calls the tools through its extension.
+Terminal dispatch passes the absolute Setup extension path and appends guidance and pinned
+standing instructions after Pi loads its native system prompt and `APPEND_SYSTEM.md`. Pi
 dispatch checks that the extension is healthy before provisioning a worktree on either runtime.
 
 Claude and Codex launches that cannot register the Mission Control MCP server are refused.

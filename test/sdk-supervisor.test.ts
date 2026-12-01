@@ -2119,6 +2119,33 @@ test("SDK restore defers when the operator input tools cannot be confirmed", asy
   }
 });
 
+test("Codex restore preserves the saved session when effective configuration cannot be read", async (t) => {
+  const { ScriptedServer } = await import("./helpers/resident-sdk-fakes.ts");
+  const { codexSdkSpec } = await import("../src/server/harness/codex/sdk.ts");
+  const server = new ScriptedServer({ initialize: () => ({}) });
+  const driver = codexSdkSpec({ connect: async () => server });
+  const previous = HARNESSES.codex.sdk;
+  HARNESSES.codex.sdk = driver;
+  t.after(() => { HARNESSES.codex.sdk = previous; });
+
+  const id = "sdk:codex-config-deferred";
+  upsertSdkSession({
+    id, agent: "codex", agentSessionId: "codex-config-deferred", cwd: "/repo/config-deferred",
+    taskId: null, model: null, effort: null, permissionMode: null, status: "running", turnInProgress: false,
+  });
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, {
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpTools: async () => ({ ok: true }),
+  });
+  await supervisor.restore();
+  assert.equal(server.calls("config/read").length, 1);
+  assert.equal(server.calls("thread/resume").length, 0);
+  assert.equal(getSdkSession(id)?.status, "suspended");
+  assert.deepEqual({ ...openDb().prepare("SELECT resume_deferrals FROM sdk_sessions WHERE id = ?").get(id) }, { resume_deferrals: 1 });
+  assert.equal(registry.getSession(id), undefined);
+});
+
 test("a deferral that never clears is refused visibly after a bounded number of restores", async (t) => {
   // A bundle that is never built would otherwise defer the row on every restart, with no card
   // and no reason anywhere but a log. Past the bound it takes the ordinary refusal: the row is

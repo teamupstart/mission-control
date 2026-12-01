@@ -946,7 +946,7 @@ export class Dispatcher {
         // contributor merges into one JSON value here, the way `systemPromptAppendArgs` does.
         const advisorSpec = harnessFor(task.agent).advisor;
         const advisorArgs = advisor ? (advisorSpec?.launchArgs(advisor) ?? []) : [];
-        const advisorEnv = advisor ? (advisorSpec?.launchEnv(advisor) ?? {}) : {};
+        const advisorEnv = { ...(advisor ? advisorSpec?.launchEnv(advisor) : {}), ...terminalGuidance?.env };
         // "Auto mode on dispatch" as a LAUNCH FLAG (`--permission-mode auto` for Claude),
         // not a post-launch Shift+Tab walk. The walk read the mode off the pane's footer,
         // which a fresh session's folder-trust dialog hides, so it gave up and the session

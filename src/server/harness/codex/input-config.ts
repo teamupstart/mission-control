@@ -6,19 +6,19 @@ const filters = z.object({
   enabled: z.boolean().nullable().optional(),
   enabled_tools: toolNames.nullable().optional(),
   disabled_tools: toolNames.nullable().optional(),
+  default_tools_approval_mode: z.string().nullable().optional(),
+  tools: z.object({}).catchall(z.object({ approval_mode: z.string().nullable().optional() })).nullable().optional(),
 });
 const effectiveConfig = z.object({ config: z.object({
   mcp_servers: z.object({}).catchall(z.unknown()).nullable().optional(),
 }) });
 
 /** Check Codex's merged configuration while leaving the operator's filters intact. */
-export function requireCodexInputTools(result: unknown, serverName: string): void {
+export function requireCodexInputTools(result: unknown, serverName: string, terminal = false): void {
   const parsed = effectiveConfig.safeParse(result);
   if (!parsed.success) throw new Error("Codex did not report its effective MCP configuration.");
   const entry = parsed.data.config.mcp_servers?.[serverName];
-  // Older app-server versions can omit the table when there are no filters.
-  if (entry === undefined) return;
-  const server = filters.safeParse(entry);
+  const server = filters.safeParse(entry === undefined ? {} : entry);
   const path = `mcp_servers.${serverName}`;
   if (!server.success) throw new Error(`Codex reported invalid tool filters for ${path}.`);
   const { enabled, enabled_tools, disabled_tools } = server.data;
@@ -31,6 +31,14 @@ export function requireCodexInputTools(result: unknown, serverName: string): voi
   ];
   if (conflicts.length) {
     throw new Error(`Codex cannot route operator input because ${conflicts.join(", ")}. Update the effective Codex configuration and retry.`);
+  }
+  if (terminal) {
+    const unapproved = OPERATOR_INPUT_TOOLS.filter(tool =>
+      (server.data.tools?.[tool]?.approval_mode ?? server.data.default_tools_approval_mode ?? "auto") !== "approve");
+    if (unapproved.length) {
+      const settings = unapproved.map(tool => `${path}.tools.${tool}.approval_mode = "approve"`).join(", ");
+      throw new Error(`Codex requires native approval for ${unapproved.join(", ")} before they can reach Attention inbox. Set ${settings} in the effective Codex configuration and retry.`);
+    }
   }
 }
 

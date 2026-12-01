@@ -918,7 +918,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       // usable. An empty `{}` reads as an UNUSABLE channel, which would push every launch's
       // decision routing into turn one and change prompts the fake matches exactly.
       if (!params?.includeLayers) {
-        respond(id, { config: { developer_instructions: null }, origins: {} });
+        respond(id, { config: { developer_instructions: null, mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, origins: {} });
         return;
       }
       const file = join(process.env.CODEX_HOME || join(process.env.HOME, ".codex"), "config.toml");

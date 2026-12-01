@@ -1,3 +1,4 @@
+import { ResumeDeferred } from "../src/server/harness/restore-deferred.ts";
 import { operatorInputGuidance } from "../src/server/ask-channel-prompt.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -359,12 +360,16 @@ test("Codex SDK refuses launch and restore when the effective filter excludes a 
   }
 });
 
-test("Codex SDK refuses launch and restore when config/read rejects with MCP configured", async () => {
+test("Codex SDK refuses a fresh launch and defers restore when config/read rejects", async () => {
   const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
   for (const resume of [null, "thread-1"]) {
     // A missing scripted response method returns a JSON-RPC error.
     const server = new FakeServer(defaultReplies({ "config/read": undefined }));
-    await assert.rejects(launch(server, { mcp, resume }), /Could not check Codex's effective operator input tools/);
+    await assert.rejects(launch(server, { mcp, resume }), (error: Error) => {
+      assert.match(error.message, /Could not check Codex's effective operator input tools/);
+      assert.equal(error instanceof ResumeDeferred, !!resume);
+      return true;
+    });
     assert.equal(server.calls("config/read").length, 1);
     assert.equal(server.calls("thread/start").length, 0);
     assert.equal(server.calls("thread/resume").length, 0);

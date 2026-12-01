@@ -447,7 +447,7 @@ test("dispatch refuses a question-only MCP bundle before starting Claude or Code
       await new Dispatcher(registry, async () => {}, {
         supervisor,
         resolveRuntime: () => runtime,
-        readCodexTerminalConfig: async () => ({ config: {} }),
+        readCodexTerminalConfig: async () => ({ config: { mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } } }),
         spawn: async () => { spawned = true; throw new Error("unexpected spawn"); },
       }).dispatch(id);
       assert.equal(spawned, false, `${agent} terminal must not spawn`);

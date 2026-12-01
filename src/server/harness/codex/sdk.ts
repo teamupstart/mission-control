@@ -1,3 +1,4 @@
+import { ResumeDeferred } from "../restore-deferred.ts";
 import { configuredDeveloperInstructions, requireCodexInputTools } from "./input-config.ts";
 import { codexResidentCompactionLimit } from "./compaction.ts";
 import { CompactionCompletion } from "../compaction.ts";
@@ -1683,7 +1684,10 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
               includeLayers: false,
             });
           } catch (err) {
-            if (opts.mcp) throw new Error("Could not check Codex's effective operator input tools.", { cause: err });
+            if (opts.mcp) {
+              const Failure = opts.resume ? ResumeDeferred : Error;
+              throw new Failure("Could not check Codex's effective operator input tools.", { cause: err });
+            }
             unusable("config/read failed", err instanceof Error ? err.message : String(err));
           }
           if (opts.mcp) requireCodexInputTools(read, opts.mcp.serverName);

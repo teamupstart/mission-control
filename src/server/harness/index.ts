@@ -1,3 +1,4 @@
+import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV } from "@shared/harness-runtime.mjs";
 import { operatorInputGuidance } from "../ask-channel-prompt.ts";
 import { claudeAdvisorEnvironment } from "./claude/advisor-environment.ts";
 import { piHooks } from "./pi/hooks.ts";
@@ -261,9 +262,10 @@ export const HARNESSES: Record<AgentType, Harness> = {
     terminalInputGuidance: async (standing) => {
       const { piExtensionLinkPath } = await import("../environment/pi-extension.ts");
       return {
-        args: ["--extension", piExtensionLinkPath(), "--append-system-prompt",
-          [operatorInputGuidance(), standing.mechanism === "pi-append-system-prompt" ? standing.text : ""]
-            .filter(Boolean).join("\n\n")],
+        args: ["--extension", piExtensionLinkPath()],
+        env: {
+          [MISSION_PI_DISPATCH_INSTRUCTIONS_ENV]: standing.mechanism === "pi-append-system-prompt" ? standing.text : "",
+        },
       };
     },
   },

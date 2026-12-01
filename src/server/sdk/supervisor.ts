@@ -1,3 +1,4 @@
+import { ResumeDeferred } from "../harness/restore-deferred.ts";
 import { OPERATOR_INPUT_TOOLS } from "../ask-channel-prompt.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
@@ -186,7 +187,6 @@ function standingInstructionsForResume(noteKey: string): string {
  * A resume that could not be confirmed safe NOW, for a reason that can clear by itself. Restore
  * leaves such a row `suspended` for the next restore instead of failing it.
  */
-class ResumeDeferred extends Error {}
 
 /**
  * How many consecutive restores may defer a row before it is refused like any other failure.

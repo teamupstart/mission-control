@@ -428,6 +428,36 @@ test("a launch is refused when the BUILT bundle does not publish a tool it requi
   assert.match(task?.error ?? "", /npm run build/);
 });
 
+test("dispatch refuses a question-only MCP bundle before starting Claude or Codex", async (t) => {
+  const prior = process.env.MISSION_MCP_SERVER;
+  process.env.MISSION_MCP_SERVER = writeMcpFixture(join(home, "question-only.mjs"), ["request_input"]);
+  t.after(() => {
+    if (prior === undefined) delete process.env.MISSION_MCP_SERVER;
+    else process.env.MISSION_MCP_SERVER = prior;
+  });
+
+  for (const agent of ["claude", "codex"] as const) {
+    const repo = seedRepo(`question-only-${agent}`);
+    for (const runtime of ["terminal", "sdk"] as const) {
+      const registry = new Registry();
+      const id = `question-only-${agent}-${runtime}`;
+      registry.upsertTask(mkTask({ id, repoRoot: repo, agent, kind: "ship", status: "dispatching" }));
+      const supervisor = fakeSupervisor(registry);
+      let spawned = false;
+      await new Dispatcher(registry, async () => {}, {
+        supervisor,
+        resolveRuntime: () => runtime,
+        spawn: async () => { spawned = true; throw new Error("unexpected spawn"); },
+      }).dispatch(id);
+      assert.equal(spawned, false, `${agent} terminal must not spawn`);
+      assert.equal(supervisor.starts.length, 0, `${agent} SDK must not start`);
+      const task = registry.getTask(id);
+      assert.equal(task?.status, "failed");
+      assert.match(task.error ?? "", /does not publish request_plan_decisions/);
+    }
+  }
+});
+
 // A plan task's contract POINTS AT the two planning skills rather than restating them, so the
 // invocations have to be resolved before the intent can be composed - and a launch that cannot
 // resolve them cannot honour the contract at all. Both cases below are about WHERE that is

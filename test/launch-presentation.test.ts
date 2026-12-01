@@ -718,6 +718,7 @@ async function terminalDispatch(options: {
   let worktree: string | null = null;
   let atSpawn: { fingerprint: string; displayText: string | null } | null = null;
   const dispatcher = new Dispatcher(registry, async () => {}, {
+    piExtensionInstalled: () => true,
     resolveRuntime: () => "terminal",
     ...MISSION_TEST_MCP_DEPS,
     spawn: async (_label, _short, cwd) => {

@@ -444,7 +444,7 @@ test("managed SDK pipeline dispatch composes the selected host prompt with no te
     supervisor,
     missionMcpDescriptor: async () => mcp,
     verifyMissionMcpTools: async (tools, descriptor) => {
-      assert.deepEqual(tools, ["adopt_pipeline_run", "report_pipeline_workspace"]);
+      assert.deepEqual(tools, ["request_input", "request_plan_decisions", "adopt_pipeline_run", "report_pipeline_workspace"]);
       callerCredential = pipelineCredentialFromDescriptor(descriptor);
       assert.match(callerCredential, /^[A-Za-z0-9_-]{43}$/);
       return { ok: true };

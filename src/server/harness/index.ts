@@ -1,3 +1,4 @@
+import { operatorInputGuidance } from "../ask-channel-prompt.ts";
 import { claudeAdvisorEnvironment } from "./claude/advisor-environment.ts";
 import { piHooks } from "./pi/hooks.ts";
 import { claudeResumeTools, codexResumeTools, piResumeTools } from "./resume-tools.ts";
@@ -137,6 +138,7 @@ export const HARNESSES: Record<AgentType, Harness> = {
     advisorEnvironment: claudeAdvisorEnvironment,
     // Stream-json stdin embedded, a pane paste in a terminal: neither has a byte ceiling.
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
+    terminalInputGuidance: null,
   },
   // `hooks` was null here, as a statement rather than a gap - "Codex pushes nothing at
   // us". The spike that was supposed to test that claim did, and refuted it: Codex takes
@@ -198,6 +200,8 @@ export const HARNESSES: Record<AgentType, Harness> = {
     advisorEnvironment: null,
     // App-server JSON-RPC embedded, a pane paste in a terminal: neither has a byte ceiling.
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
+    // Keep configured developer instructions intact by carrying the guidance in turn one.
+    terminalInputGuidance: () => ({ turnOneSuffix: `\n\n${operatorInputGuidance()}` }),
   },
   // Pi (`@earendil-works/pi-coding-agent`), the Phase 5 acceptance harness. The mirror image
   // of Codex on this axis: `hooks: null` (pi pushes nothing - its extensions are in-process
@@ -254,6 +258,11 @@ export const HARNESSES: Record<AgentType, Harness> = {
     // In-process embedded. In a terminal, turn one is the positional launch message
     // (`preparePiLaunch`), bounded by the kernel per argument and with the environment.
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: launchArgumentTurnOne() },
+    terminalInputGuidance: (standing) => ({
+      args: ["--append-system-prompt", standing.mechanism === "pi-append-system-prompt"
+        ? `${operatorInputGuidance()}\n\n${standing.text}`
+        : operatorInputGuidance()],
+    }),
   },
 };
 

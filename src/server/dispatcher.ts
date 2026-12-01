@@ -68,6 +68,7 @@ import { WORKTREES_DIR, envVar } from "./config.ts";
 import { isolatedGitEnvironment } from "./git/worktree-tree.ts";
 import { resolveAgentBin } from "./harness/index.ts";
 import { askChannelContribution, systemPromptAppendArgs } from "./ask-channel.ts";
+import { OPERATOR_INPUT_TOOLS } from "./ask-channel-prompt.ts";
 import { withStandingInstructions } from "./instructions/compose.ts";
 import { taskRepoManifest } from "./repo-manifest.ts";
 import {
@@ -118,7 +119,7 @@ import {
   kindMissionMcpRequirement,
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
-  withDecisionAskTool,
+  withOperatorInputTools,
   newPipelineCallerCredential,
   verifyMissionMcpTools,
   type MissionMcpDescriptor,
@@ -605,7 +606,7 @@ export class Dispatcher {
         return;
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
-      const missionMcp = withDecisionAskTool(
+      const missionMcp = withOperatorInputTools(
         kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence),
         capabilitiesFor(task.agent).missionTools?.mechanism,
       );
@@ -621,7 +622,8 @@ export class Dispatcher {
       const piManagedRuntime = task.agent === "pi" && runtime === "sdk";
       const configured = resolveAgentBin(task.agent);
       const agentBin = await resolveBinPath(configured);
-      const toolsAvailability = missionMcp || piManagedRuntime
+      // Installed extensions supply the input tools on both runtimes.
+      const toolsAvailability = missionMcp || missionTools?.mechanism === "installed-extension"
         ? await missionToolsAvailability(task.agent, this.deps.piExtensionInstalled)
         : null;
       if (piManagedRuntime && !piManagedRuntimeReady({
@@ -869,6 +871,9 @@ export class Dispatcher {
       // Turn one up to and including the kind contract. The task context section, when this
       // launch is shaped, follows it through `withTaskContext` below, and the repository task
       // skills come last: kind contract, task context, repository task skill.
+      const terminalGuidance = runtime === "terminal"
+        ? harnessFor(task.agent).terminalInputGuidance?.(standing)
+        : null;
       const contractTurnOne = (standingBlock: string) =>
         claimNote +
         withTaskKindContract(provisioned, intentWithRepoManifest(provisioned, standingBlock), {
@@ -879,7 +884,7 @@ export class Dispatcher {
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
           // base it names is that pull request's branch. `undefined`: no episode exists yet.
           stackInstruction: stackPrInstruction(provisioned, undefined),
-        });
+        }) + (terminalGuidance?.turnOneSuffix ?? "");
       // The whole turn one an unshaped launch sends, skills included: what the shaping budget
       // measures, and byte-identical to a launch from before shaping.
       const unshapedTurnOne = (standingBlock: string) => appendRepoTaskSkills(contractTurnOne(standingBlock), repoSkills);
@@ -967,9 +972,7 @@ export class Dispatcher {
             )
           : { args: [] as string[], instrumented: true, missionMcp: false };
         const askChannel = await askChannelContribution(task.agent, missionMcp, wt.path, stateHome);
-        // Every decision a task asks goes through `request_input`. A launch that needs the ask
-        // channel and cannot have it is refused, with the reason, rather than started with the
-        // built-in menu (a decision asked outside it) or with no way to ask at all.
+        // Refuse incomplete ask-channel setup before the session can start.
         if (askChannel.unavailable) throw new Error(askChannel.unavailable);
         // Claude: ONE `--append-system-prompt`, carrying every contributor to it. The flag is
         // single-valued and repeating it is last-wins with no warning, so a second flag beside
@@ -995,11 +998,6 @@ export class Dispatcher {
         // drift apart.
         const extraDirArgs =
           extraDirs.length > 0 && multiRepo?.kind === "flags" ? multiRepo.launchArgs(extraDirs) : [];
-        // Pi accepts repeated appends; do not fold it through Claude's single-value helper.
-        // Flags precede piLaunch.args, whose final argument is the positional first turn.
-        const piStandingArgs = standing.mechanism === "pi-append-system-prompt"
-          ? ["--append-system-prompt", standing.text]
-          : [];
         return { stateHome, advisorEnv, codexLaunch, askChannel, leadingArgs: [
           ...(model ? ["--model", model] : []),
           ...effortArgs,
@@ -1008,7 +1006,7 @@ export class Dispatcher {
           ...askArgs,
           ...extraDirArgs,
           ...codexLaunch.args,
-          ...piStandingArgs,
+          ...(terminalGuidance?.args ?? []),
         ] };
       })();
       // Read once for this launch, so the step and everything it decides agree on it.
@@ -1933,13 +1931,13 @@ export class Dispatcher {
         }
         const published = await (this.deps.verifyMissionMcpTools ?? verifyMissionMcpTools)(
           "provider" in launch
-            ? ["report_pipeline_workspace"]
-            : ["adopt_pipeline_run", "report_pipeline_workspace"],
+            ? [...OPERATOR_INPUT_TOOLS, "report_pipeline_workspace"]
+            : [...OPERATOR_INPUT_TOOLS, "adopt_pipeline_run", "report_pipeline_workspace"],
           descriptor,
         );
         if (!published.ok) {
           throw new Error(
-            `managed Pipeline dispatch requires its Pipeline reporting tools, but ${published.reason}`,
+            `managed Pipeline dispatch requires operator input and Pipeline reporting tools, but ${published.reason}`,
           );
         }
         mcp = descriptor;

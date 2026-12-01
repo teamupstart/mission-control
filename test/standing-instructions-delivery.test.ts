@@ -1,3 +1,4 @@
+import { operatorInputGuidance } from "../src/server/ask-channel-prompt.ts";
 import { isTerminalBackendId } from "../src/shared/terminal.ts";
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
@@ -167,6 +168,7 @@ async function terminalDispatch(options: {
   let pasted: string | null = null;
   let sessionId = "";
   const dispatcher = new Dispatcher(registry, async () => {}, {
+    piExtensionInstalled: () => true,
     headlessModeEnabled: () => options.headlessMode ?? false,
     resolveRuntime: () => "terminal",
     missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
@@ -371,6 +373,8 @@ test("codex · terminal carries it in turn one, and nowhere else", async () => {
       intent: "THE-OPERATOR-REQUEST",
     });
     assert.match(run.prompt, /Never run the E2E suite locally/, `${agent} turn one`);
+    assert.match(run.prompt, /use Mission Control's `request_input` MCP tool/);
+    assert.match(run.prompt, /approval of a plan, use `request_plan_decisions`/);
     assert.ok(run.prompt.includes(BLOCK), "the default precedes the repository addition");
     // Above the request it governs.
     assert.ok(
@@ -1136,11 +1140,14 @@ function registryTask(run: TerminalRun, taskId: string) {
   return task;
 }
 
-test("Pi standing instructions move out of turn one without changing the empty launch", async () => {
+test("Pi terminal always appends operator input guidance alongside any standing instructions", async () => {
   const repo = seedRepo("pi-terminal-channel");
   const intent = "THE-OPERATOR-REQUEST";
   const baseline = await terminalDispatch({ agent: "pi", repo, taskId: "pi-none", intent });
-  assert.deepEqual(baseline.argv, ["--session-id", baseline.argv[1],
+  const guidance = operatorInputGuidance();
+  assert.match(guidance, /use Mission Control's `request_input` MCP tool/);
+  assert.match(guidance, /approval of a plan, use `request_plan_decisions`/);
+  assert.deepEqual(baseline.argv, ["--append-system-prompt", guidance, "--session-id", baseline.argv[3],
     withTaskKindContract(registryTask(baseline, "pi-none"), intent, {
       planDiscovery: await taskPlanDiscovery(registryTask(baseline, "pi-none")),
     })]);
@@ -1150,7 +1157,7 @@ test("Pi standing instructions move out of turn one without changing the empty l
   const expectedPrompt = withTaskKindContract(registryTask(run, "pi-rule"), intent, {
     planDiscovery: await taskPlanDiscovery(registryTask(run, "pi-rule")),
   });
-  assert.deepEqual(run.argv, ["--append-system-prompt", BLOCK, "--session-id", run.argv[3], expectedPrompt]);
+  assert.deepEqual(run.argv, ["--append-system-prompt", `${guidance}\n\n${BLOCK}`, "--session-id", run.argv[3], expectedPrompt]);
   assert.equal(run.prompt, expectedPrompt);
   assert.equal(run.prompt.includes(RULE), false);
   const snapshot = run.registry.standingInstructionsFor(run.sessionId);
@@ -1189,6 +1196,7 @@ export default function (pi) {
     input: "", timeout: 30_000, encoding: "utf8",
   });
   const systemPrompt = readFileSync(output, "utf8");
+  assert.equal(systemPrompt.split(operatorInputGuidance()).length - 1, 1);
   assert.equal(systemPrompt.split(BLOCK).length - 1, 1);
   assert.equal(systemPrompt.split(other).length - 1, 1);
   assert.equal(run.prompt.includes(RULE), false);

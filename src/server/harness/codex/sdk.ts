@@ -11,7 +11,7 @@ import type {
 } from "@shared/types.ts";
 import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import { DECISION_CONTEXT_RULE } from "@shared/decision-asks.ts";
+import { operatorInputGuidance } from "../../ask-channel-prompt.ts";
 import type { StandingInstructionsMechanism } from "@shared/standing-instructions.ts";
 import { CodexSubagents } from "./subagents.ts";
 import { SubagentEmitter } from "../../sdk/subagent-emitter.ts";
@@ -120,19 +120,7 @@ const FINAL_ANSWER_COMPLETION_GRACE_MS = 250;
  * instruction as an override, not an append, so launch reads and preserves the effective
  * configured value before adding this text below.
  */
-const MISSION_CONTROL_REVIEW_INSTRUCTION =
-  "Whenever you need a decision, a clarification or a choice from the operator, call the " +
-  "Mission Control request_input MCP tool. Pass discrete choices through the tool's options " +
-  "field. Its result either carries the operator's answer, or says the question is filed and the " +
-  "answer will arrive later as a message; then keep working on what does not depend on it, and if " +
-  "nothing else remains, say what is waiting on the answer and end your turn. Never end a turn by asking for a numbered " +
-  "or prose reply when the MCP tool is available. " +
-  DECISION_CONTEXT_RULE +
-  " If you are waiting on someone or " +
-  "something other than the operator, call the Mission Control report_blocker MCP tool " +
-  "instead; for a decision the operator can make, call request_input. Ask your question " +
-  "where its owner will see it first (for example Commonroom), then report the blocker " +
-  "with a link to that question, and end your turn.";
+const MISSION_CONTROL_REVIEW_INSTRUCTION = operatorInputGuidance();
 
 /**
  * What a `permissionMode` MEANS to the app-server, and the exact inverse of what

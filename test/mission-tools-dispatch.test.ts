@@ -51,7 +51,7 @@ for (const kind of ["plan", "scout"] as const) {
 }
 
 for (const kind of ["plan", "scout", "ship"] as const) {
-  test(`existing Pi ${kind} fails visibly before bases, leases, or spawn`, async () => {
+  test(`Pi terminal ${kind} without a healthy extension fails before bases, leases, or spawn`, async () => {
     const clone = repo();
     const registry = new Registry();
     const id = `pi-${kind}`;
@@ -59,9 +59,11 @@ for (const kind of ["plan", "scout", "ship"] as const) {
     const before = gitIn(clone, "worktree", "list", "--porcelain");
     let touched = false;
     const fail = async (): Promise<never> => { touched = true; throw new Error("resource boundary crossed"); };
-    await new Dispatcher(registry, async (task) => { assert.equal(task.worktreePath, null); }, { resolveBases: fail, spawn: fail }).dispatch(id,
-      kind === "ship" ? { missionMcp: { tools: ["submit_ensemble_result"] } } : {},
-    );
+    await new Dispatcher(registry, async (task) => { assert.equal(task.worktreePath, null); }, {
+      resolveRuntime: () => "terminal",
+      resolveBases: fail,
+      spawn: fail,
+    }).dispatch(id);
     const task = registry.getTask(id)!;
     assert.equal(touched, false, "refusal must precede provisioning, not acquire and clean it up afterwards");
     assert.equal(task.status, "failed");

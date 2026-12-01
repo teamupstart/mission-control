@@ -1,3 +1,4 @@
+import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
@@ -1909,8 +1910,11 @@ test("restore preserves a managed Pipeline task's launch-scoped MCP identity", a
     const supervisor = new SdkSupervisor(registry, { ...MISSION_TEST_MCP_DEPS,
       missionMcpDescriptor: async () => descriptor,
       verifyMissionMcpTools: async (tools, scoped) => {
-        // Every Claude or Codex resume first confirms the decision tool (`request_input`).
-        if (tools.length === 1 && tools[0] === "request_input") return { ok: true };
+        // The operator input check is separate from the Pipeline reporting check.
+        if (tools.includes("request_input")) {
+          assert.deepEqual(tools, ["request_input", "request_plan_decisions"]);
+          return { ok: true };
+        }
         assert.deepEqual(tools, ["adopt_pipeline_run", "report_pipeline_workspace"]);
         callerCredential = pipelineCredentialFromDescriptor(scoped);
         assert.match(callerCredential, /^[A-Za-z0-9_-]{43}$/);
@@ -2055,25 +2059,23 @@ async function restoreDecisionRow(
 
 const MISSION_DESCRIPTOR = { serverName: "mission-control", command: "/usr/bin/node", args: ["/m.mjs"], env: {} };
 
-test("restore FAILS a session only when its bundle is verified not to publish request_input", async (t) => {
-  // A verdict: the bundle answered the handshake without the tool, which only a rebuild
-  // changes. Starting the session would leave it able to ask its decisions only outside
-  // request_input, so it is refused, failed and evicted with the reason.
-  const { id, registry, logged } = await restoreDecisionRow(t, "missing-tool", {
-    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
-    verifyMissionMcpTools: async (tools: readonly string[]) => {
-      assert.deepEqual(tools, ["request_input"], "the resume asks for exactly the decision tool");
-      return { ok: false as const, cause: "missing-tools" as const, reason: "the built bundle does not publish request_input" };
-    },
+for (const [published, missing] of [
+  ["request_input", "request_plan_decisions"],
+  ["request_plan_decisions", "request_input"],
+] as const) {
+  test(`SDK restore fails when the bundle publishes only ${published} and misses ${missing}`, async (t) => {
+    const path = writeMcpFixture(join(home, `restore-only-${published}.mjs`), [published]);
+    const { id, registry, logged } = await restoreDecisionRow(t, missing, {
+      missionMcpDescriptor: async () => ({ ...MISSION_DESCRIPTOR, command: process.execPath, args: [path] }),
+    });
+    assert.equal(getSdkSession(id)?.status, "failed");
+    assert.equal(registry.getSession(id)?.state, "exited");
+    const refusal = logged.find((line) => line.includes(`could not resume ${id}`));
+    assert.match(refusal ?? "", new RegExp(`does not publish ${missing}`));
   });
-  assert.equal(getSdkSession(id)?.status, "failed");
-  assert.equal(registry.getSession(id)?.state, "exited");
-  const refusal = logged.find((line) => line.includes(`could not resume ${id}`));
-  assert.ok(refusal, "the refusal is reported");
-  assert.match(refusal!, /asks its decisions through Mission Control's request_input tool, but the built bundle does not publish request_input/);
-});
+}
 
-test("restore DEFERS a session whose request_input could not be confirmed, keeping it for the next restore", async (t) => {
+test("SDK restore defers when the operator input tools cannot be confirmed", async (t) => {
   // Not a verdict on the session, so not terminal: a bundle mid-rebuild, a handshake that
   // timed out under a loaded boot, or no server resolved yet. Failing the row would lose a
   // conversation a later restore could resume, so it stays live (`suspended`), unregistered,

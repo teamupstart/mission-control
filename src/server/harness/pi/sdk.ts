@@ -1,3 +1,4 @@
+import { operatorInputGuidance } from "../../ask-channel-prompt.ts";
 import { startPi } from "./sdk-startup.ts";
 import { withWorkUnit } from "../../agent-work-unit.ts";
 import type { PiUIBridge } from "./sdk-ui.ts";
@@ -654,7 +655,10 @@ export function piSdkSpec(deps: PiSdkDeps = defaultPiSdkDeps): SdkSpec {
             missionToolCaller: opts.missionToolCaller,
             projectTrust: resolveTrust,
             signal,
-            appendSystemPrompt: opts.standingInstructions ? [opts.standingInstructions] : [],
+            appendSystemPrompt: [
+              ...(opts.missionToolsRequired ? [operatorInputGuidance()] : []),
+              ...(opts.standingInstructions ? [opts.standingInstructions] : []),
+            ],
             // Pi runs in this process, so the environment of the tools it runs is its launch
             // environment: the work unit goes there. Pi has no remote MCP client of its own.
             toolEnv: withWorkUnit(deps.toolEnv(opts.cwd, opts.stateHome, opts.namedEnvironment), opts.workUnitId),

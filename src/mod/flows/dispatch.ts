@@ -157,7 +157,7 @@ export async function createDraftAsking(
 }
 
 /** Fills the prompt box for the description, or asks for it in a dialog when it cannot be filled (S12). */
-async function requestDescription(host: FlowHost, session: FlowSession, summary: HomeDispatchDraftSummary): Promise<FlowResult> {
+async function requestDescription(host: FlowHost, session: FlowSession, summary: HomeDispatchDraftSummary, quiet: boolean): Promise<FlowResult> {
   // Never touch the prompt of a session other than the one that asked.
   if (session.live && !session.live()) return ended();
   let filled = true;
@@ -185,6 +185,8 @@ async function requestDescription(host: FlowHost, session: FlowSession, summary:
     // The read-back may have outlasted the session: it is waiting for nobody.
     if (gone(session)) return ended();
     if (saved) {
+      // The Confirm dialog comes from a later command: remember the launcher so Esc there stays silent.
+      if (quiet) session.launcherDrafts?.add(summary.draftId);
       host.notice(DESCRIBE_NOTICE);
       return { outcome: "waiting", line: DESCRIBE_NOTICE };
     }
@@ -199,16 +201,18 @@ async function requestDescription(host: FlowHost, session: FlowSession, summary:
     if (gone(session)) return ended();
   }
   const words = await askText(host, "Task", "What should this task do? Type it under Other.", session);
-  if (words === undefined) return cancel(host, session, summary.draftId);
+  if (words === undefined) return cancel(host, session, summary.draftId, quiet);
   const updated = await updateDraft(host, session, summary.draftId, { words });
-  return updated.ok ? confirmLoop(host, session, updated.value, undefined) : fail(host, updated);
+  return updated.ok ? confirmLoop(host, session, updated.value, undefined, quiet) : fail(host, updated);
 }
 
-async function cancel(host: FlowHost, session: FlowSession, draftId: string): Promise<FlowResult> {
+/** Discards the draft at the daemon. `quiet` (the launcher) says nothing: the person only chose not to go on. */
+async function cancel(host: FlowHost, session: FlowSession, draftId: string, quiet = false): Promise<FlowResult> {
   // A cancel the daemon never hears leaves a draft that expires on its own (7.6).
   await confirmDraft(host, session, draftId, "cancel");
   // The draft is cancelled either way; only a session that is still there is told.
   if (session.live && !session.live()) return ended();
+  if (quiet) return ended();
   host.notice(CANCELLED_NOTICE);
   return { outcome: "cancelled", line: CANCELLED_LINE };
 }
@@ -224,9 +228,9 @@ function ended(): FlowResult {
 }
 
 /** A dismissed dialog counts as Cancel (7.11); before a draft exists there is nothing to cancel at the daemon. */
-function stop(host: FlowHost, session: FlowSession): FlowResult {
-  // A session that has ended is not told it was cancelled.
-  if (gone(session)) return ended();
+function stop(host: FlowHost, session: FlowSession, quiet = false): FlowResult {
+  // A session that has ended is not told it was cancelled, and neither is a launcher person who walked on.
+  if (quiet || gone(session)) return ended();
   host.notice(CANCELLED_NOTICE);
   return { outcome: "cancelled", line: CANCELLED_LINE };
 }
@@ -241,12 +245,14 @@ export async function describeDraft(host: FlowHost, session: FlowSession, draftI
   // or any other refusal, leaves the draft (and its kind, after work and repo) waiting, so typing
   // the description again reaches it instead of starting over.
   const spent = updated.ok || isNoSuchDraft(updated);
+  const quiet = session.launcherDrafts?.has(draftId) === true;
   if (spent) {
     session.reminded?.delete(draftId);
+    session.launcherDrafts?.delete(draftId);
     // Only this session's own marker is cleared: a replacement session may have its own by now.
     if (!session.live || session.live()) await host.paneState.set("draftId", null);
   }
-  if (updated.ok) return confirmLoop(host, session, updated.value, undefined);
+  if (updated.ok) return confirmLoop(host, session, updated.value, undefined, quiet);
   if (isNoSuchDraft(updated)) return null;
   return fail(host, updated);
 }
@@ -265,6 +271,7 @@ export async function confirmLoop(
   session: FlowSession,
   first: HomeDispatchDraftSummary,
   intent: DispatchIntent | undefined,
+  quiet = false,
 ): Promise<FlowResult> {
   let summary = first;
   for (;;) {
@@ -275,24 +282,24 @@ export async function confirmLoop(
       ? [CONFIRM_BACKLOG, CONFIRM_START, CONFIRM_CHANGE, CONFIRM_CANCEL]
       : [CONFIRM_START, CONFIRM_BACKLOG, CONFIRM_CHANGE, CONFIRM_CANCEL];
     const answer = await host.ask({ header: "Confirm", question: "Start this task?", options });
-    if (answer.kind !== "pick" || answer.label === CONFIRM_CANCEL.label) return cancel(host, session, summary.draftId);
+    if (answer.kind !== "pick" || answer.label === CONFIRM_CANCEL.label) return cancel(host, session, summary.draftId, quiet);
     if (answer.label === CONFIRM_START.label) return file(host, session, summary, "start");
     if (answer.label === CONFIRM_BACKLOG.label) return file(host, session, summary, "backlog");
     // The answer may have arrived after the session ended: no notice or dialog follows it.
     if (gone(session)) return ended();
-    const changed = await changeSomething(host, session, summary);
+    const changed = await changeSomething(host, session, summary, quiet);
     if ("outcome" in changed) return changed;
     summary = changed;
   }
 }
 
 /** Kind, then After work for that kind, as the daemon built the pages; returns the changed draft or the flow's end. */
-async function changeSomething(host: FlowHost, session: FlowSession, summary: HomeDispatchDraftSummary): Promise<HomeDispatchDraftSummary | FlowResult> {
+async function changeSomething(host: FlowHost, session: FlowSession, summary: HomeDispatchDraftSummary, quiet: boolean): Promise<HomeDispatchDraftSummary | FlowResult> {
   host.notice(`Current kind: ${summary.kindLabel}.`);
   const kinds = await fetchOptions(host, session, { entry: "command", brief: summary.words });
   if (!kinds.ok) return fail(host, kinds);
   const kind = await askPages(host, pagesOf(kinds.value.questions, "kind"), session);
-  if (kind.kind !== "pick") return cancel(host, session, summary.draftId);
+  if (kind.kind !== "pick") return cancel(host, session, summary.draftId, quiet);
   let updated = await updateDraft(host, session, summary.draftId, { kind: kind.value as TaskKind });
   if (!updated.ok) return fail(host, updated);
   const after = await fetchOptions(host, session, { entry: "command", kind: kind.value as TaskKind });
@@ -300,7 +307,7 @@ async function changeSomething(host: FlowHost, session: FlowSession, summary: Ho
   const afterPages = pagesOf(after.value.questions, "after-work");
   if (afterPages.length > 0) {
     const pick = await askPages(host, afterPages, session);
-    if (pick.kind !== "pick") return cancel(host, session, summary.draftId);
+    if (pick.kind !== "pick") return cancel(host, session, summary.draftId, quiet);
     updated = await updateDraft(host, session, summary.draftId, { workflowId: pick.value });
     if (!updated.ok) return fail(host, updated);
   }
@@ -365,18 +372,19 @@ export async function completeDraft(
   session: FlowSession,
   first: HomeDispatchDraftSummary,
   intent: DispatchIntent | undefined,
+  quiet = false,
 ): Promise<FlowResult> {
   let summary = first;
   if (summary.needs.includes("repo")) {
     // The same policy as creating a draft with a repository named up front.
     const draftId = summary.draftId;
     const updated = await retryRepository(host, session, (repo) => updateDraft(host, session, draftId, { repo: repo ?? "" }), { askFirst: true });
-    if (!updated.ok) return updated.kind === "cancelled" ? cancel(host, session, draftId) : fail(host, updated);
+    if (!updated.ok) return updated.kind === "cancelled" ? cancel(host, session, draftId, quiet) : fail(host, updated);
     summary = updated.value;
   }
   return summary.needs.includes("description")
-    ? requestDescription(host, session, summary)
-    : confirmLoop(host, session, summary, intent);
+    ? requestDescription(host, session, summary, quiet)
+    : confirmLoop(host, session, summary, intent, quiet);
 }
 
 /**
@@ -385,6 +393,8 @@ export async function completeDraft(
  * prompts and the Confirm dialog are the mod's own (see the file header).
  */
 export async function runDispatchFlow(host: FlowHost, session: FlowSession, input: DispatchInput): Promise<FlowResult> {
+  // The launcher is silent on every dismissal before a task exists: Esc is the same as Work in this session.
+  const quiet = input.launcher === true;
   const first = await fetchOptions(host, session, {
     entry: input.entry,
     ...(input.kind ? { kind: input.kind } : {}),
@@ -395,8 +405,7 @@ export async function runDispatchFlow(host: FlowHost, session: FlowSession, inpu
   const start = pagesOf(first.value.questions, "start");
   if (start.length > 0) {
     const pick = await askPages(host, start, session);
-    if (input.launcher && (pick.kind !== "pick" || pick.value === "work-here")) return { outcome: "cancelled", line: CANCELLED_LINE };
-    if (pick.kind !== "pick") return stop(host, session);
+    if (pick.kind !== "pick") return stop(host, session, quiet);
     if (pick.value === "check-in") {
       if (session.live && !session.live()) return ended();
       const placed = await host.paneOpen({ tab: "needs-you", focus: true, ...(session.live ? { guard: session.live } : {}) });
@@ -407,7 +416,7 @@ export async function runDispatchFlow(host: FlowHost, session: FlowSession, inpu
       return { outcome: "pane", line: "" };
     }
     // Work in this session: the person goes on with their own work.
-    if (pick.value === "work-here") return stop(host, session);
+    if (pick.value === "work-here") return stop(host, session, quiet);
     // The Start answer may have arrived after the session ended: no Kind dialog for a session that is gone.
     if (gone(session)) return ended();
   }
@@ -415,7 +424,7 @@ export async function runDispatchFlow(host: FlowHost, session: FlowSession, inpu
   let kind = input.kind;
   if (!kind) {
     const pick = await askPages(host, pagesOf(first.value.questions, "kind"), session);
-    if (pick.kind !== "pick") return stop(host, session);
+    if (pick.kind !== "pick") return stop(host, session, quiet);
     kind = pick.value as TaskKind;
   }
 
@@ -428,7 +437,7 @@ export async function runDispatchFlow(host: FlowHost, session: FlowSession, inpu
   const afterPages = pagesOf(next.value.questions, "after-work");
   if (afterPages.length > 0) {
     const pick = await askPages(host, afterPages, session);
-    if (pick.kind !== "pick") return stop(host, session);
+    if (pick.kind !== "pick") return stop(host, session, quiet);
     workflowId = pick.value;
     // Likewise before the Repo dialog.
     if (gone(session)) return ended();
@@ -436,7 +445,7 @@ export async function runDispatchFlow(host: FlowHost, session: FlowSession, inpu
   let repo = input.repo;
   if (repo === undefined) {
     const picked = await askRepo(host, session, pagesOf(next.value.questions, "repo"));
-    if (picked.kind === "cancelled") return stop(host, session);
+    if (picked.kind === "cancelled") return stop(host, session, quiet);
     if (picked.kind === "repo") repo = picked.value;
   }
 
@@ -448,9 +457,9 @@ export async function runDispatchFlow(host: FlowHost, session: FlowSession, inpu
     ...(input.context === undefined ? {} : { context: input.context }),
     ...(input.intent === undefined ? {} : { intent: input.intent }),
   });
-  if (!created.ok) return created.kind === "cancelled" ? stop(host, session) : fail(host, created);
+  if (!created.ok) return created.kind === "cancelled" ? stop(host, session, quiet) : fail(host, created);
 
-  return completeDraft(host, session, created.value, input.intent);
+  return completeDraft(host, session, created.value, input.intent, quiet);
 }
 
 /**

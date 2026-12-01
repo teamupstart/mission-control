@@ -6,6 +6,7 @@ import test from "node:test";
 import { register } from "../src/mod/register.ts";
 import { DISPATCH_TOOL_ID, LAUNCHER_ENABLED } from "../src/mod/constants.ts";
 import { runDispatchCommand, runLauncher } from "../src/mod/flows/command.ts";
+import { runDispatchFlow } from "../src/mod/flows/dispatch.ts";
 import { PANE_WIDER_NOTICE } from "../src/mod/flows/command.ts";
 import { createFlowGate } from "../src/mod/flows/gate.ts";
 import { FLOW_FAILED_TEXT, reportFlowFailure } from "../src/mod/flows/failure.ts";
@@ -37,6 +38,11 @@ import {
   type FakeDaemon,
   type FakeModHostOptions,
 } from "./helpers/home-dispatch-fakes.ts";
+
+/** The launcher flow with a words brief, so it reaches the Confirm dialog. */
+function runDispatchFlowAsLauncher(host: Parameters<typeof runDispatchFlow>[0]) {
+  return runDispatchFlow(host, SESSION, { entry: "first-message", launcher: true, words: "ship add retries" });
+}
 
 const SESSION = { sessionId: FAKE_SESSION_ID, cwd: FAKE_REPO_ROOT };
 
@@ -390,6 +396,81 @@ test("a dismissed dialog counts as Cancel at every step, and nothing is filed", 
   const { fake, filed } = world({ host: { answers: (q) => q.header === "Confirm" ? { kind: "dismissed" } : { kind: "pick", label: q.options[0]!.label } } });
   await runDispatchCommand(fake.host, SESSION, "ship add retries");
   assert.deepEqual(filed.map((f) => f.choice), ["cancel"]);
+});
+
+test("in the launcher, Esc or Cancel at any step before a task exists is silent and creates nothing", async () => {
+  const CANCELLED = "Cancelled. Nothing was created.";
+  const firstPick = (q: ModAskQuestion): ModAskAnswer => ({ kind: "pick", label: q.options[0]!.label });
+  for (const header of ["Start", "Kind", "After work", "Repo"]) {
+    const { fake, filed, drafts } = world({
+      needsRepo: true,
+      host: { answers: (q) => q.header === header ? { kind: "dismissed" } : firstPick(q) },
+    });
+    const result = await runLauncher(fake.host, SESSION, { offerLauncher: true }, true);
+    assert.equal(result?.outcome, "cancelled", header);
+    // The Repo question comes after the draft exists, so its Esc discards that draft at the daemon.
+    assert.deepEqual(filed.map((f) => f.choice), header === "Repo" ? ["cancel"] : [], header);
+    assert.equal(drafts.size, 0, header);
+    assert.ok(fake.notices.every((n) => n !== CANCELLED), header);
+  }
+  // The description prompt, and the Confirm dialog dismissed or answered Cancel: the draft is
+  // discarded at the daemon, and nothing is said.
+  const ask = (header: string, answer: ModAskAnswer | ((q: ModAskQuestion) => ModAskAnswer)) => world({
+    host: { answers: (q) => q.header === header ? (typeof answer === "function" ? answer(q) : answer) : firstPick(q) },
+  });
+  const confirmDismissed = ask("Confirm", { kind: "dismissed" });
+  const confirmCancel = ask("Confirm", { kind: "pick", label: "Cancel" });
+  for (const w of [confirmDismissed, confirmCancel]) {
+    const result = await runDispatchFlowAsLauncher(w.fake.host);
+    assert.equal(result.outcome, "cancelled");
+    assert.ok(w.fake.notices.every((n) => n !== CANCELLED));
+    assert.deepEqual(w.filed.map((f) => f.choice), ["cancel"]);
+    assert.equal(w.drafts.size, 0);
+  }
+});
+
+test("a launcher draft typed into the prompt box keeps its silence at Confirm; a command-started one does not", async () => {
+  const CANCELLED = "Cancelled. Nothing was created.";
+  for (const launcher of [true, false]) {
+    const { fake, filed } = world({ host: { answers: (q) => q.header === "Confirm" ? { kind: "dismissed" } : { kind: "pick", label: q.options[0]!.label } } });
+    const state = new Map<string, unknown>();
+    fake.host.paneState = { get: async (k: string) => state.get(k) ?? null, set: async (k: string, v: unknown) => { state.set(k, v); } } as typeof fake.host.paneState;
+    const session = { ...SESSION, reminded: new Set<string>(), launcherDrafts: new Set<string>() };
+    const waiting = launcher
+      ? await runDispatchFlow(fake.host, session, { entry: "first-message", launcher: true })
+      : await runDispatchCommand(fake.host, session, "");
+    assert.equal(waiting.outcome, "waiting");
+    const result = await runDispatchCommand(fake.host, session, "ship add retries");
+    assert.equal(result.outcome, "cancelled");
+    assert.deepEqual(filed.map((f) => f.choice), ["cancel"]);
+    assert.equal(fake.notices.includes(CANCELLED), !launcher);
+  }
+});
+
+test("Esc at the description prompt discards the draft: silent in the launcher, announced by the command", async () => {
+  const CANCELLED = "Cancelled. Nothing was created.";
+  for (const launcher of [true, false]) {
+    const { fake, filed } = world({
+      host: { answers: (q) => q.header === "Task" ? { kind: "dismissed" } : { kind: "pick", label: q.options[0]!.label } },
+    });
+    fake.host.fillPrompt = () => false;
+    const result = launcher
+      ? await runDispatchFlow(fake.host, SESSION, { entry: "first-message", launcher: true })
+      : await runDispatchCommand(fake.host, SESSION, "");
+    assert.equal(result.outcome, "cancelled");
+    assert.ok(fake.dialogs.some((d) => d.header === "Task"));
+    assert.deepEqual(filed.map((f) => f.choice), ["cancel"]);
+    assert.equal(fake.notices.includes(CANCELLED), !launcher);
+  }
+});
+
+test("an explicit /mission-dispatch keeps its cancellation line at every dismissed step", async () => {
+  const { fake } = world({
+    needsRepo: true,
+    host: { answers: (q) => q.header === "Repo" ? { kind: "dismissed" } : { kind: "pick", label: q.options[0]!.label } },
+  });
+  await runDispatchCommand(fake.host, SESSION, "ship add retries");
+  assert.equal(fake.notices.at(-1), "Cancelled. Nothing was created.");
 });
 
 test("Cancel and Save to backlog on the confirm", async () => {

@@ -506,6 +506,28 @@ test("Change something is go back to Kind on the same machine: no draft update, 
   assert.deepEqual(filed.map((f) => f.choice), ["cancel", "start"]);
 });
 
+test("Check in at the launcher's Kind after Change something discards the waiting draft and opens the pane", async () => {
+  let confirms = 0;
+  const { daemon, fake, filed } = world({
+    host: {
+      answers: (q) => {
+        if (q.header === "Confirm") return { kind: "pick", label: ++confirms === 1 ? "Change something" : "Start now" };
+        // On the second Kind, walk to the Check in row at the end of the list.
+        if (q.header === "Kind" && confirms === 1) {
+          const row = q.options.find((o) => o.label === "Check in on my tasks") ?? q.options.find((o) => o.label === "More...");
+          if (row) return { kind: "pick", label: row.label };
+        }
+        return { kind: "pick", label: q.options[0]!.label };
+      },
+    },
+  });
+  const result = await runDispatchFlow(fake.host, SESSION, { entry: "first-message", launcher: true, words: "ship add retries" });
+  assert.equal(result.outcome, "pane");
+  assert.equal(createdDrafts(daemon).length, 1);
+  assert.deepEqual(filed.map((x) => x.choice), ["cancel"], "the waiting draft was cancelled, nothing started");
+  assert.deepEqual(fake.paneOpens, [{ tab: "needs-you", focus: true }]);
+});
+
 test("a refused start is shown as written, with the task saved to the backlog", async () => {
   const { daemon, fake } = world();
   daemon.override("POST /dispatch/drafts/:id/confirm", () => ({ status: 409, body: { error: "launch is held", taskId: "mc-held", started: false } }));

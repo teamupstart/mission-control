@@ -501,6 +501,9 @@ async function runSteps(
       // Check in on my tasks sits at the end of the launcher's kind list: it opens the pane and files nothing.
       if (pick.value === "check-in") {
         if (gone(session)) return ended();
+        // Change something leaves a draft behind: checking in walks away from it, so it is discarded first.
+        await dropDraft();
+        if (gone(session)) return ended();
         const placed = await host.paneOpen({ tab: "needs-you", focus: true, ...(session.live ? { guard: session.live } : {}) });
         // A session that ended mid-open is also reported as not placed; it is told nothing.
         if (gone(session)) return ended();

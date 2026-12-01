@@ -1,5 +1,5 @@
-// Headless mode, round 2: the residents, transcript and send routes behind the `headless-pane-extras`
-// preview (spec 7.23, 7.24). Each is gated by the flag, resolves the caller under the home-session
+// Headless mode, round 2: the residents, transcript and send routes, gated by `headless-mode` alone
+// (spec 7.23, 7.24). Each resolves the caller under the home-session
 // rules, and reaches the existing session and resident handlers in process.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -36,7 +36,7 @@ const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "con
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };
 
 const setFlag = (id: string, enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
-beforeEach(() => { setFlag("headless-mode", true); setFlag("headless-pane-extras", true); });
+beforeEach(() => setFlag("headless-mode", true));
 
 const discovered: DiscoveredSession[] = [];
 function liveSession(id: string): string {
@@ -181,15 +181,15 @@ test("send: only a home session, only its own tasks, only a worker that can take
   assert.equal((await post("/dispatch/tasks/sn-mine/send", { text: "hi" })).status, 400);
 });
 
-test("all of it is gated: with the extras preview off every route answers 404 naming it", async () => {
-  setFlag("headless-pane-extras", false);
+test("all of it is gated by headless mode: with it off every route answers 404 naming it", async () => {
+  setFlag("headless-mode", false);
   for (const [method, path] of [
     ["GET", "/dispatch/residents"], ["POST", "/dispatch/residents/r/pause"], ["GET", "/dispatch/tasks/t/transcript"],
     ["GET", "/dispatch/tasks/t/transcript/stream"], ["POST", "/dispatch/tasks/t/send"],
   ] as const) {
     const res = await app.request(path, { method, headers, ...(method === "POST" ? { body: "{}" } : {}) });
     assert.equal(res.status, 404, method + " " + path);
-    assert.deepEqual(await res.json(), { error: "This feature is disabled.", feature: "headless-pane-extras" });
+    assert.deepEqual(await res.json(), { error: "This feature is disabled.", feature: "headless-mode" });
   }
 });
 

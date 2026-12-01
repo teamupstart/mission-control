@@ -2,7 +2,7 @@ import type { HomeDispatchInbox, HomeSessionRegistration, HomeSessionRegistratio
 import { bandFor, nextAttention, type AttentionMemory } from "./attention.ts";
 import { bannerReasonLine, type BannerReason } from "@shared/home-dispatch-banner.ts";
 import { bannerLines } from "./banner.ts";
-import { checkHealth, checkPaneExtras, fetchInbox, registerSession, type DaemonResult } from "./client.ts";
+import { checkHealth, fetchInbox, registerSession, type DaemonResult } from "./client.ts";
 import { LAUNCHER_ENABLED, MOD_API, POLL_INTERVAL_MS } from "./constants.ts";
 import type { CoreHost } from "./host.ts";
 
@@ -67,11 +67,6 @@ export interface ModCoreOptions {
    * Fire and forget: the core never waits for the person's answer.
    */
   onLauncher?: (registration: HomeSessionRegistrationAnswer) => void;
-  /**
-   * Called when the pane extras preview (Workflows, Residents, chat) turns on or off, read from the
-   * daemon's health each tick. The adapter hands it to the pane controller.
-   */
-  onExtras?: (on: boolean) => void;
   /** Called after each successful poll, for the pane's own reads (the Residents tab). */
   onTick?: () => void | Promise<void>;
 }
@@ -94,7 +89,6 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
   let launcherFailure = false;
   let drawnReason: BannerReason | null = null;
   let busy = false;
-  let extras = false;
   /** Set by `stop()`: work already in flight finishes without touching the display or the pane. */
   let stopped = false;
   let stopClock: (() => void) | null = null;
@@ -126,8 +120,6 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     showReason(null);
     memory = null;
     lastInbox = null;
-    if (extras) options.onExtras?.(false);
-    extras = false;
     void host.paneState.set("inbox", null).catch(() => {});
     void host.paneState.set("registration", null).catch(() => {});
     registration = null;
@@ -151,30 +143,11 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     // Attention first: the toasts and the band never wait on anything else this poll does.
     for (const toast of next.toasts) host.toast(toast);
     host.band(bandFor(inbox));
-    // The pane's own reads (the preview's health check, then Residents) run beside the attention update, never in
-    // front of it, and never hold the next poll: a slow or silent answer there cannot delay a waiting question.
-    void checkExtras();
+    // The pane's own reads (Residents) run beside the attention update, never in front of it, and never
+    // hold the next poll: a slow or silent answer there cannot delay a waiting question.
     void Promise.resolve()
       .then(() => options.onTick?.())
       .catch(() => undefined);
-  };
-
-  /** Reads the pane extras preview from the daemon's health. One at a time; a failed read leaves what was known. */
-  let checkingExtras = false;
-  const checkExtras = async (): Promise<void> => {
-    if (!options.onExtras || checkingExtras) return;
-    checkingExtras = true;
-    try {
-      const on = await checkPaneExtras(host);
-      // `null`: the health could not be read this time, which says nothing about the preview.
-      if (stopped || on === null || on === extras) return;
-      extras = on;
-      options.onExtras(on);
-    } catch {
-      // The pane keeps its last known answer.
-    } finally {
-      checkingExtras = false;
-    }
   };
 
   const poll = async (): Promise<void> => {

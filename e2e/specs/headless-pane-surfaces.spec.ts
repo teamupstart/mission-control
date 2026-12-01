@@ -110,7 +110,7 @@ async function stand(page: Page, daemon: DaemonHandle, cwd: string): Promise<{ h
   let ctlRef: ReturnType<typeof createPaneController> | null = null;
   const core = createModCore(host, {
     sessionId: "e2e-home-session", cwd, modVersion: "0.0.0-e2e", source: "startup", entrypoint: "cli", interactive: true,
-  }, { onExtras: (on) => ctlRef?.setExtras(on), onTick: () => ctlRef?.tick() });
+  }, { onTick: () => ctlRef?.tick() });
   let render: () => Promise<void> = async () => undefined;
   const ctl = createPaneController({
     host, sessionId: "e2e-home-session", cwd,
@@ -240,15 +240,12 @@ const shot = async (page: Page, name: string): Promise<void> => {
 test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven through the real daemon", async ({ page, daemon }) => {
   test.setTimeout(240_000);
   await enable(daemon, "headless-mode");
-  await enable(daemon, "headless-pane-extras");
   await enable(daemon, "async-input");
 
   const { h, core, ctl, placement } = await stand(page, daemon, daemon.repo);
   await core.start();
   expect(core.phase()).toBe("active");
-  // The preview is read from the daemon's health each poll: the extra tabs appear.
   await core.tick();
-  expect(ctl.extras()).toBe(true);
   const { taskId, session } = await startWorker(daemon, "e2e-home-session");
   await core.tick();
   await h.render();
@@ -353,19 +350,19 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
   await expect(pane.getByText("Nothing needs you right now.")).toBeVisible();
 });
 
-test("with the pane extras preview off the pane offers Needs you and Tasks only, and says nothing of chat", async ({ page, daemon }) => {
+test("with headless mode alone the pane offers all four tabs and chat, with no second flag", async ({ page, daemon }) => {
   await enable(daemon, "headless-mode");
   const { h, core, ctl } = await stand(page, daemon, daemon.repo);
   await core.start();
   await core.tick();
-  expect(ctl.extras()).toBe(false);
   await h.render();
   const pane = page.getByLabel("Mission Control pane");
-  await expect(pane.getByRole("button", { name: "i Needs you" })).toBeVisible();
-  await expect(pane.getByRole("button", { name: "t Tasks" })).toBeVisible();
-  await expect(pane.getByRole("button", { name: "w Workflows" })).toHaveCount(0);
-  await expect(pane.getByRole("button", { name: "r Residents" })).toHaveCount(0);
-  // The hotkeys that are not offered do nothing.
+  for (const name of ["i Needs you", "t Tasks", "w Workflows", "r Residents"]) {
+    await expect(pane.getByRole("button", { name })).toBeVisible();
+  }
+  expect(ctl.view().tab).toBe("needs-you");
   await page.keyboard.press("w");
-  await expect(pane.getByText("Nothing needs you right now.")).toBeVisible();
+  await expect.poll(() => ctl.view().tab).toBe("workflows");
+  await page.keyboard.press("r");
+  await expect.poll(() => ctl.view().tab).toBe("residents");
 });

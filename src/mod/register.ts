@@ -102,8 +102,6 @@ export function register(on: EngineOn, _options: unknown): void {
         () => (flowHost && flowSession ? { host: flowHost, session: flowSession, gate: flowGate } : null),
         (error, session) => reportLauncherFailure(() => started.launcherFailed(), (text) => $.ui.log(text, { to: "debug" }), error, session),
       ),
-      // The pane extras preview (Workflows, Residents, chat) follows the daemon's flag each poll.
-      onExtras: (on) => view.pane?.setExtras(on),
       onTick: () => view.pane?.tick(),
     });
     core = started;

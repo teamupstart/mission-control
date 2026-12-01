@@ -14,7 +14,7 @@ import { visibleResidents } from "./inbox.ts";
 import { canMessageTask, canReadTask } from "./sessions.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
-// Owner: P9. Chat and follow (spec 7.23), behind the `headless-pane-extras` preview. Each route
+// Owner: P9. Chat and follow (spec 7.23). Each route
 // resolves who is asking and whether they may read or message the task under the home-session rules
 // (`sessions.ts`), then reads or delivers through the existing `/api/sessions/:id/...` handlers, in
 // process: the same code the dashboard uses, reached through the app itself rather than a socket.

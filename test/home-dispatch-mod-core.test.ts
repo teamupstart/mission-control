@@ -1018,8 +1018,7 @@ test("a health check that never answers does not hold the band, the toasts or th
       return real.host.fetch(path, init);
     },
   };
-  const seen: boolean[] = [];
-  const core = createModCore(host, FACTS, { onExtras: (on) => seen.push(on) });
+  const core = createModCore(host, FACTS);
   await core.start();
   // The first poll's band and toast were not waiting for the hung health read.
   assert.ok(real.bands.at(-1), "the band is up although the health read has not answered");
@@ -1030,7 +1029,6 @@ test("a health check that never answers does not hold the band, the toasts or th
   assert.ok(real.bands.length > bands, "the next poll ran and updated the band");
   assert.match(real.bands.at(-1)!.text, /2 waiting/);
   assert.ok(real.toasts.some((t) => /second task/.test(t)), "and toasted the new question");
-  assert.deepEqual(seen, [], "the pane was told nothing it did not learn");
 });
 
 /* ------------------------------------------------ the always-on band (global status) */

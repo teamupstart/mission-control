@@ -10,7 +10,6 @@ export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
  * the Claude Code mod's Mission Control pane. The daemon gates the residents, transcript and send
  * routes on it and advertises `home-dispatch-pane-extras-v1` while it is on. See `docs/headless-mode.md`.
  */
-export const HEADLESS_PANE_EXTRAS_FLAG_ID = "headless-pane-extras" as const;
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 export const SESSION_AWAITING_FLAG_ID = "session-awaiting" as const;
 
@@ -175,14 +174,6 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
     keywords: ["headless", "terminal", "cli", "dispatch"],
-  },
-  {
-    id: HEADLESS_PANE_EXTRAS_FLAG_ID,
-    label: "Headless mode pane extras",
-    description: "Adds the Workflows and Residents tabs and chat with a worker to the Mission Control pane in a Claude Code session.",
-    stage: "preview",
-    sessionSetting: "Enables messaging a worker from a terminal session.",
-    keywords: ["headless", "terminal", "pane", "workflows", "residents", "chat"],
   },
   {
     id: "task-hibernation",
@@ -422,4 +413,4 @@ export const FEATURE_FLAGS = [
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 
 /** Append-only. Never reuse an id: an old stored choice could gate an unrelated feature. */
-export const RETIRED_FEATURE_FLAG_IDS = ["codex-resident-native-mcp", "local-inspector"] as const;
+export const RETIRED_FEATURE_FLAG_IDS = ["codex-resident-native-mcp", "local-inspector", "headless-pane-extras"] as const;

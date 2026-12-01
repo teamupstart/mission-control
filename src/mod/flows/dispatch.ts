@@ -61,7 +61,7 @@ export interface DispatchInput {
   /** A path or a workspace repository name; the daemon resolves it (7.20). */
   repo?: string;
   /**
-   * The flow is the launcher (7.4). A dismissed Start dialog and Work in this session both mean
+   * The flow is the launcher (7.4). A dismissed Start dialog and Just chat both mean
    * "carry on with my own work", so they end without the "Cancelled" line a person who chose to
    * dispatch and then backed out is given.
    */
@@ -383,7 +383,7 @@ type Questions = HomeDispatchOptionsResponse["questions"];
  * prompts and the Confirm dialog are the mod's own (see the file header).
  */
 export async function runDispatchFlow(host: FlowHost, session: FlowSession, input: DispatchInput): Promise<FlowResult> {
-  // The launcher is silent on every dismissal before a task exists: Esc is the same as Work in this session.
+  // The launcher is silent on every dismissal before a task exists: Esc is the same as Just chat.
   return runSteps(host, session, input, input.launcher === true);
 }
 

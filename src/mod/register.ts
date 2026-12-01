@@ -97,7 +97,7 @@ export function register(on: EngineOn, _options: unknown): void {
     }, {
       // The launcher (7.4, spike S10): the Start dialog as soon as the daemon offers it, before the
       // first prompt. It shares the command's gate, so the command and the launcher never interleave,
-      // and a dismissed dialog is Work in this session: nothing is sent.
+      // and a dismissed dialog is Just chat: nothing is sent.
       onLauncher: launcherStarter(
         () => (flowHost && flowSession ? { host: flowHost, session: flowSession, gate: flowGate } : null),
         (error, session) => reportLauncherFailure(() => started.launcherFailed(), (text) => $.ui.log(text, { to: "debug" }), error, session),

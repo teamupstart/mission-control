@@ -51,7 +51,7 @@ export const renderTasksTab: TabRenderer = (_host, props) => {
   }
   const perGroup = rowBudget(props);
   const shownTasks = [...running, ...ready];
-  drawRepoGroups(b, partitionByRepo(shownTasks), thisRepoName(inbox, shownTasks), (rows, other) => {
+  drawRepoGroups(b, partitionByRepo(shownTasks), thisRepoName(props.ctl, shownTasks), (rows, other) => {
     // The cap is per group and shared by its RUNNING and READY sections, so a long other-repos list cannot push this repo's rows out.
     let budget = perGroup;
     const section = (label: string, role: "running" | "ready", items: HomeDispatchInboxItem[]): void => {

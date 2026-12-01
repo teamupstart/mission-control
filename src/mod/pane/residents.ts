@@ -42,7 +42,7 @@ export const renderResidentsTab: TabRenderer = (_host, props) => {
     const groups = partitionByRepo(state.list);
     // The default open resident is the first one drawn: this repository's first.
     const open = state.list.find((r) => r.runId === ctl.view().residentRun) ?? groups.here[0] ?? groups.other[0];
-    drawRepoGroups(b, groups, thisRepoName(ctl.inbox(), state.list), (rows, other) => {
+    drawRepoGroups(b, groups, thisRepoName(ctl, state.list), (rows, other) => {
       // The open resident's actions take two lines, so the list shows two more than the other tabs' budget, per group.
       const shown = capped(rows, rowBudget(props) + 2);
       for (const r of shown) {

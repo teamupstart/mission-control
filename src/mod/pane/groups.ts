@@ -41,11 +41,20 @@ export function repoTag(row: RepoScoped): string {
   return row.repoName ? row.repoName : NO_REPOSITORY;
 }
 
-/** This repository's short name, from its rows, else from any item in the inbox the daemon marked as this repository's. */
-export function thisRepoName(inbox: Pick<HomeDispatchInbox, "items"> | null, rows: readonly RepoScoped[]): string | null {
+/**
+ * This repository's short name: from its own rows, else from any inbox item the daemon marked as this
+ * repository's, else the session's own repository (its registration), so the header keeps its name while
+ * this repository is idle and only other repositories have work. Which rows are "this" is still the
+ * daemon's `inThisRepo`; this only names the group.
+ */
+export function thisRepoName(
+  source: { inbox: () => Pick<HomeDispatchInbox, "items"> | null; sessionRepoName: () => string | null } | undefined,
+  rows: readonly RepoScoped[],
+): string | null {
   const own = rows.find((r) => r.inThisRepo !== false && r.repoName)?.repoName;
   if (own) return own;
-  return inbox?.items.find((i) => i.inThisRepo === true && i.repoName)?.repoName ?? null;
+  const fromInbox = source?.inbox()?.items.find((i) => i.inThisRepo === true && i.repoName)?.repoName;
+  return fromInbox ?? source?.sessionRepoName() ?? null;
 }
 
 /** At most `budget` rows; the rest are counted by the caller's "+N more" line. */

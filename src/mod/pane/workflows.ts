@@ -48,7 +48,7 @@ export const renderWorkflowsTab: TabRenderer = (_host, props) => {
     return b.build();
   }
   const budget = rowBudget(props);
-  drawRepoGroups(b, partitionByRepo(runs), thisRepoName(inbox, runs), (rows, other) => {
+  drawRepoGroups(b, partitionByRepo(runs), thisRepoName(props.ctl, runs), (rows, other) => {
     const shown = capped(rows, budget);
     for (const item of shown) {
       const run = item.run;

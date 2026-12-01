@@ -188,7 +188,8 @@ test("Tasks with only other repos' work says Nothing waiting here under this rep
   const r = await rig([item({ taskId: "mc-t", title: "their run", state: "running", ...ELSEWHERE("billing-api") })]);
   r.ctl.selectTab("tasks");
   const t = all(r.draw());
-  assert.match(t, /THIS REPO {2}mission-control · 0|THIS REPO · 0/);
+  // No item anywhere is this repo's, so the header takes the session's own repository name (the fake registers /fake/repo).
+  assert.match(t, /THIS REPO {2}repo · 0/);
   assert.match(t, /Nothing waiting here/);
 });
 
@@ -238,7 +239,7 @@ test("Residents groups by repository; the first resident drawn is this repo's, a
 test("an older daemon with no repository fields reads as this repo only, with no other group", async () => {
   const r = await rig([QUESTION]);
   const t = all(r.draw());
-  assert.match(t, /THIS REPO · 1/);
+  assert.match(t, /THIS REPO {2}repo · 1/);
   assert.doesNotMatch(t, /OTHER REPOS/);
 });
 

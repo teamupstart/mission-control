@@ -60,7 +60,7 @@ function drawList(b: ViewBuilder, props: PaneProps, ctl: PaneController): void {
   const now = props.now ?? Date.now();
   const budget = rowBudget(props);
   const groups = partitionByRepo(items);
-  drawRepoGroups(b, groups, thisRepoName(ctl.inbox(), items), (rows, other) => {
+  drawRepoGroups(b, groups, thisRepoName(ctl, items), (rows, other) => {
     // The cap is per group, so a long other-repos list never pushes this repo's rows out of view. The open row
     // always draws, even past the cap, so a focus never lands on nothing.
     const shown = capped(rows, budget);

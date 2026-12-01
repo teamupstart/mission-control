@@ -109,6 +109,8 @@ export interface PaneController {
   readonly host: PaneControllerDeps["host"];
   view: () => Readonly<PaneUiState>;
   inbox: () => HomeDispatchInbox | null;
+  /** The short name of the repository this session registered under (its last path segment), or null. */
+  sessionRepoName: () => string | null;
   /** What needs the person, minus what they have just answered and the daemon has yet to drop. */
   needsYou: () => HomeDispatchInboxItem[];
   /** The Needs you item that is open: the focused one, else the first. */
@@ -341,6 +343,12 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
     host: deps.host,
     view: () => ui,
     inbox: deps.getInbox,
+    sessionRepoName: () => {
+      const root = deps.repoRoot?.();
+      if (!root) return null;
+      const name = root.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+      return name || root;
+    },
     needsYou,
     focused,
     sync: () => {

@@ -26,7 +26,7 @@ export interface SetupDeps {
    * the first `/api/health` reading, the `mod-calls` verdict on the bytes that were published, and
    * the installed-mod listing the mod step verified after installing.
    */
-  /** Shares the live `claude plugin test` between frequent reads; absent for `mctl` commands, which always probe. */
+  /** Shares the live `mods-can-load` check between frequent reads; absent for `mctl` commands, which always probe. */
   modsProbe?: import("./mods-checks.ts").ModsProbeMemo;
   runCache?: {
     reading?: Promise<import("./checks.ts").HealthReading>;

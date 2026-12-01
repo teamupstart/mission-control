@@ -16,6 +16,8 @@ export interface FakeClaudePlugin {
   scope: string;
   enabled: boolean;
   errors?: string[];
+  /** Where the plugin is unpacked. Absent: the fake makes a healthy install (hooks.json naming an existing register.js). */
+  installPath?: string;
 }
 
 /** A failure the fake plays for one `claude plugin` subcommand, then stops playing. */
@@ -96,7 +98,14 @@ if (argv[0] === "plugin") {
   if (sub === "list") {
     fail("list");
     if (argv.includes("--json")) {
-      process.stdout.write(JSON.stringify(state.plugins.map((p) => ({ id: p.id, version: p.version, scope: p.scope, enabled: p.enabled, errors: p.errors }))) + "\\n");
+      const healthy = (p) => {
+        const root = path.join(dir, "installed", p.id.replace(/[^a-z0-9]+/gi, "-"));
+        fs.mkdirSync(path.join(root, "hooks"), { recursive: true });
+        fs.writeFileSync(path.join(root, "hooks", "hooks.json"), JSON.stringify({ modules: ["./register.js"] }));
+        fs.writeFileSync(path.join(root, "hooks", "register.js"), "");
+        return root;
+      };
+      process.stdout.write(JSON.stringify(state.plugins.map((p) => ({ id: p.id, version: p.version, scope: p.scope, enabled: p.enabled, errors: p.errors, installPath: p.installPath ?? healthy(p) }))) + "\\n");
     } else {
       process.stdout.write(state.plugins.map((p) => p.id + " (" + p.version + ", " + p.scope + ", " + (p.enabled ? "enabled" : "disabled") + ")").join("\\n") + (state.plugins.length ? "\\n" : ""));
     }

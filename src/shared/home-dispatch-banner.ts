@@ -1,45 +1,29 @@
-import { AGENT_IDENTITY } from "./agent.ts";
-import { START_CHAT_LABEL, START_DISPATCH_LABEL } from "./dispatch-options.ts";
+import { STATUS_LABEL, STATUS_LEAD, STATUS_SEPARATOR, statusSegments, type StatusSegmentKind } from "./home-dispatch-status.ts";
+import type { HomeDispatchGlobal } from "./home-dispatch.ts";
 import type { AgentType } from "./types.ts";
 
 /**
- * The start-up banner of headless mode (spec 7.21): three lines, written in one place.
+ * The start-up banner of headless mode (spec 7.21): one plain line, written in one place.
  *
- * `dispatchBanner` is pure. It returns each line as plain text plus the spans a surface may
+ * `dispatchBanner` is pure. It returns the line as plain text plus the spans a surface may
  * colour, so a future consumer can colour them through its own text styles without writing an
- * escape code, and Codex and Pi can print the same lines by passing their own harness name.
- * Today the daemon calls `dispatchBannerPlain` for the registration answer's `banner` lines;
- * nothing consumes the spans yet. Browser safe: no `node:` imports.
+ * escape code, and Codex and Pi can print the same line. The counts are Mission Control's global
+ * counts, worded by the shared status formatter (`statusSegments`), never formatted a second
+ * way. Today the daemon calls `dispatchBannerPlain` for the registration answer's `banner` lines
+ * and the mod builds the same text from the same function. Browser safe: no `node:` imports.
  */
 
 /** The widest a banner line may be (columns). Nothing wraps or pads to the window. */
 export const BANNER_MAX_COLUMNS = 72;
 
-/**
- * Q12, decided here. The two marks are single-width characters, so colour never shifts the
- * layout and a terminal without colour still reads the same: a diamond for Mission Control and
- * a dot for the harness running the session.
- */
+/** A single-width mark, so colour never shifts the layout and a terminal without colour reads the same. */
 export const MISSION_CONTROL_MARK = "◆";
 
-/**
- * The harness mark, keyed by the harness registry's own ids. A `Record<AgentType, ...>` is the
- * enforcement: a harness added to the registry does not compile here until it has a mark, and
- * no `if (harness === ...)` branch exists. Each is the same dot today; the colour is the
- * harness's brand accent from `AGENT_IDENTITY`.
- */
-export const HARNESS_BANNER_MARKS: Record<AgentType, string> = {
-  claude: "●",
-  codex: "●",
-  pi: "●",
-};
+/** The largest count the banner spells out; a bigger one reads `999+` so the line keeps its width. */
+export const BANNER_COUNT_CAP = 999;
 
-/**
- * What a span is, so a surface can pick a text style for it. Colours (Q12): the Mission Control
- * mark takes the surface's accent, the harness mark takes the harness's brand colour
- * (`color`), a running count takes success, and a waiting count takes warning.
- */
-export const BANNER_SPAN_ROLES = ["mission-mark", "harness-mark", "running", "waiting"] as const;
+/** What a span is, so a surface can pick a text style for it: the mark takes the accent, a running count success, a waiting count warning. */
+export const BANNER_SPAN_ROLES = ["mission-mark", "running", "waiting"] as const;
 export type BannerSpanRole = (typeof BANNER_SPAN_ROLES)[number];
 
 export interface BannerSpan {
@@ -48,8 +32,6 @@ export interface BannerSpan {
   /** Offset after the last character. */
   end: number;
   role: BannerSpanRole;
-  /** A literal CSS colour, for the harness mark only. */
-  color?: string;
 }
 
 export interface BannerLine {
@@ -57,42 +39,54 @@ export interface BannerLine {
   spans: BannerSpan[];
 }
 
+/**
+ * The pane key as the engine can deliver it (spec 7.22). A mod cannot receive a chord such as
+ * `ctrl+x p` (no `ui.key` for chords, and a Button `action` only names an existing engine binding),
+ * so the key is the band button's hotkey `1`, which the band takes after `ctrl+x tab`. The hint names
+ * that and nothing else, and says what the key does now.
+ */
+export const PANE_KEY_HINT = { closed: "ctrl+x tab 1 pane", open: "ctrl+x tab 1 close" } as const;
+export type BannerPaneState = keyof typeof PANE_KEY_HINT;
+
 export interface DispatchBannerInput {
+  /** Kept so Codex and Pi call the builder the same way; the line shows no harness label. */
   harness: AgentType;
-  counts: { running: number; waiting: number };
-  /** True when the launcher will open (7.4), so the hint says Mission Control will ask. */
+  /** Mission Control's global counts (the inbox's `global` block). */
+  global: HomeDispatchGlobal;
+  /** True when the launcher will open (7.4); false adds the `/mission-dispatch` command hint. */
   menuOffered: boolean;
   /** True when the mod's version differs from the daemon's. */
   versionMismatch: boolean;
+  /** Whether the pane is open now; absent reads as closed. */
+  pane?: BannerPaneState;
 }
 
-const TAGLINE = "Dispatch, check on and answer tasks without leaving this session";
-/** The second line while the start menu opens: the two names, as the dialog words them (7.4). */
-const MENU_LINE = `Choose: ${START_DISPATCH_LABEL}, or ${START_CHAT_LABEL}`;
-const HINT_ASKS = "I will ask first";
-const HINT_COMMAND = "/mission-dispatch opens the menu";
+const COMMAND_HINT = "/mission-dispatch";
 const MISMATCH = "mod and daemon versions differ | run mctl doctor";
+const IDLE = "idle";
 
-function countText(n: number): string {
-  const whole = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
-  return whole > 999 ? "999+" : String(whole);
-}
-
-function isZero(n: number): boolean {
-  return !Number.isFinite(n) || Math.floor(n) <= 0;
-}
+const SEGMENT_ROLE: Partial<Record<StatusSegmentKind, BannerSpanRole>> = { running: "running", waiting: "waiting" };
 
 class LineBuilder {
   text = "";
   spans: BannerSpan[] = [];
-  add(text: string, role?: BannerSpanRole, color?: string): this {
-    if (role) this.spans.push({ start: this.text.length, end: this.text.length + text.length, role, ...(color ? { color } : {}) });
+  add(text: string, role?: BannerSpanRole): this {
+    if (role) this.spans.push({ start: this.text.length, end: this.text.length + text.length, role });
     this.text += text;
     return this;
   }
   done(): BannerLine {
     return { text: this.text, spans: this.spans };
   }
+}
+
+function isIdle(global: HomeDispatchGlobal): boolean {
+  return global.running + global.waiting + global.blocked + global.ready + global.queued <= 0;
+}
+
+/** The count pieces from the shared formatter, without the slots (the banner is a glance, not the status line). */
+function countSegments(global: HomeDispatchGlobal) {
+  return statusSegments(global, { cap: BANNER_COUNT_CAP }).filter((segment) => segment.kind !== "slots");
 }
 
 /**
@@ -118,30 +112,34 @@ export function bannerReasonLine(reason: BannerReason): string {
   return `${MISSION_CONTROL_MARK} ${REASON_TEXT[reason]}`;
 }
 
-/** The three banner lines. */
+/** The one banner line. Parts drop in a fixed order when 72 columns cannot hold them: the command hint, then the pane key, never the counts. */
 export function dispatchBanner(input: DispatchBannerInput): BannerLine[] {
-  const identity = AGENT_IDENTITY[input.harness];
-  const first = new LineBuilder()
-    .add(MISSION_CONTROL_MARK, "mission-mark")
-    .add(" Mission Control   ")
-    .add(HARNESS_BANNER_MARKS[input.harness], "harness-mark", identity.accent)
-    .add(` ${identity.label}`)
-    .done();
-  const second = new LineBuilder().add(input.menuOffered ? MENU_LINE : TAGLINE).done();
-
-  const third = new LineBuilder();
   if (input.versionMismatch) {
-    third.add(MISMATCH);
-  } else {
-    if (isZero(input.counts.running) && isZero(input.counts.waiting)) {
-      third.add("nothing running");
-    } else {
-      third.add(countText(input.counts.running), "running").add(" running | ")
-        .add(countText(input.counts.waiting), "waiting").add(" waiting on you");
-    }
-    third.add(` | ${input.menuOffered ? HINT_ASKS : HINT_COMMAND}`);
+    return [new LineBuilder().add(MISSION_CONTROL_MARK, "mission-mark").add(` ${MISMATCH}`).done()];
   }
-  return [first, second, third.done()];
+  const tails: string[] = [PANE_KEY_HINT[input.pane ?? "closed"]];
+  if (!input.menuOffered) tails.push(COMMAND_HINT);
+  // Widest first: everything, then without the command hint, then without the pane key.
+  for (let keep = tails.length; keep >= 0; keep -= 1) {
+    const line = compose(input.global, tails.slice(0, keep), `${STATUS_LABEL}${STATUS_LEAD}`);
+    if (line.text.length <= BANNER_MAX_COLUMNS) return [line];
+  }
+  // Even the counts alone are too wide with the label (several counts past 999): the mark stands for it.
+  return [compose(input.global, [], "")];
+}
+
+function compose(global: HomeDispatchGlobal, tails: readonly string[], label: string): BannerLine {
+  const line = new LineBuilder().add(MISSION_CONTROL_MARK, "mission-mark").add(` ${label}`);
+  if (isIdle(global)) {
+    line.add(IDLE);
+  } else {
+    countSegments(global).forEach((segment, i) => {
+      if (i > 0) line.add(STATUS_SEPARATOR);
+      line.add(segment.text, SEGMENT_ROLE[segment.kind]);
+    });
+  }
+  for (const part of tails) line.add(STATUS_SEPARATOR).add(part);
+  return line.done();
 }
 
 /** The banner with no styling: one string per line. */

@@ -453,8 +453,7 @@ test("the daemon builds the banner on a startup registration only", async () => 
     entrypoint: "cli", interactive: true, beforeFirstPrompt: true, launcherDisabled: false,
   });
   const startup = shared.HomeSessionRegistrationAnswerSchema.parse(await (await reg("startup")).json());
-  assert.equal(startup.banner?.length, 3);
-  assert.equal(startup.banner![2], "mod and daemon versions differ | run mctl doctor");
+  assert.deepEqual(startup.banner, ["◆ mod and daemon versions differ | run mctl doctor"]);
   for (const source of ["resume", "clear", "compact"]) {
     assert.equal(shared.HomeSessionRegistrationAnswerSchema.parse(await (await reg(source)).json()).banner, undefined, source);
   }
@@ -470,15 +469,16 @@ test("a startup registration with matching versions returns the daemon's counts 
   });
   const first = shared.HomeSessionRegistrationAnswerSchema.parse(await (await reg()).json());
   assert.equal(first.offerLauncher, true);
-  assert.equal(first.banner![0]!.includes("Claude Code"), true);
-  const expected = (counts: typeof first.counts, menuOffered: boolean) =>
-    dispatchBannerPlain({ harness: "claude", counts, menuOffered, versionMismatch: false })[2];
-  assert.equal(first.banner![2], expected(first.counts, true), "the banner shows the daemon's own counts and the launcher decision");
-  assert.match(first.banner![2]!, /I will ask first$/);
+  assert.equal(first.banner!.length, 1, "the banner is one line");
+  assert.ok(first.global, "the answer carries the global counts the banner words");
+  const expected = (menuOffered: boolean) =>
+    dispatchBannerPlain({ harness: "claude", global: first.global!, menuOffered, versionMismatch: false })[0];
+  assert.equal(first.banner![0], expected(true), "the banner shows the global counts and the launcher decision");
+  assert.doesNotMatch(first.banner![0]!, /\/mission-dispatch/);
   const again = shared.HomeSessionRegistrationAnswerSchema.parse(await (await reg()).json());
   assert.equal(again.offerLauncher, false);
-  assert.equal(again.banner![2], expected(again.counts, false));
-  assert.match(again.banner![2]!, /\/mission-dispatch opens the menu$/);
+  assert.equal(again.banner![0], expected(false));
+
 });
 
 test("a repository name matches case-insensitively, and several matches are refused by name", async () => {

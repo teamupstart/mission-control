@@ -48,8 +48,18 @@ export interface ModCore {
   tick: () => Promise<void>;
   /** The person submitted a prompt: the banner has done its job. */
   promptSubmitted: () => void;
-  /** Opens the pane on Needs you with focus: the band's `1` button, `/mission-dispatch inbox`. */
+  /** Opens the pane on Needs you with focus: `/mission-dispatch inbox`. */
   openNeedsYou: () => Promise<void>;
+  /**
+   * The one pane toggle (spec 7.22): the band's `1` button. Closed opens the pane on Needs you with focus; open
+   * closes it. Closing keeps the pane's state for the session (the controller outlives the pane), and it stays
+   * closed: the automatic open happens once and is never repeated after the person has closed the pane.
+   */
+  togglePane: () => Promise<void>;
+  /** The pane opened or closed: redraws the band's Open or Close label and the banner's pane key. */
+  paneStateChanged: () => void;
+  /** The person closed the pane themselves (ctrl+x x, Esc): the automatic open must not bring it back. */
+  paneClosedByPerson: () => void;
   /** The launcher threw (7.4): draws the one line pointing to /mission-dispatch, unless the connection's own line is up. */
   launcherFailed: () => void;
   phase: () => CorePhase;
@@ -82,6 +92,12 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
   let memory: AttentionMemory | null = null;
   let lastInbox: HomeDispatchInbox | null = null;
   let paneOpened = false;
+  /** Set when the pane was closed on purpose; the poll's automatic open then stands down. */
+  let paneDismissed = false;
+  /** The pane's last known state, to see a close this core did not make (the command, the person). */
+  let lastPaneOpen = false;
+  /** True while this core closes the pane itself (the daemon went away), which is not a dismissal. */
+  let closingSelf = false;
   let beforeFirstPrompt = true;
   let launcherRun = false;
   let noticed: "token" | null = null;
@@ -132,7 +148,9 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     void host.paneState.set("registration", null).catch(() => {});
     registration = null;
     if (paneOpened) {
+      closingSelf = true;
       host.paneClose();
+      closingSelf = false;
       paneOpened = false;
     }
   };
@@ -150,7 +168,7 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     if (stopped) return;
     // Attention first: the toasts and the band never wait on anything else this poll does.
     for (const toast of next.toasts) host.toast(toast);
-    host.band(bandFor(inbox));
+    host.band(bandFor(inbox, host.paneIsOpen()));
     // The pane's own reads (the preview's health check, then Residents) run beside the attention update, never in
     // front of it, and never hold the next poll: a slow or silent answer there cannot delay a waiting question.
     void checkExtras();
@@ -200,7 +218,7 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
    * never repeated.
    */
   const ensurePane = async (): Promise<void> => {
-    if (paneOpened || stopped) return;
+    if (paneOpened || paneDismissed || stopped) return;
     try {
       await host.paneState.set("paneTab", "needs-you");
       if (stopped) return;
@@ -211,6 +229,8 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     paneOpened = true;
     if (stopped) host.paneClose();
   };
+
+  const paneWord = (): "open" | "closed" => (host.paneIsOpen() ? "open" : "closed");
 
   const connect = async (): Promise<void> => {
     const health = await checkHealth(host);
@@ -264,7 +284,7 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     phase = "active";
     await host.paneState.set("registration", registration);
     if (stopped) return;
-    if (beforeFirstPrompt) host.banner(bannerLines(registration));
+    if (beforeFirstPrompt) host.banner(bannerLines(registration, paneWord()));
     // The launcher (7.4): a session the daemon already knew (`created` false) is a resume or a reload, even one with
     // no turns yet, so it is never offered there. Once, only while the person has not typed, and never from a stopped core.
     if (LAUNCHER_ENABLED && options.onLauncher && registration.offerLauncher && registration.created && beforeFirstPrompt && facts.interactive && !launcherRun && !stopped) {
@@ -290,7 +310,7 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     }
   };
 
-  return {
+  const api: ModCore = {
     start: async () => {
       if (phase === "inert" || stopped) return;
       stopClock = host.clockEvery(POLL_INTERVAL_MS, tick);
@@ -327,6 +347,41 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
       }
       paneOpened = true;
     },
+    togglePane: async () => {
+      if (phase !== "active" || stopped) return;
+      if (host.paneIsOpen()) {
+        paneDismissed = true;
+        paneOpened = false;
+        host.paneClose();
+        return;
+      }
+      paneDismissed = false;
+      await api.openNeedsYou();
+    },
+    paneStateChanged: () => {
+      if (stopped) return;
+      // Any close this core did not make (`/mission-dispatch pane`, the person's own key) is a dismissal, so the
+      // poll and a reconnect never open the pane again behind them; an open clears it.
+      const open = host.paneIsOpen();
+      if (lastPaneOpen && !open && !closingSelf) {
+        paneDismissed = true;
+        paneOpened = false;
+      }
+      if (open) {
+        // Open again: wanted (an open) or still there (a refused close). Either way the poll must not re-open it onto Needs you.
+        paneDismissed = false;
+        paneOpened = true;
+      }
+      lastPaneOpen = open;
+      if (phase !== "active") return;
+      // The line is rebuilt, not patched, so the band and banner never word the pane key two ways.
+      if (lastInbox) host.band(bandFor(lastInbox, host.paneIsOpen()));
+      if (beforeFirstPrompt && registration) host.banner(bannerLines(registration, paneWord()));
+    },
+    paneClosedByPerson: () => {
+      paneDismissed = true;
+      paneOpened = false;
+    },
     launcherFailed: () => {
       if (stopped || phase !== "active") return;
       launcherFailure = true;
@@ -336,4 +391,5 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     inbox: () => lastInbox,
     repoRoot: () => registration?.repoRoot ?? null,
   };
+  return api;
 }

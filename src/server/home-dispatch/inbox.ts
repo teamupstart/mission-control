@@ -466,6 +466,18 @@ export function registrationCounts(
   };
 }
 
+/**
+ * The global counts a registration answer carries for the one-line banner (7.21): the same block the
+ * inbox answers with, read from the same list, so the banner and the band never disagree.
+ */
+export function registrationGlobal(
+  deps: Pick<HomeDispatchDeps, "registry" | "workflows">,
+  repoRoot: string | null,
+  sessionId: string,
+): HomeDispatchGlobal {
+  return globalOf(buildInbox(deps, { caller: { surface: "home-session", sessionId, repoRoot }, sessionId, allRepos: false }));
+}
+
 /** `GET /dispatch/inbox?repo=&session=` (7.7). `repo=*` is for `mctl` only. */
 export const inboxHandler: HomeDispatchHandler = (deps): Handler => async (c) => {
   const query = HomeDispatchInboxQuerySchema.safeParse(c.req.query());

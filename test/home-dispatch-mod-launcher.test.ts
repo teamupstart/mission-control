@@ -252,15 +252,13 @@ test("dismissing the Start dialog is Just chat: nothing is sent, filed, filled o
   assert.deepEqual(w.fake.paneOpens.filter((o) => o.focus), [], "no focused pane either");
 });
 
-test("end to end: a fresh interactive session with a reachable daemon shows the three banner lines and the Start page, and Just chat leaves the first prompt unchanged", async () => {
+test("end to end: a fresh interactive session with a reachable daemon shows the one banner line and the Start page, and Just chat leaves the first prompt unchanged", async () => {
   const w = world({ daemonVersion: MOD_VERSION, answers: () => ({ kind: "pick", label: "Just chat" }) });
   await w.core.start();
   await w.settle();
   const banner = w.fake.banners.find((lines) => lines !== undefined)!;
-  assert.equal(banner.length, 3);
-  assert.match(banner[0]!, /^◆ Mission Control {3}● Claude Code$/);
-  assert.equal(banner[1], "Choose: Dispatch a Mission Control task, or Just chat");
-  assert.match(banner[2]!, /waiting on you \| I will ask first$/);
+  assert.equal(banner.length, 1);
+  assert.match(banner[0]!, /^◆ Mission Control {2}\d+ running · \d+ waiting · ctrl\+x tab 1 pane$/, "the launcher follows, so no command hint");
   assert.equal(w.starts().length, 1);
   assert.equal(w.fake.dialogs[0]!.question, "What do you want to do?");
   assert.deepEqual(w.fake.hints, [], "a healthy start draws no reason line");

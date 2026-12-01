@@ -23,6 +23,8 @@ export const WORK_UNIT_ID_FLAG_ID = "work-unit-id" as const;
 
 export const MCP_SCHEDULES_FLAG_ID = "mcp-schedules" as const;
 export const IDLE_RAIL_SECTION_COUNTS_FLAG_ID = "idle-rail-section-counts" as const;
+/** The one owner of the hello-world greeting's id; the dashboard reads it. */
+export const HELLO_WORLD_FLAG_ID = "hello-world" as const;
 
 /**
  * The one owner of the Stalled section's id: idle stalls move from the inbox's Stuck section into
@@ -295,6 +297,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["idle", "rail", "conversation", "sections", "counts"],
+  },
+  {
+    id: HELLO_WORLD_FLAG_ID,
+    label: "Hello world greeting",
+    description: "Show a Hello world line under the dashboard's top bar.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["hello", "world", "greeting", "banner"],
   },
   {
     id: IDLE_STALLED_FLAG_ID,

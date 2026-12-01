@@ -21,6 +21,7 @@ export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
 export const MCP_SCHEDULES_FLAG_ID = "mcp-schedules" as const;
 export const IDLE_RAIL_SECTION_COUNTS_FLAG_ID = "idle-rail-section-counts" as const;
+export const HELLO_WORLD_FLAG_ID = "hello-world" as const;
 export const IDLE_STALLED_FLAG_ID = "idle-stalled" as const;
 export const MARKDOWN_QUESTIONS_FLAG_ID = "markdown-questions" as const;
 export const INBOX_SPLIT_FLAG_ID = "inbox-split" as const;

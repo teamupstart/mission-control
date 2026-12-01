@@ -5,7 +5,7 @@ import { FeatureFlagsContext } from "./useFeatureFlag.ts";
 import { MACOS_TERMINAL_FLAG_ID } from "@shared/feature-flag-registry.ts";
 
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
-import { IDLE_RAIL_SECTION_COUNTS_FLAG_ID, IDLE_STALLED_FLAG_ID, SESSION_AWAITING_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HELLO_WORLD_FLAG_ID, IDLE_RAIL_SECTION_COUNTS_FLAG_ID, IDLE_STALLED_FLAG_ID, SESSION_AWAITING_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { Stall } from "@shared/stall.ts";
 import { useNow } from "./useNow.ts";
 import { anyAwaiting, awaitingSessionIds, keepAwaitingIds, NO_AWAITING_SESSIONS } from "./lib/awaiting.ts";
@@ -5327,7 +5327,7 @@ export function App(): React.JSX.Element {
           buffered={buffered}
         />
 
-        <p className="hello-world">Hello world</p>
+        {resolveFeatureFlag(HELLO_WORLD_FLAG_ID, featureFlags) && <p className="hello-world">Hello world</p>}
 
         <UpdateBanner
           snapshot={desktopUpdates.snapshot}

@@ -14,7 +14,7 @@ import {
 } from "@shared/home-dispatch.ts";
 import { dispatchBannerPlain } from "@shared/home-dispatch-banner.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
-import { registrationCounts } from "./inbox.ts";
+import { registrationCounts, registrationGlobal } from "./inbox.ts";
 import { launcherPromptSetting, shouldOfferLauncher } from "./launcher.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
@@ -318,12 +318,14 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
   if ("refusal" in written) return c.json({ error: written.refusal.reason }, written.refusal.status);
   const { created, offered } = written;
   const counts = sessionCounts(deps, repoRoot, body.sessionId);
+  const global = registrationGlobal(deps, repoRoot, body.sessionId);
   const answer: HomeSessionRegistrationAnswer = {
     sessionId: body.sessionId,
     repoRoot,
     created,
     offerLauncher: offered,
     counts,
+    global,
     daemonVersion: SERVICE_VERSION,
     minModApi: HOME_DISPATCH_MIN_MOD_API,
     dashboardUrl: `http://${HOST}:${PORT}/`,
@@ -332,7 +334,7 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
       ? {
           banner: dispatchBannerPlain({
             harness: body.harness,
-            counts,
+            global,
             menuOffered: offered,
             versionMismatch: body.clientVersion !== SERVICE_VERSION,
           }),

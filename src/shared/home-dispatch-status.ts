@@ -18,14 +18,17 @@ export const STATUS_SEPARATOR = " · ";
  * queued appear only when above zero; slots close the line. This is the one place those numbers
  * and that rule are decided: `statusLine` joins it, and the in-prompt band colours it.
  */
-export function statusSegments(global: HomeDispatchGlobal): StatusSegment[] {
+export function statusSegments(global: HomeDispatchGlobal, options: { cap?: number } = {}): StatusSegment[] {
+  // `cap` is for a surface with a hard width (the start-up banner): a larger count reads `999+`.
+  const { cap } = options;
+  const n = (count: number): string => (cap !== undefined && count > cap ? `${cap}+` : String(count));
   const segments: StatusSegment[] = [
-    { kind: "running", text: `${global.running} running` },
-    { kind: "waiting", text: `${global.waiting} waiting` },
+    { kind: "running", text: `${n(global.running)} running` },
+    { kind: "waiting", text: `${n(global.waiting)} waiting` },
   ];
-  if (global.blocked > 0) segments.push({ kind: "blocked", text: `${global.blocked} blocked` });
-  if (global.ready > 0) segments.push({ kind: "ready", text: `${global.ready} ready` });
-  if (global.queued > 0) segments.push({ kind: "queued", text: `${global.queued} queued` });
+  if (global.blocked > 0) segments.push({ kind: "blocked", text: `${n(global.blocked)} blocked` });
+  if (global.ready > 0) segments.push({ kind: "ready", text: `${n(global.ready)} ready` });
+  if (global.queued > 0) segments.push({ kind: "queued", text: `${n(global.queued)} queued` });
   segments.push({ kind: "slots", text: `${global.slots.used}/${global.slots.ceiling} slots` });
   return segments;
 }

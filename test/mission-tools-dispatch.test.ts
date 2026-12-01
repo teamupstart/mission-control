@@ -226,6 +226,7 @@ input.on("close", () => record({ kind: "stdin-closed" }));
 test("Codex terminal refuses effective filters that conflict with inbox routing", async () => {
   for (const [filter, reason] of [
     [{ enabled_tools: ["request_input"] }, /enabled_tools excludes request_plan_decisions/],
+    [{ enabled_tools: ["request_plan_decisions"] }, /enabled_tools excludes request_input/],
     [{ disabled_tools: ["request_input"] }, /disabled_tools disables request_input/],
     [{ enabled_tools: ["request_input", "request_plan_decisions"], disabled_tools: ["request_plan_decisions"] }, /disabled_tools disables request_plan_decisions/],
     [{ enabled: false }, /enabled disables the server/],

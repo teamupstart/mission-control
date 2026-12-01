@@ -1091,5 +1091,6 @@ test('a dialog the engine refuses in a command flow tells the person once, files
   mode = 'dismiss'
   await $.command.run(COMMAND('ship tidy the logging module'))
   await settle(() => logs.some((l) => l.to !== 'debug' && l.text === 'Cancelled. Nothing was created.'))
+  expect(logs.some((l) => l.to !== 'debug' && l.text === 'Cancelled. Nothing was created.')).toBe(true)
   expect(told().length).toBe(1)
 })

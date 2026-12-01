@@ -978,9 +978,10 @@ test("a session that ended under a description request or a check-in open ends q
   // The session ends while the Start dialog's Check in answer is on its way to the pane.
   let endedCheckIn = false;
   const checkIn = world({
-    host: { answers: (q) => { endedCheckIn = true; return { kind: "pick", label: (q.options.find((o) => o.label === "Check in on my tasks") ?? q.options.find((o) => o.label === "More...") ?? q.options[0]!).label }; } },
+    host: { answers: (q) => { const pick = q.options.find((o) => o.label === "Check in on my tasks") ?? q.options.find((o) => o.label === "More...") ?? q.options[0]!; if (pick.label === "Check in on my tasks") endedCheckIn = true; return { kind: "pick", label: pick.label }; } },
   });
   await runDispatchCommand(checkIn.fake.host, { ...SESSION, live: () => !endedCheckIn }, "");
+  assert.equal(endedCheckIn, true, "the flow reached the Check in row inside Dispatch");
   assert.deepEqual(checkIn.fake.paneOpens, []);
   assert.ok(checkIn.fake.notices.every((n) => n !== "Cancelled. Nothing was created."));
 

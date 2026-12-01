@@ -84,9 +84,9 @@ export function drawBand(ui: PaneElements, band: ModBand, onOpen: () => void): u
     flexDirection: "row",
     gap: 1,
     children: [
-      ui.Text({ ...textStyle(band.role), children: band.glyph }),
+      ...(band.glyph ? [ui.Text({ ...textStyle(band.role), children: band.glyph })] : []),
       ui.Box({ flexDirection: "row", children: band.spans.map((part, i) => ui.Text({ key: "band-" + i, ...textStyle(part.role), children: part.text })) }),
-      ui.Button({ key: "open-needs-you", label: band.button.label, hotkey: band.button.hotkey, onPress: onOpen }),
+      ...(band.button ? [ui.Button({ key: "open-needs-you", label: band.button.label, hotkey: band.button.hotkey, onPress: onOpen })] : []),
     ],
   });
 }

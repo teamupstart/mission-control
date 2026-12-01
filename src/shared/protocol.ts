@@ -4688,6 +4688,12 @@ export const UI_CONFIG_DEFAULTS = {
   lineDensity: "condensed",
   /** The Line is drawn. `true` is Display > Top bar > The Line > Disabled. */
   lineHidden: false,
+  /**
+   * Headless mode's band above the Claude Code prompt shows `Mission Control  3 running · 4/20 slots`
+   * while nothing needs the person. `true` hides that idle row for someone who already puts the count
+   * in their own statusline (`mctl status --line`). The Needs you row is never hidden by it.
+   */
+  idleBandHidden: false,
   /** Today's look. A skin is opt-in; nothing an install already shows changes on upgrade. */
   skin: DEFAULT_SKIN,
   taskKindHeader: "badge",
@@ -4851,6 +4857,8 @@ export const UiConfigSchema = z.object({
    * on again.
    */
   lineHidden: z.boolean().default(UI_CONFIG_DEFAULTS.lineHidden),
+  /** Hides headless mode's idle band row; see `UI_CONFIG_DEFAULTS.idleBandHidden`. */
+  idleBandHidden: z.boolean().default(UI_CONFIG_DEFAULTS.idleBandHidden),
   /**
    * The skin. `.catch` rather than `.default`, so an id written by a build that shipped a skin
    * this one does not (a downgrade) reads as Default instead of failing the whole `ui` record.

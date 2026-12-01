@@ -194,6 +194,8 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     blockedFrameCollapsed: raw?.blockedFrameCollapsed === true,
     conversationView: parseConversationView(raw?.conversationView),
     lineDensity: parseLineDensity(raw?.lineDensity),
+    // Only a stored `true` hides the idle row: anything else is the shown default.
+    idleBandHidden: raw?.idleBandHidden === true,
     // A cache written by the build that stored Disabled as `lineDensity: "hidden"` (#1399)
     // still means switched off, exactly as the daemon migrates it.
     lineHidden: raw?.lineHidden === true || (raw?.lineDensity as string | undefined) === "hidden",

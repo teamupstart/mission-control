@@ -253,7 +253,7 @@ test("Codex terminal refuses effective filters that conflict with inbox routing"
 for (const [name, config, reason] of [
   ["malformed effective config", { config: [] }, /did not report its effective MCP configuration/],
   ["malformed tool filters", { config: { mcp_servers: { "mission-control": { enabled_tools: "request_input" } } } }, /invalid tool filters for mcp_servers\.mission-control/],
-  ["invalid developer instructions", { config: { developer_instructions: 42, mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } } }, /did not report its configured developer instructions/],
+  ["invalid developer instructions", { config: { developer_instructions: 42, mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, layers: [] }, /did not report its configured developer instructions/],
   ["missing configuration layers", { config: { mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } } }, /did not report its configuration layers/],
 ] as const) {
   test(`Codex terminal refuses ${name} before spawn`, async () => {
@@ -294,6 +294,44 @@ test("Codex terminal refuses native MCP approval for inbox tools before spawn", 
     assert.equal(task.status, "failed");
     assert.match(task.error ?? "", reason);
     assert.match(task.error ?? "", /approval_mode = "approve"/);
+  }
+});
+
+test("Codex terminal applies the launch permission posture to the inbox approval check", async () => {
+  const fullAccess = { approval_policy: "never", sandbox_mode: "danger-full-access" };
+  const namedFullAccess = { approval_policy: "never", default_permissions: ":danger-full-access" };
+  const approvalRequired = /native approval for request_input, request_plan_decisions/;
+  for (const { auto, config, layers = [], refusal } of [
+    { auto: false, config: fullAccess },
+    { auto: false, config: namedFullAccess },
+    { auto: true, config: fullAccess, refusal: approvalRequired },
+    { auto: false, config: { ...fullAccess, sandbox_mode: "workspace-write" }, refusal: approvalRequired },
+    { auto: false, config: { ...fullAccess, approval_policy: "on-request" }, refusal: approvalRequired },
+    { auto: false, config: { ...fullAccess, mcp_servers: { "mission-control": { enabled_tools: ["request_input"] } } },
+      refusal: /enabled_tools excludes request_plan_decisions/ },
+    { auto: false, config: fullAccess,
+      layers: [{ name: { type: "project" }, config: { approval_policy: "on-request" }, disabledReason: "Project not trusted." }],
+      refusal: /folder trust disables/ },
+  ]) {
+    const registry = new Registry();
+    const id = "codex-terminal-permission-posture";
+    registry.upsertTask(mkTask({ id, agent: "codex", repoRoot: repo() }));
+    setHarnessesConfig({ autoModeOnDispatch: auto });
+    let spawned = false;
+    await new Dispatcher(registry, async () => {}, {
+      resolveRuntime: () => "terminal",
+      readCodexTerminalConfig: async () => ({ config, layers }),
+      verifyMissionMcpTools: async () => ({ ok: true }),
+      spawn: async (_label, _short, _cwd, _bin, args) => {
+        spawned = true;
+        assert.doesNotMatch(args!.join(" "), /--sandbox|--ask-for-approval/);
+        assert.match(args!.join(" "), /native Plan Mode.*request_input.*request_plan_decisions/);
+        throw new Error("captured terminal launch");
+      },
+    }).dispatch(id);
+    const error = registry.getTask(id)?.error ?? "";
+    assert.equal(spawned, !refusal);
+    assert.match(error, refusal ?? /captured terminal launch/);
   }
 });
 

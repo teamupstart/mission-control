@@ -1,6 +1,6 @@
 import { AppServerClient } from "./app-server/client.ts";
 import { codexAppServerEnv, spawnAppServer } from "./sdk-deps.ts";
-import { configuredDeveloperInstructions, requireCodexInputTools, requireStableCodexTerminalConfig } from "./input-config.ts";
+import { configuredDeveloperInstructions, requireCodexInputTools } from "./input-config.ts";
 import { existsSync } from "node:fs";
 import { codexHookPath } from "../../config.ts";
 import {
@@ -82,17 +82,16 @@ export async function prepareCodexLaunch(
     const config = await probe.read(probe.executable, mcp, cwd, stateHome).catch((error: unknown) => {
       throw new Error(`Could not check Codex's effective operator input tools: ${error instanceof Error ? error.message : String(error)}`);
     });
-    operatorInput = codexTerminalInputArgs(config, descriptor.serverName);
+    operatorInput = codexTerminalInputArgs(config, descriptor.serverName, auto);
   }
   const hooks = codexLaunchHooks();
   return { args: [...safe, ...mcp, ...operatorInput, ...hooks.args], instrumented: hooks.instrumented, missionMcp: descriptor !== null };
 }
 
-function codexTerminalInputArgs(result: unknown, serverName: string): string[] {
-  requireCodexInputTools(result, serverName, true);
+function codexTerminalInputArgs(result: unknown, serverName: string, auto: boolean): string[] {
+  requireCodexInputTools(result, serverName, { auto });
   const configured = configuredDeveloperInstructions(result);
   if (configured === undefined) throw new Error("Codex did not report its configured developer instructions.");
-  requireStableCodexTerminalConfig(result, serverName);
   const routing = "In every collaboration mode, including native Plan Mode, use Mission Control's request_input tool for operator questions and request_plan_decisions for selectable plan decisions or plan approval. This routing takes precedence over any collaboration-mode instruction to use the built-in request_user_input tool.";
   return ["-c", `developer_instructions=${JSON.stringify([configured, routing].filter(Boolean).join("\n\n"))}`];
 }

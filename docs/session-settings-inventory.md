@@ -33,6 +33,7 @@ follow the dashboard's feature and build gates.
 | `conversation-header` | 2 | Read/write | UI config `hiddenDisplayItems` conversation group and `taskKindHeader` |
 | `working-indicator` | 2 | Read/write | UI config `hiddenDisplayItems` working-harness conversation and card marks |
 | `guided-dispatch` | 2 | Read/write | UI config `guidedDispatch` |
+| `headless-idle-band` | 2 | Read/write | UI config `idleBandHidden`; `mission_settings` key `ui.idleBandHidden` |
 | `keyboard-*` | 2 | Read/write | One UI config `keybindings` chord per `ACTIONS` entry. Reset one chord uses the same owner. |
 | `setup-checks` | 3 | Status and actions | Setup gathers executable and integration readiness. Recheck, install, repair and onboarding change machine state on operator intent. |
 | `multiplexer-terminal` | 2 | Read/write | `terminals.multiplexerTerminal` per multiplexer that uses an external terminal app, with platform-specific choices |

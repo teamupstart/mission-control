@@ -440,6 +440,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   },
   ...KEYBOARD_CONTROLS,
   {
+    id: "headless-idle-band",
+    label: "Hide the idle Mission Control row",
+    description:
+      "Under Dispatch: hide the row above the Claude Code prompt that shows what is in flight while nothing needs you.",
+    category: "dispatch",
+    anchor: "dispatch/idle-band",
+    keywords: ["headless", "band", "claude code", "prompt", "statusline", "status line", "idle", "running", "slots", "mctl"],
+    kind: "jump",
+    backup: backupDomains("ui"),
+  },
+  {
     id: "guided-dispatch",
     label: "Guided dispatch",
     description:

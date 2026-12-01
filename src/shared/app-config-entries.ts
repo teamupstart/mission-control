@@ -291,6 +291,7 @@ const uiFields = {
   conversationView: "setting",
   lineDensity: "setting",
   lineHidden: "setting",
+  idleBandHidden: "setting",
   skin: "setting",
   taskKindHeader: "setting",
   taskKindCard: "setting",

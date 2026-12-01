@@ -89,24 +89,27 @@ test("worst state: blocked beats waiting beats running, and nothing is null", ()
   assert.equal(worstState(inboxOf([BLOCKED])), "blocked");
 });
 
-test("the band: worst-state glyph, then 'Mission Control  N waiting · N blocked · N running', then 1 Open, only while something waits", () => {
-  assert.equal(bandFor(inboxOf([])), undefined);
-  assert.equal(bandFor(inboxOf([RUNNING, READY])), undefined, "running work alone shows no band");
+test("the band: worst-state glyph, then the shared status line, then 1 Open while something waits, and a dim row without a button when nothing does", () => {
+  const idle = bandFor(inboxOf([]))!;
+  assert.equal(idle.text, "Mission Control  0 running · 0 waiting · 0/4 slots");
+  assert.equal(idle.button, undefined);
+  assert.equal(bandFor(inboxOf([RUNNING, READY]))!.button, undefined, "running work alone is the idle row");
+  assert.equal(bandFor(inboxOf([RUNNING, READY]))!.text, "Mission Control  1 running · 0 waiting · 1 ready · 1/4 slots");
 
   const waiting = bandFor(inboxOf([QUESTION, PLAN, RUNNING]))!;
   assert.equal(waiting.glyph, "▲");
   assert.equal(waiting.role, "waiting");
-  assert.equal(waiting.text, "▲ Mission Control  2 waiting · 0 blocked · 1 running");
+  assert.equal(waiting.text, "▲ Mission Control  1 running · 2 waiting · 1/4 slots");
   assert.deepEqual(waiting.spans.map((s) => [s.text, s.role]), [
-    ["Mission Control", "strong"], ["  ", "plain"], ["2 waiting", "waiting"], [" · ", "meta"],
-    ["0 blocked", "blocked"], [" · ", "meta"], ["1 running", "running"],
+    ["Mission Control", "strong"], ["  ", "plain"], ["1 running", "running"], [" · ", "meta"],
+    ["2 waiting", "waiting"], [" · ", "meta"], ["1/4 slots", "meta"],
   ]);
   assert.deepEqual(waiting.button, { label: "1 Open", hotkey: "1" });
 
   const blocked = bandFor(inboxOf([QUESTION, BLOCKED]))!;
   assert.equal(blocked.glyph, "✗");
   assert.equal(blocked.role, "blocked");
-  assert.equal(blocked.text, "✗ Mission Control  1 waiting · 1 blocked · 0 running");
+  assert.equal(blocked.text, "✗ Mission Control  0 running · 1 waiting · 1 blocked · 0/4 slots");
   // The band is text and a button: it has no tone and no background to colour.
   assert.deepEqual(Object.keys(blocked).sort(), ["button", "glyph", "role", "spans", "text"]);
 });

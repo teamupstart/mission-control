@@ -33,7 +33,8 @@ export interface ModBand {
   role: PaneRole;
   spans: PaneSpan[];
   text: string;
-  button: { label: string; hotkey: string };
+  /** Absent on the idle row: it is a glance, with nothing to open. */
+  button?: { label: string; hotkey: string };
 }
 
 export interface ModFetchInit {

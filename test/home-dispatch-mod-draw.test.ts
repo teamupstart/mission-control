@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { bandFor } from "../src/mod/attention.ts";
 import { drawBand, drawNodes, type PaneElements } from "../src/mod/pane/draw.ts";
-import { QUESTION, QUESTION_2, RUNNING, READY, all, inboxOf, rig } from "./helpers/pane-rig.ts";
+import { BLOCKED, QUESTION, QUESTION_2, RUNNING, READY, all, inboxOf, rig } from "./helpers/pane-rig.ts";
 
 interface El { type: string; props: Record<string, unknown> }
 
@@ -44,7 +44,8 @@ test("colour goes on Text by theme key or dimColor; no element carries a backgro
   drawNodes(rec.ui, r.draw());
   r.ctl.selectTab("tasks");
   drawNodes(rec.ui, r.draw());
-  drawBand(rec.ui, bandFor(inboxOf([QUESTION, RUNNING]))!, () => {});
+  drawBand(rec.ui, bandFor(inboxOf([QUESTION, BLOCKED, RUNNING]))!, () => {});
+  drawBand(rec.ui, bandFor(inboxOf([RUNNING]))!, () => {});
   const colours = new Set<unknown>();
   for (const el of rec.all) {
     for (const key of Object.keys(el.props)) assert.ok(!/background/i.test(key), `${el.type} has ${key}`);
@@ -93,7 +94,7 @@ test("the band draws the glyph, the coloured text and the 1 Open button on one r
   const [glyph, text, button] = kids(row);
   assert.deepEqual([glyph!.type, glyph!.props.children, glyph!.props.color], ["Text", "▲", "warning"]);
   assert.deepEqual(kids(text).map((t) => [t.props.children, t.props.color ?? (t.props.dimColor ? "dim" : t.props.bold ? "bold" : "none")]), [
-    ["Mission Control", "bold"], ["  ", "none"], ["1 waiting", "warning"], [" · ", "dim"], ["0 blocked", "error"], [" · ", "dim"], ["1 running", "claude"],
+    ["Mission Control", "bold"], ["  ", "none"], ["1 running", "claude"], [" · ", "dim"], ["1 waiting", "warning"], [" · ", "dim"], ["1/4 slots", "dim"],
   ]);
   assert.deepEqual([button!.props.label, button!.props.hotkey], ["1 Open", "1"]);
   (button!.props.onPress as () => void)();

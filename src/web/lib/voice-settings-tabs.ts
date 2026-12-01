@@ -35,7 +35,7 @@ export const VOICE_SETTINGS_TABS = [
     id: "replies",
     label: "Spoken replies",
     hint: "The voice that speaks questions aloud, and answering forms by voice",
-    anchors: ["voice/spoken-replies", "voice/plan-forms"],
+    anchors: ["voice/spoken-replies", "voice/inbox-announcements", "voice/plan-forms"],
   },
   {
     id: "screen",

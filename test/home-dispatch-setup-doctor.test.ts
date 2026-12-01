@@ -1273,6 +1273,7 @@ test("setup does not ask claude the same questions twice, while doctor on its ow
     const before = r.claude.invocations().length;
     assert.equal((await r.run("doctor")).code, 0);
     const added = r.claude.invocations().slice(before).map((i) => i.argv.slice(0, 2).join(" "));
+    // mods-can-load and mod-enabled share one listing.
     assert.equal(added.filter((a) => a === "plugin list").length, 1);
     assert.equal(added.filter((a) => a === "plugin validate").length, 1);
   } finally {

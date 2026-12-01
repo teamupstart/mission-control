@@ -3500,10 +3500,11 @@ Codex Agent SDK appends the guidance after the operator's effective configured d
 instructions. If the configuration can be read but the developer instruction field is invalid,
 the guidance follows the launch prompt, so a skill invocation such as `$engineer` keeps its first
 position. A failed effective-config read refuses a fresh Codex launch and defers an SDK restore.
-Codex terminal also appends a Plan Mode routing rule to its effective developer instructions.
-If folder trust disables a project config that could change developer instructions, the
-Mission Control MCP server, or permissions the inbox tools rely on, terminal dispatch asks
-you to resolve the project configuration before launch.
+Codex terminal uses a startup hook to add the Plan Mode routing rule separately from the
+configured developer instructions. Codex loads those instructions from their original location.
+If folder trust disables a project config that could disable the hook, change the Mission
+Control MCP server, or change permissions the inbox tools rely on, terminal dispatch asks you
+to resolve the project configuration before launch.
 Codex refuses a launch if its MCP filters exclude either input tool. Terminal Codex also
 requires both tools to run without a native approval prompt. With Auto mode on dispatch off,
 Codex's configured Full Access and Never approval policy satisfy this check. To approve just

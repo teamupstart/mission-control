@@ -24,6 +24,8 @@ process.env.HARNESS_HOME = home;
 // faked through the dispatcher's `spawn` seam.
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_CODEX_BIN = "/bin/echo";
+process.env.MISSION_CODEX_HOOK = join(home, "codex-hook.mjs");
+writeFileSync(process.env.MISSION_CODEX_HOOK, "// Launch fixture.\n");
 // No MCP bundle: with the ask channel off, only standing instructions can put
 // `--append-system-prompt` on a Claude command line, so the argv is a clean measurement.
 // A stand-in bundle: the ask channel only checks that the path EXISTS, and every

@@ -25,6 +25,8 @@ const home = tempDir("mission-dispatch-shaping-");
 process.env.HARNESS_HOME = home;
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_CODEX_BIN = "/bin/echo";
+process.env.MISSION_CODEX_HOOK = join(home, "codex-hook.mjs");
+writeFileSync(process.env.MISSION_CODEX_HOOK, "// Launch fixture.\n");
 process.env.MISSION_PI_BIN = "/bin/echo";
 // Run from inside a Mission Control worker, the suite inherits that worker's own work unit,
 // and a launch "without" one would then still export it to the budget being measured.

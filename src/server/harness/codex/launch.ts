@@ -1,6 +1,6 @@
 import { AppServerClient } from "./app-server/client.ts";
 import { codexAppServerEnv, spawnAppServer } from "./sdk-deps.ts";
-import { configuredDeveloperInstructions, requireCodexInputTools } from "./input-config.ts";
+import { requireCodexInputTools } from "./input-config.ts";
 import { existsSync } from "node:fs";
 import { codexHookPath } from "../../config.ts";
 import {
@@ -37,8 +37,10 @@ export function codexHookOverride(
   event: (typeof CODEX_HOOK_EVENTS)[number],
   bridge: string,
   node = process.execPath,
+  routeInput = false,
 ): string {
-  const command = [node, bridge, event].map(shellWord).join(" ");
+  const command = [node, bridge, event, ...(routeInput ? ["--mission-input-guidance"] : [])]
+    .map(shellWord).join(" ");
   return `hooks.${event}=[{hooks=[{type="command",command=${JSON.stringify(command)}}]}]`;
 }
 
@@ -77,23 +79,18 @@ export async function prepareCodexLaunch(
   const safe = auto ? ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"] : [];
   const descriptor = require ? await missionMcpDescriptor(cwd, stateHome) : null;
   const mcp = descriptor ? codexMissionMcpArgs(descriptor) : [];
-  let operatorInput: string[] = [];
+  const routeInput = Boolean(descriptor && probe && cwd && stateHome);
+  const hooks = codexLaunchHooks(routeInput);
   if (descriptor && probe && cwd && stateHome) {
+    if (!hooks.instrumented) {
+      throw new Error("The Mission Control Codex hook is missing. Reinstall Mission Control or rebuild the Codex hook before dispatching.");
+    }
     const config = await probe.read(probe.executable, mcp, cwd, stateHome).catch((error: unknown) => {
       throw new Error(`Could not check Codex's effective operator input tools: ${error instanceof Error ? error.message : String(error)}`);
     });
-    operatorInput = codexTerminalInputArgs(config, descriptor.serverName, auto);
+    requireCodexInputTools(config, descriptor.serverName, { auto });
   }
-  const hooks = codexLaunchHooks();
-  return { args: [...safe, ...mcp, ...operatorInput, ...hooks.args], instrumented: hooks.instrumented, missionMcp: descriptor !== null };
-}
-
-function codexTerminalInputArgs(result: unknown, serverName: string, auto: boolean): string[] {
-  requireCodexInputTools(result, serverName, { auto });
-  const configured = configuredDeveloperInstructions(result);
-  if (configured === undefined) throw new Error("Codex did not report its configured developer instructions.");
-  const routing = "In every collaboration mode, including native Plan Mode, use Mission Control's request_input tool for operator questions and request_plan_decisions for selectable plan decisions or plan approval. This routing takes precedence over any collaboration-mode instruction to use the built-in request_user_input tool.";
-  return ["-c", `developer_instructions=${JSON.stringify([configured, routing].filter(Boolean).join("\n\n"))}`];
+  return { args: [...safe, ...mcp, ...hooks.args], instrumented: hooks.instrumented, missionMcp: descriptor !== null };
 }
 
 /** Read the launch's effective configuration without starting a thread or spending tokens. */
@@ -126,14 +123,14 @@ export async function readCodexTerminalConfig(
 }
 
 /** Hooks are shared with resumes; dispatch permission flags are not. */
-export function codexLaunchHooks(): Pick<CodexLaunchPreparation, "args" | "instrumented"> {
+export function codexLaunchHooks(routeInput = false): Pick<CodexLaunchPreparation, "args" | "instrumented"> {
   const bridge = codexHookPath();
   if (!existsSync(bridge)) {
     return { args: [], instrumented: false };
   }
   const overrides = CODEX_HOOK_EVENTS.flatMap((event) => [
     "-c",
-    codexHookOverride(event, bridge),
+    codexHookOverride(event, bridge, process.execPath, routeInput && event === "SessionStart"),
   ]);
   return {
     args: [...overrides, "--dangerously-bypass-hook-trust"],

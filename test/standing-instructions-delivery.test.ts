@@ -35,6 +35,8 @@ process.env.HARNESS_HOME = home;
 // is faked through the dispatcher's `spawn` seam.
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_CODEX_BIN = "/bin/echo";
+process.env.MISSION_CODEX_HOOK = join(home, "codex-hook.mjs");
+writeFileSync(process.env.MISSION_CODEX_HOOK, "// Launch fixture.\n");
 process.env.MISSION_PI_BIN = "/bin/echo";
 // The ask channel rides on every Claude launch, so its redirect always leads the one
 // `--append-system-prompt`; the measurement below is what this feature adds AFTER it.

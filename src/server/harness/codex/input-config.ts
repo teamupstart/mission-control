@@ -16,12 +16,14 @@ const effectiveConfig = z.object({ config: z.object({
   approval_policy: z.unknown().optional(),
   sandbox_mode: z.unknown().optional(),
   default_permissions: z.unknown().optional(),
+  features: z.unknown().optional(),
 }) });
 const configLayers = z.object({ layers: z.array(z.object({
   name: z.object({ type: z.string(), dotCodexFolder: z.string().optional() }),
   disabledReason: z.string().nullable().optional(),
   config: z.record(z.string(), z.unknown()),
 })) });
+const hooksDisabled = z.object({ hooks: z.literal(false) });
 
 /** The TUI can reload project config after the folder-trust prompt. */
 function requireStableCodexTerminalConfig(result: unknown, serverName: string, reliesOnFullAccess: boolean): void {
@@ -32,7 +34,7 @@ function requireStableCodexTerminalConfig(result: unknown, serverName: string, r
     const servers = mcpServers.safeParse(layer.config.mcp_servers);
     const affectsPermissions = reliesOnFullAccess && ["approval_policy", "sandbox_mode", "default_permissions"]
       .some(key => Object.hasOwn(layer.config, key));
-    if (!affectsPermissions && !Object.hasOwn(layer.config, "developer_instructions")
+    if (!affectsPermissions && !hooksDisabled.safeParse(layer.config.features).success
       && servers.success && !Object.hasOwn(servers.data ?? {}, serverName)) continue;
     const file = layer.name.dotCodexFolder ? join(layer.name.dotCodexFolder, "config.toml") : "project .codex/config.toml";
     throw new Error(`Codex folder trust disables ${file}, which can change operator input routing when loaded. ${layer.disabledReason} Resolve the project configuration before retrying dispatch.`);
@@ -60,6 +62,9 @@ export function requireCodexInputTools(result: unknown, serverName: string, term
     throw new Error(`Codex cannot route operator input because ${conflicts.join(", ")}. Update the effective Codex configuration and retry.`);
   }
   if (terminal) {
+    if (hooksDisabled.safeParse(config.features).success) {
+      throw new Error("Codex has disabled hooks. Enable Codex hooks so terminal dispatch can route questions to the Attention inbox.");
+    }
     const unapproved = OPERATOR_INPUT_TOOLS.filter(tool =>
       (server.data.tools?.[tool]?.approval_mode ?? server.data.default_tools_approval_mode ?? "auto") !== "approve");
     // Codex auto-approves MCP prompts under Full Access with approvals set to Never.

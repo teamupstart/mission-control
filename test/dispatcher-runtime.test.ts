@@ -26,6 +26,8 @@ process.env.HARNESS_HOME = home;
 // A binary that exists, so bin resolution can never be what fails here.
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_CODEX_BIN = "/bin/echo";
+process.env.MISSION_CODEX_HOOK = join(home, "codex-hook.mjs");
+writeFileSync(process.env.MISSION_CODEX_HOOK, "// Launch fixture.\n");
 process.env.MISSION_PI_BIN = "/bin/echo";
 // No MCP bundle, which is what lets the terminal case below refuse a dispatch that
 // REQUIRES our tools - and refuse it while assembling the argv, before it would open a

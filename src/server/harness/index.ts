@@ -201,7 +201,7 @@ export const HARNESSES: Record<AgentType, Harness> = {
     advisorEnvironment: null,
     // App-server JSON-RPC embedded, a pane paste in a terminal: neither has a byte ceiling.
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
-    // Carry the full request format in turn one. The launch also sets the Plan Mode rule.
+    // Carry the full request format in turn one. The startup hook supplies the Plan Mode rule.
     terminalInputGuidance: async () => ({ turnOneSuffix: `\n\n${operatorInputGuidance()}` }),
   },
   // Pi (`@earendil-works/pi-coding-agent`), the Phase 5 acceptance harness. The mirror image

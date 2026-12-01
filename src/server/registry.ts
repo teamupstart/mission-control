@@ -356,6 +356,7 @@ import {
   storedTaskWorkUnitId,
   inTransaction,
   upsertUsageCell,
+  loadInspectorInspection,
   loadInspectorInspections,
   hasHumanResolvedReview,
   markWorkEpisodeMerged,
@@ -2418,7 +2419,7 @@ export class Registry extends EventEmitter {
     observedState: InspectionUpdated["observedState"],
     observedAt = Date.now(),
   ): void {
-    const ledger = loadInspectorInspections().find((row) => row.key === prKey);
+    const ledger = loadInspectorInspection(prKey);
     if (!ledger) return;
     this.inspections.set(prKey, ledger);
     this.emit("inspection_updated", {
@@ -2430,18 +2431,15 @@ export class Registry extends EventEmitter {
     } satisfies InspectionUpdated);
   }
 
-  /** Wake adopted gates after settings change without pretending GitHub was observed. */
-  inspectorConfigChanged(now = Date.now()): void {
-    for (const row of loadInspectorInspections()) {
-      this.inspections.set(row.key, row);
-      this.emit("inspection_updated", {
-        prKey: row.key,
-        observedHeadSha: null,
-        observedState: null,
-        observedAt: now,
-        ledger: row,
-      } satisfies InspectionUpdated);
-    }
+  onInspectorConfigChanged(fn: (rows: ReadonlyMap<string, InspectorInspection>) => void): () => void {
+    this.on("inspector_config_changed", fn);
+    return () => this.off("inspector_config_changed", fn);
+  }
+
+  /** The refreshed ledger is one settings invalidation, irrespective of its history size. */
+  inspectorConfigChanged(): void {
+    this.refreshInspections();
+    this.emit("inspector_config_changed", this.inspections);
   }
 
   /**

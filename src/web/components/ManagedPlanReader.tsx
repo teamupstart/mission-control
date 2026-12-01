@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { managedPlanPreview, type ManagedPlanRevision, type ManagedPlanCatalog } from "@shared/managed-plans.ts";
 import { HTML_PREVIEW_LINK_MESSAGE, HTML_PREVIEW_SANDBOX, htmlPreviewSource, inlinePreviewStyles } from "../lib/htmlPreview.ts";
+import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -11,6 +13,18 @@ export function ManagedPlanReader({ id, revision }: { id: string; revision: numb
   const [refresh, setRefresh] = useState(0);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // This page is mounted instead of the dashboard, so no event stream feeds the flag provider.
+  // Read the stored choices once instead; until they arrive, or if they cannot be read, every
+  // preview is off, which is what a reader with no provider already gets.
+  const [flags, setFlags] = useState<FeatureFlagsConfig>(FEATURE_FLAGS_DEFAULTS);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/feature-flags", { signal: controller.signal })
+      .then(async (response) => response.ok ? (await response.json()) as { config: FeatureFlagsConfig } : null)
+      .then((body) => { if (body?.config) setFlags(body.config); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
   const frame = useRef<HTMLIFrameElement>(null);
   const base = `/api/plans/${encodeURIComponent(id)}/${revision}`;
   useEffect(() => {
@@ -51,7 +65,7 @@ export function ManagedPlanReader({ id, revision }: { id: string; revision: numb
     return () => window.removeEventListener("message", follow);
   }, [plan]);
   const source = plan?.manifest.files.find((f) => f.name === file)?.source;
-  return <main className="managed-plan-reader">
+  return <FeatureFlagsContext.Provider value={flags}><main className="managed-plan-reader">
     <header>
       <Tooltip label="Return to the Mission Control dashboard"><a href="/">Mission Control</a></Tooltip>
       <h1>{plan?.manifest.slug ?? "Managed plan"}</h1>
@@ -70,9 +84,9 @@ export function ManagedPlanReader({ id, revision }: { id: string; revision: numb
       if (!href || /^[a-z]+:|^\/\//i.test(href) || href.startsWith("#")) return;
       const name = new URL(href, "https://plan.invalid/").pathname.slice(1);
       if (plan?.manifest.files.some((f) => f.name === name)) { event.preventDefault(); setFile(name); }
-    }}><Markdown>{text}</Markdown></article>
+    }}><Markdown copyButton>{text}</Markdown></article>
     ) : <pre>{text}</pre>)}
-  </main>;
+  </main></FeatureFlagsContext.Provider>;
 }
 
 /** Explicit refresh avoids a new browser poll or another session-file namespace. */

@@ -39,6 +39,9 @@ export const BACKGROUND_REASONING_EFFORT_FLAG_ID = "background-reasoning-effort"
 /** The one owner of the Markdown question body preview's id; the dashboard's question surfaces read it. */
 export const MARKDOWN_QUESTIONS_FLAG_ID = "markdown-questions" as const;
 
+/** The one owner of the code block Copy button preview's id; `Markdown` reads it. */
+export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
+
 /** The one owner of the unified split inbox's id; the attention inbox reads it. */
 export const INBOX_SPLIT_FLAG_ID = "inbox-split" as const;
 
@@ -382,6 +385,16 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["request_input", "question", "context", "markdown", "bullets", "inbox"],
+  },
+  {
+    id: CODE_BLOCK_COPY_FLAG_ID,
+    label: "Copy button on code blocks",
+    description:
+      "Add a Copy button to the top-right corner of every fenced code block in the conversation, " +
+      "plans and reports, so a command can be copied without selecting it by hand. Files preview is unchanged.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["copy", "clipboard", "code block", "fence", "command", "markdown"],
   },
   {
     id: SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID,

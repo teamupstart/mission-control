@@ -659,12 +659,21 @@ async function createHost($: Engine, view: GlanceView, session: HostSession): Pr
       // A replacement session owns the pane now: a stale close must not take it away.
       if (session.pane.owner !== null && session.pane.owner !== session.mine) return;
       session.pane.owner = null;
+      const wasTracked = view.paneOpen;
       if (view.paneOpen) {
         view.paneOpen = false;
         view.paneChanged?.();
       }
       // A refused close leaves a line in the person's log: the pane may still be on screen.
-      const done = $.ui.close({ id: PANE_REQUEST_ID }).catch((error: unknown) => $.ui.log(describeFailure("closing the pane", error)));
+      const wasOpen = wasTracked;
+      const done = $.ui.close({ id: PANE_REQUEST_ID }).catch((error: unknown) => {
+        $.ui.log(describeFailure("closing the pane", error));
+        // The engine refused: the pane may still be on screen, so the band says Close again rather than a pane that is not closed.
+        if (wasOpen && session.mine === session.current() && !view.paneOpen) {
+          view.paneOpen = true;
+          view.paneChanged?.();
+        }
+      });
       session.pane.closing = Promise.all([session.pane.closing, done]).then(() => undefined);
     },
     paneIsOpen: () => view.paneOpen,

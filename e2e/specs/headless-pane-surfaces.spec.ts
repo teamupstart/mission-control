@@ -154,7 +154,8 @@ async function stand(page: Page, daemon: DaemonHandle, cwd: string): Promise<{ h
   render = async () => {
     handlers.clear(); typed.clear(); submitted.clear(); next = 0;
     const view = renderPane(host, { placement, bodyColumns: columns, tab: ctl.view().tab, ctl });
-    const pane = html(drawNodes(ui, view));
+    // A closed pane draws nothing, as the engine takes it away; its state stays in the controller.
+    const pane = paneIsOpen ? html(drawNodes(ui, view)) : "";
     const bandHtml = band ? html(drawBand(ui, band, () => void core.togglePane())) : "";
     if (page.isClosed()) return;
     await page.evaluate(([p, b]) => {
@@ -335,13 +336,16 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
     await h.render();
     await expect(page.locator("#band").getByRole("button", { name: "1 Open" })).toBeVisible({ timeout: 1_000 });
   }).toPass({ timeout: 10_000 });
+  await expect(pane.getByRole("button", { name: "t Tasks" })).toHaveCount(0);
   await core.tick();
   expect(core.phase()).toBe("active");
+  await expect(pane.getByRole("button", { name: "t Tasks" })).toHaveCount(0);
   await page.locator("#band").getByRole("button", { name: "1 Open" }).click();
   await expect(async () => {
     await h.render();
     await expect(page.locator("#band").getByRole("button", { name: "1 Close" })).toBeVisible({ timeout: 1_000 });
   }).toPass({ timeout: 10_000 });
+  await expect(pane.getByRole("button", { name: "t Tasks" })).toBeVisible();
 
   // Tasks: sections with counts, the slot meter, and the stage rail, coloured by state.
   await pane.getByRole("button", { name: "t Tasks" }).click();

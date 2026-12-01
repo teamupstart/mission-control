@@ -94,6 +94,10 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
   let paneOpened = false;
   /** Set when the pane was closed on purpose; the poll's automatic open then stands down. */
   let paneDismissed = false;
+  /** The pane's last known state, to see a close this core did not make (the command, the person). */
+  let lastPaneOpen = false;
+  /** True while this core closes the pane itself (the daemon went away), which is not a dismissal. */
+  let closingSelf = false;
   let beforeFirstPrompt = true;
   let launcherRun = false;
   let noticed: "token" | null = null;
@@ -144,7 +148,9 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
     void host.paneState.set("registration", null).catch(() => {});
     registration = null;
     if (paneOpened) {
+      closingSelf = true;
       host.paneClose();
+      closingSelf = false;
       paneOpened = false;
     }
   };
@@ -353,7 +359,17 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
       await api.openNeedsYou();
     },
     paneStateChanged: () => {
-      if (stopped || phase !== "active") return;
+      if (stopped) return;
+      // Any close this core did not make (`/mission-dispatch pane`, the person's own key) is a dismissal, so the
+      // poll and a reconnect never open the pane again behind them; an open clears it.
+      const open = host.paneIsOpen();
+      if (lastPaneOpen && !open && !closingSelf) {
+        paneDismissed = true;
+        paneOpened = false;
+      }
+      if (open) paneDismissed = false;
+      lastPaneOpen = open;
+      if (phase !== "active") return;
       // The line is rebuilt, not patched, so the band and banner never word the pane key two ways.
       if (lastInbox) host.band(bandFor(lastInbox, host.paneIsOpen()));
       if (beforeFirstPrompt && registration) host.banner(bannerLines(registration, paneWord()));

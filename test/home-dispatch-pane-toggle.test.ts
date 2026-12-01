@@ -146,3 +146,34 @@ test("a chord is not offered: no hint in the banner names ctrl+x p", async () =>
   await core.start();
   for (const lines of fake.banners) for (const line of lines ?? []) assert.ok(!line.includes("ctrl+x p"), line);
 });
+
+test("a close made by /mission-dispatch pane is a dismissal: neither a poll nor a reconnect opens the pane again", async () => {
+  const { fake, core } = world();
+  await core.start();
+  await runDispatchCommand(fake.host, SESSION, "pane");
+  assert.equal(fake.paneIsOpen, false);
+  const opens = fake.paneOpens.length;
+  await core.tick();
+  assert.equal(fake.paneOpens.length, opens);
+  // And a pane opened again by the command is wanted: a close after that is a new dismissal.
+  await runDispatchCommand(fake.host, SESSION, "pane");
+  assert.equal(fake.paneIsOpen, true);
+  await runDispatchCommand(fake.host, SESSION, "pane");
+  await core.tick();
+  assert.equal(fake.paneIsOpen, false);
+});
+
+test("the core's own close when the daemon goes away is not a dismissal", async () => {
+  const daemon = createFakeDaemon({ routes: { "POST /dispatch/sessions": () => ({ body: { ...CANNED_REGISTRATION, daemonVersion: MOD_VERSION } }) } });
+  const fake = createFakeModHost({ daemon });
+  const core = createModCore(fake.host, FACTS);
+  fake.onPaneChange = () => core.paneStateChanged();
+  await core.start();
+  assert.equal(fake.paneIsOpen, true);
+  daemon.setDown(true);
+  await core.tick();
+  daemon.setDown(false);
+  await core.tick();
+  await core.tick();
+  assert.equal(fake.paneIsOpen, true, "the pane comes back with the daemon");
+});

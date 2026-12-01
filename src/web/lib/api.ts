@@ -453,7 +453,8 @@ export const startSetupService = (body: SetupServiceStartBody) =>
 
 // ---- Headless mode setup (Settings > Feature flags > Headless mode > mctl setup) ----
 /** The daemon's readiness rows, or null when the read failed or the flag is off. */
-export const fetchHeadlessSetup = () => fetchJson<HeadlessSetupRead>(HEADLESS_SETUP_ROUTES.readiness);
+/** `fresh` asks the daemon to forget its short-lived answers first, for a read that follows the person's own action. */
+export const fetchHeadlessSetup = (fresh = false) => fetchJson<HeadlessSetupRead>(HEADLESS_SETUP_ROUTES.readiness + (fresh ? "?fresh=1" : ""));
 /** Write the `mctl` command shim. */
 export const installHeadlessShim = () => post(HEADLESS_SETUP_ROUTES.installShim, {});
 /** Run one `mctl setup` step. A failed step answers `ok: false` with its line's message. */

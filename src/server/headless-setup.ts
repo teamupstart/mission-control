@@ -43,6 +43,8 @@ export interface HeadlessSetupDeps {
    * start a Claude process per read. Only the passive read uses it; the setup actions always probe afresh.
    */
   modsProbe?: ModsProbeMemo;
+  /** Forgets what `modsProbe` kept. A read that follows a person's own action or Check again asks for it, so it never shows a minute-old answer. */
+  resetModsProbe?: () => void;
   /** Where the `mctl` shim may look for the app; tests narrow it so a real install does not answer. */
   appSearch?: { searchDirs?: readonly string[] };
 }
@@ -58,10 +60,12 @@ export function defaultHeadlessSetupDeps(): HeadlessSetupDeps {
   // "On PATH" means on the PATH a new terminal gets. The daemon's own executable snapshot always puts
   // `~/.local/bin` first for the tools it launches, so it cannot answer that: ask the login shell itself.
   let terminalPath: string | null = null;
+  let memo = createModsProbeMemo(60_000);
   return {
     setup: () => ({ env: { ...process.env, PATH: loginShellPath() }, runCache: {} }),
-    // One minute: a person who just fixed something sees it next time they look, and a poll costs nothing.
-    modsProbe: createModsProbeMemo(60_000),
+    // One minute for a passive read. A read the person asked for (`?fresh=1`) forgets it first.
+    modsProbe: (key, run) => memo(key, run),
+    resetModsProbe: () => { memo = createModsProbeMemo(60_000); },
     loginPath: () => terminalPath ?? STARTUP_PATH ?? "",
     refreshLoginPath: async () => {
       const probed = await probeLoginShellPath({ ...process.env, PATH: STARTUP_PATH });
@@ -168,6 +172,7 @@ export function registerHeadlessSetupRoutes(
   const busy = (c: Parameters<MiddlewareHandler>[0]) => c.json({ error: "A headless setup action is already running." }, 409);
 
   app.get(HEADLESS_SETUP_ROUTES.readiness, async (c) => {
+    if (c.req.query("fresh") === "1") deps.resetModsProbe?.();
     // A failed refresh leaves the last known PATH in place, which is what the row would have said anyway.
     await deps.refreshLoginPath?.().catch(() => undefined);
     return c.json(await headlessReadiness(deps));

@@ -1505,3 +1505,16 @@ test("the readiness read looks at the login shell's PATH again first, so a profi
     assert.equal((await failing.request(HEADLESS_SETUP_ROUTES.readiness)).status, 200);
   } finally { await m.cleanup(); }
 });
+
+test("a read the person asked for (?fresh=1) forgets the kept Mods can load answer first, and a passive read does not", async () => {
+  const m = await machine();
+  try {
+    let resets = 0;
+    const app = new Hono();
+    registerHeadlessSetupRoutes(app, { ...m.deps, resetModsProbe: () => { resets++; } }, async (_c, next) => { await next(); });
+    assert.equal((await app.request(HEADLESS_SETUP_ROUTES.readiness)).status, 200);
+    assert.equal(resets, 0);
+    assert.equal((await app.request(HEADLESS_SETUP_ROUTES.readiness + "?fresh=1")).status, 200);
+    assert.equal(resets, 1);
+  } finally { await m.cleanup(); }
+});

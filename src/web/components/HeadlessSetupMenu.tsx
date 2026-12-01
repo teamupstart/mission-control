@@ -161,8 +161,8 @@ export function HeadlessSetupMenu(): React.JSX.Element {
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   /** Reads every row again. Answers whether the read worked, so a caller can tell stale messages from live ones. */
-  const refresh = useCallback(async (): Promise<boolean> => {
-    const next = await fetchHeadlessSetup();
+  const refresh = useCallback(async (fresh = false): Promise<boolean> => {
+    const next = await fetchHeadlessSetup(fresh);
     if (!alive.current) return false;
     if (next) { setRead(next); setReadFailed(false); } else setReadFailed(true);
     return next !== null;
@@ -177,8 +177,8 @@ export function HeadlessSetupMenu(): React.JSX.Element {
     if (failure && alive.current) setErrors({ [key]: failure });
     // The rows just read are the truth, so a message about an earlier action no longer describes them: only
     // this action's own failure stays. If the read itself failed, keep what is shown.
-    const fresh = await refresh();
-    if (alive.current && !fresh) setErrors(failure ? { [key]: failure } : {});
+    const readOk = await refresh(true);
+    if (alive.current && !readOk) setErrors(failure ? { [key]: failure } : {});
     if (alive.current) setBusy(null);
   }, [refresh]);
 

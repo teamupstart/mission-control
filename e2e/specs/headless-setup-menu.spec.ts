@@ -109,7 +109,8 @@ test("a fresh machine reads amber, and the mctl command walks to the not-on-PATH
   await expect(pill(page, "mctl command")).toHaveClass(/setup-status-missing/);
   await expect(pill(page, "Claude Code")).toHaveText("Found");
   await expect(pill(page, "Claude Code")).toHaveClass(/setup-status-satisfied/);
-  await expect(pill(page, "Mods can load")).toHaveClass(/setup-status-satisfied/);
+  // Whether the mod can load is only knowable once it is installed, so on a fresh machine it is muted, not amber.
+  await expect(pill(page, "Mods can load")).toHaveClass(/setup-status-unknown/);
   await expect(pill(page, "Mission Control mod")).toHaveClass(/setup-status-missing/);
   await expect(pill(page, "Mod is current")).toHaveText("Waiting");
   await expect(pill(page, "Mod is current")).toHaveClass(/setup-status-unknown/);

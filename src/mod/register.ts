@@ -407,7 +407,11 @@ async function askDialog($: Engine, question: ModAskQuestion): Promise<ModAskAns
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    // The engine words a person's Esc as "no answer (dismissed)": that one is silent for the launcher.
+    // The engine words a person's Esc as "no answer (dismissed)": that one is silent for the launcher. Both a
+    // dismissal and a refusal reach here as a plain `HooksError` with no code or kind (checked in the engine
+    // test harness), so the message is the only signal there is. If a future engine rewords it, Esc reads as a
+    // refusal and shows the failure line: loud and recoverable through /mission-dispatch, never a silent miss.
+    // The two engine tests pin both directions, so a rewording fails them before it ships.
     if (/\bdismissed\b/i.test(reason)) return { kind: "dismissed" };
     // Anything else is a dialog the engine refused. Throwing sends it down the flow's failure path (the
     // launcher-failed reason line), so a refused dialog never passes as a person who chose Just chat.

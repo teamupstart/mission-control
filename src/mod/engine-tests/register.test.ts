@@ -1066,3 +1066,30 @@ test('reason line: a person who dismisses the start dialog gets no reason line a
   expect(await reasonText(ui)).not.toBe(LAUNCHER_LINE)
   await ui.unmount()
 })
+
+test('a dialog the engine refuses in a command flow tells the person once, files nothing, and a dismissal stays a cancel', async ($, on) => {
+  const seen = dispatchWorld(on)
+  const AFTER_WORK = JSON.stringify({ questions: [{ id: 'after-work', header: 'After work', question: 'What runs after the work?', options: [{ value: 'none', label: 'None' }, { value: 'wf', label: 'Review' }] }] })
+  seen.reply = (url, body) => url.endsWith('/dispatch/dispatch-options') ? AFTER_WORK : url.endsWith('/dispatch/drafts') ? SUMMARY(body.words ?? '', []) : undefined
+  const logs = []
+  on('ui.log', (_, e) => { logs.push({ text: e.text, to: e.to }); return { value: undefined } })
+  let mode = 'refuse'
+  on('tool.call', (_, e) => {
+    if (e.tool !== 'AskUserQuestion') return undefined
+    if (mode === 'refuse') throw new Error('engine refused')
+    return { deny: 'dismissed' }
+  })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => Boolean(seen.state.inbox))
+  const told = () => logs.filter((l) => l.to !== 'debug' && l.text === 'Mission Control could not finish that dispatch. Run /mission-dispatch again.')
+  await $.command.run(COMMAND('ship tidy the logging module'))
+  await settle(() => told().length > 0)
+  expect(told().length).toBe(1)
+  expect(logs.some((l) => l.to === 'debug' && /the After work dialog was refused: /.test(l.text))).toBe(true)
+  expect((seen.bodies ?? []).some((b) => b.url.endsWith('/dispatch/drafts'))).toBe(false)
+  // An Esc at the same dialog is a cancel, never the failure line.
+  mode = 'dismiss'
+  await $.command.run(COMMAND('ship tidy the logging module'))
+  await settle(() => logs.some((l) => l.to !== 'debug' && l.text === 'Cancelled. Nothing was created.'))
+  expect(told().length).toBe(1)
+})

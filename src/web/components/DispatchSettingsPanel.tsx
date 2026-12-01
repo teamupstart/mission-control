@@ -70,13 +70,15 @@ export function DispatchSettingsPanel(): React.JSX.Element {
         className={`settings-toggle${idleHidden ? " is-on" : ""}`}
         data-anchor="dispatch/idle-band"
       >
-        <input
-          type="checkbox"
-          checked={idleHidden}
-          aria-label="Hide the idle Mission Control row"
-          aria-describedby={idleDescId}
-          onChange={(e) => setIdleHidden(e.target.checked)}
-        />
+        <Tooltip label="Hide the dim Mission Control row above the Claude Code prompt while nothing needs you">
+          <input
+            type="checkbox"
+            checked={idleHidden}
+            aria-label="Hide the idle Mission Control row"
+            aria-describedby={idleDescId}
+            onChange={(e) => setIdleHidden(e.target.checked)}
+          />
+        </Tooltip>
         <span className="settings-toggle-text">
           <span className="settings-toggle-label">Hide the idle Mission Control row</span>
           <span className="settings-toggle-desc" id={idleDescId}>

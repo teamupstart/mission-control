@@ -93,6 +93,12 @@ export function repoIdentityFor(
   return { repoRoot, repoName: repoNameOf(repoRoot), inThisRepo };
 }
 
+/** The repositories a task belongs to: its own, when it has one, then its attached ones. */
+function taskRepoRoots(task: Task): string[] {
+  return [...(taskHasRepository(task) ? [task.repoRoot] : []), ...task.extraRepos.map((r) => r.repoRoot)]
+    .filter((r): r is string => Boolean(r));
+}
+
 /** A live resident run (7.24), with what the inbox needs to name it and where it belongs. */
 export interface VisibleResident {
   run: ResidentRunSummary;
@@ -120,8 +126,7 @@ export function visibleResidents(
     // A repository-less resident runs in a workspace directory, which is stored as its `repoRoot` but
     // is not a repository (`taskHasRepository` is the codebase's one test for that), so it is left out
     // of the roots. Repositories attached to it still count, and it has none only when it has neither.
-    const roots = [...(taskHasRepository(task) ? [task.repoRoot] : []), ...task.extraRepos.map((r) => r.repoRoot)]
-      .filter((r): r is string => Boolean(r));
+    const roots = taskRepoRoots(task);
     const profile: ResidentProfile | undefined = deps.registry.getResidentProfile(run.profileId);
     out.set(run.taskId, {
       run,
@@ -395,7 +400,7 @@ export function buildInbox(
       state,
       origin: resident ? "resident" : origin.originSurface ?? "dashboard",
       ...(resident?.identity ?? repoIdentityFor(caller, {
-        roots: [...(taskHasRepository(task) ? [task.repoRoot] : []), ...task.extraRepos.map((r) => r.repoRoot)].filter((r): r is string => Boolean(r)),
+        roots: taskRepoRoots(task),
         originRepo: origin.originRepo,
         startedBySession: origin.originSessionId,
       })),
@@ -421,7 +426,11 @@ export function buildInbox(
     for (const review of furtherPending) items.push(furtherPendingItem(review, item, resident !== undefined));
   }
 
-  items.push(...unattributedItems(deps, resolved, origins));
+  // A question no task owns (taken over, ambiguous or taskless) is one waiting item that needs the
+  // person, so it is counted too, and `needsYou` and the counts agree.
+  const unattributed = unattributedItems(deps, resolved, origins);
+  for (const item of unattributed) counts[item.state] += 1;
+  items.push(...unattributed);
 
   const needsYou = needsYouOrder(items);
   const byId = new Map(items.map((i) => [i.taskId, i]));

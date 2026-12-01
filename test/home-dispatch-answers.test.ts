@@ -749,7 +749,16 @@ test("a question from a session with no task is listed, dashboard-only, with the
   const h = await homeIn("taskless-a");
   const other = await homeIn("taskless-b");
   const session = liveSession("w-taskless", h.repo);
+  const waitingOf = async () => {
+    const body = await (await app.request(`/dispatch/inbox?session=${h.sessionId}`, { headers })).json() as
+      { counts: { waiting: number }; global: { waiting: number } };
+    return { counts: body.counts.waiting, global: body.global.waiting };
+  };
+  const before = await waitingOf();
   const review = reviews.create(session, "input", "Loose question", "Which?", [QUESTION]);
+  const after = await waitingOf();
+  assert.equal(after.counts, before.counts + 1, "a question no task owns is one waiting item in the counts");
+  assert.equal(after.global, before.global + 1, "and in the global block, which reads the same counts");
   const id = `review:${review.id}`;
   for (const [reader, here] of [[h, true], [other, false]] as const) {
     const inbox = await (await app.request(`/dispatch/inbox?session=${reader.sessionId}`, { headers })).json() as

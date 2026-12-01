@@ -151,7 +151,8 @@ async function retryRepository<T>(
     const result = await attempt(repo);
     if (result.ok || result.kind !== "refused" || !isRepoSelectorRefusal(result)) return result;
     if (tries >= REPO_ATTEMPTS) return result;
-    const typed = await ask(`${result.error}. ${NEEDS_REPO_QUESTION}`, repo);
+    // The repository the attempt just used is `repo`, or the one given up front (`options.keep`).
+    const typed = await ask(`${result.error}. ${NEEDS_REPO_QUESTION}`, repo ?? options.keep);
     if (typed === BACK) return { ok: false, kind: "back" };
     if (typed === undefined) return { ok: false, kind: "cancelled" };
     repo = typed;

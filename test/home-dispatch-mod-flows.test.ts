@@ -1636,3 +1636,13 @@ test("Change something at Confirm goes back to Kind, and Back from Kind returns 
   assert.deepEqual(createdDrafts(daemon).map((r) => (r.body as { kind: string }).kind), ["ship", "bugfix"]);
   assert.deepEqual(filed.map((f) => f.choice), ["cancel", "start"]);
 });
+
+test("a repository given up front and refused is offered back as Keep what I typed when it is asked again", async () => {
+  const { fake } = world({
+    refuseRepo: ["webhooks"],
+    host: { answers: (q) => q.header === "Repo" ? { kind: "other", text: "/fake/other" } : { kind: "pick", label: q.options[0]!.label } },
+  });
+  await runDispatchFlow(fake.host, SESSION, { entry: "command", kind: "ship", words: "add retries", repo: "webhooks" });
+  const repo = fake.dialogs.find((d) => d.header === "Repo")!;
+  assert.equal(repo.options.find((o) => o.label === "Keep what I typed")?.description, "webhooks");
+});

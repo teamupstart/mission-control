@@ -70,13 +70,14 @@ export function SpeakerToggle({ session }: { session: Session }): React.JSX.Elem
   const { speaker, error, reload, setMuted, busy } = useSpeaker(on ? { session: session.id } : null);
   if (!on) return null;
   const resident = speaker?.sourceKey.startsWith("resident:");
-  const muted = speaker?.muted ?? false;
+  const muted = speaker?.muted;
+  const status = speaker ? (muted ? "Muted" : "On") : "Unknown";
   return (
-    <SessionToolbarMenu label={`Spoken announcements: ${muted ? "Muted" : "On"}`} title="Spoken announcements"
+    <SessionToolbarMenu label={`Spoken announcements: ${status}`} title="Spoken announcements"
       icon={<SpeakerIcon />} className={muted ? "speaker-toggle-btn is-muted" : "speaker-toggle-btn"}>
       {close => <SpeakerMenuBody onOpen={reload}>
         <p className="session-toolbar-note">
-          {speaker ? <>Speaker voice: <strong>{speakerVoiceName(speaker.voiceId)}</strong>{resident ? " (this resident’s launch)" : ""}</> : "Reading the speaker voice…"}
+          {speaker ? <>Speaker voice: <strong>{speakerVoiceName(speaker.voiceId)}</strong>{resident ? " (this resident’s launch)" : ""}</> : error ? "Speaker voice unavailable." : "Reading the speaker voice…"}
         </p>
         {speaker?.unavailable && <p className="session-toolbar-note">Silent for now: {speaker.unavailable}</p>}
         {[false, true].map(value => <Tooltip key={String(value)} label={value

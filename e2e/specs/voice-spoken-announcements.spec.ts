@@ -156,8 +156,18 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await page.waitForTimeout(1500);
     expect(heard(speaker.lastAudio)).toEqual(before);
 
-    // Unmuted, private mode keeps the title out of the spoken line.
+    await page.route("**/api/voice/speakers?*", route => route.fulfill({
+      status: 503, json: { error: "Could not read speaker" },
+    }), { times: 1 });
     await page.getByRole("button", { name: "Spoken announcements: Muted" }).click();
+    await expect(page.getByRole("button", { name: "Spoken announcements: Unknown" })).toBeVisible();
+    await expect(page.getByRole("menu").getByRole("alert")).toHaveText("Could not read speaker");
+    await expect(page.getByRole("menuitemradio", { name: "Mute" })).toBeDisabled();
+    await page.keyboard.press("Escape");
+
+    // Reopening retries the read. Unmuted, private mode keeps the title out of the spoken line.
+    await page.getByRole("button", { name: "Spoken announcements: Unknown" }).click();
+    await expect(page.getByRole("menuitemradio", { name: "Mute" })).toBeChecked();
     await page.getByRole("menuitemradio", { name: "Announce" }).click();
     await expect(page.getByRole("button", { name: "Spoken announcements: On" })).toBeVisible();
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);

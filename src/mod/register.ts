@@ -388,13 +388,31 @@ async function stateGet($: Engine, key: FlowStateKey): Promise<unknown> {
 
 const isFlowStateKey = (key: string): key is FlowStateKey => key === "registration" || key === "inbox" || key === "paneTab" || key === "draftId" || key === "selectedTaskId" || key === "paneView";
 
-/** `$.ui.ask` answers the label picked, or the text typed under Other; a dismissed dialog rejects or answers nothing. */
+/** The most characters the engine's question chip holds (`AskOptions.header`). */
+const ASK_HEADER_MAX = 12;
+
+/**
+ * `$.ui.ask` answers the label picked, or the text typed under "Other"; a dismissed dialog rejects with
+ * "no answer (dismissed)", which is a dismissal the launcher keeps silent. Any other rejection is a failure and is
+ * thrown (see the catch). The chip holds 12 characters at most, so a longer header (the launcher's "Mission
+ * Control") leads the question instead of being clipped.
+ */
 async function askDialog($: Engine, question: ModAskQuestion): Promise<ModAskAnswer> {
+  const chip = question.header.length <= ASK_HEADER_MAX;
   let answer: unknown;
   try {
-    answer = await $.ui.ask(question.question, { options: question.options.map((option) => option.label), header: question.header });
-  } catch {
-    return { kind: "dismissed" };
+    answer = await $.ui.ask(chip ? question.question : `${question.header}: ${question.question}`, {
+      options: question.options.map((option) => option.label),
+      ...(chip ? { header: question.header } : {}),
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    // The engine words a person's Esc as "no answer (dismissed)": that one is silent for the launcher.
+    if (/\bdismissed\b/i.test(reason)) return { kind: "dismissed" };
+    // Anything else is a dialog the engine refused. Throwing sends it down the flow's failure path (the
+    // launcher-failed reason line), so a refused dialog never passes as a person who chose Just chat.
+    $.ui.log(`mission-control: the ${question.header} dialog was refused: ${reason}`, { to: "debug" });
+    throw error;
   }
   if (typeof answer !== "string" || answer === "") return { kind: "dismissed" };
   return question.options.some((option) => option.label === answer) ? { kind: "pick", label: answer } : { kind: "other", text: answer };

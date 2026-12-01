@@ -697,7 +697,7 @@ function answerDialogs(on, seen, answerFor) {
   on('tool.call', (_, e) => {
     if (e.tool !== 'AskUserQuestion') return undefined
     const q = e.questions[0]
-    seen.asked.push(q.header)
+    seen.asked.push(q.header === 'Plugin' ? q.question : q.header)
     const answer = answerFor(q)
     // The engine reads the answer from the tool result's `answers`, keyed by the question's text.
     return { result: { questions: e.questions, answers: { [q.question]: answer } }, text: 'answered' }
@@ -867,14 +867,14 @@ const OFFERED = (n) => JSON.stringify({ ...JSON.parse(registration(1, n)), offer
 test('the launcher: a fresh session asks Start from session.start, and a dismissed dialog files nothing', async ($, on) => {
   const seen = dispatchWorld(on)
   const posted = []
-  seen.reply = (url, body) => { if (url.endsWith('/dispatch/sessions')) { posted.push(body); return OFFERED(1) } if (url.endsWith('/dispatch/dispatch-options')) return JSON.stringify({ questions: [{ id: 'start', header: 'Start', question: 'What do you want to do?', options: [{ value: 'dispatch', label: 'Dispatch a task' }, { value: 'check-in', label: 'Check in on my tasks' }, { value: 'work-here', label: 'Work in this session' }] }] }); return undefined }
+  seen.reply = (url, body) => { if (url.endsWith('/dispatch/sessions')) { posted.push(body); return OFFERED(1) } if (url.endsWith('/dispatch/dispatch-options')) return JSON.stringify({ questions: [{ id: 'start', header: 'Mission Control', question: 'What do you want to do?', options: [{ value: 'dispatch', label: 'Dispatch a Mission Control task' }, { value: 'chat', label: 'Just chat' }] }] }); return undefined }
   seen.asked = []
   on('session.turns', () => ({ value: 0 }))
   // The engine reads a dismissed dialog as a rejected ask.
-  on('tool.call', (_, e) => { if (e.tool !== 'AskUserQuestion') return undefined; seen.asked.push(e.questions[0].header); return { deny: 'dismissed' } })
+  on('tool.call', (_, e) => { if (e.tool !== 'AskUserQuestion') return undefined; seen.asked.push(e.questions[0].question); return { deny: 'dismissed' } })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await settle(() => seen.asked.length > 0)
-  expect(seen.asked).toEqual(['Start'])
+  expect(seen.asked).toEqual(['Mission Control: What do you want to do?'])
   expect(posted[0].source).toBe('startup')
   expect(posted[0].launcherDisabled).toBe(false)
   expect(posted[0].beforeFirstPrompt).toBe(true)
@@ -900,31 +900,31 @@ const launcherAnswers = (on, seen, pick) => {
   on('tool.call', (_, e) => {
     if (e.tool !== 'AskUserQuestion') return undefined
     const q = e.questions[0]
-    seen.asked.push(q.header)
+    seen.asked.push(q.header === 'Plugin' ? q.question : q.header)
     return { result: { questions: e.questions, answers: { [q.question]: pick } }, text: 'answered' }
   })
 }
-const START_PAGE = JSON.stringify({ questions: [{ id: 'start', header: 'Start', question: 'What do you want to do?', options: [{ value: 'dispatch', label: 'Dispatch a task' }, { value: 'check-in', label: 'Check in on my tasks' }, { value: 'work-here', label: 'Work in this session' }] }] })
+const START_PAGE = JSON.stringify({ questions: [{ id: 'start', header: 'Mission Control', question: 'What do you want to do?', options: [{ value: 'dispatch', label: 'Dispatch a Mission Control task' }, { value: 'chat', label: 'Just chat' }] }, { id: 'kind', header: 'Kind', question: 'What kind of task?', options: [{ value: 'ship', label: 'Ship: build it' }, { value: 'check-in', label: 'Check in on my tasks' }] }] })
 
-test('the launcher: Work in this session leaves the first prompt exactly as typed, and no second dialog opens', async ($, on) => {
+test('the launcher: Just chat leaves the first prompt exactly as typed, and no second dialog opens', async ($, on) => {
   const seen = dispatchWorld(on)
   seen.reply = (url) => url.endsWith('/dispatch/sessions') ? OFFERED(1) : url.endsWith('/dispatch/dispatch-options') ? START_PAGE : undefined
-  launcherAnswers(on, seen, 'Work in this session')
+  launcherAnswers(on, seen, 'Just chat')
   on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await settle(() => seen.asked.length > 0)
-  expect(seen.asked).toEqual(['Start'])
+  expect(seen.asked).toEqual(['Mission Control: What do you want to do?'])
   const sent = await $.prompt.submit({ text: 'fix the flaky logging test', origin: { kind: 'composer' } })
   expect(sent.text).toBe('fix the flaky logging test')
   expect(JSON.stringify(sent.context ?? [])).not.toMatch(/start_dispatch/)
-  expect(seen.asked).toEqual(['Start'])
+  expect(seen.asked).toEqual(['Mission Control: What do you want to do?'])
 })
 
 test('the launcher: a slash command typed first keeps the launcher closed, and reaches Claude unchanged', async ($, on) => {
   const seen = dispatchWorld(on)
   const posted = []
   seen.reply = (url, body) => { if (url.endsWith('/dispatch/sessions')) { posted.push(body); return OFFERED(1) } return url.endsWith('/dispatch/dispatch-options') ? START_PAGE : undefined }
-  launcherAnswers(on, seen, 'Dispatch a task')
+  launcherAnswers(on, seen, 'Dispatch a Mission Control task')
   on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
   // Hold the start (as the earlier test does) so the slash command is typed before the registration is sent.
   let release
@@ -1019,10 +1019,10 @@ test('reason line: registration answering that headless mode is off draws its li
 
 test('reason line: a launcher that throws logs to debug and draws the line pointing to /mission-dispatch', async ($, on) => {
   const seen = dispatchWorld(on)
-  seen.reply = (url) => { if (url.endsWith('/dispatch/sessions')) return OFFERED(1); if (url.endsWith('/dispatch/dispatch-options')) return JSON.stringify({ questions: [{ id: 'start', header: 'Start', question: 'What do you want to do?', options: [{ value: 'dispatch', label: 'Dispatch a task' }, { value: 'check-in', label: 'Check in on my tasks' }, { value: 'work-here', label: 'Work in this session' }] }] }); return undefined }
+  seen.reply = (url) => { if (url.endsWith('/dispatch/sessions')) return OFFERED(1); if (url.endsWith('/dispatch/dispatch-options')) return JSON.stringify({ questions: [{ id: 'start', header: 'Mission Control', question: 'What do you want to do?', options: [{ value: 'dispatch', label: 'Dispatch a Mission Control task' }, { value: 'chat', label: 'Just chat' }] }, { id: 'kind', header: 'Kind', question: 'What kind of task?', options: [{ value: 'ship', label: 'Ship: build it' }, { value: 'check-in', label: 'Check in on my tasks' }] }] }); return undefined }
   on('session.turns', () => ({ value: 0 }))
   // Check in on my tasks opens the pane; a pane that cannot be targeted throws out of the flow, not out of the dialog.
-  on('tool.call', (_, e) => (e.tool === 'AskUserQuestion' ? { result: { questions: e.questions, answers: { [e.questions[0].question]: 'Check in on my tasks' } }, text: 'answered' } : undefined))
+  on('tool.call', (_, e) => (e.tool === 'AskUserQuestion' ? { result: { questions: e.questions, answers: { [e.questions[0].question]: e.questions[0].question.startsWith('What kind') ? 'Check in on my tasks' : 'Dispatch a Mission Control task' } }, text: 'answered' } : undefined))
   // The engine refuses every pane open: the session's own open is caught, the launcher's is a throw out of the flow.
   seen.failOpen = true
   seen.logs = []
@@ -1032,5 +1032,37 @@ test('reason line: a launcher that throws logs to debug and draws the line point
   expect(seen.logs.filter((l) => l.to === 'debug' && /mission-control: the launcher threw/.test(l.text)).length).toBe(1)
   const ui = await $.ui.mount(ABOVE)
   expect(await reasonText(ui)).toBe(LAUNCHER_LINE)
+  await ui.unmount()
+})
+
+test('reason line: a start dialog the engine refuses is a failure, not a dismissal, and draws the line pointing to /mission-dispatch', async ($, on) => {
+  const seen = dispatchWorld(on)
+  seen.reply = (url) => url.endsWith('/dispatch/sessions') ? OFFERED(1) : url.endsWith('/dispatch/dispatch-options') ? START_PAGE : undefined
+  on('session.turns', () => ({ value: 0 }))
+  seen.logs = []
+  on('ui.log', (_, e) => { seen.logs.push(e); return { value: undefined } })
+  on('tool.call', (_, e) => { if (e.tool !== 'AskUserQuestion') return undefined; throw new Error('engine refused') })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => seen.logs.some((l) => /the launcher threw/.test(l.text)))
+  expect(seen.logs.filter((l) => l.to === 'debug' && /the Mission Control dialog was refused/.test(l.text)).length).toBe(1)
+  const ui = await $.ui.mount(ABOVE)
+  expect(await reasonText(ui)).toBe(LAUNCHER_LINE)
+  await ui.unmount()
+})
+
+test('reason line: a person who dismisses the start dialog gets no reason line and no failure log', async ($, on) => {
+  const seen = dispatchWorld(on)
+  seen.reply = (url) => url.endsWith('/dispatch/sessions') ? OFFERED(1) : url.endsWith('/dispatch/dispatch-options') ? START_PAGE : undefined
+  on('session.turns', () => ({ value: 0 }))
+  seen.logs = []
+  seen.asked = []
+  on('ui.log', (_, e) => { seen.logs.push(e); return { value: undefined } })
+  on('tool.call', (_, e) => { if (e.tool !== 'AskUserQuestion') return undefined; seen.asked.push(1); return { deny: 'dismissed' } })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await settle(() => seen.asked.length > 0)
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  expect(seen.logs.filter((l) => /launcher threw|was refused/.test(l.text))).toEqual([])
+  const ui = await $.ui.mount(ABOVE)
+  expect(await reasonText(ui)).not.toBe(LAUNCHER_LINE)
   await ui.unmount()
 })

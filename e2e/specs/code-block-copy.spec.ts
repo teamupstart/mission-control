@@ -85,6 +85,10 @@ test("the Copy button copies a fenced block exactly, in the conversation, plans 
   await expect(button).toHaveCount(1);
   await expect(button).toHaveAccessibleName("Copy");
   await expect(button).toHaveAccessibleDescription("Copy");
+  // The controls sit in a band above the code, never over it, so a long first line stays readable.
+  const controls = await button.boundingBox();
+  const firstLine = await turn.locator("pre code").boundingBox();
+  expect(controls!.y + controls!.height, "the button ends above the first line of code").toBeLessThanOrEqual(firstLine!.y);
   await button.hover();
   await expect(page.locator(".tooltip")).toHaveText("Copy");
   await button.click();

@@ -9160,9 +9160,11 @@ a.btn {
 }
 /* A fenced block with a Copy button (`Markdown`'s `copyButton`, `code-block-copy`). The host
    carries no padding or border, so the block's own margins still collapse through it and the
-   button's `top` is measured from the block's top edge. The bar floats over the block rather
-   than taking a row of its own, which is why it is always visible yet never moves the text. */
+   bar's `top` is measured from the block's top edge. The bar floats over the block, but over
+   a band the block reserves for it: `pre` gets extra top padding, which a horizontal scroll
+   never moves, so code never slides under the button, the Copied label or an error. */
 .md-code-block { position: relative; }
+.md-code-block > pre { padding-top: 44px; }
 .md-code-copy-bar {
   position: absolute;
   top: 6px;
@@ -9193,6 +9195,11 @@ a.btn {
 .md-code-copy:focus-visible { color: var(--fg); border-color: var(--border); }
 .md-code-copy.is-copied { color: var(--working); }
 .md-code-copy-error {
+  /* At most two lines, so a long sentence stays inside the reserved band. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   padding: 2px 6px;
   border-radius: 6px;
   background: var(--bg-2);

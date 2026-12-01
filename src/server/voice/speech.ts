@@ -30,7 +30,7 @@ interface SpeechDeps {
   changed(): void;
   synthesizer?: VoiceSynthesizer;
   /** The at-most-once owner for announcements. Without it no announcement is admitted. */
-  claims?: AnnouncementClaims;
+  claims?: Pick<AnnouncementClaims, "admit" | "handOff">;
   /**
    * True while announcements must wait rather than start, such as while the talk key is held.
    * A waiting announcement keeps its place and starts at `resume()`, if it is still valid.

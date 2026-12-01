@@ -16,6 +16,8 @@ export interface AnnouncementClaims {
   handOff(eventKey: string): boolean;
   /** Whether a listener may already have received this event's audio. */
   handedOff(eventKey: string): boolean;
+  /** Keep a retry of a possibly heard question silent, including its own later replacements. */
+  inheritHandoff(eventKey: string, predecessorKey: string): void;
 }
 
 export function databaseAnnouncementClaims(now: () => number = Date.now): AnnouncementClaims {
@@ -35,6 +37,12 @@ export function databaseAnnouncementClaims(now: () => number = Date.now): Announ
         // Unrecorded is unplayed: refuse the handoff rather than risk a second hearing.
         return false;
       }
+    },
+    inheritHandoff(eventKey, predecessorKey) {
+      openDb().prepare(`INSERT INTO voice_announcements (event_key, claimed_at, handed_at)
+        SELECT ?, ?, handed_at FROM voice_announcements WHERE event_key = ? AND handed_at IS NOT NULL
+        ON CONFLICT(event_key) DO UPDATE SET handed_at = COALESCE(voice_announcements.handed_at, excluded.handed_at)`)
+        .run(eventKey, now(), predecessorKey);
     },
     handedOff(eventKey) {
       const row = openDb().prepare("SELECT handed_at FROM voice_announcements WHERE event_key = ?").get(eventKey) as

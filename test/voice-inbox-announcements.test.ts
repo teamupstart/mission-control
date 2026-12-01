@@ -415,7 +415,13 @@ test("a question replaced before its line played is announced in its place; one 
   assert.equal(f.opened[1]!.render(), "I need your answer in the inbox: Release date, revised.");
   // Once a line was handed to the listener, its replacement is the same logical question.
   assert.equal(announcementClaims.handOff("question:q-second"), true);
-  f.announcer.questionFiled(f.review("q-third", { title: "Release date, again" }), [f.reviews.get("q-second")!]);
+  f.setConfig({ spokenReplies: { ...VOICE_CONFIG_DEFAULTS.spokenReplies, inboxQuestions: false } });
+  const third = f.review("q-third", { title: "Release date, again" });
+  f.announcer.questionFiled(third, [f.reviews.get("q-second")!]);
+  assert.equal(announcementClaims.handedOff("question:q-third"), true);
+  f.setConfig({ spokenReplies: VOICE_CONFIG_DEFAULTS.spokenReplies });
+  f.announcer.questionFiled(f.review("q-fourth"), [third]);
+  assert.equal(announcementClaims.handedOff("question:q-fourth"), true);
   assert.equal(f.opened.length, 2);
 });
 

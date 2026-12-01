@@ -1575,7 +1575,8 @@ test("Back across More... pages: Back on a later page leaves the question, and e
   for (const page of kinds) assert.equal(labels(page).at(-1), "Back");
   // More... stays the daemon's last option, with Back after it; the second page has no More....
   assert.equal(labels(kinds[0]!).at(-2), "More...");
-  assert.equal(labels(kinds[1]!).includes("More..."), false);
+  // The launcher's list ends with Check in on my tasks, so the redealt second page still has more to show.
+  assert.ok(labels(kinds[1]!).some((l) => l.startsWith("Check in") || l === "More..."));
   assert.equal(result.outcome, "cancelled");
   assert.equal(createdDrafts(daemon).length, 0);
 });
@@ -1670,7 +1671,7 @@ test("no dialog passes four options with Back, a full daemon page is dealt out a
         if (q.header === "Kind") {
           seen.push(...labels(q).filter((l) => l !== "More..." && l !== "Back"));
           const more = q.options.find((o) => o.label === "More...");
-          return { kind: "pick", label: more ? more.label : q.options.filter((o) => o.label !== "Back").at(-1)!.label };
+          return { kind: "pick", label: more ? more.label : q.options.filter((o) => o.label !== "Back" && !o.label.startsWith("Check in")).at(-1)!.label };
         }
         return { kind: "pick", label: q.options[0]!.label };
       },
@@ -1680,7 +1681,8 @@ test("no dialog passes four options with Back, a full daemon page is dealt out a
   const plain = world({ host: { answers: (q) => q.header === "Confirm" ? { kind: "pick", label: "Start now" } : q.header !== "Kind" ? { kind: "pick", label: q.options[0]!.label } : { kind: "pick", label: q.options.find((o) => o.label === "More...")?.label ?? q.options.at(-1)!.label } } });
   await runDispatchCommand(plain.fake.host, SESSION, "hello there");
   const daemonKinds = plain.fake.dialogs.filter((d) => d.header === "Kind").flatMap(labels).filter((l) => l !== "More...");
-  assert.deepEqual(seen, daemonKinds);
+  // The launcher's list is the daemon's kinds plus Check in on my tasks, reachable on the last page.
+  assert.deepEqual(seen, [...daemonKinds, "Check in on my tasks"]);
   assert.equal(createdDrafts(daemon).length, 1);
 });
 

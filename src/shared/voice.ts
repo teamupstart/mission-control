@@ -92,6 +92,12 @@ const CancelWindowSchema = z.object({
   seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max).default(4),
 }).prefault({});
 
+const SpokenRepliesSchema = z.object({
+  inboxQuestions: z.boolean().default(true),
+  reports: z.boolean().default(true),
+  privateAnnouncements: z.boolean().default(false),
+}).prefault({});
+
 const TranscriptStyle = z.enum(["card", "capsule"]);
 const TranscriptCorner = z.enum(["bottom-right", "bottom-left"]);
 export const TranscriptSampleSchema = z.discriminatedUnion("phase", [
@@ -137,6 +143,11 @@ export const VoiceConfigSchema = z.object({
     /** Whether a listener that can play speech may speak samples and questions aloud. */
     playback: z.boolean().default(true),
   }).prefault({}),
+  /**
+   * What sessions and residents may announce aloud while the `voice-spoken-replies` preview is on.
+   * Inbox questions and reports start on; private announcements say only that something arrived.
+   */
+  spokenReplies: SpokenRepliesSchema,
   whenUnsure: z.enum(VOICE_WHEN_UNSURE).default("show"),
   /** Whether speech may fill a plan-decision form. Voice stays on elsewhere when this is off. */
   planFormsByVoice: z.boolean().default(true),
@@ -170,6 +181,7 @@ export const VoiceConfigPatchSchema = z.object({
     seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max),
   }).partial().strict(),
   speech: z.object({ voice: SpeechVoiceSchema.nullable(), playback: z.boolean() }).partial().strict(),
+  spokenReplies: z.object({ inboxQuestions: z.boolean(), reports: z.boolean(), privateAnnouncements: z.boolean() }).partial().strict(),
   whenUnsure: z.enum(VOICE_WHEN_UNSURE),
   planFormsByVoice: z.boolean(),
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars),
@@ -199,6 +211,7 @@ export function applyVoiceConfigPatch(config: VoiceConfig, patch: VoiceConfigPat
     ...config,
     ...patch,
     speech: { ...config.speech, ...patch.speech },
+    spokenReplies: { ...config.spokenReplies, ...patch.spokenReplies },
     cancelWindow: { ...config.cancelWindow, ...patch.cancelWindow },
   });
 }

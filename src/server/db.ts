@@ -351,7 +351,9 @@ let db: DatabaseSync | undefined;
 // 71: persist a workflow run's resumption failure streak (parked run or evidence readiness).
 // 72: record one operator-authorized review allowance grant per adopted GitHub pull request.
 // 73: distinguish unread login-shell variables from confirmed missing names on terminal launches.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 73;
+// 74: spoken reply speaker voices and mutes (`voice_speakers`) and announcement claims
+//     (`voice_announcements`), new empty tables: a speaker is assigned on first need.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 74;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2550,6 +2552,26 @@ function createSchemaObjects(d: DatabaseSync): void {
       granted_at INTEGER NOT NULL,
       granted_by TEXT NOT NULL CHECK (granted_by = 'operator')
     );
+
+    -- Spoken replies (voice-spoken-replies): the built-in voice each speaker was assigned
+    -- once, keyed by the speaker's durable identity (session:<id> or resident:<profile>),
+    -- and its live mute. Created only on first need, so a legacy session draws once.
+    CREATE TABLE IF NOT EXISTS voice_speakers (
+      source_key TEXT PRIMARY KEY NOT NULL,
+      voice_id   TEXT NOT NULL,
+      muted_at   INTEGER,
+      created_at INTEGER NOT NULL
+    );
+
+    -- Spoken replies: one claim per logical announcement, so a retry or a second producer call
+    -- can never be heard twice. Never holds the spoken words. handed_at is written before
+    -- a listener can receive audio; a claim with it set is never played again.
+    CREATE TABLE IF NOT EXISTS voice_announcements (
+      event_key  TEXT PRIMARY KEY NOT NULL,
+      claimed_at INTEGER NOT NULL,
+      handed_at  INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_voice_announcements_claimed ON voice_announcements(claimed_at);
 
     -- The Inspector's PROVENANCE ledger: one row per ISSUE per PR, not per comment.
     --

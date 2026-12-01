@@ -18,6 +18,7 @@ import {
   VoiceConfigPatchSchema, VoiceConfigSchema, VoiceIndicatorSelectionSchema, VoiceUiConfigPatchSchema,
 } from "@shared/voice.ts";
 import { SpeechVoiceSchema, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import type { SettingsChoice } from "@shared/settings-mcp.ts";
 import { ALL_SETTINGS_CONTROLS } from "@shared/settings-controls.ts";
 import { settingsCategory, settingsCategoryAvailable } from "@shared/settings-registry.ts";
@@ -155,6 +156,10 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
         if (patch.autoMuteDuringCalls === false) {
           throw new ProtectedSettingValue(controlMetadata("voice-auto-mute").destination);
         }
+        // Turning private announcements off lets titles be heard nearby: only the operator may.
+        if (patch.spokenReplies?.privateAnnouncements === false) {
+          throw new ProtectedSettingValue(controlMetadata("voice-spoken-replies").destination);
+        }
         return setVoiceConfig(patch);
       },
     }, [
@@ -172,6 +177,13 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
       field("voice", "cancelWindow.seconds", "voice-cancel-window", { label: "Voice cancel window in seconds" }),
       field("voice", "whenUnsure", "voice-when-unsure", { choices: choices(VOICE_WHEN_UNSURE) }),
       field("voice", "speech.playback", "voice-spoken-replies", { label: "Speak replies aloud" }),
+      ...([
+        ["inboxQuestions", "Announce inbox questions aloud"],
+        ["reports", "Announce reports aloud"],
+        ["privateAnnouncements", "Private inbox announcements"],
+      ] as const).map(([id, label]) => field("voice", `spokenReplies.${id}`, "voice-spoken-replies", {
+        label, available: () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG),
+      })),
       field("voice", "planFormsByVoice", "voice-plan-forms"),
       field("voice", "backend", "setup-checks", {
         label: "Voice recognition backend", choices: choices(VOICE_BACKEND_CHOICES),

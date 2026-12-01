@@ -136,8 +136,11 @@ for (const agent of ["claude", "codex"] as const) {
   });
 }
 
-for (const stalled of [false, true]) {
-  const behavior = stalled ? "times out before terminal spawn" : "admits an explicit input allowlist";
+for (const [mode, behavior, error] of [
+  ["allowed", "admits an explicit input allowlist", null],
+  ["stalled", "times out before terminal spawn", /Codex configuration probe timed out/],
+  ["rejected", "reports a config/read RPC rejection before terminal spawn", /scripted config read rejection/],
+] as const) {
   test(`Codex terminal subprocess probe ${behavior} and closes`, { timeout: 35_000 }, async (t) => {
     const probeDir = tempDir("codex-terminal-probe-");
     const bin = join(probeDir, "codex-probe");
@@ -151,7 +154,15 @@ const input = createInterface({ input: process.stdin });
 input.on("line", (line) => {
   const request = JSON.parse(line);
   record({ kind: "request", method: request.method, params: request.params });
-  if (${stalled} && request.method === "config/read") return;
+  if (request.method === "config/read") {
+    if (${mode === "stalled"}) return;
+    if (${mode === "rejected"}) {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0", id: request.id, error: { code: -32000, message: "scripted config read rejection" },
+      }) + "\n");
+      return;
+    }
+  }
   const result = request.method === "initialize" ? {} : { config: {
     developer_instructions: "Keep my instructions.",
     mcp_servers: { "mission-control": { enabled_tools: ["request_input", "request_plan_decisions"] } },
@@ -168,7 +179,7 @@ input.on("close", () => record({ kind: "stdin-closed" }));
     });
 
     const registry = new Registry();
-    const id = stalled ? "codex-probe-stalled" : "codex-probe-allowed";
+    const id = `codex-probe-${mode}`;
     registry.upsertTask(mkTask({ id, agent: "codex", repoRoot: repo() }));
     const launch = { cwd: "", args: [] as string[] };
     await new Dispatcher(registry, async () => {}, {
@@ -195,10 +206,11 @@ input.on("close", () => record({ kind: "stdin-closed" }));
     assert.throws(() => process.kill(start.pid, 0), { code: "ESRCH" });
 
     const task = registry.getTask(id)!;
-    if (stalled) {
+    if (error) {
       assert.equal(launch.cwd, "", "terminal was never spawned");
       assert.equal(task.status, "failed");
-      assert.match(task.error ?? "", /Could not check Codex's effective operator input tools: Codex configuration probe timed out/);
+      assert.match(task.error ?? "", /Could not check Codex's effective operator input tools:/);
+      assert.match(task.error ?? "", error);
     } else {
       assert.equal(realpathSync(launch.cwd), realpathSync(start.cwd));
       const value = launch.args.find(arg => arg.startsWith("developer_instructions="));
@@ -215,20 +227,23 @@ test("Codex terminal refuses effective filters that conflict with inbox routing"
   for (const [filter, reason] of [
     [{ enabled_tools: ["request_input"] }, /enabled_tools excludes request_plan_decisions/],
     [{ disabled_tools: ["request_input"] }, /disabled_tools disables request_input/],
+    [{ enabled_tools: ["request_input", "request_plan_decisions"], disabled_tools: ["request_plan_decisions"] }, /disabled_tools disables request_plan_decisions/],
     [{ enabled: false }, /enabled disables the server/],
   ] as const) {
     const registry = new Registry();
     const id = "codex-input-filter";
     registry.upsertTask(mkTask({ id, agent: "codex", repoRoot: repo() }));
+    let spawned = false;
     await new Dispatcher(registry, async () => {}, {
       resolveRuntime: () => "terminal",
       readCodexTerminalConfig: async (_bin, args) => {
         assert.ok(args.some(arg => arg.startsWith("mcp_servers.mission-control.command=")));
         return { config: { mcp_servers: { "mission-control": filter } } };
       },
-      spawn: async () => assert.fail("Codex must not start with a filtered input tool"),
+      spawn: async () => { spawned = true; throw new Error("unexpected terminal launch"); },
     }).dispatch(id);
     const task = registry.getTask(id)!;
+    assert.equal(spawned, false, "Codex must not start with a filtered input tool");
     assert.equal(task.status, "failed");
     assert.match(task.error ?? "", reason);
   }

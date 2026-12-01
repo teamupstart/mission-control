@@ -139,7 +139,7 @@ import {
   WORKFLOW_CAPTURE_REPAIR_LIMIT,
   WORKFLOW_MAPPING_RECOVERY_DELAYS,
   WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS,
-  WORKFLOW_GATE_DETAIL_KEY,
+  INSPECTOR_GATE_CANDIDATE_SQL,
   withInspectorGate,
   workflowInspectorGate,
   workflowInspectorGateNeedsFreshReview,
@@ -5591,15 +5591,7 @@ export class WorkflowStore {
     const rows = this.db.prepare(`
       SELECT id, binding_id, status, current_phase, gate_state_json FROM workflow_runs
       WHERE status IN (${statuses.map(() => "?").join(", ")})
-        AND CASE WHEN json_valid(gate_state_json) THEN
-          (json_type(gate_state_json, '$.prKey') IS NOT NULL
-            OR json_type(gate_state_json, '$.${WORKFLOW_GATE_DETAIL_KEY}.prKey') IS NOT NULL)
-          AND ($prKey IS NULL
-            OR json_extract(gate_state_json, '$.prKey') = $prKey
-            OR json_extract(gate_state_json, '$.${WORKFLOW_GATE_DETAIL_KEY}.prKey') = $prKey
-            OR json_type(gate_state_json, '$.prKey') = 'null'
-            OR json_type(gate_state_json, '$.${WORKFLOW_GATE_DETAIL_KEY}.prKey') = 'null')
-        END
+        AND ${INSPECTOR_GATE_CANDIDATE_SQL}
       ORDER BY updated_at DESC`).all({ $prKey: prKey ?? null }, ...statuses);
     return rows.flatMap(row => {
       try {

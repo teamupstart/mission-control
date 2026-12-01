@@ -13,10 +13,12 @@ import { tempDir } from "../../test/temp-root.mjs";
 
 const PATH_LINE = 'export PATH="$HOME/.local/bin:$PATH"';
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const stagedVersion = (JSON.parse(readFileSync(join(repoRoot, "dist", "mod", "mission-control", ".claude-plugin", "plugin.json"), "utf8")) as { version: string }).version;
+// Read when a test starts, not when the file is imported: a bare `playwright test --list` loads every spec
+// without a build, and `dist/mod` only exists after one.
+const builtModVersion = (): string => (JSON.parse(readFileSync(join(repoRoot, "dist", "mod", "mission-control", ".claude-plugin", "plugin.json"), "utf8")) as { version: string }).version;
 
 const scratch = tempDir("mission-e2e-headless-setup-");
-const claude = createFakeClaude({ stagedVersion });
+const claude = createFakeClaude();
 
 // A packaged app, only as far as the `mctl` command needs one: a bundle path and a script inside it.
 const bundle = join(scratch, "Applications", "Mission Control.app");
@@ -52,7 +54,7 @@ test.use({
 });
 
 test.beforeEach(() => {
-  claude.update({ plugins: [], marketplaces: [], failures: {} });
+  claude.update({ plugins: [], marketplaces: [], failures: {}, stagedVersion: builtModVersion() });
 });
 
 const menu = (page: Page): Locator => page.getByRole("region", { name: "mctl setup" });

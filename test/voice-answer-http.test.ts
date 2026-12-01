@@ -119,10 +119,13 @@ test("a reload after a backward clock adjustment restores focus and rejects olde
 });
 
 test("restarting voice after a backward clock change preserves the connected dashboard’s timestamps", async t => {
-  const now = Date.now();
-  t.mock.timers.enable({ apis: ["Date"], now });
+  // Both clocks are pinned to the same instant. Reading `Date.now()` and `performance.now()`
+  // separately left them a few milliseconds apart on a loaded runner, and the server refuses a
+  // focus stamp more than 2ms ahead of its own clock, so the first report was a flaky 409.
   const mono = performance.now();
   t.mock.method(performance, "now", () => mono);
+  const now = Math.floor(performance.timeOrigin + mono);
+  t.mock.timers.enable({ apis: ["Date"], now });
   const q = question();
   const windows = registry.voiceRouter!.openCards;
   t.after(windows.connect("surviving"));

@@ -37,13 +37,53 @@ test("a blocked entry script leaves actionable HTML instead of an empty root", a
   expect(await page.evaluate(startupHintShown)).toBe(true);
 });
 
+// When the hint painted and when the app replaced the placeholder, on the page's own clock.
+function recordStartupTimeline() {
+  const timeline = { hintAt: null as number | null, mountedAt: null as number | null };
+  (window as { startupTimeline?: typeof timeline }).startupTimeline = timeline;
+  addEventListener("animationstart", (event) => {
+    if (event.animationName === "startup-pending-reveal") timeline.hintAt ??= performance.now();
+  }, true);
+  new MutationObserver((_records, observer) => {
+    if (timeline.mountedAt !== null || !document.getElementById("root")) return;
+    if (document.querySelector(".startup-pending")) return;
+    timeline.mountedAt = performance.now();
+    observer.disconnect();
+  }).observe(document, { childList: true, subtree: true });
+}
+const STARTUP_REVEAL_DELAY_MS = 2_000;
+
 test("a healthy load never paints the troubleshooting hint", async ({ page, daemon }) => {
-  await page.addInitScript(recordStartupHint);
+  await page.addInitScript(recordStartupTimeline);
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
   // Past the reveal delay: had the placeholder survived this long, the animation would have started.
-  await page.waitForFunction(() => performance.now() > 2_500);
-  expect(await page.evaluate(startupHintShown)).toBe(false);
+  await page.waitForFunction((delay) => performance.now() > delay + 500, STARTUP_REVEAL_DELAY_MS);
+  const { hintAt, mountedAt } = await page.evaluate(() =>
+    (window as { startupTimeline?: { hintAt: number | null; mountedAt: number | null } }).startupTimeline!);
+  expect(mountedAt).not.toBeNull();
+  // The hint belongs to a start that is genuinely taking long. A loaded CI runner can take
+  // longer than the delay to mount, and then the hint is right to show, but only until the
+  // app replaces it. Mounted inside the delay, it must never have painted at all.
+  if (mountedAt! < STARTUP_REVEAL_DELAY_MS) expect(hintAt).toBeNull();
+  else if (hintAt !== null) expect(hintAt).toBeLessThanOrEqual(mountedAt!);
+  await expect(page.getByRole("heading", { name: "Loading Mission Control" })).toHaveCount(0);
+});
+
+test("a slow but healthy start shows the hint only until the app replaces it", async ({ page, daemon }) => {
+  await page.addInitScript(recordStartupTimeline);
+  // Held past the reveal delay, the way a loaded machine can hold the bundle.
+  await page.route("**/assets/app-*.js", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, STARTUP_REVEAL_DELAY_MS + 1_000));
+    await route.continue();
+  });
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
+  const { hintAt, mountedAt } = await page.evaluate(() =>
+    (window as { startupTimeline?: { hintAt: number | null; mountedAt: number | null } }).startupTimeline!);
+  expect(hintAt).not.toBeNull();
+  expect(mountedAt).not.toBeNull();
+  expect(hintAt!).toBeLessThanOrEqual(mountedAt!);
   await expect(page.getByRole("heading", { name: "Loading Mission Control" })).toHaveCount(0);
 });
 

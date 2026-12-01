@@ -10,11 +10,11 @@ Estimate 1,700 to 3,300 gross non-test lines across all layers, assuming reuse o
 
 ## Direct merge dependencies
 
-Planning PR → Phase 1 → Phase 2 → Phase 3. Each implementation task also depends directly on this planning session. No implementation phases run concurrently. All work is in mission-control. Phase 2 consumes a real persisted end obligation and history identity. Phase 3 consumes its verified recovery artifact. Splitting those boundaries lets reviewers test identity and replay independently before permitting destruction.
+Planning PR → Phase 1 → Phase 2 → Phase 3. Each implementation task also depends directly on this planning session. No implementation phases run concurrently. All work is in mission-control. Production enrollment of checkout-owning episodes stays closed until Phase 3 proves a real supported configuration. Phase 1 and Phase 2 may use isolated test enrollment; episodes without owned checkouts remain independently eligible. Phase 2 consumes a real persisted end obligation plus same-generation verified shutdown and reconciled launch finality and history identity. Phase 3 consumes its verified recovery artifact. Splitting those boundaries lets reviewers test identity and replay independently before permitting destruction.
 
 ## Ownership and verification
 
-Phase 1 owns the operator controls, enrollment, crash/launch arbitration, delivery settlement and post-eviction PR attribution. Phase 2 owns recovery capture, restoration, expiry, setting and scratch cleanup. Phase 3 owns provider claims, release accounting, native and disposable write exclusion, interrupted removal, and end-to-end tenant reuse. Each phase owns its migrations, flag behavior, documentation and focused tests. Final proof combines a reopened dependency, an independent restore and a safely reused or explicitly held checkout. The root’s Rollout and proof section is the full acceptance matrix.
+Phase 1 owns the operator controls, enrollment, crash/launch arbitration, delivery settlement and post-eviction PR attribution. Phase 2 owns recovery capture, restoration, expiry, setting and scratch cleanup. Phase 3 owns provider claims, release accounting, native and disposable write exclusion, interrupted removal, and end-to-end tenant reuse. Each phase owns its migrations, flag behavior, documentation and focused tests. Phase 3 owns the admission probe for the dedicated-volume, guest-isolated Linux native pool. Its positive restore and reassignment demonstration is a release prerequisite. Final proof combines a reopened dependency, an independent restore and a safely reused or explicitly held checkout. The root’s Rollout and proof section is the full acceptance matrix.
 
 ## Audit
 

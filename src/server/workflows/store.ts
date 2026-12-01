@@ -12001,6 +12001,15 @@ export class WorkflowStore {
       }
       if (didDelete) deleted.push(runId);
     }
+    // Once per pass, after the last deletion. No other work interleaves: the loop above and
+    // this sweep run in one synchronous stretch, so nothing observes the orphans in between.
+    if (deleted.length > 0) {
+      try {
+        transaction(this.db, () => this.deleteOrphanedReservedStagingInTransaction());
+      } catch (error) {
+        diagnose(error);
+      }
+    }
     return {
       compactedRunIds: compacted,
       deletedRunIds: deleted,
@@ -12060,6 +12069,17 @@ export class WorkflowStore {
       `DELETE FROM workflow_evidence_reservations
         WHERE submission_id IN (SELECT id FROM workflow_submissions WHERE run_id = ?)`,
     ).run(runId);
+  }
+
+  /**
+   * Drop reserved staging rows that no surviving submission references any more.
+   *
+   * Table-wide rather than per run, so callers that delete many runs run it once after the
+   * last one instead of once per run. Run per run, a retention pass of 100 runs repeated two
+   * full sweeps of both staging tables 100 times inside synchronous transactions on the
+   * daemon's event loop.
+   */
+  private deleteOrphanedReservedStagingInTransaction(): void {
     this.db.prepare(
       `DELETE FROM workflow_evidence_staging
         WHERE state = 'reserved'
@@ -12778,6 +12798,7 @@ export class WorkflowStore {
         this.db.prepare(`DELETE FROM workflow_submissions WHERE run_id = ?`).run(runId);
         this.db.prepare(`DELETE FROM workflow_runs WHERE id = ?`).run(runId);
       }
+      if (runIds.length > 0) this.deleteOrphanedReservedStagingInTransaction();
       // Claims go before their bindings, in the same dependency order as everything above.
       // Left behind, a claim would point at a binding that no longer exists and the next
       // retry of the same external result would resolve to nothing it could open.

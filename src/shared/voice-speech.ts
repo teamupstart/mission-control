@@ -19,7 +19,7 @@ export const SpeechHelloSchema = z.object({
 type Entry = { id: string; name: string; detail: string };
 export interface VoiceSpeechCatalog { neural: Entry[]; system: Entry[] }
 export interface VoiceSpeechJob {
-  id: string; purpose: "ask" | "audition"; text: string; voice: VoiceSpeechVoice | null; cardId: string | null;
+  id: string; purpose: "ask" | "audition" | "announcement"; text: string; voice: VoiceSpeechVoice | null; cardId: string | null;
   state: "preparing" | "ready" | "speaking" | "stopping" | "finished" | "stopped" | "failed" | "timed-out";
   durationMs: number | null; holder: string | null;
 }

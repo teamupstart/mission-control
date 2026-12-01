@@ -97,11 +97,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/shaping/sign-in/callback, which answer 404 with task-shaping off.
   // GET /api/ui/config's default body gains `callSignCardStyle: "subtitle"` (no new route).
   // Inspector review recovery adds GET and POST /api/inspector/review-allowance.
+  // GET /api/ui/config's default body gains `idleBandHidden: false` (no new route).
   // Headless setup adds GET /api/headless/setup and POST /api/headless/setup/{shim,step,run}, which answer 404 with `headless-mode` off.
+  // Spoken replies gates GET /api/voice/speakers and PUT /api/voice/speakers/mute.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 509);
+  assert.equal(others.length, 511);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "1a07d5dcc41b28ed362aa45458959c24a3725390f00b24c064f6903368a09325");
+    "e5574e40586d7ba58311cb9625df5e7ef9ab34562bc71b8356824662ee4eb7ea");
 });
 
 function sourceFiles(dir: string): string[] {

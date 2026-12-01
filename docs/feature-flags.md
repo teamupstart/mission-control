@@ -5,7 +5,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Bug Fix Inspector](residents.md#built-in-residents),
 [Resident active hours](residents.md#active-hours),
 [Automatic PR branch updates](inspector-and-shipping.md#automatic-pr-branch-updates-preview),
-**Headless mode** (`headless-mode`), **Headless mode pane extras** (`headless-pane-extras`), **Hibernate tasks** (below), [Task shaping](task-shaping.md),
+**Headless mode** (`headless-mode`), **Hibernate tasks** (below), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Session control requests](sessions.md#when-a-session-asks-for-control),
 [Fold the drawer's Profiles](residents.md#the-residents-drawer),
@@ -19,7 +19,8 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Stalled section in Idle](attention-and-alerts.md#stuck-rows) (`idle-stalled`),
 [Voice addressing](voice.md) (`voice`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
-[Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
+[Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`),
+[Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`),
 [Markdown questions](sessions.md#markdown-questions-preview) (`markdown-questions`) and
 [Copy button on code blocks](ui.md#copy-button-on-code-blocks-preview) (`code-block-copy`) as previews.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
@@ -86,13 +87,14 @@ until chosen. [Setup and doctor](headless-mode.md) enable the flag, install the 
 problems. `mctl setup --off` disables the flag without uninstalling the mod. With it off, every
 `/dispatch/*` route answers 404 and the `home-dispatch-v1` health capability is absent.
 
-**Headless mode pane extras** (`headless-pane-extras`) adds the Workflows and Residents tabs and chat
-with a worker to the [Mission Control pane](headless-mode.md#the-mission-control-pane) in a Claude
-Code session. It ships off until chosen and does nothing while Headless mode is off. The daemon gates
-the residents, transcript, transcript stream and send routes on it (404 `{ feature: "headless-pane-extras" }` while off) and
-lists `home-dispatch-pane-extras-v1` in `GET /api/health` only while it is on. Turning it off mid-session
-closes any open chat, keeps what was typed, and returns the pane to Needs you. `test/home-dispatch-routes.test.ts`
-covers the gate and `e2e/specs/headless-pane-extras-flag.spec.ts` the live toggle.
+`headless-mode` is the only flag for everything headless. The Workflows and Residents tabs and chat
+in the [Mission Control pane](headless-mode.md#the-mission-control-pane) are part of it: the residents,
+transcript, transcript stream and send routes answer, and `home-dispatch-pane-extras-v1` is listed in
+`GET /api/health`, exactly while Headless mode is on. The earlier `headless-pane-extras` preview is
+retired: its id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is ignored and dropped on the
+next flag write, and Settings no longer lists it. `test/home-dispatch-routes.test.ts` fails if a
+dispatch route answers with the flag off, and `e2e/specs/headless-mode-extras.spec.ts` covers the
+live toggle.
 
 **Hibernate tasks** adds [Hibernate](sessions.md#hibernate-a-task-and-resume-it-later) to a
 task session's pause menu. Turning it off hides Hibernate. Tasks already hibernated stay in the

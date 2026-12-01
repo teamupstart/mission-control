@@ -15,6 +15,7 @@ import { ASYNC_INPUT_FLAG, decideWaitMode, FILED_PLAN_DECISIONS_FLAG } from "@sh
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
+import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
@@ -339,7 +340,7 @@ import {
 } from "@shared/protocol.ts";
 import { advertisedDaemonCapabilities } from "@shared/daemon-protocol.ts";
 import {
-  HEADLESS_MODE_FLAG_ID, HEADLESS_PANE_EXTRAS_FLAG_ID, SESSION_AWAITING_FLAG_ID, MCP_SCHEDULES_FLAG_ID, IDLE_STALLED_FLAG_ID,
+  HEADLESS_MODE_FLAG_ID, SESSION_AWAITING_FLAG_ID, MCP_SCHEDULES_FLAG_ID, IDLE_STALLED_FLAG_ID,
   BACKGROUND_REASONING_EFFORT_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
@@ -1999,7 +2000,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       service: "mission-control",
       version: SERVICE_VERSION,
       pid: process.pid,
-      capabilities: advertisedDaemonCapabilities({ headlessMode: featureEnabled(HEADLESS_MODE_FLAG_ID), paneExtras: featureEnabled(HEADLESS_PANE_EXTRAS_FLAG_ID) }),
+      capabilities: advertisedDaemonCapabilities({ headlessMode: featureEnabled(HEADLESS_MODE_FLAG_ID) }),
     }),
   );
 
@@ -2373,7 +2374,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       : undefined,
   });
 
-  app.get("/api/sessions", (c) => c.json(registry.snapshot().sessions));
+  app.get("/api/sessions", (c) => c.json(registry.sessionList()));
 
   // --- Pausing sessions: one session, Pause all, and the priority session ---
   registerPauseRoutes(app, pauses);
@@ -7900,7 +7901,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       queue,
       episodeKey: resolvedSessionIntent(registry.getGoal(session.id))?.episodeKey ?? null,
       humanOwnsSession:
-        reportBucket(session, registry.snapshot().sessions) === "needs-you"
+        reportBucket(session, registry.sessionList()) === "needs-you"
         || Boolean(session.note && noteAwaitsYou(session.note.disposition)),
       workflowOwnsSession: activeWorkflowOwnsSession(runs),
       workflowEvidenceEligible: manager.agentEvidenceBinding(session.id) !== null,
@@ -8021,12 +8022,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // --- Foreman config + status (localhost only) ---
   const applyForemanSettings: SettingsOwners["foreman"] = patch => {
+    const before = getForemanConfig();
     const config = setForemanConfig(patch);
     // Stacked pull requests: every cached stack standing says whether Foreman will send its
     // prompt, so a change to Foreman's switches has to reach them now rather than at the next
     // Inspector sweep - or Foreman reads "pending" on a session it may no longer drive, and the
     // merge queue hides the manual send it now needs.
-    registry.refreshInspections();
+    if (before.enabled !== config.enabled || before.mode !== config.mode
+      || !isDeepStrictEqual(before.repoAllowlist, config.repoAllowlist)) registry.refreshInspections();
     if (config.enabled) workflowManager()?.reconcileDispatchedTaskWorkflows();
     return config;
   };
@@ -8237,7 +8240,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       planStorage: cfg.planStorage,
       grillFirstKinds: cfg.grillFirstKinds,
       skills: catalog.skills.map((s) => ({ ...s, enabled: skillEnabled(cfg, s.id) })),
-      pending: pendingReloads(registry.snapshot().sessions, getSkillsAcks(), cfg),
+      pending: pendingReloads(registry.sessionList(), getSkillsAcks(), cfg),
       // Catalog problems plus a fresh look at the DISK. The drift check is what keeps a
       // failed STARTUP reconcile from being invisible: its problems had no PUT to answer,
       // so they went to a console nobody reads, and every toggle would render on while
@@ -8298,7 +8301,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // this, flipping live -> dry-run leaves every card claiming the last review was
     // posted publicly, and flipping enabled -> off freezes the chips in whatever mode
     // was in force, indefinitely. This chip's whole job is that distinction.
-    registry.refreshInspections();
     registry.inspectorConfigChanged();
     // The rail dots and gear read Inspector enabled+mode off the live channel, so a write
     // that could move either has to push the new tuple (dropped downstream if unchanged).
@@ -8521,10 +8523,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return { ...config, models, runners, ...(config.efforts && { efforts }) };
   };
   const applyLlmSettings: SettingsOwners["llm"] = patch => {
+    const previousRunner = getLlmConfig().runner;
     const config = visibleLlmConfig(setLlmConfig(patch));
     // Personas without a provider override follow this setting. Refresh their top-level SSE
     // projections in the same mutation so the editor never advertises a stale effective model.
-    if ("runner" in patch) personas?.refreshExecution();
+    if (previousRunner !== config.runner) personas?.refreshExecution();
     return config;
   };
   app.get("/api/llm/config", (c) => c.json(visibleLlmConfig(getLlmConfig())));
@@ -8562,10 +8565,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // it is the same ledger: a PR's merge block lives on the row that says we opened it.
   // Only the config is separate, and it is separate because the grant is.
   const applyShippingSettings: SettingsOwners["shipping"] = patch => {
+    const before = getShippingConfig();
     const next = setShippingConfig(patch);
     // The Stacked pull requests default decides which readiness stamps still stand, so a
     // dependent that would now wait for merge stops reading as ready at once.
-    tasks.reconcileStackReadiness();
+    if (before.stacking !== next.stacking || before.maxStackDepth !== next.maxStackDepth) tasks.reconcileStackReadiness();
     // YOLO's armed state is an amber dot; a toggle here has to reach the rail and gear.
     publishSettingsStatus(registry);
     return next;
@@ -9540,6 +9544,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Voice addressing, behind its preview flag. See docs/voice.md.
   const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1;
   registerVoiceRoutes(app);
+  registerSpeakerRoutes(app, registry);
   const voiceResumes = new Map<string, {
     active: Set<() => boolean>;
     result: Promise<Awaited<ReturnType<typeof hibernation.resume>> | null>;

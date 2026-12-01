@@ -105,6 +105,7 @@ const uiFields = [
     patch: (config, value) => ({ lineDensity: value, lineHidden: config.lineHidden }),
   }),
   uiField("lineHidden", "line-density", { label: "Hide the Line" }),
+  uiField("idleBandHidden", "headless-idle-band", { label: "Hide the idle Mission Control row" }),
   uiField("groupBoardByRepo", "board-grouping"),
   uiField("boardSidebarAllSessions", "board-sidebar"),
   uiField("residentPlacement", "resident-placement", { choices: choices(ResidentPlacementSchema.options) }),

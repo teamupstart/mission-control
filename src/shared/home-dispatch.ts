@@ -56,12 +56,30 @@ export const HomeSessionRegistrationSchema = z.object({
 });
 export type HomeSessionRegistration = z.infer<typeof HomeSessionRegistrationSchema>;
 
+/**
+ * What is in flight across the whole of Mission Control, whoever started it. The home-scoped
+ * fields of the inbox answer only for the caller's own tasks; this block counts every task with
+ * the same state rules (`inboxStateFor`) and takes the slots from Foreman's own count, so it
+ * agrees with the Electron app. Optional so an older daemon's answer still parses.
+ */
+export const HomeDispatchGlobalSchema = z.object({
+  running: Count,
+  waiting: Count,
+  blocked: Count,
+  queued: Count,
+  ready: Count,
+  slots: z.object({ used: Count, ceiling: Count }),
+});
+export type HomeDispatchGlobal = z.infer<typeof HomeDispatchGlobalSchema>;
+
 export const HomeSessionRegistrationAnswerSchema = z.object({
   sessionId: Text,
   repoRoot: z.string().nullable(),
   created: z.boolean(),
   offerLauncher: z.boolean(),
   counts: z.object({ running: Count, waiting: Count }),
+  /** Mission Control's global counts, which the one-line banner words (7.21). Optional so an older daemon's answer still parses. */
+  global: HomeDispatchGlobalSchema.optional(),
   daemonVersion: Text,
   minModApi: Count,
   dashboardUrl: z.string(),
@@ -140,7 +158,18 @@ export const HomeDispatchInboxItemSchema = z.object({
   callSign: z.string().optional(),
   kind: z.enum(TASK_KINDS),
   state: InboxStateSchema,
-  origin: z.enum(["home-session", "mctl", "resident"]),
+  /** What started the task. `dashboard` covers the dashboard and the Electron app (no home origin recorded). */
+  origin: z.enum(["home-session", "mctl", "resident", "dashboard"]),
+  /**
+   * The repository the item belongs to (spec 7.7). `repoRoot` is the task's primary repository, or the
+   * repository its question was asked in; null for work with no repository. `repoName` is its short
+   * name (the last path segment). `inThisRepo` is computed by the daemon relative to the calling
+   * session's repository, so the rule for "this repo" lives in one place and the pane never recomputes
+   * it. Optional so an older daemon's answer still parses.
+   */
+  repoRoot: z.string().nullable().optional(),
+  repoName: z.string().nullable().optional(),
+  inThisRepo: z.boolean().optional(),
   changedAt: z.number(),
   queuePosition: Count.optional(),
   elapsedMs: z.number().nonnegative().optional(),
@@ -191,22 +220,6 @@ export const HomeDispatchInboxItemSchema = z.object({
 });
 export type HomeDispatchInboxItem = z.infer<typeof HomeDispatchInboxItemSchema>;
 
-/**
- * What is in flight across the whole of Mission Control, whoever started it. The home-scoped
- * fields of the inbox answer only for the caller's own tasks; this block counts every task with
- * the same state rules (`inboxStateFor`) and takes the slots from Foreman's own count, so it
- * agrees with the Electron app. Optional so an older daemon's answer still parses.
- */
-export const HomeDispatchGlobalSchema = z.object({
-  running: Count,
-  waiting: Count,
-  blocked: Count,
-  queued: Count,
-  ready: Count,
-  slots: z.object({ used: Count, ceiling: Count }),
-});
-export type HomeDispatchGlobal = z.infer<typeof HomeDispatchGlobalSchema>;
-
 export const HomeDispatchInboxSchema = z.object({
   items: z.array(HomeDispatchInboxItemSchema),
   needsYou: z.array(Text),
@@ -214,6 +227,8 @@ export const HomeDispatchInboxSchema = z.object({
   slots: z.object({ used: Count, ceiling: Count }),
   dashboardOnly: Count,
   global: HomeDispatchGlobalSchema.optional(),
+  /** The person's own settings the mod follows, sent with the inbox it already polls. Optional so an older daemon's answer still parses. */
+  prefs: z.object({ idleBandHidden: z.boolean() }).optional(),
 });
 export type HomeDispatchInbox = z.infer<typeof HomeDispatchInboxSchema>;
 
@@ -341,6 +356,11 @@ export const HomeDispatchResidentSchema = z.object({
   name: z.string(),
   builtIn: z.boolean(),
   repos: Count,
+  /** The resident's primary repository and its short name; null for one with no repository (7.24). */
+  repoRoot: z.string().nullable().optional(),
+  repoName: z.string().nullable().optional(),
+  /** The daemon's answer to "is this the calling session's repository", the same rule the inbox uses (7.7). */
+  inThisRepo: z.boolean().optional(),
   loopState: z.enum(RESIDENT_LOOP_STATE_VALUES),
   needsYou: z.boolean(),
   iteration: Count,

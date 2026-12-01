@@ -21,7 +21,7 @@ const { HOME_DISPATCH_ROUTES } = await import("../src/shared/home-dispatch.ts");
 const { DAEMON_PROTOCOL_CAPABILITIES } = await import("../src/shared/daemon-protocol.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
-beforeEach(() => { setFlag(false); setExtras(false); });
+beforeEach(() => setFlag(false));
 
 const registry = new Registry();
 const app = buildApp({
@@ -34,11 +34,7 @@ function setFlag(enabled: boolean) {
   const result = flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled });
   assert.equal(result.ok, true);
 }
-function setExtras(enabled: boolean) {
-  const result = flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-pane-extras", enabled });
-  assert.equal(result.ok, true);
-}
-/** The residents, transcript and send routes: owned by the pane extras preview as well as headless mode. */
+/** The residents, transcript and send routes: part of headless mode, with no flag of their own. */
 const EXTRAS_PATHS = [
   "/dispatch/residents",
   "/dispatch/residents/:runId/:action",
@@ -86,7 +82,6 @@ const FILLED = new Set([
 
 test("flag on: every unfilled route is 501 with a token, 401 without one and 403 off loopback", async () => {
   setFlag(true);
-  setExtras(true);
   for (const route of HOME_DISPATCH_ROUTES) {
     const res = await call(route, authed);
     if (FILLED.has(route.path)) {
@@ -111,26 +106,42 @@ test("a flag change takes effect on the next request, in both directions, with n
   assert.equal((await call(route, authed)).status, 404);
 });
 
-test("the pane extras routes need their own preview: with headless mode alone they answer 404 naming it, and the capability follows", async () => {
-  setFlag(true);
-  const capabilities = async () => ((await (await app.request("/api/health", { headers: loopback })).json()) as { capabilities: string[] }).capabilities;
-  assert.ok(!(await capabilities()).includes(DAEMON_PROTOCOL_CAPABILITIES.homeDispatchPaneExtras));
-  for (const route of HOME_DISPATCH_ROUTES.filter((r) => EXTRAS_ROUTES.has(r.path))) {
-    const res = await call(route, authed);
-    assert.equal(res.status, 404, `${route.method} ${route.path}`);
-    assert.deepEqual(await res.json(), { error: "This feature is disabled.", feature: "headless-pane-extras" });
-  }
-  // The rest of the group is unaffected.
-  assert.notEqual((await call({ method: "GET", path: "/dispatch/inbox" }, authed)).status, 404);
 
-  setExtras(true);
+test("the pane extras routes and their capability follow headless mode alone", async () => {
+  const capabilities = async () => ((await (await app.request("/api/health", { headers: loopback })).json()) as { capabilities: string[] }).capabilities;
+  const extras = HOME_DISPATCH_ROUTES.filter((r) => EXTRAS_ROUTES.has(r.path));
+  assert.equal(extras.length, EXTRAS_PATHS.length);
+
+  setFlag(true);
   assert.ok((await capabilities()).includes(DAEMON_PROTOCOL_CAPABILITIES.homeDispatchPaneExtras));
-  for (const route of HOME_DISPATCH_ROUTES.filter((r) => EXTRAS_ROUTES.has(r.path))) {
-    assert.notEqual((await call(route, authed)).status, 404, `${route.method} ${route.path} opens with the preview`);
+  for (const route of extras) {
+    assert.notEqual((await call(route, authed)).status, 404, route.method + " " + route.path + " opens with headless mode alone");
   }
-  // The extras never open the group by themselves: with headless mode off everything is 404 and the capability is gone.
+
   setFlag(false);
   assert.ok(!(await capabilities()).includes(DAEMON_PROTOCOL_CAPABILITIES.homeDispatchPaneExtras));
-  assert.equal((await call({ method: "GET", path: "/dispatch/residents" }, authed)).status, 404);
-  assert.deepEqual(await (await call({ method: "GET", path: "/dispatch/residents" }, authed)).json(), { error: "This feature is disabled.", feature: "headless-mode" });
+  for (const route of extras) {
+    const res = await call(route, authed);
+    assert.equal(res.status, 404, route.method + " " + route.path);
+    assert.deepEqual(await res.json(), { error: "This feature is disabled.", feature: "headless-mode" });
+  }
+});
+
+test("nothing headless is reachable with the flag off, and headless-mode is the only headless flag", async () => {
+  // Read the app's own route table, not the declared one, so a route added without a table entry is still caught.
+  const registered = app.routes.filter((route) => route.path.startsWith("/dispatch") && route.method !== "ALL");
+  assert.ok(registered.length >= HOME_DISPATCH_ROUTES.length);
+  const registryModule = await import("../src/shared/feature-flag-registry.ts");
+  const headlessIds = registryModule.FEATURE_FLAGS.map((f) => f.id).filter((id) => /headless|dispatch/.test(id));
+  assert.deepEqual(headlessIds, ["headless-mode"]);
+  for (const route of registered) {
+    for (const headers of [authed, loopback]) {
+      const res = await call(route, headers);
+      assert.equal(res.status, 404, route.method + " " + route.path);
+      assert.deepEqual(await res.json(), { error: "This feature is disabled.", feature: "headless-mode" });
+    }
+  }
+  const unregistered = await app.request("/dispatch/never-added", { headers: authed });
+  assert.equal(unregistered.status, 404);
+  assert.deepEqual(await unregistered.json(), { error: "This feature is disabled.", feature: "headless-mode" });
 });

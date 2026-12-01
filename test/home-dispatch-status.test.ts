@@ -58,7 +58,7 @@ test("statusLine words the compact string once, hiding empty extras and keeping 
   assert.equal(statusLines(sample).at(-1), "  slots    4/20");
 });
 
-test("the inbox carries a global block over every task, while the home-scoped fields stay home-scoped", async () => {
+test("the inbox lists every task, and its global block and counts come from that one list", async () => {
   const dir = join(home, "repo");
   mkdirSync(dir, { recursive: true });
   execFileSync("git", ["init", "-q", dir]);
@@ -81,13 +81,17 @@ test("the inbox carries a global block over every task, while the home-scoped fi
   const res = await app.request(`/dispatch/inbox?session=home-1&repo=${encodeURIComponent(repo)}`, { headers });
   assert.equal(res.status, 200, await res.clone().text());
   const inbox = HomeDispatchInboxSchema.parse(await res.json());
-  assert.deepEqual(inbox.items.map((i) => i.taskId), ["mine"], "home-scoped items are unchanged");
-  assert.equal(inbox.counts.running, 1, "home-scoped counts are unchanged");
+  assert.deepEqual(inbox.items.map((i) => i.taskId).sort(), ["dash-done", "dash-q", "dash-run", "dash-run-2", "mine"], "every origin is listed");
+  assert.deepEqual(inbox.items.filter((i) => i.inThisRepo).map((i) => i.taskId), ["mine"], "only the session's own is this repository's");
+  assert.equal(inbox.counts.running, 3, "the counts are the global counts");
   assert.deepEqual(inbox.global, {
     running: 3, waiting: 0, blocked: 0, queued: 1, ready: 1, slots: inbox.slots,
   });
+  for (const state of ["running", "waiting", "blocked", "queued", "ready"] as const) {
+    assert.equal(inbox.global?.[state], inbox.counts[state], state);
+  }
 
-  // Every caller of the route gets the same global block, whatever it is scoped to.
+  // Every caller of the route gets the same global block, whatever it names.
   const cli = HomeDispatchInboxSchema.parse(await (await app.request("/dispatch/inbox?repo=*", { headers: cliHeaders })).json());
   assert.deepEqual(cli.global, inbox.global);
   assert.ok(HomeDispatchGlobalSchema.safeParse(cli.global).success);

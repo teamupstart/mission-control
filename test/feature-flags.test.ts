@@ -63,6 +63,21 @@ test("an opt-in preview stays off under Enable all until its own choice turns it
   assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: true, overrides: { "opt-in-one": true } }, optIn), true);
   assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: true, overrides: { "opt-in-one": false } }, optIn), false);
 });
+test("headless-pane-extras is retired: headless-mode is the only headless flag, and a stored choice is ignored without error", () => {
+  assert.ok((registry.RETIRED_FEATURE_FLAG_IDS as readonly string[]).includes("headless-pane-extras"));
+  assert.deepEqual(registry.FEATURE_FLAGS.map((flag) => flag.id).filter((id) => id.startsWith("headless")), ["headless-mode"]);
+  // An operator who had it on or off: headless mode resolves on its own, and the old id enables nothing.
+  for (const stored of [true, false]) {
+    const config = { enableAll: false, overrides: { "headless-mode": true, "headless-pane-extras": stored } };
+    assert.equal(resolveFeatureFlag("headless-mode", config), true);
+    assert.equal(resolveFeatureFlag("headless-pane-extras", config), false);
+    const write = applyFeatureFlagIntent(config, { kind: "flag", id: "headless-mode", enabled: true });
+    assert.equal(write.ok, true);
+    if (write.ok) assert.equal(Object.hasOwn(write.config.overrides, "headless-pane-extras"), false, "the next write drops it");
+  }
+  // The retired id is no longer a known flag, so it cannot be written again.
+  assert.equal(applyFeatureFlagIntent({ enableAll: false, overrides: {} }, { kind: "flag", id: "headless-pane-extras", enabled: true }).ok, false);
+});
 test("Local Inspector upgrade: every stored choice under the old id is dropped and the new id is opt-in", () => {
   const id = registry.LOCAL_INSPECTOR_FLAG_ID;
   assert.equal(id, "local-inspector-opt-in");
@@ -95,7 +110,7 @@ test("schemas bound keys and entries while accepting future ids", () => {
 });
 test("shipped registry is data-only, well formed, and disjoint from append-only tombstones", () => {
   assert.deepEqual(Object.keys(registry).sort(), [
-    "AGENT_ENVIRONMENT_FLAG", "BACKGROUND_REASONING_EFFORT_FLAG_ID", "BUG_FIX_INSPECTOR_FLAG_ID", "CODE_BLOCK_COPY_FLAG_ID", "FEATURE_FLAGS", "HEADLESS_MODE_FLAG_ID", "HEADLESS_PANE_EXTRAS_FLAG_ID", "IDLE_RAIL_SECTION_COUNTS_FLAG_ID", "IDLE_STALLED_FLAG_ID", "INBOX_SPLIT_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "MACOS_TERMINAL_FLAG_ID", "MARKDOWN_QUESTIONS_FLAG_ID", "MCP_SCHEDULES_FLAG_ID", "NATIVE_LEASE_AUTO_RETURN_FLAG_ID", "ORPHANED_WORKTREE_RECLAIM_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "PINNED_PLAN_CHANGE_FLAG_ID", "RESIDENT_CARD_NAMES_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SESSION_AWAITING_FLAG_ID",
+    "AGENT_ENVIRONMENT_FLAG", "BACKGROUND_REASONING_EFFORT_FLAG_ID", "BUG_FIX_INSPECTOR_FLAG_ID", "CODE_BLOCK_COPY_FLAG_ID", "FEATURE_FLAGS", "HEADLESS_MODE_FLAG_ID", "IDLE_RAIL_SECTION_COUNTS_FLAG_ID", "IDLE_STALLED_FLAG_ID", "INBOX_SPLIT_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "MACOS_TERMINAL_FLAG_ID", "MARKDOWN_QUESTIONS_FLAG_ID", "MCP_SCHEDULES_FLAG_ID", "NATIVE_LEASE_AUTO_RETURN_FLAG_ID", "ORPHANED_WORKTREE_RECLAIM_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "PINNED_PLAN_CHANGE_FLAG_ID", "RESIDENT_CARD_NAMES_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SESSION_AWAITING_FLAG_ID",
     "SESSION_SETTINGS_FLAG_ID", "SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID", "SHAPER_SIGN_IN_FLAG_ID", "WORK_UNIT_ID_FLAG_ID",
   ]);
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.BUG_FIX_INSPECTOR_FLAG_ID)?.stage, "preview");
@@ -126,7 +141,7 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
   });
   // Session control requests ships off until the operator opts in.
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === "session-control-requests")?.stage, "preview");
-  assert.deepEqual(registry.RETIRED_FEATURE_FLAG_IDS, ["codex-resident-native-mcp", "local-inspector"]);
+  assert.deepEqual(registry.RETIRED_FEATURE_FLAG_IDS, ["codex-resident-native-mcp", "local-inspector", "headless-pane-extras"]);
   const flags: readonly FeatureFlagDefinition[] = registry.FEATURE_FLAGS;
   const ids = flags.map((flag) => flag.id);
   assert.ok(ids.includes("task-shaping"), "the task shaping preview is declared");

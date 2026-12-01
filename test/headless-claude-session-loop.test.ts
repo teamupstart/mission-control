@@ -154,7 +154,7 @@ test("at session start the pane opens on Needs you, with the banner, and shows N
   assert.equal(w.fake.banners.length, 1, "the banner is drawn above the prompt");
   assert.ok(w.fake.banners[0]!.length > 0);
   assert.equal(w.fake.toasts.length, 0, "the first poll toasts nothing: the banner and band already say what waits");
-  assert.match(w.fake.bands.at(-1)!.text, /▲ Mission Control +1 waiting · 0 blocked · 1 running/);
+  assert.match(w.fake.bands.at(-1)!.text, /▲ Mission Control +1 running · 1 waiting · \d+\/\d+ slots/);
 
   // Docked at 160 columns.
   const docked = w.draw("dock", 160);
@@ -181,7 +181,7 @@ test("the launcher opens as Claude launches, and Dispatch through the descriptio
   for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
   // Before any prompt: the banner is up, the pane is open, and Start is the first dialog.
   assert.equal(w.fake.banners.length, 1);
-  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Start", "Kind", "After work"]);
+  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Mission Control", "Kind", "After work"]);
   assert.deepEqual(w.fake.prompts, ["/mission-dispatch "]);
   assert.deepEqual(w.filed, []);
 
@@ -214,13 +214,13 @@ test("dispatching from the conversation files a task that the pane's Tasks lists
 test("a question raises one toast, the band and a Needs you row, and answering it in the pane posts the answer with its receipt", async () => {
   const w = loop({ seed: [task({ taskId: "mc-r", title: "flaky test", state: "running" })] });
   await w.core.start();
-  assert.equal(w.fake.bands.at(-1), undefined, "nothing needs the person yet, so no band");
+  assert.equal(w.fake.bands.at(-1)?.glyph, "", "nothing needs the person yet, so only the idle row");
 
   w.set("mc-r", { state: "waiting", pending: QUESTION });
   await w.poll();
   assert.deepEqual(w.fake.toasts, ['Mission Control: "flaky test" asks a question']);
-  assert.match(w.fake.bands.at(-1)!.text, /▲ Mission Control +1 waiting · 0 blocked · 0 running/);
-  assert.equal(w.fake.bands.at(-1)!.button.hotkey, "1");
+  assert.match(w.fake.bands.at(-1)!.text, /▲ Mission Control +0 running · 1 waiting · \d+\/\d+ slots/);
+  assert.equal(w.fake.bands.at(-1)!.button?.hotkey, "1");
   // The same ask on the next poll is not announced again.
   await w.poll();
   assert.equal(w.fake.toasts.length, 1);
@@ -234,7 +234,7 @@ test("a question raises one toast, the band and a Needs you row, and answering i
   assert.equal(w.ctl.needsYou().length, 0, "the answered row left Needs you");
   assert.match(text(after), /Nothing needs you right now\./);
   await w.poll();
-  assert.equal(w.fake.bands.at(-1), undefined, "the band clears once nothing needs the person");
+  assert.equal(w.fake.bands.at(-1)?.glyph, "", "the band drops to the idle row once nothing needs the person");
 });
 
 test("approving a plan names its revision, refuses a stale one, and sends the current revision's hash", async () => {

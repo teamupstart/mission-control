@@ -27,7 +27,7 @@ import {
 } from "./approval.ts";
 import { resolveCaller, taskOriginOf, type ResolvedCaller } from "./caller.ts";
 import { UNATTRIBUTED_ITEM_PREFIX, visibleResidents } from "./inbox.ts";
-import { canAnswerTask, canReadTask } from "./sessions.ts";
+import { canAnswerTask, canMessageTask, canReadTask } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P4. `POST /dispatch/answers` (spec 7.8, 7.9): `answer`, `approve_plan`, `request_changes`,
@@ -227,15 +227,23 @@ function answer(
   if ("unestablished" in owner) return refuse(409, "another task took over this review's session after it was asked, so which task asked it cannot be established; answer it in the dashboard");
   const { task } = owner;
 
-  const origin = taskOriginOf(task.id);
-  const residentVisible = caller.surface === "home-session" && visibleResidents(deps, caller.repoRoot).has(task.id);
-  const read = canReadTask(caller, origin, { residentVisible });
-  if (read) return refuse(403, read.reason);
-  if (caller.surface === "cli" && origin.originSurface !== "mctl") {
-    return refuse(403, "answer this in the home session that started it");
+  // The inbox is global (7.7), so a registered home session may answer an item from any repository
+  // and of any origin: the daemon is loopback only and token authenticated, and the person at the
+  // pane is the local operator. The command line keeps its narrower rule below.
+  if (caller.surface === "cli") {
+    const origin = taskOriginOf(task.id);
+    const read = canReadTask(caller, origin);
+    if (read) return refuse(403, read.reason);
+    if (origin.originSurface !== "mctl") return refuse(403, "answer this in the home session that started it");
+    const denied = canAnswerTask(caller, origin);
+    if (denied) return refuse(403, denied.reason);
+  } else if (body.action === "chat_first") {
+    // `chat_first` ends the worker's wait with a promise that the person's next messages reach it, so
+    // it is refused unless the send route would let this session send them (7.23).
+    const residentVisible = visibleResidents(deps, caller).has(task.id);
+    const denied = canMessageTask(caller, taskOriginOf(task.id), { residentVisible });
+    if (denied) return refuse(403, `${denied.reason}; chat first would leave the worker waiting for messages this session cannot send`);
   }
-  const denied = canAnswerTask(caller, origin, { residentVisible });
-  if (denied) return refuse(403, denied.reason);
 
   // The request names the item it answers, so a question replaced since the person read it is
   // refused rather than answered by mistake.

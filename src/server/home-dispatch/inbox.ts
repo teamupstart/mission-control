@@ -314,7 +314,7 @@ function furtherPendingItem(review: ReviewItem, main: HomeDispatchInboxItem, res
 
 /** Foreman's agent slots: the live agents against the `maxSessions` ceiling. */
 function slotsOf(deps: Pick<HomeDispatchDeps, "registry">): HomeDispatchInbox["slots"] {
-  const sessions = deps.registry.snapshot().sessions;
+  const sessions = deps.registry.sessionList();
   return { used: activeAgentCount(sessions, deps.registry.listTasks()), ceiling: getForemanConfig().maxSessions };
 }
 
@@ -464,6 +464,18 @@ export function registrationCounts(
     running: mine.filter((i) => i.state === "running").length,
     waiting: mine.filter((i) => waiting.has(i.taskId)).length,
   };
+}
+
+/**
+ * The global counts a registration answer carries for the one-line banner (7.21): the same block the
+ * inbox answers with, read from the same list, so the banner and the band never disagree.
+ */
+export function registrationGlobal(
+  deps: Pick<HomeDispatchDeps, "registry" | "workflows">,
+  repoRoot: string | null,
+  sessionId: string,
+): HomeDispatchGlobal {
+  return globalOf(buildInbox(deps, { caller: { surface: "home-session", sessionId, repoRoot }, sessionId, allRepos: false }));
 }
 
 /** `GET /dispatch/inbox?repo=&session=` (7.7). `repo=*` is for `mctl` only. */

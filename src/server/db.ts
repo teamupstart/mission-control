@@ -1780,6 +1780,11 @@ function createSchemaObjects(d: DatabaseSync): void {
       updated_at            INTEGER NOT NULL,
       PRIMARY KEY(submission_id, client_criterion_id)
     );
+    -- Retention's orphaned-staging sweep and coverage-retirement cleanup look rows up by
+    -- staging_id. Without this index each lookup scans the table, and a sweep over a few
+    -- thousand staging rows took over ten seconds on the event loop.
+    CREATE INDEX IF NOT EXISTS idx_workflow_submission_evidence_coverage_staging
+      ON workflow_submission_evidence_coverage(staging_id);
 
     CREATE TABLE IF NOT EXISTS workflow_submission_text_artifacts (
       id                    TEXT PRIMARY KEY,

@@ -41,11 +41,18 @@ function pagesToShow(pages: readonly Question[], back: boolean): Question[] {
   const more = pages.flatMap((page) => page.options).find((option) => option.value === "more") ?? MORE_OPTION;
   const options = pages.flatMap((page) => page.options).filter((option) => option.value !== "more");
   const dealt: Question[] = [];
+  const distinct = (list: readonly DispatchOption[]) => new Set(list.map((option) => option.label)).size === list.length;
   let rest = options;
-  // The last page holds Back and up to three; every earlier one holds `More...`, Back and two.
-  while (rest.length > MAX_DIALOG_OPTIONS - 1) {
-    dealt.push({ ...first, options: [...rest.slice(0, MAX_DIALOG_OPTIONS - 2), more] });
-    rest = rest.slice(MAX_DIALOG_OPTIONS - 2);
+  // The last page holds Back and up to three; every earlier one holds `More...`, Back and up to two. A page
+  // never holds two options with one label (the dialog answers by label), so it ends early before a repeat.
+  while (rest.length > MAX_DIALOG_OPTIONS - 1 || !distinct(rest)) {
+    const take: DispatchOption[] = [];
+    for (const option of rest) {
+      if (take.length === MAX_DIALOG_OPTIONS - 2 || take.some((taken) => taken.label === option.label)) break;
+      take.push(option);
+    }
+    dealt.push({ ...first, options: [...take, more] });
+    rest = rest.slice(take.length);
   }
   dealt.push({ ...first, options: rest });
   return dealt;

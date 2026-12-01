@@ -7,6 +7,7 @@ import { register } from "../src/mod/register.ts";
 import { DISPATCH_TOOL_ID, LAUNCHER_ENABLED } from "../src/mod/constants.ts";
 import { runDispatchCommand, runLauncher } from "../src/mod/flows/command.ts";
 import { runDispatchFlow } from "../src/mod/flows/dispatch.ts";
+import { askPages } from "../src/mod/flows/dialogs.ts";
 import { PANE_WIDER_NOTICE } from "../src/mod/flows/command.ts";
 import { createFlowGate } from "../src/mod/flows/gate.ts";
 import { FLOW_FAILED_TEXT, reportFlowFailure } from "../src/mod/flows/failure.ts";
@@ -1699,4 +1700,35 @@ test("Back to a Kind that a given kind skipped shows it, and the repository acce
   assert.deepEqual(fake.dialogs.map((d) => d.header), ["After work", "Repo", "Confirm", "Kind", "After work", "Confirm", "After work", "Kind", "After work", "Confirm"]);
   const repos = createdDrafts(daemon).map((r) => (r.body as { repo?: string }).repo).filter((r) => r !== "webhooks");
   assert.ok(repos.length >= 2 && repos.every((r) => r === "/fake/other"));
+});
+
+test("a re-dealt page never holds two options with one label, so each pick resolves to its own value", async () => {
+  const question = (options: Array<{ value: string; label: string }>) => ({ id: "repo" as const, header: "Repo", question: "Which repo is this for?", options });
+  // Two repositories share a last path segment; the daemon had them on different pages.
+  const daemonPages = [
+    question([{ value: "/a/web", label: "web" }, { value: "/a/api", label: "api" }, { value: "/b/web", label: "web" }, { value: "more", label: "More..." }]),
+    question([{ value: "/c/db", label: "db" }, { value: "other", label: "Other" }]),
+  ];
+  for (const wanted of ["/a/web", "/b/web", "/c/db", "other"]) {
+    const shown: string[][] = [];
+    const host = {
+      ask: async (q: ModAskQuestion): Promise<ModAskAnswer> => {
+        assertDialogFits(q);
+        const names = labels(q).filter((l) => l !== "More..." && l !== "Back");
+        assert.equal(new Set(names).size, names.length, `duplicate label on one page: ${names.join(", ")}`);
+        shown.push(names);
+        const value = { "/a/web": "web", "/b/web": "web", "/c/db": "db", other: "Other" }[wanted]!;
+        // The dialog answers by label: take the first page that offers it, so a repeat is a later page.
+        const seenBefore = shown.slice(0, -1).filter((names) => names.includes(value)).length;
+        const wantSecond = wanted === "/b/web";
+        // The second "web" is the one on the later page; every other pick is the first page that offers it.
+        const here = names.includes(value) && (!wantSecond || seenBefore === 1);
+        return { kind: "pick", label: here ? value : "More..." };
+      },
+    };
+    const picked = await askPages(host, daemonPages, undefined, true);
+    assert.deepEqual(picked.kind === "pick" ? picked.value : picked.kind, wanted);
+    // Order and wording of the daemon's options are untouched across the pages.
+    assert.deepEqual(shown.flat().slice(0, 3), ["web", "api", "web"].slice(0, shown.flat().length > 3 ? 3 : shown.flat().length));
+  }
 });

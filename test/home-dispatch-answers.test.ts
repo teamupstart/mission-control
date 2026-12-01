@@ -726,3 +726,50 @@ test("flag off: answering an item from another repository is the disabled 404 an
   const inbox = await app.request("/dispatch/inbox?session=" + other.sessionId, { headers });
   assert.equal(inbox.status, 404);
 });
+
+test("chat_first is refused where the follow-up message could not be sent, and settles nothing", async () => {
+  const h = await homeIn("chatfirst-a");
+  const other = await homeIn("chatfirst-b");
+  const worker = addTask("t-chatfirst", h.repo, "home-session");
+  const review = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
+  const refused = await answer(other, { action: "chat_first", taskId: "t-chatfirst", reviewId: review.id });
+  assert.equal(refused.status, 403);
+  assert.match(await errorOf(refused), /chat first would leave the worker waiting/);
+  assert.equal(row(review.id).status, "pending");
+  // A plain answer from the same session is still accepted: only the chat promise needs the send rule.
+  assert.equal((await answer(other, { action: "answer", taskId: "t-chatfirst", reviewId: review.id, option: "Keep" })).status, 200);
+  // A task the caller started keeps chat_first, wherever it is registered now.
+  const mine = addTask("t-chatfirst-own", h.repo, "home-session");
+  openDb().prepare(`UPDATE tasks SET origin_session_id = ? WHERE id = ?`).run(other.sessionId, "t-chatfirst-own");
+  const ownReview = reviews.create(mine, "input", "Q", "Keep?", [QUESTION]);
+  assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst-own", reviewId: ownReview.id })).status, 200);
+});
+
+test("a question from a session with no task is listed, dashboard-only, with the asking session's repository", async () => {
+  const h = await homeIn("taskless-a");
+  const other = await homeIn("taskless-b");
+  const session = liveSession("w-taskless", h.repo);
+  const review = reviews.create(session, "input", "Loose question", "Which?", [QUESTION]);
+  const id = `review:${review.id}`;
+  for (const [reader, here] of [[h, true], [other, false]] as const) {
+    const inbox = await (await app.request(`/dispatch/inbox?session=${reader.sessionId}`, { headers })).json() as
+      { items: Array<{ taskId: string; origin: string; inThisRepo: boolean; repoName: string | null; pending?: { dashboardOnly: boolean } }>; needsYou: string[] };
+    const item = inbox.items.find((i) => i.taskId === id);
+    assert.equal(item?.origin, "dashboard");
+    assert.equal(item?.inThisRepo, here);
+    assert.equal(item?.repoName, "taskless-a");
+    assert.equal(item?.pending?.dashboardOnly, true);
+    assert.ok(inbox.needsYou.includes(id));
+  }
+  assert.equal((await answer(other, { action: "answer", taskId: id, reviewId: review.id, option: "Keep" })).status, 404, "nothing to answer it for");
+});
+
+test("canMessage is true only where the send route would accept a message", async () => {
+  const h = await homeIn("canmsg-a");
+  const other = await homeIn("canmsg-b");
+  addTask("t-canmsg", h.repo, "home-session");
+  const read = async (who: { sessionId: string }) => (await (await app.request(`/dispatch/inbox?session=${who.sessionId}`, { headers })).json()) as
+    { items: Array<{ taskId: string; canMessage: boolean }> };
+  assert.equal((await read(h)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, true);
+  assert.equal((await read(other)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, false, "another repository's task offers no message box");
+});

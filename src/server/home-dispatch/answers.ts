@@ -26,8 +26,8 @@ import {
   type ReviewShape,
 } from "./approval.ts";
 import { resolveCaller, taskOriginOf, type ResolvedCaller } from "./caller.ts";
-import { UNATTRIBUTED_ITEM_PREFIX } from "./inbox.ts";
-import { canAnswerTask, canReadTask } from "./sessions.ts";
+import { UNATTRIBUTED_ITEM_PREFIX, visibleResidents } from "./inbox.ts";
+import { canAnswerTask, canMessageTask, canReadTask } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P4. `POST /dispatch/answers` (spec 7.8, 7.9): `answer`, `approve_plan`, `request_changes`,
@@ -237,6 +237,12 @@ function answer(
     if (origin.originSurface !== "mctl") return refuse(403, "answer this in the home session that started it");
     const denied = canAnswerTask(caller, origin);
     if (denied) return refuse(403, denied.reason);
+  } else if (body.action === "chat_first") {
+    // `chat_first` ends the worker's wait with a promise that the person's next messages reach it, so
+    // it is refused unless the send route would let this session send them (7.23).
+    const residentVisible = visibleResidents(deps, caller).has(task.id);
+    const denied = canMessageTask(caller, taskOriginOf(task.id), { residentVisible });
+    if (denied) return refuse(403, `${denied.reason}; chat first would leave the worker waiting for messages this session cannot send`);
   }
 
   // The request names the item it answers, so a question replaced since the person read it is

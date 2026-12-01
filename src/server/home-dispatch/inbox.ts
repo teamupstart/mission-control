@@ -23,7 +23,7 @@ import { activeAgentCount } from "../foreman/backlog-machine.ts";
 import { pendingFor, reviewBelongsTo, taskOwningSession } from "./approval.ts";
 import { resolveCaller, taskOrigins, type ResolvedCaller } from "./caller.ts";
 import { reviewerRowsFor, runChecksFor } from "./reviewers.ts";
-import type { HomeDispatchCaller, TaskOrigin } from "./sessions.ts";
+import { canMessageTask, type HomeDispatchCaller, type TaskOrigin } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 import { shapingFor, type InboxShaping } from "./shaping.ts";
 import { subagentCountsFor } from "./subagent-state.ts";
@@ -244,21 +244,24 @@ export function unattributedItems(
   const out: HomeDispatchInboxItem[] = [];
   for (const review of deps.registry.pendingReviews()) {
     const owner = taskOwningSession(deps, review.sessionId, review.createdAt);
-    if (!owner) continue;
-    const holders = "unestablished" in owner ? [owner.task] : "ambiguous" in owner ? owner.tasks : [];
-    if (holders.length === 0) continue;
+    // A review a task owns is listed with that task. One whose session has no task at all is still a
+    // question that needs the person, so it is listed here, from the asking session alone.
+    if (owner && "task" in owner && !("unestablished" in owner)) continue;
+    const holders = !owner ? [] : "unestablished" in owner ? [owner.task] : "ambiguous" in owner ? owner.tasks : [];
     // Prefer a home-dispatched holder for the item's origin; only its origin is read, never its words.
-    const holder = holders.find((t) => origins.get(t.id)?.originSurface != null) ?? holders[0]!;
+    const holder = holders.find((t) => origins.get(t.id)?.originSurface != null) ?? holders[0];
     const asked = deps.registry.getSession(review.sessionId);
+    // With no holder, the asking session is all there is to name the item by; without it, nothing is.
+    if (!holder && !asked) continue;
     const identity = repoIdentityFor(resolved.caller, { roots: asked?.repoRoot ? [asked.repoRoot] : [] });
-    out.push(unattributedItem(review, holder, asked, origins.get(holder.id)?.originSurface ?? "dashboard", identity));
+    out.push(unattributedItem(review, holder, asked, (holder && origins.get(holder.id)?.originSurface) || "dashboard", identity));
   }
   return out;
 }
 
 function unattributedItem(
   review: ReviewItem,
-  holder: Task,
+  holder: Task | undefined,
   session: Session | undefined,
   origin: HomeDispatchInboxItem["origin"],
   identity: RepoIdentity,
@@ -273,7 +276,7 @@ function unattributedItem(
     ...identity,
     changedAt: review.createdAt,
     canMessage: false,
-    agent: session?.agent ?? holder.agent,
+    agent: (session?.agent ?? holder?.agent)!,
     runtime: session?.runtime ?? null,
     pending: { ...pendingFor(review, false), dashboardOnly: true, allowsText: false },
   };
@@ -400,7 +403,11 @@ export function buildInbox(
       ...(elapsedMs !== undefined ? { elapsedMs } : {}),
       ...(costUsd !== undefined ? { costUsd } : {}),
       ...(subagents ? { subagents } : {}),
-      canMessage: session ? canMessage(session) : false,
+      // A home session is offered the message box only where the send route would accept it (7.23).
+      canMessage: session
+        ? canMessage(session)
+          && (caller.surface !== "home-session" || canMessageTask(caller, origin, { residentVisible: resident !== undefined }) === null)
+        : false,
       agent: task.agent,
       runtime: session?.runtime ?? null,
       ...(pr ? { pr } : {}),

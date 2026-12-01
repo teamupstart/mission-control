@@ -117,7 +117,12 @@ test("residents: an action reaches any resident run, and only run-now, pause and
   resident("ra-other", other.repo);
   const body = { sessionId: h.sessionId, cwd: h.dir };
   assert.equal((await post("/dispatch/residents/run-no-such-run/pause", body)).status, 403, "no such run");
-  assert.notEqual((await post("/dispatch/residents/run-ra-other/pause", body)).status, 403, "another repository's resident is reachable");
+  // The fixture's runs are not in the residents' own store, so past the gate its route answers 404 for
+  // any run. The same 404 for another repository's run and for this one's shows the gate refused neither.
+  const foreign = await post("/dispatch/residents/run-ra-other/pause", body);
+  const own = await post("/dispatch/residents/run-ra-mine/pause", body);
+  assert.equal(foreign.status, 404, "another repository's resident passes the gate and reaches the residents route");
+  assert.equal(own.status, foreign.status);
   assert.equal((await post("/dispatch/residents/run-ra-mine/restart", body)).status, 400);
   assert.equal((await post("/dispatch/residents/run-ra-mine/cancel-run-now", body)).status, 400);
   assert.equal((await post("/dispatch/residents/run-ra-mine/pause", body, cliHeaders)).status, 403);

@@ -1,6 +1,6 @@
 /** Real Pi terminal protocol against a deterministic loopback provider. No account is used. */
 import { createServer } from "node:http";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -16,7 +16,9 @@ if (args.includes("--mode")) {
   process.env.PI_OFFLINE = "1";
   const provider = createServer(async (req, res) => {
     let body = ""; for await (const chunk of req) body += chunk;
-    writeFileSync(join(home, "pi-plan-payload.json"), body);
+    const snapshot = join(home, "pi-plan-payload.json");
+    writeFileSync(`${snapshot}.next`, body);
+    renameSync(`${snapshot}.next`, snapshot);
     res.writeHead(200, { "content-type": "text/event-stream" });
     const frame = (delta, finish_reason) => res.write(`data: ${JSON.stringify({ id: "plan-proof", object: "chat.completion.chunk", model: "pi-probe", choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
     const payload = JSON.parse(body);

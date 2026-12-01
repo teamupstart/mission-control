@@ -174,14 +174,26 @@ nonempty submitted blobs that previously appeared at a denied path, capture chec
 ancestor commit and tree metadata. The check visits up to 2,048 commits and reads
 up to 64 MiB of additional unique metadata, subject to path expansion limits and
 shallow boundaries. It compares blob IDs without requesting historical file bodies.
+Finding a matching denied-path blob in the inspected history refuses capture.
+Reaching a scan limit ends inspection and allows capture to proceed with the
+remaining ancestry unchecked.
 Only the submitted layers and their anchors are published. A distinct base remains
 available for diffs. Changing the source's shallow boundary
 still changes the stability fingerprint. HEAD supports up to 100 parents.
 
-For a non-root HEAD, log and blame report truncated history and a show request
-for its parent patch returns `history_boundary`. History queries naming any other
-revision return `revision_out_of_range`. Older artifacts keep their recorded
-history policy, revisions and frontier when reopened.
+For a non-root HEAD, log and blame report truncated history. Calling `git_show`
+with `{"revision":"HEAD","patch":true}` returns `history_boundary`. Naming the
+omitted parent by commit ID returns `revision_out_of_range`. Older artifacts
+keep their recorded history policy, revisions and frontier when reopened.
+
+**Rollback compatibility.** New manifests use history policy version 2. A daemon
+that only understands version 1 can mark these artifacts unavailable during
+verification. To preserve post-upgrade snapshots, use a daemon that can verify
+both history policies for as long as version 2 artifacts are retained. To roll
+back to a version 1-only daemon, stop the daemon and restore the workflow
+database and its `workflow-repositories/` directory together from the same
+consistent pre-upgrade backup before starting the older build. This restores
+workflow state and artifact claims to the backup point.
 
 Each tree walk can expand up to 200,000 entries and 64 MiB of raw path names. A
 streamed index and untracked listing enforces the same limits before opening working

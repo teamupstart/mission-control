@@ -25,6 +25,8 @@ With the preview on and the mod installed, Claude Code opens a Mission Control p
 
 **The band.** Above the prompt, while something waits, one row shows a glyph for the worst state, `Mission Control  2 waiting · 0 blocked · 1 running`, and a `1 Open` button that opens the pane on Needs you. It disappears when nothing waits. There is no status line entry. Toasts announce each new question, plan, review, ready and failed task once.
 
+**The start dialog.** A new interactive session opens with Start: `Dispatch a task`, `Check in on my tasks`, `Work in this session`. Pressing Esc at Start or at any later question before a task exists (Kind, After work, Repo, the description, Confirm) is the same as `Work in this session`: nothing is created and nothing is printed. Esc or Cancel at Confirm also discards the draft. A typed `/mission-dispatch` instead answers a dismissed dialog with one line, `Cancelled. Nothing was created.` Esc never starts or saves a task.
+
 **Chat (preview).** `c chat` on an open item turns the pane into that worker's conversation, with the question pinned on top and the header naming the worker. Your words go to the worker unchanged. `b Back` always returns to the list. Esc also goes back, but Esc is best effort: if it does nothing, use `b Back`. What you typed is kept for that worker either way.
 
 Workflows, Residents and chat are the **Headless mode pane extras** preview (`headless-pane-extras`, Settings > Feature flags). It does nothing unless Headless mode is also on. With the preview off the daemon refuses the residents, transcript and send routes, and the extra tabs are not drawn.

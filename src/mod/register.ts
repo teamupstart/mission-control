@@ -32,7 +32,7 @@ export function register(on: EngineOn, _options: unknown): void {
   let core: ModCore | null = null;
   let dispatchRequiresCommand = false;
   // What the flows need to speak for this session (7.11): set at session start, cleared at its end.
-  let flowSession: { sessionId: string; cwd: string; live: () => boolean; reminded: Set<string> } | null = null;
+  let flowSession: { sessionId: string; cwd: string; live: () => boolean; reminded: Set<string>; launcherDrafts: Set<string> } | null = null;
   let flowHost: FlowHostType | null = null;
   // One flow at a time for the session; a new session gets a new gate, so a stale flow never blocks it.
   let flowGate: FlowGate = createFlowGate();
@@ -76,7 +76,7 @@ export function register(on: EngineOn, _options: unknown): void {
     if (mine !== generation) return next(e);
     flowHost = host;
     flowGate = createFlowGate();
-    flowSession = { sessionId, cwd: e.cwd, live: () => mine === generation, reminded: new Set<string>() };
+    flowSession = { sessionId, cwd: e.cwd, live: () => mine === generation, reminded: new Set<string>(), launcherDrafts: new Set<string>() };
     // The slash command is available even on hosts without a tool execution hook.
     await $.command.register({ name: DISPATCH_COMMAND, description: "Dispatch a task to Mission Control, or open its pane", argumentHint: "[kind] [what to do] | inbox | check | pane" }).catch((error: unknown) => logRegistrationFailure($, "command", error));
     if (!dispatchRequiresCommand) {

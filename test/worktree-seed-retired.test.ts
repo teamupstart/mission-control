@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { WorktreeClaimSchema, WorktreesConfigPatchSchema, type WorktreeClaim } from "../src/shared/protocol.ts";
@@ -29,10 +29,10 @@ function emptyOccupancy(paths: readonly string[]): Promise<Map<string, WorktreeO
 }
 
 /** One step that appends a line to `deps/runs`, so every run of the claim is counted. */
-const CLAIM: WorktreeClaim = WorktreeClaimSchema.parse({
-  steps: [{ argv: [process.execPath, "-e", `require("fs").mkdirSync("deps",{recursive:true});require("fs").appendFileSync("deps/runs","run\\n")`] }],
-  fingerprintPaths: ["lock.txt"],
-});
+const COUNTING_STEP = {
+  argv: [process.execPath, "-e", `require("fs").mkdirSync("deps",{recursive:true});require("fs").appendFileSync("deps/runs","run\\n")`],
+};
+const CLAIM: WorktreeClaim = WorktreeClaimSchema.parse({ steps: [COUNTING_STEP], fingerprintPaths: ["lock.txt"] });
 
 function runs(path: string): number {
   const file = join(path, "deps", "runs");
@@ -50,10 +50,10 @@ function repository(prefix: string): { clone: string; sha: string } {
   return { clone, sha: gitIn(clone, "rev-parse", "HEAD") };
 }
 
-function manager(): WorktreeManager {
+function manager(claim: WorktreeClaim = CLAIM): WorktreeManager {
   return new WorktreeManager(db, {
     occupancy: emptyOccupancy,
-    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: CLAIM }),
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim }),
     claimEnvironment: async (names) =>
       buildClaimEnvironment({ names, daemonEnv: process.env, daemonToken: "retired-seed-token", loginShell: {} }),
   });
@@ -92,7 +92,11 @@ test("a stored or patched claim that still names seed is read without it", () =>
   const patch = WorktreesConfigPatchSchema.parse({
     repositories: { "/repo/.git": { claim: { steps: [{ argv: ["x"] }], seed: { paths: ["node_modules"] } } } },
   });
-  assert.equal("seed" in (patch.repositories?.["/repo/.git"]?.claim ?? {}), false);
+  assert.deepEqual(patch.repositories?.["/repo/.git"]?.claim, {
+    steps: [{ argv: ["x"], env: [] }],
+    timeoutMinutes: 10,
+    fingerprintPaths: [],
+  });
   // Every other unknown key is still refused.
   assert.throws(() => WorktreeClaimSchema.parse({ steps: [{ argv: ["x"] }], seeds: { paths: ["a"] } }));
 });
@@ -201,9 +205,37 @@ test("leftover seed staging in a pool outside this daemon's pools directory is n
   assert.equal(readFileSync(join(poolPath, ".seed-staging", "kept", "blob"), "utf8"), "x");
 });
 
+test(
+  "a seed staging probe that fails for any reason but absence is reported, not taken as absence",
+  { skip: process.getuid?.() === 0 ? "root bypasses directory permissions" : false },
+  async (t) => {
+    const fixture = repository("mission-retired-staging-unreadable-");
+    const m = manager();
+    await claimedSlot(m, fixture, "staging-unreadable:first");
+    const poolPath = m.store.pools()[0]!.poolPath;
+    mkdirSync(join(poolPath, ".seed-staging", "dead"), { recursive: true });
+    const warn = t.mock.method(console, "warn", () => {});
+
+    chmodSync(poolPath, 0o000);
+    try {
+      await manager().reconcile();
+    } finally {
+      chmodSync(poolPath, 0o755);
+    }
+    const messages = warn.mock.calls.map((call) => String(call.arguments[0]));
+    assert.ok(
+      messages.some((message) => message.includes(`leftover seed staging in ${poolPath} could not be removed`) && /EACCES/.test(message)),
+      JSON.stringify(messages),
+    );
+    assert.equal(existsSync(join(poolPath, ".seed-staging", "dead")), true);
+  },
+);
+
 test("the cold check fallback runs every step even when an idle slot matches its commit", async () => {
   const fixture = repository("mission-retired-fallback-");
-  const m = manager();
+  // A claim an older build would have seeded the fallback from, before `seed` was dropped.
+  const legacy = WorktreeClaimSchema.parse({ steps: [COUNTING_STEP], fingerprintPaths: ["lock.txt"], seed: { paths: ["deps"] } });
+  const m = manager(legacy);
   const slot = await claimedSlot(m, fixture, "fallback:first");
   assert.ok(slot.depsFingerprint, "the idle slot holds the commit's fingerprint");
   const tree = join(tempDir("mission-retired-fallback-tree-"), "tree");
@@ -218,5 +250,9 @@ test("the cold check fallback runs every step even when an idle slot matches its
   assert.deepEqual(result, { kind: "succeeded" });
   assert.equal(runs(tree), 1, "the fallback ran its step rather than inheriting a sibling's tree");
   assert.equal(existsSync(join(tree, "deps", "runs")), true);
+  const sibling = m.store.slot(slot.id)!;
+  assert.equal(sibling.version, slot.version, "the idle sibling was never reserved as a seed source");
+  assert.equal(sibling.state, "available");
+  assert.equal(sibling.lastReleasedOwnerKind, slot.lastReleasedOwnerKind);
   gitIn(fixture.clone, "worktree", "remove", "--force", tree);
 });

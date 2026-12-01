@@ -458,7 +458,8 @@ with attached repositories provisions them one at a time, and stops provisioning
 repositories once the task is no longer dispatching, so no later repository's claim starts in
 place of the stopped one. A Stop, a cancel or the claim's timeout records `failed`, like any
 failed claim, and the next claim reruns the steps in place. The lease is granted with the
-warning.
+warning only when the tree still passes the final proof. A tree the stopped step left with a
+tracked file modified is quarantined and no lease is granted.
 
 **What the task shows.** While a dispatch waits on a claim step, its placeholder in the Board's
 and the Console rail's Working group says **Installing dependencies**, with the step, the

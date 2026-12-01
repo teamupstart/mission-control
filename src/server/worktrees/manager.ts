@@ -1694,7 +1694,10 @@ export class WorktreeManager {
   private async removeLegacySeedStaging(pool: WorktreePoolRow): Promise<void> {
     const root = join(pool.poolPath, LEGACY_SEED_STAGING_DIRECTORY);
     try {
-      const stat = await lstat(root).catch(() => null);
+      const stat = await lstat(root).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+        throw error;
+      });
       if (!stat?.isDirectory()) return;
       // The pool's durable path is physical (its identity resolves the pools directory's parent),
       // so it is compared with the pools directory spelled the same way.

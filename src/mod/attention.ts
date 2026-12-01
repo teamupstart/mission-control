@@ -139,7 +139,7 @@ export function bandFor(inbox: HomeDispatchInbox): ModBand | undefined {
     return {
       glyph: "",
       role: "meta",
-      spans: [span(STATUS_LABEL + STATUS_LEAD, "meta"), span(segments.map((s) => s.text).join(STATUS_SEPARATOR), "meta")],
+      spans: [span(line, "meta")],
       text: line,
     };
   }

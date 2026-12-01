@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Session } from "@shared/types.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { speakerVoiceName, VOICE_SPOKEN_REPLIES_FLAG, type SpeakerSummary } from "@shared/voice-announcements.ts";
@@ -15,37 +15,46 @@ function SpeakerIcon(): React.JSX.Element {
 
 /** Load one speaker's summary, and reload it whenever asked (a menu opening). */
 export function useSpeaker(of: { session: string } | { resident: string } | null): {
-  speaker: SpeakerSummary | null; error: string | null; reload(): void; setMuted(muted: boolean): Promise<void>; busy: boolean;
+  speaker: SpeakerSummary | null; error: string | null; reload(): void; setMuted(muted: boolean): Promise<boolean>; busy: boolean;
 } {
   const key = of ? ("session" in of ? `session:${of.session}` : `resident:${of.resident}`) : null;
   const [speaker, setSpeaker] = useState<SpeakerSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [generation, setGeneration] = useState(0);
+  const revision = useRef(0);
   useEffect(() => {
+    const read = ++revision.current;
     if (!key) return;
     let live = true;
+    setBusy(true);
     const [kind, id] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
     void api.getVoiceSpeaker(kind === "session" ? { session: id } : { resident: id }).then(result => {
-      if (!live) return;
+      if (!live || revision.current !== read) return;
+      setBusy(false);
       if (result.ok && result.sourceKey && result.voiceId) {
         setSpeaker({ sourceKey: result.sourceKey, voiceId: result.voiceId, muted: !!result.muted, unavailable: result.unavailable ?? null });
         setError(null);
-      } else setError(result.error ?? "Could not read this speaker.");
+      } else {
+        setSpeaker(null);
+        setError(result.error ?? "Could not read this speaker.");
+      }
     });
     return () => { live = false; };
   }, [key, generation]);
   const reload = useCallback(() => setGeneration(n => n + 1), []);
   const setMuted = useCallback(async (muted: boolean) => {
-    if (!speaker) return;
-    // Shown at once, then confirmed or put back by the daemon's answer.
+    if (!speaker || busy) return false;
+    const write = ++revision.current;
     setBusy(true);
-    setSpeaker(current => current && { ...current, muted });
+    setSpeaker({ ...speaker, muted });
     const result = await api.setVoiceSpeakerMuted(speaker.sourceKey, muted);
+    if (revision.current !== write) return false;
     setBusy(false);
-    setSpeaker(current => current && { ...current, muted: result.ok ? !!result.muted : !muted });
+    setSpeaker({ ...speaker, muted: result.ok ? !!result.muted : speaker.muted });
     setError(result.ok ? null : result.error ?? "Could not change the mute.");
-  }, [speaker]);
+    return result.ok;
+  }, [busy, speaker]);
   return { speaker, error, reload, setMuted, busy };
 }
 
@@ -74,7 +83,7 @@ export function SpeakerToggle({ session }: { session: Session }): React.JSX.Elem
           ? `Mute ${resident ? "this resident’s" : "this session’s"} spoken announcements. Its inbox items still arrive.`
           : `Let ${resident ? "this resident" : "this session"} announce inbox items aloud`}>
           <button type="button" role="menuitemradio" aria-label={value ? "Mute" : "Announce"} aria-checked={!!speaker && muted === value}
-            className="session-toolbar-option" disabled={!speaker || busy} onClick={() => { void setMuted(value); close(); }}>
+            className="session-toolbar-option" disabled={!speaker || busy} onClick={async () => { if (await setMuted(value)) close(); }}>
             <span>{value ? "Mute" : "Announce"}</span><span aria-hidden="true">{speaker && muted === value ? "✓" : ""}</span>
           </button>
         </Tooltip>)}

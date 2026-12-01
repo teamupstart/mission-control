@@ -120,10 +120,31 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await page.goto(`${daemon.baseURL}/#/fleet`);
     await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").filter({ hasText: "Steve" }).first().click();
     const menuButton = page.getByRole("button", { name: "Spoken announcements: On" });
+    const releaseRead = Promise.withResolvers<void>();
+    const startedRead = Promise.withResolvers<void>();
+    await page.route("**/api/voice/speakers?*", async route => {
+      startedRead.resolve();
+      await releaseRead.promise;
+      await route.continue();
+    }, { times: 1 });
     await menuButton.click();
+    try {
+      await startedRead.promise;
+      await expect(page.getByRole("menuitemradio", { name: "Mute" })).toBeDisabled();
+    } finally {
+      releaseRead.resolve();
+    }
+    await expect(page.getByRole("menuitemradio", { name: "Mute" })).toBeEnabled();
     const voiceName = identity.voiceId.split("/")[1]!;
     await expect(page.getByText(`Speaker voice: ${voiceName}`)).toBeVisible();
     await capture(page.getByRole("menu", { name: "Spoken announcements" }), "session-menu");
+    await page.route("**/api/voice/speakers/mute", route => route.fulfill({
+      status: 503, json: { error: "Speaker unavailable" },
+    }), { times: 1 });
+    await page.getByRole("menuitemradio", { name: "Announce" }).click();
+    await expect(page.getByRole("menu").getByRole("alert")).toContainText("Speaker unavailable");
+    await expect(page.getByRole("menuitemradio", { name: "Announce" })).toBeChecked();
+    await capture(page.getByRole("menu", { name: "Spoken announcements" }), "mute-error");
     await page.getByRole("menuitemradio", { name: "Mute" }).click();
     // A choice closes the menu and the trigger names the new state.
     await expect(page.getByRole("menu", { name: "Spoken announcements" })).toHaveCount(0);

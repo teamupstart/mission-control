@@ -100,6 +100,31 @@ test("a session that moved runtimes keeps its voice and mute; a mute survives a 
   assert.equal(new SpeakerStore().muted("session:before"), true);
 });
 
+test("failed transfer lookup leaves identity allocation retryable", () => {
+  const db = openDb();
+  db.exec("SAVEPOINT speaker_lookup");
+  try {
+    db.exec("ALTER TABLE session_runtime_transfers RENAME TO offline_transfers");
+    assert.throws(() => new SpeakerStore().voice("session:retry"), /session_runtime_transfers/);
+    assert.equal(db.prepare("SELECT 1 FROM voice_speakers WHERE source_key = 'session:retry'").get(), undefined);
+  } finally {
+    db.exec("ROLLBACK TO speaker_lookup; RELEASE speaker_lookup");
+  }
+  assert.ok(new SpeakerStore().voice("session:retry"));
+});
+
+test("adoption reconciles an already opened successor with the muted source", () => {
+  const source = new SpeakerStore({ random: () => 1 });
+  const next = new SpeakerStore({ random: () => 2 });
+  source.setMuted("session:src", true);
+  assert.notEqual(next.voice("session:dst"), source.voice("session:src"));
+  next.adoptSession("src", "dst");
+  assert.equal(next.voice("session:dst"), source.voice("session:src"));
+  assert.equal(next.muted("session:dst"), true);
+  next.setMuted("session:dst", false);
+  assert.equal(source.muted("session:src"), true);
+});
+
 // ---- the announcer ----
 
 function fixture(overrides: { flags?: string[]; config?: Partial<VoiceConfig> } = {}) {
@@ -406,7 +431,7 @@ test("a runtime transfer adopted before either session had a voice gives both th
 });
 
 test("a plainly labeled credential is never said aloud", () => {
-  for (const title of ["Password hunter2", "API key rotated", "New secret for staging", "Token expired", "SSH key added", "The OTP is ready"]) {
+  for (const title of ["Build (a1b2c3d4e5f6g7h8)", "Password hunter2", "API key rotated", "New secret for staging", "Token expired", "SSH key added", "The OTP is ready"]) {
     assert.equal(speechSafeTopic(title), null, title);
     assert.equal(inboxAnnouncementLine("report", title, false), "I published a report in your inbox.", title);
   }

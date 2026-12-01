@@ -155,6 +155,7 @@ test("speaker routes read identity and mute separately, gate on the preview, and
   assert.equal((await get("session=nobody")).status, 404);
   assert.equal((await mute("session:nobody", true)).status, 404);
   assert.equal((await mute("bogus", true)).status, 400);
+  t.after(() => speakerStore.setMuted("session:sdk:Bill", false));
   assert.deepEqual(await (await mute("session:sdk:Bill", true)).json(), { sourceKey: "session:sdk:Bill", muted: true });
   await player.start();
   const after = await (await get("session=sdk:Bill")).json();
@@ -162,7 +163,6 @@ test("speaker routes read identity and mute separately, gate on the preview, and
   reviews.create("sdk:Bill", "input", "Muted question", "Should stay quiet");
   await flush();
   assert.equal(synthesized.length, 0, "a muted source is never heard");
-  await mute("session:sdk:Bill", false);
 });
 
 test("a call detected mid-line stops the announcement and drops the waiting one, even with call auto-mute off", async t => {

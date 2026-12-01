@@ -1075,7 +1075,8 @@ files something new for you:
 
 | Event | Line | Switch |
 | --- | --- | --- |
-| A question or a decision form is filed, or a revised form asks for a fresh decision | "I need your answer in the inbox: Release date." | **Announce inbox questions**, on at first |
+| A decision form is filed or revised | "I need your decisions in the inbox: Release date." | **Announce inbox questions**, on at first |
+| A question is filed | "I need your answer in the inbox: Release date." | **Announce inbox questions**, on at first |
 | A new report reaches the inbox | "I published “Build status” in your inbox." | **Announce reports**, on at first |
 
 Only new items speak, once each. Turning the preview, a switch or a mute on, reconnecting a

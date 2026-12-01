@@ -91,7 +91,7 @@ export function boundedSpokenLine(text: string): string | null {
 const PLAIN_TOPIC = /^[\p{L}\p{N} .,'’"“”!?:;()&-]+$/u;
 // Words that look like a secret or an identifier rather than speech: long unbroken runs of
 // letters and digits, or the prefixes common credentials carry.
-const TOKEN_LIKE = /(?:^|\s)(?=[\p{L}\p{N}-]*\p{N})[\p{L}\p{N}-]{16,}(?:\s|$)|\b(?:sk|pk|ghp|gho|ghs|xox[abp]|AKIA|AIza)[-_]?[A-Za-z0-9]{6,}/u;
+const TOKEN_LIKE = /(?<![\p{L}\p{N}-])(?=[\p{L}\p{N}-]*\p{N})[\p{L}\p{N}-]{16,}|\b(?:sk|pk|ghp|gho|ghs|xox[abp]|AKIA|AIza)[-_]?[A-Za-z0-9]{6,}/u;
 // A title that labels a secret ("Password hunter2", "API key rotated") is visibly sensitive even
 // when the value itself looks like an ordinary word, so the label alone keeps it generic.
 const CREDENTIAL_LABEL = /\b(?:pass(?:word|wd|phrase|code)s?|secrets?|tokens?|api[\s-]?keys?|apikeys?|credentials?|private[\s-]?keys?|access[\s-]?keys?|auth(?:entication)?[\s-]?codes?|one[\s-]?time[\s-]?codes?|otps?|2fa|mfa|ssh[\s-]?keys?|pins?)\b/iu;

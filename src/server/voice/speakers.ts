@@ -21,14 +21,10 @@ function read(sourceKey: string): Row | undefined {
  */
 function predecessor(sourceKey: string): string | undefined {
   if (!sourceKey.startsWith("session:")) return undefined;
-  try {
-    const row = openDb().prepare(`SELECT source_session_id FROM session_runtime_transfers
-      WHERE successor_session_id = ? AND state = 'adopted' ORDER BY created_at DESC LIMIT 1`)
-      .get(sourceKey.slice("session:".length)) as { source_session_id?: string } | undefined;
-    return row?.source_session_id ? `session:${row.source_session_id}` : undefined;
-  } catch {
-    return undefined;
-  }
+  const row = openDb().prepare(`SELECT source_session_id FROM session_runtime_transfers
+    WHERE successor_session_id = ? AND state = 'adopted' ORDER BY created_at DESC LIMIT 1`)
+    .get(sourceKey.slice("session:".length)) as { source_session_id?: string } | undefined;
+  return row?.source_session_id ? `session:${row.source_session_id}` : undefined;
 }
 
 function ensure(sourceKey: string, random: Random, now: number, seen = new Set<string>()): Row {
@@ -51,6 +47,15 @@ export class SpeakerStore {
 
   private get random(): Random { return this.deps.random ?? (max => randomInt(max)); }
   private get now(): number { return (this.deps.now ?? Date.now)(); }
+
+  /** Called inside adoption's transaction if discovery already exposed the successor. */
+  adoptSession(sourceId: string, successorId: string): void {
+    const successorKey = `session:${successorId}`;
+    if (!read(successorKey)) return;
+    const source = ensure(`session:${sourceId}`, this.random, this.now);
+    openDb().prepare("UPDATE voice_speakers SET voice_id = ?, muted_at = COALESCE(?, muted_at) WHERE source_key = ?")
+      .run(source.voice_id, source.muted_at, successorKey);
+  }
 
   /** The voice this source speaks in, assigned once on first need. */
   voice(sourceKey: string): string {

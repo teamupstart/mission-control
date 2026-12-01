@@ -5327,6 +5327,8 @@ export function App(): React.JSX.Element {
           buffered={buffered}
         />
 
+        <p className="hello-world">Hello world</p>
+
         <UpdateBanner
           snapshot={desktopUpdates.snapshot}
           onApply={desktopUpdates.apply}

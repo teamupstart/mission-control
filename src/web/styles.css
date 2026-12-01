@@ -3935,6 +3935,11 @@ body {
   padding: 0 24px 64px;
 }
 
+.hello-world {
+  margin: 8px 4px;
+  color: var(--muted);
+}
+
 .app-banner {
   display: flex;
   align-items: center;

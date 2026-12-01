@@ -2,7 +2,7 @@
 
 ## Outcome and entry
 
-After publication of the planning bundle and the merge of Phase 2, operators can independently enable a spoken start and a spoken completion for work given to a session or resident. Mission Control is the only repository. This delivers the last two of the five controls. Completion describes the agent’s final reply to that request, which may report a blocker or work still running.
+After publication of the planning bundle and the merge of Phase 2, operators can independently enable a spoken start and a spoken completion for work given to a session or resident. Mission Control is the only repository. Entry requires Phase 2’s verified ID, receipt and final-reply handoff for ordinary typed work, regardless of direct-answer eligibility. Exercise “Fix CI” with Questions only and direct answers disabled: when the two work switches are on, expect one start and one completion for that ID and no direct answer. This delivers the last two of the five controls. Completion describes the agent’s final reply to that request, which may report a blocker or work still running.
 
 ## Implementation order
 

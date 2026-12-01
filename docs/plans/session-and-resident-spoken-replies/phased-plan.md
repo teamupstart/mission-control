@@ -17,7 +17,7 @@ Phase 1 is usable for inbox speech before a harness can identify which request a
 ## Contract and coverage ledger
 
 - Phase 1 owns shared controls, built-in voice identity, inbox events, availability/privacy gates, scheduler, capture suppression, deduplication and recovery. It establishes producer-neutral source, event and final-slot keys. Primary root acceptance IDs A3, A4, A7, A8, A9, A10 and A11. Later producers supply fixtures to those same contracts.
-- Phase 2 owns request intent and direct-answer eligibility, verified attribution, structured answer text and the final slot keyed by recipient and originating request. Primary A2. Phase 3 consumes this contract without introducing another final slot.
+- Phase 2 first proves correlation on each supported CLI, SDK and extension path. It owns durable pre-delivery IDs for all acknowledgment-capable operator messages, including ordinary typed work, as well as request intent and direct-answer eligibility, verified attribution, structured answer text and the final slot keyed by recipient and originating request. Primary A2. Phase 3 consumes this contract without introducing another final slot.
 - Phase 3 owns start/completion policy and the integrated five-control UI/defaults, including the final two opt-ins. Primary A1, A5, A6 and A12. Earlier phases ship and test only usable controls; A12 includes integration across all previously tested surfaces.
 
 ## Verification and handoff

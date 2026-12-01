@@ -8022,12 +8022,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // --- Foreman config + status (localhost only) ---
   const applyForemanSettings: SettingsOwners["foreman"] = patch => {
+    const before = getForemanConfig();
     const config = setForemanConfig(patch);
     // Stacked pull requests: every cached stack standing says whether Foreman will send its
     // prompt, so a change to Foreman's switches has to reach them now rather than at the next
     // Inspector sweep - or Foreman reads "pending" on a session it may no longer drive, and the
     // merge queue hides the manual send it now needs.
-    registry.refreshInspections();
+    if (before.enabled !== config.enabled || before.mode !== config.mode
+      || !isDeepStrictEqual(before.repoAllowlist, config.repoAllowlist)) registry.refreshInspections();
     if (config.enabled) workflowManager()?.reconcileDispatchedTaskWorkflows();
     return config;
   };
@@ -8299,7 +8301,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // this, flipping live -> dry-run leaves every card claiming the last review was
     // posted publicly, and flipping enabled -> off freezes the chips in whatever mode
     // was in force, indefinitely. This chip's whole job is that distinction.
-    registry.refreshInspections();
     registry.inspectorConfigChanged();
     // The rail dots and gear read Inspector enabled+mode off the live channel, so a write
     // that could move either has to push the new tuple (dropped downstream if unchanged).
@@ -8522,10 +8523,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return { ...config, models, runners, ...(config.efforts && { efforts }) };
   };
   const applyLlmSettings: SettingsOwners["llm"] = patch => {
+    const previousRunner = getLlmConfig().runner;
     const config = visibleLlmConfig(setLlmConfig(patch));
     // Personas without a provider override follow this setting. Refresh their top-level SSE
     // projections in the same mutation so the editor never advertises a stale effective model.
-    if ("runner" in patch) personas?.refreshExecution();
+    if (previousRunner !== config.runner) personas?.refreshExecution();
     return config;
   };
   app.get("/api/llm/config", (c) => c.json(visibleLlmConfig(getLlmConfig())));
@@ -8563,10 +8565,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // it is the same ledger: a PR's merge block lives on the row that says we opened it.
   // Only the config is separate, and it is separate because the grant is.
   const applyShippingSettings: SettingsOwners["shipping"] = patch => {
+    const before = getShippingConfig();
     const next = setShippingConfig(patch);
     // The Stacked pull requests default decides which readiness stamps still stand, so a
     // dependent that would now wait for merge stops reading as ready at once.
-    tasks.reconcileStackReadiness();
+    if (before.stacking !== next.stacking || before.maxStackDepth !== next.maxStackDepth) tasks.reconcileStackReadiness();
     // YOLO's armed state is an amber dot; a toggle here has to reach the rail and gear.
     publishSettingsStatus(registry);
     return next;

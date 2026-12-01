@@ -104,13 +104,14 @@ test("adoption, same-head observation, review completion, and failure emit curre
 test("config changes wake gates without inventing a GitHub observation", () => {
   const registry = new Registry();
   const events: InspectionUpdated[] = [];
-  const unsubscribe = registry.onInspectionUpdated((event) => events.push(event));
-  registry.inspectorConfigChanged(40);
-  unsubscribe();
-  assert.equal(events.length, 1);
-  assert.equal(events[0]?.observedHeadSha, null);
-  assert.equal(events[0]?.observedState, null);
-  assert.equal(events[0]?.observedAt, 40);
+  const stopObservations = registry.onInspectionUpdated((event) => events.push(event));
+  const batches: string[][] = [];
+  const stopSettings = registry.onInspectorConfigChanged(rows => batches.push([...rows.keys()]));
+  registry.inspectorConfigChanged();
+  stopSettings();
+  stopObservations();
+  assert.deepEqual(events, []);
+  assert.deepEqual(batches, [[key]]);
 });
 
 test("daemon restart clears observation freshness and waits for Inspector again", async () => {

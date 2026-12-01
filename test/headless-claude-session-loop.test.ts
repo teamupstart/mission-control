@@ -181,7 +181,7 @@ test("the launcher opens as Claude launches, and Dispatch through the descriptio
   for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
   // Before any prompt: the banner is up, the pane is open, and Start is the first dialog.
   assert.equal(w.fake.banners.length, 1);
-  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Start", "Kind", "After work"]);
+  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Mission Control", "Kind", "After work"]);
   assert.deepEqual(w.fake.prompts, ["/mission-dispatch "]);
   assert.deepEqual(w.filed, []);
 

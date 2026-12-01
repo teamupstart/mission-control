@@ -1,0 +1,94 @@
+# factory-automation: eed674c7-6a85-41fd-aa10-3e9a0ce6b2ab
+name: Review Comment Fixer
+"on":
+  workflow_dispatch: {}
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - ready_for_review
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Factory Droid
+        run: |
+          curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL https://app.factory.ai/cli | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Write automation prompt
+        env:
+          FACTORY_AUTOMATION_PROMPT: |-
+            review the PR if ready for review
+
+
+            If they don’t change any sort of production impacting helm chart deployment stuff, or anything else that's clearly production impacting or likely to break something, go ahead and approve with a comment “auto approve looks good to me (agent)” . If something is flagged like Zero-Downtime Deployment Safety or other functional impacting checks or failed CI, add a comment explaining why you are not approving at this time (agent) rather than approving. If you already posted that type of message, do not post it again.
+
+
+            Write and re-use a deterministic script for the parts that can be deterministic and reuse it for future runs, but analyze the PRs yourself.
+        run: |
+          printf '%s' "$FACTORY_AUTOMATION_PROMPT" > "$RUNNER_TEMP/factory-automation-prompt.txt"
+      - name: Get Factory GitHub App token
+        shell: bash
+        run: |
+          # Exchange this run's GitHub OIDC token for a Factory GitHub App installation
+          # token scoped to this repository, so later steps can push, comment and open
+          # pull requests as the Factory app. When no token can be obtained the run
+          # continues without one.
+          skip() {
+            echo "::warning::$1 Continuing without a GitHub token, so the prompt cannot write to GitHub."
+            exit 0
+          }
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            skip "This run has no GitHub OIDC token (the workflow needs id-token: write; pull requests from forks never get one)."
+          fi
+          command -v jq >/dev/null || skip "jq is not installed on this runner."
+          oidc_token=$(curl -fsS --retry 3 --retry-delay 2 --retry-all-errors \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=droid-github-action" | jq -r '.value // empty') \
+            || skip "Requesting a GitHub OIDC token failed."
+          [ -n "$oidc_token" ] || skip "GitHub returned an empty OIDC token."
+          response="$RUNNER_TEMP/factory-github-token.json"
+          # Never leave an exchange response (success or failure body) behind for the
+          # later steps to read.
+          trap 'rm -f "$response"' EXIT
+          status=$(curl -sS --retry 3 --retry-delay 2 -o "$response" -w '%{http_code}' \
+            -X POST -H "Authorization: Bearer $oidc_token" \
+            https://app.factory.ai/api/github/token-exchange) \
+            || skip "The Factory token exchange could not be reached."
+          if [ "$status" != "200" ]; then
+            code=$(jq -r '.error_code // .error // empty' "$response" 2>/dev/null || true)
+            case "$code" in
+              workflow_not_found_on_default_branch|workflow_modified_from_default_branch|workflow_validation_failed)
+                skip "The Factory GitHub App token is only available to the version of this workflow file that is on the default branch (merge the pull request that adds or changes it)." ;;
+              app_not_installed)
+                skip "The Factory GitHub App is not installed on this repository (install it at https://github.com/apps/factory-droid)." ;;
+              *)
+                skip "The Factory token exchange failed (HTTP $status${code:+, $code})." ;;
+            esac
+          fi
+          token=$(jq -r '.token // empty' "$response" 2>/dev/null || true)
+          [ -n "$token" ] || skip "The Factory token exchange returned no token."
+          echo "::add-mask::$token"
+          # GH_TOKEN is a Factory GitHub App installation token for this repository only
+          # (it expires after one hour). gh reads it directly; git reads it through the
+          # credential helper below.
+          echo "GH_TOKEN=$token" >> "$GITHUB_ENV"
+          # actions/checkout stored the read-only Actions token as an Authorization
+          # header on this clone, which git would send instead of consulting a
+          # credential helper. Drop it so pushes authenticate as the Factory app.
+          git config --local --unset-all "http.$GITHUB_SERVER_URL/.extraheader" || true
+          git config --local --replace-all credential.helper ''
+          git config --local --add credential.helper '!f() { echo "username=x-access-token"; echo "password=$GH_TOKEN"; }; f'
+          git config user.name >/dev/null || git config --local user.name 'factory-droid[bot]'
+          git config user.email >/dev/null || git config --local user.email '138933559+factory-droid[bot]@users.noreply.github.com'
+          echo "GitHub writes from this run are made as the Factory GitHub App."
+      - name: Run Factory Droid
+        run: droid exec --auto high -m 'gpt-6-luna' -r 'xhigh' -f "$RUNNER_TEMP/factory-automation-prompt.txt"
+        env:
+          FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}

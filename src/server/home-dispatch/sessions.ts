@@ -98,7 +98,7 @@ export function workerRefusal(
   const { registry } = deps;
   const known =
     registry.getSession(sessionId) ??
-    registry.snapshot().sessions.find((s) => s.agentSessionId === sessionId);
+    registry.sessionList().find((s) => s.agentSessionId === sessionId);
   const tasks = registry.listTasks();
   if (known) {
     if (known.runtime === "sdk") return workerDeny("this session is a Mission Control worker");

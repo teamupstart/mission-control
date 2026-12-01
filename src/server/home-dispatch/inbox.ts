@@ -314,7 +314,7 @@ function furtherPendingItem(review: ReviewItem, main: HomeDispatchInboxItem, res
 
 /** Foreman's agent slots: the live agents against the `maxSessions` ceiling. */
 function slotsOf(deps: Pick<HomeDispatchDeps, "registry">): HomeDispatchInbox["slots"] {
-  const sessions = deps.registry.snapshot().sessions;
+  const sessions = deps.registry.sessionList();
   return { used: activeAgentCount(sessions, deps.registry.listTasks()), ceiling: getForemanConfig().maxSessions };
 }
 

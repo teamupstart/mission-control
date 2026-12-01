@@ -396,7 +396,7 @@ export class SessionTransferCoordinator {
         return this.fail(transfer, "The source stopped and this terminal attempt cannot run; the task's checkout was kept");
       }
       if (this.registry.sessionsObserved()) {
-        const candidates = this.registry.snapshot().sessions.filter((candidate) => candidate.id !== transfer!.sourceSessionId
+        const candidates = this.registry.sessionList().filter((candidate) => candidate.id !== transfer!.sourceSessionId
           && candidate.runtime === "terminal" && candidate.state !== "exited" && candidate.state !== "stopping"
           && transferScopeMatches(transfer!.facts, candidate.agentSessionId === null && transfer!.facts.resumeHookAt
             ? { ...candidate, agentSessionId: transfer!.facts.nativeId } : candidate));

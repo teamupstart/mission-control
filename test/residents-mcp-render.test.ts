@@ -674,7 +674,9 @@ for (const [failure, name, overrides, effective] of [
     });
     t.after(() => server.close());
     await assert.rejects(codexSdkSpec({ connect: async () => server }).launch(sdkOptions({ residentMcp: resident })), {
-      message: `this resident's native MCP servers cannot start: Codex did not load the launch registration for MCP server ${name}`,
+      message: name === "mission-control"
+        ? "Codex cannot route operator input because mcp_servers.mission-control.enabled disables the server. Update the effective Codex configuration and retry."
+        : `this resident's native MCP servers cannot start: Codex did not load the launch registration for MCP server ${name}`,
     });
     assert.equal(server.calls("thread/start").length, 0);
     assert.equal(server.calls("thread/resume").length, 0);

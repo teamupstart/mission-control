@@ -145,7 +145,7 @@ import { hasRepoMemory, withRepoMemoryPointer } from "./memory.ts";
 import type { LaunchTurnMarker } from "./launch-presentation.ts";
 import { hasBin, resolveBinPath, run, type RunResult } from "./util/exec.ts";
 import { sleep } from "./util/timers.ts";
-import { prepareCodexLaunch } from "./harness/codex/launch.ts";
+import { prepareCodexLaunch, readCodexTerminalConfig } from "./harness/codex/launch.ts";
 import { preparePiLaunch } from "./harness/pi/launch.ts";
 import {
   checkPipelineCommissionReadiness,
@@ -335,6 +335,7 @@ export class Dispatcher {
       supervisor?: SdkSupervisor;
       /** How the launch reaches our own MCP server. Injected for the same reason. */
       missionMcpDescriptor?: typeof missionMcpDescriptor;
+      readCodexTerminalConfig?: typeof readCodexTerminalConfig;
       /** Shared machine-install probe, supplied by the Pi extension phase. */
       piExtensionInstalled?: () => boolean | Promise<boolean>;
       /** Whether that server actually publishes the tools this launch declares. Injected so a test need not spawn one. */
@@ -872,7 +873,7 @@ export class Dispatcher {
       // launch is shaped, follows it through `withTaskContext` below, and the repository task
       // skills come last: kind contract, task context, repository task skill.
       const terminalGuidance = runtime === "terminal"
-        ? harnessFor(task.agent).terminalInputGuidance?.(standing)
+        ? await harnessFor(task.agent).terminalInputGuidance?.(standing)
         : null;
       const contractTurnOne = (standingBlock: string) =>
         claimNote +
@@ -969,6 +970,7 @@ export class Dispatcher {
               missionMcp,
               wt.path,
               stateHome,
+              { executable: agentBin, read: this.deps.readCodexTerminalConfig ?? readCodexTerminalConfig },
             )
           : { args: [] as string[], instrumented: true, missionMcp: false };
         const askChannel = await askChannelContribution(task.agent, missionMcp, wt.path, stateHome);

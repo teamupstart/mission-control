@@ -1,3 +1,6 @@
+import { AppServerClient } from "./app-server/client.ts";
+import { codexAppServerEnv, spawnAppServer } from "./sdk-deps.ts";
+import { configuredDeveloperInstructions, requireCodexInputTools } from "./input-config.ts";
 import { existsSync } from "node:fs";
 import { codexHookPath } from "../../config.ts";
 import {
@@ -69,12 +72,57 @@ export async function prepareCodexLaunch(
   require: MissionMcpRequirement | null = null,
   cwd?: string,
   stateHome?: string,
+  probe?: { executable: string; read: typeof readCodexTerminalConfig },
 ): Promise<CodexLaunchPreparation> {
   const safe = auto ? ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"] : [];
   const descriptor = require ? await missionMcpDescriptor(cwd, stateHome) : null;
   const mcp = descriptor ? codexMissionMcpArgs(descriptor) : [];
+  let operatorInput: string[] = [];
+  if (descriptor && probe && cwd && stateHome) {
+    const config = await probe.read(probe.executable, mcp, cwd, stateHome).catch((error: unknown) => {
+      throw new Error(`Could not check Codex's effective operator input tools: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    operatorInput = codexTerminalInputArgs(config, descriptor.serverName);
+  }
   const hooks = codexLaunchHooks();
-  return { args: [...safe, ...mcp, ...hooks.args], instrumented: hooks.instrumented, missionMcp: descriptor !== null };
+  return { args: [...safe, ...mcp, ...operatorInput, ...hooks.args], instrumented: hooks.instrumented, missionMcp: descriptor !== null };
+}
+
+function codexTerminalInputArgs(result: unknown, serverName: string): string[] {
+  requireCodexInputTools(result, serverName);
+  const configured = configuredDeveloperInstructions(result);
+  if (configured === undefined) throw new Error("Codex did not report its configured developer instructions.");
+  const routing = "In every collaboration mode, including native Plan Mode, use Mission Control's request_input tool for operator questions and request_plan_decisions for selectable plan decisions or plan approval. This routing takes precedence over any collaboration-mode instruction to use the built-in request_user_input tool.";
+  return ["-c", `developer_instructions=${JSON.stringify([configured, routing].filter(Boolean).join("\n\n"))}`];
+}
+
+/** Read the launch's effective configuration without starting a thread or spending tokens. */
+export async function readCodexTerminalConfig(
+  executable: string,
+  args: readonly string[],
+  cwd: string,
+  stateHome: string,
+): Promise<unknown> {
+  const client = new AppServerClient(
+    spawnAppServer(executable, args, cwd, codexAppServerEnv(process.env, cwd, stateHome)),
+    { request: () => {}, notification: () => {} },
+  );
+  const pumping = client.pump().catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Codex configuration probe timed out")), 15_000);
+    });
+    await Promise.race([timeout, client.request("initialize", {
+      clientInfo: { name: "mission_control_dispatch", version: "1" },
+      capabilities: { experimentalApi: true },
+    })]);
+    return await Promise.race([timeout, client.request("config/read", { cwd, includeLayers: false })]);
+  } finally {
+    clearTimeout(timer);
+    await client.close();
+    await pumping;
+  }
 }
 
 /** Hooks are shared with resumes; dispatch permission flags are not. */

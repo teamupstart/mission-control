@@ -100,6 +100,7 @@ for (const agent of ["claude", "codex"] as const) {
     const captured: { argv: string[] | null } = { argv: null };
     await new Dispatcher(registry, async () => {}, {
       resolveRuntime: () => "terminal",
+      readCodexTerminalConfig: async () => ({ config: { developer_instructions: "Keep the configured instruction." } }),
       verifyMissionMcpTools: async () => ({ ok: true }),
       spawn: async (_label, _short, _cwd, _bin, args) => {
         captured.argv = [...args!];
@@ -108,6 +109,13 @@ for (const agent of ["claude", "codex"] as const) {
     }).dispatch(id, { missionMcp: { tools: ["request_input", "submit_ensemble_result"] } });
     const argv = captured.argv;
     assert.ok(argv, registry.getTask(id)?.error ?? "spawn must receive argv");
+    if (agent === "codex") {
+      const config = argv.find(arg => arg.startsWith("developer_instructions="));
+      const developer: string = JSON.parse(config!.slice("developer_instructions=".length));
+      assert.match(developer, /^Keep the configured instruction\./);
+      assert.match(developer, /native Plan Mode.*request_input.*request_plan_decisions/);
+      assert.match(developer, /takes precedence.*built-in request_user_input/);
+    }
     // Originally captured from dispatcher.ts at cc709c01; now includes the shared Go cache.
     // Only machine paths, the inherited PATH, cache and temporary credential locations vary.
     // Every flag, other value, ordering and escaped byte is pinned.
@@ -127,6 +135,29 @@ for (const agent of ["claude", "codex"] as const) {
     assert.equal(serialized + "\n", readFileSync(fixture, "utf8"));
   });
 }
+
+test("Codex terminal refuses effective filters that conflict with inbox routing", async () => {
+  for (const [filter, reason] of [
+    [{ enabled_tools: ["request_input"] }, /enabled_tools excludes request_plan_decisions/],
+    [{ disabled_tools: ["request_input"] }, /disabled_tools disables request_input/],
+    [{ enabled: false }, /enabled disables the server/],
+  ] as const) {
+    const registry = new Registry();
+    const id = "codex-input-filter";
+    registry.upsertTask(mkTask({ id, agent: "codex", repoRoot: repo() }));
+    await new Dispatcher(registry, async () => {}, {
+      resolveRuntime: () => "terminal",
+      readCodexTerminalConfig: async (_bin, args) => {
+        assert.ok(args.some(arg => arg.startsWith("mcp_servers.mission-control.command=")));
+        return { config: { mcp_servers: { "mission-control": filter } } };
+      },
+      spawn: async () => assert.fail("Codex must not start with a filtered input tool"),
+    }).dispatch(id);
+    const task = registry.getTask(id)!;
+    assert.equal(task.status, "failed");
+    assert.match(task.error ?? "", reason);
+  }
+});
 
 test("workflow-required evidence is refused early, while one successful probe reaches Pi's launch", async () => {
   const clone = repo();

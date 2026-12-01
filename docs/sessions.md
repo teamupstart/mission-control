@@ -3497,17 +3497,20 @@ guidance. The Agent SDK applies the same policy in its query options and places 
 before any standing instructions in `systemPrompt.append`.
 
 Codex Agent SDK appends the guidance after the operator's effective configured developer
-instructions. If those instructions cannot be read safely, the guidance follows the
-launch prompt instead, so a skill invocation such as `$engineer` keeps its first position.
-Codex terminal includes the guidance in the first task prompt. Pi appends it to the system
+instructions. If the configuration can be read but the developer instruction field is invalid,
+the guidance follows the launch prompt, so a skill invocation such as `$engineer` keeps its first
+position. A failed effective-config read refuses a Codex launch that needs the input tools.
+Codex terminal also appends a Plan Mode routing rule to its effective developer instructions.
+Codex refuses a launch if its MCP filters exclude either input tool. Pi appends guidance to the system
 prompt on both runtimes and calls the tools through the Mission Control Pi extension. Pi
 dispatch checks that the extension is healthy before provisioning a worktree on either runtime.
 
 Claude and Codex launches that cannot register the Mission Control MCP server are refused.
 Claude and Codex dispatch verify that the MCP bundle publishes both input tools. On Agent SDK
-restore, a bundle verified to be missing either tool fails the session.
-A bundle that is missing or cannot complete the handshake leaves the session suspended for
+restore, the input-tool check fails the session if the bundle is verified to be missing either
+tool. When this check cannot get a conclusive handshake, it leaves the session suspended for
 the next restore, up to three consecutive deferrals. A successful restore resets the count.
+Managed Pipeline restores check their reporting tools first and can fail before reaching this check.
 
 For Claude terminal launches, if **anything** prevents the full set - the MCP bundle is missing (`npm run build` never
 ran), or the state directory cannot be written - then **none** of them are passed and the

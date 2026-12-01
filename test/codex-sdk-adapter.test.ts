@@ -345,6 +345,17 @@ test("a launch preserves developer instructions and routes discrete choices thro
   assert.match(String(start.developerInstructions), /approval of a plan, use `request_plan_decisions`/);
 });
 
+test("Codex SDK refuses launch and restore when the effective filter excludes a required input tool", async () => {
+  const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
+  for (const resume of [null, "thread-1"]) {
+    const server = new FakeServer(defaultReplies({
+      "config/read": { config: { mcp_servers: { "mission-control": { enabled_tools: ["request_input"] } } } },
+    }));
+    await assert.rejects(launch(server, { mcp, resume }), /enabled_tools excludes request_plan_decisions/);
+    assert.equal(server.calls("thread/start").length + server.calls("thread/resume").length, 0);
+  }
+});
+
 test("standing instructions reach developerInstructions WITHOUT the MCP gate", async (t) => {
   // Finding 3. The whole `config/read` + merge block used to sit inside `if (opts.mcp)`,
   // which is coherent for the review instruction - it tells the agent to call a tool that
@@ -443,9 +454,7 @@ test("an unusable config/read still tells the session to ask its decisions throu
   ];
   for (const { name, over, rest } of cases) {
     const server = new FakeServer(defaultReplies({
-      "config/read": () => {
-        throw new Error("config/read is not supported by this build");
-      },
+      "config/read": { config: { developer_instructions: 42 } },
     }));
     const { handle, drained } = await launch(server, { mcp, ...over });
     t.after(async () => {
@@ -482,9 +491,7 @@ test("a resumed thread with a live turn takes its fallback as a steer, never a t
   };
   const server = new FakeServer(defaultReplies({
     "thread/resume": resumed,
-    "config/read": () => {
-      throw new Error("config/read is not supported by this build");
-    },
+    "config/read": { config: { developer_instructions: 42 } },
   }));
   const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
   const { handle, drained } = await launch(server, { mcp, prompt: "", resume: THREAD.id });

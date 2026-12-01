@@ -182,6 +182,7 @@ async function terminalDispatch(options: DispatchOptions): Promise<Run> {
     piExtensionInstalled: () => true,
     resolveRuntime: () => "terminal",
     missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    readCodexTerminalConfig: async () => ({ config: {} }),
     verifyMissionMcpTools: async () => ({ ok: true }),
     ...(options.shapeTask ? { shapeTask: options.shapeTask } : {}),
     ...(options.argMax ? { argMax: options.argMax } : {}),

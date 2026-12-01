@@ -172,6 +172,7 @@ async function terminalDispatch(options: {
     headlessModeEnabled: () => options.headlessMode ?? false,
     resolveRuntime: () => "terminal",
     missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    readCodexTerminalConfig: async () => ({ config: {} }),
     verifyMissionMcpTools: async () => ({ ok: true }),
     spawn: async (_label, _short, cwd, _bin, args, _stateHome, selectedBackend) => {
       argv = [...(args ?? [])];
@@ -1147,7 +1148,7 @@ test("Pi terminal always appends operator input guidance alongside any standing 
   const guidance = operatorInputGuidance();
   assert.match(guidance, /use Mission Control's `request_input` MCP tool/);
   assert.match(guidance, /approval of a plan, use `request_plan_decisions`/);
-  assert.deepEqual(baseline.argv, ["--append-system-prompt", guidance, "--session-id", baseline.argv[3],
+  assert.deepEqual(baseline.argv, ["--extension", baseline.argv[1], "--append-system-prompt", guidance, "--session-id", baseline.argv[5],
     withTaskKindContract(registryTask(baseline, "pi-none"), intent, {
       planDiscovery: await taskPlanDiscovery(registryTask(baseline, "pi-none")),
     })]);
@@ -1157,7 +1158,7 @@ test("Pi terminal always appends operator input guidance alongside any standing 
   const expectedPrompt = withTaskKindContract(registryTask(run, "pi-rule"), intent, {
     planDiscovery: await taskPlanDiscovery(registryTask(run, "pi-rule")),
   });
-  assert.deepEqual(run.argv, ["--append-system-prompt", `${guidance}\n\n${BLOCK}`, "--session-id", run.argv[3], expectedPrompt]);
+  assert.deepEqual(run.argv, ["--extension", baseline.argv[1], "--append-system-prompt", `${guidance}\n\n${BLOCK}`, "--session-id", run.argv[5], expectedPrompt]);
   assert.equal(run.prompt, expectedPrompt);
   assert.equal(run.prompt.includes(RULE), false);
   const snapshot = run.registry.standingInstructionsFor(run.sessionId);
@@ -1189,7 +1190,7 @@ export default function (pi) {
   execFileSync(process.env.MISSION_PI_LIVE_PROBE_BIN!, [
     "--mode", "rpc", "--offline", "--no-session", "--no-extensions", "--no-skills",
     "--no-context-files", "--extension", observer, "--append-system-prompt", other,
-    ...run.argv,
+    ...run.argv.slice(2),
   ], {
     cwd,
     env: { ...process.env, PI_CODING_AGENT_DIR: join(home, "pi-isolated") },

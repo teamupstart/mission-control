@@ -1,3 +1,4 @@
+import { configuredDeveloperInstructions, requireCodexInputTools } from "./input-config.ts";
 import { codexResidentCompactionLimit } from "./compaction.ts";
 import { CompactionCompletion } from "../compaction.ts";
 import type { ThreadCompactStartParams, ThreadCompactStartResponse } from "./app-server/protocol.ts";
@@ -1507,16 +1508,6 @@ interface ConfigReadResult {
   };
 }
 
-/** Parse at the app-server boundary: undefined means unsafe to override, null means absent. */
-function configuredDeveloperInstructions(result: unknown): string | null | undefined {
-  if (typeof result !== "object" || result === null || !("config" in result)) return undefined;
-  const config = (result as { config?: unknown }).config;
-  if (typeof config !== "object" || config === null) return undefined;
-  const value = (config as { developer_instructions?: unknown }).developer_instructions;
-  if (value !== undefined && value !== null && typeof value !== "string") return undefined;
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
 /**
  * Codex's `SdkSpec`: start (or resume) an embedded session.
  *
@@ -1685,11 +1676,18 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
             if (detail === undefined) console.warn(`[sdk] codex ${why}; ${outcome}`);
             else console.warn(`[sdk] codex ${why}; ${outcome}:`, detail);
           };
+          let read: ConfigReadResult | undefined;
           try {
-            const read = await client.request<ConfigReadResult>("config/read", {
+            read = await client.request<ConfigReadResult>("config/read", {
               cwd: opts.cwd,
               includeLayers: false,
             });
+          } catch (err) {
+            if (opts.mcp) throw new Error("Could not check Codex's effective operator input tools.", { cause: err });
+            unusable("config/read failed", err instanceof Error ? err.message : String(err));
+          }
+          if (opts.mcp) requireCodexInputTools(read, opts.mcp.serverName);
+          if (read) {
             const configured = configuredDeveloperInstructions(read);
             if (configured === undefined) {
               unusable("config/read returned invalid developer_instructions");
@@ -1699,8 +1697,6 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
                   .filter((part): part is string => !!part)
                   .join("\n\n") || null;
             }
-          } catch (err) {
-            unusable("config/read failed", err instanceof Error ? err.message : String(err));
           }
         }
         // Reported on the handle so the launch snapshot records the channel that actually

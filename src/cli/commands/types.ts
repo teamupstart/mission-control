@@ -12,6 +12,8 @@ export interface CliIo {
   cwd: string;
   /** True when stdin is a terminal (`mctl run` refuses without one). */
   stdinIsTty: boolean;
+  /** The HTTP client a daemon-calling command uses; the global `fetch` when absent. Tests inject their own. */
+  fetch?: (url: string, init?: RequestInit) => Promise<Response>;
 }
 
 /** The phase that fills a stub; the registry test pins it so no command is left unowned. */

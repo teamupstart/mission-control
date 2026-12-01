@@ -3,6 +3,7 @@ import type { Handler } from "hono";
 import {
   HomeDispatchInboxQuerySchema,
   INBOX_STATES,
+  type HomeDispatchGlobal,
   type HomeDispatchInbox,
   type HomeDispatchInboxItem,
   type InboxState,
@@ -261,6 +262,35 @@ function slotsOf(deps: Pick<HomeDispatchDeps, "registry">): HomeDispatchInbox["s
 }
 
 /**
+ * What the inbox knows of one task before it is shaped into an item: its session, the requests it
+ * owns, its after-work run and its state. `buildInbox` and `globalCounts` both read it, so the two
+ * cannot disagree about what state a task is in.
+ */
+function taskFacts(
+  deps: Pick<HomeDispatchDeps, "registry">,
+  task: Task,
+  runs: Map<string, WorkflowRunSummary[]>,
+  now: number,
+) {
+  const session = task.sessionId ? deps.registry.getSession(task.sessionId) : undefined;
+  // A review belongs to the one task that owns its session; a task that merely shares the session
+  // (an earlier one) never shows the question, and an ambiguous session shows it on neither.
+  const owner = task.sessionId ? taskOwningSession(deps, task.sessionId) : undefined;
+  const owned = owner && "task" in owner && owner.task.id === task.id ? pendingOf(deps, task.sessionId, task) : [];
+  const [pending, ...furtherPending] = owned;
+  const run = task.sessionId ? runForTask(task, runs.get(task.sessionId)) : undefined;
+  const state = inboxStateFor({
+    taskStatus: task.status,
+    enabled: task.enabled,
+    hasPending: pending !== undefined,
+    runStatus: run?.status ?? null,
+    settledAt: task.completedAt ?? task.updatedAt,
+    now,
+  });
+  return { session, pending, furtherPending, run, state };
+}
+
+/**
  * Builds the inbox for a caller (7.7). A home session sees its repository's home-dispatched tasks,
  * the tasks it started itself, and the pending requests of residents it can see. `mctl` sees the
  * home-dispatched tasks of the repository it names, or every repository's with `repo=*`.
@@ -288,23 +318,9 @@ export function buildInbox(
     } else if (canReadTask(caller, origin, { residentVisible: resident !== undefined })) {
       continue;
     }
-    const session = task.sessionId ? deps.registry.getSession(task.sessionId) : undefined;
-    // A review belongs to the one task that owns its session; a task that merely shares the session
-    // (an earlier one) never shows the question, and an ambiguous session shows it on neither.
-    const owner = task.sessionId ? taskOwningSession(deps, task.sessionId) : undefined;
-    const owned = owner && "task" in owner && owner.task.id === task.id ? pendingOf(deps, task.sessionId, task) : [];
-    const [pending, ...furtherPending] = owned;
+    const { session, pending, furtherPending, run, state } = taskFacts(deps, task, runs, now);
     // A resident run is in the inbox only while it has a request; the Residents tab lists the rest.
     if (resident && !pending) continue;
-    const run = task.sessionId ? runForTask(task, runs.get(task.sessionId)) : undefined;
-    const state = inboxStateFor({
-      taskStatus: task.status,
-      enabled: task.enabled,
-      hasPending: pending !== undefined,
-      runStatus: run?.status ?? null,
-      settledAt: task.completedAt ?? task.updatedAt,
-      now,
-    });
     if (state === null) continue;
 
     const started = task.dispatchedAt ?? task.createdAt;
@@ -353,6 +369,26 @@ export function buildInbox(
 }
 
 /**
+ * The global block of the inbox: every task in Mission Control counted by the inbox's own state
+ * rules, with Foreman's slots. A pure read, like the rest of the inbox.
+ */
+export function globalCounts(
+  deps: Pick<HomeDispatchDeps, "registry" | "workflows">,
+  now: number = Date.now(),
+): HomeDispatchGlobal {
+  const runs = runsBySession(deps);
+  const counts = Object.fromEntries(INBOX_STATES.map((s) => [s, 0])) as Record<InboxState, number>;
+  for (const task of deps.registry.listTasks()) {
+    // One count per task: a task with several pending requests is still one waiting task, though
+    // the caller-scoped inbox lists each further request as its own item.
+    const { state } = taskFacts(deps, task, runs, now);
+    if (state !== null) counts[state] += 1;
+  }
+  const { running, waiting, blocked, queued, ready } = counts;
+  return { running, waiting, blocked, queued, ready, slots: slotsOf(deps) };
+}
+
+/**
  * The `{ running, waiting }` a registration answer carries for the banner (7.2, 7.21): the running
  * tasks and what needs the person, counted exactly as that session's own inbox lists them, with
  * the same visibility (its repository, its own tasks, and the residents it can see).
@@ -372,5 +408,5 @@ export const inboxHandler: HomeDispatchHandler = (deps): Handler => async (c) =>
   if (!query.success) return c.json({ error: "invalid query" }, 400);
   const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
   if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
-  return c.json(buildInbox(deps, outcome.resolved));
+  return c.json({ ...buildInbox(deps, outcome.resolved), global: globalCounts(deps) });
 };

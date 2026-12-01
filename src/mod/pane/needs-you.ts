@@ -26,6 +26,11 @@ export const renderNeedsYouTab: TabRenderer = (_host, props) => {
   return b.build();
 };
 
+/** A task question and a resident's request open the same way: options, text field, chat. */
+function isQuestionLike(kind: string): boolean {
+  return kind === "question" || kind === "resident-request";
+}
+
 function glyphSpan(item: HomeDispatchInboxItem): PaneSpan {
   const g = STATE_GLYPH[item.state === "blocked" ? "blocked" : "waiting"];
   return span(g.glyph, g.role);
@@ -35,7 +40,7 @@ function hintFor(item: HomeDispatchInboxItem | undefined, extras: boolean): stri
   const chat = extras ? " · c chat" : "";
   const pending = item?.pending;
   if (!pending || pending.dashboardOnly) return `↑↓ move${chat}`;
-  if (pending.kind === "question") return `↑↓ move · ${pending.options?.length ? "1-9 answer" : "type an answer"}${chat}`;
+  if (isQuestionLike(pending.kind)) return `↑↓ move · ${pending.options?.length ? "1-9 answer" : "type an answer"}${chat}`;
   if (pending.kind === "plan") return `↑↓ move · Enter approve · m changes${chat}`;
   return `↑↓ move${chat}`;
 }
@@ -103,7 +108,7 @@ function drawOpen(b: ViewBuilder, props: PaneProps, ctl: PaneController, item: H
     return;
   }
 
-  if (pending.kind === "question" && ask) {
+  if (isQuestionLike(pending.kind) && ask) {
     for (const line of wrapped(pending.question ?? "", cols, props)) b.text(indent(line));
     const options = pending.options ?? [];
     // Digits answer the open item: the answer buttons share one row under its question.

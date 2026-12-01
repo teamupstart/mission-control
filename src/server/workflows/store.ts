@@ -3,7 +3,7 @@ import type { ReviewComparison } from "./review-comparison.ts";
 import type { EvidenceRef } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
-import { WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
+import { WORKFLOW_RUN_STATUSES, workflowRunIsOpen, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
 import { RepositoryEvidenceHandleSchema, RepositoryQueryAuditMetadataSchema } from "@shared/repository-access.ts";
 import { packetDigest } from "./continuation-evidence.ts";
 import { workflowGraphFingerprint } from "./graph-fingerprint.ts";
@@ -139,6 +139,7 @@ import {
   WORKFLOW_CAPTURE_REPAIR_LIMIT,
   WORKFLOW_MAPPING_RECOVERY_DELAYS,
   WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS,
+  INSPECTOR_GATE_CANDIDATE_SQL,
   withInspectorGate,
   workflowInspectorGate,
   workflowInspectorGateNeedsFreshReview,
@@ -5132,12 +5133,13 @@ export class WorkflowStore {
     try { return parseWorkflowVersionRow(row); } catch (error) { diagnose(error); return null; }
   }
 
-  listBindings(includeArchived = false): WorkflowBinding[] {
+  listBindings(includeArchived = false, sessionId?: string): WorkflowBinding[] {
     const rows = this.db.prepare(
       `SELECT * FROM workflow_bindings
-        ${includeArchived ? "" : "WHERE state <> 'archived'"}
+        WHERE ${includeArchived ? "1" : "state <> 'archived'"}
+          ${sessionId === undefined ? "" : "AND session_id = ?"}
         ORDER BY updated_at DESC, id ASC`,
-    ).all() as unknown[];
+    ).all(...(sessionId === undefined ? [] : [sessionId])) as unknown[];
     return rows.flatMap((row) => {
       try { return [parseWorkflowBindingRow(row)]; } catch (error) { diagnose(error); return []; }
     });
@@ -5580,6 +5582,27 @@ export class WorkflowStore {
     ).all(prKey) as unknown[];
     return rows.flatMap((row) => {
       try { return [parseWorkflowRunRow(row)]; } catch (error) { diagnose(error); return []; }
+    });
+  }
+
+  /** Read gate metadata only. An unpinned gate still needs its binding to match a PR. */
+  inspectorGateCandidates(prKey?: string): Array<{ id: string; bindingId: string; state: WorkflowInspectorGateState }> {
+    const statuses = WORKFLOW_RUN_STATUSES.filter(workflowRunIsOpen);
+    const rows = this.db.prepare(`
+      SELECT id, binding_id, status, current_phase, gate_state_json FROM workflow_runs
+      WHERE status IN (${statuses.map(() => "?").join(", ")})
+        AND ${INSPECTOR_GATE_CANDIDATE_SQL}
+      ORDER BY updated_at DESC`).all({ $prKey: prKey ?? null }, ...statuses);
+    return rows.flatMap(row => {
+      try {
+        const id = String(row.id);
+        const gateState = parseJson("workflow_runs", id, "gate_state_json", String(row.gate_state_json),
+          WorkflowJsonSchema, WORKFLOW_EXECUTION_LIMITS.contextJsonBytes);
+        const state = workflowInspectorGate({ status: WorkflowRunStatusSchema.parse(row.status),
+          phase: String(row.current_phase), gateState });
+        return state && (prKey === undefined || !state.prKey || state.prKey === prKey)
+          ? [{ id, bindingId: String(row.binding_id), state }] : [];
+      } catch (error) { diagnose(error); return []; }
     });
   }
 

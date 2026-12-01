@@ -1489,6 +1489,7 @@ function createSchemaObjects(d: DatabaseSync): void {
     -- reason idx_workflow_submissions_segment is: this block runs first and its CREATE TABLE
     -- is a no-op on an existing database, so an index over repo_root here would be built
     -- against a table that does not have the column yet.
+    CREATE INDEX IF NOT EXISTS idx_workflow_bindings_session ON workflow_bindings(session_id);
     CREATE INDEX IF NOT EXISTS idx_workflow_bindings_version
       ON workflow_bindings(workflow_version_id);
 
@@ -18303,6 +18304,16 @@ export function loadOpenInspectorPrs(): InspectorPr[] {
     .prepare(`SELECT * FROM inspector_prs WHERE state = 'open' ORDER BY adopted_at ASC`)
     .all() as unknown as InspectorPrRow[];
   return rows.map(rowToInspectorPr);
+}
+
+/** Session-scoped adoption hint for a workflow reviewing a secondary checkout. */
+export function newestOpenInspectorPrUrl(sessionId: string, repoRoot: string): string | null {
+  const row = openDb().prepare(`
+    SELECT url FROM inspector_prs
+    WHERE state = 'open' AND session_id = ? AND repo_root = ?
+    ORDER BY adopted_at DESC, rowid ASC LIMIT 1
+  `).get(sessionId, repoRoot);
+  return row ? String(row.url) : null;
 }
 
 /**

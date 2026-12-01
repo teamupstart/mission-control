@@ -3,7 +3,7 @@ import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 import { after, afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
-import { realpathSync, rmSync } from "node:fs";
+import { realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
 
@@ -157,6 +157,18 @@ for (const [agent, mechanism] of [
     repos.push(repo);
     const persona = { current: PERSONA };
     const { registry, supervisor, residents, liveSupervisor } = residentFixture(persona, true);
+    if (agent === "codex") {
+      const codexHome = tempDir("resident-dispatch-codex-");
+      writeFileSync(join(codexHome, "models_cache.json"), JSON.stringify({
+        models: [{ slug: "gpt-6-luna", context_window: 272_000, effective_context_window_percent: 95 }],
+      }));
+      const previousHome = process.env.CODEX_HOME;
+      process.env.CODEX_HOME = codexHome;
+      t.after(() => {
+        if (previousHome === undefined) delete process.env.CODEX_HOME;
+        else process.env.CODEX_HOME = previousHome;
+      });
+    }
     const previous = HARNESSES[agent].sdk;
     t.after(async () => {
       HARNESSES[agent].sdk = previous;

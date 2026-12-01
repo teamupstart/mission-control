@@ -408,6 +408,30 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     await call(claude, { ...get, key: "pipelines.launchRuntime" }, "unknown_key");
   });
 
+  await t.test("spoken inbox switches are offered with their preview, and only the operator can make titles audible again", async () => {
+    const keys = ["voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements"];
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
+    for (const key of keys) await call(claude, { ...get, key }, "unknown_key");
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
+    try {
+      const before = getVoiceConfig().spokenReplies;
+      assert.equal(before.privateAnnouncements, false);
+      await call(claude, { ...set, key: "voice.spokenReplies.reports", value: false });
+      await call(claude, { ...set, key: "voice.spokenReplies.privateAnnouncements", value: true });
+      assert.deepEqual(getVoiceConfig().spokenReplies, { ...before, reports: false, privateAnnouncements: true });
+      // Turning private mode off lets titles be heard nearby: refused for a session, nothing written.
+      await call(claude, { ...set, key: "voice.spokenReplies.privateAnnouncements", value: false }, "protected",
+        "Manage this setting in Settings > Voice.");
+      assert.deepEqual(getVoiceConfig().spokenReplies, { ...before, reports: false, privateAnnouncements: true });
+      // The operator's own write (the dashboard's config owner) can.
+      setVoiceConfig({ spokenReplies: { privateAnnouncements: false } });
+      await setPreference("voice.spokenReplies.reports", true);
+      assert.deepEqual(getVoiceConfig().spokenReplies, before);
+    } finally {
+      applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
+    }
+  });
+
   await t.test("Conductor runtime writes preserve observation consent and reject invalid runtimes", async t => {
     const before = getPipelinesConfig();
     t.after(() => {

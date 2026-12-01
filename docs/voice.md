@@ -953,6 +953,9 @@ the utterance and the word is ordinary speech.
 | Cancel window (duration or Off) | Listening | `cancelWindow { enabled, seconds }` | on, 4 seconds |
 | When unsure (Ask or Show) | Names & routing | `whenUnsure` | `show` |
 | Speak replies aloud | Spoken replies | `speech.playback` | on |
+| Announce inbox questions (preview) | Spoken replies | `spokenReplies.inboxQuestions` | on |
+| Announce reports (preview) | Spoken replies | `spokenReplies.reports` | on |
+| Private inbox announcements (preview) | Spoken replies | `spokenReplies.privateAnnouncements` | off |
 | Plan forms by voice | Spoken replies | `planFormsByVoice` | on |
 
 ### Faster routing
@@ -1063,6 +1066,87 @@ voice in System Settings > Accessibility > Read & Speak, or choose another voice
 **Play sample** uses the same listener and capture pause as a spoken question.
 As soon as the daemon reports a live sample, **Stop** can end it, even while
 the picker is waiting for the reply to its play request.
+
+### Spoken inbox announcements (preview)
+
+With the **Spoken inbox announcements** preview (`voice-spoken-replies`, off by default), Voice
+addressing and **Speak replies aloud** all on, a session or resident says one short line when it
+files something new for you:
+
+| Event | Line | Switch |
+| --- | --- | --- |
+| A decision form is filed or revised | "I need your decisions in the inbox: Release date." | **Announce inbox questions**, on at first |
+| A question is filed | "I need your answer in the inbox: Release date." | **Announce inbox questions**, on at first |
+| A new report reaches the inbox | "I published “Build status” in your inbox." | **Announce reports**, on at first |
+
+Only new items speak, once each. Turning the preview, a switch or a mute on, reconnecting a
+listener or finishing the model download never reads out what is already in the inbox.
+Reminders, snoozes, opening an item and Publish as scout are silent. A line waits at most two
+minutes.
+
+A line's cutoff is its **handoff**: the moment its audio is ready and offered to the listener,
+which is shortly before it plays. Until then every change counts. A question answered, withdrawn
+or replaced, or a report read, before the handoff drops the line, and a report replaced before
+the handoff is announced by its newest title. At the handoff the words are fixed. A replacement
+report after that does not change them, and a report already announced stays quiet when it is
+replaced. An item answered, withdrawn or read after the handoff stops its line at the next voice
+state update (a listener heartbeat, a setting, mute or call change) if it has not finished by
+then; the inbox does not interrupt it directly. A question replaced by a retry is the one
+exception, described below under **Order and recovery**.
+
+**Wording and privacy.** A line is a fixed template with at most two sentences and 25 words. A
+question topic or report title is said only when it is short plain text; one with code, a link
+(with or without `https://`, such as `internal.example.com`), a path, an email or street address
+("Home address 123 Main Street"), a credential-like word, a credential label such as "password", "API key" or
+"token", a sensitive identifier label such as "SSN", "account number" or "date of birth", or a run
+of six or more digits uses generic words instead ("I published a report in your inbox."). **Private inbox announcements** (off at first) always uses the generic words,
+since titles and topics can otherwise be heard by people nearby. Form choices, answers, report
+bodies and attachments are never read. The words are never stored or logged: the daemon's
+`voice_announcements` table holds only each event's key and when it was claimed and handed off.
+
+**Speaker voices.** Each session is assigned one of the ten Mission Control voices at random
+the first time it needs one, and keeps it across resume, rename, reconnect and restart; a session
+that moves runtimes keeps its predecessor's voice, assigning the predecessor one at that moment
+if it never needed one. Two sessions may share a voice. A resident speaks in the voice its launch
+pinned (see [resident profiles](residents.md#resident-profiles)); only the session its run's task
+is bound to speaks as the resident, and another session attached to the same task speaks as
+itself.
+These voices never fall back to the global voice or a system voice: until the Mission Control
+voices are downloaded, or while the listener cannot play them, announcements stay silent and the
+inbox items appear as usual. The global voice above still asks routing questions and plays
+samples.
+
+**Silencing.** The session toolbar's speaker menu shows the session's voice and mutes that
+session; a resident's session shows and mutes its resident, which the resident editor also
+offers. A mute applies at once to lines waiting and playing, and lasts across launches. Manual
+mute, a detected call (even with call auto-mute off), turning Speak replies aloud or the preview
+off, or turning a switch off stops a line that is playing and drops what waits. While the
+push-to-talk key is held a new line waits instead of starting, including one whose audio was
+being prepared when the key went down, and plays when the key is released if it is still fresh
+and eligible; releasing the key never stops a line. **Stop
+announcement** in Spoken replies stops the current line.
+
+**Order and recovery.** Announcements share the one speech queue with spoken questions and
+samples. The line already playing finishes; then a routing question or sample goes ahead of
+waiting announcements, which play in arrival order. At most three wait, and the oldest is dropped
+first. A question replaced by a retry before its line could be heard (still waiting, or offered to
+the listener but its audio never fetched) has that line withdrawn, and the retry is announced in
+its place; one whose audio the listener already fetched or started is not announced again. Each announcement uses the same capture pause, holder lease and stop confirmation as a
+spoken question. Its handoff is claimed in the database before the listener can receive audio,
+so a line is heard at most once: preparation may retry once before handoff, and a daemon that
+stops mid-line recovers the listener's hold and does not replay it.
+
+`GET /api/voice/speakers?session=<id>` or `?resident=<profile id>` returns `{ sourceKey, voiceId,
+muted, unavailable }`, and `PUT /api/voice/speakers/mute` takes `{ sourceKey, muted }`. Both
+answer 404 while the preview is off. Later phases of the
+[spoken replies plan](plans/session-and-resident-spoken-replies/phased-plan.md) add direct
+answers and work acknowledgments to the same queue: a producer opens an announcement job with
+its event key, voice, priority (`interactive` for a direct answer, served with routing questions;
+`background` for notices) and policy checks, and the speech manager alone claims the key and
+records the handoff (`src/server/voice/announcement-claims.ts`). The manager also applies the
+spoken-line budget to every producer's rendered line before synthesis and again before handoff,
+dropping a line over it rather than cropping it. The review and report owners are each handed
+their announcer when they are constructed.
 
 ### Signed Mac playback checklist
 

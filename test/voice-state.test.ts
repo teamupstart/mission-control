@@ -84,6 +84,7 @@ test("the config schema holds every contract A field with its default", () => {
     showTranscript: true, transcriptWords: 20, transcriptStyle: "card", transcriptCorner: "bottom-right",
     cancelWindow: { enabled: true, seconds: 4 },
     whenUnsure: "show", speech: { voice: null, playback: true },
+    spokenReplies: { inboxQuestions: true, reports: true, privateAnnouncements: false },
     planFormsByVoice: true,
     inputDevice: "built-in",
     decisionProvider: null,

@@ -342,6 +342,7 @@ const voiceFields = {
   transcriptWords: "setting",
   cancelWindow: "setting",
   speech: "setting",
+  spokenReplies: "setting",
   whenUnsure: "setting",
   planFormsByVoice: "setting",
   inputDevice: "setting",

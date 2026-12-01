@@ -1,4 +1,5 @@
 import { transferForSource, runtimeTransferSuccessor } from "./session-transfers/store.ts";
+import { guardedInboxAnnouncements, type InboxAnnouncements } from "./voice/inbox-port.ts";
 import { randomUUID } from "node:crypto";
 import type {
   PlanDecision,
@@ -181,7 +182,11 @@ export class ReviewManager {
   private owedContinuationSessions = new Set<string>();
   private continuationAddenda: Array<(review: ReviewItem) => string | null> = [];
 
-  constructor(private registry: Registry) {
+  /** Told after a question or decision form commits; spoken announcements, when wired. */
+  private readonly announcements: InboxAnnouncements;
+
+  constructor(private registry: Registry, options: { announcements?: InboxAnnouncements } = {}) {
+    this.announcements = guardedInboxAnnouncements(options.announcements);
     // A review is durable state BOUND TO A SESSION, so it needs the same two halves every
     // other such subscriber has (see `Registry.beginEviction`). Without them a pending row
     // outlived its agent for ever: `remove` clears seven session-scoped maps and never
@@ -475,6 +480,8 @@ export class ReviewManager {
     for (const older of replaced) {
       this.publishSettled({ ...older, status: "superseded", response: null, resolvedAt, resolvedBy: null, selections: null });
     }
+    // After the commit and its publication: a filing is announced once, and never fails for it.
+    this.announcements.questionFiled(review, replaced);
     return review;
   }
 

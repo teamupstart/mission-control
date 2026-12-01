@@ -1,6 +1,7 @@
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
 import { INBOX_FLAG } from "./inbox.ts";
 import { VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
@@ -356,6 +357,17 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name"],
+  },
+  {
+    id: VOICE_SPOKEN_REPLIES_FLAG,
+    label: "Spoken inbox announcements",
+    description:
+      "Give each session and resident its own Mission Control voice, and hear a short line when one files a question " +
+      "or posts a report to the inbox. Needs Voice addressing and Speak replies aloud. Choose what is announced, " +
+      "keep titles private, and mute a session or resident in Settings > Voice > Spoken replies.",
+    stage: "preview",
+    sessionSetting: "Controls whether sessions and residents announce inbox items aloud on this workstation.",
+    keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
   },
   {
     id: MACOS_TERMINAL_FLAG_ID,

@@ -97,7 +97,7 @@ function run(haltClass = "mechanical"): PipelineRun {
   };
 }
 
-test("commissioned dispatch persists readiness and ownership before launching the host", async (t) => {
+test("commissioned provider dispatch verifies both input tools and workspace reporting before SDK start", async (t) => {
   const originalLifecycle = PIPELINE_PROVIDERS["ai-conductor"].engineerLifecycle;
   t.after(() => {
     PIPELINE_PROVIDERS["ai-conductor"].engineerLifecycle = originalLifecycle;
@@ -118,6 +118,7 @@ test("commissioned dispatch persists readiness and ownership before launching th
       intent: `Check ${status} readiness`,
     }));
     const supervisor = fakeSupervisor(registry);
+    const verifiedTools: string[][] = [];
     let owner: string | undefined;
     let snapshot!: PipelineEngineerRunSnapshot;
     let events: EngineerLifecycleEvent[] = [];
@@ -211,7 +212,11 @@ test("commissioned dispatch persists readiness and ownership before launching th
         args: ["/dist/mcp/server.mjs"],
         env: {},
       }),
-      verifyMissionMcpTools: async () => ({ ok: true }),
+      verifyMissionMcpTools: async (tools) => {
+        assert.equal(supervisor.starts.length, 0, "verify before SDK start");
+        verifiedTools.push([...tools]);
+        return { ok: true };
+      },
       pipelineLaunch: async () => ({
         ok: true,
         commissioned: true,
@@ -235,6 +240,11 @@ test("commissioned dispatch persists readiness and ownership before launching th
     assert.equal(commission.integrationOwner, commission.id, status);
     assert.equal(commission.readiness?.status, status, status);
     assert.equal(commission.attempts[0]?.providerRevision, 2, status);
+    assert.deepEqual(
+      verifiedTools,
+      status === "ready" ? [["request_input", "request_plan_decisions", "report_pipeline_workspace"]] : [],
+      status,
+    );
     assert.equal(supervisor.starts.length, status === "ready" ? 1 : 0, status);
     assert.equal(registry.getTask(taskId)?.status, "running", status);
     assert.equal(

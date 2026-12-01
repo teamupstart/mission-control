@@ -37,7 +37,6 @@ import {
   type TerminalBackendId,
   type TerminalTargetView,
 } from "@shared/terminal.ts";
-import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../lib/clipboard.ts";
 import {
   api,
   fetchPipelineInstallers,
@@ -58,24 +57,7 @@ import {
   TerminalPreferencePicker,
 } from "./TerminalPreferencePicker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-
-function CopyCommand({ argv, note }: { argv: readonly string[]; note: string }): React.JSX.Element {
-  const text = argv.join(" ");
-  const copy = useCopyFeedback({ resetOn: text });
-  return (
-    <>
-      <div className="setup-command">
-        <code>{text}</code>
-        <Tooltip label={copy.copied ? COPY_FEEDBACK_LABEL : note}>
-          <button type="button" className="btn btn-ghost" onClick={() => void copy.copy(text)}>
-            {copy.copied ? COPY_FEEDBACK_LABEL : "Copy"}
-          </button>
-        </Tooltip>
-      </div>
-      {copy.error && <span className="settings-error">{copy.error}</span>}
-    </>
-  );
-}
+import { CopyCommand, RemedyNotice, SetupStatusPill } from "./SetupParts.tsx";
 
 function OwnedIntegrationRepair(): React.JSX.Element | null {
   const [busy, setBusy] = useState(false);
@@ -164,23 +146,6 @@ function TerminalPicker({
         </ul>
       )}
     </>
-  );
-}
-
-function RemedyNotice({
-  tone,
-  detail,
-  hint,
-}: {
-  tone: "attention" | "error";
-  detail: string;
-  hint?: string;
-}): React.JSX.Element {
-  return (
-    <div className={`setup-launch-notice is-${tone}`} role="status">
-      <strong>{detail}</strong>
-      {hint && <span>{hint}</span>}
-    </div>
   );
 }
 
@@ -986,7 +951,7 @@ function SetupRow({
             worth repeating on a row that is already fine - "recommended" on ten healthy
             rows describes a decision made long ago and says nothing about now. */}
         {!satisfied && (
-          <span className={`setup-status setup-status-${status.state}`}>{liveLabel ?? STATUS_LABEL[status.state]}</span>
+          <SetupStatusPill state={status.state}>{liveLabel ?? STATUS_LABEL[status.state]}</SetupStatusPill>
         )}
         {(!satisfied || row.requirement === "required") && (
           <span className={`setup-requirement setup-requirement-${row.requirement}`}>{row.requirement}</span>

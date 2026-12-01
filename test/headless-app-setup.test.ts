@@ -20,7 +20,7 @@ import {
   installMctlShim, MCTL_SHIM_MISSING_APP_MESSAGE, mctlCommandState, mctlShimPath, ownedMctlShim, renderMctlShim,
 } from "../src/main/mctl-shim.ts";
 import { headlessReadiness, registerHeadlessSetupRoutes, type HeadlessSetupDeps } from "../src/server/headless-setup.ts";
-import { HeadlessReadinessSchema } from "../src/shared/headless-setup.ts";
+import { HEADLESS_SETUP_ROUTES, HeadlessReadinessSchema, headlessSetupDisplay, HeadlessSetupReadSchema } from "../src/shared/headless-setup.ts";
 import { createFakeClaude, createFakeDaemon } from "./helpers/home-dispatch-fakes.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -269,6 +269,7 @@ test("the readiness rows are the doctor's own results for the same machine, in m
       if (phase === "stale") writeModBuild(join(m.state, "mod"), "9.9.9");
       const readiness = await headlessReadiness(m.deps);
       assert.ok(HeadlessReadinessSchema.safeParse(readiness).success);
+      assert.ok(HeadlessSetupReadSchema.safeParse(readiness).success);
       const doctor = await runChecks(resolveDeps(m.deps.setup()));
       for (const check of doctor.filter((c) => ["claude", "mod-calls", "mod-enabled", "mod-current"].includes(c.name))) {
         const row = readiness.rows.find((r) => r.id === check.name);
@@ -276,6 +277,9 @@ test("the readiness rows are the doctor's own results for the same machine, in m
         assert.equal(row.state, stateOf(check.status), phase + ": " + check.name);
         assert.equal(row.detail, check.message, phase + ": " + check.name + " detail");
       }
+      // The daemon also sends the six rows the Settings sub-menu draws, in `mctl setup` order.
+      assert.deepEqual(readiness.display.rows.map((r) => r.id), ["mctl", "claude", "mods", "mod", "current", "foreman"]);
+      assert.deepEqual(readiness.display, headlessSetupDisplay({ rows: readiness.rows }));
       assert.deepEqual(readiness.rows.map((r) => r.id), [
         "mctl", "claude", ...MODS_CHECK_NAMES,
         "mod-enabled", "mod-current", "mod-calls", "foreman-launch-agent",
@@ -293,7 +297,8 @@ test("the readiness rows are the doctor's own results for the same machine, in m
     const rows = (await headlessReadiness(m.deps)).rows;
     for (const name of MODS_CHECK_NAMES) assert.equal(rows.find((r) => r.id === name)!.state, "ok", name);
     const foreman = rows.find((r) => r.id === "foreman-launch-agent")!;
-    assert.equal(foreman.state, "unknown");
+    // Not installed is a settled fact about an optional service, so the row is missing (amber), though doctor only warns.
+    assert.equal(foreman.state, "missing");
     assert.equal(foreman.detail, checkForemanLaunchAgent(resolveDeps(m.deps.setup())).message);
   } finally { await m.cleanup(); }
 });
@@ -309,6 +314,8 @@ test("the mctl row walks not installed, installed not on PATH, ready", async () 
     assert.equal(notOnPath.state, "missing");
     assert.equal(notOnPath.fix.kind, "manual");
     assert.match(notOnPath.fix.kind === "manual" ? notOnPath.fix.text : "", /export PATH="\$HOME\/\.local\/bin:\$PATH"/);
+    // The line is also its own field, so the Settings sub-menu can offer it for pasting without parsing the sentence.
+    assert.equal(notOnPath.fix.kind === "manual" ? notOnPath.fix.command : undefined, 'export PATH="$HOME/.local/bin:$PATH"');
     m.env.PATH = join(m.home, ".local", "bin");
     assert.deepEqual(await row(), { id: "mctl", label: "mctl command", state: "ok", detail: "ready", fix: { kind: "none" } });
   } finally { await m.cleanup(); }
@@ -324,7 +331,10 @@ test("a missing claude blocks the mod rows with a manual fix instead of a step t
       const row = rows.find((r) => r.id === id)!;
       assert.equal(row.state, "missing");
       assert.equal(row.fix.kind, "manual");
+      // A check that could not run says so, so the sub-menu shows it as waiting instead of failed.
+      assert.equal(row.waiting, true, id);
     }
+    assert.equal(rows.find((r) => r.id === "claude")!.waiting, undefined);
   } finally { await m.cleanup(); }
 });
 
@@ -1477,4 +1487,21 @@ test("the shim skips an app whose executable path is a directory", () => {
     assert.equal(ran.code, 0);
     assert.ok(ran.out.includes(second.script), ran.out);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+test("the readiness read looks at the login shell's PATH again first, so a profile edit shows without a restart", async () => {
+  const m = await machine();
+  try {
+    await installMctlShim({ executable: m.app.executable, appRoot: m.app.appRoot, home: m.home });
+    let refreshed = 0;
+    const app = new Hono();
+    registerHeadlessSetupRoutes(app, { ...m.deps, refreshLoginPath: async () => { refreshed++; m.env.PATH = join(m.home, ".local", "bin"); } }, async (_c, next) => { await next(); });
+    const res = await app.request(HEADLESS_SETUP_ROUTES.readiness);
+    assert.equal(res.status, 200);
+    assert.equal(refreshed, 1);
+    assert.equal(((await res.json()) as { rows: { id: string; state: string }[] }).rows[0]!.state, "ok");
+    // A refresh that throws leaves the last known PATH and still answers.
+    const failing = new Hono();
+    registerHeadlessSetupRoutes(failing, { ...m.deps, refreshLoginPath: async () => { throw new Error("login shell timed out"); } }, async (_c, next) => { await next(); });
+    assert.equal((await failing.request(HEADLESS_SETUP_ROUTES.readiness)).status, 200);
+  } finally { await m.cleanup(); }
 });

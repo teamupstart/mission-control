@@ -173,7 +173,7 @@ export const FEATURE_FLAGS = [
     description: "Dispatch work to Mission Control from a Claude Code terminal session.",
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
-    keywords: ["headless", "terminal", "cli", "dispatch"],
+    keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
   },
   {
     id: "task-hibernation",

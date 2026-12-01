@@ -84,7 +84,9 @@ With no preview declared the panel shows its empty state instead of a list.
 **Headless mode** (`headless-mode`) enables the Claude Code session control preview. It ships off
 until chosen. [Setup and doctor](headless-mode.md) enable the flag, install the mod, and report
 problems. `mctl setup --off` disables the flag without uninstalling the mod. With it off, every
-`/dispatch/*` route answers 404 and the `home-dispatch-v1` health capability is absent.
+`/dispatch/*` route answers 404 and the `home-dispatch-v1` health capability is absent. While it is on, its row
+has an expandable `mctl setup` sub-menu that checks and fixes the install; see
+[Set up from Settings](headless-mode.md#set-up-from-settings).
 
 `headless-mode` is the only flag for everything headless. The Workflows and Residents tabs and chat
 in the [Mission Control pane](headless-mode.md#the-mission-control-pane) are part of it: the residents,

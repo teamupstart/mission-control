@@ -177,3 +177,16 @@ test("the core's own close when the daemon goes away is not a dismissal", async 
   await core.tick();
   assert.equal(fake.paneIsOpen, true, "the pane comes back with the daemon");
 });
+
+test("a refused close leaves the pane open and the poll does not move it back to Needs you", async () => {
+  const { fake, core } = world();
+  await core.start();
+  await core.togglePane();
+  // The engine refused the close: the host reports the pane open again.
+  fake.paneIsOpen = true;
+  core.paneStateChanged();
+  const opens = fake.paneOpens.length;
+  await core.tick();
+  assert.equal(fake.paneOpens.length, opens, "no automatic open on top of the pane the person is looking at");
+  assert.equal(fake.bands.at(-1)?.button?.label, "1 Close");
+});

@@ -339,6 +339,7 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
   await expect(pane.getByRole("button", { name: "t Tasks" })).toHaveCount(0);
   await core.tick();
   expect(core.phase()).toBe("active");
+  await h.render();
   await expect(pane.getByRole("button", { name: "t Tasks" })).toHaveCount(0);
   await page.locator("#band").getByRole("button", { name: "1 Open" }).click();
   await expect(async () => {

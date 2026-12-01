@@ -367,7 +367,11 @@ export function createModCore(host: CoreHost, facts: ModSessionFacts, options: M
         paneDismissed = true;
         paneOpened = false;
       }
-      if (open) paneDismissed = false;
+      if (open) {
+        // Open again: wanted (an open) or still there (a refused close). Either way the poll must not re-open it onto Needs you.
+        paneDismissed = false;
+        paneOpened = true;
+      }
       lastPaneOpen = open;
       if (phase !== "active") return;
       // The line is rebuilt, not patched, so the band and banner never word the pane key two ways.

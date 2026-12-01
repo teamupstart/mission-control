@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import type { WorktreeClaim, WorktreeClaimSeed } from "@shared/protocol.ts";
+import type { WorktreeClaim } from "@shared/protocol.ts";
 import type { WorktreeProvider } from "@shared/types.ts";
 import { isWorktreeOwnerKind, type WorktreeOwnerKind, type WorktreeRecoveryCheck } from "@shared/worktrees.ts";
 import { cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
@@ -36,15 +36,6 @@ import {
   type WorktreeClaimWarning,
 } from "./claim.ts";
 import { MANUAL_PICKUP_WINDOW_MS, ManualAcquireRequests } from "./manual-requests.ts";
-import {
-  copyOnWriteClone,
-  placeSeed,
-  removeLeftoverStaging,
-  seedStagingRoot,
-  stageSeed,
-  wipeSeedPaths,
-  type CloneTree,
-} from "./seed.ts";
 import { resolveWorktreePolicy, type WorktreePolicy } from "./config.ts";
 import { inspectPooledCheckInputs, type ShippedNodePackageGo } from "./check-inputs.ts";
 import {
@@ -71,7 +62,6 @@ import {
 import {
   WORKTREE_SLOT_STATES,
   WorktreeStore,
-  depsCutOff,
   isDepsWriteAhead,
   quarantineRecoverable,
   type WorktreePoolRow,
@@ -88,9 +78,12 @@ const MAX_SWEEP_MS = 604_800_000;
 const STOPPING_REASON = "the daemon is stopping, so no dependency claim can start";
 const STOPPED_REASON = "the daemon stopped during this slot's dependency claim, so nothing was granted";
 
-// `warm` is maintenance, never a task: a seed source held while it is copied (and, with Warm,
-// a slot being prepared ahead of time). Its key is the operation's own id, and the owner is
-// referenced exactly while that operation runs in this daemon.
+/** Where a removed dependency seed staged its clones, inside the pool's directory. */
+const LEGACY_SEED_STAGING_DIRECTORY = ".seed-staging";
+
+// `warm` is maintenance, never a task: a slot held for a moment by an operation running in this
+// daemon. Its key is the operation's own id, and the owner is referenced exactly while that
+// operation runs here. An older build's dependency seed held its source slot this way.
 export type { WorktreeOwnerKind };
 export interface WorktreeOwner {
   kind: WorktreeOwnerKind;
@@ -226,12 +219,6 @@ export interface WorktreeManagerDeps {
   pause: (ms: number) => Promise<void>;
   /** How long a manual grant acquired in the background waits for its poller. */
   manualPickupWindowMs: number;
-  /** Copy-on-write clone of one seed path. Never a byte copy. */
-  cloneTree: CloneTree;
-  /** Told after each seed rename into a target, before the next. A test injects a crash here. */
-  afterSeedRename?: (path: string) => Promise<void> | void;
-  /** How a seed renames into its target. The real `rename` unless a test injects EXDEV. */
-  seedRename?: (from: string, to: string) => Promise<void>;
   /**
    * The pinned shipped Go files a check slot's contamination scan exempts. The built-in list
    * unless a test pins its own fixture bytes.
@@ -273,50 +260,7 @@ const DEFAULT_DEPS: WorktreeManagerDeps = {
   poolsDirectory: WORKTREE_POOLS_DIR,
   pause: pauseFor,
   manualPickupWindowMs: MANUAL_PICKUP_WINDOW_MS,
-  cloneTree: copyOnWriteClone(),
 };
-
-/** What a seed attempt did. */
-type SeedRun =
-  /** No idle sibling could be held, so nothing was copied and the target is untouched. */
-  | { kind: "none" }
-  /** A source was held, but the seed could not be prepared. The target is untouched. */
-  | { kind: "abandoned"; reason: string }
-  /**
-   * Every staged path is in place. `fingerprint` is the source's, which the target inherits,
-   * or null when the seed was incomplete or the source recorded none: then the steps run.
-   */
-  | { kind: "placed"; fingerprint: string | null }
-  /** Stopped, timed out, or not placed whole: the target's seed paths cannot be trusted. */
-  | { kind: "interrupted"; reason: string }
-  | { kind: "unrecorded" };
-
-/** The warning reason for an interrupted seed's wipe that a Stop or the claim's deadline ended. */
-const WIPE_ENDED = {
-  stopped: "did not run, because removing the interrupted seed paths was stopped",
-  timedOut: "did not run, because removing the interrupted seed paths reached the claim's time limit",
-} as const;
-
-/** The warning reason for a seed a Stop or the claim's deadline ended. */
-const SEED_ENDED = {
-  stopped: "did not run, because the dependency seed was stopped",
-  timedOut: "did not run, because the dependency seed reached the claim's time limit",
-} as const;
-
-/**
- * A claim that failed before its first step ran, worded as that step not running, so the slot
- * row, the task card and the agent's note read it the way they read any other failed claim.
- */
-function notRunWarning(claim: WorktreeClaim, reason: string): WorktreeClaimWarning {
-  return {
-    step: 1,
-    stepCount: claim.steps.length,
-    argv: [...claim.steps[0]!.argv],
-    reason,
-    tail: "",
-    truncatedBytes: 0,
-  };
-}
 
 type ClaimRun =
   | { kind: "skipped" }
@@ -561,12 +505,10 @@ export class WorktreeManager {
   private readonly changeBatch = new AsyncLocalStorage<{ pending: boolean }>();
   /**
    * The `warm` owners whose operation is running in this daemon right now. In memory by
-   * design: no Warm or seed survives a restart, so startup reconciliation, which runs before
-   * anything can add to this, finds every `warm` owner definitely unreferenced.
+   * design: no maintenance operation survives a restart, so startup reconciliation, which runs
+   * before anything can add to this, finds every `warm` owner definitely unreferenced.
    */
   private readonly liveWarmOwners = new Set<string>();
-  /** Staging directories a seed in flight owns. Reconciliation removes every other one. */
-  private readonly liveSeedStaging = new Set<string>();
 
   /**
    * Manual acquires running in the background because their pool has a claim. `make session`
@@ -841,8 +783,7 @@ export class WorktreeManager {
   }
 
   /**
-   * Which of these available slots are idle: the one definition acquisition and seed-source
-   * selection share. A slot is quarantined here only for a positively bad fact: a wrong path or
+   * Which of these available slots are idle: the one definition acquisition uses. A slot is quarantined here only for a positively bad fact: a wrong path or
    * common directory, lease identity an available slot must not carry, an occupant, an unsafe
    * registration, or dirty work. A probe that did not answer - the registration list, the
    * process listing, a domain-ownership lookup, or a Git read - is not evidence against any
@@ -1189,7 +1130,6 @@ export class WorktreeManager {
             input.baseSha,
             claimControl,
             input.onClaimStart,
-            { pool, identity, enabled: policy.enabled },
           );
           if (claimed.kind === "shutdown") {
             // Left exactly as the write-ahead left it. Startup finds the slot provisioning with
@@ -1274,11 +1214,6 @@ export class WorktreeManager {
    * the fingerprint before anything touches the tree, so a crash anywhere after it leaves
    * nothing for a later lease to trust. Success records `current` with the new fingerprint;
    * failure records `failed` and comes back as a warning, never as a quarantine.
-   *
-   * Between the write-ahead and the steps sit the interrupted wipe and the seed. A slot whose
-   * last claim or seed was cut off first loses its seed paths, once Git confirms they are
-   * ignored. A slot with no trusted fingerprint, or a stale one that an idle sibling matches
-   * exactly, is then seeded copy-on-write from that sibling, and inherits its fingerprint.
    */
   private async claimDependencies(
     reservation: WorktreeSlotRow,
@@ -1286,7 +1221,6 @@ export class WorktreeManager {
     sha: string,
     control: AbortController,
     onClaimStart: (() => void) | undefined,
-    where: { pool: WorktreePoolRow; identity: WorktreeRepositoryIdentity; enabled: boolean },
   ): Promise<ClaimRun> {
     const fingerprint = await this.commitFingerprint(reservation.path, claim, sha);
     const recorded = this.store.slot(reservation.id);
@@ -1298,17 +1232,17 @@ export class WorktreeManager {
       return { kind: "skipped" };
     }
     notifyClaimStart(onClaimStart);
-    // The whole claim, the seed included, spends one deadline.
+    // The whole claim spends one deadline.
     const deadline = this.deps.now() + claim.timeoutMinutes * 60_000;
     if (!this.store.beginClaim(reservation.id, reservation.version, this.deps.now())) {
       return { kind: "unrecorded", reason: "the dependency claim intent could not be recorded" };
     }
     this.publish();
-    const settleFailed = (warning: WorktreeClaimWarning, state: "failed" | "interrupted" = "failed"): ClaimRun => {
+    const settleFailed = (warning: WorktreeClaimWarning): ClaimRun => {
       const settled = this.store.finishClaim(
         reservation.id,
         reservation.version,
-        { state, error: encodeClaimFailure(warning) },
+        { state: "failed", error: encodeClaimFailure(warning) },
         this.deps.now(),
       );
       if (!settled) return { kind: "unrecorded", reason: "the dependency claim outcome could not be recorded" };
@@ -1317,64 +1251,6 @@ export class WorktreeManager {
       console.warn(`[worktrees] dependency claim failed in ${reservation.path}: ${summary}`);
       return { kind: "failed", warning };
     };
-
-    // Anything but a settled state means a claim or a seed was cut off, so its seed paths may
-    // be half renamed. A state a later build wrote is treated the same way.
-    const interrupted = depsCutOff(recorded?.depsState ?? null);
-    if (interrupted && claim.seed) {
-      // The wipe spends the claim's deadline and honours its Stop like every seed phase, so a
-      // large tree cannot hide a Stop or eat the steps' time unseen.
-      const wiped = await wipeSeedPaths(reservation.path, claim.seed, {
-        signal: control.signal,
-        deadline,
-        now: this.deps.now,
-      });
-      if (!wiped.ok) {
-        // Left `claiming` while the daemon stops: startup records it as interrupted.
-        if ("ended" in wiped && this.claims.stopping) return { kind: "shutdown" };
-        // Still interrupted, not failed: the seed paths may be half renamed, or half removed by
-        // this very wipe, and only `interrupted` makes the next claim remove them again before
-        // anything else. The lease is granted with the warning, as for any failed claim.
-        return settleFailed(
-          notRunWarning(
-            claim,
-            "ended" in wiped
-              ? WIPE_ENDED[wiped.ended]
-              : `did not run, because the interrupted seed paths could not be removed: ${wiped.reason}`,
-          ),
-          "interrupted",
-        );
-      }
-    }
-
-    // Cold: new, never claimed, failed or cut off. A slot whose last claim succeeded is not
-    // cold even with no fingerprint (its claim lists no fingerprint paths), or it would be
-    // re-seeded over its own fresh install on every lease. Stale: it succeeded, but at a
-    // fingerprint this commit does not have, including none at all because fingerprint paths
-    // were configured since. A stale slot seeds only from an exact match.
-    const cold = interrupted || recorded?.depsState !== "current";
-    const stale = !cold && fingerprint !== null && recorded?.depsFingerprint !== fingerprint;
-    if (claim.seed && where.enabled && (cold || stale)) {
-      const seeded = await this.seedSlotBeforeSteps({
-        reservation,
-        claim,
-        seed: claim.seed,
-        sha,
-        fingerprint,
-        exactOnly: !cold,
-        // Recovering a cut-off seed never skips the steps on an inherited fingerprint. The
-        // write-ahead does not record which seed paths the cut-off seed touched, and the
-        // operator may have narrowed `seed.paths` since: the wipe above removed only the paths
-        // configured now, so a path the old seed half-renamed can survive it. The steps are
-        // what repair that tree, so they always run.
-        inherit: !interrupted,
-        control,
-        deadline,
-        pool: where.pool,
-        identity: where.identity,
-      });
-      if (seeded) return seeded;
-    }
 
     const outcome = await runClaimSteps({
       claim,
@@ -1405,88 +1281,6 @@ export class WorktreeManager {
   }
 
   /**
-   * A slot claim's seed, taken under the claim's write-ahead. The settled run when the seed
-   * decided the claim: stopped or timed out (`interrupted`), placed from a source that matches
-   * this commit (`current`, steps skipped), or unrecordable. Null when the steps run next, with
-   * the claim's own write-ahead back in place if a seed took it.
-   */
-  private async seedSlotBeforeSteps(input: {
-    reservation: WorktreeSlotRow;
-    claim: WorktreeClaim;
-    seed: WorktreeClaimSeed;
-    sha: string;
-    fingerprint: string | null;
-    /** A stale slot seeds only from a sibling that matches its commit exactly. */
-    exactOnly: boolean;
-    /** Whether a seed from an exact match may skip the steps on the inherited fingerprint. */
-    inherit: boolean;
-    control: AbortController;
-    deadline: number;
-    pool: WorktreePoolRow;
-    identity: WorktreeRepositoryIdentity;
-  }): Promise<ClaimRun | null> {
-    const { reservation, claim, seed, sha, fingerprint, exactOnly, inherit, control, deadline } = input;
-    const seeded = await this.seedTree({
-      pool: input.pool,
-      identity: input.identity,
-      targetPath: reservation.path,
-      targetSlotId: reservation.id,
-      seed,
-      fingerprint,
-      // Anything less than an exact match would swap a whole tree into a stale slot where a
-      // small incremental install would do.
-      exactOnly,
-      ownerKey: this.claims.get(reservation.id)?.id ?? this.deps.randomId(),
-      signal: control.signal,
-      deadline,
-      begin: () => {
-        if (!this.store.beginSeed(reservation.id, reservation.version, this.deps.now())) return false;
-        this.publish();
-        return true;
-      },
-    });
-    if (seeded.kind === "unrecorded") {
-      return { kind: "unrecorded", reason: "the dependency seed intent could not be recorded" };
-    }
-    if (seeded.kind === "interrupted") {
-      // Left `seeding` while the daemon stops: startup records it as interrupted.
-      if (this.claims.stopping) return { kind: "shutdown" };
-      const warning = notRunWarning(claim, seeded.reason);
-      const settled = this.store.finishSeed(
-        reservation.id,
-        reservation.version,
-        { state: "interrupted", error: encodeClaimFailure(warning) },
-        this.deps.now(),
-      );
-      if (!settled) return { kind: "unrecorded", reason: "the dependency seed outcome could not be recorded" };
-      this.publish();
-      console.warn(`[worktrees] dependency seed interrupted in ${reservation.path}: ${seeded.reason}`);
-      return { kind: "failed", warning };
-    }
-    if (inherit && seeded.kind === "placed" && fingerprint !== null && seeded.fingerprint === fingerprint) {
-      // The source's dependencies are this commit's: the ordinary skip rule, applied to the
-      // fingerprint the target inherited.
-      const settled = this.store.finishSeed(
-        reservation.id,
-        reservation.version,
-        { state: "current", fingerprint, sha },
-        this.deps.now(),
-      );
-      if (!settled) return { kind: "unrecorded", reason: "the dependency seed outcome could not be recorded" };
-      this.publish();
-      return { kind: "succeeded" };
-    }
-    if (seeded.kind === "abandoned") {
-      console.warn(`[worktrees] dependency seed abandoned for ${reservation.path}: ${seeded.reason}`);
-    }
-    // The steps run, under the claim's own write-ahead again when a seed took its place.
-    if (seeded.kind !== "none" && !this.store.beginClaim(reservation.id, reservation.version, this.deps.now())) {
-      return { kind: "unrecorded", reason: "the dependency claim intent could not be recorded" };
-    }
-    return null;
-  }
-
-  /**
    * The claim's fingerprint at `sha`, read from objects. Null when the claim lists no
    * fingerprint paths or the tree cannot be read: then the steps run, and nothing a later lease
    * could skip on is recorded.
@@ -1502,198 +1296,6 @@ export class WorktreeManager {
     if (blobs.ok) return claimFingerprint(claim, blobs.value);
     console.warn(`[worktrees] claim fingerprint unavailable for ${cwd}: ${blobs.reason}`);
     return null;
-  }
-
-  /**
-   * The idle siblings a seed may copy from, best first: a fingerprint that matches the target
-   * commit's exactly, then the most recently claimed successfully. Idle is exactly what
-   * acquisition means by it, screened by the same code, so a sibling acquisition would refuse
-   * is never a source. The main checkout is never a slot, so it is never a source.
-   */
-  private async seedSources(input: {
-    pool: WorktreePoolRow;
-    identity: WorktreeRepositoryIdentity;
-    targetSlotId: string | null;
-    fingerprint: string | null;
-    exactOnly: boolean;
-  }): Promise<Array<{ slot: WorktreeSlotRow; head: string }>> {
-    const { fingerprint } = input;
-    // Any sibling whose last claim succeeded is a fallback source, including one whose claim
-    // lists no fingerprint paths and so recorded none. Only an exact match needs a fingerprint.
-    const claimed = this.store.slots(input.pool.id).filter((slot) =>
-      slot.id !== input.targetSlotId &&
-      slot.state === "available" &&
-      slot.depsState === "current" &&
-      (!input.exactOnly || (fingerprint !== null && slot.depsFingerprint === fingerprint)));
-    const screened = await this.screenIdleSlots(input.pool, input.identity, claimed);
-    if (!screened.ok) return [];
-    const rank = (slot: WorktreeSlotRow): number => (fingerprint !== null && slot.depsFingerprint === fingerprint ? 0 : 1);
-    return screened.idle.sort((a, b) =>
-      rank(a.slot) - rank(b.slot) ||
-      (b.slot.depsClaimedAt ?? 0) - (a.slot.depsClaimedAt ?? 0) ||
-      a.slot.ordinal - b.slot.ordinal);
-  }
-
-  /**
-   * Lease one idle sibling to a `warm` owner, through the ordinary reservation and
-   * `finalizeLease`, so nothing can lease, reset or quarantine it while it is copied. Null when
-   * it is no longer idle. After its reservation it gets the same occupancy recheck an acquired
-   * slot gets before its reset, with the same quarantine.
-   */
-  private async leaseSeedSource(
-    pool: WorktreePoolRow,
-    candidate: { slot: WorktreeSlotRow; head: string },
-    ownerKey: string,
-  ): Promise<NativeWorktreeLease | null> {
-    const owner: WorktreeOwner = { kind: "warm", key: ownerKey };
-    const leaseId = this.deps.randomId();
-    let reservation: WorktreeSlotRow | null;
-    try {
-      reservation = await this.withPoolReservation(pool.gitCommonDirectory, async () =>
-        this.store.reserveAvailable({
-          slotId: candidate.slot.id,
-          version: candidate.slot.version,
-          leaseId,
-          ownerKind: owner.kind,
-          ownerKey: owner.key,
-          requestedHeadSha: candidate.head,
-          now: this.deps.now(),
-        }));
-    } catch (error) {
-      console.warn(`[worktrees] seed source ${candidate.slot.path} could not be reserved: ${bounded(String(error))}`);
-      return null;
-    }
-    if (!reservation) return null;
-    const reserved = reservation;
-    return this.withSlot(reserved.id, async () => {
-      try {
-        if (await this.enteredSinceReservation(reserved, "it was seeded from")) return null;
-        const leased = this.store.finalizeLease(reserved.id, reserved.version, candidate.head, this.deps.now());
-        if (!leased) {
-          this.quarantine(reserved, "transition", "seed source lease lost its slot compare-and-swap");
-          return null;
-        }
-        this.publish();
-        return {
-          slotId: leased.id,
-          poolId: pool.id,
-          path: leased.path,
-          provider: "mission",
-          leaseId,
-          owner,
-          baseSha: candidate.head,
-          slotVersion: leased.version,
-        };
-      } catch (error) {
-        this.quarantine(reserved, "transition", "seed source lease outcome is unknown", bounded(String(error)));
-        return null;
-      }
-    });
-  }
-
-  /**
-   * Seed `targetPath` from an idle sibling. The source is held under a `warm` lease for the
-   * copy, and returned through the ordinary release path once the clone is staged, before
-   * anything is renamed into the target. `begin` is the target's write-ahead, taken once a
-   * source is held and before any clone starts.
-   */
-  private async seedTree(input: {
-    pool: WorktreePoolRow;
-    identity: WorktreeRepositoryIdentity;
-    targetPath: string;
-    targetSlotId: string | null;
-    seed: WorktreeClaimSeed;
-    fingerprint: string | null;
-    exactOnly: boolean;
-    ownerKey: string;
-    signal: AbortSignal;
-    deadline: number;
-    begin: () => boolean;
-  }): Promise<SeedRun> {
-    this.liveWarmOwners.add(input.ownerKey);
-    const stagingId = this.deps.randomId();
-    const stagingDirectory = join(seedStagingRoot(input.pool.poolPath), stagingId);
-    this.liveSeedStaging.add(stagingId);
-    try {
-      let source: NativeWorktreeLease | null = null;
-      let sourceFingerprint: string | null = null;
-      for (const candidate of await this.seedSources(input)) {
-        if (input.signal.aborted) break;
-        source = await this.leaseSeedSource(input.pool, candidate, input.ownerKey);
-        if (source) {
-          sourceFingerprint = candidate.slot.depsFingerprint;
-          break;
-        }
-      }
-      if (!source) return { kind: "none" };
-      let staged: Awaited<ReturnType<typeof stageSeed>>;
-      try {
-        if (!input.begin()) return { kind: "unrecorded" };
-        staged = await stageSeed({
-          sourceRoot: source.path,
-          targetRoot: input.targetPath,
-          seed: input.seed,
-          stagingDirectory,
-          clone: this.deps.cloneTree,
-          signal: input.signal,
-          deadline: input.deadline,
-          now: this.deps.now,
-        });
-      } finally {
-        await this.returnSeedSource(source);
-      }
-      if (staged.kind === "abandoned") return { kind: "abandoned", reason: staged.reason };
-      if (staged.kind !== "staged") return { kind: "interrupted", reason: SEED_ENDED[staged.kind] };
-      // Placement watches the Stop and the deadline itself, before each rename and after the
-      // last, so neither lands unseen once anything in the target may have changed.
-      const placed = await placeSeed({
-        targetRoot: input.targetPath,
-        staged: staged.staged,
-        stagingDirectory,
-        signal: input.signal,
-        deadline: input.deadline,
-        now: this.deps.now,
-        ...(this.deps.afterSeedRename ? { afterRename: this.deps.afterSeedRename } : {}),
-        ...(this.deps.seedRename ? { rename: this.deps.seedRename } : {}),
-      });
-      // A seed an exclusion left a whole path out of did not place the source's tree, so it
-      // inherits nothing and the steps run on top of what it did place.
-      if (placed.ok) return { kind: "placed", fingerprint: staged.complete ? sourceFingerprint : null };
-      // A rename that failed before anything in the target changed placed nothing: no seed.
-      // The cold check fallback's tree can sit on another volume than the pool's staging, and
-      // its first rename then fails with EXDEV; that must run the steps, not fail the claim.
-      if ("reason" in placed && !placed.touched) {
-        return { kind: "abandoned", reason: `the seed could not be placed: ${placed.reason}` };
-      }
-      return {
-        kind: "interrupted",
-        reason: "ended" in placed
-          ? SEED_ENDED[placed.ended]
-          : `did not run, because the dependency seed failed: ${placed.reason}`,
-      };
-    } finally {
-      await removeTree(stagingDirectory).catch(() => {});
-      this.liveSeedStaging.delete(stagingId);
-      this.liveWarmOwners.delete(input.ownerKey);
-    }
-  }
-
-  /**
-   * Hand a seed source back through the ordinary owner-authorized release. A release that
-   * cannot finish leaves the slot leased to a `warm` owner that stops being referenced as soon
-   * as its seed ends, so the next reconciliation returns it, or quarantines it if in doubt.
-   * Nothing is returned while the daemon stops: startup does that.
-   */
-  private async returnSeedSource(source: NativeWorktreeLease): Promise<void> {
-    if (this.claims.stopping) return;
-    try {
-      const released = await this.release(source, { ownerAuthorized: true, requireClean: true });
-      if (released.outcome !== "released" && released.outcome !== "alreadyReleased") {
-        console.warn(`[worktrees] seed source ${source.path} was not returned: ${released.reason}`);
-      }
-    } catch (error) {
-      console.warn(`[worktrees] seed source ${source.path} was not returned: ${bounded(String(error))}`);
-    }
   }
 
   /**
@@ -1773,9 +1375,7 @@ export class WorktreeManager {
    * a check falls back to when the pool refuses it. The same steps, environment, deadline, Stop
    * and shutdown rules as a slot's claim. What it lacks is a slot row, so nothing is recorded
    * about it and nothing durable is written ahead: the tree was created for this one attempt
-   * and is removed with it. It is therefore always cold, and seeds from an idle slot of the
-   * repository's pool under the same rule as a slot, skipping its steps when that slot's
-   * fingerprint is this commit's.
+   * and is removed with it. It is therefore always cold, and always runs every step.
    *
    * Runs whenever the repository's policy carries a claim, whether or not native pooling is
    * enabled for it, since the claim describes the repository's dependencies rather than the
@@ -1823,29 +1423,16 @@ export class WorktreeManager {
     try {
       notifyClaimStart(input.onClaimStart);
       const deadline = this.deps.now() + claim.timeoutMinutes * 60_000;
-      // Cold by definition: the tree has no slot row, so nothing about it is trusted. It seeds
-      // under the same rule as a slot, from an idle slot of the repository's own pool.
-      const seeded = await this.seedDisposableTree(input, claim, key, control.signal, deadline);
-      if (seeded.kind === "interrupted") {
-        if (this.claims.stopping) return { kind: "unproven", reason: STOPPED_REASON };
-        console.warn(`[worktrees] dependency seed interrupted in ${input.path}: ${seeded.reason}`);
-        return { kind: "failed", warning: notRunWarning(claim, seeded.reason), fingerprintPaths: [...claim.fingerprintPaths] };
-      }
-      if (seeded.kind === "abandoned") {
-        console.warn(`[worktrees] dependency seed abandoned for ${input.path}: ${seeded.reason}`);
-      }
-      const outcome = seeded.kind === "current"
-        ? { ok: true as const }
-        : await runClaimSteps({
-            claim,
-            cwd: input.path,
-            signal: control.signal,
-            environment: this.deps.claimEnvironment,
-            runStep: this.deps.runClaimStep,
-            now: this.deps.now,
-            deadline,
-            onStep: (step) => this.claims.progress(key, control, step),
-          });
+      const outcome = await runClaimSteps({
+        claim,
+        cwd: input.path,
+        signal: control.signal,
+        environment: this.deps.claimEnvironment,
+        runStep: this.deps.runClaimStep,
+        now: this.deps.now,
+        deadline,
+        onStep: (step) => this.claims.progress(key, control, step),
+      });
       if (!outcome.ok && this.claims.stopping) return { kind: "unproven", reason: STOPPED_REASON };
       if (!outcome.ok) {
         // A failed claim is reported as one, with its tail, even when the step also left the
@@ -1864,57 +1451,6 @@ export class WorktreeManager {
     } finally {
       unfollow();
       this.claims.unregister(key, control);
-    }
-  }
-
-  /**
-   * The cold check fallback's seed. Its tree has no slot row, so there is no write-ahead to
-   * take: the tree was made for this one attempt and is removed with it. A seed whose source's
-   * fingerprint is this commit's is `current`, and the steps are skipped as they would be for a
-   * slot.
-   */
-  private async seedDisposableTree(
-    input: { repositoryPath: string; path: string; baseSha: string },
-    claim: WorktreeClaim,
-    registryKey: string,
-    signal: AbortSignal,
-    deadline: number,
-  ): Promise<{ kind: "none" | "current" | "steps" } | { kind: "abandoned" | "interrupted"; reason: string }> {
-    if (!claim.seed) return { kind: "none" };
-    const identity = this.identity(input.repositoryPath);
-    if (!identity) return { kind: "none" };
-    const pool = this.store.poolByCommonDirectory(identity.gitCommonDirectory);
-    if (!pool) return { kind: "none" };
-    let enabled = false;
-    try {
-      enabled = this.deps.resolvePolicy(identity.gitCommonDirectory).enabled;
-    } catch {
-      enabled = false;
-    }
-    if (!enabled) return { kind: "none" };
-    const fingerprint = await this.commitFingerprint(input.path, claim, input.baseSha);
-    const seeded = await this.seedTree({
-      pool,
-      identity,
-      targetPath: input.path,
-      targetSlotId: null,
-      seed: claim.seed,
-      fingerprint,
-      exactOnly: false,
-      ownerKey: this.claims.get(registryKey)?.id ?? this.deps.randomId(),
-      signal,
-      deadline,
-      begin: () => true,
-    });
-    switch (seeded.kind) {
-      case "none":
-      case "unrecorded":
-        return { kind: "none" };
-      case "abandoned":
-      case "interrupted":
-        return { kind: seeded.kind, reason: seeded.reason };
-      case "placed":
-        return fingerprint !== null && seeded.fingerprint === fingerprint ? { kind: "current" } : { kind: "steps" };
     }
   }
 
@@ -2149,21 +1685,23 @@ export class WorktreeManager {
   }
 
   /**
-   * Remove seed staging no live seed owns. It needs none of the pool's Git or marker proofs,
-   * because it touches no checkout: only `<pool>/.seed-staging`, and only when the pool's
-   * durable directory lies inside this daemon's pools directory and the staging root is a real
-   * directory there, never a symlink out of it.
+   * Remove `<pool>/.seed-staging`, which a daemon from before dependency seeding was removed may
+   * have left behind after a crash. It needs none of the pool's Git or marker proofs, because it
+   * touches no checkout, and it runs only when the pool's durable directory lies inside this
+   * daemon's pools directory and the staging root is a real directory there, never a symlink
+   * out of it.
    */
-  private async removeLeftoverSeedStaging(pool: WorktreePoolRow): Promise<void> {
-    const root = seedStagingRoot(pool.poolPath);
+  private async removeLegacySeedStaging(pool: WorktreePoolRow): Promise<void> {
+    const root = join(pool.poolPath, LEGACY_SEED_STAGING_DIRECTORY);
     try {
+      const stat = await lstat(root).catch(() => null);
+      if (!stat?.isDirectory()) return;
       // The pool's durable path is physical (its identity resolves the pools directory's parent),
       // so it is compared with the pools directory spelled the same way.
       const poolsDirectory = join(await realpath(dirname(this.deps.poolsDirectory)), basename(this.deps.poolsDirectory));
       if (!pathContains(poolsDirectory, pool.poolPath) || resolve(pool.poolPath) === poolsDirectory) return;
-      const stat = await lstat(root).catch(() => null);
-      if (!stat?.isDirectory() || (await realpath(root)) !== resolve(root)) return;
-      await removeLeftoverStaging(pool.poolPath, this.liveSeedStaging);
+      if ((await realpath(root)) !== resolve(root)) return;
+      await removeTree(root);
     } catch (error) {
       console.warn(`[worktrees] leftover seed staging in ${pool.poolPath} could not be removed: ${bounded(String(error))}`);
     }
@@ -2413,7 +1951,7 @@ export class WorktreeManager {
   private async reconcilePool(pool: WorktreePoolRow): Promise<void> {
     // First, before any check that can fail the whole pool: staging is what a crash left, and a
     // pool whose identity or marker cannot be proven is exactly the one nobody will clean up.
-    await this.removeLeftoverSeedStaging(pool);
+    await this.removeLegacySeedStaging(pool);
     const now = this.deps.now();
     const identity = this.identity(pool.mainCheckoutRoot);
     const slots = this.store.slots(pool.id);
@@ -2667,11 +2205,11 @@ export class WorktreeManager {
           continue;
         }
         if (active.owner.kind === "warm" && !(await this.ownerReferenced(active))) {
-          // A Warm target or a seed source whose operation is gone: no Warm or seed survives a
-          // restart, so this is definite. The ordinary owner-authorized return runs, with its
-          // occupancy check, its reset to origin's default and its clean, detached proof. A
-          // target's cut-off claim was recorded as interrupted above; a source was only read,
-          // so its fingerprint stands. Anything the return cannot prove is quarantined.
+          // A `warm` owner whose operation is gone, such as an older build's seed source left
+          // leased by a crash: no maintenance operation survives a restart, so this is definite.
+          // The ordinary owner-authorized return runs, with its occupancy check, its reset to
+          // origin's default and its clean, detached proof. Anything it cannot prove is
+          // quarantined.
           const returned = await this.releaseLocked(
             {
               slotId: slot.id,

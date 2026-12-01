@@ -35,7 +35,7 @@ export function RepositoryQueryHistory({ runId, review, target }: { runId: strin
   }, [page]);
   return <section className="wf-run-section" aria-label="Repository queries">
     <header className="wf-run-section-head"><h4>Repository queries</h4><strong>{count} recorded</strong></header>
-    {snapshot && <p>Latest submission snapshot <code>{snapshot.digest.slice(0, 12)}</code> · {snapshot.state} · {snapshot.retainedCommits} retained commits{snapshot.bounded && " · retained history boundary"}</p>}
+    {snapshot && <p>Latest submission snapshot <code>{snapshot.digest.slice(0, 12)}</code> · {snapshot.state} · {snapshot.retainedCommits} retained {snapshot.retainedCommits === 1 ? "commit" : "commits"}{snapshot.bounded && " · retained history boundary"}</p>}
     <p>{review.bytes} bytes · {count - review.denied - review.failed - review.cancelled} allowed · {review.denied} denied · {review.truncated} truncated · {review.failed} failed · {review.cancelled} cancelled</p>
     {error && <p role="alert">{error} <Tooltip label="Load the requested page of repository queries again">
       <button className="btn" onClick={() => setRetry(n => n + 1)}>Retry loading queries</button>

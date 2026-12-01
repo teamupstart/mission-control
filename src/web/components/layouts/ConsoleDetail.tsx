@@ -1,5 +1,6 @@
 import { InboxReplyBoxesContext } from "../../lib/inbox-reply-boxes.ts";
 import { SessionControlToggle } from "../SessionControlToggle.tsx";
+import { SpeakerToggle } from "../SpeakerToggle.tsx";
 import { useFeatureFlag } from "../../useFeatureFlag.ts";
 import { BadgePauseHalf, PausedBand, PauseToolbarButton } from "../PauseControls.tsx";
 import { usePauseConsoleControls } from "../../lib/pause-controls.ts";
@@ -914,6 +915,7 @@ export function ConsoleDetail({
               {tab === "conversation" ? (
                 <>
                   <SessionControlToggle key={session.id} session={session} />
+                  <SpeakerToggle key={`speaker-${session.id}`} session={session} />
                   <ConversationViewToggle
                     terminal={conversationView.view === "terminal"}
                     overridden={conversationView.overridden}

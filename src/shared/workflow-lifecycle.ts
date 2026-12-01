@@ -613,6 +613,18 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
 /** The reserved key a phase detail carries the sticky gate under. See `withInspectorGate`. */
 export const WORKFLOW_GATE_DETAIL_KEY = "gate";
 
+/**
+ * SQLite prefilter for the two gate locations decoded by decodeWorkflowRunLifecycle.
+ * A null $prKey selects every gate. A JSON null prKey is an unpinned candidate
+ * for any observation; a missing prKey does not identify a gate.
+ */
+export const INSPECTOR_GATE_CANDIDATE_SQL = `CASE WHEN json_valid(gate_state_json) THEN
+  ${["$.prKey", `$.${WORKFLOW_GATE_DETAIL_KEY}.prKey`].map(path => `(
+    json_type(gate_state_json, '${path}') = 'null' OR
+    (json_type(gate_state_json, '${path}') = 'text' AND
+      ($prKey IS NULL OR json_extract(gate_state_json, '${path}') = $prKey)))`).join(" OR ")}
+END`;
+
 /** Longest phase a caller may persist. Generous against every literal; a bound on the blobs. */
 export const WORKFLOW_RUN_PHASE_MAX = 200;
 

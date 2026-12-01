@@ -33,6 +33,7 @@ follow the dashboard's feature and build gates.
 | `conversation-header` | 2 | Read/write | UI config `hiddenDisplayItems` conversation group and `taskKindHeader` |
 | `working-indicator` | 2 | Read/write | UI config `hiddenDisplayItems` working-harness conversation and card marks |
 | `guided-dispatch` | 2 | Read/write | UI config `guidedDispatch` |
+| `headless-idle-band` | 2 | Read/write | UI config `idleBandHidden`; `mission_settings` key `ui.idleBandHidden` |
 | `keyboard-*` | 2 | Read/write | One UI config `keybindings` chord per `ACTIONS` entry. Reset one chord uses the same owner. |
 | `setup-checks` | 3 | Status and actions | Setup gathers executable and integration readiness. Recheck, install, repair and onboarding change machine state on operator intent. |
 | `multiplexer-terminal` | 2 | Read/write | `terminals.multiplexerTerminal` per multiplexer that uses an external terminal app, with platform-specific choices |
@@ -61,7 +62,7 @@ follow the dashboard's feature and build gates.
 | `voice-separator` | 3 | Read/write | `voice.separatorWord` sets the standalone word that splits an Always-on capture into separate messages. |
 | `voice-cancel-window` | 3 | Read/write | `voice.cancelWindow.enabled` and `voice.cancelWindow.seconds` update delivery timing. |
 | `voice-when-unsure` | 3 | Read/write | `voice.whenUnsure` selects routing behavior when confidence is low. |
-| `voice-spoken-replies` | 3 | Read/write and actions | `voice.speech.voice` stores the choice and `voice.speech.playback` turns spoken output on or off. Sample playback and the model download are operator actions. |
+| `voice-spoken-replies` | 3 | Read/write and actions | `voice.speech.voice` stores the choice and `voice.speech.playback` turns spoken output on or off. `voice.spokenReplies.inboxQuestions` and `voice.spokenReplies.reports` choose which inbox items are announced, offered while the `voice-spoken-replies` flag is on. `voice.spokenReplies.privateAnnouncements` can be turned on; turning it off requires the operator because titles can then be heard nearby. Sample playback and the model download are operator actions. |
 | `voice-plan-forms` | 3 | Read/write | `voice.planFormsByVoice` controls form filling. Submission still requires a separate operator gesture. |
 | `grill-first-defaults` | 2 | Read/write | `skills.grillFirstKinds`, a versioned replacement of the task-kind list |
 | `worktree-policy` | 2 | Read/write | `worktrees.enabled`, `worktrees.taskRetentionDays` and `worktrees.maxSlots`. Existing repository records expose their enabled and slot-cap leaves under a stable hashed repository key. |

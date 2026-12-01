@@ -577,6 +577,9 @@ test("restore advances catalogs, preserves immutable history and every excluded 
   };
   const calls: string[] = [];
   const registry = new Registry();
+  const { getInspectorConfig, setInspectorConfig } = await import("../src/server/inspector/config.ts");
+  setInspectorConfig({ enabled: !getInspectorConfig().enabled });
+  registry.onInspectorConfigChanged(() => calls.push("inspector"));
   const restore = service(root, {
     registry,
     reconcileSkills: () => calls.push("skills"),
@@ -589,7 +592,7 @@ test("restore advances catalogs, preserves immutable history and every excluded 
   assert.equal(result.status, "restored");
   if (result.status !== "restored") return;
   assert.match(result.safetySnapshotId, /^pre-restore-/);
-  assert.deepEqual(calls, ["skills", "cost"]);
+  assert.deepEqual(calls, ["inspector", "skills", "cost"]);
   assert.match(result.warnings.join(" "), /post-commit cost failure/);
 
   const skills = SkillsConfigSchema.parse(getAppConfig(APP_CONFIG_ENTRIES.skills));

@@ -151,24 +151,6 @@ export function postAnswer(host: Fetcher, body: HomeDispatchAnswerRequest): Prom
   });
 }
 
-/**
- * Whether the pane extras preview (Workflows, Residents, chat) is on: the daemon lists its capability
- * only while the `headless-pane-extras` flag is on. `null` means the answer could not be read (a network error, a
- * bad status or a reply that is not Mission Control's): the caller keeps what it last knew rather than closing
- * a chat over a hiccup.
- */
-export async function checkPaneExtras(host: Fetcher): Promise<boolean | null> {
-  try {
-    const reply = await host.fetch(HEALTH_PATH);
-    if (reply.status !== 200) return null;
-    const verdict = daemonHealthCompatibility(JSON.parse(reply.text), DAEMON_PROTOCOL_CAPABILITIES.homeDispatchPaneExtras);
-    // Only a Mission Control health reply says whether the preview is on. Anything else is "could not tell".
-    return verdict === "unreachable" ? null : verdict === "compatible";
-  } catch {
-    return null;
-  }
-}
-
 /** `GET /dispatch/residents` (7.24). A 404 or 501 is `error`: the route is off or not in this daemon yet. */
 export function fetchResidents(host: Fetcher, query: { repoRoot: string | null; sessionId: string }): Promise<DaemonResult<HomeDispatchResidents>> {
   const params = new URLSearchParams();

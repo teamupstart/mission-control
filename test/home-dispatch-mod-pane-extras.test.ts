@@ -1,13 +1,12 @@
-// Headless mode, round 2: the Workflows and Residents tabs and chat inside Needs you, all behind the
-// `headless-pane-extras` preview. They run against the fake host and fake daemon; no engine and no
+// Headless mode, round 2: the Workflows and Residents tabs and chat inside Needs you, drawn whenever
+// headless mode is on. They run against the fake host and fake daemon; no engine and no
 // model tokens are involved.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createModCore } from "../src/mod/core.ts";
 import { CHAT_POLL_MS, createPaneController } from "../src/mod/pane/controller.ts";
 import type { HomeDispatchResident } from "../src/shared/home-dispatch.ts";
-import { FAKE_SESSION_ID, createFakeDaemon, createFakeModHost } from "./helpers/home-dispatch-fakes.ts";
-import { BLOCKED, FACTS, NOW, PLAN, QUESTION, RUNNING, all, inboxOf, rig } from "./helpers/pane-rig.ts";
+import { FAKE_SESSION_ID } from "./helpers/home-dispatch-fakes.ts";
+import { BLOCKED, NOW, PLAN, QUESTION, RUNNING, all, rig } from "./helpers/pane-rig.ts";
 
 const resident = (partial: Partial<HomeDispatchResident> = {}): HomeDispatchResident => ({
   runId: "run-1", taskId: "mc-r001", name: "Agent Shepherd", builtIn: true, repos: 1, loopState: "working",
@@ -18,7 +17,7 @@ const resident = (partial: Partial<HomeDispatchResident> = {}): HomeDispatchResi
 const message = (id: string, role: "user" | "assistant", text: string) => ({ id, role, text, tools: [], ts: NOW });
 
 test("Workflows: each run's name, stage rail, checks, reviewers and blocked reason, from the inbox", async () => {
-  const r = await rig([BLOCKED, RUNNING], { extras: true });
+  const r = await rig([BLOCKED, RUNNING]);
   r.draw();
   await r.fake.press("w Workflows");
   const view = r.draw();
@@ -40,14 +39,14 @@ test("Workflows: each run's name, stage rail, checks, reviewers and blocked reas
 });
 
 test("Workflows with no run says so", async () => {
-  const r = await rig([RUNNING], { extras: true });
+  const r = await rig([RUNNING]);
   r.draw();
   await r.fake.press("w Workflows");
   assert.match(all(r.draw()), /No workflow is running\./);
 });
 
 test("Residents: each loop's state, with Run now and Pause or Resume, over /dispatch/residents", async () => {
-  const r = await rig([QUESTION], { extras: true });
+  const r = await rig([QUESTION]);
   let list = [resident(), resident({ runId: "run-2", name: "Bug Fix Inspector", loopState: "paused", pauseReason: "over budget", costUsd: 0.2 }), resident({ runId: "run-3", name: "Review Bot", needsYou: true, loopState: "waiting" })];
   r.daemon.override("GET /dispatch/residents", () => ({ body: { residents: list } }));
   const calls: string[] = [];
@@ -83,7 +82,7 @@ test("Residents: each loop's state, with Run now and Pause or Resume, over /disp
 });
 
 test("Residents says so when the route is not available yet, and never claims it has none", async () => {
-  const r = await rig([QUESTION], { extras: true });
+  const r = await rig([QUESTION]);
   r.daemon.override("GET /dispatch/residents", () => ({ status: 501, body: { error: "not implemented", feature: "headless-mode" } }));
   r.draw();
   await r.fake.press("r Residents");
@@ -96,7 +95,7 @@ test("Residents says so when the route is not available yet, and never claims it
 });
 
 test("chat: the header names the worker, the question stays pinned on top, and b Back always returns to the list", async () => {
-  const r = await rig([QUESTION], { extras: true });
+  const r = await rig([QUESTION]);
   const sent: unknown[] = [];
   let transcript = [message("m1", "assistant", "I found two loggers.")];
   r.daemon.override("GET /dispatch/tasks/:taskId/transcript", (request) => ({
@@ -145,14 +144,13 @@ test("chat: the header names the worker, the question stays pinned on top, and b
 });
 
 test("Esc closes the pane only while a chat is open, and returns to the list with the draft kept", async () => {
-  const r = await rig([QUESTION], { extras: true });
+  const r = await rig([QUESTION]);
   const states: boolean[] = [];
   // The rig's controller has no engine; give it the escape switch the adapter wires.
   const ctl = createPaneController({
     host: r.fake.host, sessionId: "s", cwd: "/r", getInbox: () => r.core.inbox(), refresh: async () => {}, redraw: () => {},
     escapeCloses: (on) => void states.push(on),
   });
-  ctl.setExtras(true);
   ctl.openChat("mc-q");
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(states, [true]);
@@ -164,7 +162,7 @@ test("Esc closes the pane only while a chat is open, and returns to the list wit
 });
 
 test("chat: Esc is best effort, and leaving by Esc or Back never loses the draft", async () => {
-  const r = await rig([QUESTION, PLAN], { extras: true });
+  const r = await rig([QUESTION, PLAN]);
   r.draw();
   r.ctl.openChat("mc-q");
   await new Promise((resolve) => setImmediate(resolve));
@@ -190,7 +188,7 @@ test("chat: Esc is best effort, and leaving by Esc or Back never loses the draft
 });
 
 test("chat: a refused or unavailable send keeps the draft and says nothing was sent", async () => {
-  const r = await rig([QUESTION], { extras: true });
+  const r = await rig([QUESTION]);
   r.draw();
   r.ctl.openChat("mc-q");
   await new Promise((resolve) => setImmediate(resolve));
@@ -208,7 +206,7 @@ test("chat: a refused or unavailable send keeps the draft and says nothing was s
 });
 
 test("chat: a transcript route that is not there says so and Back still works", async () => {
-  const r = await rig([QUESTION], { extras: true });
+  const r = await rig([QUESTION]);
   r.daemon.override("GET /dispatch/tasks/:taskId/transcript", () => ({ status: 501, body: { error: "not implemented" } }));
   r.draw();
   r.ctl.openChat("mc-q");
@@ -219,55 +217,8 @@ test("chat: a transcript route that is not there says so and Back still works", 
   assert.equal(r.ctl.chatOpen(), false);
 });
 
-test("chat and the extra tabs are not offered without the preview, and cannot be opened", async () => {
-  const r = await rig([QUESTION]);
-  const view = r.draw();
-  assert.ok(!view.buttons.some((b) => b.label === "c chat"));
-  assert.doesNotMatch(view.text.at(-1)!, /chat/);
-  r.ctl.openChat("mc-q");
-  assert.equal(r.ctl.chatOpen(), false);
-  r.ctl.selectTab("residents");
-  assert.equal(r.ctl.view().tab, "needs-you");
-});
-
-test("turning the preview off with a chat open closes it, keeps the draft and returns to Needs you", async () => {
-  const r = await rig([QUESTION], { extras: true });
-  r.draw();
-  r.ctl.openChat("mc-q");
-  await new Promise((resolve) => setImmediate(resolve));
-  r.draw().inputs![0]!.onInput("unsent");
-  r.ctl.setExtras(false);
-  assert.equal(r.ctl.chatOpen(), false);
-  assert.equal(r.ctl.view().tab, "needs-you");
-  r.ctl.setExtras(true);
-  r.ctl.openChat("mc-q");
-  assert.equal(r.ctl.view().draft, "unsent");
-});
-
-test("the core follows the daemon's pane-extras capability each poll, and tells the pane once per change", async () => {
-  let extras = false;
-  const health = () => ({ body: { ok: true, service: "mission-control", version: "2.3.0", pid: 0, capabilities: ["home-dispatch-v1", ...(extras ? ["home-dispatch-pane-extras-v1"] : [])] } });
-  const daemon = createFakeDaemon({ routes: { "GET /api/health": health, "GET /dispatch/inbox": () => ({ body: inboxOf([QUESTION]) }) } });
-  const fake = createFakeModHost({ daemon });
-  const seen: boolean[] = [];
-  const core = createModCore(fake.host, FACTS, { onExtras: (on) => seen.push(on) });
-  await core.start();
-  const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(seen, [], "off at start: nothing to tell");
-  extras = true;
-  await core.tick();
-  await settle();
-  await core.tick();
-  await settle();
-  assert.deepEqual(seen, [true]);
-  extras = false;
-  await core.tick();
-  await settle();
-  assert.deepEqual(seen, [true, false]);
-});
-
 test("a send that completes after the person moved to another chat clears nothing of what they are typing", async () => {
-  const r = await rig([QUESTION, PLAN], { extras: true });
+  const r = await rig([QUESTION, PLAN]);
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
   r.daemon.override("POST /dispatch/tasks/:taskId/send", async () => { await held; return { body: { ok: true, at: NOW } }; });
@@ -306,7 +257,7 @@ test("a send that completes after the person moved to another chat clears nothin
 });
 
 test("a turn the daemon returns twice across the offset boundary is shown once", async () => {
-  const r = await rig([QUESTION], { extras: true });
+  const r = await rig([QUESTION]);
   const turn = (id: string, text: string) => ({ id, role: "assistant", text, tools: [], ts: NOW });
   let messages = [turn("m1", "one")];
   r.daemon.override("GET /dispatch/tasks/:taskId/transcript", () => ({
@@ -326,7 +277,7 @@ test("a turn the daemon returns twice across the offset boundary is shown once",
 });
 
 test("a chat opened while another chat's read is still pending loads on its own", async () => {
-  const r = await rig([QUESTION, PLAN], { extras: true });
+  const r = await rig([QUESTION, PLAN]);
   const turn = { id: "b1", role: "assistant", text: "hello from B", tools: [], ts: NOW };
   r.daemon.override("GET /dispatch/tasks/:taskId/transcript", async (request) => {
     // Chat A's read never answers; B's does.
@@ -345,45 +296,8 @@ test("a chat opened while another chat's read is still pending loads on its own"
   assert.match(all(r.draw()), /worker +hello from B/);
 });
 
-const HEALTH = (extras: boolean) => ({ body: { ok: true, service: "mission-control", version: "2.3.0", pid: 0, capabilities: ["home-dispatch-v1", ...(extras ? ["home-dispatch-pane-extras-v1"] : [])] } });
-
-test("a health read that fails keeps the preview and the open chat; only a reply that says it is off closes them", async () => {
-  const r = await rig([QUESTION], { extras: true });
-  const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
-  const watcher = createModCore(r.fake.host, FACTS, { onExtras: (on) => r.ctl.setExtras(on) });
-  r.daemon.override("GET /api/health", () => HEALTH(true));
-  await watcher.start();
-  await settle();
-  r.draw();
-  r.ctl.openChat("mc-q");
-  await settle();
-  r.ctl.setDraft("unsent words");
-  assert.equal(r.ctl.chatOpen(), true);
-
-  // The health read fails three ways while the inbox keeps answering: the chat and the tabs stay.
-  for (const failing of [() => ({ status: 500, body: { error: "boom" } }), () => ({ raw: "not json", contentType: "text/plain" }), () => ({ body: { hello: "world" } })]) {
-    r.daemon.override("GET /api/health", failing as never);
-    await watcher.tick();
-    await settle();
-    assert.equal(r.ctl.extras(), true);
-    assert.equal(r.ctl.chatOpen(), true);
-    assert.equal(r.ctl.view().draft, "unsent words");
-  }
-  // A real answer that the preview is off does close it, and keeps the draft.
-  r.daemon.override("GET /api/health", () => HEALTH(false));
-  await watcher.tick();
-  await settle();
-  assert.equal(r.ctl.extras(), false);
-  assert.equal(r.ctl.chatOpen(), false);
-  r.daemon.override("GET /api/health", () => HEALTH(true));
-  await watcher.tick();
-  await settle();
-  r.ctl.openChat("mc-q");
-  assert.equal(r.ctl.view().draft, "unsent words");
-});
-
 test("a chat that cannot open never shows a task id", async () => {
-  const r = await rig([QUESTION], { extras: true });
+  const r = await rig([QUESTION]);
   r.daemon.override("GET /dispatch/tasks/:taskId/transcript", () => ({ status: 409, body: { error: "no live session for mc-q" } }));
   r.daemon.override("POST /dispatch/tasks/:taskId/send", () => ({ status: 409, body: { error: "mc-q cannot take a message now" } }));
   r.draw();
@@ -401,7 +315,7 @@ test("a chat that cannot open never shows a task id", async () => {
 const settle2 = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 test("an older Residents read that arrives late does not replace a newer one", async () => {
-  const r = await rig([QUESTION], { extras: true });
+  const r = await rig([QUESTION]);
   const run = (loopState: "working" | "paused") => ({
     runId: "run-1", taskId: "t1", name: "Agent Shepherd", builtIn: true, repos: 1, loopState, needsYou: false, iteration: 1,
     nextWakeAt: null, pauseReason: null, wakeReason: null, runRequestedAt: null, contextPercent: null, costUsd: null,
@@ -428,7 +342,7 @@ test("an older Residents read that arrives late does not replace a newer one", a
 });
 
 test("a send still in flight to one worker does not swallow a message to another, and one worker is not sent the same message twice", async () => {
-  const r = await rig([QUESTION, PLAN], { extras: true });
+  const r = await rig([QUESTION, PLAN]);
   const delivered: [string, string][] = [];
   let releaseA!: () => void;
   const heldA = new Promise<void>((resolve) => { releaseA = resolve; });
@@ -468,7 +382,7 @@ test("a send still in flight to one worker does not swallow a message to another
 });
 
 test("a different message to a worker whose last send is still pending is refused out loud, with the draft kept", async () => {
-  const r = await rig([QUESTION], { extras: true });
+  const r = await rig([QUESTION]);
   const delivered: string[] = [];
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
@@ -504,7 +418,7 @@ test("a different message to a worker whose last send is still pending is refuse
 });
 
 test("Residents says how many more there are when the list is longer than the pane shows", async () => {
-  const r = await rig([QUESTION], { extras: true });
+  const r = await rig([QUESTION]);
   const many = Array.from({ length: 9 }, (_, i) => ({
     runId: "run-" + i, taskId: "t" + i, name: "Resident " + i, builtIn: false, repos: 1, loopState: "waiting" as const, needsYou: false,
     iteration: 1, nextWakeAt: null, pauseReason: null, wakeReason: null, runRequestedAt: null, contextPercent: null, costUsd: null,
@@ -524,7 +438,7 @@ test("Residents says how many more there are when the list is longer than the pa
 });
 
 test("the Residents ring starts on the open resident, not the first", async () => {
-  const r = await rig([QUESTION], { extras: true });
+  const r = await rig([QUESTION]);
   const many = [0, 1, 2].map((i) => ({
     runId: "run-" + i, taskId: "t" + i, name: "Resident " + i, builtIn: false, repos: 1, loopState: "waiting" as const, needsYou: false,
     iteration: 1, nextWakeAt: null, pauseReason: null, wakeReason: null, runRequestedAt: null, contextPercent: null, costUsd: null,

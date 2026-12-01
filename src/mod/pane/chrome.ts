@@ -3,13 +3,13 @@ import type { ModPaneTab } from "../host.ts";
 import type { ViewBuilder } from "./builder.ts";
 import type { PaneProps } from "./types.ts";
 
-/** The four tabs and their hotkeys (spec 7.22). Workflows and Residents belong to the extras preview. */
+/** The four tabs and their hotkeys (spec 7.22). All four are drawn whenever the pane is. */
 export const PANE_TABS_ORDER = [
-  { tab: "needs-you", label: "i Needs you", hotkey: "i", extras: false },
-  { tab: "tasks", label: "t Tasks", hotkey: "t", extras: false },
-  { tab: "workflows", label: "w Workflows", hotkey: "w", extras: true },
-  { tab: "residents", label: "r Residents", hotkey: "r", extras: true },
-] as const satisfies readonly { tab: ModPaneTab; label: string; hotkey: string; extras: boolean }[];
+  { tab: "needs-you", label: "i Needs you", hotkey: "i" },
+  { tab: "tasks", label: "t Tasks", hotkey: "t" },
+  { tab: "workflows", label: "w Workflows", hotkey: "w" },
+  { tab: "residents", label: "r Residents", hotkey: "r" },
+] as const satisfies readonly { tab: ModPaneTab; label: string; hotkey: string }[];
 
 /** Rows a tab may draw before it says how many more there are: the inline form has little room. */
 export function rowBudget(props: PaneProps): number {
@@ -39,9 +39,7 @@ export function addChrome(b: ViewBuilder, props: PaneProps): void {
   const ctl = props.ctl;
   // Reconcile the focused item with the latest inbox first, so the notice below is this frame's.
   ctl?.sync();
-  const extras = ctl?.extras() ?? false;
   for (const tab of PANE_TABS_ORDER) {
-    if (tab.extras && !extras) continue;
     const active = props.tab === tab.tab;
     b.button({
       label: tab.label,

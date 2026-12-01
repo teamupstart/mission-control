@@ -1544,7 +1544,7 @@ export class TaskManager {
     // it never had resources of ours - was skipped by it on every restart, forever.
     this.subscriptions.push(registry.onSessionsObserved(() => {
       this.completedInitialSessionSweep = true;
-      for (const session of this.registry.snapshot().sessions) this.settleIfEpisodeFinished(session);
+      for (const session of this.registry.sessionList()) this.settleIfEpisodeFinished(session);
       this.reconcileMergedTasks();
       this.reconcileTasksWithNoLiveSession(sessionlessAtStartup);
       // And the closures a previous daemon left owed. Nothing before this point may act on
@@ -3176,7 +3176,7 @@ export class TaskManager {
     const existing = new Map(
       current.filter(isWorkDependency).map((dependency) => [dependencyKey(dependency), dependency]),
     );
-    const sessions = this.registry.snapshot().sessions;
+    const sessions = this.registry.sessionList();
     const resolved: TaskDependency[] = [];
     const seen = new Set<string>();
 
@@ -3335,7 +3335,7 @@ export class TaskManager {
   acceptsNewTaskEdgeTo(taskId: string): boolean {
     const target = this.registry.getTask(taskId);
     if (!target) return false;
-    return newTaskEdgeRefusal(target, activeSessionFor(target.id, this.registry.snapshot().sessions)) === null;
+    return newTaskEdgeRefusal(target, activeSessionFor(target.id, this.registry.sessionList())) === null;
   }
 
   /**

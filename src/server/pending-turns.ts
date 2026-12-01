@@ -344,7 +344,7 @@ export class PendingTurnManager {
     this.started = true;
     recoverSendingPendingTurns(this.deps.now());
     this.unsubscribe = this.registry.subscribe((event) => this.observe(event));
-    for (const session of this.registry.snapshot().sessions) {
+    for (const session of this.registry.sessionList()) {
       followSpokenConversationKey(session.id, session.id, noteKeyFor(session));
       this.knownKeys.set(session.id, noteKeyFor(session));
       this.registry.refreshPendingTurns(noteKeyFor(session));

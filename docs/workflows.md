@@ -133,8 +133,10 @@ Each attempt is a fresh, tool-less provider call. The actual provider and model 
 on the attempt so history never has to re-resolve them from current settings.
 Published workflow versions freeze those routing fields with the Persona guidance. No-Mistakes
 Review v16 pins its eight snapshots to `codex`, with Code Design Reviewer on `gpt-5.6-sol` and
-the other seven on `gpt-5.6-terra`. Versions 21 and 22 use `gpt-6-sol` for all eight.
-App-wide and environment defaults cannot change these published snapshots.
+the other seven on `gpt-5.6-terra`. Versions 21 through 23 use `gpt-6-sol` for all eight.
+App-wide and environment defaults cannot change these published snapshots. The current
+version of every built-in workflow pins no provider or model, so each judge resolves through
+the ladder above when it runs. See [inherited routing](#inherited-routing).
 
 A Persona can also recommend a reasoning **effort** (`low`, `medium`, `high`, `xhigh` or
 `max`) beside its model, from the **effort** chip in the Persona editor. Unset means no effort
@@ -300,8 +302,9 @@ complex work. The three implementation workflows begin with configured typecheck
 Commands in parallel.
 Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, automatic
 resumption, and up to five repair rounds, subject to the existing trust and execution settings.
-The current versions pin their judges to Codex `gpt-6-sol`. Earlier published versions retain
-their GPT-5.6 routing for existing bindings.
+The current versions pin no provider or model: each judge uses its Persona's routing, then
+the app-wide provider and model defaults. Earlier published versions retain their pinned Codex
+routing for existing bindings.
 
 Plan Validation v2 follows its judges with the verified Pull Request action. It has no code-test
 Commands, Slop Filter, or Inspector gate. Existing v1 bindings retain their review-only graph;
@@ -345,6 +348,23 @@ The choice is frozen on each published node; old graphs without it retain the ma
 Documentation Review v2 and No-Mistakes Review v21 use the expanded documentation guidelines.
 Earlier published versions retain their original Persona instructions; existing bindings need
 the newer version to adopt the updated policy.
+
+#### Inherited routing
+
+The current version of every built-in workflow keeps its previous version's graph, guidance,
+policies and binding defaults, and drops only the pinned provider and model. That version is
+No-Mistakes Review v24, General Review v4, Bug Fix Review v4, Plan Validation v4, Local Plan
+Validation v2 and Documentation Review v3. Each judge resolves through the Persona ladder when
+it runs, so the app-wide provider choice applies, and a model a provider later retires is
+replaced by changing a setting rather than by publishing a version. Built-in Personas carry
+no provider or model of their own and refuse edits, so in a built-in workflow the judges
+follow the app-wide provider, `MISSION_WORKFLOW_PERSONA_MODEL`, or that provider's balanced
+default. To route one judge differently, duplicate the workflow and set a node override, or
+point the node at your own Persona. Bindings pinned to an
+earlier version keep its Codex routing. Codex retired `gpt-6-sol` for ChatGPT-account sign-in,
+so a run on an earlier version fails with `ProviderFailure: The 'gpt-6-sol' model is not
+supported when using Codex with a ChatGPT account.` until its task is rebound to the current
+version or redispatched.
 
 #### Implementation workflow versions
 
@@ -511,7 +531,8 @@ and versions 1 through 7, none of which carries an action node or has its post-E
 changed. Version 8 retains its GitHub Inspector gate unchanged. Version 9 retains its singleton
 Code Quality Judge stage unchanged, version 10 its two-member stage 3, version 11 its
 two-member stage 4, and version 12 its Slop Filter stage without enforced preflight. New bindings
-take version 21 because it is current, with the [expanded documentation guidance](#documentation-review).
+take version 24 because it is current, with the [expanded documentation guidance](#documentation-review)
+and [inherited routing](#inherited-routing).
 Adopting the newer version on an
 existing binding means creating a new binding, which is the same gesture adopting any newly
 published version already requires.
@@ -1427,7 +1448,10 @@ immutable. Registering genuinely different content under a reserved id is still 
 
 A repair round's first submission and an `evidence_preflight` refinement child both start from
 what they staged themselves and then carry forward what the previous submission of the run
-froze and this one did not supply. A carried item never displaces fresh evidence and competes last for the same aggregate limits.
+froze and this one did not supply. When the previous round ended with a completed Pull Request
+action, the repair uses the review submission behind that action as its evidence source.
+Cross-round source checks still apply, and the changed work goes through review again.
+A carried item never displaces fresh evidence and competes last for the same aggregate limits.
 When the limit binds, a carry gives up the oldest ancestry first and never an item the previous
 submission captured itself, so what is refused is always the material that has been re-carried
 longest and describes the oldest tree. The first refusal ends the carry for that kind, whether a

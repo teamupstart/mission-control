@@ -115,8 +115,15 @@ test("source lookup returns the durable adoption without adding resolved history
   const f = transferFixture(t);
   const result = await handOffToTerminal(f.registry, f.supervisor, f.source, f.deps);
   assert.ok(result.ok);
+  const { speakerStore } = await import("../src/server/voice/speakers.ts");
+  const sourceKey = `session:${f.source.id}`;
+  const successorKey = `session:${f.candidate.syntheticId}`;
+  speakerStore.setMuted(sourceKey, true);
+  speakerStore.voice(successorKey);
   f.discover();
   assert.equal((await f.transfers.recheck(result.transfer.id)).state, "adopted");
+  assert.equal(speakerStore.muted(successorKey), true);
+  assert.equal(speakerStore.voice(successorKey), speakerStore.voice(sourceKey));
   const { buildApp } = await import("../src/server/routes.ts");
   const { QueueManager } = await import("../src/server/queue.ts");
   const app = buildApp({ registry: f.registry, tasks: f.tasks, reviews: f.reviews,

@@ -14,7 +14,7 @@ import { visibleResidents } from "./inbox.ts";
 import { canMessageTask, canReadTask } from "./sessions.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
-// Owner: P9. Chat and follow (spec 7.23), behind the `headless-pane-extras` preview. Each route
+// Owner: P9. Chat and follow (spec 7.23). Each route
 // resolves who is asking and whether they may read or message the task under the home-session rules
 // (`sessions.ts`), then reads or delivers through the existing `/api/sessions/:id/...` handlers, in
 // process: the same code the dashboard uses, reached through the app itself rather than a socket.
@@ -39,7 +39,7 @@ function reach(deps: HomeDispatchDeps, resolved: ResolvedCaller, taskId: string,
   const task = deps.registry.getTask(taskId);
   if (!task) return { ok: false, status: 404, error: `no such task ${taskId}` };
   const { caller } = resolved;
-  const residentVisible = caller.surface === "home-session" && visibleResidents(deps, caller.repoRoot).has(task.id);
+  const residentVisible = caller.surface === "home-session" && visibleResidents(deps, caller).has(task.id);
   const origin = taskOriginOf(task.id);
   const denied = message ? canMessageTask(caller, origin, { residentVisible }) : canReadTask(caller, origin, { residentVisible });
   if (denied) return { ok: false, status: 403, error: denied.reason };

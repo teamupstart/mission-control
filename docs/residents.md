@@ -19,7 +19,7 @@ Open **Residents** from the ⌘K palette, with **Shift+A**, from **Manage reside
 
 | Section | What it decides | Default |
 |---|---|---|
-| Identity | The name (unique among live profiles), an optional description, and, with the **Voice addressing** preview on, an optional [reference name](voice.md#reference-names) | required |
+| Identity | The name (unique among live profiles), an optional description, and, with the **Voice addressing** preview on, an optional [reference name](voice.md#reference-names) and, with **Spoken inbox announcements** also on, the speaker voice | required |
 | Persona | The Library Persona whose guidance becomes the resident's standing role | none |
 | Board presence | The marker color, its label, and **Pin to top of column** | first color, label from the name, pinned |
 | Instructions | Markdown added after the Persona's guidance; without a Persona, the whole role | empty |
@@ -59,6 +59,15 @@ lists it at once, and with the inbox naming rule on, cards name the resident by 
 preview off, a saved reference name is kept but names nothing. Its field
 checks the name as you type, with the same warnings and meter as a session's call sign, and never
 blocks a save. Cleared, it is saved blank, which means none.
+
+The **speaker voice** (with the **Voice addressing** and **Spoken inbox announcements** previews
+on) is the Mission Control voice the resident announces inbox items in: one of the ten built-in
+voices F1 to F5 and M1 to M5. It is a launch setting, so a change applies at the next launch and a
+running resident keeps the voice it launched with. A profile with no choice shows **Assigned**: a
+voice drawn once at random for the profile and kept, which a run pinned to that revision also
+uses. The editor's **Mute** box beside it is not a profile edit: it applies at once to every
+launch of the resident and never changes what is delivered or filed. See
+[Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview).
 
 Pi is not offered: the first release supports Claude Code and Codex, and a profile can only be
 saved for a harness with an Agent SDK driver.

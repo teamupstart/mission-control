@@ -27,7 +27,7 @@ test("a resident request with options draws digit buttons on one row and sends t
   const r = await rig([resident({ options: ["Cut it", "Wait"] })]);
   const view = r.draw();
   assert.match(all(view), /Cut the release now\?/);
-  assert.deepEqual(view.buttons.filter((b) => b.group === "action").map((b) => [b.label, b.hotkey]), [["1 Cut it", "1"], ["2 Wait", "2"]]);
+  assert.deepEqual(view.buttons.filter((b) => b.group === "action").map((b) => [b.label, b.hotkey]), [["1 Cut it", "1"], ["2 Wait", "2"], ["c chat", "c"]]);
   assert.equal(view.inputs?.length ?? 0, 0);
   assert.doesNotMatch(all(view), new RegExp(POINTER));
   assert.match(view.text.at(-1)!, /1-9 answer/);
@@ -39,7 +39,7 @@ test("a resident request with options draws digit buttons on one row and sends t
 test("a resident request with options and text adds the field after the buttons and sends the text", async () => {
   const r = await rig([resident({ options: ["Cut it"], allowsText: true })]);
   const view = r.draw();
-  assert.deepEqual(view.nodes!.filter((n) => n.kind !== "text").map((n) => (n.kind === "button" ? `button:${n.button.group}` : "input")).slice(-3), ["button:row", "button:action", "input"]);
+  assert.deepEqual(view.nodes!.filter((n) => n.kind !== "text").map((n) => (n.kind === "button" ? `button:${n.button.group}` : "input")).slice(-3), ["button:action", "button:action", "input"]);
   assert.equal(view.inputs![0]!.placeholder, "Or write an answer");
   await view.inputs![0]!.onSubmit("Cut it after lunch");
   assert.deepEqual(r.posts, [{ action: "answer", sessionId: FAKE_SESSION_ID, cwd: FAKE_REPO_ROOT, taskId: "mc-res", reviewId: "rv-res", text: "Cut it after lunch" }]);
@@ -48,16 +48,14 @@ test("a resident request with options and text adds the field after the buttons 
 test("a text-only resident request draws the field, a type-an-answer hint and no pointer", async () => {
   const r = await rig([resident({ allowsText: true })]);
   const view = r.draw();
-  assert.equal(view.buttons.filter((b) => b.group === "action").length, 0);
+  assert.deepEqual(view.buttons.filter((b) => b.group === "action").map((b) => b.label), ["c chat"]);
   assert.equal(view.inputs![0]!.placeholder, "Write an answer");
   assert.match(view.text.at(-1)!, /type an answer/);
   assert.doesNotMatch(all(view), new RegExp(POINTER));
 });
 
-test("a resident request offers chat only while the extras preview is on", async () => {
+test("a resident request offers chat", async () => {
   const r = await rig([resident({ options: ["Cut it"] })]);
-  assert.equal(r.draw().buttons.some((b) => b.label === "c chat"), false);
-  r.ctl.setExtras(true);
   const view = r.draw();
   assert.equal(view.buttons.some((b) => b.label === "c chat"), true);
   assert.match(view.text.at(-1)!, /c chat/);
@@ -70,4 +68,5 @@ test("a dashboard-only resident request keeps its pointer and offers no answer",
   assert.equal(view.buttons.filter((b) => b.group === "action").length, 0);
   assert.equal(view.inputs?.length ?? 0, 0);
   assert.doesNotMatch(view.text.at(-1)!, /answer/);
+  assert.doesNotMatch(view.text.at(-1)!, /chat/, "no chat button is drawn, so the footer does not offer one");
 });

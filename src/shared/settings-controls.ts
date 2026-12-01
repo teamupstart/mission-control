@@ -440,6 +440,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   },
   ...KEYBOARD_CONTROLS,
   {
+    id: "headless-idle-band",
+    label: "Hide the idle Mission Control row",
+    description:
+      "Under Dispatch: hide the row above the Claude Code prompt that shows what is in flight while nothing needs you.",
+    category: "dispatch",
+    anchor: "dispatch/idle-band",
+    keywords: ["headless", "band", "claude code", "prompt", "statusline", "status line", "idle", "running", "slots", "mctl"],
+    kind: "jump",
+    backup: backupDomains("ui"),
+  },
+  {
     id: "guided-dispatch",
     label: "Guided dispatch",
     description:
@@ -712,10 +723,11 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-spoken-replies",
     label: "Spoken replies",
-    description: "Turn spoken replies on or off, choose a voice and play a sample of an ask.",
+    description: "Turn spoken replies on or off, choose a voice, play a sample of an ask, and choose which inbox items sessions and residents announce aloud.",
     category: "voice",
     anchor: "voice/spoken-replies",
-    keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M"],
+    keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M",
+      "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice"],
     kind: "jump",
     backup: backupDomains("voice"),
   },

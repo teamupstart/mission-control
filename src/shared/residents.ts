@@ -24,6 +24,7 @@ import { STANDING_INSTRUCTIONS_MAX_LENGTH } from "./standing-instructions.ts";
 import { MAX_TASK_EXTRA_REPOS } from "./task.ts";
 import { ResidentScheduleSectionSchema } from "./resident-schedule.ts";
 import { BlankableSpokenNameSchema } from "./voice-names.ts";
+import { SpeakerVoiceIdSchema } from "./voice-announcements.ts";
 import { THINKING_LEVELS } from "./types.ts";
 import type { AgentType } from "./types.ts";
 
@@ -87,11 +88,18 @@ export const RESIDENT_LIMITS = {
  * revision's (`preserveUnknownResidentSettings`). Optional with no default, so a revision saved
  * before it existed parses exactly as before. A spoken name, not a launch setting: the roster
  * reads it from the current revision.
+ *
+ * `voice` is the built-in Mission Control voice the resident announces in
+ * (`@shared/voice-announcements.ts`). Unlike the reference name it is a launch setting: a run
+ * speaks in the voice its pinned revision names, so an edit takes effect at the next launch.
+ * Absent on a revision saved before it existed; such a run speaks in the profile's assigned
+ * default, drawn once at random and kept.
  */
 export const ResidentIdentitySectionSchema = z.object({
   name: z.string().trim().min(1, "a resident needs a name").max(RESIDENT_LIMITS.nameLength),
   description: z.string().max(RESIDENT_LIMITS.descriptionLength).default(""),
   referenceName: BlankableSpokenNameSchema.optional(),
+  voice: SpeakerVoiceIdSchema.optional(),
 });
 
 /**

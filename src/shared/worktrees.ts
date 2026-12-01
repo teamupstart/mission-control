@@ -33,7 +33,7 @@ export type WorktreeRiskKey =
 /**
  * Who may hold a native slot's lease: the one list the allocator validates against, the slot
  * row's owner is read back through, and Settings names. `warm` is maintenance holding the slot
- * for a moment, such as a seed copying from it, and is never a task.
+ * for a moment, and is never a task.
  */
 export const WORKTREE_OWNER_KINDS = ["task", "check", "manual", "warm"] as const;
 export type WorktreeOwnerKind = (typeof WORKTREE_OWNER_KINDS)[number];

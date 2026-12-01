@@ -108,7 +108,7 @@ export interface Rig {
   answerWith: (route: Parameters<ReturnType<typeof createFakeDaemon>["override"]>[1]) => void;
 }
 
-export async function rig(items: HomeDispatchInboxItem[], options: { extras?: boolean } = {}): Promise<Rig> {
+export async function rig(items: HomeDispatchInboxItem[]): Promise<Rig> {
   const state = { inbox: inboxOf(items) };
   const posts: Record<string, unknown>[] = [];
   const focused: string[] = [];
@@ -138,7 +138,6 @@ export async function rig(items: HomeDispatchInboxItem[], options: { extras?: bo
     redraw: () => void (redrawn += 1),
     moveFocus: (key) => void focused.push(key),
   });
-  if (options.extras) ctl.setExtras(true);
   const draw: Rig["draw"] = (placement = "dock", columns = 160) =>
     fake.drawPane({ tab: ctl.view().tab, placement, bodyColumns: columns, ctl, now: NOW });
   return {

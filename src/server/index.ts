@@ -19,7 +19,11 @@ import { announceShaperFolder } from "./shaping/discovery.ts";
 import { wireShapingConfigEvents } from "./shaping/events.ts";
 import { startShaperSignIns } from "./shaping/sign-in/index.ts";
 import { wireShapingSignInEvents } from "./shaping/sign-in/events.ts";
-import { wireVoiceStateEvents } from "./voice/state.ts";
+import { voiceStateStore, wireVoiceStateEvents } from "./voice/state.ts";
+import { getVoiceConfig } from "./voice/config.ts";
+import { InboxAnnouncer } from "./voice/announcements.ts";
+import { speakerStore } from "./voice/speakers.ts";
+import { announcementClaims } from "./voice/announcement-claims.ts";
 import { VoiceNameRegistry, wireVoiceNameEvents } from "./voice/names.ts";
 import { allocateCallSign } from "./voice/call-sign-allocation.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
@@ -311,7 +315,13 @@ try {
 observeInjections((sessionId, text, origin) => {
   journalScoutPrompt(registry, sessionId, text, origin);
 });
-const reviews = new ReviewManager(registry);
+// Spoken inbox announcements, behind their preview: the review and report owners are handed this
+// announcer, which decides whether, in whose voice and in what words the speech manager hears it.
+const inboxAnnouncer = new InboxAnnouncer({
+  registry, speakers: speakerStore, claims: announcementClaims, speech: () => voiceStateStore.speech,
+  enabled: featureEnabled, config: getVoiceConfig, now: Date.now,
+});
+const reviews = new ReviewManager(registry, { announcements: inboxAnnouncer });
 // Embedded (SDK-runtime) sessions. Constructed HERE, above `TaskManager`, because the
 // dispatcher branches on it and the startup reconciliation below asks it whether an
 // embedded task's agent survived. `restore()` is a separate step further down, and its
@@ -877,7 +887,7 @@ fileComments.onQueued((sessionId) => fileCommentWalkthrough.onQueued(sessionId))
 // Agent reports. The one owner of the `reports` table; it hands every report still waiting to be
 // read to the registry now, so the first snapshot after a restart carries them. It reads session
 // events only to stamp how a new report is announced; a session leaving never clears a report.
-const reports = new ReportManager(registry);
+const reports = new ReportManager(registry, { announcements: inboxAnnouncer });
 onArchivesPruned = (keys) => {
   void reports.reconcilePublishedArchives((key) => archives.archivePresent(key), keys).catch((error: unknown) => {
     console.warn("[mission-control] could not reconcile reports for pruned archives:", error);

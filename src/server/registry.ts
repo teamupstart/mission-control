@@ -356,6 +356,7 @@ import {
   storedTaskWorkUnitId,
   inTransaction,
   upsertUsageCell,
+  loadInspectorInspection,
   loadInspectorInspections,
   hasHumanResolvedReview,
   markWorkEpisodeMerged,
@@ -667,6 +668,8 @@ const QUEUE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
  * rate decay instead of freezing at the last export's value.
  */
 const FLEET_COST_IDLE_INTERVAL_MS = 30 * 1000;
+// How long `fleetLedgerFigures` reuses its ledger aggregates between commits. See there.
+const FLEET_LEDGER_CACHE_MS = 15 * 1000;
 /**
  * Floor on how often the Line refolds off the back of a sweep.
  *
@@ -1496,6 +1499,17 @@ export class Registry extends EventEmitter {
     return this.sdkLaunchTasks.get(sessionId)?.taskId ?? null;
   }
 
+  /**
+   * Every session, shaped exactly as `snapshot().sessions` shapes them.
+   *
+   * For callers that need only the sessions. `snapshot()` composes the whole dashboard frame -
+   * fleet cost, the Line, settings status and every catalog - and internal loops that called
+   * it for `.sessions` alone paid for all of that, synchronously, on every pass.
+   */
+  sessionList(): Session[] {
+    return [...this.sessions.values()].map(sessionShapingForReads);
+  }
+
   snapshot(): {
     sessionTransfers: SessionTransferPage;
     sessions: Session[];
@@ -1538,7 +1552,7 @@ export class Registry extends EventEmitter {
     const voiceUi = featureEnabled(VOICE_FLAG) ? storedVoiceUi() : undefined;
     return {
       sessionTransfers: sessionTransferPage(),
-      sessions: [...this.sessions.values()].map(sessionShapingForReads),
+      sessions: this.sessionList(),
       restoringSessions: [...this.restoringSessions.values()],
       reviews: [...this.reviews.values()],
       // Behind its flag, like the routes: with it off no window is handed a report.
@@ -2405,7 +2419,7 @@ export class Registry extends EventEmitter {
     observedState: InspectionUpdated["observedState"],
     observedAt = Date.now(),
   ): void {
-    const ledger = loadInspectorInspections().find((row) => row.key === prKey);
+    const ledger = loadInspectorInspection(prKey);
     if (!ledger) return;
     this.inspections.set(prKey, ledger);
     this.emit("inspection_updated", {
@@ -2417,18 +2431,15 @@ export class Registry extends EventEmitter {
     } satisfies InspectionUpdated);
   }
 
-  /** Wake adopted gates after settings change without pretending GitHub was observed. */
-  inspectorConfigChanged(now = Date.now()): void {
-    for (const row of loadInspectorInspections()) {
-      this.inspections.set(row.key, row);
-      this.emit("inspection_updated", {
-        prKey: row.key,
-        observedHeadSha: null,
-        observedState: null,
-        observedAt: now,
-        ledger: row,
-      } satisfies InspectionUpdated);
-    }
+  onInspectorConfigChanged(fn: (rows: ReadonlyMap<string, InspectorInspection>) => void): () => void {
+    this.on("inspector_config_changed", fn);
+    return () => this.off("inspector_config_changed", fn);
+  }
+
+  /** The refreshed ledger is one settings invalidation, irrespective of its history size. */
+  inspectorConfigChanged(): void {
+    this.refreshInspections();
+    this.emit("inspector_config_changed", this.inspections);
   }
 
   /**
@@ -7100,7 +7111,7 @@ export class Registry extends EventEmitter {
       updatedAt: now,
     };
     saveClaudeRateLimits(this.latestRateLimits);
-    this.recomputeFleetCost();
+    this.recomputeFleetCost(Date.now(), false);
   }
 
   /**
@@ -7296,10 +7307,28 @@ export class Registry extends EventEmitter {
     this.recomputeFleetCost();
   }
 
-  /** The fleet figures as of now, read straight from the ledger. */
-  private fleetCostNow(now = Date.now()): FleetCost {
+  /**
+   * The ledger-derived fleet figures, cached briefly.
+   *
+   * Eight aggregate queries over `usage_ledger`, read by every `snapshot()` (twice: the strip
+   * and the Line) and by every Line fold, which every store mutation schedules. Recomputed on
+   * every read they kept the event loop in synchronous SQLite. They only change when usage is
+   * committed (`recomputeFleetCost` passes `fresh`) or as time moves the windows, which the
+   * short age bound and the local-day key cover.
+   */
+  private fleetLedgerCache: {
+    at: number;
+    dayStart: number;
+    figures: Pick<FleetCost, "estimatedCostToday" | "estimatedBurnPerHour" | "tokensToday" | "prsToday" | "automation">;
+  } | null = null;
+
+  private fleetLedgerFigures(now: number, fresh: boolean): NonNullable<Registry["fleetLedgerCache"]>["figures"] {
     const dayStart = startOfLocalDay(now);
-    return {
+    const cached = this.fleetLedgerCache;
+    if (!fresh && cached && cached.dayStart === dayStart && now - cached.at >= 0 && now - cached.at < FLEET_LEDGER_CACHE_MS) {
+      return cached.figures;
+    }
+    const figures = {
       estimatedCostToday: fleetEstimatedCostSince(dayStart),
       estimatedBurnPerHour: fleetEstimatedCostSince(now - 3_600_000),
       tokensToday: fleetTokensSince(dayStart),
@@ -7308,13 +7337,6 @@ export class Registry extends EventEmitter {
       // boundary with the estimate, which is what makes dividing one by the other mean
       // anything.
       prsToday: prsOpenedSince(dayStart),
-      // Expired at READ, not on a timer: nothing then depends on a tick having fired,
-      // and a snapshot served between recomputes is as honest as an emitted one.
-      rateLimits: unexpiredRateLimits(this.latestRateLimits, now),
-      lastKnownRateLimits: this.latestRateLimits,
-      rateLimitSources: [...this.latestRateLimitSources.values()]
-        .map((source) => ({ ...source, windows: source.windows.filter((w) => w.resetsAt * 1000 > now) }))
-        .filter((source) => source.windows.length > 0),
       // The app's own spend, on the same local-midnight boundary as everything above so the
       // two lines are comparable, and kept out of every figure above so they are distinct.
       automation: {
@@ -7322,6 +7344,22 @@ export class Registry extends EventEmitter {
         tokensToday: automationTokensSince(dayStart),
         roles: automationSpendSince(dayStart),
       },
+    };
+    this.fleetLedgerCache = { at: now, dayStart, figures };
+    return figures;
+  }
+
+  /** The fleet figures as of now: ledger figures from `fleetLedgerFigures`, the rest fresh. */
+  private fleetCostNow(now = Date.now(), fresh = false): FleetCost {
+    return {
+      ...this.fleetLedgerFigures(now, fresh),
+      // Expired at READ, not on a timer: nothing then depends on a tick having fired,
+      // and a snapshot served between recomputes is as honest as an emitted one.
+      rateLimits: unexpiredRateLimits(this.latestRateLimits, now),
+      lastKnownRateLimits: this.latestRateLimits,
+      rateLimitSources: [...this.latestRateLimitSources.values()]
+        .map((source) => ({ ...source, windows: source.windows.filter((w) => w.resetsAt * 1000 > now) }))
+        .filter((source) => source.windows.length > 0),
       updatedAt: now,
     };
   }
@@ -7335,8 +7373,8 @@ export class Registry extends EventEmitter {
    * a strip that hasn't moved: the strip's own on every sweep, forever, and the
    * reading's on every terminal render of every session, which is far worse.
    */
-  private recomputeFleetCost(now = Date.now()): void {
-    const fleet = this.fleetCostNow(now);
+  private recomputeFleetCost(now = Date.now(), freshLedger = true): void {
+    const fleet = this.fleetCostNow(now, freshLedger);
     this.lastFleetCostAt = now;
     const same =
       this.lastFleetCost != null &&
@@ -7559,7 +7597,7 @@ export class Registry extends EventEmitter {
     const prev = this.latestRateLimitSources.get(read.source);
     if (prev && rateLimitSourceEqual(prev, read)) return;
     this.latestRateLimitSources.set(read.source, read);
-    this.recomputeFleetCost();
+    this.recomputeFleetCost(Date.now(), false);
   }
 
   /**

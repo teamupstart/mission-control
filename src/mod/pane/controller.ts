@@ -19,8 +19,8 @@ import { plain } from "./text.ts";
  * Needs you answers in place: the focused row is the open one, so there is no list/item split and
  * nothing to go "back" from. Chat is the one other view, and it always has a visible Back.
  *
- * Writes: `POST /dispatch/answers` (`answer`, `approve_plan`, `request_changes`), and, behind the
- * `headless-pane-extras` preview, `POST /dispatch/tasks/{id}/send` and the resident actions.
+ * Writes: `POST /dispatch/answers` (`answer`, `approve_plan`, `request_changes`), and
+ * `POST /dispatch/tasks/{id}/send` and the resident actions.
  * Review decisions are never sent from here.
  */
 
@@ -82,8 +82,6 @@ export interface PaneUiState {
   changing: boolean;
   notice: PaneNotice | null;
   busy: boolean;
-  /** Whether the pane extras preview is on: gates the Workflows and Residents tabs and chat. */
-  extras: boolean;
   chat: ChatState | null;
   residents: { load: TabLoad; list: HomeDispatchResident[] };
   /** The focused Residents row. */
@@ -128,8 +126,6 @@ export interface PaneController {
   answer: (item: ShownAsk, answer: { option: string } | { text: string }) => Promise<void>;
   approve: (shown: ShownApproval) => Promise<void>;
   requestChanges: (shown: ShownApproval, text: string) => Promise<void>;
-  extras: () => boolean;
-  setExtras: (on: boolean) => void;
   /** Chat (extras): opens the worker's conversation; `leaveChat` returns to the list and keeps the draft. */
   openChat: (taskId: string) => void;
   leaveChat: () => void;
@@ -160,7 +156,6 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
     changing: false,
     notice: null,
     busy: false,
-    extras: false,
     chat: null,
     residents: { load: "loading", list: [] },
     residentRun: null,
@@ -374,7 +369,6 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
     },
     selectTab: (tab, options) => {
       if (ui.tab === tab) return;
-      if ((tab === "workflows" || tab === "residents") && !ui.extras) return;
       if (ui.chat) leaveChat();
       ui.tab = tab;
       if (options?.persist !== false) void deps.host.paneState.set("paneTab", tab).catch(() => {});
@@ -425,20 +419,7 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
       if (text.trim() === "") return notify("error", "Say what should change first.");
       await send(shown, { action: "request_changes", ...caller, taskId: shown.taskId, reviewId: shown.reviewId, text }, shown.revisionHash);
     },
-    extras: () => ui.extras,
-    setExtras: (on) => {
-      if (ui.extras === on) return;
-      ui.extras = on;
-      if (!on) {
-        // Turned off mid-session: nothing is stranded. Chat closes with its draft kept, and a
-        // tab that no longer exists gives way to Needs you.
-        if (ui.chat) leaveChat();
-        if (ui.tab === "workflows" || ui.tab === "residents") ui.tab = "needs-you";
-      }
-      deps.redraw();
-    },
     openChat: (taskId) => {
-      if (!ui.extras) return;
       const item = deps.getInbox()?.items.find((i) => i.taskId === taskId);
       if (!item) return;
       stopChat();
@@ -512,7 +493,7 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
       }
     },
     tick: async () => {
-      if (ui.extras && ui.tab === "residents") await loadResidents();
+      if (ui.tab === "residents") await loadResidents();
     },
     dispose: disposeAll,
   };
@@ -525,7 +506,6 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
 
   /** The newest residents read wins: an older answer that arrives after a newer one is dropped. */
   async function loadResidents(): Promise<void> {
-    if (!ui.extras) return;
     const mine = ++residentsRead;
     const result = await fetchResidents(deps.host, { repoRoot: deps.repoRoot?.() ?? null, sessionId: deps.sessionId });
     if (mine !== residentsRead) return;

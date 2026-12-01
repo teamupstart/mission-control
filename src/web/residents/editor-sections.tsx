@@ -40,6 +40,8 @@ import { SpokenNameField } from "../components/SpokenNameField.tsx";
 import { rosterWithout, VoiceRosterContext } from "../lib/voice-roster.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { residentSpokenNameKey } from "@shared/voice-names.ts";
+import { SPEAKER_VOICE_IDS, speakerVoiceName, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { useSpeaker } from "../components/SpeakerToggle.tsx";
 import { residentAccentStyle } from "./marker.ts";
 import { McpAllSourcesConfirm } from "./McpAllSourcesConfirm.tsx";
 import { residentMcpRefTarget, residentMcpSelectable, useResidentMcpCatalog } from "./mcp-catalog.ts";
@@ -91,8 +93,43 @@ export interface ResidentEditorSection {
   featureFlag?: FeatureFlagId;
 }
 
+/**
+ * The resident's speaker voice and its mute (`voice-spoken-replies`). The voice is part of the
+ * revision, so it applies from the next launch; the mute is a live preference applied at once.
+ */
+function ResidentSpeakerFields({ draft, update, disabled, profileId }: Pick<ResidentEditorSectionProps, "draft" | "update" | "disabled"> & { profileId: string | null }): React.JSX.Element {
+  const { speaker, setMuted, busy, error } = useSpeaker(profileId ? { resident: profileId } : null);
+  const chosen = draft.identity.voice;
+  const assigned = speaker && !chosen ? speaker.voiceId : null;
+  return <>
+    <label className="field resident-speaker-voice">
+      <span className="field-label">Speaker voice</span>
+      <Tooltip label="The Mission Control voice this resident announces inbox items in. Takes effect at its next launch.">
+        <select className="field-input" value={chosen ?? ""} disabled={disabled}
+          onChange={(event) => update("identity", { ...draft.identity, voice: event.target.value })}>
+          {!chosen && <option value="">{assigned ? `Assigned: ${speakerVoiceName(assigned)}` : "Chosen at random once"}</option>}
+          {SPEAKER_VOICE_IDS.map((id) => <option key={id} value={id}>{speakerVoiceName(id)}</option>)}
+        </select>
+      </Tooltip>
+      <span className="field-hint">A running resident keeps the voice it launched with.{speaker?.unavailable ? ` Silent for now: ${speaker.unavailable}` : ""}</span>
+    </label>
+    {profileId && <label className="field resident-speaker-mute">
+      <span className="field-label">Spoken announcements</span>
+      <Tooltip label={speaker?.muted ? "Let this resident announce inbox items aloud again" : "Silence this resident's announcements now. Its inbox items still arrive."}>
+        <span className="resident-speaker-mute-row">
+          <input type="checkbox" checked={speaker?.muted ?? false} disabled={!speaker || busy}
+            onChange={(event) => void setMuted(event.target.checked)} aria-label="Mute this resident's announcements" />
+          <span>Mute, applied now to every launch</span>
+        </span>
+      </Tooltip>
+      {error && <span className="settings-error" role="alert">{error}</span>}
+    </label>}
+  </>;
+}
+
 function IdentitySection({ draft, update, disabled, profileId = null }: ResidentEditorSectionProps): React.JSX.Element {
   const voiceNames = useFeatureFlag(VOICE_FLAG);
+  const announcements = useFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG);
   const voiceRoster = useContext(VoiceRosterContext);
   const roster = useMemo(
     () => rosterWithout(voiceRoster, profileId ? residentSpokenNameKey(profileId) : null),
@@ -127,6 +164,7 @@ function IdentitySection({ draft, update, disabled, profileId = null }: Resident
           onChange={(value) => update("identity", { ...draft.identity, referenceName: value })}
         />
       )}
+      {voiceNames && announcements && <ResidentSpeakerFields draft={draft} update={update} disabled={disabled} profileId={profileId} />}
       <label className="field resident-description">
         <span className="field-label">
           Description <span className="field-hint">optional</span>

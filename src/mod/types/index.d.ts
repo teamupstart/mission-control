@@ -10,6 +10,11 @@ declare module "claude-code" {
     taskId: string;
     changedAt: number;
     state: "waiting" | "blocked" | "ready" | "running" | "queued" | "shelved" | "failed";
+    origin?: "home-session" | "mctl" | "resident" | "dashboard";
+    /** The item's repository, its short name, and the daemon's answer to "is this the calling session's repository". */
+    repoRoot?: string | null;
+    repoName?: string | null;
+    inThisRepo?: boolean;
     [field: string]: unknown;
   }
 
@@ -19,6 +24,7 @@ declare module "claude-code" {
     counts: Partial<Record<MissionControlInboxItem["state"], number>>;
     slots: { used: number; ceiling: number };
     dashboardOnly: number;
+    global?: { running: number; waiting: number; blocked: number; queued: number; ready: number; slots: { used: number; ceiling: number } };
   }
 
   interface MissionControlRegistration {

@@ -33,7 +33,8 @@ export interface ModBand {
   role: PaneRole;
   spans: PaneSpan[];
   text: string;
-  button: { label: string; hotkey: string };
+  /** `1 Open` or `1 Close`: the pane toggle, on both the Needs you row and the idle row (spec 7.12, 7.22). */
+  button?: { label: string; hotkey: string };
 }
 
 export interface ModFetchInit {
@@ -113,6 +114,8 @@ export interface ModHost {
   /** Resolves `isPlaced`: whether a surface draws the pane now. */
   paneOpen: (opts: ModPaneOpen) => Promise<{ isPlaced: boolean }>;
   paneClose: () => void;
+  /** Whether the pane is open now: opened by this session and not closed since, by a call or by the person. */
+  paneIsOpen: () => boolean;
   paneState: ModPaneState;
   /** Opens a URL for the person (`d Open in the dashboard`). */
   link: (url: string) => void;
@@ -133,5 +136,5 @@ export interface CorePaneState {
  */
 export type CoreHost = Pick<
   ModHost,
-  "notice" | "toast" | "band" | "banner" | "hint" | "fetch" | "clockEvery" | "paneOpen" | "paneClose"
+  "notice" | "toast" | "band" | "banner" | "hint" | "fetch" | "clockEvery" | "paneOpen" | "paneClose" | "paneIsOpen"
 > & { paneState: CorePaneState };

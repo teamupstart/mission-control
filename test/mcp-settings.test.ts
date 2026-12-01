@@ -408,6 +408,30 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     await call(claude, { ...get, key: "pipelines.launchRuntime" }, "unknown_key");
   });
 
+  await t.test("spoken inbox switches are offered with their preview, and only the operator can make titles audible again", async () => {
+    const keys = ["voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements"];
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
+    for (const key of keys) await call(claude, { ...get, key }, "unknown_key");
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
+    try {
+      const before = getVoiceConfig().spokenReplies;
+      assert.equal(before.privateAnnouncements, false);
+      await call(claude, { ...set, key: "voice.spokenReplies.reports", value: false });
+      await call(claude, { ...set, key: "voice.spokenReplies.privateAnnouncements", value: true });
+      assert.deepEqual(getVoiceConfig().spokenReplies, { ...before, reports: false, privateAnnouncements: true });
+      // Turning private mode off lets titles be heard nearby: refused for a session, nothing written.
+      await call(claude, { ...set, key: "voice.spokenReplies.privateAnnouncements", value: false }, "protected",
+        "Manage this setting in Settings > Voice.");
+      assert.deepEqual(getVoiceConfig().spokenReplies, { ...before, reports: false, privateAnnouncements: true });
+      // The operator's own write (the dashboard's config owner) can.
+      setVoiceConfig({ spokenReplies: { privateAnnouncements: false } });
+      await setPreference("voice.spokenReplies.reports", true);
+      assert.deepEqual(getVoiceConfig().spokenReplies, before);
+    } finally {
+      applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
+    }
+  });
+
   await t.test("Conductor runtime writes preserve observation consent and reject invalid runtimes", async t => {
     const before = getPipelinesConfig();
     t.after(() => {
@@ -556,7 +580,9 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     }
   });
 
-  await t.test("Inspector enablement is writable in dry-run and protected in live mode", async () => {
+  await t.test("Inspector enablement is writable in dry-run and protected in live mode", async t => {
+    const signals: boolean[] = [];
+    t.after(registry.onInspectorConfigChanged(() => signals.push(getInspectorConfig().enabled)));
     const operatorSave = async (mode: "dry-run" | "live") => {
       const response = await app.request("/api/inspector/config", {
         method: "PUT", headers, body: JSON.stringify({ mode, enabled: false, repoAllowlist: [home] }),
@@ -573,6 +599,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     const live = await operatorSave("live");
     await call(claude, { ...set, key, value: true }, "protected", hint);
     assert.deepEqual(getInspectorConfig(), live);
+    assert.deepEqual(signals, [false, true, false], "dashboard and MCP saves wake once, refusals stay silent");
   });
 
   await t.test("repository index replacements share dashboard invalidation and reject stale or private invalid input", async () => {
@@ -855,6 +882,8 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   });
 
   await t.test("Foreman triage and shipping close-after-merge persist and invalidate their dashboard settings", async t => {
+    const inspections = t.mock.method(registry, "refreshInspections");
+    const readiness = t.mock.method(tasks, "reconcileStackReadiness");
     const foreman = setForemanConfig({ triage: "on", enabled: false, skipScoutWrapup: true });
     const shipping = setShippingConfig({ closeSessionAfterMerge: false, autoMerge: false, repoAllowlist: [home] });
     const invalidations: string[] = [];
@@ -870,6 +899,8 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     await assertPreference("shipping.closeSessionAfterMerge", true);
     assert.deepEqual(getShippingConfig(), { ...shipping, closeSessionAfterMerge: true });
     assert.deepEqual(invalidations, ["foreman", "shipping"]);
+    assert.equal(inspections.mock.callCount(), 0);
+    assert.equal(readiness.mock.callCount(), 0);
   });
 
   await t.test("cost export interval reconciles the enabled Claude exporter without changing consent", async () => {

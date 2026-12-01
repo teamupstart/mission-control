@@ -1,4 +1,5 @@
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
+import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
@@ -2622,6 +2623,13 @@ export const api = {
     post<ActionResult & { reason?: string }>("/api/voice/speech/model/download", undefined, voiceSpeechRequestOptions()),
   cancelVoiceSpeechDownload: () => request("DELETE", "/api/voice/speech/model/download", undefined, voiceSpeechRequestOptions()),
   stopVoiceSpeech: (id: string) => post("/api/voice/speech/stop", { id }, voiceSpeechRequestOptions()),
+  /** Spoken replies (`voice-spoken-replies`): a session's or resident's voice and mute. */
+  getVoiceSpeaker: (of: { session: string } | { resident: string }) =>
+    request<ActionResult & Partial<SpeakerSummary>>("GET", "session" in of
+      ? `/api/voice/speakers?session=${encodeURIComponent(of.session)}`
+      : `/api/voice/speakers?resident=${encodeURIComponent(of.resident)}`),
+  setVoiceSpeakerMuted: (sourceKey: string, muted: boolean) =>
+    put<ActionResult & { sourceKey?: string; muted?: boolean }>("/api/voice/speakers/mute", { sourceKey, muted }),
   /** Save one provider's decision-model key. The answer is the report, never the key. */
   saveVoiceDecisionKey: (provider: VoiceKeyProvider, key: string, options: VoiceKeyWriteOptions) =>
     put<ActionResult & Partial<VoiceDecisionKeyReport> & { reason?: string }>("/api/voice/decision-key", { provider, key },

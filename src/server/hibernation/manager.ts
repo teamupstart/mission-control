@@ -309,7 +309,7 @@ export class HibernationManager {
       // live when its agent has not exited yet, or when Mission Control stopped between
       // recording the hibernation and stopping a terminal agent, which then outlives it and is
       // rediscovered under the same id on the next start.
-      const live = () => this.registry.snapshot().sessions.filter((s) => s.state !== "exited");
+      const live = () => this.registry.sessionList().filter((s) => s.state !== "exited");
       // An Agent SDK driver of this task's own, left running by an earlier Resume that could not
       // stop it again: it is put back to sleep first, and nothing launches until that is
       // confirmed - not even a second look at the conversation.
@@ -727,7 +727,7 @@ export class HibernationManager {
    * process is gone holds nothing: it is that agent, not yet rediscovered. Anything else does.
    */
   private async conversationHolder(record: TaskHibernation, strandedEnded: boolean): Promise<Session | undefined> {
-    const holders = this.registry.snapshot().sessions
+    const holders = this.registry.sessionList()
       .filter((s) => s.state !== "exited" && s.agentSessionId === record.agentSessionId);
     for (const holder of holders) {
       if (strandedEnded && holder.runtime === "terminal" && (await this.terminal.exited(holder))) continue;
@@ -762,7 +762,7 @@ export class HibernationManager {
    * is bound: two processes on one conversation would interleave its file.
    */
   private rivalFor(resumed: Session, record: TaskHibernation): Session | undefined {
-    return this.registry.snapshot().sessions.find((s) =>
+    return this.registry.sessionList().find((s) =>
       s.id !== resumed.id && s.state !== "exited" && s.agentSessionId === record.agentSessionId);
   }
 
@@ -831,7 +831,7 @@ export class HibernationManager {
   } {
     // Only a session that was not already there: another agent working in the same checkout is
     // not the one this resume started.
-    const before = new Set(this.registry.snapshot().sessions.filter((s) => s.cwd === cwd).map((s) => s.id));
+    const before = new Set(this.registry.sessionList().filter((s) => s.cwd === cwd).map((s) => s.id));
     const matches = (s: Session) =>
       !before.has(s.id) && s.runtime === "terminal" && s.agent === agent && s.cwd === cwd &&
       s.state !== "exited" && s.agentSessionId === conversation;

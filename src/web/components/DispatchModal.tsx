@@ -24,7 +24,7 @@ import {
   taskKindModel,
 } from "@shared/kind-defaults.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import { modelLabel } from "@shared/model.ts";
+import { modelLabel, providerModelDefault } from "@shared/model.ts";
 import { ADVISOR_CHOICE_LABELS, resolveLaunchAdvisor, type AdvisorResolution } from "@shared/advisor.ts";
 import {
   SEE_WORK_TOUR_DEMO_INTENT,
@@ -249,7 +249,7 @@ function freshTourDispatchDraft(preview: SeeWorkTourDispatchPreview): DispatchDr
     title: "Tour demo",
     kind: "ship",
     agent: "codex",
-    model: "gpt-6-sol",
+    model: providerModelDefault("codex", "balanced"),
     workflowId: null,
   };
 }

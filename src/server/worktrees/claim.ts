@@ -441,8 +441,7 @@ export async function runClaimSteps(input: {
   runStep: (request: ClaimStepRequest) => Promise<ClaimStepResult>;
   now: () => number;
   /**
-   * When the claim's time runs out. Defaults to the claim's limit from now; a claim that seeded
-   * first passes the deadline it started with, so the seed and the steps share one limit.
+   * When the claim's time runs out. Defaults to the claim's limit from now.
    */
   deadline?: number;
   /** Told as each step begins, before its environment is built, so a view can say which runs. */

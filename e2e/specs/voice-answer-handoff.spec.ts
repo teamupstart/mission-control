@@ -70,6 +70,7 @@ test("a stalled card report cannot block a newer report after the question close
     await expect(page.getByRole("button", { name: "Submit now" })).toHaveCount(0);
   } finally {
     release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
   }
 });
 

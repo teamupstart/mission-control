@@ -112,6 +112,7 @@ test("a written cache round-trips", () => {
     lineDensity: "expanded",
     // Off its default, so it cannot round-trip by falling back.
     lineHidden: true,
+    idleBandHidden: true,
     // Not Default, so it cannot round-trip by falling back to the default.
     skin: "daylight",
     // Off on both, so neither round-trips by falling back to its default.
@@ -175,6 +176,7 @@ test("a written cache round-trips", () => {
   assert.equal(config.conversationView, "chat");
   assert.equal(config.lineDensity, "expanded");
   assert.equal(config.lineHidden, true);
+  assert.equal(config.idleBandHidden, true);
   assert.equal(config.skin, "daylight");
   assert.equal(config.taskKindHeader, "off");
   assert.equal(config.taskKindCard, "off");

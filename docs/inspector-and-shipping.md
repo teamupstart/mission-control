@@ -8,6 +8,10 @@ completed after verified PR publication; versions 18 and 19 include the final In
 A published workflow keeps its own completion policy. Installing that gate does not enable
 Inspector globally or grant posting permission.
 
+Saving Inspector settings refreshes session summaries and wakes active workflow gates
+against the adopted PR ledger. Each gate keeps its pinned workflow version. A settings
+change supplies no fresh GitHub observation to a gate waiting for a push or a repair grant.
+
 The GitHub Inspector reviews the pull requests **Mission Control opened** - and only those -
 against the reviewed repo's [`INSPECTOR.md`](#inspectormd), leaves inline review comments for what it finds,
 answers replies in its own threads, re-reviews on every push, and resolves its own

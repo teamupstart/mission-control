@@ -72,6 +72,6 @@ export const renderTasksTab: TabRenderer = (_host, props) => {
     const q = STATE_GLYPH.queued;
     b.text([span(q.glyph, q.role), span(` queued ${queued} · shelved ${shelved}`, "meta")]);
   }
-  b.hint(props.ctl?.extras() ? "i needs you · w workflows · r residents" : "i needs you");
+  b.hint("i needs you · w workflows · r residents");
   return b.build();
 };

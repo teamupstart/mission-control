@@ -54,6 +54,7 @@ interface RestoreRegistry extends Pick<
   | "replaceResidentProfiles"
   | "emitHarnessesConfigChanged"
   | "emitWorktreesChanged"
+  | "inspectorConfigChanged"
   | "emitSettingsStatus"
 > {}
 
@@ -296,7 +297,8 @@ export class SettingsBackupService {
       });
     }
 
-    const warnings = this.reconcileAfterCommit();
+    const restoredInspector = stage.staged.config.some(item => item.changed && item.entry.key === APP_CONFIG_ENTRIES.inspector.key);
+    const warnings = this.reconcileAfterCommit(restoredInspector);
     return SettingsRestoreResultSchema.parse({
       status: "restored",
       snapshotId: stage.staged.snapshot.id,
@@ -307,7 +309,7 @@ export class SettingsBackupService {
     });
   }
 
-  private reconcileAfterCommit(): string[] {
+  private reconcileAfterCommit(restoredInspector: boolean): string[] {
     const warnings: string[] = [];
     const attempt = (label: string, operation: () => unknown): void => {
       try {
@@ -323,6 +325,7 @@ export class SettingsBackupService {
     // recomputes and reaches every follower.
     attempt("Voice reconciliation failed", reloadVoiceConfig);
     if (registry) {
+      if (restoredInspector) attempt("Inspector reconciliation failed", () => registry.inspectorConfigChanged());
       attempt("Library catalog reconciliation failed", () => registry.replaceSettingsCatalogs({
         personas: this.workflowStore.personaCatalog().map((row) => personaView(row)),
         sessionActions: this.workflowStore.sessionActionCatalog(),

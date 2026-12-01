@@ -9,7 +9,6 @@ import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 // The shipped registry also exports these ids; a build that substitutes the registry keeps the export.
 export const AGENT_ENVIRONMENT_FLAG = "agent-environment" as const;
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
-export const HEADLESS_PANE_EXTRAS_FLAG_ID = "headless-pane-extras" as const;
 export const PINNED_PLAN_CHANGE_FLAG_ID = "pinned-plan-change" as const;
 export const WORK_UNIT_ID_FLAG_ID = "work-unit-id" as const;
 export const SESSION_SETTINGS_FLAG_ID = "session-settings-mcp" as const;

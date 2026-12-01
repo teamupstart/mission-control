@@ -17,7 +17,7 @@ export const DAEMON_PROTOCOL_CAPABILITIES = {
    * while the `headless-mode` flag is on (`advertisedDaemonCapabilities`).
    */
   homeDispatch: "home-dispatch-v1",
-  /** The pane's Workflows and Residents tabs and chat: listed only while `headless-pane-extras` is on. */
+  /** The pane's Workflows and Residents tabs and chat. Listed with `homeDispatch`, so only while `headless-mode` is on. */
   homeDispatchPaneExtras: "home-dispatch-pane-extras-v1",
 } as const;
 
@@ -26,12 +26,11 @@ export type DaemonProtocolCapability =
 
 /** The capabilities `GET /api/health` lists, given the flags that gate some of them. */
 export function advertisedDaemonCapabilities(
-  flags: { headlessMode: boolean; paneExtras?: boolean },
+  flags: { headlessMode: boolean },
 ): DaemonProtocolCapability[] {
   return Object.values(DAEMON_PROTOCOL_CAPABILITIES).filter((capability) => {
-    if (capability === DAEMON_PROTOCOL_CAPABILITIES.homeDispatch) return flags.headlessMode;
-    // The extras ride on headless mode: with it off, nothing under /dispatch answers at all.
-    if (capability === DAEMON_PROTOCOL_CAPABILITIES.homeDispatchPaneExtras) return flags.headlessMode && flags.paneExtras === true;
+    // Both ride on headless mode: with it off, nothing under /dispatch answers at all.
+    if (capability === DAEMON_PROTOCOL_CAPABILITIES.homeDispatch || capability === DAEMON_PROTOCOL_CAPABILITIES.homeDispatchPaneExtras) return flags.headlessMode;
     return true;
   });
 }

@@ -256,7 +256,7 @@ export function registerSessionControlRoutes(
     const caller = sessionController(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER), "read");
     if (!caller) return c.json({ error: "Reading other sessions requires read-only inspection or Control other sessions. Launch an inspection profile from the desktop to grant read-only access." }, 403);
     if (!parsed.data.sessionId) {
-      const sessions = registry.snapshot().sessions.filter((s) => s.id !== caller && s.state !== "exited" && s.state !== "stopping"
+      const sessions = registry.sessionList().filter((s) => s.id !== caller && s.state !== "exited" && s.state !== "stopping"
         && (!parsed.data.blocked || hasBlocker(s))
         // Every declared wait, overdue ones included: an overdue wait is the one a resident
         // most needs to find, since the session said it would be back by now.

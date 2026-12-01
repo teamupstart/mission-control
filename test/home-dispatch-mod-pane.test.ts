@@ -18,7 +18,7 @@ test("Needs you and Tasks render from a seeded inbox, docked at 160 columns", as
   const r = await rig([QUESTION, PLAN, BLOCKED, RUNNING, READY, READY_NO_PR, QUEUED]);
   const needs = r.draw("dock", 160);
   assert.equal(needs.tab, "needs-you");
-  assert.deepEqual(needs.buttons.filter((b) => b.group === "tab").map((b) => b.label), ["i Needs you", "t Tasks"]);
+  assert.deepEqual(needs.buttons.filter((b) => b.group === "tab").map((b) => b.label), ["i Needs you", "t Tasks", "w Workflows", "r Residents"]);
   assert.match(all(needs), /Needs you · 3/);
   const rows = needs.buttons.filter((b) => b.group === "row").map((b) => b.spans!.map((s) => s.text).join(""));
   assert.deepEqual(rows, ['▲ logging cleanup "Granite"', "▲ retry budget", "✗ migration run"]);
@@ -88,25 +88,18 @@ test("inline at 100 columns: the same content, wrapped and budgeted to the body"
   assert.equal(r.draw("dock", 160).lines.filter((l) => l.startsWith("● run ")).length, 9);
 });
 
-test("tab hotkeys are i, t, w and r; Workflows and Residents appear only with the extras preview", async () => {
+test("tab hotkeys are i, t, w and r, all four always drawn", async () => {
   const r = await rig([QUESTION, RUNNING]);
   const view = r.draw();
-  assert.deepEqual(view.buttons.filter((b) => b.group === "tab").map((b) => b.hotkey), ["i", "t"]);
+  assert.deepEqual(view.buttons.filter((b) => b.group === "tab").map((b) => b.hotkey), ["i", "t", "w", "r"]);
   await r.fake.press("t Tasks");
   assert.equal(r.draw().tab, "tasks");
   await r.fake.press("i Needs you");
   assert.equal(r.draw().tab, "needs-you");
   assert.deepEqual(r.fake.state.paneTab, "needs-you");
-  // A tab that is not offered cannot be reached by a stale state write either.
-  r.ctl.selectTab("workflows");
-  assert.equal(r.ctl.view().tab, "needs-you");
-  r.ctl.setExtras(true);
-  assert.deepEqual(r.draw().buttons.filter((b) => b.group === "tab").map((b) => b.hotkey), ["i", "t", "w", "r"]);
   r.ctl.selectTab("workflows");
   assert.equal(r.ctl.view().tab, "workflows");
-  // Turning the preview off mid-session moves the person to Needs you.
-  r.ctl.setExtras(false);
-  assert.equal(r.ctl.view().tab, "needs-you");
+  r.ctl.selectTab("needs-you");
   // The band's `1` button writes the same state key; the controller follows it without writing back.
   r.ctl.selectTab("tasks");
   r.ctl.selectTab("needs-you", { persist: false });
@@ -116,16 +109,16 @@ test("tab hotkeys are i, t, w and r; Workflows and Residents appear only with th
 test("the active tab is the primary button and the others are dim", async () => {
   const r = await rig([QUESTION]);
   const tabs = r.draw().buttons.filter((b) => b.group === "tab");
-  assert.deepEqual(tabs.map((b) => [b.label, b.primary === true, b.dim === true]), [["i Needs you", true, false], ["t Tasks", false, true]]);
+  assert.deepEqual(tabs.map((b) => [b.label, b.primary === true, b.dim === true]), [["i Needs you", true, false], ["t Tasks", false, true], ["w Workflows", false, true], ["r Residents", false, true]]);
 });
 
 test("answering expands in place: digits answer the open item, and focus moves to the next one", async () => {
   const r = await rig([QUESTION, QUESTION_2, RUNNING]);
   const view = r.draw();
   const kinds = view.nodes!.filter((n) => n.kind !== "text").map((n) => (n.kind === "button" ? `button:${n.button.group}` : "input"));
-  assert.deepEqual(kinds, ["button:tab", "button:tab", "button:row", "button:action", "button:action", "input", "button:row"]);
+  assert.deepEqual(kinds, ["button:tab", "button:tab", "button:tab", "button:tab", "button:row", "button:action", "button:action", "button:action", "input", "button:row"]);
   const options = view.buttons.filter((b) => b.group === "action");
-  assert.deepEqual(options.map((b) => [b.label, b.hotkey]), [["1 Keep", "1"], ["2 Delete", "2"]]);
+  assert.deepEqual(options.map((b) => [b.label, b.hotkey]), [["1 Keep", "1"], ["2 Delete", "2"], ["c chat", "c"]]);
   assert.equal(view.buttons.find((b) => b.group === "row")!.autoFocus, true);
   assert.equal(view.inputs?.[0]?.placeholder, "Or write an answer");
 
@@ -138,7 +131,7 @@ test("answering expands in place: digits answer the open item, and focus moves t
   assert.match(all(after), /✓ Sent to "logging cleanup": Delete/);
   assert.match(all(after), /Needs you · 1/);
   assert.match(all(after), /Rename the key everywhere\?/);
-  assert.deepEqual(after.buttons.filter((b) => b.group === "action").map((b) => b.label), ["1 Yes", "2 No"]);
+  assert.deepEqual(after.buttons.filter((b) => b.group === "action").map((b) => b.label), ["1 Yes", "2 No", "c chat"]);
   await r.fake.press("1 Yes");
   assert.equal(r.posts.at(-1)!.option, "Yes");
   assert.match(all(r.draw()), /Nothing needs you right now\./);
@@ -281,13 +274,13 @@ test("review decisions are read-only with a pointer to the dashboard, and the pa
   assert.match(all(view), /Two files changed in the exporter\./);
   assert.match(all(view), /Decide this in the Mission Control dashboard; it is not sent from here\./);
   assert.match(all(view), /Open: http:\/\/127\.0\.0\.1:7317\/review\/rv-d/);
-  assert.deepEqual(view.buttons.map((b) => b.group), ["tab", "tab", "row", "row"]);
+  assert.deepEqual(view.buttons.map((b) => b.group), ["tab", "tab", "tab", "tab", "row", "row"]);
   assert.equal(view.inputs?.length, 0);
   r.ctl.select("mc-b");
   const blocked = r.draw();
   assert.match(all(blocked), /A reviewer is signed out\./);
   assert.match(all(blocked), /Decide this in the Mission Control dashboard/);
-  assert.deepEqual(blocked.buttons.map((b) => b.group), ["tab", "tab", "row", "row"]);
+  assert.deepEqual(blocked.buttons.map((b) => b.group), ["tab", "tab", "tab", "tab", "row", "row"]);
   assert.equal(r.posts.length, 0);
 });
 
@@ -454,7 +447,7 @@ test("inline Needs you: a count line, the focused item expanded even past the ro
   assert.deepEqual(rowNames(view), ["▲ ask 0", "▲ ask 1", "▲ ask 2", "▲ ask 3", "▲ ask 5"]);
   assert.match(all(view), /Question number 5\?/);
   assert.doesNotMatch(all(view), /Question number 0\?/, "only the focused item is open");
-  assert.deepEqual(view.buttons.filter((b) => b.group === "action").map((b) => b.label), ["1 Yes", "2 No"]);
+  assert.deepEqual(view.buttons.filter((b) => b.group === "action").map((b) => b.label), ["1 Yes", "2 No", "c chat"]);
   assert.match(all(view), /Needs you · 7/);
   assert.match(all(view), /\+2 more in the dashboard/);
   assert.equal(view.text.filter((line) => line.startsWith("+")).length, 1, "one summary line, not one per hidden item");

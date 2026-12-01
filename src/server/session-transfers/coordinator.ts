@@ -1,3 +1,4 @@
+import { speakerStore } from "../voice/speakers.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { Session, Task, ReviewItem } from "@shared/types.ts";
 import { taskKindTerminalHandoffRefusal } from "@shared/task.ts";
@@ -395,7 +396,7 @@ export class SessionTransferCoordinator {
         return this.fail(transfer, "The source stopped and this terminal attempt cannot run; the task's checkout was kept");
       }
       if (this.registry.sessionsObserved()) {
-        const candidates = this.registry.snapshot().sessions.filter((candidate) => candidate.id !== transfer!.sourceSessionId
+        const candidates = this.registry.sessionList().filter((candidate) => candidate.id !== transfer!.sourceSessionId
           && candidate.runtime === "terminal" && candidate.state !== "exited" && candidate.state !== "stopping"
           && transferScopeMatches(transfer!.facts, candidate.agentSessionId === null && transfer!.facts.resumeHookAt
             ? { ...candidate, agentSessionId: transfer!.facts.nativeId } : candidate));
@@ -423,6 +424,7 @@ export class SessionTransferCoordinator {
             if (latest.taskId) persisted = this.registry.persistRuntimeTransferTask(getTask(latest.taskId)!, live, home);
             this.store.transferRuntimeBindings(latest.noteKey, latest.sourceSessionId, live.id, latest.facts.bindings);
             requests = this.options.reviews?.persistRuntimeTransfer?.(latest.sourceSessionId, live.id) ?? [];
+            speakerStore.adoptSession(latest.sourceSessionId, live.id);
             return updateSessionTransfer(latest, { state: "adopted", successorSessionId: live.id,
               reason: "Conversation, task and pinned workflows continued in terminal",
               facts: { ...latest.facts, home, canEnd: false } });

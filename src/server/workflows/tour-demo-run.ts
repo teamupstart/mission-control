@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "@shared/builtin-workflow.ts";
+import { providerModelDefault } from "@shared/model.ts";
 import type {
   PersonaVerdict,
   PublishedWorkflowNode,
@@ -321,7 +322,7 @@ export function seedWorkflowsTourDemoRun(store: WorkflowStore, now = Date.now())
           port: "pass",
           receipt: () => workflowJson({ outcome: "pass", persona: node.persona.name, verdict }),
           runner: node.persona.runner ?? "codex",
-          model: node.persona.model ?? "gpt-6-sol",
+          model: node.persona.model ?? providerModelDefault("codex", "balanced"),
         });
       } else if (node.kind === "all_pass") {
         attempt(SUB_1, node, {

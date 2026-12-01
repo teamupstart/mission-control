@@ -6,6 +6,7 @@ import { basename, dirname, join, posix, sep } from "node:path";
 import { agentDisplayName, sessionDisplayNameInput, withCurrentReferenceNames } from "@shared/display-name.ts";
 import { INBOX_FLAG } from "@shared/inbox.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
+import { guardedInboxAnnouncements, type InboxAnnouncements } from "./voice/inbox-port.ts";
 import { launchFailureOutcome } from "@shared/launch-failure.ts";
 import type { PostReportBody } from "@shared/protocol.ts";
 import {
@@ -323,6 +324,8 @@ const watchStart = (session: Session): boolean | null =>
   isWorking(session) ? true : saysNothing(session) ? false : null;
 
 export interface ReportManagerOptions {
+  /** Told after a report commits; spoken announcements, when wired. None by default. */
+  announcements?: InboxAnnouncements;
   /** The state home documents are copied under. Defaults to the daemon's. */
   stateDir?: string;
   now?: () => number;
@@ -340,6 +343,7 @@ export class ReportManager {
   private readonly stateDir: string;
   private readonly beforeCompanionOpen?: (path: string) => Promise<void> | void;
   private readonly beforeCompanionCapture?: (root: string) => Promise<void> | void;
+  private readonly announcements: InboxAnnouncements;
   private readonly now: () => number;
   private readonly timers: ReportTimers;
   private readonly stopFlags: () => void;
@@ -372,6 +376,7 @@ export class ReportManager {
     this.stateDir = options.stateDir ?? STATE_DIR;
     this.beforeCompanionOpen = options.beforeCompanionOpen;
     this.beforeCompanionCapture = options.beforeCompanionCapture;
+    this.announcements = guardedInboxAnnouncements(options.announcements);
     this.now = options.now ?? Date.now;
     this.timers = options.timers ?? REAL_TIMERS;
     this.stopEvents = registry.subscribe((event) => this.observe(event));
@@ -733,6 +738,8 @@ export class ReportManager {
     const { created, superseded } = result;
     if (superseded) this.registry.upsertReport(superseded);
     this.registry.upsertReport(created);
+    // After the commit: a new chain may be announced aloud, and a replacement refreshes a pending line.
+    this.announcements.reportPosted(created);
     const live = this.registry.getSession(session.id) ?? session;
     // Posted mid-turn, so the state now is either working, no evidence, or one that says the
     // session has stopped (confirmed idle, or blocked on you), read the same way a restart reads it.

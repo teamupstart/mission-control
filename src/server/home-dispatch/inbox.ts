@@ -379,11 +379,10 @@ export function globalCounts(
   const runs = runsBySession(deps);
   const counts = Object.fromEntries(INBOX_STATES.map((s) => [s, 0])) as Record<InboxState, number>;
   for (const task of deps.registry.listTasks()) {
-    const { furtherPending, state } = taskFacts(deps, task, runs, now);
-    if (state === null) continue;
-    counts[state] += 1;
-    // Each further pending request is its own waiting item in the inbox, so it counts here too.
-    counts.waiting += furtherPending.length;
+    // One count per task: a task with several pending requests is still one waiting task, though
+    // the caller-scoped inbox lists each further request as its own item.
+    const { state } = taskFacts(deps, task, runs, now);
+    if (state !== null) counts[state] += 1;
   }
   const { running, waiting, blocked, queued, ready } = counts;
   return { running, waiting, blocked, queued, ready, slots: slotsOf(deps) };

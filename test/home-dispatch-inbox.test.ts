@@ -26,7 +26,7 @@ const { HookIngestSchema } = await import("../src/shared/protocol.ts");
 const { reviewerRowsFor, reviewerFailureClass, runChecksFor } = await import("../src/server/home-dispatch/reviewers.ts");
 const { setLauncherPrompt } = await import("../src/server/home-dispatch/config.ts");
 const { revisionHashFor } = await import("../src/server/home-dispatch/approval.ts");
-const { buildInbox } = await import("../src/server/home-dispatch/inbox.ts");
+const { buildInbox, globalCounts } = await import("../src/server/home-dispatch/inbox.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
@@ -605,4 +605,17 @@ test("reviewer failure classes, and check rows from the run's non-reviewer nodes
     { name: "lint", state: "passed" }, { name: "tests", state: "running" }, { name: "build", state: "failed" }, { name: "docs", state: "pending" },
   ]);
   assert.equal(reviewerRowsFor("run-checks").length, 1, "a check is not a reviewer");
+});
+
+test("the global block counts a task with several pending requests as one waiting task", async () => {
+  const h = await homeIn("global-many");
+  const deps = { registry, workflows: { runs: () => [] } as never };
+  const waitingBefore = globalCounts(deps).waiting;
+  const now = Date.now();
+  addTask({ id: "g-many", status: "running", sessionId: liveSession("w-g-many"), updatedAt: now - 3_000 }, { surface: "home-session", repo: h.repo, session: h.sessionId });
+  reviews.create("w-g-many", "input", "One", "One?", [{ ...QUESTION, id: "g-q1" }], { now: now - 3_000 });
+  reviews.create("w-g-many", "input", "Two", "Two?", [{ ...QUESTION, id: "g-q2" }], { now: now - 2_000 });
+  const scoped = await inboxFor(h);
+  assert.ok(scoped.items.filter((i) => i.state === "waiting").length >= 2, "the scoped inbox lists each request as its own item");
+  assert.equal(globalCounts(deps).waiting, waitingBefore + 1, "the global block counts the task once");
 });

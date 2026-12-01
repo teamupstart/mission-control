@@ -254,9 +254,10 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
   await h.render();
   const pane = page.getByLabel("Mission Control pane");
 
-  // Nothing waits yet: Needs you says so, the band is absent, and the four tabs are offered with their keys.
+  // Nothing waits yet: Needs you says so, the band is the dim idle row with no Open button, and the four tabs are offered with their keys.
   await expect(pane.getByText("Nothing needs you right now.")).toBeVisible();
-  await expect(page.locator("#band")).toBeHidden();
+  await expect(page.locator("#band")).toContainText("0 waiting");
+  await expect(page.locator("#band").getByRole("button", { name: "1 Open" })).toHaveCount(0);
   for (const tab of ["i Needs you", "t Tasks", "w Workflows", "r Residents"]) await expect(pane.getByRole("button", { name: tab })).toBeVisible();
 
   // A worker asks a question. The band and the row appear; the first row is open in place, answers on one row.
@@ -266,7 +267,7 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
   const band = page.locator("#band");
   await expect(band).toBeVisible();
   await expect(band).toContainText("Mission Control");
-  await expect(band).toContainText("1 waiting · 0 blocked ·");
+  await expect(band).toContainText("1 waiting");
   await expect(band.getByRole("button", { name: "1 Open" })).toBeVisible();
   // The glyph is the worst state, and it is text: it reads without colour. Colour sits on the counts, never on the row.
   await expect(band.locator('[data-theme="warning"]').first()).toBeVisible();
@@ -317,13 +318,14 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
   await pane.getByRole("button", { name: "b Back" }).click();
   await expect(pane.getByRole("button", { name: "1 biome" })).toBeVisible();
 
-  // Answer with a digit: the answer is posted, the item leaves and the band goes away.
+  // Answer with a digit: the answer is posted, the item leaves and the band drops to the idle row.
   await page.keyboard.press("2");
   await expect(pane.getByText(/Sent to ".*": eslint/)).toBeVisible({ timeout: 15_000 });
   await expect.poll(async () => { await core.tick(); return core.inbox()?.needsYou.length ?? 0; }, { timeout: 30_000 }).toBe(0);
   await h.render();
   await expect(pane.getByText("Nothing needs you right now.")).toBeVisible();
-  await expect(page.locator("#band")).toBeHidden();
+  await expect(page.locator("#band")).toContainText("0 waiting");
+  await expect(page.locator("#band").getByRole("button", { name: "1 Open" })).toHaveCount(0);
 
   // Tasks: sections with counts, the slot meter, and the stage rail, coloured by state.
   await pane.getByRole("button", { name: "t Tasks" }).click();

@@ -5,6 +5,7 @@ import { bannerReasonLine } from "../src/shared/home-dispatch-banner.ts";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { bandFor, nextAttention } from "../src/mod/attention.ts";
+import { statusLine } from "../src/shared/home-dispatch-status.ts";
 import { bannerLines } from "../src/mod/banner.ts";
 import { MOD_API, MOD_VERSION } from "../src/mod/constants.ts";
 import { createModCore, type ModSessionFacts } from "../src/mod/core.ts";
@@ -305,7 +306,7 @@ test("toasts are for new items only: none for what waited at start, one for each
   assert.deepEqual(fake.toasts, ['Mission Control: "second task" asks a question']);
   await core.tick();
   assert.equal(fake.toasts.length, 1);
-  assert.equal(fake.bands.at(-1)?.text, "▲ Mission Control  2 waiting · 0 blocked · 1 running");
+  assert.equal(fake.bands.at(-1)?.text, "▲ Mission Control  1 running · 2 waiting · 1/4 slots");
 });
 
 test("a task that becomes ready or fails toasts once", async () => {
@@ -349,7 +350,7 @@ test("a bad inbox reply keeps what is shown, then the next good one updates it",
 
   daemon.override("GET /dispatch/inbox", () => ({ body: NOTHING_WAITS }));
   await core.tick();
-  assert.equal(fake.bands.at(-1), undefined);
+  assert.equal(fake.bands.at(-1)?.button, undefined);
 });
 
 test("the first prompt touches nothing while the flag is off or after a modApi mismatch", async () => {
@@ -369,19 +370,22 @@ test("the first prompt touches nothing while the flag is off or after a modApi m
   assert.deepEqual(fake.calls.filter((c) => c.type !== "fetch"), []);
 });
 
-test("the band exists only while something needs you, and there is no status entry", async () => {
+test("the band is the needs-you row while something waits, the dim idle row when nothing does, and there is no status entry", async () => {
   const { daemon, fake, core } = setup();
   await core.start();
   const band = fake.bands.at(-1);
   assert.equal(band?.glyph, "▲");
   assert.equal(band?.role, "waiting");
-  assert.match(band?.text ?? "", /^▲ Mission Control {2}1 waiting · 0 blocked · 1 running$/);
-  assert.equal(band?.button.label, "1 Open");
-  assert.equal(band?.button.hotkey, "1");
+  assert.match(band?.text ?? "", /^▲ Mission Control {2}1 running · 1 waiting · 1\/4 slots$/);
+  assert.equal(band?.button?.label, "1 Open");
+  assert.equal(band?.button?.hotkey, "1");
   assert.equal(fake.calls.some((c) => (c as { type: string }).type === "status"), false);
   daemon.override("GET /dispatch/inbox", () => ({ body: NOTHING_WAITS }));
   await core.tick();
-  assert.equal(fake.bands.at(-1), undefined);
+  const idle = fake.bands.at(-1);
+  assert.equal(idle?.text, "Mission Control  1 running · 0 waiting · 1/4 slots");
+  assert.equal(idle?.button, undefined);
+  assert.equal(idle?.role, "meta");
 });
 
 test("a blocked item makes the band's worst-state glyph blocked and the pure helpers agree", () => {
@@ -391,7 +395,7 @@ test("a blocked item makes the band's worst-state glyph blocked and the pure hel
   };
   assert.equal(bandFor(blocked)?.glyph, "✗");
   assert.equal(bandFor(blocked)?.role, "blocked");
-  assert.equal(bandFor(NOTHING_WAITS), undefined);
+  assert.equal(bandFor(NOTHING_WAITS)?.button, undefined);
   assert.deepEqual(nextAttention(null, CANNED_INBOX).toasts, []);
   const seen = nextAttention(null, CANNED_INBOX).memory;
   assert.deepEqual(nextAttention(seen, CANNED_INBOX).toasts, []);
@@ -512,7 +516,7 @@ test("the scheduled clock callback polls the inbox and updates the display", asy
   daemon.override("GET /dispatch/inbox", () => ({ body: NOTHING_WAITS }));
   await fake.tick();
   assert.equal(daemon.requests.filter((r) => r.pattern === "/dispatch/inbox").length, before + 1);
-  assert.equal(fake.bands.at(-1), undefined);
+  assert.equal(fake.bands.at(-1)?.button, undefined);
 });
 
 test("a replaced ask on the same task toasts once, and not again on the next poll", async () => {
@@ -1027,4 +1031,74 @@ test("a health check that never answers does not hold the band, the toasts or th
   assert.match(real.bands.at(-1)!.text, /2 waiting/);
   assert.ok(real.toasts.some((t) => /second task/.test(t)), "and toasted the new question");
   assert.deepEqual(seen, [], "the pane was told nothing it did not learn");
+});
+
+/* ------------------------------------------------ the always-on band (global status) */
+
+const GLOBAL = { running: 3, waiting: 0, blocked: 0, queued: 0, ready: 0, slots: { used: 4, ceiling: 20 } };
+
+test("idle: one dim row with the global counts, worded by the shared status line, and no button", () => {
+  const band = bandFor({ ...NOTHING_WAITS, global: GLOBAL });
+  assert.equal(band?.text, statusLine(GLOBAL));
+  assert.equal(band?.text, "Mission Control  3 running · 0 waiting · 4/20 slots");
+  assert.equal(band?.button, undefined);
+  assert.equal(band?.glyph, "");
+  assert.ok(band?.spans.every((part) => part.role === "meta"));
+});
+
+test("needs you: the coloured row and its 1 Open button use the global counts, not this session's", () => {
+  const global = { running: 3, waiting: 2, blocked: 1, queued: 4, ready: 0, slots: { used: 4, ceiling: 20 } };
+  const band = bandFor({ ...CANNED_INBOX, global });
+  assert.equal(band?.text, `✗ ${statusLine(global)}`);
+  assert.equal(band?.glyph, "✗");
+  assert.deepEqual(band?.button, { label: "1 Open", hotkey: "1" });
+  assert.deepEqual(
+    band?.spans.filter((part) => part.role !== "meta").map((part) => [part.text, part.role]),
+    [["Mission Control", "strong"], ["  ", "plain"], ["3 running", "running"], ["2 waiting", "waiting"], ["1 blocked", "blocked"]],
+  );
+});
+
+test("work waiting in another repository still lights the needs-you row for a session that has none of its own", () => {
+  const global = { ...GLOBAL, waiting: 1 };
+  const band = bandFor({ ...NOTHING_WAITS, global });
+  assert.equal(band?.glyph, "▲");
+  assert.equal(band?.text, "▲ Mission Control  3 running · 1 waiting · 4/20 slots");
+  assert.deepEqual(band?.button, { label: "1 Open", hotkey: "1" });
+});
+
+test("the setting hides the idle row only, never the needs-you row", () => {
+  assert.equal(bandFor({ ...NOTHING_WAITS, global: GLOBAL, prefs: { idleBandHidden: true } }), undefined);
+  assert.ok(bandFor({ ...NOTHING_WAITS, global: GLOBAL, prefs: { idleBandHidden: false } }));
+  assert.ok(bandFor({ ...NOTHING_WAITS, global: { ...GLOBAL, blocked: 1 }, prefs: { idleBandHidden: true } })?.button);
+});
+
+test("a daemon without the global block falls back to this session's counts", () => {
+  assert.equal(bandFor(NOTHING_WAITS)?.text, "Mission Control  1 running · 0 waiting · 1/4 slots");
+  assert.equal(bandFor(CANNED_INBOX)?.text, "▲ Mission Control  1 running · 1 waiting · 1/4 slots");
+});
+
+test("through the core: the idle row follows the setting on the next poll, and a down daemon or a flag turned off clears it", async () => {
+  const { daemon, fake, core } = setup();
+  daemon.override("GET /dispatch/inbox", () => ({ body: { ...NOTHING_WAITS, global: GLOBAL } }));
+  await core.start();
+  assert.equal(fake.bands.at(-1)?.text, "Mission Control  3 running · 0 waiting · 4/20 slots");
+
+  daemon.override("GET /dispatch/inbox", () => ({ body: { ...NOTHING_WAITS, global: GLOBAL, prefs: { idleBandHidden: true } } }));
+  await core.tick();
+  assert.equal(fake.bands.at(-1), undefined);
+
+  daemon.override("GET /dispatch/inbox", () => ({ body: { ...NOTHING_WAITS, global: GLOBAL, prefs: { idleBandHidden: false } } }));
+  await core.tick();
+  assert.ok(fake.bands.at(-1));
+
+  daemon.setDown(true);
+  await core.tick();
+  assert.equal(fake.bands.at(-1), undefined);
+  daemon.setDown(false);
+  await core.tick();
+  assert.ok(fake.bands.at(-1));
+
+  daemon.setFlag(false);
+  await core.tick();
+  assert.equal(fake.bands.at(-1), undefined);
 });

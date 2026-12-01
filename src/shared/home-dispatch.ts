@@ -214,6 +214,8 @@ export const HomeDispatchInboxSchema = z.object({
   slots: z.object({ used: Count, ceiling: Count }),
   dashboardOnly: Count,
   global: HomeDispatchGlobalSchema.optional(),
+  /** The person's own settings the mod follows, sent with the inbox it already polls. Optional so an older daemon's answer still parses. */
+  prefs: z.object({ idleBandHidden: z.boolean() }).optional(),
 });
 export type HomeDispatchInbox = z.infer<typeof HomeDispatchInboxSchema>;
 

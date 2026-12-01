@@ -31,14 +31,16 @@ test("Claude deep calls default to Opus 5.5 while cheaper tiers stay unchanged",
 });
 
 test("Codex defaults use the current model family at each workload tier", () => {
-  assert.deepEqual(MODEL_CATALOG.codex.slice(0, 3).map(({ id }) => id), [
-    "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
+  assert.deepEqual(MODEL_CATALOG.codex.slice(0, 2).map(({ id }) => id), [
+    "gpt-6.2-astra", "gpt-6.2-sol",
   ]);
+  // Retired for ChatGPT-account Codex, but still listed so a stored id stays selectable.
+  assert.ok(MODEL_CATALOG.codex.some(({ id }) => id === "gpt-6-sol"));
   assert.deepEqual(MODEL_CATALOG.pi.map(({ id }) => id), [
     "openai/gpt-6-astra", "openai/gpt-6-sol", "openai/gpt-6-luna",
   ]);
-  assert.equal(providerModelDefault("codex", "deep"), "gpt-6-sol");
-  assert.equal(providerModelDefault("codex", "balanced"), "gpt-6-sol");
+  assert.equal(providerModelDefault("codex", "deep"), "gpt-6.2-sol");
+  assert.equal(providerModelDefault("codex", "balanced"), "gpt-6.2-sol");
   assert.equal(providerModelDefault("codex", "cheap"), "gpt-6-luna");
 });
 

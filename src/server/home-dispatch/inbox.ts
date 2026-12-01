@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { basename } from "node:path";
 import type { Handler } from "hono";
 import {
   HomeDispatchInboxQuerySchema,
@@ -22,7 +23,7 @@ import { activeAgentCount } from "../foreman/backlog-machine.ts";
 import { pendingFor, reviewBelongsTo, taskOwningSession } from "./approval.ts";
 import { resolveCaller, taskOrigins, type ResolvedCaller } from "./caller.ts";
 import { reviewerRowsFor, runChecksFor } from "./reviewers.ts";
-import { canReadTask, type TaskOrigin } from "./sessions.ts";
+import type { HomeDispatchCaller, TaskOrigin } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 import { shapingFor, type InboxShaping } from "./shaping.ts";
 import { subagentCountsFor } from "./subagent-state.ts";
@@ -46,24 +47,70 @@ function sameRepo(a: string | null, b: string | null): boolean {
   return ra !== null && ra === realPath(b);
 }
 
-/** A live resident run a session may see (7.24), with what the inbox needs to name it. */
+/**
+ * Where an item belongs and whether it is the caller's. The one rule for "this repo" (spec 7.7), used
+ * by the inbox, the residents list and the banner's counts, so no reader recomputes it.
+ */
+export interface RepoIdentity {
+  repoRoot: string | null;
+  repoName: string | null;
+  inThisRepo: boolean;
+}
+
+/** The short name of a repository: its last path segment. */
+export function repoNameOf(repoRoot: string | null): string | null {
+  if (!repoRoot) return null;
+  const name = basename(repoRoot.replace(/[\\/]+$/, ""));
+  return name || repoRoot;
+}
+
+/**
+ * `inThisRepo` is true when the item's repository, or one of its attached repositories, is the
+ * calling session's repository; when the calling home session started the task itself; and for a
+ * resident with no repository at all, which every home session shows (D51). Everything else is
+ * false, and is still listed: the inbox is global.
+ */
+export function repoIdentityFor(
+  caller: HomeDispatchCaller,
+  input: {
+    /** The primary repository first, then attached ones. */
+    roots: readonly string[];
+    /** Where the task was started from, when a home surface recorded it. */
+    originRepo?: string | null;
+    startedBySession?: string | null;
+    /** A resident with no repository is in every session's repository. */
+    resident?: boolean;
+  },
+): RepoIdentity {
+  const roots = input.roots.filter(Boolean);
+  const repoRoot = roots[0] ?? input.originRepo ?? null;
+  const candidates = [...roots, ...(input.originRepo ? [input.originRepo] : [])];
+  const startedHere = caller.surface === "home-session" && input.startedBySession != null && input.startedBySession === caller.sessionId;
+  const inThisRepo = startedHere
+    || candidates.some((root) => sameRepo(caller.repoRoot, root))
+    || (input.resident === true && roots.length === 0);
+  return { repoRoot, repoName: repoNameOf(repoRoot), inThisRepo };
+}
+
+/** A live resident run (7.24), with what the inbox needs to name it and where it belongs. */
 export interface VisibleResident {
   run: ResidentRunSummary;
   name: string;
   builtIn: boolean;
   /** Primary plus attached repositories. */
   repos: number;
+  identity: RepoIdentity;
 }
 
 /**
- * The live resident runs a home session sees (7.24): those whose task's repository, or one of its
- * attached repositories, is the session's repository, and those with no repository at all. A
- * session outside any repository sees only the second kind. P9's residents routes reuse this so
- * the pane's Residents tab and the inbox's resident requests can never disagree about visibility.
+ * Every live resident run, each with its repository identity relative to the caller (7.24). The
+ * list is global: the local operator sees every resident, and `identity.inThisRepo` says which are
+ * this repository's (or have no repository). The residents routes and the inbox share it, so the
+ * Residents tab and the inbox's resident requests can never disagree.
  */
 export function visibleResidents(
   deps: Pick<HomeDispatchDeps, "registry">,
-  sessionRepoRoot: string | null,
+  caller: HomeDispatchCaller,
 ): Map<string, VisibleResident> {
   const out = new Map<string, VisibleResident>();
   for (const run of deps.registry.listResidentRuns()) {
@@ -74,14 +121,13 @@ export function visibleResidents(
     // of the roots. Repositories attached to it still count, and it has none only when it has neither.
     const roots = [...(taskHasRepository(task) ? [task.repoRoot] : []), ...task.extraRepos.map((r) => r.repoRoot)]
       .filter((r): r is string => Boolean(r));
-    const noRepository = roots.length === 0;
-    if (!noRepository && !roots.some((root) => sameRepo(sessionRepoRoot, root))) continue;
     const profile: ResidentProfile | undefined = deps.registry.getResidentProfile(run.profileId);
     out.set(run.taskId, {
       run,
       name: profile?.name ?? run.personaName ?? run.profileId,
       builtIn: profile?.builtin === true,
-      repos: noRepository ? 0 : roots.length,
+      repos: roots.length,
+      identity: repoIdentityFor(caller, { roots, resident: true }),
     });
   }
   return out;
@@ -182,18 +228,12 @@ function queuePositions(tasks: readonly Task[]): Map<string, number> {
 export const UNATTRIBUTED_ITEM_PREFIX = "review:";
 
 /**
- * A pending review whose asking task cannot be established (another task took over its worker
- * session after it was asked). It is a waiting item in `needsYou`, marked dashboard-only so the
- * answers route's refusal and the pane say the same thing, and it names no task but the review.
- */
-/**
  * The pending questions no single task can be named for, as dashboard-only items. Two cases: another
  * task took over the session after it was asked (`unestablished`), and more than one active task
  * claims the session (`ambiguous`, which the exclusive session pointer should make impossible, so a
- * request stranded by it is still reported rather than dropped). Each is shown only where it was
- * asked, the session's own repository, never the holder's, and only when a home-dispatched task is
- * involved, so a dashboard task's question is not exposed to a home session. Found in a pass of its
- * own because the holder may belong to a repository the caller cannot see.
+ * request stranded by it is still reported rather than dropped). The inbox is global, so each is
+ * listed whatever started the holding task and wherever it was asked; its repository is the asking
+ * session's, never the holder's. Found in a pass of its own because the holder is not the owner.
  */
 export function unattributedItems(
   deps: Pick<HomeDispatchDeps, "registry">,
@@ -207,25 +247,30 @@ export function unattributedItems(
     if (!owner) continue;
     const holders = "unestablished" in owner ? [owner.task] : "ambiguous" in owner ? owner.tasks : [];
     if (holders.length === 0) continue;
-    // The holder that makes it a home-dispatch matter is the one the item is built from, not just the
-    // first of an ambiguous pair, so a dashboard task's details are never what the item shows.
-    const homeHolder = holders.find((t) => origins.get(t.id)?.originSurface != null);
-    if (!homeHolder) continue;
+    // Prefer a home-dispatched holder for the item's origin; only its origin is read, never its words.
+    const holder = holders.find((t) => origins.get(t.id)?.originSurface != null) ?? holders[0]!;
     const asked = deps.registry.getSession(review.sessionId);
-    if (!resolved.allRepos && !sameRepo(asked?.repoRoot ?? null, resolved.caller.repoRoot)) continue;
-    out.push(unattributedItem(review, homeHolder, asked));
+    const identity = repoIdentityFor(resolved.caller, { roots: asked?.repoRoot ? [asked.repoRoot] : [] });
+    out.push(unattributedItem(review, holder, asked, origins.get(holder.id)?.originSurface ?? "dashboard", identity));
   }
   return out;
 }
 
-function unattributedItem(review: ReviewItem, holder: Task, session: Session | undefined): HomeDispatchInboxItem {
+function unattributedItem(
+  review: ReviewItem,
+  holder: Task,
+  session: Session | undefined,
+  origin: HomeDispatchInboxItem["origin"],
+  identity: RepoIdentity,
+): HomeDispatchInboxItem {
   // Only the review's own words and ids are used: nothing of the task that now holds the session.
   return {
     taskId: `${UNATTRIBUTED_ITEM_PREFIX}${review.id}`,
     title: review.title,
     kind: "chat",
     state: "waiting",
-    origin: "home-session",
+    origin,
+    ...identity,
     changedAt: review.createdAt,
     canMessage: false,
     agent: session?.agent ?? holder.agent,
@@ -246,6 +291,9 @@ function furtherPendingItem(review: ReviewItem, main: HomeDispatchInboxItem, res
     kind: main.kind,
     state: "waiting",
     origin: main.origin,
+    repoRoot: main.repoRoot ?? null,
+    repoName: main.repoName ?? null,
+    inThisRepo: main.inThisRepo ?? false,
     changedAt: review.createdAt,
     canMessage: main.canMessage,
     agent: main.agent,
@@ -263,8 +311,8 @@ function slotsOf(deps: Pick<HomeDispatchDeps, "registry">): HomeDispatchInbox["s
 
 /**
  * What the inbox knows of one task before it is shaped into an item: its session, the requests it
- * owns, its after-work run and its state. `buildInbox` and `globalCounts` both read it, so the two
- * cannot disagree about what state a task is in.
+ * owns, its after-work run and its state. `buildInbox` reads it once per task for the items and for the counts, so
+ * the counts and the `global` block cannot disagree about what state a task is in.
  */
 function taskFacts(
   deps: Pick<HomeDispatchDeps, "registry">,
@@ -291,9 +339,11 @@ function taskFacts(
 }
 
 /**
- * Builds the inbox for a caller (7.7). A home session sees its repository's home-dispatched tasks,
- * the tasks it started itself, and the pending requests of residents it can see. `mctl` sees the
- * home-dispatched tasks of the repository it names, or every repository's with `repo=*`.
+/**
+ * Builds the inbox (7.7). It is global: every task and every pending question, whatever started it
+ * and whichever repository it is in, each carrying its repository identity and an `inThisRepo`
+ * flag relative to the caller, computed here and nowhere else. A resident appears only while it
+ * has a request. The counts, `needsYou` and the `global` block are all read from this one list.
  */
 export function buildInbox(
   deps: Pick<HomeDispatchDeps, "registry" | "workflows">,
@@ -305,20 +355,20 @@ export function buildInbox(
   const { caller } = resolved;
   const tasks = deps.registry.listTasks();
   const origins = taskOrigins();
-  const residents = caller.surface === "home-session" ? visibleResidents(deps, caller.repoRoot) : new Map<string, VisibleResident>();
+  const residents = visibleResidents(deps, caller);
   const runs = runsBySession(deps);
   const positions = queuePositions(tasks);
   const items: HomeDispatchInboxItem[] = [];
+  const counts = Object.fromEntries(INBOX_STATES.map((st) => [st, 0])) as Record<InboxState, number>;
 
   for (const task of tasks) {
     const origin = origins.get(task.id) ?? NO_ORIGIN;
     const resident = residents.get(task.id);
-    if (resolved.allRepos) {
-      if (origin.originSurface === null) continue;
-    } else if (canReadTask(caller, origin, { residentVisible: resident !== undefined })) {
-      continue;
-    }
     const { session, pending, furtherPending, run, state } = taskFacts(deps, task, runs, now);
+    // One count per task, whatever the task is shown as: a task with several pending requests is one
+    // waiting task, and a resident without a request is still a running task. The `global` block
+    // reads these same counts.
+    if (state !== null) counts[state] += 1;
     // A resident run is in the inbox only while it has a request; the Residents tab lists the rest.
     if (resident && !pending) continue;
     if (state === null) continue;
@@ -339,7 +389,12 @@ export function buildInbox(
       ...(callSign ? { callSign } : {}),
       kind: task.kind,
       state,
-      origin: resident ? "resident" : origin.originSurface ?? "home-session",
+      origin: resident ? "resident" : origin.originSurface ?? "dashboard",
+      ...(resident?.identity ?? repoIdentityFor(caller, {
+        roots: [...(taskHasRepository(task) ? [task.repoRoot] : []), ...task.extraRepos.map((r) => r.repoRoot)].filter((r): r is string => Boolean(r)),
+        originRepo: origin.originRepo,
+        startedBySession: origin.originSessionId,
+      })),
       changedAt: Math.max(task.updatedAt, pending?.createdAt ?? 0),
       ...(positions.has(task.id) ? { queuePosition: positions.get(task.id)! } : {}),
       ...(elapsedMs !== undefined ? { elapsedMs } : {}),
@@ -361,37 +416,24 @@ export function buildInbox(
   items.push(...unattributedItems(deps, resolved, origins));
 
   const needsYou = needsYouOrder(items);
-  const counts = Object.fromEntries(INBOX_STATES.map((s) => [s, 0])) as Record<InboxState, number>;
-  for (const item of items) counts[item.state] += 1;
   const byId = new Map(items.map((i) => [i.taskId, i]));
   const dashboardOnly = needsYou.filter((id) => byId.get(id)?.pending?.dashboardOnly).length;
   return { items, needsYou, counts, slots: slotsOf(deps), dashboardOnly };
 }
 
 /**
- * The global block of the inbox: every task in Mission Control counted by the inbox's own state
- * rules, with Foreman's slots. A pure read, like the rest of the inbox.
+ * The global block of the inbox: the counts of the very list the inbox returns, so the two cannot
+ * disagree, with Foreman's slots. A pure read, like the rest of the inbox.
  */
-export function globalCounts(
-  deps: Pick<HomeDispatchDeps, "registry" | "workflows">,
-  now: number = Date.now(),
-): HomeDispatchGlobal {
-  const runs = runsBySession(deps);
-  const counts = Object.fromEntries(INBOX_STATES.map((s) => [s, 0])) as Record<InboxState, number>;
-  for (const task of deps.registry.listTasks()) {
-    // One count per task: a task with several pending requests is still one waiting task, though
-    // the caller-scoped inbox lists each further request as its own item.
-    const { state } = taskFacts(deps, task, runs, now);
-    if (state !== null) counts[state] += 1;
-  }
-  const { running, waiting, blocked, queued, ready } = counts;
-  return { running, waiting, blocked, queued, ready, slots: slotsOf(deps) };
+export function globalOf(inbox: Pick<HomeDispatchInbox, "counts" | "slots">): HomeDispatchGlobal {
+  const { running, waiting, blocked, queued, ready } = inbox.counts;
+  return { running, waiting, blocked, queued, ready, slots: inbox.slots };
 }
 
 /**
  * The `{ running, waiting }` a registration answer carries for the banner (7.2, 7.21): the running
- * tasks and what needs the person, counted exactly as that session's own inbox lists them, with
- * the same visibility (its repository, its own tasks, and the residents it can see).
+ * tasks and what needs the person in this session's own repository, counted from the global inbox
+ * by `inThisRepo`. A dashboard task is not counted, as before.
  */
 export function registrationCounts(
   deps: Pick<HomeDispatchDeps, "registry" | "workflows">,
@@ -399,7 +441,12 @@ export function registrationCounts(
   sessionId: string,
 ): { running: number; waiting: number } {
   const inbox = buildInbox(deps, { caller: { surface: "home-session", sessionId, repoRoot }, sessionId, allRepos: false });
-  return { running: inbox.counts.running, waiting: inbox.needsYou.length };
+  const mine = inbox.items.filter((i) => i.inThisRepo && i.origin !== "dashboard");
+  const waiting = new Set(inbox.needsYou);
+  return {
+    running: mine.filter((i) => i.state === "running").length,
+    waiting: mine.filter((i) => waiting.has(i.taskId)).length,
+  };
 }
 
 /** `GET /dispatch/inbox?repo=&session=` (7.7). `repo=*` is for `mctl` only. */
@@ -408,5 +455,6 @@ export const inboxHandler: HomeDispatchHandler = (deps): Handler => async (c) =>
   if (!query.success) return c.json({ error: "invalid query" }, 400);
   const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
   if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
-  return c.json({ ...buildInbox(deps, outcome.resolved), global: globalCounts(deps) });
+  const inbox = buildInbox(deps, outcome.resolved);
+  return c.json({ ...inbox, global: globalOf(inbox) });
 };

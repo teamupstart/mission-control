@@ -140,7 +140,18 @@ export const HomeDispatchInboxItemSchema = z.object({
   callSign: z.string().optional(),
   kind: z.enum(TASK_KINDS),
   state: InboxStateSchema,
-  origin: z.enum(["home-session", "mctl", "resident"]),
+  /** What started the task. `dashboard` covers the dashboard and the Electron app (no home origin recorded). */
+  origin: z.enum(["home-session", "mctl", "resident", "dashboard"]),
+  /**
+   * The repository the item belongs to (spec 7.7). `repoRoot` is the task's primary repository, or the
+   * repository its question was asked in; null for work with no repository. `repoName` is its short
+   * name (the last path segment). `inThisRepo` is computed by the daemon relative to the calling
+   * session's repository, so the rule for "this repo" lives in one place and the pane never recomputes
+   * it. Optional so an older daemon's answer still parses.
+   */
+  repoRoot: z.string().nullable().optional(),
+  repoName: z.string().nullable().optional(),
+  inThisRepo: z.boolean().optional(),
   changedAt: z.number(),
   queuePosition: Count.optional(),
   elapsedMs: z.number().nonnegative().optional(),
@@ -341,6 +352,11 @@ export const HomeDispatchResidentSchema = z.object({
   name: z.string(),
   builtIn: z.boolean(),
   repos: Count,
+  /** The resident's primary repository and its short name; null for one with no repository (7.24). */
+  repoRoot: z.string().nullable().optional(),
+  repoName: z.string().nullable().optional(),
+  /** The daemon's answer to "is this the calling session's repository", the same rule the inbox uses (7.7). */
+  inThisRepo: z.boolean().optional(),
   loopState: z.enum(RESIDENT_LOOP_STATE_VALUES),
   needsYou: z.boolean(),
   iteration: Count,

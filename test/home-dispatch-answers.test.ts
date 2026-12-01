@@ -220,7 +220,7 @@ test("a finished task that still has a pending request is waiting, and is answer
   const inbox = await (await app.request(`/dispatch/inbox?session=${h.sessionId}`, { headers })).json() as
     { items: Array<{ taskId: string; state: string }>; needsYou: string[] };
   assert.equal(inbox.items.find((i) => i.taskId === "t-done-pending")?.state, "waiting");
-  assert.deepEqual(inbox.needsYou, ["t-done-pending"]);
+  assert.ok(inbox.needsYou.includes("t-done-pending"));
   assert.equal((await answer(h, { action: "answer", taskId: "t-done-pending", reviewId: review.id, option: "Keep" })).status, 200);
 });
 
@@ -248,7 +248,7 @@ test("every pending request on a task is listed and answerable, not only the old
   assert.equal((await answer(h, { action: "answer", taskId: `review:${first.id}`, reviewId: second.id, option: "Keep" })).status, 409, "an id for another review does not stand in");
 });
 
-test("a takeover question is shown only in the repository of the session that asked it", async () => {
+test("a takeover question is listed everywhere, but is this repository's only where it was asked", async () => {
   const a = await homeIn("takeover-a");
   const b = await homeIn("takeover-b");
   const session = liveSession("w-takeover", a.repo);
@@ -259,13 +259,17 @@ test("a takeover question is shown only in the repository of the session that as
   openDb().prepare(`UPDATE tasks SET origin_surface = 'home-session', origin_repo = ?, origin_session_id = NULL WHERE id = ?`).run(b.repo, "t-takeover-b");
 
   const read = async (h: { sessionId: string }) => (await (await app.request(`/dispatch/inbox?session=${h.sessionId}`, { headers })).json()) as
-    { items: Array<{ taskId: string; title: string }>; needsYou: string[] };
-  const inB = await read(b);
-  assert.equal(JSON.stringify(inB).includes("Secret from A"), false, "repository B never sees A's question");
-  assert.equal(inB.needsYou.includes(`review:${review.id}`), false);
-  const inA = await read(a);
-  assert.ok(inA.items.some((i) => i.taskId === `review:${review.id}` && i.title === "Secret from A"), "repository A still sees what it asked");
-  assert.ok(inA.needsYou.includes(`review:${review.id}`));
+    { items: Array<{ taskId: string; title: string; inThisRepo: boolean; repoRoot: string | null; pending?: { dashboardOnly: boolean } }>; needsYou: string[] };
+  const id = `review:${review.id}`;
+  for (const [reader, here] of [[a, true], [b, false]] as const) {
+    const inbox = await read(reader);
+    const item = inbox.items.find((i) => i.taskId === id);
+    assert.equal(item?.title, "Secret from A", "the global inbox lists it for every session");
+    assert.equal(item?.inThisRepo, here);
+    assert.equal(item?.repoRoot, a.repo, "its repository is where it was asked, never the holder's");
+    assert.equal(item?.pending?.dashboardOnly, true);
+    assert.ok(inbox.needsYou.includes(id));
+  }
 });
 
 test("a session names one task at a time: a later task takes the pointer from an earlier one, so runs and questions cannot be shared", async () => {
@@ -279,7 +283,7 @@ test("a session names one task at a time: a later task takes the pointer from an
   assert.equal(registry.listTasks().filter((t) => t.sessionId === shared).map((t) => t.id).join(), "t-excl-b");
 });
 
-test("a request stranded by an ambiguous session is still listed, as dashboard-only, in the asking repository", async () => {
+test("a request stranded by an ambiguous session is still listed, as dashboard-only, whatever started its holders", async () => {
   const h = await homeIn("ambiguous");
   const other = await homeIn("ambiguous-other");
   const shared = addTask("t-amb-a", h.repo, "home-session");
@@ -295,10 +299,11 @@ test("a request stranded by an ambiguous session is still listed, as dashboard-o
   const item = mine.find((i) => i.taskId === `review:${review.id}`);
   assert.equal(item?.state, "waiting");
   assert.equal(item?.pending?.dashboardOnly, true);
-  assert.equal(unattributedItems(fake, resolvedFor(other)).some((i) => i.taskId === `review:${review.id}`), false, "not shown to another repository");
+  assert.equal(item?.inThisRepo, true);
+  const elsewhere = unattributedItems(fake, resolvedFor(other)).find((i) => i.taskId === `review:${review.id}`);
+  assert.equal(elsewhere?.inThisRepo, false, "listed for another repository too, but not as its own");
 
-  // A pair of dashboard tasks is not a home-dispatch matter, so its question is never exposed; a pair
-  // with one home-dispatched task still is, and the dashboard one listed first does not decide it.
+  // A pair of dashboard tasks is listed too, with the dashboard as its origin.
   const dashA = addTask("t-amb-dash-a", h.repo, null);
   addTask("t-amb-dash-b", h.repo, null);
   const dashReview = reviews.create(dashA, "input", "Dashboard only", "Private?", [QUESTION]);
@@ -308,7 +313,11 @@ test("a request stranded by an ambiguous session is still listed, as dashboard-o
     }),
   });
   const seen = (ids: string[]) => unattributedItems(pair(ids), resolvedFor(h)).some((i) => i.taskId === `review:${dashReview.id}`);
-  assert.equal(seen(["t-amb-dash-a", "t-amb-dash-b"]), false, "two dashboard tasks: nothing is exposed");
+  assert.equal(seen(["t-amb-dash-a", "t-amb-dash-b"]), true, "two dashboard tasks: listed, origin dashboard");
+  assert.equal(
+    unattributedItems(pair(["t-amb-dash-a", "t-amb-dash-b"]), resolvedFor(h)).find((i) => i.taskId === `review:${dashReview.id}`)?.origin,
+    "dashboard",
+  );
   assert.equal(seen(["t-amb-dash-a", "t-amb-b"]), true, "a dashboard task first, a home-dispatched one second: still listed");
 });
 
@@ -400,22 +409,53 @@ test("an item only the dashboard can answer is refused with that text, and a rep
 
 // ---- who may answer ---------------------------------------------------------------------
 
-test("who may answer: another repository, an unregistered session and a worker get 403", async () => {
+test("who may answer: any registered home session, from any repository; an unregistered session and a worker get 403", async () => {
   const h = await homeIn("who-a");
   const other = await homeIn("who-b");
   const worker = addTask("t-who", h.repo, "home-session");
   const review = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
   const body = { action: "answer", taskId: "t-who", reviewId: review.id, option: "Keep" };
-  const foreign = await answer(other, body);
-  assert.equal(foreign.status, 403);
-  assert.match(await errorOf(foreign), /different repository/);
   assert.equal((await answer({ sessionId: "never-registered", dir: h.dir }, body)).status, 403);
   registry.registerSdkSession({ id: "sdk:worker-x", agent: "claude", name: "w", cwd: h.dir, agentSessionId: "harness-x" });
   assert.equal((await answer({ sessionId: "sdk:worker-x", dir: h.dir }, body)).status, 403);
+  assert.equal(row(review.id).status, "pending", "the refused callers settled nothing");
+  const foreign = await answer(other, body);
+  assert.equal(foreign.status, 200, "a session in another repository answers it for the local operator");
+  assert.equal(row(review.id).resolvedBy, `home:${other.sessionId}`);
   const dashboard = addTask("t-who-dash", h.repo, null);
   const dashReview = reviews.create(dashboard, "input", "Q", "Keep?", [QUESTION]);
-  assert.equal((await answer(h, { ...body, taskId: "t-who-dash", reviewId: dashReview.id })).status, 403, "a dashboard task is not answerable from a home session");
-  assert.equal(row(review.id).status, "pending");
+  assert.equal((await answer(other, { ...body, taskId: "t-who-dash", reviewId: dashReview.id })).status, 200, "a dashboard task's question too");
+});
+
+test("answering across repositories keeps every refusal: stale revision, dashboard-only and the wrong task", async () => {
+  const h = await homeIn("cross-a");
+  const other = await homeIn("cross-b");
+
+  // approve_review from the other repository: a stale hash is 409, the current one approves.
+  const diffWorker = addTask("t-cross-diff", h.repo, null);
+  const diff = reviews.create(diffWorker, "diff", "Diff", "--- a\n+++ b\n+hello", null);
+  const stale = await answer(other, { action: "approve_review", taskId: "t-cross-diff", reviewId: diff.id, revisionHash: "0".repeat(64) });
+  assert.equal(stale.status, 409);
+  assert.equal(await errorOf(stale), "the review changed; show the new revision before approving");
+  const ok = await answer(other, { action: "approve_review", taskId: "t-cross-diff", reviewId: diff.id, revisionHash: revisionHashFor(diff)! });
+  assert.equal(ok.status, 200);
+  assert.equal(row(diff.id).resolvedBy, `home-approval:${other.sessionId}`);
+
+  // A managed plan: approve at the current revision, or request changes, from another repository.
+  const planWorker = addTask("t-cross-plan", h.repo, "home-session");
+  const plan = managedPlan(planWorker, "t-cross-plan");
+  assert.equal((await answer(other, { action: "approve_plan", taskId: "t-cross-plan", reviewId: plan.review.id, revisionHash: "c".repeat(64) })).status, 409);
+  const changes = await answer(other, { action: "request_changes", taskId: "t-cross-plan", reviewId: plan.review.id, text: "split it" });
+  assert.equal(changes.status, 200);
+  assert.equal((await receiptOf(changes)).sent, "split it");
+
+  // An item only the dashboard can answer is still refused, and so is the wrong task.
+  const formWorker = addTask("t-cross-form", h.repo, null);
+  const form = reviews.create(formWorker, "plan-decisions", "Decide", "Body", [BUNDLE, { ...BUNDLE, id: "two" }]);
+  const dashOnly = await answer(other, { action: "answer", taskId: "t-cross-form", reviewId: form.id, option: "x" });
+  assert.equal(dashOnly.status, 400);
+  assert.equal(await errorOf(dashOnly), "answer this in the dashboard");
+  assert.equal((await answer(other, { action: "answer", taskId: "some-other-task", reviewId: form.id, option: "x" })).status, 409);
 });
 
 test("the command line answers only the tasks it started, as mctl, and never approves or chats", async () => {
@@ -469,7 +509,7 @@ test("mctl retries return the receipt only for the same answer; a different comm
   assert.equal((openDb().prepare(`SELECT count(*) AS n FROM home_dispatch_receipts WHERE review_id = ?`).get(review.id) as { n: number }).n, 1);
 });
 
-test("a visible resident's request is answered by a home session; one it cannot see is 403", async () => {
+test("a resident's request is answered by a home session of any repository", async () => {
   const h = await homeIn("res-a");
   const other = await homeIn("res-b");
   const worker = addTask("t-res", h.repo, null, { kind: "resident", repoRoot: h.repo });
@@ -480,9 +520,9 @@ test("a visible resident's request is answered by a home session; one it cannot 
   } as never);
   const review = reviews.create(worker, "input", "Rotate?", "Rotate keys?", [QUESTION]);
   const body = { action: "answer", taskId: "t-res", reviewId: review.id, option: "Keep" };
-  assert.equal((await answer(other, body)).status, 403);
-  assert.equal((await answer(h, body)).status, 200);
-  assert.equal(row(review.id).resolvedBy, `home:${h.sessionId}`);
+  assert.equal((await answer(other, body)).status, 200, "a session in another repository answers it");
+  assert.equal(row(review.id).resolvedBy, `home:${other.sessionId}`);
+  assert.equal((await answer(h, body)).status, 409, "already settled by another session");
 });
 
 // ---- approvals --------------------------------------------------------------------------
@@ -671,4 +711,18 @@ test("the dashboard's own resolve route still settles as the human, unchanged", 
   assert.equal(isApprovingActor("human"), true);
   assert.equal(isApprovingActor("standing-approval"), true);
   assert.equal(isApprovingActor("home-approval:abc"), true);
+});
+
+test("flag off: answering an item from another repository is the disabled 404 and settles nothing", async () => {
+  const h = await homeIn("flagoff-a");
+  const other = await homeIn("flagoff-b");
+  const worker = addTask("t-flagoff", h.repo, null);
+  const review = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
+  flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: false });
+  const res = await answer(other, { action: "answer", taskId: "t-flagoff", reviewId: review.id, option: "Keep" });
+  assert.equal(res.status, 404);
+  assert.equal(((await res.json()) as { feature: string }).feature, "headless-mode");
+  assert.equal(row(review.id).status, "pending");
+  const inbox = await app.request("/dispatch/inbox?session=" + other.sessionId, { headers });
+  assert.equal(inbox.status, 404);
 });

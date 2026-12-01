@@ -79,7 +79,7 @@ test("tabs use dim and primary, rows are plain Buttons with coloured children, a
   }
   // Answer buttons: one row, wrapping, each with its digit.
   const answers = out.find((el) => el.type === "Box" && el.props.flexWrap === "wrap")!;
-  assert.deepEqual(kids(answers).map((b) => [b.props.label, b.props.hotkey]), [["1 Keep", "1"], ["2 Delete", "2"]]);
+  assert.deepEqual(kids(answers).map((b) => [b.props.label, b.props.hotkey]), [["1 Keep", "1"], ["2 Delete", "2"], ["c chat", "c"]]);
   // The first row takes focus when the pane does; chrome never does.
   assert.equal(rowButtons[0]!.props.autoFocus, true);
   assert.equal(kids(tabRow).some((b) => b.props.autoFocus), false);

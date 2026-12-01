@@ -35,7 +35,7 @@ With the preview on and the mod installed, Claude Code opens a Mission Control p
 
 **Chat (preview).** `c chat` on an open item turns the pane into that worker's conversation, with the question pinned on top and the header naming the worker. Your words go to the worker unchanged. `b Back` always returns to the list. Esc also goes back, but Esc is best effort: if it does nothing, use `b Back`. What you typed is kept for that worker either way.
 
-Workflows, Residents and chat are the **Headless mode pane extras** preview (`headless-pane-extras`, Settings > Feature flags). It does nothing unless Headless mode is also on. With the preview off the daemon refuses the residents, transcript and send routes, and the extra tabs are not drawn.
+Workflows, Residents and chat need no flag of their own: they are available exactly when Headless mode is on. With it off the daemon refuses every dispatch route, including the residents, transcript and send routes, and the pane draws nothing.
 
 ## One global status
 

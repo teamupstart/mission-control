@@ -104,8 +104,6 @@ export function register(on: EngineOn, _options: unknown): void {
         () => (flowHost && flowSession ? { host: flowHost, session: flowSession, gate: flowGate } : null),
         (error, session) => reportLauncherFailure(() => started.launcherFailed(), (text) => $.ui.log(text, { to: "debug" }), error, session),
       ),
-      // The pane extras preview (Workflows, Residents, chat) follows the daemon's flag each poll.
-      onExtras: (on) => view.pane?.setExtras(on),
       onTick: () => view.pane?.tick(),
     });
     core = started;
@@ -179,7 +177,7 @@ export function register(on: EngineOn, _options: unknown): void {
     return Box({ flexDirection: "column", children: rows });
   });
 
-  // The pane (7.22): Needs you, Tasks, and (extras preview) Workflows and Residents. The open and close calls and the id are P8's.
+  // The pane (7.22): Needs you, Tasks, Workflows and Residents. The open and close calls and the id are P8's.
   on("ui.render", { component: "Pane", requestId: PANE_REQUEST_ID }, async ($, e, next) => {
     // Nothing is drawn unless the mod is connected: flag off, daemon down or a modApi mismatch.
     const ctl = view.pane;

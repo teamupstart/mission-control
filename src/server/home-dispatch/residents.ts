@@ -10,7 +10,7 @@ import { resolveCaller } from "./caller.ts";
 import { buildInbox, visibleResidents } from "./inbox.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
-// Owner: P9. Residents in the pane (spec 7.24), behind the `headless-pane-extras` preview. The list is
+// Owner: P9. Residents in the pane (spec 7.24). The list is
 // the residents this session can see (its repository's, and those with no repository), the same set the
 // inbox shows; an action calls the residents' existing route in process, so the loop's own rules apply.
 

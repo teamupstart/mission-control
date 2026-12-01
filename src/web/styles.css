@@ -9158,6 +9158,48 @@ a.btn {
   padding: 0;
   font-size: inherit;
 }
+/* A fenced block with a Copy button (`Markdown`'s `copyButton`, `code-block-copy`). The host
+   carries no padding or border, so the block's own margins still collapse through it and the
+   button's `top` is measured from the block's top edge. The bar floats over the block rather
+   than taking a row of its own, which is why it is always visible yet never moves the text. */
+.md-code-block { position: relative; }
+.md-code-copy-bar {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 12px);
+}
+.md-code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 4px;
+  justify-content: center;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.md-code-copy svg { width: 14px; height: 14px; flex: none; }
+.md-code-copy:hover,
+.md-code-copy:focus-visible { color: var(--fg); border-color: var(--border); }
+.md-code-copy.is-copied { color: var(--working); }
+.md-code-copy-error {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.3;
+}
 .markdown a {
   color: var(--working);
 }

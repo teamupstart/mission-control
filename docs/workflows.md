@@ -1427,7 +1427,10 @@ immutable. Registering genuinely different content under a reserved id is still 
 
 A repair round's first submission and an `evidence_preflight` refinement child both start from
 what they staged themselves and then carry forward what the previous submission of the run
-froze and this one did not supply. A carried item never displaces fresh evidence and competes last for the same aggregate limits.
+froze and this one did not supply. When the previous round ended with a completed Pull Request
+action, the repair uses the review submission behind that action as its evidence source.
+Cross-round source checks still apply, and the changed work goes through review again.
+A carried item never displaces fresh evidence and competes last for the same aggregate limits.
 When the limit binds, a carry gives up the oldest ancestry first and never an item the previous
 submission captured itself, so what is refused is always the material that has been re-carried
 longest and describes the oldest tree. The first refusal ends the carry for that kind, whether a

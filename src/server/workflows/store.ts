@@ -6841,9 +6841,20 @@ export class WorkflowStore {
       return parent ? { source: parent, mode: "refinement" } : null;
     }
     if (submission.refinementReason !== null || submission.segment !== 0) return null;
-    const previous = this.listSubmissions(submission.runId)
-      .filter((row) => row.id !== submission.id && row.round < submission.round)
+    let previous = this.listSubmissions(submission.runId)
+      .filter((row) => row.round < submission.round)
       .at(-1) ?? null;
+    // Publication captures the PR handoff. Its parent holds the evidence the review saw.
+    // Follow that recorded edge, keeping cross-round verification even across several actions.
+    while (previous?.refinementReason === "session_action" && previous.status === "completed"
+      && previous.continuationNodeAttemptId) {
+      const attempt = this.getAttempt(previous.continuationNodeAttemptId);
+      if (attempt?.sessionAction?.completion.kind !== "pull_request") break;
+      const parent = previous.parentSubmissionId ? this.getSubmission(previous.parentSubmissionId) : null;
+      if (!parent || parent.runId !== submission.runId || parent.round !== previous.round
+        || parent.segment >= previous.segment) return null;
+      previous = parent;
+    }
     return previous ? { source: previous, mode: "round" } : null;
   }
 

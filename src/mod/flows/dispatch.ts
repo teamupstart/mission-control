@@ -1,8 +1,8 @@
-import type { DispatchIntent, HomeDispatchDraftSummary, HomeDispatchOptionsRequest } from "@shared/home-dispatch.ts";
+import type { DispatchIntent, HomeDispatchDraftSummary, HomeDispatchOptionsRequest, HomeDispatchOptionsResponse } from "@shared/home-dispatch.ts";
 import type { TaskKind } from "@shared/types.ts";
 import { DAEMON_DOWN_NOTICE, TOKEN_REFUSED_NOTICE } from "../core.ts";
 import type { ModHost } from "../host.ts";
-import { askPages, askText, pagesOf } from "./dialogs.ts";
+import { BACK, BACK_LABEL, askPages, askText, askTextWith, pagesOf } from "./dialogs.ts";
 import { confirmDraft, createDraft, fetchOptions, updateDraft, type FlowSession, type Outcome } from "./routes.ts";
 
 /**
@@ -14,6 +14,8 @@ import { confirmDraft, createDraft, fetchOptions, updateDraft, type FlowSession,
  * with changes the person did not ask for. The mod owns its own dialogs: the Confirm dialog (Start now,
  * Save to backlog, Change something, Cancel, with the intent's choice first) and the two free-text
  * prompts it asks under Other (the task description, and a repository the daemon could not resolve).
+ * The mod also owns Back, appended last to every dialog after the first (see `runSteps`); Esc never
+ * means Back.
  * Home-dispatched tasks pass no runtime override anywhere (Focus guard 1): nothing here names one.
  */
 
@@ -37,6 +39,7 @@ export const CANCELLED_LINE = "cancelled";
 /** The one line shown when the pane cannot be placed (7.11); `command.ts` re-exports it. */
 export const PANE_WIDER_NOTICE = "the pane will open when the window is wider";
 export const CANCELLED_NOTICE = "Cancelled. Nothing was created.";
+const DESCRIPTION_QUESTION = "What should this task do? Type it under Other.";
 export const NEEDS_REPO_QUESTION = "Which repo is this for? Type a folder name or a path under Other.";
 
 type FlowHost = Pick<ModHost, "ask" | "notice" | "toast" | "fetch" | "fillPrompt" | "paneOpen" | "paneState">;
@@ -131,19 +134,27 @@ async function retryRepository<T>(
   host: FlowHost,
   session: FlowSession,
   attempt: (repo: string | undefined) => Promise<Outcome<T>>,
-  options: { askFirst: boolean },
-): Promise<Outcome<T> | { ok: false; kind: "cancelled" }> {
+  options: { askFirst: boolean; back?: boolean; keep?: string },
+): Promise<Outcome<T> | { ok: false; kind: "cancelled" } | { ok: false; kind: "back" }> {
   let repo: string | undefined;
+  const ask = async (question: string, keep: string | undefined) => {
+    const typed = await askTextWith(host, "Repo", question, session, { ...(options.back ? { back: true } : {}), ...(keep === undefined ? {} : { keep }) });
+    return typed;
+  };
   if (options.askFirst) {
-    repo = await askText(host, "Repo", NEEDS_REPO_QUESTION, session);
-    if (repo === undefined) return { ok: false, kind: "cancelled" };
+    const typed = await ask(NEEDS_REPO_QUESTION, options.keep);
+    if (typed === BACK) return { ok: false, kind: "back" };
+    if (typed === undefined) return { ok: false, kind: "cancelled" };
+    repo = typed;
   }
   for (let tries = 1; ; tries += 1) {
     const result = await attempt(repo);
     if (result.ok || result.kind !== "refused" || !isRepoSelectorRefusal(result)) return result;
     if (tries >= REPO_ATTEMPTS) return result;
-    repo = await askText(host, "Repo", `${result.error}. ${NEEDS_REPO_QUESTION}`, session);
-    if (repo === undefined) return { ok: false, kind: "cancelled" };
+    const typed = await ask(`${result.error}. ${NEEDS_REPO_QUESTION}`, repo);
+    if (typed === BACK) return { ok: false, kind: "back" };
+    if (typed === undefined) return { ok: false, kind: "cancelled" };
+    repo = typed;
   }
 }
 
@@ -152,12 +163,25 @@ export async function createDraftAsking(
   host: FlowHost,
   session: FlowSession,
   fields: Parameters<typeof createDraft>[2],
-): Promise<Outcome<HomeDispatchDraftSummary> | { ok: false; kind: "cancelled" }> {
-  return retryRepository(host, session, (repo) => createDraft(host, session, repo === undefined ? fields : { ...fields, repo }), { askFirst: false });
+): Promise<Outcome<HomeDispatchDraftSummary> | { ok: false; kind: "cancelled" }>;
+/** With `back`, the repository question carries the mod's Back and the answer may be `back`. */
+export async function createDraftAsking(
+  host: FlowHost,
+  session: FlowSession,
+  fields: Parameters<typeof createDraft>[2],
+  options: { back: boolean },
+): Promise<Outcome<HomeDispatchDraftSummary> | { ok: false; kind: "cancelled" } | { ok: false; kind: "back" }>;
+export async function createDraftAsking(
+  host: FlowHost,
+  session: FlowSession,
+  fields: Parameters<typeof createDraft>[2],
+  options: { back?: boolean } = {},
+): Promise<Outcome<HomeDispatchDraftSummary> | { ok: false; kind: "cancelled" } | { ok: false; kind: "back" }> {
+  return retryRepository(host, session, (repo) => createDraft(host, session, repo === undefined ? fields : { ...fields, repo }), { askFirst: false, ...(options.back ? { back: true } : {}), ...(fields.repo === undefined ? {} : { keep: fields.repo }) });
 }
 
-/** Fills the prompt box for the description, or asks for it in a dialog when it cannot be filled (S12). */
-async function requestDescription(host: FlowHost, session: FlowSession, summary: HomeDispatchDraftSummary, quiet: boolean): Promise<FlowResult> {
+/** Fills the prompt box for the description (S12): the flow then waits, or `null` when it cannot be filled and a dialog must ask. */
+async function fillDescriptionPrompt(host: FlowHost, session: FlowSession, summary: HomeDispatchDraftSummary, quiet: boolean): Promise<FlowResult | null> {
   // Never touch the prompt of a session other than the one that asked.
   if (session.live && !session.live()) return ended();
   let filled = true;
@@ -200,7 +224,14 @@ async function requestDescription(host: FlowHost, session: FlowSession, summary:
     }
     if (gone(session)) return ended();
   }
-  const words = await askText(host, "Task", "What should this task do? Type it under Other.", session);
+  return null;
+}
+
+/** The description for a draft that needs one: the prompt box when it can be filled, else a dialog (tool path, no Back). */
+async function requestDescription(host: FlowHost, session: FlowSession, summary: HomeDispatchDraftSummary, quiet: boolean): Promise<FlowResult> {
+  const filled = await fillDescriptionPrompt(host, session, summary, quiet);
+  if (filled !== null) return filled;
+  const words = await askText(host, "Task", DESCRIPTION_QUESTION, session);
   if (words === undefined) return cancel(host, session, summary.draftId, quiet);
   const updated = await updateDraft(host, session, summary.draftId, { words });
   return updated.ok ? confirmLoop(host, session, updated.value, undefined, quiet) : fail(host, updated);
@@ -260,11 +291,13 @@ export async function describeDraft(host: FlowHost, session: FlowSession, draftI
 const CONFIRM_START = { label: "Start now", description: "Create the task and start it" };
 const CONFIRM_BACKLOG = { label: "Save to backlog", description: "Create the task and leave it shelved" };
 const CONFIRM_CHANGE = { label: "Change something", description: "Go back to the kind and after work" };
+const CONFIRM_BACK = { label: BACK_LABEL, description: "Return to the previous question" };
 const CONFIRM_CANCEL = { label: "Cancel", description: "Create nothing" };
 
 /**
- * Shows the draft's summary and the confirm dialog, the intent's choice first (7.20). Change
- * something goes back to Kind and After work and then asks again. A dismissed dialog is Cancel.
+ * Shows the draft's summary and the confirm dialog, the intent's choice first (7.20), for a draft that
+ * already exists. It is the step machine entered at Confirm: Change something is "go back to Kind"
+ * on that machine, and a dismissed dialog is Cancel. There is no earlier dialog here, so no Back.
  */
 export async function confirmLoop(
   host: FlowHost,
@@ -273,45 +306,7 @@ export async function confirmLoop(
   intent: DispatchIntent | undefined,
   quiet = false,
 ): Promise<FlowResult> {
-  let summary = first;
-  for (;;) {
-    // Nothing is shown to a session that has ended.
-    if (gone(session)) return ended();
-    host.notice(summary.text);
-    const options = intent === "backlog"
-      ? [CONFIRM_BACKLOG, CONFIRM_START, CONFIRM_CHANGE, CONFIRM_CANCEL]
-      : [CONFIRM_START, CONFIRM_BACKLOG, CONFIRM_CHANGE, CONFIRM_CANCEL];
-    const answer = await host.ask({ header: "Confirm", question: "Start this task?", options });
-    if (answer.kind !== "pick" || answer.label === CONFIRM_CANCEL.label) return cancel(host, session, summary.draftId, quiet);
-    if (answer.label === CONFIRM_START.label) return file(host, session, summary, "start");
-    if (answer.label === CONFIRM_BACKLOG.label) return file(host, session, summary, "backlog");
-    // The answer may have arrived after the session ended: no notice or dialog follows it.
-    if (gone(session)) return ended();
-    const changed = await changeSomething(host, session, summary, quiet);
-    if ("outcome" in changed) return changed;
-    summary = changed;
-  }
-}
-
-/** Kind, then After work for that kind, as the daemon built the pages; returns the changed draft or the flow's end. */
-async function changeSomething(host: FlowHost, session: FlowSession, summary: HomeDispatchDraftSummary, quiet: boolean): Promise<HomeDispatchDraftSummary | FlowResult> {
-  host.notice(`Current kind: ${summary.kindLabel}.`);
-  const kinds = await fetchOptions(host, session, { entry: "command", brief: summary.words });
-  if (!kinds.ok) return fail(host, kinds);
-  const kind = await askPages(host, pagesOf(kinds.value.questions, "kind"), session);
-  if (kind.kind !== "pick") return cancel(host, session, summary.draftId, quiet);
-  let updated = await updateDraft(host, session, summary.draftId, { kind: kind.value as TaskKind });
-  if (!updated.ok) return fail(host, updated);
-  const after = await fetchOptions(host, session, { entry: "command", kind: kind.value as TaskKind });
-  if (!after.ok) return fail(host, after);
-  const afterPages = pagesOf(after.value.questions, "after-work");
-  if (afterPages.length > 0) {
-    const pick = await askPages(host, afterPages, session);
-    if (pick.kind !== "pick") return cancel(host, session, summary.draftId, quiet);
-    updated = await updateDraft(host, session, summary.draftId, { workflowId: pick.value });
-    if (!updated.ok) return fail(host, updated);
-  }
-  return updated.value;
+  return runSteps(host, session, { entry: "command", ...(intent === undefined ? {} : { intent }), ...(quiet ? { launcher: true } : {}) }, quiet, { resume: first });
 }
 
 /**
@@ -347,22 +342,6 @@ async function file(host: FlowHost, session: FlowSession, summary: HomeDispatchD
   return fail(host, result, session);
 }
 
-/** What the Repo question came to: a tagged answer, so a repository named `cancelled` is not a cancel. */
-type RepoAnswer = { kind: "none" } | { kind: "cancelled" } | { kind: "repo"; value: string };
-
-/** Asks the Repo page, or the free-text question when the page's own Other is picked. */
-async function askRepo(host: FlowHost, session: FlowSession, pages: ReturnType<typeof pagesOf>): Promise<RepoAnswer> {
-  if (pages.length === 0) return { kind: "none" };
-  const pick = await askPages(host, pages, session);
-  if (pick.kind === "dismissed") return { kind: "cancelled" };
-  if (pick.kind === "other") return { kind: "repo", value: pick.text };
-  if (pick.value !== "other") return { kind: "repo", value: pick.value };
-  // No second dialog for a session that ended under the first.
-  if (gone(session)) return { kind: "cancelled" };
-  const typed = await askText(host, "Repo", NEEDS_REPO_QUESTION, session);
-  return typed === undefined ? { kind: "cancelled" } : { kind: "repo", value: typed };
-}
-
 /**
  * Takes a fresh draft to its confirm: a repository the draft still needs is asked for first, and
  * a description it still needs is requested in the prompt box.
@@ -379,13 +358,18 @@ export async function completeDraft(
     // The same policy as creating a draft with a repository named up front.
     const draftId = summary.draftId;
     const updated = await retryRepository(host, session, (repo) => updateDraft(host, session, draftId, { repo: repo ?? "" }), { askFirst: true });
-    if (!updated.ok) return updated.kind === "cancelled" ? cancel(host, session, draftId, quiet) : fail(host, updated);
+    if (!updated.ok) return updated.kind === "cancelled" || updated.kind === "back" ? cancel(host, session, draftId, quiet) : fail(host, updated);
     summary = updated.value;
   }
   return summary.needs.includes("description")
     ? requestDescription(host, session, summary, quiet)
     : confirmLoop(host, session, summary, intent, quiet);
 }
+
+/** The dialogs in the order they are asked. A step that does not apply is passed over, never asked. */
+const STEPS = ["start", "kind", "after", "repo", "repoText", "describe", "confirm"] as const;
+type Step = (typeof STEPS)[number];
+type Questions = HomeDispatchOptionsResponse["questions"];
 
 /**
  * The whole dispatch flow (7.11): Start (the launcher and a bare `/mission-dispatch`), Kind, After
@@ -394,73 +378,286 @@ export async function completeDraft(
  */
 export async function runDispatchFlow(host: FlowHost, session: FlowSession, input: DispatchInput): Promise<FlowResult> {
   // The launcher is silent on every dismissal before a task exists: Esc is the same as Work in this session.
-  const quiet = input.launcher === true;
-  const first = await fetchOptions(host, session, {
-    entry: input.entry,
-    ...(input.kind ? { kind: input.kind } : {}),
-    ...(input.words ? { brief: input.words } : {}),
-  });
-  if (!first.ok) return fail(host, first);
-
-  const start = pagesOf(first.value.questions, "start");
-  if (start.length > 0) {
-    const pick = await askPages(host, start, session);
-    if (pick.kind !== "pick") return stop(host, session, quiet);
-    if (pick.value === "check-in") {
-      if (session.live && !session.live()) return ended();
-      const placed = await host.paneOpen({ tab: "needs-you", focus: true, ...(session.live ? { guard: session.live } : {}) });
-      // A session that ended mid-open is also reported as not placed; it is told nothing.
-      if (session.live && !session.live()) return ended();
-      // The same line the pane commands give: a narrow window must not look like the pick was ignored.
-      if (!placed.isPlaced) host.notice(PANE_WIDER_NOTICE);
-      return { outcome: "pane", line: "" };
-    }
-    // Work in this session: the person goes on with their own work.
-    if (pick.value === "work-here") return stop(host, session, quiet);
-    // The Start answer may have arrived after the session ended: no Kind dialog for a session that is gone.
-    if (gone(session)) return ended();
-  }
-
-  let kind = input.kind;
-  if (!kind) {
-    const pick = await askPages(host, pagesOf(first.value.questions, "kind"), session);
-    if (pick.kind !== "pick") return stop(host, session, quiet);
-    kind = pick.value as TaskKind;
-  }
-
-  // Everything that depends on the kind: After work, and Repo outside a repository.
-  const next = input.kind && input.entry !== "first-message"
-    ? first
-    : await fetchOptions(host, session, { entry: "command", kind });
-  if (!next.ok) return fail(host, next);
-  let workflowId: string | undefined;
-  const afterPages = pagesOf(next.value.questions, "after-work");
-  if (afterPages.length > 0) {
-    const pick = await askPages(host, afterPages, session);
-    if (pick.kind !== "pick") return stop(host, session, quiet);
-    workflowId = pick.value;
-    // Likewise before the Repo dialog.
-    if (gone(session)) return ended();
-  }
-  let repo = input.repo;
-  if (repo === undefined) {
-    const picked = await askRepo(host, session, pagesOf(next.value.questions, "repo"));
-    if (picked.kind === "cancelled") return stop(host, session, quiet);
-    if (picked.kind === "repo") repo = picked.value;
-  }
-
-  const created = await createDraftAsking(host, session, {
-    kind,
-    ...(workflowId === undefined ? {} : { workflowId }),
-    ...(repo === undefined ? {} : { repo }),
-    ...(input.words === undefined ? {} : { words: input.words }),
-    ...(input.context === undefined ? {} : { context: input.context }),
-    ...(input.intent === undefined ? {} : { intent: input.intent }),
-  });
-  if (!created.ok) return created.kind === "cancelled" ? stop(host, session, quiet) : fail(host, created);
-
-  return completeDraft(host, session, created.value, input.intent, quiet);
+  return runSteps(host, session, input, input.launcher === true);
 }
+
+/**
+ * The dispatch step machine (7.11): the steps, the answers given so far and the dialogs already shown
+ * (the trail). Every dialog after the first carries the mod's Back, which returns to the previous
+ * dialog with every answer kept (a text answer is offered back as `Keep what I typed`). Esc is only
+ * ever "leave the flow", so the two never overlap. Back never creates, starts or files anything: going
+ * back past a draft discards that draft at the daemon, and the next forward step makes a fresh one from
+ * the answers. `resume` enters at Confirm for a draft that already exists (a description typed into
+ * the prompt box, the quick-path tool), where Change something is the same go-back-to-Kind move.
+ */
+async function runSteps(
+  host: FlowHost,
+  session: FlowSession,
+  input: DispatchInput,
+  quiet: boolean,
+  options: { resume?: HomeDispatchDraftSummary } = {},
+): Promise<FlowResult> {
+  let first: Questions | undefined;
+  if (!options.resume) {
+    const fetched = await fetchOptions(host, session, {
+      entry: input.entry,
+      ...(input.kind ? { kind: input.kind } : {}),
+      ...(input.words ? { brief: input.words } : {}),
+    });
+    if (!fetched.ok) return fail(host, fetched);
+    first = fetched.value.questions;
+  }
+
+  let draft = options.resume;
+  const answers: { kind: TaskKind | undefined; workflowId: string | undefined; repo: string | undefined; words: string | undefined } = {
+    kind: draft?.kind ?? input.kind,
+    workflowId: undefined,
+    repo: draft && draft.repoRoot !== "" ? draft.repoRoot : input.repo,
+    words: draft?.words ?? input.words,
+  };
+  const context = input.context ?? draft?.context ?? undefined;
+  const trail: Step[] = [];
+  const cache = new Map<string, Questions>();
+  let stale = false;
+  let changing = false;
+  let needsRepoText = false;
+  let needsDescDialog = false;
+  let repoUpdated = false;
+  let step: Step = draft ? "confirm" : first && pagesOf(first, "start").length > 0 ? "start" : "kind";
+
+  const next = (from: Step): Step => (changing && from === "after" ? "confirm" : STEPS[STEPS.indexOf(from) + 1]!);
+  const canBack = (): boolean => trail.length > 0;
+  const dropDraft = async (): Promise<void> => {
+    if (!draft) return;
+    const id = draft.draftId;
+    draft = undefined;
+    // A cancel the daemon never hears leaves a draft that expires on its own (7.6).
+    await confirmDraft(host, session, id, "cancel");
+  };
+  /** Esc, Cancel and every dismissal: the flow ends, and a draft that exists is discarded. */
+  const end = async (): Promise<FlowResult> => {
+    if (!draft) return stop(host, session, quiet);
+    const id = draft.draftId;
+    draft = undefined;
+    return cancel(host, session, id, quiet);
+  };
+  const goBack = async (from: Step): Promise<void> => {
+    // Only the dialogs that sit on a draft discard it; Kind and After work leave it for Confirm to reuse.
+    if (from === "confirm" || from === "describe" || from === "repoText") await dropDraft();
+    step = trail.pop() ?? step;
+  };
+  const questionsFor = async (kind: TaskKind): Promise<Outcome<Questions>> => {
+    if (first && kind === input.kind && input.entry !== "first-message") return { ok: true, value: first };
+    const hit = cache.get(kind);
+    if (hit) return { ok: true, value: hit };
+    const fetched = await fetchOptions(host, session, { entry: "command", kind });
+    if (!fetched.ok) return fetched;
+    cache.set(kind, fetched.value.questions);
+    return { ok: true, value: fetched.value.questions };
+  };
+
+  for (;;) {
+    // Nothing is shown to a session that has ended.
+    if (gone(session)) return ended();
+
+    if (step === "start") {
+      const pages = first ? pagesOf(first, "start") : [];
+      if (pages.length === 0) { step = next(step); continue; }
+      const pick = await askPages(host, pages, session);
+      if (pick.kind !== "pick") return stop(host, session, quiet);
+      if (pick.value === "check-in") {
+        if (gone(session)) return ended();
+        const placed = await host.paneOpen({ tab: "needs-you", focus: true, ...(session.live ? { guard: session.live } : {}) });
+        // A session that ended mid-open is also reported as not placed; it is told nothing.
+        if (gone(session)) return ended();
+        // The same line the pane commands give: a narrow window must not look like the pick was ignored.
+        if (!placed.isPlaced) host.notice(PANE_WIDER_NOTICE);
+        return { outcome: "pane", line: "" };
+      }
+      // Work in this session: the person goes on with their own work.
+      if (pick.value === "work-here") return stop(host, session, quiet);
+      trail.push("start");
+      step = next(step);
+      continue;
+    }
+
+    if (step === "kind") {
+      if (input.kind !== undefined && !changing) { step = next(step); continue; }
+      let pages = first ? pagesOf(first, "kind") : [];
+      if (pages.length === 0) {
+        // Change something at a draft whose kind was given: the kinds are asked as the daemon builds them.
+        let kinds = cache.get("kinds");
+        if (!kinds) {
+          const fetched = await fetchOptions(host, session, { entry: "command", ...(answers.words ? { brief: answers.words } : {}) });
+          if (!fetched.ok) return fail(host, fetched);
+          kinds = fetched.value.questions;
+          cache.set("kinds", kinds);
+        }
+        pages = pagesOf(kinds, "kind");
+      }
+      const pick = await askPages(host, pages, session, canBack());
+      if (pick.kind === "back") { await goBack(step); continue; }
+      if (pick.kind !== "pick") return end();
+      // After work belongs to the kind: a different kind forgets it, the same kind keeps its pick.
+      if (pick.value !== answers.kind) answers.workflowId = undefined;
+      answers.kind = pick.value as TaskKind;
+      stale = true;
+      trail.push("kind");
+      step = next(step);
+      continue;
+    }
+
+    if (step === "after") {
+      if (answers.kind === undefined) return end();
+      const questions = await questionsFor(answers.kind);
+      if (!questions.ok) return fail(host, questions);
+      const pages = pagesOf(questions.value, "after-work");
+      if (pages.length === 0) { answers.workflowId = undefined; step = next(step); continue; }
+      const pick = await askPages(host, pages, session, canBack());
+      if (pick.kind === "back") { await goBack(step); continue; }
+      if (pick.kind !== "pick") return end();
+      answers.workflowId = pick.value;
+      stale = true;
+      trail.push("after");
+      step = next(step);
+      continue;
+    }
+
+    if (step === "repo") {
+      const questions = answers.kind === undefined ? undefined : await questionsFor(answers.kind);
+      if (questions && !questions.ok) return fail(host, questions);
+      const pages = input.repo !== undefined || !questions?.ok ? [] : pagesOf(questions.value, "repo");
+      if (pages.length === 0) { step = next(step); continue; }
+      const pick = await askPages(host, pages, session, canBack());
+      if (pick.kind === "back") { await goBack(step); continue; }
+      if (pick.kind === "dismissed") return end();
+      if (pick.kind === "other") {
+        answers.repo = pick.text;
+      } else if (pick.value !== "other") {
+        answers.repo = pick.value;
+      } else {
+        // No second dialog for a session that ended under the first.
+        if (gone(session)) return ended();
+        const typed = await askTextWith(host, "Repo", NEEDS_REPO_QUESTION, session, { back: true, ...(answers.repo === undefined ? {} : { keep: answers.repo }) });
+        // Back from the typed answer is back to the repository list.
+        if (typed === BACK) continue;
+        if (typed === undefined) return end();
+        answers.repo = typed;
+      }
+      stale = true;
+      trail.push("repo");
+      step = next(step);
+      continue;
+    }
+
+    if (step === "repoText") {
+      // Asked only once the daemon said the draft needs a repository it could not infer.
+      if (!needsRepoText) { step = next(step); continue; }
+      if (draft) {
+        // The draft exists: the repository completes it, with the one retry policy (7.20).
+        const waiting = draft;
+        let typedRepo = answers.repo;
+        const updated = await retryRepository(
+          host,
+          session,
+          (repo) => { typedRepo = repo; return updateDraft(host, session, waiting.draftId, { repo: repo ?? "" }); },
+          { askFirst: true, back: canBack(), ...(answers.repo === undefined ? {} : { keep: answers.repo }) },
+        );
+        if (!updated.ok) {
+          if (updated.kind === "back") { await goBack(step); continue; }
+          return updated.kind === "cancelled" ? end() : fail(host, updated);
+        }
+        draft = updated.value;
+        answers.repo = typedRepo;
+        repoUpdated = true;
+      } else {
+        const typed = await askTextWith(host, "Repo", NEEDS_REPO_QUESTION, session, { back: canBack(), ...(answers.repo === undefined ? {} : { keep: answers.repo }) });
+        if (typed === BACK) { await goBack(step); continue; }
+        if (typed === undefined) return end();
+        answers.repo = typed;
+        stale = true;
+      }
+      trail.push("repoText");
+      step = next(step);
+      continue;
+    }
+
+    if (step === "describe") {
+      // Asked only when the prompt box could not be filled for a description.
+      if (!needsDescDialog) { step = next(step); continue; }
+      const typed = await askTextWith(host, "Task", DESCRIPTION_QUESTION, session, { back: canBack(), ...(answers.words === undefined ? {} : { keep: answers.words }) });
+      if (typed === BACK) { await goBack(step); continue; }
+      if (typed === undefined) return end();
+      answers.words = typed;
+      if (draft) {
+        const updated = await updateDraft(host, session, draft.draftId, { words: typed });
+        if (!updated.ok) return fail(host, updated);
+        draft = updated.value;
+      }
+      trail.push("describe");
+      step = next(step);
+      continue;
+    }
+
+    // Confirm: the draft is made from the answers, unless one still matches them.
+    changing = false;
+    if (draft && stale) await dropDraft();
+    if (!draft) {
+      if (answers.kind === undefined) return end();
+      const created = await createDraftAsking(
+        host,
+        session,
+        {
+          kind: answers.kind,
+          ...(answers.workflowId === undefined ? {} : { workflowId: answers.workflowId }),
+          ...(answers.repo === undefined ? {} : { repo: answers.repo }),
+          ...(answers.words === undefined ? {} : { words: answers.words }),
+          ...(context === undefined ? {} : { context }),
+          ...(input.intent === undefined ? {} : { intent: input.intent }),
+        },
+        { back: canBack() },
+      );
+      if (!created.ok) {
+        if (created.kind === "back") { await goBack(step); continue; }
+        return created.kind === "cancelled" ? end() : fail(host, created);
+      }
+      draft = created.value;
+      stale = false;
+    }
+    // What the draft still needs, in the order the person is asked: a repository, then the words.
+    if (draft.needs.includes("repo") && !repoUpdated) {
+      needsRepoText = true;
+      step = "repoText";
+      continue;
+    }
+    if (draft.needs.includes("description") && !needsDescDialog) {
+      const filled = await fillDescriptionPrompt(host, session, draft, quiet);
+      if (filled !== null) return filled;
+      needsDescDialog = true;
+      step = "describe";
+      continue;
+    }
+
+    const summary = draft;
+    host.notice(summary.text);
+    const options = input.intent === "backlog"
+      ? [CONFIRM_BACKLOG, CONFIRM_START, CONFIRM_CHANGE, CONFIRM_CANCEL]
+      : [CONFIRM_START, CONFIRM_BACKLOG, CONFIRM_CHANGE, CONFIRM_CANCEL];
+    const answer = await host.ask({ header: "Confirm", question: "Start this task?", options: canBack() ? [...options, CONFIRM_BACK] : options });
+    if (answer.kind !== "pick" || answer.label === CONFIRM_CANCEL.label) return end();
+    if (answer.label === CONFIRM_START.label) return file(host, session, summary, "start");
+    if (answer.label === CONFIRM_BACKLOG.label) return file(host, session, summary, "backlog");
+    // The answer may have arrived after the session ended: no notice or dialog follows it.
+    if (gone(session)) return ended();
+    if (answer.label === CONFIRM_BACK.label && canBack()) { await goBack("confirm"); continue; }
+    // Change something: back to Kind, then After work, then this dialog again; Back from Kind returns here.
+    host.notice(`Current kind: ${summary.kindLabel}.`);
+    changing = true;
+    trail.push("confirm");
+    step = "kind";
+  }
+}
+
 
 /**
  * A blank `/mission-dispatch` while a draft waits for its description. The first time it asks

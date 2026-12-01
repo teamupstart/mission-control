@@ -17,3 +17,5 @@ Source: `plan.md` (section 0), `phased-plan.md`. Common rules: `phased-plan.md` 
 **7. Handoff.** P14's loop proof starts a task through these flows.
 
 **Launcher failure.** A launcher flow that throws is reported through `reportLauncherFailure`; the line it draws and the outcomes that stay silent are specified in `plan.md` section 0.9.
+
+**Going back (follow-up).** The flow is a step machine, not a straight line of questions: it holds the steps and the answers so far. Every dialog after the first carries the mod's `Back` as its last option, which returns to the previous dialog with the answers kept; Esc stays "leave the flow" and never overlaps it. `Change something` at Confirm is "go back to Kind" on the same machine, with no second implementation. The daemon's options are never reordered or reworded, and Back never creates or starts a task. Spec text proposed against 7.5 and 7.11 of the headless mode spec; the pull request links the proposal.

@@ -10,7 +10,15 @@ export type Picked =
   | { kind: "pick"; value: string; label: string }
   /** Text typed under Other. */
   | { kind: "other"; text: string }
+  /** The mod's own Back option: the previous step, with every answer kept. Never Esc. */
+  | { kind: "back" }
   | { kind: "dismissed" };
+
+/** The mod-owned option appended last to every dialog after the first. Esc stays "leave the flow". */
+export const BACK_LABEL = "Back";
+const BACK_OPTION = { label: BACK_LABEL, description: "Return to the previous question" } as const;
+/** What a text question came to when the person chose Back. */
+export const BACK = Symbol("back");
 
 /** The consecutive pages the daemon built for one question, or none when it did not ask it. */
 export function pagesOf(questions: readonly Question[], id: Question["id"]): Question[] {
@@ -22,18 +30,26 @@ export function pagesOf(questions: readonly Question[], id: Question["id"]): Que
  * `More...` moves to the next page and anything else ends the question. The mod never reorders
  * or rewords an option.
  */
-export async function askPages(host: Asker, pages: readonly Question[], session?: { live?: () => boolean }): Promise<Picked> {
+export async function askPages(host: Asker, pages: readonly Question[], session?: { live?: () => boolean }, back = false): Promise<Picked> {
   for (const page of pages) {
+    // Back is the mod's, appended after the daemon's options (never among them, never reworded);
+    // a daemon option that already says "Back" keeps its meaning and no mod Back is added.
+    const withBack = back && !page.options.some((option: DispatchOption) => option.label === BACK_LABEL);
     const answer = await host.ask({
       header: page.header,
       question: page.question,
-      options: page.options.map((option: DispatchOption) => ({
-        label: option.label,
-        ...(option.description === undefined ? {} : { description: option.description }),
-      })),
+      options: [
+        ...page.options.map((option: DispatchOption) => ({
+          label: option.label,
+          ...(option.description === undefined ? {} : { description: option.description }),
+        })),
+        ...(withBack ? [BACK_OPTION] : []),
+      ],
     });
     if (answer.kind === "dismissed") return { kind: "dismissed" };
     if (answer.kind === "other") return { kind: "other", text: answer.text };
+    // Back leaves the whole question, from any of its More... pages.
+    if (withBack && answer.label === BACK_LABEL) return { kind: "back" };
     const chosen = page.options.find((option) => option.label === answer.label);
     if (!chosen) return { kind: "dismissed" };
     // `More...` may be answered after the session ended: no further page is opened for a session that is gone.
@@ -56,28 +72,59 @@ export const TEXT_POINTER_HINT = "Type your answer in the Other field below.";
  */
 const TEXT_ASKS = 3;
 
+export interface TextOptions {
+  /** Append the mod's Back option. */
+  back?: boolean;
+  /** An earlier answer to this question: offered as one pick so nothing is retyped. */
+  keep?: string;
+}
+
+const KEEP_LABEL = "Keep what I typed";
+const clip = (text: string): string => (text.length > 80 ? `${text.slice(0, 77)}...` : text);
+
 /**
  * Asks for a line of text under the dialog's Other field. The dialog needs at least two choices, so
  * it offers Cancel and a pointer to the Other field. Picking the pointer is not an answer and not a
  * cancel: the question is asked again with a hint. `undefined` means the person cancelled, dismissed
- * the dialog, typed nothing, kept picking the pointer, or the session ended between asks.
+ * the dialog, typed nothing, kept picking the pointer, or the session ended between asks. `BACK`
+ * means they chose the mod's Back option; `keep` offers an earlier answer as a pick.
  */
-export async function askText(
+export async function askTextWith(
   host: Asker,
   header: string,
   question: string,
   session?: { live?: () => boolean },
-): Promise<string | undefined> {
+  options: TextOptions = {},
+): Promise<string | undefined | typeof BACK> {
+  const keep = options.keep !== undefined && options.keep.trim() !== "" ? options.keep : undefined;
   for (let asked = 0; asked < TEXT_ASKS; asked += 1) {
     // No second dialog for a session that ended under the first.
     if (asked > 0 && session?.live && !session.live()) return undefined;
     const answer = await host.ask({
       header,
       question: asked === 0 ? question : `${TEXT_POINTER_HINT} ${question}`,
-      options: [{ label: TEXT_CANCEL_LABEL, description: "Do not dispatch" }, { label: TEXT_POINTER_LABEL }],
+      options: [
+        { label: TEXT_CANCEL_LABEL, description: "Do not dispatch" },
+        { label: TEXT_POINTER_LABEL },
+        ...(keep === undefined ? [] : [{ label: KEEP_LABEL, description: clip(keep) }]),
+        ...(options.back ? [BACK_OPTION] : []),
+      ],
     });
     if (answer.kind === "other") return answer.text.trim() === "" ? undefined : answer.text;
+    if (answer.kind === "pick" && options.back && answer.label === BACK_LABEL) return BACK;
+    if (answer.kind === "pick" && keep !== undefined && answer.label === KEEP_LABEL) return keep;
     if (answer.kind !== "pick" || answer.label !== TEXT_POINTER_LABEL) return undefined;
   }
   return undefined;
+}
+
+/** `askTextWith` for a question with no Back: `undefined` is every way of not answering. */
+export async function askText(
+  host: Asker,
+  header: string,
+  question: string,
+  session?: { live?: () => boolean },
+): Promise<string | undefined> {
+  const answer = await askTextWith(host, header, question, session);
+  return answer === BACK ? undefined : answer;
 }

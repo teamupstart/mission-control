@@ -334,7 +334,7 @@ async function terminalDispatch(options: {
   await new Dispatcher(registry, async () => {}, {
     resolveRuntime: () => "terminal",
     missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
-    readCodexTerminalConfig: async () => ({ config: { mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } } }),
+    readCodexTerminalConfig: async () => ({ config: { mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, layers: [] }),
     verifyMissionMcpTools: async () => ({ ok: true }),
     persona: options.library ?? lookup,
     spawn: async (_label, _short, cwd, _bin, args) => {

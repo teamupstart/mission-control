@@ -873,6 +873,7 @@ const ASK_QUESTIONS = [
   },
 ];
 let configuredResidentMcp = null;
+let appClientName;
 /** Server requests this app-server sent and is waiting on, by request id: what to do on the answer. */
 const asked = new Map();
 
@@ -895,6 +896,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
   switch (method) {
     case "initialize":
+      appClientName = params?.clientInfo?.name;
       respond(id, { userAgent: "fake-codex/e2e" });
       return;
     case "model/list": {
@@ -917,8 +919,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       // `developer_instructions: null` - so the launch's developer-instruction channel is
       // usable. An empty `{}` reads as an UNUSABLE channel, which would push every launch's
       // decision routing into turn one and change prompts the fake matches exactly.
-      if (!params?.includeLayers) {
-        respond(id, { config: { developer_instructions: null, mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, origins: {} });
+      if (!params?.includeLayers || appClientName === "mission_control_dispatch") {
+        respond(id, { config: { developer_instructions: null, mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, origins: {}, layers: params?.includeLayers ? [] : null });
         return;
       }
       const file = join(process.env.CODEX_HOME || join(process.env.HOME, ".codex"), "config.toml");

@@ -3501,6 +3501,10 @@ instructions. If the configuration can be read but the developer instruction fie
 the guidance follows the launch prompt, so a skill invocation such as `$engineer` keeps its first
 position. A failed effective-config read refuses a fresh Codex launch and defers an SDK restore.
 Codex terminal also appends a Plan Mode routing rule to its effective developer instructions.
+If folder trust disables a project config that supplies developer instructions or configures
+the Mission Control MCP server, terminal dispatch asks you to resolve the project configuration
+first. This lets Codex validate the tools and append guidance to the instructions that will
+actually load.
 Codex refuses a launch if its MCP filters exclude either input tool. Terminal Codex also
 requires both tools to run without a native approval prompt. Use Settings > Setup to trust the
 Mission Control Codex tools, or set `approval_mode = "approve"` for just `request_input` and

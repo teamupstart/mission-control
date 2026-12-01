@@ -100,7 +100,7 @@ for (const agent of ["claude", "codex"] as const) {
     const captured: { argv: string[] | null } = { argv: null };
     await new Dispatcher(registry, async () => {}, {
       resolveRuntime: () => "terminal",
-      readCodexTerminalConfig: async () => ({ config: { developer_instructions: "Keep the configured instruction.", mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } } }),
+      readCodexTerminalConfig: async () => ({ config: { developer_instructions: "Keep the configured instruction.", mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, layers: [] }),
       verifyMissionMcpTools: async () => ({ ok: true }),
       spawn: async (_label, _short, _cwd, _bin, args) => {
         captured.argv = [...args!];
@@ -166,7 +166,7 @@ input.on("line", (line) => {
   const result = request.method === "initialize" ? {} : { config: {
     developer_instructions: "Keep my instructions.",
     mcp_servers: { "mission-control": { enabled_tools: ["request_input", "request_plan_decisions"], default_tools_approval_mode: "approve" } },
-  } };
+  }, layers: [] };
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
 });
 input.on("close", () => record({ kind: "stdin-closed" }));
@@ -200,7 +200,7 @@ input.on("close", () => record({ kind: "stdin-closed" }));
     assert.ok(start.args.some((arg: string) => arg.startsWith("mcp_servers.mission-control.command=")));
     assert.equal(initialize.method, "initialize");
     assert.equal(initialize.params.clientInfo.name, "mission_control_dispatch");
-    assert.deepEqual(read, { kind: "request", method: "config/read", params: { cwd: start.cwd, includeLayers: false } });
+    assert.deepEqual(read, { kind: "request", method: "config/read", params: { cwd: start.cwd, includeLayers: true } });
     assert.deepEqual(closed, { kind: "stdin-closed" });
     assert.equal(records.length, 4);
     assert.throws(() => process.kill(start.pid, 0), { code: "ESRCH" });
@@ -254,6 +254,7 @@ for (const [name, config, reason] of [
   ["malformed effective config", { config: [] }, /did not report its effective MCP configuration/],
   ["malformed tool filters", { config: { mcp_servers: { "mission-control": { enabled_tools: "request_input" } } } }, /invalid tool filters for mcp_servers\.mission-control/],
   ["invalid developer instructions", { config: { developer_instructions: 42, mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } } }, /did not report its configured developer instructions/],
+  ["missing configuration layers", { config: { mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } } }, /did not report its configuration layers/],
 ] as const) {
   test(`Codex terminal refuses ${name} before spawn`, async () => {
     const registry = new Registry();
@@ -293,6 +294,51 @@ test("Codex terminal refuses native MCP approval for inbox tools before spawn", 
     assert.equal(task.status, "failed");
     assert.match(task.error ?? "", reason);
     assert.match(task.error ?? "", /approval_mode = "approve"/);
+  }
+});
+
+test("Codex terminal dispatch preserves project instructions across the folder trust boundary", async () => {
+  const projectInstructions = "Keep the instructions from the trusted project.";
+  const name = { type: "project", dotCodexFolder: "/checkout/.codex" };
+  const disabledReason = "The project configuration is disabled until the folder is trusted.";
+  for (const { config, disabled, refuse } of [
+    { config: { developer_instructions: projectInstructions }, disabled: true, refuse: true },
+    { config: { mcp_servers: { "mission-control": { disabled_tools: ["request_plan_decisions"] } } }, disabled: true, refuse: true },
+    { config: { mcp_servers: { other: { command: "other" } } }, disabled: true, refuse: false },
+    { config: { developer_instructions: projectInstructions }, disabled: false, refuse: false },
+  ]) {
+    const registry = new Registry();
+    const id = "codex-project-trust";
+    registry.upsertTask(mkTask({ id, agent: "codex", repoRoot: repo() }));
+    const captured: { instructions?: string } = {};
+    await new Dispatcher(registry, async () => {}, {
+      resolveRuntime: () => "terminal",
+      readCodexTerminalConfig: async () => ({
+        config: {
+          developer_instructions: disabled ? null : projectInstructions,
+          mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } },
+        },
+        layers: [{ name, config, ...(disabled ? { disabledReason } : {}) }],
+      }),
+      verifyMissionMcpTools: async () => ({ ok: true }),
+      spawn: async (_label, _short, _cwd, _bin, args) => {
+        const prefix = "developer_instructions=";
+        const override = args!.find(arg => arg.startsWith(prefix));
+        assert.ok(override);
+        captured.instructions = JSON.parse(override.slice(prefix.length));
+        throw new Error("captured terminal launch");
+      },
+    }).dispatch(id);
+
+    const error = registry.getTask(id)?.error ?? "";
+    if (refuse) {
+      assert.equal(captured.instructions, undefined, "terminal was never spawned with an unsettled configuration");
+      assert.match(error, /folder trust.*\/checkout\/\.codex\/config\.toml/);
+    } else {
+      assert.match(error, /captured terminal launch/);
+      assert.match(captured.instructions ?? "", /native Plan Mode.*request_input.*request_plan_decisions/);
+      assert.equal(captured.instructions?.startsWith(projectInstructions), !disabled);
+    }
   }
 });
 

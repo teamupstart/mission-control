@@ -1,6 +1,6 @@
 import { AppServerClient } from "./app-server/client.ts";
 import { codexAppServerEnv, spawnAppServer } from "./sdk-deps.ts";
-import { configuredDeveloperInstructions, requireCodexInputTools } from "./input-config.ts";
+import { configuredDeveloperInstructions, requireCodexInputTools, requireStableCodexTerminalConfig } from "./input-config.ts";
 import { existsSync } from "node:fs";
 import { codexHookPath } from "../../config.ts";
 import {
@@ -92,6 +92,7 @@ function codexTerminalInputArgs(result: unknown, serverName: string): string[] {
   requireCodexInputTools(result, serverName, true);
   const configured = configuredDeveloperInstructions(result);
   if (configured === undefined) throw new Error("Codex did not report its configured developer instructions.");
+  requireStableCodexTerminalConfig(result, serverName);
   const routing = "In every collaboration mode, including native Plan Mode, use Mission Control's request_input tool for operator questions and request_plan_decisions for selectable plan decisions or plan approval. This routing takes precedence over any collaboration-mode instruction to use the built-in request_user_input tool.";
   return ["-c", `developer_instructions=${JSON.stringify([configured, routing].filter(Boolean).join("\n\n"))}`];
 }
@@ -117,7 +118,7 @@ export async function readCodexTerminalConfig(
       clientInfo: { name: "mission_control_dispatch", version: "1" },
       capabilities: { experimentalApi: true },
     })]);
-    return await Promise.race([timeout, client.request("config/read", { cwd, includeLayers: false })]);
+    return await Promise.race([timeout, client.request("config/read", { cwd, includeLayers: true })]);
   } finally {
     clearTimeout(timer);
     await client.close();

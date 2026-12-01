@@ -174,7 +174,7 @@ async function terminalDispatch(options: {
     headlessModeEnabled: () => options.headlessMode ?? false,
     resolveRuntime: () => "terminal",
     missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
-    readCodexTerminalConfig: async () => ({ config: { mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } } }),
+    readCodexTerminalConfig: async () => ({ config: { mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, layers: [] }),
     verifyMissionMcpTools: async () => ({ ok: true }),
     spawn: async (_label, _short, cwd, _bin, args, _stateHome, selectedBackend, extraEnv) => {
       argv = [...(args ?? [])];

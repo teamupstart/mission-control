@@ -314,11 +314,14 @@ test("a launch initializes, starts a thread, binds it, and delivers turn one", a
   await drained;
 });
 
-test("a launch preserves developer instructions and routes discrete choices through Mission Control", async (t) => {
+test("a Codex SDK launch with an explicit input allowlist preserves developer instructions and both routing rules", async (t) => {
   const server = new FakeServer(
     defaultReplies({
       "config/read": {
-        config: { developer_instructions: "Keep this operator instruction." },
+        config: {
+          developer_instructions: "Keep this operator instruction.",
+          mcp_servers: { "mission-control": { enabled_tools: ["request_input", "request_plan_decisions"] } },
+        },
         origins: {},
       },
     }),
@@ -353,6 +356,19 @@ test("Codex SDK refuses launch and restore when the effective filter excludes a 
     }));
     await assert.rejects(launch(server, { mcp, resume }), /enabled_tools excludes request_plan_decisions/);
     assert.equal(server.calls("thread/start").length + server.calls("thread/resume").length, 0);
+  }
+});
+
+test("Codex SDK refuses launch and restore when config/read rejects with MCP configured", async () => {
+  const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
+  for (const resume of [null, "thread-1"]) {
+    // A missing scripted response method returns a JSON-RPC error.
+    const server = new FakeServer(defaultReplies({ "config/read": undefined }));
+    await assert.rejects(launch(server, { mcp, resume }), /Could not check Codex's effective operator input tools/);
+    assert.equal(server.calls("config/read").length, 1);
+    assert.equal(server.calls("thread/start").length, 0);
+    assert.equal(server.calls("thread/resume").length, 0);
+    assert.equal(server.closed, true);
   }
 });
 

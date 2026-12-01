@@ -136,6 +136,81 @@ for (const agent of ["claude", "codex"] as const) {
   });
 }
 
+for (const stalled of [false, true]) {
+  const behavior = stalled ? "times out before terminal spawn" : "admits an explicit input allowlist";
+  test(`Codex terminal subprocess probe ${behavior} and closes`, { timeout: 35_000 }, async (t) => {
+    const probeDir = tempDir("codex-terminal-probe-");
+    const bin = join(probeDir, "codex-probe");
+    const trace = join(probeDir, "trace.jsonl");
+    writeFileSync(bin, String.raw`#!/usr/bin/env node
+const { appendFileSync } = require("node:fs");
+const { createInterface } = require("node:readline");
+const record = (event) => appendFileSync(${JSON.stringify(trace)}, JSON.stringify(event) + "\n");
+record({ kind: "start", pid: process.pid, cwd: process.cwd(), args: process.argv.slice(2) });
+const input = createInterface({ input: process.stdin });
+input.on("line", (line) => {
+  const request = JSON.parse(line);
+  record({ kind: "request", method: request.method, params: request.params });
+  if (${stalled} && request.method === "config/read") return;
+  const result = request.method === "initialize" ? {} : { config: {
+    developer_instructions: "Keep my instructions.",
+    mcp_servers: { "mission-control": { enabled_tools: ["request_input", "request_plan_decisions"] } },
+  } };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
+});
+input.on("close", () => record({ kind: "stdin-closed" }));
+`, { mode: 0o755 });
+    const previousBin = process.env.MISSION_CODEX_BIN;
+    process.env.MISSION_CODEX_BIN = bin;
+    t.after(() => {
+      if (previousBin === undefined) delete process.env.MISSION_CODEX_BIN;
+      else process.env.MISSION_CODEX_BIN = previousBin;
+    });
+
+    const registry = new Registry();
+    const id = stalled ? "codex-probe-stalled" : "codex-probe-allowed";
+    registry.upsertTask(mkTask({ id, agent: "codex", repoRoot: repo() }));
+    const launch = { cwd: "", args: [] as string[] };
+    await new Dispatcher(registry, async () => {}, {
+      resolveRuntime: () => "terminal",
+      verifyMissionMcpTools: async () => ({ ok: true }),
+      spawn: async (_label, _short, cwd, _bin, args) => {
+        launch.cwd = cwd;
+        launch.args = [...args!];
+        throw new Error("captured terminal launch");
+      },
+    }).dispatch(id);
+
+    assert.ok(existsSync(trace), registry.getTask(id)?.error ?? "the app-server probe must record its startup");
+    const records = readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    const [start, initialize, read, closed] = records;
+    assert.equal(start.kind, "start");
+    assert.equal(start.args[0], "app-server");
+    assert.ok(start.args.some((arg: string) => arg.startsWith("mcp_servers.mission-control.command=")));
+    assert.equal(initialize.method, "initialize");
+    assert.equal(initialize.params.clientInfo.name, "mission_control_dispatch");
+    assert.deepEqual(read, { kind: "request", method: "config/read", params: { cwd: start.cwd, includeLayers: false } });
+    assert.deepEqual(closed, { kind: "stdin-closed" });
+    assert.equal(records.length, 4);
+    assert.throws(() => process.kill(start.pid, 0), { code: "ESRCH" });
+
+    const task = registry.getTask(id)!;
+    if (stalled) {
+      assert.equal(launch.cwd, "", "terminal was never spawned");
+      assert.equal(task.status, "failed");
+      assert.match(task.error ?? "", /Could not check Codex's effective operator input tools: Codex configuration probe timed out/);
+    } else {
+      assert.equal(realpathSync(launch.cwd), realpathSync(start.cwd));
+      const value = launch.args.find(arg => arg.startsWith("developer_instructions="));
+      assert.ok(value);
+      const instructions: string = JSON.parse(value.slice("developer_instructions=".length));
+      assert.match(instructions, /^Keep my instructions\./);
+      assert.match(instructions, /native Plan Mode.*request_input.*request_plan_decisions/);
+      assert.match(task.error ?? "", /captured terminal launch/);
+    }
+  });
+}
+
 test("Codex terminal refuses effective filters that conflict with inbox routing", async () => {
   for (const [filter, reason] of [
     [{ enabled_tools: ["request_input"] }, /enabled_tools excludes request_plan_decisions/],
@@ -158,6 +233,28 @@ test("Codex terminal refuses effective filters that conflict with inbox routing"
     assert.match(task.error ?? "", reason);
   }
 });
+
+for (const [name, config, reason] of [
+  ["malformed effective config", { config: [] }, /did not report its effective MCP configuration/],
+  ["malformed tool filters", { config: { mcp_servers: { "mission-control": { enabled_tools: "request_input" } } } }, /invalid tool filters for mcp_servers\.mission-control/],
+  ["invalid developer instructions", { config: { developer_instructions: 42 } }, /did not report its configured developer instructions/],
+] as const) {
+  test(`Codex terminal refuses ${name} before spawn`, async () => {
+    const registry = new Registry();
+    const id = "codex-invalid-config";
+    registry.upsertTask(mkTask({ id, agent: "codex", repoRoot: repo() }));
+    let spawned = false;
+    await new Dispatcher(registry, async () => {}, {
+      resolveRuntime: () => "terminal",
+      readCodexTerminalConfig: async () => config,
+      spawn: async () => { spawned = true; throw new Error("unexpected terminal launch"); },
+    }).dispatch(id);
+    const task = registry.getTask(id)!;
+    assert.equal(spawned, false);
+    assert.equal(task.status, "failed");
+    assert.match(task.error ?? "", reason);
+  });
+}
 
 test("workflow-required evidence is refused early, while one successful probe reaches Pi's launch", async () => {
   const clone = repo();

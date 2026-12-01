@@ -1,4 +1,5 @@
 import { AGENT_IDENTITY } from "./agent.ts";
+import { START_CHAT_LABEL, START_DISPATCH_LABEL } from "./dispatch-options.ts";
 import type { AgentType } from "./types.ts";
 
 /**
@@ -66,7 +67,9 @@ export interface DispatchBannerInput {
 }
 
 const TAGLINE = "Dispatch, check on and answer tasks without leaving this session";
-const HINT_ASKS = "I will ask how you want to start";
+/** The second line while the start menu opens: the two names, as the dialog words them (7.4). */
+const MENU_LINE = `Choose: ${START_DISPATCH_LABEL}, or ${START_CHAT_LABEL}`;
+const HINT_ASKS = "I will ask first";
 const HINT_COMMAND = "/mission-dispatch opens the menu";
 const MISMATCH = "mod and daemon versions differ | run mctl doctor";
 
@@ -124,7 +127,7 @@ export function dispatchBanner(input: DispatchBannerInput): BannerLine[] {
     .add(HARNESS_BANNER_MARKS[input.harness], "harness-mark", identity.accent)
     .add(` ${identity.label}`)
     .done();
-  const second = new LineBuilder().add(TAGLINE).done();
+  const second = new LineBuilder().add(input.menuOffered ? MENU_LINE : TAGLINE).done();
 
   const third = new LineBuilder();
   if (input.versionMismatch) {

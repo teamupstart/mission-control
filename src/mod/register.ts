@@ -97,7 +97,7 @@ export function register(on: EngineOn, _options: unknown): void {
     }, {
       // The launcher (7.4, spike S10): the Start dialog as soon as the daemon offers it, before the
       // first prompt. It shares the command's gate, so the command and the launcher never interleave,
-      // and a dismissed dialog is Work in this session: nothing is sent.
+      // and a dismissed dialog is Just chat: nothing is sent.
       onLauncher: launcherStarter(
         () => (flowHost && flowSession ? { host: flowHost, session: flowSession, gate: flowGate } : null),
         (error, session) => reportLauncherFailure(() => started.launcherFailed(), (text) => $.ui.log(text, { to: "debug" }), error, session),
@@ -388,13 +388,35 @@ async function stateGet($: Engine, key: FlowStateKey): Promise<unknown> {
 
 const isFlowStateKey = (key: string): key is FlowStateKey => key === "registration" || key === "inbox" || key === "paneTab" || key === "draftId" || key === "selectedTaskId" || key === "paneView";
 
-/** `$.ui.ask` answers the label picked, or the text typed under Other; a dismissed dialog rejects or answers nothing. */
+/** The most characters the engine's question chip holds (`AskOptions.header`). */
+const ASK_HEADER_MAX = 12;
+
+/**
+ * `$.ui.ask` answers the label picked, or the text typed under "Other"; a dismissed dialog rejects with
+ * "no answer (dismissed)", which is a dismissal the launcher keeps silent. Any other rejection is a failure and is
+ * thrown (see the catch). The chip holds 12 characters at most, so a longer header (the launcher's "Mission
+ * Control") leads the question instead of being clipped.
+ */
 async function askDialog($: Engine, question: ModAskQuestion): Promise<ModAskAnswer> {
+  const chip = question.header.length <= ASK_HEADER_MAX;
   let answer: unknown;
   try {
-    answer = await $.ui.ask(question.question, { options: question.options.map((option) => option.label), header: question.header });
-  } catch {
-    return { kind: "dismissed" };
+    answer = await $.ui.ask(chip ? question.question : `${question.header}: ${question.question}`, {
+      options: question.options.map((option) => option.label),
+      ...(chip ? { header: question.header } : {}),
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    // The engine words a person's Esc as "no answer (dismissed)": that one is silent for the launcher. Both a
+    // dismissal and a refusal reach here as a plain `HooksError` with no code or kind (checked in the engine
+    // test harness), so the message is the only signal there is. If a future engine rewords it, Esc reads as a
+    // refusal and shows the failure line: loud and recoverable through /mission-dispatch, never a silent miss.
+    // The two engine tests pin both directions, so a rewording fails them before it ships.
+    if (/\bdismissed\b/i.test(reason)) return { kind: "dismissed" };
+    // Anything else is a dialog the engine refused. Throwing sends it down the flow's failure path (the
+    // launcher-failed reason line), so a refused dialog never passes as a person who chose Just chat.
+    $.ui.log(`mission-control: the ${question.header} dialog was refused: ${reason}`, { to: "debug" });
+    throw error;
   }
   if (typeof answer !== "string" || answer === "") return { kind: "dismissed" };
   return question.options.some((option) => option.label === answer) ? { kind: "pick", label: answer } : { kind: "other", text: answer };

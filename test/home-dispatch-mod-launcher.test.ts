@@ -100,7 +100,7 @@ function world(options: { knownSession?: boolean; onError?: (error: unknown) => 
   /** Lets the fire-and-forget launcher run to its first wait or its end. */
   const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
   const registrations = () => daemon.requests.filter((r) => r.pattern === "/dispatch/sessions");
-  const starts = () => fake.dialogs.filter((d) => d.header === "Start");
+  const starts = () => fake.dialogs.filter((d) => d.header === "Mission Control");
   return { state, daemon, fake, core, gate, session, settle, registrations, starts };
 }
 
@@ -116,8 +116,8 @@ test("a fresh interactive session opens the Start dialog once, as the registrati
   await w.core.start();
   await w.settle();
   assert.equal(w.starts().length, 1);
-  assert.equal(w.fake.dialogs[0]!.header, "Start");
-  assert.deepEqual(w.fake.dialogs[0]!.options.map((o) => o.label), ["Dispatch a task", "Check in on my tasks", "Work in this session"]);
+  assert.equal(w.fake.dialogs[0]!.header, "Mission Control");
+  assert.deepEqual(w.fake.dialogs[0]!.options.map((o) => o.label), ["Dispatch a Mission Control task", "Just chat"]);
   // The banner is set before the dialog, so it is drawn the moment the dialog closes.
   const bannerAt = w.fake.calls.findIndex((c) => c.type === "banner" && c.lines !== undefined);
   const askAt = w.fake.calls.findIndex((c) => c.type === "ask");
@@ -212,23 +212,23 @@ test("Dispatch leads through kind, after work, description and summary, and crea
   await w.core.start();
   await w.settle();
   // Start (Dispatch), Kind (first option), After work (first option), then the description is asked in the prompt box.
-  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Start", "Kind", "After work"]);
+  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Mission Control", "Kind", "After work"]);
   assert.deepEqual(w.fake.prompts, ["/mission-dispatch "]);
   assert.equal(w.state.filed.length, 0, "nothing is filed before the description");
 
   // The person types the description; the command takes it word for word, and the summary is the confirm.
   await runDispatchCommand(w.fake.host, w.session, "add retries to the webhook client");
-  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Start", "Kind", "After work", "Confirm"]);
+  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Mission Control", "Kind", "After work", "Confirm"]);
   assert.deepEqual(w.state.filed, ["start"]);
   assert.deepEqual(w.state.tasks, ["add retries to the webhook client"]);
   assert.match(w.fake.notices.at(-1)!, /^Started mc-new1: /);
 });
 
-test("Work in this session creates nothing, fills nothing, and leaves the first prompt alone", async () => {
-  const w = world({ answers: (q) => ({ kind: "pick", label: q.options.find((o) => o.label === "Work in this session")?.label ?? q.options[0]!.label }) });
+test("Just chat creates nothing, fills nothing, and leaves the first prompt alone", async () => {
+  const w = world({ answers: (q) => ({ kind: "pick", label: q.options.find((o) => o.label === "Just chat")?.label ?? q.options[0]!.label }) });
   await w.core.start();
   await w.settle();
-  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Start"]);
+  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Mission Control"]);
   assert.equal(w.daemon.requests.filter((r) => r.pattern === "/dispatch/drafts").length, 0);
   assert.deepEqual(w.fake.prompts, []);
   assert.deepEqual(w.fake.modelWrites, []);
@@ -239,11 +239,11 @@ test("Work in this session creates nothing, fills nothing, and leaves the first 
   assert.deepEqual(w.fake.prompts, []);
 });
 
-test("dismissing the Start dialog is Work in this session: nothing is sent, filed, filled or said", async () => {
+test("dismissing the Start dialog is Just chat: nothing is sent, filed, filled or said", async () => {
   const w = world({ answers: () => ({ kind: "dismissed" }) });
   await w.core.start();
   await w.settle();
-  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Start"]);
+  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Mission Control"]);
   assert.equal(w.daemon.requests.filter((r) => r.method === "POST" && r.pattern !== "/dispatch/sessions" && r.pattern !== "/dispatch/dispatch-options").length, 0);
   assert.deepEqual(w.state.filed, []);
   assert.equal(w.state.drafts.size, 0);
@@ -252,15 +252,15 @@ test("dismissing the Start dialog is Work in this session: nothing is sent, file
   assert.deepEqual(w.fake.paneOpens.filter((o) => o.focus), [], "no focused pane either");
 });
 
-test("end to end: a fresh interactive session with a reachable daemon shows the three banner lines and the Start page, and Work in this session leaves the first prompt unchanged", async () => {
-  const w = world({ daemonVersion: MOD_VERSION, answers: () => ({ kind: "pick", label: "Work in this session" }) });
+test("end to end: a fresh interactive session with a reachable daemon shows the three banner lines and the Start page, and Just chat leaves the first prompt unchanged", async () => {
+  const w = world({ daemonVersion: MOD_VERSION, answers: () => ({ kind: "pick", label: "Just chat" }) });
   await w.core.start();
   await w.settle();
   const banner = w.fake.banners.find((lines) => lines !== undefined)!;
   assert.equal(banner.length, 3);
   assert.match(banner[0]!, /^◆ Mission Control {3}● Claude Code$/);
-  assert.match(banner[1]!, /^Dispatch, check on and answer tasks/);
-  assert.match(banner[2]!, /waiting on you \| I will ask how you want to start$/);
+  assert.equal(banner[1], "Choose: Dispatch a Mission Control task, or Just chat");
+  assert.match(banner[2]!, /waiting on you \| I will ask first$/);
   assert.equal(w.starts().length, 1);
   assert.equal(w.fake.dialogs[0]!.question, "What do you want to do?");
   assert.deepEqual(w.fake.hints, [], "a healthy start draws no reason line");
@@ -308,4 +308,39 @@ test("one owner for the reason line: a daemon outage replaces a launcher failure
   w.core.launcherFailed();
   assert.equal(w.fake.hints.at(-1), outageLine);
   assert.equal(outageLine, bannerReasonLine("daemon-down"));
+});
+
+test("Just chat and Esc each settle the session: a later tick never asks again", async () => {
+  for (const answer of [{ kind: "pick", label: "Just chat" }, { kind: "dismissed" }] as const) {
+    const w = world({ answers: () => answer });
+    await w.core.start();
+    await w.settle();
+    await w.core.tick();
+    await w.core.tick();
+    await w.settle();
+    assert.equal(w.starts().length, 1, answer.kind);
+  }
+});
+
+test("Back from the kinds list returns to the first screen with both options, and Just chat there leaves the chat alone", async () => {
+  const script = [{ kind: "pick", label: "Dispatch a Mission Control task" }, { kind: "pick", label: "Back" }, { kind: "pick", label: "Just chat" }] as const;
+  let at = 0;
+  const w = world({ answers: () => script[at++] ?? { kind: "dismissed" } });
+  await w.core.start();
+  await w.settle();
+  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Mission Control", "Kind", "Mission Control"]);
+  assert.deepEqual(w.fake.dialogs[2]!.options.map((o) => o.label), ["Dispatch a Mission Control task", "Just chat"]);
+  assert.equal(w.daemon.requests.filter((r) => r.pattern === "/dispatch/drafts").length, 0);
+  assert.deepEqual(w.fake.notices, []);
+});
+
+test("Check in on my tasks is reached inside Dispatch, opens the pane on Needs you and files nothing", async () => {
+  const w = world({
+    answers: (q) => ({ kind: "pick", label: (q.options.find((o) => o.label === "Check in on my tasks") ?? q.options.find((o) => o.label === "More...") ?? q.options[0]!).label }),
+  });
+  await w.core.start();
+  await w.settle();
+  assert.deepEqual(w.fake.dialogs[0]!.options.map((o) => o.label), ["Dispatch a Mission Control task", "Just chat"]);
+  assert.deepEqual(w.fake.paneOpens.filter((o) => o.focus), [{ tab: "needs-you", focus: true }]);
+  assert.equal(w.daemon.requests.filter((r) => r.pattern === "/dispatch/drafts").length, 0);
 });

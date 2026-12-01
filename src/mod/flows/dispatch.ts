@@ -61,7 +61,7 @@ export interface DispatchInput {
   /** A path or a workspace repository name; the daemon resolves it (7.20). */
   repo?: string;
   /**
-   * The flow is the launcher (7.4). A dismissed Start dialog and Work in this session both mean
+   * The flow is the launcher (7.4). A dismissed Start dialog and Just chat both mean
    * "carry on with my own work", so they end without the "Cancelled" line a person who chose to
    * dispatch and then backed out is given.
    */
@@ -383,7 +383,7 @@ type Questions = HomeDispatchOptionsResponse["questions"];
  * prompts and the Confirm dialog are the mod's own (see the file header).
  */
 export async function runDispatchFlow(host: FlowHost, session: FlowSession, input: DispatchInput): Promise<FlowResult> {
-  // The launcher is silent on every dismissal before a task exists: Esc is the same as Work in this session.
+  // The launcher is silent on every dismissal before a task exists: Esc is the same as Just chat.
   return runSteps(host, session, input, input.launcher === true);
 }
 
@@ -472,17 +472,8 @@ async function runSteps(
       if (pages.length === 0) { step = next(step); continue; }
       const pick = await askPages(host, pages, session);
       if (pick.kind !== "pick") return stop(host, session, quiet);
-      if (pick.value === "check-in") {
-        if (gone(session)) return ended();
-        const placed = await host.paneOpen({ tab: "needs-you", focus: true, ...(session.live ? { guard: session.live } : {}) });
-        // A session that ended mid-open is also reported as not placed; it is told nothing.
-        if (gone(session)) return ended();
-        // The same line the pane commands give: a narrow window must not look like the pick was ignored.
-        if (!placed.isPlaced) host.notice(PANE_WIDER_NOTICE);
-        return { outcome: "pane", line: "" };
-      }
-      // Work in this session: the person goes on with their own work.
-      if (pick.value === "work-here") return stop(host, session, quiet);
+      // Just chat: the person goes on with their own work.
+      if (pick.value === "chat") return stop(host, session, quiet);
       trail.push("start");
       step = next(step);
       continue;
@@ -507,6 +498,19 @@ async function runSteps(
       const pick = await askPages(host, pages, session, canBack());
       if (pick.kind === "back") { await goBack(step); continue; }
       if (pick.kind !== "pick") return end();
+      // Check in on my tasks sits at the end of the launcher's kind list: it opens the pane and files nothing.
+      if (pick.value === "check-in") {
+        if (gone(session)) return ended();
+        // Change something leaves a draft behind: checking in walks away from it, so it is discarded first.
+        await dropDraft();
+        if (gone(session)) return ended();
+        const placed = await host.paneOpen({ tab: "needs-you", focus: true, ...(session.live ? { guard: session.live } : {}) });
+        // A session that ended mid-open is also reported as not placed; it is told nothing.
+        if (gone(session)) return ended();
+        // The same line the pane commands give: a narrow window must not look like the pick was ignored.
+        if (!placed.isPlaced) host.notice(PANE_WIDER_NOTICE);
+        return { outcome: "pane", line: "" };
+      }
       // After work belongs to the kind: a different kind forgets it, the same kind keeps its pick.
       if (pick.value !== answers.kind) answers.workflowId = undefined;
       answers.kind = pick.value as TaskKind;

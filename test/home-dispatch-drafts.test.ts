@@ -130,6 +130,12 @@ test("dispatch-options answers a registered home session with pages, and refuses
   const { questions } = shared.HomeDispatchOptionsResponseSchema.parse(await res.json());
   assert.deepEqual([...new Set(questions.map((q) => q.id))], ["start", "kind"], "inside a repository there is no Repo page");
   assert.equal(questions.find((q) => q.id === "kind")!.options[0]!.value, "bugfix");
+  // The first screen is built by the daemon: two choices under the Mission Control header, check-in inside Dispatch.
+  const start = questions.filter((q) => q.id === "start");
+  assert.equal(start.length, 1);
+  assert.equal(start[0]!.header, "Mission Control");
+  assert.deepEqual(start[0]!.options.map((o) => o.label), ["Dispatch a Mission Control task", "Just chat"]);
+  assert.equal(questions.filter((q) => q.id === "kind").flatMap((q) => q.options).at(-1)!.value, "check-in");
 
   const withKind = await post("/dispatch/dispatch-options", { sessionId: "s1", cwd: repo, entry: "command", kind: "ship" });
   const pages = shared.HomeDispatchOptionsResponseSchema.parse(await withKind.json()).questions;
@@ -468,7 +474,7 @@ test("a startup registration with matching versions returns the daemon's counts 
   const expected = (counts: typeof first.counts, menuOffered: boolean) =>
     dispatchBannerPlain({ harness: "claude", counts, menuOffered, versionMismatch: false })[2];
   assert.equal(first.banner![2], expected(first.counts, true), "the banner shows the daemon's own counts and the launcher decision");
-  assert.match(first.banner![2]!, /I will ask how you want to start$/);
+  assert.match(first.banner![2]!, /I will ask first$/);
   const again = shared.HomeSessionRegistrationAnswerSchema.parse(await (await reg()).json());
   assert.equal(again.offerLauncher, false);
   assert.equal(again.banner![2], expected(again.counts, false));

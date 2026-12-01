@@ -276,7 +276,7 @@ test("banner: with no lines from the daemon the mod builds the same three from t
   const lines = bannerLines({ ...CANNED_REGISTRATION, daemonVersion: MOD_VERSION });
   assert.equal(lines.length, 3);
   assert.match(lines[0]!, /Mission Control/);
-  assert.match(lines[2]!, /1 running \| 1 waiting on you \| I will ask how you want to start/);
+  assert.match(lines[2]!, /1 running \| 1 waiting on you \| I will ask first/);
   const mismatched = bannerLines({ ...CANNED_REGISTRATION, daemonVersion: "9.9.9" });
   assert.match(mismatched[2]!, /run mctl doctor/);
 });

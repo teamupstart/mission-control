@@ -262,6 +262,35 @@ function slotsOf(deps: Pick<HomeDispatchDeps, "registry">): HomeDispatchInbox["s
 }
 
 /**
+ * What the inbox knows of one task before it is shaped into an item: its session, the requests it
+ * owns, its after-work run and its state. `buildInbox` and `globalCounts` both read it, so the two
+ * cannot disagree about what state a task is in.
+ */
+function taskFacts(
+  deps: Pick<HomeDispatchDeps, "registry">,
+  task: Task,
+  runs: Map<string, WorkflowRunSummary[]>,
+  now: number,
+) {
+  const session = task.sessionId ? deps.registry.getSession(task.sessionId) : undefined;
+  // A review belongs to the one task that owns its session; a task that merely shares the session
+  // (an earlier one) never shows the question, and an ambiguous session shows it on neither.
+  const owner = task.sessionId ? taskOwningSession(deps, task.sessionId) : undefined;
+  const owned = owner && "task" in owner && owner.task.id === task.id ? pendingOf(deps, task.sessionId, task) : [];
+  const [pending, ...furtherPending] = owned;
+  const run = task.sessionId ? runForTask(task, runs.get(task.sessionId)) : undefined;
+  const state = inboxStateFor({
+    taskStatus: task.status,
+    enabled: task.enabled,
+    hasPending: pending !== undefined,
+    runStatus: run?.status ?? null,
+    settledAt: task.completedAt ?? task.updatedAt,
+    now,
+  });
+  return { session, pending, furtherPending, run, state };
+}
+
+/**
  * Builds the inbox for a caller (7.7). A home session sees its repository's home-dispatched tasks,
  * the tasks it started itself, and the pending requests of residents it can see. `mctl` sees the
  * home-dispatched tasks of the repository it names, or every repository's with `repo=*`.
@@ -272,8 +301,6 @@ export function buildInbox(
   now: number = Date.now(),
   /** Where an item's `shaping` comes from; the stub until task-shaping Phase 2 lands. Tests inject their own. */
   shapingOf: (task: Task) => InboxShaping | undefined = shapingFor,
-  /** Every task, whatever started it: the global view. Off for every caller-scoped inbox. */
-  everyOrigin = false,
 ): HomeDispatchInbox {
   const { caller } = resolved;
   const tasks = deps.registry.listTasks();
@@ -286,30 +313,14 @@ export function buildInbox(
   for (const task of tasks) {
     const origin = origins.get(task.id) ?? NO_ORIGIN;
     const resident = residents.get(task.id);
-    if (everyOrigin) {
-      // The global view counts every task the dashboard lists, started anywhere.
-    } else if (resolved.allRepos) {
+    if (resolved.allRepos) {
       if (origin.originSurface === null) continue;
     } else if (canReadTask(caller, origin, { residentVisible: resident !== undefined })) {
       continue;
     }
-    const session = task.sessionId ? deps.registry.getSession(task.sessionId) : undefined;
-    // A review belongs to the one task that owns its session; a task that merely shares the session
-    // (an earlier one) never shows the question, and an ambiguous session shows it on neither.
-    const owner = task.sessionId ? taskOwningSession(deps, task.sessionId) : undefined;
-    const owned = owner && "task" in owner && owner.task.id === task.id ? pendingOf(deps, task.sessionId, task) : [];
-    const [pending, ...furtherPending] = owned;
+    const { session, pending, furtherPending, run, state } = taskFacts(deps, task, runs, now);
     // A resident run is in the inbox only while it has a request; the Residents tab lists the rest.
     if (resident && !pending) continue;
-    const run = task.sessionId ? runForTask(task, runs.get(task.sessionId)) : undefined;
-    const state = inboxStateFor({
-      taskStatus: task.status,
-      enabled: task.enabled,
-      hasPending: pending !== undefined,
-      runStatus: run?.status ?? null,
-      settledAt: task.completedAt ?? task.updatedAt,
-      now,
-    });
     if (state === null) continue;
 
     const started = task.dispatchedAt ?? task.createdAt;
@@ -347,7 +358,7 @@ export function buildInbox(
     for (const review of furtherPending) items.push(furtherPendingItem(review, item, resident !== undefined));
   }
 
-  if (!everyOrigin) items.push(...unattributedItems(deps, resolved, origins));
+  items.push(...unattributedItems(deps, resolved, origins));
 
   const needsYou = needsYouOrder(items);
   const counts = Object.fromEntries(INBOX_STATES.map((s) => [s, 0])) as Record<InboxState, number>;
@@ -365,15 +376,17 @@ export function globalCounts(
   deps: Pick<HomeDispatchDeps, "registry" | "workflows">,
   now: number = Date.now(),
 ): HomeDispatchGlobal {
-  const everything = buildInbox(
-    deps,
-    { caller: { surface: "cli", repoRoot: null }, sessionId: null, allRepos: true },
-    now,
-    () => undefined,
-    true,
-  );
-  const { running, waiting, blocked, queued, ready } = everything.counts;
-  return { running, waiting, blocked, queued, ready, slots: everything.slots };
+  const runs = runsBySession(deps);
+  const counts = Object.fromEntries(INBOX_STATES.map((s) => [s, 0])) as Record<InboxState, number>;
+  for (const task of deps.registry.listTasks()) {
+    const { furtherPending, state } = taskFacts(deps, task, runs, now);
+    if (state === null) continue;
+    counts[state] += 1;
+    // Each further pending request is its own waiting item in the inbox, so it counts here too.
+    counts.waiting += furtherPending.length;
+  }
+  const { running, waiting, blocked, queued, ready } = counts;
+  return { running, waiting, blocked, queued, ready, slots: slotsOf(deps) };
 }
 
 /**

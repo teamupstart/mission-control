@@ -327,15 +327,19 @@ for (const pass of ["first", "scheduled"] as const) test(`a launched Bug Fix Ins
   if (pass === "scheduled") {
     // Make the next scheduled wake overdue in this disposable home after the quiet launch turn.
     await expect.poll(run, { timeout: 30_000 }).toMatchObject({ iteration: 1, loop_state: "waiting" });
+    // A hash-only Fleet navigation keeps the old session rail until SSE reconnects.
+    // Leave the document so the next Fleet visit starts with the successor daemon's state.
+    await dashboard.goto("about:blank");
     await daemon.crash();
     withDaemonDb(daemon, db => db.prepare("UPDATE resident_runs SET next_wake_at = ? WHERE ended_at IS NULL").run(Date.now() - 1));
     await daemon.restart();
   }
   await dashboard.goto(`${daemon.baseURL}/#/fleet`);
-  await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
+  const inspector = dashboard.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: "Bug Fix Inspector" });
+  await inspector.filter({ hasText: "to review" }).click({ timeout: 60_000 });
   const detail = dashboard.locator(".console-detail");
   await expect(detail.getByRole("group", { name: "Resident Bug Fix Inspector" })).toContainText("revision 1");
-  await detail.getByRole("button", { name: "to review" }).click({ timeout: 60_000 });
+  await detail.getByRole("button", { name: "to review" }).click();
   const preview = dashboard.locator(".review-modal");
   await expect(preview).toContainText("Public GitHub issue preview");
   await expect(preview).toContainText(finding);

@@ -52,6 +52,7 @@
     "build:mod": "node --import tsx scripts/build-mod.ts",
     "build:modv2": "node --import tsx scripts/build-modv2.ts",
     "dev:modv2": "node --import tsx scripts/build-modv2.ts --watch",
+    "dev:headless-mode": "node scripts/dev-headless-mode.mjs",
     "test:modv2": "node scripts/test-modv2-engine.mjs",
     "test:mod": "node scripts/test-mod-engine.mjs",
     "mctl": "tsx src/cli/main.ts",

@@ -68,3 +68,11 @@ export PATH="$HOME/.local/bin:$PATH"
 ```
 
 To remove the command, run `rm ~/.local/bin/mctl`.
+
+## Developing headless mode
+
+`npm run dev:headless-mode` runs headless mode from a checkout beside the installed app, with no Electron shell or dashboard. It starts a daemon on port 7417 with its state in `.dev-state/` (gitignored), the v2 mod's watch build, and Foreman with autopilot switched on, then opens Claude in the directory you ran it from with the v2 mod loaded. Leaving Claude stops the stack. The daemon and Foreman restart when their source changes, and the logs are in `.dev-state/logs/`.
+
+The state is kept between runs, so tasks you create are still there next time. `npm run dev:headless-mode -- --fresh` starts from an empty fleet. Any other argument is passed to Claude, as in `npm run dev:headless-mode -- --resume`, and `MISSION_CLAUDE_BIN` names a different Claude binary.
+
+Claude reaches the dev daemon through `MISSION_PORT` and `MISSION_HOME`, which the mod, the hook script and the `mission-control` MCP server all read, so the hooks and MCP server already in your Claude configuration report to it. The dev daemon leaves your own `~/.claude` alone: skills and the Pi extension stay inside its state home, and `CLAUDE_SETTINGS_PATH` sends its telemetry settings to `.dev-state/claude-settings.json`. Foreman's autopilot is live, so an enabled backlog task launches a real agent session.

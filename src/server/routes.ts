@@ -4716,13 +4716,19 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!resolved) return c.json({ error: `not a git repository: ${parsed.data.path}` }, 400);
     return c.json(resolved);
   });
-  // Roundup report (/bearings): a projection of the live snapshot, as JSON or a
-  // copy-pasteable markdown digest. Localhost reads, like /api/sessions.
-  // Read by a person, so built from the snapshot as the dashboard sees it: agent-written
-  // lines with task ids shown as titles (`task-titles.ts`).
-  const reportSnapshot = () => taskTitlePresenter(registry).snapshot(registry.snapshot());
-  app.get("/api/report", (c) => c.json(buildReport(reportSnapshot())));
-  app.get("/api/report.md", (c) => c.text(renderReportMarkdown(buildReport(reportSnapshot()))));
+  // Roundup report (/bearings). The registry readers supply just the data the report folds.
+  // Resolve task references in activity and reasons as each report item is built.
+  const roundup = () => {
+    const presenter = taskTitlePresenter(registry);
+    return buildReport({
+      sessions: registry.sessionList(),
+      tasks: registry.listTasks().map(taskShapingForReads),
+      pipelineRuns: registry.listPipelineRuns(),
+      pipelineCommissions: registry.listPipelineCommissions(),
+    }, Date.now(), (text) => presenter.text(text));
+  };
+  app.get("/api/report", (c) => c.json(roundup()));
+  app.get("/api/report.md", (c) => c.text(renderReportMarkdown(roundup())));
 
   const backupUnavailable = (c: Context) => c.json({
     error: "service_unavailable" as const,

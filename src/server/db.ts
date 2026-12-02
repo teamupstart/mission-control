@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { CodeRabbitRecordSchema, type CodeRabbitRecord } from "./inspector/code-rabbit-state.ts";
 import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.ts";
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
 import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
 import { taskHasWorktrees } from "@shared/task-repos.ts";
@@ -3975,6 +3975,9 @@ export function closeDb(): void {
   if (!db) return;
   db.close();
   db = undefined;
+  taskTitleLookup = undefined;
+  taskTitleCache.clear();
+  notATask.clear();
   checkSpokenReleases = true;
 }
 
@@ -8284,6 +8287,8 @@ export function upsertTask(
     // session, so the binding never lands without it (see `currentShaping`).
     if (binding) d.prepare(`UPDATE tasks SET shaping_delivery = ? WHERE id = ?`).run(binding.shapingDelivery, t.id);
     if (ownsTransaction) d.exec("COMMIT");
+    taskTitleCache.delete(t.id);
+    notATask.delete(t.id);
     return displaced;
   } catch (error) {
     if (ownsTransaction && d.isTransaction) d.exec("ROLLBACK");
@@ -8312,18 +8317,50 @@ export function storedTaskWorkUnitId(taskId: string): string | null {
   return isWorkUnitId(row?.work_unit_id) ? row.work_unit_id : null;
 }
 
+const TASK_TITLE_CACHE_LIMIT = 4096;
+const taskTitleCache = new Map<string, string>();
+// Unknown IDs have their own budget so a burst of misses cannot evict saved titles.
+const notATask = new Set<string>();
+let taskTitleLookup: StatementSync | undefined;
+
 /**
  * The titles of whichever of `ids` name a task, in any status. Ids that name nothing are
- * absent from the result. Reads two columns rather than building whole `Task`s, because the
- * only caller wants a name to print in place of an id.
+ * absent from the result. Keep hits and misses beside the writes that invalidate them, including
+ * writes to archived tasks that may never appear in the live registry.
  */
 export function getTaskTitles(ids: readonly string[]): Map<string, string> {
-  const unique = [...new Set(ids)];
-  if (unique.length === 0) return new Map();
-  const rows = openDb()
-    .prepare(`SELECT id, title FROM tasks WHERE id IN (${unique.map(() => "?").join(", ")})`)
-    .all(...unique) as unknown as { id: string; title: string }[];
-  return new Map(rows.map((row) => [row.id, row.title]));
+  const titles = new Map<string, string>();
+  if (ids.length === 0) return titles;
+  const d = openDb();
+  // A read inside a caller's transaction can see a title that rolls back.
+  const cacheable = !d.isTransaction;
+  const missing = new Set<string>();
+  for (const id of ids) {
+    if (cacheable && notATask.has(id)) continue;
+    const title = cacheable ? taskTitleCache.get(id) : undefined;
+    if (title === undefined) missing.add(id);
+    else titles.set(id, title);
+  }
+  if (missing.size === 0) return titles;
+
+  const lookup = taskTitleLookup ??= d.prepare(
+    `SELECT id, title FROM tasks WHERE id IN (SELECT value FROM json_each(?))`,
+  );
+  const rows = lookup.all(JSON.stringify([...missing])) as unknown as { id: string; title: string }[];
+  for (const row of rows) titles.set(row.id, row.title);
+  if (cacheable) {
+    for (const id of missing) {
+      const title = titles.get(id);
+      if (title === undefined) {
+        if (notATask.size >= TASK_TITLE_CACHE_LIMIT) notATask.delete(notATask.values().next().value!);
+        notATask.add(id);
+      } else {
+        if (taskTitleCache.size >= TASK_TITLE_CACHE_LIMIT) taskTitleCache.delete(taskTitleCache.keys().next().value!);
+        taskTitleCache.set(id, title);
+      }
+    }
+  }
+  return titles;
 }
 
 /** This journal belongs to the attempt. The task write that records a home or failure clears it atomically. */
@@ -9481,6 +9518,7 @@ export function deleteTask(id: string): boolean {
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
     if (ownsTransaction) d.exec("COMMIT");
+    taskTitleCache.delete(id);
     return deleted;
   } catch (error) {
     if (ownsTransaction && d.isTransaction) d.exec("ROLLBACK");

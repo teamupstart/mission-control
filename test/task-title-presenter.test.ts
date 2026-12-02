@@ -1,17 +1,23 @@
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { mkSession, mkTask } from "./helpers/session-fixture.ts";
-import type { ReviewItem, ServerEvent, SessionBlocker, TranscriptMessage } from "../src/shared/types.ts";
+import type { MissionReport, ReviewItem, ServerEvent, SessionBlocker, TranscriptMessage } from "../src/shared/types.ts";
+import type { PipelineCommission } from "../src/shared/pipeline.ts";
+import type { QueueManager } from "../src/server/queue.ts";
+import type { ReviewManager } from "../src/server/reviews.ts";
+import type { TaskManager } from "../src/server/tasks.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Throwaway state dir, set before anything opens the DB - see tasks-db.test.ts.
 const home = tempDir("mission-task-title-presenter-");
-process.env.HARNESS_HOME = home;
-const { upsertTask } = await import("../src/server/db.ts");
-const { TaskTitlePresenter, distinctLabels } = await import("../src/server/task-titles.ts");
+process.env.MISSION_HOME = home;
+const { closeDb, deleteTask, getTaskTitles, openDb, upsertTask } = await import("../src/server/db.ts");
+const { TaskTitlePresenter, distinctLabels, taskTitlePresenter } = await import("../src/server/task-titles.ts");
 const { streamRegistryEvents } = await import("../src/server/sse.ts");
-type Registry = import("../src/server/registry.ts").Registry;
+const { Registry } = await import("../src/server/registry.ts");
+const { buildApp } = await import("../src/server/routes.ts");
+const { buildReport, renderReportMarkdown } = await import("../src/server/report.ts");
 after(() => rmSync(home, { recursive: true, force: true }));
 
 // What an agent writes reaches the browser with every task id shown as the task's title -
@@ -75,6 +81,228 @@ test("a saved-title read that fails costs only the archived titles, never the fr
     "a failed read cached nothing, so the next one names the archived task",
   );
   assert.equal(reads, 3);
+});
+
+test("unchanged prose skips scanning and rendering while still picking up live title changes", (t) => {
+  let title = "First title";
+  const show = new TaskTitlePresenter({ getTask: () => ({ title }) });
+  const match = t.mock.method(String.prototype, "match");
+  const replace = t.mock.method(String.prototype, "replace");
+  const input = `Waiting for ${LIVE}.`;
+  assert.equal(show.text(input), 'Waiting for "First title".');
+  assert.equal(show.text(input), 'Waiting for "First title".');
+  title = "New title";
+  assert.equal(show.text(input), 'Waiting for "New title".');
+  assert.equal(match.mock.calls.filter((call) => call.this === input).length, 1);
+  assert.equal(replace.mock.calls.filter((call) => call.this === input).length, 2);
+});
+
+test("the prose cache bounds entry count and both input and rendered lengths", (t) => {
+  const show = new TaskTitlePresenter({ getTask: () => ({ title: "x".repeat(35) }) });
+  const match = t.mock.method(String.prototype, "match");
+  const scans = (input: string) => match.mock.calls.filter((call) => call.this === input).length;
+  const atLimit = "a".repeat(4096);
+  const overLimit = atLimit + "a";
+  const expanded = LIVE.padEnd(4096);
+  for (const input of [atLimit, overLimit, expanded]) {
+    const output = show.text(input);
+    assert.equal(show.text(input), output);
+  }
+  assert.equal(scans(atLimit), 1);
+  assert.equal(scans(overLimit), 2);
+  assert.equal(show.text(expanded).length, 4097);
+  assert.equal(scans(expanded), 3);
+
+  const retained = "retained prose";
+  show.text(retained);
+  for (let i = 0; i < 1022; i++) show.text(`Filler ${i}`);
+  show.text(atLimit);
+  assert.equal(scans(atLimit), 1, "the oldest entry still hits at capacity");
+  show.text("one more entry");
+  show.text(retained);
+  assert.equal(scans(retained), 1);
+  show.text(atLimit);
+  assert.equal(scans(atLimit), 2, "the oldest entry is evicted");
+});
+
+function observeTitleQueries(t: TestContext, db: ReturnType<typeof openDb>) {
+  const prepare = db.prepare.bind(db);
+  const lookups: unknown[][] = [];
+  const prepares = t.mock.method(db, "prepare", (sql: string) => {
+    const statement = prepare(sql);
+    if (/SELECT id, title FROM tasks/i.test(sql)) {
+      const all = statement.all.bind(statement);
+      t.mock.method(statement, "all", (...args: Parameters<typeof all>) => {
+        lookups.push(args);
+        return all(...args);
+      });
+    }
+    return statement;
+  });
+  return { lookups, prepares };
+}
+
+test("durable task lookups reuse one statement and refresh cached titles and misses after writes", (t) => {
+  const id = "55555555-5555-4555-8555-555555555555";
+  const task = mkTask({ id, title: "Finished task", status: "done" });
+  const show = presenter();
+  closeDb();
+  const db = openDb();
+  const { lookups, prepares } = observeTitleQueries(t, db);
+
+  assert.equal(show.text(`${id} and ${STRANGER}`), `${id} and ${STRANGER}`);
+  upsertTask(task);
+  assert.equal(show.text(id), '"Finished task"');
+  assert.equal(show.text(`See ${id}`), 'See "Finished task"');
+  assert.equal(lookups.length, 2, "one missing lookup and one read after creation");
+  upsertTask({ ...task, title: "Renamed task" });
+  assert.equal(show.text(id), '"Renamed task"');
+  assert.equal(show.text(`See ${id}`), 'See "Renamed task"');
+  assert.equal(lookups.length, 3, "the renamed task is read once");
+
+  const readsBeforeBatch = lookups.length;
+  const batch = getTaskTitles([id, STRANGER, ARCHIVED]);
+  assert.deepEqual(batch, new Map([[id, "Renamed task"], [ARCHIVED, "Retire the old table"]]));
+  assert.equal(batch.has(STRANGER), false);
+  assert.deepEqual(lookups.slice(readsBeforeBatch), [[JSON.stringify([ARCHIVED])]],
+    "SQLite receives only the uncached ID");
+
+  const readsBeforeTransaction = lookups.length;
+  db.exec("BEGIN");
+  try {
+    assert.equal(show.text(id), '"Renamed task"');
+    assert.deepEqual(lookups.slice(readsBeforeTransaction), [[JSON.stringify([id])]],
+      "a transaction reads SQLite even while the title is cached");
+    upsertTask({ ...task, title: "Uncommitted title" });
+    assert.equal(show.text(id), '"Uncommitted title"');
+  } finally {
+    db.exec("ROLLBACK");
+  }
+  assert.equal(show.text(id), '"Renamed task"', "the cache cannot retain a rolled back title");
+
+  const readsBeforeCommit = lookups.length;
+  db.exec("BEGIN");
+  try {
+    upsertTask({ ...task, title: "Caller-committed title" });
+    db.exec("COMMIT");
+  } finally {
+    if (db.isTransaction) db.exec("ROLLBACK");
+  }
+  assert.equal(show.text(id), '"Caller-committed title"');
+  assert.deepEqual(lookups.slice(readsBeforeCommit), [[JSON.stringify([id])]],
+    "the committed edit invalidates the warmed title");
+
+  const readsBeforeDelete = lookups.length;
+  deleteTask(id);
+  assert.equal(show.text(id), id);
+  assert.equal(show.text(id), id);
+  assert.equal(lookups.length, readsBeforeDelete + 1, "the deleted task is read once");
+  assert.equal(prepares.mock.calls.filter((call) => /SELECT id, title FROM tasks/i.test(call.arguments[0])).length, 1);
+});
+
+test("a burst of task title misses evicts old misses without evicting a warmed title", (t) => {
+  closeDb();
+  const { lookups } = observeTitleQueries(t, openDb());
+  const misses = Array.from({ length: 4096 }, (_, i) =>
+    `99999999-9999-4999-8999-${i.toString(16).padStart(12, "0")}`);
+  const title = "Retire the old table";
+
+  assert.equal(getTaskTitles([ARCHIVED]).get(ARCHIVED), title);
+  assert.equal(getTaskTitles(misses).size, 0);
+  assert.equal(getTaskTitles([ARCHIVED, misses[0]!]).get(ARCHIVED), title);
+  assert.equal(lookups.length, 2, "the warmed title and miss both hit at capacity");
+  assert.equal(getTaskTitles([STRANGER]).size, 0);
+  assert.equal(getTaskTitles([ARCHIVED, misses[1]!]).get(ARCHIVED), title);
+  assert.equal(lookups.length, 3, "only the new miss reaches SQLite");
+  assert.equal(getTaskTitles([ARCHIVED, misses[0]!]).get(ARCHIVED), title);
+  assert.deepEqual(lookups.slice(3), [[JSON.stringify([misses[0]])]], "only the evicted miss is reread");
+});
+
+test("durable title cache evicts at capacity and prepares a fresh lookup after reopen", (t) => {
+  closeDb();
+  const db = openDb();
+  const fillers = Array.from({ length: 4096 }, (_, i) => `cache-filler-${i}`);
+  db.prepare(`INSERT INTO tasks (id, title, intent, kind, agent, repo_root, status, created_at, updated_at)
+    SELECT value, 'Saved title', '', 'ship', 'claude', '/repo', 'done', 1, 1 FROM json_each(?)`)
+    .run(JSON.stringify(fillers));
+  t.after(() => {
+    openDb().prepare("DELETE FROM tasks WHERE id IN (SELECT value FROM json_each(?))").run(JSON.stringify(fillers));
+  });
+  const { lookups } = observeTitleQueries(t, db);
+  const title = "Retire the old table";
+  const batch = getTaskTitles([ARCHIVED, ...fillers.slice(0, -1)]);
+  assert.equal(batch.size, 4096);
+  assert.equal(batch.get(ARCHIVED), title);
+  assert.equal(getTaskTitles([ARCHIVED]).get(ARCHIVED), title);
+  assert.equal(lookups.length, 1, "the warmed title still hits at capacity");
+  assert.equal(getTaskTitles([fillers.at(-1)!]).size, 1);
+  assert.equal(getTaskTitles([fillers[0]!]).get(fillers[0]!), "Saved title");
+  assert.equal(lookups.length, 2, "the retained entry still hits after overflow");
+  assert.equal(getTaskTitles([ARCHIVED]).get(ARCHIVED), title);
+  assert.equal(lookups.length, 3, "the evicted title is read again");
+
+  closeDb();
+  const reopened = openDb();
+  assert.notEqual(reopened, db);
+  const fresh = observeTitleQueries(t, reopened);
+  assert.equal(getTaskTitles([ARCHIVED]).get(ARCHIVED), title);
+  assert.equal(getTaskTitles([ARCHIVED]).get(ARCHIVED), title);
+  assert.equal(fresh.lookups.length, 1, "the reopened connection reads the title once");
+  assert.equal(fresh.prepares.mock.callCount(), 1, "the statement is prepared on the reopened connection");
+});
+
+test("JSON and Markdown report routes title only included activity and reasons", async (t) => {
+  const registry = new Registry();
+  const sessions = [
+    mkSession({ id: "working", state: "working", stateConfirmed: true, activity: `Finishing ${ARCHIVED}` }),
+    mkSession({ id: "blocked", state: "awaiting_input", stateConfirmed: true, activity: null, blocker: blocker({ reason: LIVE }) }),
+    mkSession({ id: "exited", state: "exited", activity: STRANGER }),
+  ];
+  const commission: PipelineCommission = {
+    id: "commission-1", taskId: "pipeline-task", provider: "ai-conductor",
+    repoRoot: "/repo", correlationId: "commission-1", lifecycle: "failed",
+    attempts: [], activeAttempt: 1, steps: [], currentStep: null,
+    tier: null, track: null, project: null, authoringWorktree: null, authoringBranch: null,
+    planSlug: null, handoff: null, linkedRun: null, blocker: null,
+    error: `Waiting for ${ARCHIVED}`, createdAt: 1, updatedAt: 1,
+  };
+  registry.initializePipelineCommissions([commission]);
+  const pending = review({ title: `Review ${LIVE}`, body: TWIN });
+  t.mock.method(registry, "sessionList", () => sessions);
+  const titled = taskTitlePresenter(registry);
+  const baseline = { ...registry.snapshot(), reviews: [pending] };
+  const expected = buildReport(titled.snapshot(baseline), 0);
+  const rawReason = `Pipeline needs attention: Waiting for ${ARCHIVED}`;
+  const titledReason = 'Pipeline needs attention: Waiting for "Retire the old table"';
+  const pipelineItem = expected.needsYou.find((item) => item.sessionId === `pipeline:${commission.id}`)!;
+  assert.equal(pipelineItem.reason, rawReason, "the commission contributes a task reference to a rendered reason");
+  pipelineItem.reason = titledReason;
+  const snapshot = t.mock.method(registry, "snapshot", () => baseline);
+  const presentReview = t.mock.method(titled, "review");
+  const presentText = t.mock.method(titled, "text");
+  const app = buildApp({
+    registry,
+    reviews: {} as ReviewManager,
+    queues: {} as QueueManager,
+    tasks: {} as TaskManager,
+  });
+  const headers = { host: "127.0.0.1:7317" };
+  const json = await app.request("/api/report", { headers });
+  assert.equal(json.status, 200);
+  const report = await json.json() as MissionReport;
+  assert.deepEqual({ ...report, generatedAt: 0 }, expected);
+  assert.equal(report.working[0]?.activity, 'Finishing "Retire the old table"');
+  assert.equal(report.needsYou.find((item) => item.sessionId === pipelineItem.sessionId)?.reason, titledReason);
+  const markdown = await app.request("/api/report.md", { headers });
+  assert.equal(markdown.status, 200);
+  const body = await markdown.text();
+  assert.match(body, /^# Mission bearings - \d{4}-\d{2}-\d{2} \d{2}:\d{2}\n/);
+  assert.ok(body.includes(titledReason));
+  assert.deepEqual(body.split("\n").slice(1), renderReportMarkdown(expected).split("\n").slice(1));
+  assert.equal(snapshot.mock.callCount(), 0);
+  assert.equal(presentReview.mock.callCount(), 0);
+  const renderedFields = [sessions[0]?.activity, "needs input", rawReason];
+  assert.deepEqual(presentText.mock.calls.map((call) => call.arguments[0]), [...renderedFields, ...renderedFields]);
 });
 
 test("a session's status line and blocker are titled on a copy, never on the registry's object", () => {
@@ -193,7 +421,7 @@ test("the dashboard's event stream carries titled sessions and reviews, in its s
       listener = fn;
       return () => {};
     },
-  } as unknown as Registry;
+  } as unknown as InstanceType<typeof Registry>;
   const delivered: ServerEvent[] = [];
   let aborted = false;
   let abort: (() => void) | null = null;

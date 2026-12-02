@@ -1084,8 +1084,8 @@ dictates a draft. Answering an inbox question does not ask its author to speak.
 
 The responder calls `spoken_reply` for the delivered request. When native parent
 records identify the request, the daemon asks for an ordinary written final. For
-a single-input Codex turn, it asks the responder to write the exact proposed answer
-and retains a digest. If Codex accepts a steer before the responder sees it, that
+a single-input Codex turn eligible for playback, it asks the responder to write the exact proposed answer
+and retains a digest. A silent single-input turn uses an ordinary written final. If Codex accepts a steer before the responder sees it, that
 plain final can still play. If the responder sees the steer first, it renews its
 proposal before writing the final. When native binding is unavailable, for
 example when several steers already share a Codex turn, the daemon asks

@@ -8,6 +8,7 @@ import { bindWrittenReply, stageWrittenReply, writtenReplyDisclosure } from "../
 import { toMessage } from "../src/server/harness/claude/transcript.ts";
 import { parseCodexMessages } from "../src/server/harness/codex/transcript.ts";
 import { piToMessages } from "../src/server/harness/pi/transcript.ts";
+import type { DirectAnswerPolicy, SpokenReplyKind } from "../src/shared/voice-direct-answers.ts";
 import type { AnnouncementJob } from "../src/server/voice/speech.ts";
 import type { TranscriptMessage } from "../src/shared/types.ts";
 
@@ -249,16 +250,16 @@ async function nativeReplyFixture(agent: "claude" | "pi" | "codex") {
   const append = (record: object) => appendFileSync(path, JSON.stringify(record) + "\n");
   const observed: string[] = [];
   const scan = () => scanWrittenReplies(registry, (_, requestId) => observed.push(requestId));
-  const deliver = (id: string) => {
-    const prompt = withRequestLine("Did the build pass?", id, { explicit: true });
-    createPendingTurn({ noteKey: session.id, id, text: "Did the build pass?", now: 1, operatorTarget: { sessionId: session.id } });
+  const deliver = (id: string, policy: DirectAnswerPolicy | null = "explicit") => {
+    const prompt = withRequestLine("Did the build pass?", id, policy ? { explicit: policy === "explicit" } : null);
+    createPendingTurn({ noteKey: session.id, id, text: "Did the build pass?", now: 1, operatorTarget: { sessionId: session.id, answerPolicy: policy } });
     const turn = claimNextPendingTurn(session.id, 2)!;
     const snapshot = transcript.read.snapshot!(path)!;
     anchorOperatorRequest(id, turn.revision, snapshot.fileId!, snapshot.size, injectionFingerprint(prompt));
     retireDeliveredPendingTurnKey(id, turn.revision, 3, null, session.id, identity);
     return prompt;
   };
-  const stage = (requestId: string, afterAdditionalInput?: true, writtenAnswer?: string) => stageWrittenReply(session.id, identity, { requestId, afterAdditionalInput, writtenAnswer, final: true, kind: "information" }, transcript, session.agentSessionId);
+  const stage = (requestId: string, afterAdditionalInput?: true, writtenAnswer?: string, kind: SpokenReplyKind = "information") => stageWrittenReply(session.id, identity, { requestId, afterAdditionalInput, writtenAnswer, final: true, kind }, transcript, session.agentSessionId);
   return { append, observed, scan, deliver, stage, transcript };
 }
 
@@ -296,6 +297,23 @@ test("a native parent chain survives tool results and restart, while an unrelate
       scan();
       assert.deepEqual(observed, [agent + "-linked"]);
     }
+  }
+});
+
+test("silent single-input Codex replies settle by native turn without drafting their final twice", async () => {
+  const { append, observed, scan, deliver, stage } = await nativeReplyFixture("codex");
+  for (const [policy, kind] of [[null, "information"], ["questions", "work"]] as const) {
+    const id = "silent-" + kind;
+    const prompt = deliver(id, policy);
+    const event = (payload: object) => append({ type: "event_msg", payload: { ...payload, turn_id: id } });
+    event({ type: "task_started" });
+    event({ type: "user_message", message: prompt });
+    assert.deepEqual(stage(id, undefined, undefined, kind), { instruction: "ordinary", receipt: null });
+    assert.deepEqual(stage(id, undefined, "Unneeded proposed prose.", kind), { instruction: "ordinary", receipt: null });
+    event({ type: "item_completed", item: { type: "AgentMessage", id: id + "-final", phase: "final_answer", content: [{ text: "All done." }] } });
+    scan();
+    scan();
+    assert.deepEqual(observed.filter(requestId => requestId === id), [id]);
   }
 });
 

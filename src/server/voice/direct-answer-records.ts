@@ -5,7 +5,7 @@ import type { ReplyEvidencePage } from "../harness/types.ts";
 import type { Registry } from "../registry.ts";
 import { openDb } from "../db.ts";
 import type { TranscriptMessage } from "@shared/types.ts";
-import { directAnswerLine, parseRequestLine, writtenReplyReceipt, type DirectAnswerPolicy, type SpokenReplyKind, type SpokenReplyInput, type SpokenReplyOutcome } from "@shared/voice-direct-answers.ts";
+import { directAnswerEligible, directAnswerLine, parseRequestLine, writtenReplyReceipt, type DirectAnswerPolicy, type SpokenReplyKind, type SpokenReplyInput, type SpokenReplyOutcome } from "@shared/voice-direct-answers.ts";
 
 // A relaunched resident can retain a profile and a voice. Only the original run may settle its request.
 const currentResidentRun = `(resident_run_id IS NULL OR EXISTS (
@@ -38,12 +38,13 @@ export function operatorDeliveryPending(sessionId: string, taskId: string | null
 
 const pendingDelivery = `final_record_id IS NULL AND cancelled_at IS NULL AND ${currentResidentRun}`;
 interface Delivery {
+  answer_policy: DirectAnswerPolicy | null;
   request_id: string; session_id: string; caller_identity: string; receipt: string | null; staged_at: number | null;
   request_record_id: string | null; request_fingerprints: string | null; request_seen: number;
   proposed_final_hash: string | null; legacy_final_hash: string | null; native_turn_id: string | null; native_reply_cursor: string | null;
   scan_file: string | null; scan_offset: number | null;
 }
-const deliveryFields = `request_id, session_id, caller_identity, receipt, staged_at, request_record_id,
+const deliveryFields = `answer_policy, request_id, session_id, caller_identity, receipt, staged_at, request_record_id,
   request_fingerprints, request_seen, proposed_final_hash, legacy_final_hash, native_turn_id, native_reply_cursor, scan_file, scan_offset`;
 
 /** Select final-writing instructions from the grant persisted for this delivery. */
@@ -59,16 +60,16 @@ export function stageWrittenReply(sessionId: string, identity: string, input: Sp
   if (native === "more" || (input.afterAdditionalInput && native)) return { pending: true };
   // Bind the proposed prose while this is still the turn's only input. A later accepted
   // steer can precede the model's next read, so a plain-final grant must survive that race.
-  const singleInput = native === "single-input";
+  const needsProposal = native === "single-input" && directAnswerEligible(delivery.answer_policy, input.kind);
   const digest = input.writtenAnswer?.trim() ? hashProse(input.writtenAnswer.trim()) : null;
-  if (singleInput && !digest && !delivery.proposed_final_hash) return { needsWrittenAnswer: true };
+  if (needsProposal && !digest && !delivery.proposed_final_hash) return { needsWrittenAnswer: true };
   if (delivery.proposed_final_hash && digest && digest !== delivery.proposed_final_hash && !input.afterAdditionalInput) return null;
   const issueReceipt = !native && (!!input.afterAdditionalInput || !delivery.proposed_final_hash);
   const row = d.prepare(`UPDATE operator_request_deliveries SET
     receipt = CASE WHEN staged_at IS NULL OR (receipt IS NULL AND ?) THEN ? ELSE receipt END,
     proposed_final_hash = COALESCE(proposed_final_hash, ?), reply_kind = ?, staged_at = COALESCE(staged_at, ?), scan_file = COALESCE(scan_file, ?)
     WHERE request_id = ? AND ${pendingDelivery} AND (reply_kind IS NULL OR reply_kind = ?) RETURNING receipt, proposed_final_hash`)
-    .get(Number(issueReceipt), native ? null : randomUUID(), singleInput ? digest : null,
+    .get(Number(issueReceipt), native ? null : randomUUID(), needsProposal ? digest : null,
       input.kind, Date.now(), transcript?.read.snapshot?.(transcript.path)?.fileId ?? null, input.requestId, input.kind) as { receipt: string | null; proposed_final_hash: string | null } | undefined;
   if (!row) return null;
   if (input.afterAdditionalInput && !row.receipt) return { pending: true };

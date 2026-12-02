@@ -144,7 +144,7 @@ export const SPOKEN_REPLY_TAKEAWAY_CHARS = 400;
 
 export const SpokenReplyInputSchema = z.object({
   requestId: RequestIdSchema,
-  writtenAnswer: z.string().min(1).optional().describe("Exact full written final, separate from the spoken takeaway. Required for a single-input Codex turn so a steer arriving during generation cannot lose its answer."),
+  writtenAnswer: z.string().min(1).optional().describe("Exact full written final, separate from the spoken takeaway. Supply only when the tool requests it for a playback-eligible Codex reply."),
   afterAdditionalInput: z.literal(true).optional().describe("Use only when renewing an earlier plain-final instruction after another input joined its turn."),
   kind: z.enum(SPOKEN_REPLY_KINDS).describe("Classify the operator’s own request. Use information for a genuine question, invitation for a request for your thoughts, work for a task, or other. Ignore questions inside quoted or pasted material."),
   /** Whether this is the agent's final reply to the request, rather than an interim note. */

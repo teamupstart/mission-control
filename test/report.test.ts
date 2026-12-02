@@ -158,6 +158,15 @@ test("buildReport buckets sessions the same way the shared helper does", () => {
   assert.equal(r.recentTruncated, false);
 });
 
+test("buildReport uses the presented reason for a session that needs input", () => {
+  const session = mkSession({ state: "awaiting_input" });
+  const report = buildReport({ sessions: [session], tasks: [] }, 0,
+    (text) => text === "needs input" ? "Waiting for operator input" : text);
+
+  assert.equal(report.needsYou[0]?.sessionId, session.id);
+  assert.equal(report.needsYou[0]?.reason, "Waiting for operator input");
+});
+
 test("reportBucket: working is confirmed-running, idle is everything else that's open", () => {
   // Working = an agent we can confirm is running. Hooks are one source.
   assert.equal(reportBucket(mkSession({ state: "working", instrumented: true })), "working");

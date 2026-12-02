@@ -423,6 +423,9 @@ its old position after a confirming click. **Copy as
 markdown** yields a paste-able digest (also at `GET /api/report.md`; JSON at `GET
 /api/report`).
 
+Both endpoints read sessions, tasks and Pipeline state directly from the live registry.
+The daemon resolves task references in the activity and reasons included in the report.
+
 The ☰ **Backlog** stage on [the Line](ui.md#the-line-the-pipeline-strip-above-the-fleet) used to
 open this panel and now opens its own [drawer](ui.md#the-stage-drawers) - the queue in plan order,
 which is the narrower thing that button's sentence promises. The drawer's footer escalates

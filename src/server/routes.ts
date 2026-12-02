@@ -4716,19 +4716,19 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!resolved) return c.json({ error: `not a git repository: ${parsed.data.path}` }, 400);
     return c.json(resolved);
   });
-  // The roundup reads only the sessions, tasks and pipeline records it presents.
-  // Both report formats share the dashboard’s task-title formatting for session activity.
-  const reportSnapshot = () => {
+  // Roundup report (/bearings). The registry readers supply just the data the report folds.
+  // Resolve task references in activity and reasons as each report item is built.
+  const roundup = () => {
     const presenter = taskTitlePresenter(registry);
-    return {
-      sessions: registry.sessionList().map((session) => presenter.session(session)),
+    return buildReport({
+      sessions: registry.sessionList(),
       tasks: registry.listTasks(),
-      pipelineCommissions: registry.listPipelineCommissions(),
       pipelineRuns: registry.listPipelineRuns(),
-    };
+      pipelineCommissions: registry.listPipelineCommissions(),
+    }, Date.now(), (text) => presenter.text(text));
   };
-  app.get("/api/report", (c) => c.json(buildReport(reportSnapshot())));
-  app.get("/api/report.md", (c) => c.text(renderReportMarkdown(buildReport(reportSnapshot()))));
+  app.get("/api/report", (c) => c.json(roundup()));
+  app.get("/api/report.md", (c) => c.text(renderReportMarkdown(roundup())));
 
   const backupUnavailable = (c: Context) => c.json({
     error: "service_unavailable" as const,

@@ -853,6 +853,30 @@ test("a recent final-only onset shows the live transcript after the next audio o
   assert.equal(h.published.at(-1)?.transcript, undefined);
 });
 
+for (const [kind, text] of [["empty", ""], ["punctuation-only", "..."]] as const) {
+  test(`a same-onset ${kind} final preserves live words until their original deadline`, t => {
+    const speechDirectory = tempDir("transcript-wordless-");
+    t.after(() => rmSync(speechDirectory, { recursive: true, force: true }));
+    const h = harness({ speechDirectory });
+    t.after(() => h.store.reset());
+    h.store.acceptHello(listenerId, HELLO);
+    const { revision } = h.store.directive();
+    const send = (text: string, final?: true) =>
+      assert.equal(h.store.reportTranscript(listenerId, revision, { phase: "words", onset: 1, text, final }), true);
+    send("hello");
+    h.advance(1000);
+    send(text, true);
+    send("late revision");
+    assert.equal(h.store.state().transcript?.text, "hello");
+    h.advance(3999);
+    assert.equal(h.store.state().transcript?.text, "hello");
+    h.advance(1);
+    assert.equal(h.published.at(-1)?.transcript, undefined);
+    send(text, true);
+    assert.equal(h.store.state().transcript, undefined);
+  });
+}
+
 test("a newer wordless final preserves earlier live transcript text until its deadline", t => {
   const speechDirectory = tempDir("transcript-wordless-");
   t.after(() => rmSync(speechDirectory, { recursive: true, force: true }));

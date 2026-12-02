@@ -3,6 +3,7 @@ import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "./types.ts";
 import { WORKFLOW_RUN_STATUSES } from "./workflow.ts";
 import type { ResidentLoopState } from "./residents.ts";
+import type { PipelineStatusTone } from "./workflow-stage-status.ts";
 
 /**
  * Wire contracts for headless mode (FR-05), spec version 18, sections 2.3, 7.2, 7.5 to 7.8,
@@ -147,6 +148,22 @@ export const HOME_DISPATCH_PENDING_KINDS = [
 export const HomeDispatchSubagentCountsSchema = z.object({ running: Count, finished: Count });
 export type HomeDispatchSubagentCounts = z.infer<typeof HomeDispatchSubagentCountsSchema>;
 
+/**
+ * A workflow stage's tone, the colour vocabulary the dashboard's stage meter draws: `stopped` is a
+ * stage carried from an earlier round, not a failure. Mirrors `PipelineStatusTone`, imported as a
+ * type only so the mod's bundle does not carry the stage fold: `satisfies` fails if a value here is
+ * not a tone, and `HomeDispatchStageTonesComplete` fails if a tone is missing here.
+ */
+export const HOME_DISPATCH_STAGE_TONES = ["passed", "running", "waiting", "stopped", "failed"] as const satisfies readonly PipelineStatusTone[];
+export type HomeDispatchStageTonesComplete = AssertNever<Exclude<PipelineStatusTone, (typeof HOME_DISPATCH_STAGE_TONES)[number]>>;
+
+/** One stage of a workflow run's current round, as the dashboard's stage meter shows it. */
+export const HomeDispatchStageSchema = z.object({
+  name: z.string(),
+  tone: z.enum(HOME_DISPATCH_STAGE_TONES),
+});
+export type HomeDispatchStage = z.infer<typeof HomeDispatchStageSchema>;
+
 export const HomeDispatchInboxItemSchema = z.object({
   taskId: Text,
   title: z.string(),
@@ -178,6 +195,11 @@ export const HomeDispatchInboxItemSchema = z.object({
   canMessage: z.boolean(),
   agent: z.enum(AGENT_TYPES),
   runtime: z.enum(SESSION_RUNTIMES).nullable(),
+  /**
+   * The model the task's live session runs, by its friendly name ("Opus 4.8"), the name the
+   * dashboard's card shows. Absent when no live session has reported one. Optional and additive.
+   */
+  model: z.string().optional(),
   pr: z.object({
     number: Count,
     url: z.string(),
@@ -189,8 +211,18 @@ export const HomeDispatchInboxItemSchema = z.object({
     version: Count,
     status: z.enum(WORKFLOW_RUN_STATUSES),
     phase: z.string().nullable(),
+    /** The repair round, null at round 0. */
     step: Count.nullable(),
+    /** The most repair rounds the run allows, so `step` reads as "round 2 of 3". */
     of: Count.nullable(),
+    /**
+     * The current round's stages in order, with the tones the dashboard's stage meter draws.
+     * Absent when the run has no stage list (an Inspector-only round, or a version with no
+     * stage-shaped graph). Optional and additive.
+     */
+    stages: z.array(HomeDispatchStageSchema).optional(),
+    /** Index into `stages` of the stage the run is on; null when every stage has settled. */
+    stageIndex: Count.nullable().optional(),
     checks: z.array(z.object({
       name: z.string(),
       state: z.enum(["passed", "running", "failed", "pending"]),
@@ -386,6 +418,8 @@ export const HomeDispatchResidentSchema = z.object({
   runRequestedAt: z.number().nullable(),
   contextPercent: z.number().nullable(),
   costUsd: z.number().nullable(),
+  /** The model the resident's live session runs, by its friendly name. Optional and additive. */
+  model: z.string().optional(),
 });
 export type HomeDispatchResident = z.infer<typeof HomeDispatchResidentSchema>;
 

@@ -46,6 +46,7 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["ReviewerFailureClassSchema", "signed-out", "broken"],
   ["HomeDispatchReviewerSchema", reviewer, { ...reviewer, state: "done" }],
   ["HomeDispatchSubagentCountsSchema", { running: 0, finished: 0 }, { running: 1 }],
+  ["HomeDispatchStageSchema", { name: "Review", tone: "running" }, { name: "Review", tone: "blocked" }],
   ["HomeDispatchInboxItemSchema", item, { ...item, state: "asleep" }],
   ["HomeDispatchForemanSchema", { enabled: true, running: false }, { enabled: true }],
   ["HomeDispatchInboxSchema", { items: [item], needsYou: [], counts, slots: { used: 0, ceiling: 2 }, dashboardOnly: 0 }, { items: [] }],

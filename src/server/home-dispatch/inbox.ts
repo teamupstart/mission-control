@@ -12,11 +12,13 @@ import {
 import { inboxStateFor, needsYouOrder, workflowSlug } from "@shared/home-dispatch-inbox.ts";
 import { sessionCallSign } from "@shared/display-name.ts";
 import { canMessage } from "@shared/pane.ts";
+import { sessionModelLabel } from "@shared/model.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
 import { TASK_KINDS, type ReviewItem, type Session, type Task, type TaskKind } from "@shared/types.ts";
-import type { WorkflowRunSummary } from "@shared/workflow.ts";
+import { workflowRunIsOpen, type WorkflowRunSummary } from "@shared/workflow.ts";
+import { workflowStageProgress } from "@shared/workflow-stage-status.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { foremanPresence, getForemanConfig } from "../foreman/config.ts";
 import { getUiConfig } from "../ui-config.ts";
@@ -198,7 +200,19 @@ function blockedReasonOf(run: WorkflowRunSummary): string | null {
   return null;
 }
 
-function runBlock(run: WorkflowRunSummary): NonNullable<HomeDispatchInboxItem["run"]> {
+/**
+ * The run's stages as the dashboard's stage meter draws them, read only for an open run: a finished
+ * run's ladder no longer moves, and each read loads the run's attempts. Absent when the run has no
+ * stage list, or its detail cannot be read.
+ */
+function stagesOf(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSummary): Pick<NonNullable<HomeDispatchInboxItem["run"]>, "stages" | "stageIndex"> {
+  if (!workflowRunIsOpen(run.status)) return {};
+  const found = deps.workflows?.run(run.id);
+  const progress = found?.kind === "found" ? workflowStageProgress(found.detail) : null;
+  return progress ? { stages: progress.stages, stageIndex: progress.current } : {};
+}
+
+function runBlock(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSummary): NonNullable<HomeDispatchInboxItem["run"]> {
   return {
     workflowId: run.workflowId,
     slug: workflowSlug(run.workflowName),
@@ -206,10 +220,11 @@ function runBlock(run: WorkflowRunSummary): NonNullable<HomeDispatchInboxItem["r
     status: run.status,
     phase: run.phase || null,
     step: run.round > 0 ? run.round : null,
-    of: null,
+    of: run.maxRepairRounds,
     checks: runChecksFor(run.id),
     blockedReason: blockedReasonOf(run),
     reviewers: reviewerRowsFor(run.id),
+    ...stagesOf(deps, run),
   };
 }
 
@@ -394,6 +409,7 @@ export function buildInbox(
       : Math.max(0, (task.completedAt ?? now) - started);
     const costUsd = session?.cost?.costUsd ?? undefined;
     const subagents = subagentCountsFor(session);
+    const model = session ? sessionModelLabel(session) : null;
     const pr = prBlock(task, session);
     const shaping = shapingOf(task);
     // Voice's name for the worker, only while voice is on (the dashboard's `spokenNames` rule).
@@ -422,8 +438,9 @@ export function buildInbox(
         : false,
       agent: task.agent,
       runtime: session?.runtime ?? null,
+      ...(model ? { model } : {}),
       ...(pr ? { pr } : {}),
-      ...(run ? { run: runBlock(run) } : {}),
+      ...(run ? { run: runBlock(deps, run) } : {}),
       ...(pending ? { pending: pendingFor(pending, resident !== undefined) } : {}),
       ...(resident ? { resident: { runId: resident.run.id, name: resident.name } } : {}),
       ...(shaping ? { shaping } : {}),

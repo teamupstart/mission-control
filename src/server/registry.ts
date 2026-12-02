@@ -200,6 +200,7 @@ import { listLiveResidentProfiles, listOpenResidentRuns } from "./residents/stor
 // store with it: everything it reads is gathered by `lineSummaryNow` below.
 import type { LineSummary } from "@shared/line.ts";
 import { SEVEN_DAY_MS } from "@shared/cost.ts";
+import { refreshFleetLedger, type FleetLedgerFigures } from "./fleet-ledger-reader.ts";
 import { foldLineSummary, lineSummaryEqual } from "./line-summary.ts";
 import { getBacklogPlan } from "./backlog.ts";
 import { getTaskSourcesConfig } from "./task-sources/config.ts";
@@ -263,11 +264,6 @@ import {
   recordEpisode as dbRecordEpisode,
   resolveEpisode as dbResolveEpisode,
   episodesFor,
-  automationEstimatedCostSince,
-  automationSpendSince,
-  automationTokensSince,
-  fleetEstimatedCostSince,
-  fleetTokensSince,
   firstWorkEpisodePromptAfter,
   prsOpenedSince,
   pruneUsageLedger,
@@ -669,7 +665,7 @@ const QUEUE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
  * rate decay instead of freezing at the last export's value.
  */
 const FLEET_COST_IDLE_INTERVAL_MS = 30 * 1000;
-// How long `fleetLedgerFigures` reuses its ledger aggregates between commits. See there.
+// How long the fleet strip reuses ledger figures between commits.
 const FLEET_LEDGER_CACHE_MS = 15 * 1000;
 /**
  * Floor on how often the Line refolds off the back of a sweep.
@@ -1337,6 +1333,7 @@ export class Registry extends EventEmitter {
    */
   private retroCorrections = new Set<string>();
   private lastQueuePrune = 0;
+  private pruningUsageLedger = false;
   /**
    * The last rate-limit reading either Claude live transport reported.
    *
@@ -1538,7 +1535,7 @@ export class Registry extends EventEmitter {
     };
   }
 
-  snapshot(): {
+  snapshot(now = Date.now(), fleetCost = this.fleetCostNow(now)): {
     sessionTransfers: SessionTransferPage;
     sessions: Session[];
     restoringSessions: RestoringSession[];
@@ -1594,11 +1591,11 @@ export class Registry extends EventEmitter {
       // Computed on demand rather than served from `lastFleetCost`, which is null until
       // the first ingest: a dashboard opened before any export would otherwise show a
       // blank strip over a ledger that already holds a week of estimated usage.
-      fleetCost: this.fleetCostNow(),
+      fleetCost,
       // Folded fresh rather than served from `lastLineSummary`, which is null until the
       // first mutation: the strip is permanent chrome, so a dashboard opened onto a quiet
       // fleet must read "nothing waiting · no sessions open" rather than six blanks.
-      lineSummary: this.lineSummaryNow(),
+      lineSummary: this.lineSummaryNow(now, fleetCost),
       featureFlags: getFeatureFlagsConfig(),
       // Behind its flag, like the routes: with it off nothing reads the stored shapers, and no
       // window is handed them. The view, never raw envelopes.
@@ -3237,10 +3234,11 @@ export class Registry extends EventEmitter {
     }
     // Independently caught again: these are the rows an estimate is summed from, so
     // a throw here must not be able to take the sweep or the other prunes down.
-    try {
-      pruneUsageLedger(now - USAGE_RETENTION_MS);
-    } catch (err) {
-      console.error("[registry] usage ledger prune failed:", err);
+    if (!this.pruningUsageLedger) {
+      this.pruningUsageLedger = true;
+      void pruneUsageLedger(now - USAGE_RETENTION_MS)
+        .catch(err => console.error("[registry] usage ledger prune failed:", err))
+        .finally(() => { this.pruningUsageLedger = false; });
     }
     try {
       pruneUsageSources(now - USAGE_RETENTION_MS);
@@ -3496,10 +3494,7 @@ export class Registry extends EventEmitter {
     // so a session rebuilt after a restart has usage recorded by a previous process and
     // must not read as unpriced until some later hook happens to fire. After that nothing
     // reaches the figure except the ingest, which re-denormalizes through
-    // `syncSessionsForCost` itself - and this is an aggregate over every ledger row for
-    // the key, on the ~1.5s sweep, on the synchronous handle that also serves hook ingest
-    // and SSE. That is the cost `FLEET_COST_IDLE_INTERVAL_MS` throttles its own two SUMs
-    // to 30s to avoid.
+    // `syncSessionsForCost` after a durable write.
     base.cost =
       prev && noteKeyFor(prev) === noteKeyFor(base) ? prev.cost : sessionCostFor(noteKeyFor(base));
     base.queue = this.queueSummaryFor(base);
@@ -7076,12 +7071,7 @@ export class Registry extends EventEmitter {
     // re-resolve the cost the same way `applyHook` re-resolves note/goal/queue - otherwise
     // a session picks up its already-ledgered estimate only on the next unrelated change.
     //
-    // On a ROTATION only, though, and that is the whole of the condition below. This runs
-    // on every terminal render, and `sessionCostFor` aggregates every ledger row for the
-    // key on the same synchronous handle that serves hook ingest and SSE - the very cost
-    // `FLEET_COST_IDLE_INTERVAL_MS` throttles the idle recompute to 30s to avoid. Nothing
-    // else here can move the figure: the ledger's own writer re-denormalizes through
-    // `syncSessionsForCost` the moment it changes.
+    // Ingest already refreshes the current key through `syncSessionsForCost`.
     const key = noteKeyFor(next);
     if (key !== noteKeyFor(s)) {
       next.cost = sessionCostFor(key);
@@ -7307,7 +7297,7 @@ export class Registry extends EventEmitter {
         now,
       });
     }
-    this.applyDurableUsage(noteKey);
+    if (models.length > 0) this.applyDurableUsage(noteKey);
   }
 
   /** Which live session currently holds this note key, for the ledger's provenance column. */
@@ -7353,49 +7343,103 @@ export class Registry extends EventEmitter {
   /**
    * The ledger-derived fleet figures, cached briefly.
    *
-   * Eight aggregate queries over `usage_ledger`, read by every `snapshot()` (twice: the strip
-   * and the Line) and by every Line fold, which every store mutation schedules. Recomputed on
-   * every read they kept the event loop in synchronous SQLite. They only change when usage is
-   * committed (`recomputeFleetCost` passes `fresh`) or as time moves the windows, which the
-   * short age bound and the local-day key cover.
+   * The strip and the Line share the same time-bucket totals. A usage commit
+   * requests a refresh for both. The short cache also expires when midnight
+   * changes the reporting day or elapsed time moves the rolling hour.
    */
   private fleetLedgerCache: {
     at: number;
     dayStart: number;
-    figures: Pick<FleetCost, "estimatedCostToday" | "estimatedBurnPerHour" | "tokensToday" | "prsToday" | "automation">;
+    figures: FleetLedgerFigures;
   } | null = null;
 
-  private fleetLedgerFigures(now: number, fresh: boolean): NonNullable<Registry["fleetLedgerCache"]>["figures"] {
+  private fleetRead: { at: number; done: Promise<void> } | null = null;
+  private fleetRefreshQueued = false;
+
+  private refreshFleetFigures(now: number, fresh: boolean): void {
+    if (this.fleetRead) {
+      // One follow-up covers every commit that arrives during the WAL read.
+      const age = now - this.fleetRead.at;
+      if (fresh || age < 0 || age >= FLEET_LEDGER_CACHE_MS || startOfLocalDay(now) !== startOfLocalDay(this.fleetRead.at)) {
+        this.fleetRefreshQueued = true;
+      }
+      return;
+    }
     const dayStart = startOfLocalDay(now);
     const cached = this.fleetLedgerCache;
-    if (!fresh && cached && cached.dayStart === dayStart && now - cached.at >= 0 && now - cached.at < FLEET_LEDGER_CACHE_MS) {
-      return cached.figures;
+    if (!fresh && cached && cached.dayStart === dayStart && now - cached.at >= 0 && now - cached.at < FLEET_LEDGER_CACHE_MS) return;
+    const result = refreshFleetLedger(openDb(), dayStart, now - 3_600_000);
+    if (!(result instanceof Promise)) {
+      this.fleetLedgerCache = { at: now, dayStart, figures: result };
+      return;
     }
-    const figures = {
-      estimatedCostToday: fleetEstimatedCostSince(dayStart),
-      estimatedBurnPerHour: fleetEstimatedCostSince(now - 3_600_000),
-      tokensToday: fleetTokensSince(dayStart),
-      // The one figure here that is not the ledger's. Cheap - a COUNT over an adoption
-      // table that gains single-digit rows a day - and it shares the local-midnight
-      // boundary with the estimate, which is what makes dividing one by the other mean
-      // anything.
-      prsToday: prsOpenedSince(dayStart),
-      // The app's own spend, on the same local-midnight boundary as everything above so the
-      // two lines are comparable, and kept out of every figure above so they are distinct.
-      automation: {
-        estimatedCostToday: automationEstimatedCostSince(dayStart),
-        tokensToday: automationTokensSince(dayStart),
-        roles: automationSpendSince(dayStart),
-      },
-    };
-    this.fleetLedgerCache = { at: now, dayStart, figures };
-    return figures;
+    const done = result.then(figures => {
+      const finishedAt = Date.now();
+      if (startOfLocalDay(finishedAt) !== dayStart) {
+        // The daily windows expired during the WAL read. Refresh even when
+        // no usage arrived and the dashboard stayed connected overnight.
+        this.fleetRefreshQueued = true;
+        return;
+      }
+      this.fleetLedgerCache = { at: now, dayStart, figures };
+      this.publishFleetCost(this.composeFleetCost(figures, finishedAt, now));
+    }, error => {
+      // A commit invalidated the last successful read. The next connection
+      // must retry even if those earlier figures are still inside the cache TTL.
+      this.fleetLedgerCache = null;
+      throw error;
+    }).finally(() => {
+      this.fleetRead = null;
+      if (this.fleetRefreshQueued) {
+        this.fleetRefreshQueued = false;
+        this.recomputeFleetCost();
+      }
+    });
+    // Periodic updates run detached. A connecting stream also awaits this
+    // promise, so a failed read cannot be delivered as a fresh snapshot.
+    this.fleetRead = { at: now, done };
+    void done.catch(error => console.error("[fleet-cost] ledger read failed", error));
   }
 
-  /** The fleet figures as of now: ledger figures from `fleetLedgerFigures`, the rest fresh. */
-  private fleetCostNow(now = Date.now(), fresh = false): FleetCost {
+  /** Wait for a view that includes the commits already requested when this stream connected. */
+  async snapshotForStream(onCaptured?: () => void) {
+    let now = Date.now();
+    for (;;) {
+      this.refreshFleetFigures(now, false);
+      const followUp = this.fleetRefreshQueued;
+      try {
+        if (this.fleetRead) await this.fleetRead.done;
+        if (followUp && this.fleetRead) await this.fleetRead.done;
+      } catch {
+        // Keep sessions and Settings available. Publish the next successful
+        // refresh even when it matches the last value sent to older clients.
+        this.lastFleetCost = null;
+        this.lastFleetCostAt = 0;
+        const snapshot = this.snapshot(Date.now(), null);
+        onCaptured?.();
+        return snapshot;
+      }
+      // A worker can span local midnight. Use the same reporting time for the
+      // day check, the fleet strip and the Line in the first frame.
+      now = Date.now();
+      if (this.fleetLedgerCache?.dayStart === startOfLocalDay(now)) {
+        const snapshot = this.snapshot(now);
+        onCaptured?.();
+        return snapshot;
+      }
+    }
+  }
+
+  private fleetCostNow(now = Date.now()): FleetCost | null {
+    this.refreshFleetFigures(now, false);
+    const cached = this.fleetLedgerCache;
+    if (!cached || cached.dayStart !== startOfLocalDay(now)) return null;
+    return this.composeFleetCost(cached.figures, now, this.fleetRead ? cached.at : now);
+  }
+
+  private composeFleetCost(figures: FleetLedgerFigures, now: number, updatedAt = now): FleetCost {
     return {
-      ...this.fleetLedgerFigures(now, fresh),
+      ...figures,
       // Expired at READ, not on a timer: nothing then depends on a tick having fired,
       // and a snapshot served between recomputes is as honest as an emitted one.
       rateLimits: unexpiredRateLimits(this.latestRateLimits, now),
@@ -7403,7 +7447,7 @@ export class Registry extends EventEmitter {
       rateLimitSources: [...this.latestRateLimitSources.values()]
         .map((source) => ({ ...source, windows: source.windows.filter((w) => w.resetsAt * 1000 > now) }))
         .filter((source) => source.windows.length > 0),
-      updatedAt: now,
+      updatedAt,
     };
   }
 
@@ -7417,8 +7461,12 @@ export class Registry extends EventEmitter {
    * reading's on every terminal render of every session, which is far worse.
    */
   private recomputeFleetCost(now = Date.now(), freshLedger = true): void {
-    const fleet = this.fleetCostNow(now, freshLedger);
+    this.refreshFleetFigures(now, freshLedger);
     this.lastFleetCostAt = now;
+    if (!this.fleetRead && this.fleetLedgerCache) this.publishFleetCost(this.composeFleetCost(this.fleetLedgerCache.figures, now));
+  }
+
+  private publishFleetCost(fleet: FleetCost): void {
     const same =
       this.lastFleetCost != null &&
       this.lastFleetCost.estimatedCostToday === fleet.estimatedCostToday &&
@@ -7452,7 +7500,7 @@ export class Registry extends EventEmitter {
    * (`settings-status.ts` reads the same sweeper; `readyBacklog` takes the same plan), so
    * the strip cannot disagree with the settings dot or the board's "next up" marker.
    */
-  lineSummaryNow(now = Date.now()): LineSummary {
+  lineSummaryNow(now = Date.now(), fleetCost = this.fleetCostNow(now)): LineSummary {
     const sources = getTaskSourcesConfig().sources;
     const status = new Map(taskSourceStatuses(sources).map((s) => [s.sourceId, s]));
     return foldLineSummary({
@@ -7466,14 +7514,14 @@ export class Registry extends EventEmitter {
       ensembles: [...this.ensembles.values()],
       pipelineCommissions: [...this.pipelineCommissions.values()],
       pipelineRuns: [...this.pipelineRuns.values()],
-      // The same `COUNT` over the adoption ledger `prsToday` uses, on a seven-day cutoff.
+      // The same adoption buckets as `prsToday`, on a rolling seven-day cutoff.
       // A week rather than a day because "shipped" is the one stage whose emptiness on a
       // Monday morning would say nothing true about a fleet that shipped four things on
       // Friday.
       prsThisWeek: prsOpenedSince(now - SEVEN_DAY_MS),
       // Consumed exactly as the strip consumes it and never recomputed: `fleetCostNow` is
       // already the one answer to what today cost.
-      cost: this.fleetCostNow(now),
+      cost: fleetCost,
     });
   }
 

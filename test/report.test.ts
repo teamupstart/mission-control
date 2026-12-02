@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { buildReport, renderReportMarkdown } from "../src/server/report.ts";
 import { reportBucket } from "../src/shared/session.ts";
 import type { PipelineCommission } from "../src/shared/pipeline.ts";
-import type { Session, SessionState, Task, TaskSummary } from "../src/shared/types.ts";
+import type { MissionReport, Session, SessionState, Task, TaskSummary } from "../src/shared/types.ts";
 
 function mkSession(over: Partial<Session> = {}): Session {
   return {
@@ -316,4 +316,45 @@ test("report: a sessionless task its Pipeline run owns is listed apart from the 
   const text = renderReportMarkdown(buildReport({ tasks, sessions: [] }));
   assert.match(text, /Lost tasks \(1\)\n- "Lost binding"/);
   assert.match(text, /Pipeline runs without sessions \(1\)\n- "Provider run" \(pipeline\) - running; its Pipeline run still owns it/);
+});
+
+test("both report routes preserve titled activity, lost tasks and sessionless pipeline runs without building a dashboard snapshot", async t => {
+  const { Registry } = await import("../src/server/registry.ts");
+  const { buildApp } = await import("../src/server/routes.ts");
+  const { TaskManager } = await import("../src/server/tasks.ts");
+  const { QueueManager } = await import("../src/server/queue.ts");
+  const { ReviewManager } = await import("../src/server/reviews.ts");
+  const registry = new Registry();
+  const task = mkTask({ id: "86e824f0-2652-4958-8ac8-b78651743347", title: "Measure daemon latency" });
+  registry.upsertTask(task);
+  registry.upsertTask(mkTask({ id: "lost", title: "Restore the missing session", status: "running", dispatchedAt: 1 }));
+  const link = { provider: "ai-conductor" as const, repoRoot: "/repo/successor", slug: "verify-storage" };
+  registry.upsertTask(mkTask({ id: "owned", title: "Verify storage", kind: "pipeline", status: "running",
+    dispatchedAt: 2, repoRoot: "/repo/demo", pipelineRun: link }));
+  // A linked run from a different repository contributes a commission attention
+  // item. Dropping either the commissions or the runs would hide that item.
+  registry.upsertPipelineCommission(pipelineCommission({ taskId: "owned", linkedRun: link }));
+  registry.upsertPipelineRun({ ...link, worktree: "/repo/wt", tier: "L", track: "technical",
+    steps: [{ name: "build", state: "in_progress" }], lastStep: "build", halt: null, group: "building", prUrl: null, costTokens: null, updatedAt: 1 });
+  t.mock.method(registry, "sessionList", () => [mkSession({ state: "working", activity: "Reviewing " + task.id })]);
+  const full = t.mock.method(registry, "snapshot", () => assert.fail("report built the full dashboard snapshot"));
+  const app = buildApp({ registry, tasks: new TaskManager(registry), queues: new QueueManager(registry), reviews: new ReviewManager(registry) });
+  const request = (path: string) => app.request(path, { headers: { host: "127.0.0.1" } });
+  const json = await request("/api/report");
+  const md = await request("/api/report.md");
+  assert.equal(json.status, 200);
+  assert.equal(md.status, 200);
+  const report: MissionReport = await json.json();
+  assert.equal(report.working[0]?.activity, 'Reviewing "Measure daemon latency"');
+  assert.deepEqual(report.sessionless.map(t => [t.title, t.pipelineRun]), [
+    ["Restore the missing session", null], ["Verify storage", link],
+  ]);
+  assert.equal(report.needsYou[0]?.sessionId, "pipeline:commission-1");
+  assert.match(report.needsYou[0]!.reason, /Pipeline successor drift/);
+  const markdown = await md.text();
+  assert.match(markdown, /Reviewing "Measure daemon latency"/);
+  assert.match(markdown, /Lost tasks \(1\)\n- "Restore the missing session"/);
+  assert.match(markdown, /Pipeline runs without sessions \(1\)\n- "Verify storage"/);
+  assert.match(markdown, /Needs you \(1\)\n- "Verify storage" \(pipeline\) - Pipeline successor drift/);
+  assert.equal(full.mock.callCount(), 0);
 });

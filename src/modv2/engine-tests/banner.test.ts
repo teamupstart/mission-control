@@ -79,12 +79,13 @@ test("a healthy daemon: the dashboard's counts, the daemon's address as a link, 
 
   for (const surface of ["terminal", "desktop"] as const) {
     const ui = await $.ui.mount(banner(surface));
-    expect(await ui.find({ type: "Text", text: /^Daemon $/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /^Daemon$/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /^Health$/ })).toBeDefined();
     if (surface === "terminal") {
       expect((await ui.find({ type: "Link" }))?.props.href).toBe(DAEMON);
     } else {
-      // A remote surface links only `https:`, so the desktop app draws the loopback address as text.
-      expect(await ui.find({ type: "Text", text: new RegExp(DAEMON.replaceAll(".", "\\.")) })).toBeDefined();
+      // A remote surface links only `https:`, so the desktop app draws the loopback link as its label.
+      expect(await ui.find({ type: "Text", text: /Open app/ })).toBeDefined();
     }
     expect(await ui.find({ type: "Text", text: /^Foreman$/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /1 needs you/ })).toBeDefined();
@@ -129,7 +130,7 @@ test("the card fits a six-row band, and the banner is drawn bare in a shorter on
 
   for (const maxRows of [6, 5, 3]) {
     const ui = await $.ui.mount(banner("terminal", maxRows));
-    expect(await ui.find({ type: "Text", text: /^Daemon $/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /^Daemon$/ })).toBeDefined();
     await ui.unmount();
   }
 });

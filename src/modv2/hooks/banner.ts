@@ -1,4 +1,4 @@
-import type { BoxProps, Color, ElementConstructor, LinkProps, RenderElement, TextProps } from "claude-code";
+import type { BoxProps, ClientProps, Color, ElementConstructor, LinkProps, RenderElement, TextProps } from "claude-code";
 import { TASK_KIND_INFO } from "@shared/task.ts";
 import { type CountedKind, type DaemonHealth, type ForemanState, type KindCounts, type MissionStatus } from "./status.ts";
 
@@ -9,7 +9,7 @@ import { type CountedKind, type DaemonHealth, type ForemanState, type KindCounts
  *   │ ▀▀ Mission Control                                    3 running · 1 needs you │
  *   │                                                                                │
  *   │ ■ ship 2   ■ scout 2   ■ plan 0   ■ bugfix 0   ■ backlog 2   ◆ residents 2    │
- *   │ ●  Daemon http://127.0.0.1:7317  ·  ● Foreman                                  │
+ *   │ Health  ● Daemon  ● Foreman  Open app ↗                                          │
  *   ╰──────────────────────────────────────────────────────────────────────────────╯
  *
  * Who it is with the two counts that want a glance beside it, the open work by kind (the backlog
@@ -18,7 +18,10 @@ import { type CountedKind, type DaemonHealth, type ForemanState, type KindCounts
  * residents' purple diamond are the exceptions.
  * The logo is the dashboard's mark (src/web/public/favicon.svg) in two half-block cells: each `▀`
  * draws its top tile in its color and its bottom tile in its background. It is the brand, so it
- * never changes; the daemon's health has its own dot and border.
+ * never changes; the daemon's health has its own dot and border. The third row labels itself
+ * Health: a dot for the daemon and one for Foreman, which breathes while the service is well and
+ * is still otherwise, then the link that opens the dashboard. While the daemon is not well the row
+ * names its address and the reason instead, and Foreman and the link are left out.
  *
  * The border is the theme's quiet gray while all is well and turns amber or red when it is not.
  *
@@ -105,6 +108,8 @@ export interface BannerModel {
   daemon: DaemonLine;
   /** Absent while the daemon is not healthy, or from a daemon too old to say. */
   foreman: ForemanBadge | null;
+  /** Where the dashboard opens, present only while the daemon is healthy: the one state it surely answers. */
+  open: { url: string } | null;
   frame: Frame;
   borderColor: Color;
 }
@@ -162,8 +167,8 @@ const rowLook = (kind: RowKind): RowLook =>
   ROW_LOOK_OVERRIDES[kind] ?? { label: TASK_KIND_INFO[kind as CountedKind].label, mark: "■", color: TASK_KIND_INFO[kind as CountedKind].accent };
 
 const TITLE = "Mission Control";
-/** The logo's two cells, and the dot under them. */
-const GUTTER = 2;
+/** Cells between the label, each service and the link on the third row. */
+const DAEMON_GAP = 2;
 /** The least space kept between the title and the totals. */
 const TITLE_GAP = 2;
 /** What the totals draw between entries, full and compact. */
@@ -220,7 +225,8 @@ function daemonLine(status: MissionStatus, compact: boolean): DaemonLine {
     compact ? { before: "", url, isLink, after: after === "" ? "" : ` · ${after}` } : { before, url, isLink, after: after === "" ? "" : ` ${after}` };
   switch (status.health) {
     case "healthy":
-      return line("Daemon ", true, "");
+      // The address is the "Open app" link beside it, so it is not written out while all is well.
+      return { before: "Daemon", url: "", isLink: false, after: "" };
     case "degraded":
       return status.degradedBy === "token" ? line("Daemon ", true, compact ? "token refused" : "refused the token") : line("Daemon ", true, compact ? "errors" : "is answering with errors");
     case "unreachable":
@@ -246,6 +252,7 @@ export function bannerModel(status: MissionStatus, columns: number, maxRows: num
     healthColor: HEALTH_COLOR[health],
     daemon: daemonLine(status, columns < COMPACT_DAEMON_BELOW),
     foreman: health === "healthy" && status.foreman ? FOREMAN[status.foreman] : null,
+    open: health === "healthy" && status.daemonUrl !== "" ? { url: status.daemonUrl } : null,
     frame,
     borderColor: BORDER[health],
   };
@@ -256,12 +263,11 @@ export interface BannerElements {
   Text: ElementConstructor<TextProps>;
   /** Absent on a surface without links: the daemon's address is then plain text. */
   Link?: ElementConstructor<LinkProps>;
+  /** Absent on a surface without surface modules: a green dot is then drawn still. */
+  Client?: ElementConstructor<ClientProps>;
 }
 
-/**
- * The dot before the daemon, still like Foreman's: its color says how the daemon is, and a ring
- * says it has not answered yet.
- */
+/** The dot before the daemon: its color says how the daemon is, and a ring says it has not answered yet. */
 export const STILL_DOT: Record<BannerHealth, string> = {
   healthy: "●",
   degraded: "●",
@@ -269,8 +275,14 @@ export const STILL_DOT: Record<BannerHealth, string> = {
   connecting: "○",
 };
 
-function daemonDot(els: BannerElements, health: BannerHealth): RenderElement {
-  return els.Text({ color: HEALTH_COLOR[health], children: STILL_DOT[health] });
+/**
+ * A service's dot. A well one, green, breathes where the surface can run a module; every other
+ * state is still, so only the healthy dots move and a problem reads as a color, not an animation.
+ */
+function dot(els: BannerElements, key: string, color: string, glyph: string, breathes: boolean): RenderElement {
+  // The engine reads `module` off this source as a literal, relative to the bundled hooks module.
+  if (breathes && els.Client) return els.Client({ key, module: "./pulse-dot.js", props: {} });
+  return els.Text({ color, children: glyph });
 }
 
 function totalsCells(els: BannerElements, totals: Totals): RenderElement[] {
@@ -308,26 +320,49 @@ function workCells(els: BannerElements, work: WorkRow): RenderElement {
   });
 }
 
+/** The third row's label, so the dots read as the state of the services rather than decoration. */
+export const HEALTH_LABEL = "Health";
+/** The link that opens the dashboard in the browser, after the services. */
+export const OPEN_LABEL = "Open app ↗";
+
 function daemonRow(model: BannerModel, els: BannerElements): RenderElement[] {
   const { before, url, isLink, after } = model.daemon;
   const address = isLink && els.Link ? els.Link({ href: url, label: url }) : els.Text({ dimColor: true, children: url });
   const parts: RenderElement[] = [
+    els.Text({ dimColor: true, children: HEALTH_LABEL }),
     els.Box({
       key: "daemon-line",
       flexDirection: "row",
       flexShrink: 1,
+      gap: 1,
       children: [
-        ...(before ? [els.Text({ dimColor: true, children: before })] : []),
-        ...(url ? [address] : []),
-        ...(after ? [els.Text({ dimColor: true, wrap: "truncate-end", children: after })] : []),
+        dot(els, "daemon-dot", model.healthColor, STILL_DOT[model.health], model.health === "healthy"),
+        els.Box({
+          key: "daemon-text",
+          flexDirection: "row",
+          flexShrink: 1,
+          children: [
+            ...(before ? [els.Text({ dimColor: true, children: before })] : []),
+            ...(url ? [address] : []),
+            ...(after ? [els.Text({ dimColor: true, wrap: "truncate-end", children: after })] : []),
+          ],
+        }),
       ],
     }),
   ];
   if (model.foreman) {
+    const { color, word } = model.foreman;
     parts.push(
-      els.Text({ dimColor: true, children: " · " }),
-      els.Text({ children: [els.Text({ color: model.foreman.color, children: "● " }), els.Text({ dimColor: model.foreman.word === FOREMAN.off.word, children: model.foreman.word })] }),
+      els.Box({
+        key: "foreman",
+        flexDirection: "row",
+        gap: 1,
+        children: [dot(els, "foreman-dot", color, "●", word === FOREMAN.running.word), els.Text({ dimColor: word === FOREMAN.off.word, children: word })],
+      }),
     );
+  }
+  if (model.open) {
+    parts.push(els.Link ? els.Link({ href: model.open.url, label: OPEN_LABEL }) : els.Text({ dimColor: true, children: model.open.url }));
   }
   return parts;
 }
@@ -348,13 +383,7 @@ function rows(model: BannerModel, els: BannerElements, spaced: boolean): RenderE
     }),
     // The one blank row sets the title apart from the rows below it, which read together.
     els.Box({ key: "work", flexDirection: "row", ...(spaced ? { marginTop: 1 } : {}), children: [workCells(els, model.work)] }),
-    els.Box({
-      key: "daemon",
-      flexDirection: "row",
-      gap: 1,
-      // The dot sits in the gutter, under the logo.
-      children: [els.Box({ key: "dot", width: GUTTER, children: [daemonDot(els, model.health)] }), ...daemonRow(model, els)],
-    }),
+    els.Box({ key: "daemon", flexDirection: "row", gap: DAEMON_GAP, children: daemonRow(model, els) }),
   ];
 }
 

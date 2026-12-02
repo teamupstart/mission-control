@@ -222,6 +222,7 @@ export function register(on: On, options: PluginOptions): void {
       Box: els.Box,
       Text: els.Text,
       Link: "Link" in els ? els.Link : undefined,
+      Client: "Client" in els ? els.Client : undefined,
     });
   });
 

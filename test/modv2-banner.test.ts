@@ -5,6 +5,8 @@ import {
   BRAND,
   COMPACT_DAEMON_BELOW,
   LOGO,
+  HEALTH_LABEL,
+  OPEN_LABEL,
   ROWS_CARD,
   bannerModel,
   bannerTree,
@@ -99,8 +101,8 @@ test("a healthy daemon: the totals, the kinds, its address as a link, and Forema
   assert.deepEqual(model.totals?.stats.map((s) => [s.label, s.count]), [["running", 2], ["needs you", 1]]);
   assert.deepEqual(kindsOf(model), [["ship", 2], ["scout", 2], ["plan", 0], ["bugfix", 0], ["backlog", 2], ["residents", 0]]);
   assert.equal(model.healthColor, BRAND.green);
-  assert.equal(sentence(model), "Daemon http://127.0.0.1:7317");
-  assert.equal(model.daemon.isLink, true);
+  assert.equal(sentence(model), "Daemon");
+  assert.deepEqual(model.open, { url: DAEMON });
   assert.deepEqual(model.foreman, { word: "Foreman", color: BRAND.green });
 });
 
@@ -126,6 +128,7 @@ test("each unhealthy state has its own color, border and sentence, and no counts
     assert.equal(model.totals, null, word);
     assert.equal(kindsOf(model), word === "Connecting" ? "loading counts" : "counts unavailable");
     assert.equal(model.foreman, null, word);
+    assert.equal(model.open, null, word);
   }
 });
 
@@ -165,7 +168,6 @@ test("each kind is a square in its dashboard accent, the backlog a gray one, and
 
 test("a narrower terminal drops the sentence around the address before it drops the words of the totals", () => {
   const mid = bannerModel(healthy(2, 1, 2), COMPACT_DAEMON_BELOW - 1, TALL)!;
-  assert.equal(sentence(mid), "http://127.0.0.1:7317");
   assert.equal(mid.totals?.compact, false);
   assert.equal(sentence(bannerModel(unwell("unreachable"), COMPACT_DAEMON_BELOW - 1, TALL)!), "http://127.0.0.1:7317 · retrying");
 });
@@ -199,7 +201,7 @@ function fakeElements(withLink: boolean): BannerElements {
   return {
     Box: el("Box"),
     Text: el("Text"),
-    ...(withLink ? { Link: el("Link") } : {}),
+    ...(withLink ? { Link: el("Link"), Client: el("Client") } : {}),
   };
 }
 
@@ -249,21 +251,34 @@ test("a kind with no open work is drawn dim, and one with work in its color with
   assert.ok(find(tree, "Text").some((t) => t.props.children === "3" && t.props.bold === true));
 });
 
-test("the title is plain text and the daemon's address is the link", () => {
+test("the title is plain text and the dashboard's address is the Open app link", () => {
   const tree = bannerTree(bannerModel(healthy(1, 1, 1), WIDE, TALL)!, fakeElements(true));
   const links = find(tree, "Link");
-  assert.deepEqual(links.map((l) => l.props.href), [DAEMON]);
+  assert.deepEqual(links.map((l) => [l.props.href, l.props.label]), [[DAEMON, OPEN_LABEL]]);
   assert.ok(find(tree, "Text").some((t) => t.props.children === "Mission Control" && t.props.bold === true));
 });
 
-test("the daemon dot is a still dot in the daemon's color, like Foreman's", () => {
-  const tree = bannerTree(bannerModel(healthy(1, 1, 1), WIDE, TALL)!, fakeElements(true));
-  assert.equal(find(tree, "Client").length, 0);
-  const dots = find(tree, "Text").filter((t) => t.props.children === "●" || t.props.children === "● ");
-  assert.deepEqual(dots.map((d) => d.props.color), [BRAND.green, BRAND.green]);
+test("the third row is labelled Health, then the daemon, Foreman and the link, in that order", () => {
+  const [, , row] = (bannerTree(bannerModel(healthy(1, 1, 1), WIDE, TALL)!, fakeElements(true)) as unknown as Node).props.children as Node[];
+  const [label, ...rest] = row!.props.children as Node[];
+  assert.equal(label!.props.children, HEALTH_LABEL);
+  assert.deepEqual(rest.map((n) => n.props.key ?? n.props.href), ["daemon-line", "foreman", DAEMON]);
 });
 
-test("without links the address is plain text", () => {
+test("a well daemon and a running Foreman breathe, and every other state is a still dot", () => {
+  const dots = (status: MissionStatus) => {
+    const tree = bannerTree(bannerModel(status, WIDE, TALL)!, fakeElements(true));
+    return find(tree, "Client").map((c) => [c.props.key, c.props.module]);
+  };
+  assert.deepEqual(dots(healthy(1, 1, 1)), [["daemon-dot", "./pulse-dot.js"], ["foreman-dot", "./pulse-dot.js"]]);
+  assert.deepEqual(dots(healthy(1, 1, 1, "stopped")), [["daemon-dot", "./pulse-dot.js"]]);
+  assert.deepEqual(dots(unwell("degraded", "error")), []);
+});
+
+test("without surface modules or links the dots are drawn still and the address is plain text", () => {
   const tree = bannerTree(bannerModel(healthy(1, 1, 1), WIDE, TALL)!, fakeElements(false));
-  assert.ok(find(tree, "Text").some((t) => t.props.children === DAEMON));
+  assert.equal(find(tree, "Client").length, 0);
+  const texts = find(tree, "Text").map((t) => t.props);
+  assert.equal(texts.filter((p) => p.children === "●" && p.color === BRAND.green).length, 2);
+  assert.ok(texts.some((p) => p.children === DAEMON));
 });

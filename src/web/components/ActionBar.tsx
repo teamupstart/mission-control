@@ -525,7 +525,7 @@ export function ActionBar({
             onFocus={composerActivity.onFocus}
             onBlur={composerActivity.onBlur}
             onChange={(e) => {
-              writeDraft(session.id, "send", e.currentTarget.value, inputCommandDraft(readDraftPaste(session.id, "send"), e.currentTarget, e.nativeEvent));
+              writeDraft(session.id, "send", e.currentTarget.value, inputCommandDraft(readDraftPaste(session.id, "send"), e.currentTarget, e.nativeEvent) ?? null);
               composerActivity.onInput();
             }}
             onKeyDown={(e) => {

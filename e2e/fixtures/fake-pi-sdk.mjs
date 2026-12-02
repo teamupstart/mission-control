@@ -232,9 +232,13 @@ class FakeSession {
   }
 
   async answerProbe(text) {
+    const generation = this.turns;
     const { probeFinal } = await import("./spoken-reply-probe.mjs");
-    try { this.probeReply = await probeFinal(text, this.probeBridge.connect); }
-    catch (error) { this.probeReply = "Probe failed: " + error.message; }
+    let reply;
+    try { reply = await probeFinal(text, this.probeBridge.connect); }
+    catch (error) { reply = "Probe failed: " + error.message; }
+    if (generation !== this.turns || !this.streaming) return;
+    this.probeReply = reply;
     this.settleWith(text);
   }
 

@@ -179,7 +179,7 @@ function decodeClaudeRecord(o: unknown): ClaudeRecord | null {
   const final = rec.type === "assistant" && role === "assistant" && typeof rec.uuid === "string" && !!rec.uuid
     && !rec.parent_tool_use_id && m.stop_reason === "end_turn" && !!text && !tools.length && !advisor;
   return { ...claudeIdentity(rec, role, text), role, text, tools, parentId, final, advisor,
-    toolResult: role === "user" && !text && hasToolResult };
+    toolResult: role === "user" && hasToolResult && !conversationText(text) };
 }
 
 function claudeIdentity(rec: Record<string, unknown>, role: string, text: string) {

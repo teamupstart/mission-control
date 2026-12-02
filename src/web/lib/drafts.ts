@@ -55,8 +55,8 @@ export function readDraftPaste(sessionId: string, kind: DraftKind): CommandDraft
  * Remember the text and one-send choice. A checked box can precede the first
  * keystroke. When both are empty there is nothing to restore.
  */
-export function writeDraft(sessionId: string, kind: DraftKind, text: string, paste = editCommandDraft(readDraftPaste(sessionId, kind), text), checked = draftAnswerChecked(sessionId, kind)): void {
-  if (text || checked) drafts.set(keyOf(sessionId, kind), { text, paste, checked });
+export function writeDraft(sessionId: string, kind: DraftKind, text: string, paste: CommandDraft | null | undefined = editCommandDraft(readDraftPaste(sessionId, kind), text), checked = draftAnswerChecked(sessionId, kind)): void {
+  if (text || checked) drafts.set(keyOf(sessionId, kind), { text, paste: paste ?? undefined, checked });
   else drafts.delete(keyOf(sessionId, kind));
 }
 

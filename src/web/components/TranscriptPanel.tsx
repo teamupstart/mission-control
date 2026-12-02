@@ -27,7 +27,7 @@ import { liveActivity } from "@shared/session.ts";
 import { pipelineRunHash } from "../workflows/useWorkflowRoute.ts";
 import { api, fetchSubagentLaunch, fetchTranscriptBefore } from "../lib/api.ts";
 import { composerAnswerCommand, inputCommandDraft, pastedCommandDraft, recalledCommandDraft, type CommandDraft } from "../lib/answer-command-draft.ts";
-import { clearDraft, readDraft, readDraftPaste, writeDraft } from "../lib/drafts.ts";
+import { clearDraft, draftAnswerChecked, readDraft, readDraftPaste, writeDraft } from "../lib/drafts.ts";
 import { useComposerActivity } from "../lib/composer-activity.ts";
 import { composerEditorRequested, composerKeysHint } from "../lib/composer-editor.ts";
 import { chordFromEvent, formatChord, useKeybindings } from "../lib/keybindings.ts";
@@ -654,7 +654,7 @@ export function TranscriptPanel({
   const voiceEnabled = useFeatureFlag("voice");
   const { visible: showAnswerControl, unavailable } = useAnswerAvailability(sessionId, canSend);
   const [answerFor, setAnswerFor] = useState<string | null>(null);
-  useEffect(() => { setAnswerFor(null); }, [sessionId, resetNonce, showAnswerControl]);
+  useEffect(() => { setAnswerFor(draftAnswerChecked(sessionId, "reply") ? sessionId : null); }, [sessionId, resetNonce, showAnswerControl]);
   const answerAloud = showAnswerControl && !unavailable && answerFor === sessionId;
   const visible = useMemo(() => collapseSteerEchoes(projectLaunchPresentation(messages, voiceEnabled)).map(message => {
     if (message.verifiedReplyReceipt) {
@@ -1342,7 +1342,7 @@ export function TranscriptPanel({
    */
   function stageComposerText(next: string, paste?: CommandDraft): void {
     const el = inputRef.current;
-    writeDraft(sessionId, "reply", next, paste);
+    writeDraft(sessionId, "reply", next, paste ?? null);
     setComposerEditorText(null);
     if (!el) return;
     el.value = next;
@@ -1368,7 +1368,7 @@ export function TranscriptPanel({
       restore: (text) => {
         input.value = text;
         setAnswerFor(turn.answerChoice === true ? sessionId : null);
-        writeDraft(sessionId, "reply", text, recalledCommandDraft(text, turn.answerCommand ?? (turn.answerChoice === false ? false : undefined)));
+        writeDraft(sessionId, "reply", text, recalledCommandDraft(text, turn.answerCommand ?? (turn.answerChoice === false ? false : undefined)) ?? null, turn.answerChoice === true);
         input.focus();
         input.setSelectionRange(text.length, text.length);
       },
@@ -1765,7 +1765,7 @@ export function TranscriptPanel({
             onFocus={composerActivity.onFocus}
             onBlur={composerActivity.onBlur}
             onChange={(e) => {
-              writeDraft(sessionId, "reply", e.currentTarget.value, inputCommandDraft(readDraftPaste(sessionId, "reply"), e.currentTarget, e.nativeEvent));
+              writeDraft(sessionId, "reply", e.currentTarget.value, inputCommandDraft(readDraftPaste(sessionId, "reply"), e.currentTarget, e.nativeEvent) ?? null);
               composerActivity.onInput();
             }}
             onPaste={event => {
@@ -1864,7 +1864,10 @@ export function TranscriptPanel({
           )}
         </div>
         {showAnswerControl && <AnswerAloud checked={answerAloud} unavailable={unavailable} busy={dialogOpen || sending}
-          onChange={checked => setAnswerFor(checked ? sessionId : null)} />}
+          onChange={checked => {
+            setAnswerFor(checked ? sessionId : null);
+            writeDraft(sessionId, "reply", inputRef.current?.value ?? "", readDraftPaste(sessionId, "reply"), checked);
+          }} />}
         {flash && (
           <span className={`action-flash${flash.ok ? " is-ok" : ""}`} role="status">
             {flash.text}

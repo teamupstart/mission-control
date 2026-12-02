@@ -59,7 +59,19 @@ export function inputCommandDraft(draft: CommandDraft | undefined, field: HTMLTe
     history.index = step < 0 ? -1 : history.entries.length;
     return recalledCommandDraft(field.value, false);
   }
-  const next = editCommandDraft(draft, field.value);
+  let next = editCommandDraft(draft, field.value);
+  // Use the post-edit caret and inserted text to distinguish equal substrings on
+  // either side of a replacement. A diff alone can assign a pasted copy to its typed twin.
+  const inserted = type?.startsWith("delete") ? "" : (event as InputEvent).data;
+  if (draft && draft.text !== field.value && inserted != null && field.selectionStart === field.selectionEnd) {
+    const start = field.selectionStart - inserted.length;
+    const end = field.selectionStart + draft.text.length - field.value.length;
+    if (start >= 0 && end >= start && draft.text.slice(0, start) + inserted + draft.text.slice(end) === field.value) {
+      const authored = draft.authored.slice(0, start) + inserted + draft.authored.slice(end);
+      const attachmentSuffix = draft.attachmentSuffix && field.value.endsWith(draft.attachmentSuffix) ? draft.attachmentSuffix : undefined;
+      next = authored === field.value && !attachmentSuffix ? undefined : { text: field.value, authored, attachmentSuffix };
+    }
+  }
   if (history) remember(history, next ?? { text: field.value, authored: field.value });
   return next;
 }

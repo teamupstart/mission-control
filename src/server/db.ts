@@ -16145,6 +16145,8 @@ export function createPendingTurn(input: {
       id: input.id,
       noteKey: input.noteKey,
       seq: row.seq,
+      ...(input.operatorTarget?.answerChoice !== undefined && { answerChoice: input.operatorTarget.answerChoice }),
+      ...(input.operatorTarget?.answerCommand !== undefined && { answerCommand: input.operatorTarget.answerCommand }),
       ...(input.spokenWords != null && { spokenWords: input.spokenWords }),
       text: input.text,
       state: "queued",

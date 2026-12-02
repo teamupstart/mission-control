@@ -5,12 +5,19 @@ import type { ReplyEvidencePage } from "../harness/types.ts";
 import type { Registry } from "../registry.ts";
 import { openDb } from "../db.ts";
 import type { TranscriptMessage } from "@shared/types.ts";
-import { directAnswerLine, parseRequestLine, writtenReplyReceipt, type SpokenReplyInput, type SpokenReplyOutcome } from "@shared/voice-direct-answers.ts";
+import { directAnswerLine, parseRequestLine, writtenReplyReceipt, type DirectAnswerPolicy, type SpokenReplyKind, type SpokenReplyInput, type SpokenReplyOutcome } from "@shared/voice-direct-answers.ts";
 
 // A relaunched resident can retain a profile and a voice. Only the original run may settle its request.
 const currentResidentRun = `(resident_run_id IS NULL OR EXISTS (
   SELECT 1 FROM resident_runs r JOIN tasks t ON r.task_id = t.id
   WHERE r.id = resident_run_id AND r.ended_at IS NULL AND t.session_id = operator_request_deliveries.session_id))`;
+
+export function verifiedAnswerDelivery(sessionId: string, requestId: string) {
+  return openDb().prepare(`SELECT answer_policy, reply_kind, caller_identity, resident_run_id, staged_at FROM operator_request_deliveries
+    WHERE session_id = ? AND request_id = ? AND final_record_id IS NOT NULL`).get(sessionId, requestId) as {
+      answer_policy: DirectAnswerPolicy | null; reply_kind: SpokenReplyKind; caller_identity: string; resident_run_id: string | null; staged_at: number;
+    } | undefined;
+}
 
 // Answer content lives in memory until final verification. A restarted daemon uses the generic cue.
 const takeaways = new Map<string, { line: string; expires: number }>();

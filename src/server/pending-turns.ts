@@ -1108,19 +1108,17 @@ export class PendingTurnManager {
         turn = { ...turn, operatorWords: turn.spokenWords ?? turn.text, text: markOperatorRequest(turn.text, turn.id, turn.answerPolicy) };
       }
       this.registry.refreshPendingTurns(key);
-      if (next.action === "interrupt") {
-        try {
-          await this.interruptAndWait(session, turn);
-        } catch (err) {
-          releasePendingTurn(turn.id, turn.revision, errorMessage(err), this.deps.now());
-          this.registry.refreshPendingTurns(key);
-          return;
+      try {
+        if (next.action === "interrupt") await this.interruptAndWait(session, turn);
+        if (turn.operatorWords !== undefined) {
+          const transcript = this.deps.messagesFor(session);
+          const snapshot = transcript?.read.snapshot?.(transcript.path);
+          anchorOperatorRequest(turn.id, turn.revision, snapshot?.fileId ?? null, snapshot?.size ?? 0, injectionFingerprint(turn.text));
         }
-      }
-      if (turn.operatorWords !== undefined) {
-        const transcript = this.deps.messagesFor(session);
-        const snapshot = transcript?.read.snapshot?.(transcript.path);
-        anchorOperatorRequest(turn.id, turn.revision, snapshot?.fileId ?? null, snapshot?.size ?? 0, injectionFingerprint(turn.text));
+      } catch (err) {
+        releasePendingTurn(turn.id, turn.revision, errorMessage(err), this.deps.now());
+        this.registry.refreshPendingTurns(key);
+        return;
       }
       let prepared: PreparedSpokenTranscript | undefined;
       if (turn.spokenWords !== undefined) {

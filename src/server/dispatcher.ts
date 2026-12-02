@@ -603,8 +603,11 @@ export class Dispatcher {
           confirmOperatorDispatch(taskId, origin, sessionId, identity, policy, markedOrigin ? fingerprint : null);
         };
         // Pi can publish its session while the operator is answering a startup question.
-        if (accepted instanceof Promise) void accepted.then(record).catch(error => console.error("Could not confirm operator dispatch", error));
-        else record(accepted);
+        const failed = (error: unknown) => console.error("Could not confirm operator dispatch", error);
+        if (accepted instanceof Promise) void accepted.then(record).catch(failed);
+        else {
+          try { record(accepted); } catch (error) { failed(error); }
+        }
       };
       if (task.kind === "pipeline") {
         await this.dispatchPipeline(taskId, task, workUnitId, markPrompt, confirmRequest, async (label, cwd, command, args) => {

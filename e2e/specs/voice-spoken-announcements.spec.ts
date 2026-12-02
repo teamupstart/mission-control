@@ -423,6 +423,15 @@ test("direct answers follow explicit scope and addressed intent, and signed fina
     await expect(box).toHaveValue("");
     await box.press("ControlOrMeta+Shift+z");
     await expect(box).toHaveValue(pasted);
+    // Delete the typed first copy while retaining the identical pasted second copy.
+    await box.fill("");
+    await box.fill(pasted);
+    await box.press("End");
+    await box.press("ControlOrMeta+v");
+    await expect(box).toHaveValue(pasted + pasted);
+    await box.evaluate((field: HTMLTextAreaElement, length) => field.setSelectionRange(0, length), pasted.length);
+    await box.press("Backspace");
+    await expect(box).toHaveValue(pasted);
     const sent = page.waitForResponse(response => response.ok() && response.url().endsWith("/inject"));
     await box.press("Enter");
     expect((await sent).request().postDataJSON()).toMatchObject({ text: pasted, answerCommand: false });
@@ -597,6 +606,7 @@ test("a saved dashboard launch without a pause override speaks its initial answe
     await expect(answer).toBeVisible();
     await capture(answer, "saved-launch-initial-answer");
     expect(speaker.audioCount).toBe(1);
+    expect(speaker.acceptedStarts).toBe(1);
   } finally { await speaker.exit(); }
 });
 

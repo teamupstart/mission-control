@@ -181,6 +181,11 @@ test("a verified final rechecks the recipient, live opt-outs and freshness at ha
   setVoiceConfig({ spokenReplies: { scope: "explicit" } });
   assert.equal(job.valid(), true, "changing the scope affects future sends");
   setVoiceConfig({ spokenReplies: { scope: "addressed" } });
+  const later = Date.now() + (await import("../src/shared/voice-announcements.ts")).ANNOUNCEMENT_FRESH_MS + 1;
+  const clock = t.mock.method(Date, "now", () => later);
+  assert.equal(job.valid(), false);
+  clock.mock.restore();
+  assert.equal(job.valid(), true);
   openDb().prepare("UPDATE operator_request_deliveries SET staged_at = 1 WHERE request_id = ?").run(requestId);
   admitWrittenAnswer(registry, sessionId, requestId);
   assert.equal(jobs.length, 1, "a stale final cannot open a job");
@@ -190,7 +195,7 @@ test("a verified final rechecks the recipient, live opt-outs and freshness at ha
 });
 
 test("a resident relaunch cannot stage or settle its predecessor's written final", async () => {
-  const { reserveResidentRun, endResidentRun } = await import("../src/server/residents/store.ts");
+  const { reserveResidentRun, markResidentRunLaunched, endResidentRun } = await import("../src/server/residents/store.ts");
   const { upsertTask, openDb } = await import("../src/server/db.ts");
   const { mkTask } = await import("./helpers/session-fixture.ts");
   const sessionId = "sdk:resident";
@@ -210,7 +215,9 @@ test("a resident relaunch cannot stage or settle its predecessor's written final
   retireDeliveredPendingTurnKey(requestId, turn.revision, 3, null, sessionId, identity);
   const receipt = stageWrittenReply(sessionId, identity, input)?.receipt;
   assert.ok(receipt);
-  endResidentRun("old-run", 4);
+  assert.equal(markResidentRunLaunched("old-run", null, 3), true);
+  assert.equal(endResidentRun("old-run", 4), true);
+  assert.equal(stageWrittenReply(sessionId, identity, input), null);
   launch("new-run");
   // Even a reused caller and session cannot authorize the old receipt after the run changed.
   assert.equal(stageWrittenReply(sessionId, identity, input), null);
@@ -273,7 +280,8 @@ test("a native parent chain survives tool results and restart, while an unrelate
         role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "spoken_reply", id: "tool-1" }],
       } });
       append(agent === "claude" ? { type: "user", uuid: resultId, parentUuid: toolId, message: {
-        role: "user", content: [{ type: "tool_result", tool_use_id: "tool-1", content: "Write your full final answer as usual." }],
+        role: "user", content: [{ type: "tool_result", tool_use_id: "tool-1", content: "Write your full final answer as usual." },
+          { type: "text", text: "<local-command-stdout>done</local-command-stdout>" }],
       } } : { type: "message", id: resultId, parentId: toolId, message: { role: "toolResult", toolCallId: "tool-1" } });
       scan();
       assert.equal(observed.includes(id), false);
@@ -417,12 +425,13 @@ test("a pending reply yields through an oversized partial record, resumes at its
 
   // A lookalike final embedded inside the tool result must never be parsed as a record.
   fs.appendFileSync(path, JSON.stringify(JSON.stringify(final)).slice(1, -1) + '"}]}}\n');
-  append(final);
   scan();
   await nextTick();
   assert.equal(reads[checked]?.start, partialEnd, "growth resumes at the already verified partial EOF");
   scan();
   scan();
+  assert.deepEqual(observed, []);
+  append(final);
   scan();
   assert.deepEqual(observed, [id]);
 });

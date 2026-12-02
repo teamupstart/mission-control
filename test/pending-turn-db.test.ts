@@ -236,7 +236,11 @@ test("identical operator messages retain separate confirmed recipient bindings t
   const noteKey = "operator-confirmed";
   const operatorTarget = { sessionId: "sdk:recipient" };
   for (const id of ["operator-a", "operator-b", "operator-foreign"]) {
-    createPendingTurn({ noteKey, id, text: "Fix CI", now: 10, operatorTarget });
+    const input = { noteKey, id, text: "Fix CI", now: 10, operatorTarget: { ...operatorTarget, answerChoice: false, answerCommand: true } };
+    const queued = createPendingTurn(input);
+    assert.equal(queued.answerChoice, false);
+    assert.equal(queued.answerCommand, true);
+    assert.deepEqual(listPendingTurns(noteKey).find(turn => turn.id === id), queued);
   }
   const claim = claimNextPendingTurn(noteKey, 20)!;
   assert.ok(releasePendingTurn(claim.id, claim.revision, "refused", 21));

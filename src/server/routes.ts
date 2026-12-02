@@ -4722,7 +4722,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const presenter = taskTitlePresenter(registry);
     return buildReport({
       sessions: registry.sessionList(),
-      tasks: registry.listTasks().map(taskShapingForReads),
+      tasks: registry.listTasks(),
       pipelineRuns: registry.listPipelineRuns(),
       pipelineCommissions: registry.listPipelineCommissions(),
     }, Date.now(), (text) => presenter.text(text));

@@ -5,7 +5,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expect, test } from "../fixtures/test.ts";
 
-test("the Markdown report displays the finished task title in a Pipeline reason", async ({ daemon, page }) => {
+test("Sitrep copies the finished task title in a Markdown Pipeline reason", async ({ daemon, dashboard }) => {
   const finishedId = "22222222-2222-4222-8222-222222222222";
   const title = "Retire the old table";
   const commission: PipelineCommission = {
@@ -32,16 +32,28 @@ test("the Markdown report displays the finished task title in a Pipeline reason"
   });
   await daemon.restart();
 
-  const response = await page.goto(`${daemon.baseURL}/api/report.md`);
+  const reason = `Pipeline needs attention: Waiting for "${title}"`;
+  await dashboard.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await dashboard.reload();
+  await expect(dashboard.getByRole("button", { name: "Dispatch" })).toBeVisible();
+  await dashboard.keyboard.press("Shift+P");
+  const sitrep = dashboard.getByRole("dialog", { name: "Sitrep" });
+  await sitrep.getByRole("button", { name: "Copy as markdown" }).click();
+  await expect(sitrep.getByRole("button", { name: "Copied", exact: true })).toBeVisible();
+  const copied = await dashboard.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain(reason);
+  expect(copied).not.toContain(finishedId);
+
+  const response = await dashboard.goto(`${daemon.baseURL}/api/report.md`);
   expect(response?.status()).toBe(200);
-  const report = page.locator("pre");
+  const report = dashboard.locator("pre");
   await expect(report).toBeVisible();
-  await expect(report).toContainText(`Pipeline needs attention: Waiting for "${title}"`);
+  await expect(report).toContainText(reason);
   await expect(report).not.toContainText(finishedId);
 
   if (process.env.MC_E2E_EVIDENCE) {
     const output = artifactsDir("report-markdown");
     mkdirSync(output, { recursive: true });
-    await page.screenshot({ path: join(output, "resolved-pipeline-reason.png") });
+    await dashboard.screenshot({ path: join(output, "resolved-pipeline-reason.png") });
   }
 });

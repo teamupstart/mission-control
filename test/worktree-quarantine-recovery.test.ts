@@ -1818,7 +1818,7 @@ test("terminal task quarantine holds a failed task's exact lease when Kill proof
   assert.equal(existsSync(lease.path), false);
 });
 
-test("terminal task quarantine: released checkout is removed by the worktrees_changed nudge before periodic observation", async (t) => {
+test("terminal task quarantine: released checkout is removed by the worktrees_changed nudge before periodic observation", { timeout: 60_000 }, async (t) => {
   const { Registry } = await import("../src/server/registry.ts");
   const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
   const { mkTask } = await import("./helpers/session-fixture.ts");
@@ -1842,18 +1842,24 @@ test("terminal task quarantine: released checkout is removed by the worktrees_ch
   // Drive only the short timer. The initial pass must finish before quarantine so it
   // cannot account for the removal, and the periodic callback stays pending throughout.
   const scheduled = new Map<number, () => void>();
+  const periodicScheduled = Promise.withResolvers<void>();
+  const targetedScan = Promise.withResolvers<void>();
   const observer = new TaskWorktreeRetentionObserver({
     ...defaultRetentionObserverDeps,
     listTasks: () => registry.listTasks(),
-    destroyTerminalQuarantines: () => tasks.destroyTerminalQuarantines(),
+    destroyTerminalQuarantines: async () => {
+      await tasks.destroyTerminalQuarantines();
+      if (scheduled.has(defaultRetentionObserverDeps.intervalMs)) targetedScan.resolve();
+    },
     schedule: (fn, delay) => {
       scheduled.set(delay, fn);
+      if (delay === defaultRetentionObserverDeps.intervalMs) periodicScheduled.resolve();
       return () => { scheduled.delete(delay); };
     },
   });
   t.after(() => observer.stop());
   observer.start();
-  await t.waitFor(() => assert.ok(scheduled.has(defaultRetentionObserverDeps.intervalMs)));
+  await periodicScheduled.promise;
   t.after(subscribeNativeLeaseReturns(registry, observer));
   assert.equal(scheduled.has(RETENTION_NUDGE_DELAY_MS), false);
   writeFileSync(join(lease.path, "local.txt"), "work left after release");
@@ -1863,7 +1869,8 @@ test("terminal task quarantine: released checkout is removed by the worktrees_ch
   const nudge = scheduled.get(RETENTION_NUDGE_DELAY_MS);
   assert.ok(nudge, "the allocator's quarantine publication scheduled a targeted pass");
   nudge();
-  await t.waitFor(() => assert.equal(manager.store.slot(lease.slotId), null));
+  await targetedScan.promise;
+  assert.equal(manager.store.slot(lease.slotId), null);
   assert.equal(existsSync(lease.path), false);
 });
 

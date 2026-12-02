@@ -2,7 +2,7 @@ import type { ForemanEpisode, PendingTurn, ReviewItem } from "@shared/types.ts";
 import { isConversationResolvedReview } from "@shared/review-item.ts";
 import { isReviewMessageTurn, parseReviewEnvelope, type ReviewEnvelopeKind } from "@shared/review-message-envelope.ts";
 import type { ReportItem } from "@shared/reports.ts";
-import type { TranscriptRow } from "./tools.ts";
+import type { TranscriptRow } from "@shared/transcript-tools.ts";
 
 /**
  * The turn that carried a review message to the agent (`async-input`), when the card is drawn

@@ -307,7 +307,7 @@ export function parseCodexMessages(records: unknown[]): TranscriptMessage[] {
     if (input) tool.input = input;
     // A run of commands is its OWN assistant turn, never an extension of the prose turn above
     // it. This used to append to whichever `agent_message` came last, which made every Codex
-    // turn carry both prose and tools - and `transcriptRows` (`src/web/lib/tools.ts`) folds
+    // turn carry both prose and tools - and `transcriptRows` (`src/shared/transcript-tools.ts`) folds
     // tool-ONLY turns, so the fold could not fire for this harness at all. A stretch of work
     // that reads as one record on Claude read as one block per command here.
     //

@@ -1,0 +1,249 @@
+import type { HomeDispatchInboxItem, HomeDispatchResident, HomeDispatchStage } from "@shared/home-dispatch.ts";
+import { AGENT_IDENTITY } from "@shared/agent.ts";
+import { TASK_KIND_INFO } from "@shared/task.ts";
+import { STATE_GLYPH, span, spansText, type PaneRole, type PaneSpan } from "../../mod/pane/roles.ts";
+import { clip, plain } from "../../mod/pane/text.ts";
+import { PENDING_LABEL, dotted, durationLabel } from "./inbox-model.ts";
+
+/**
+ * One inbox row as a bordered card: a heading the person presses to follow it, then a few lines of
+ * facts. Pure data in v1's colour model (a span carries a role, never a colour), so a test reads a
+ * card as text and `inbox-draw.ts` is the one place it becomes elements.
+ *
+ * A session card, four lines:
+ *
+ *   ● fix-auth-bug
+ *   ship · Opus 4.8 · 12m
+ *   general-review  ████ ▓▓▓▓ ░░░░  Review 2/3
+ *   rounds ●●○ R2/3
+ */
+export interface InboxCard {
+  /** The heading's press key, `session:{taskId}` and the like; tests and the engine press it. */
+  key: string;
+  /** What a screen reader announces for the heading. */
+  label: string;
+  heading: PaneSpan[];
+  lines: PaneSpan[][];
+  /** A card that waits on the person draws its border in the warning colour. */
+  attention: boolean;
+  follow: { taskId: string; title: string };
+}
+
+/**
+ * The columns a card's text has: the pane body less the card's border and its one column of padding
+ * on each side.
+ */
+export const CARD_CHROME_COLUMNS = 4;
+
+export function cardColumns(paneColumns: number): number {
+  return Math.max(16, paneColumns - CARD_CHROME_COLUMNS);
+}
+
+/** `text` cut to `columns` or fewer, ending in `…` when cut. v1's `clip` never goes below 8. */
+function fit(text: string, columns: number): string {
+  if (text.length <= columns) return text;
+  return columns <= 0 ? "" : text.slice(0, columns - 1) + "…";
+}
+
+// ── The stage bar ───────────────────────────────────────────────────────────
+
+/**
+ * Each stage tone as a segment: a glyph that carries the meaning on a monochrome terminal, and a role
+ * for its colour. The tones are the dashboard's stage meter's; `stopped` is a stage carried from an
+ * earlier round, which passed there and was not run again.
+ */
+const STAGE_SEGMENT: Readonly<Record<HomeDispatchStage["tone"], { glyph: string; role: PaneRole }>> = {
+  passed: { glyph: "█", role: "ready" },
+  running: { glyph: "▓", role: "running" },
+  waiting: { glyph: "░", role: "meta" },
+  stopped: { glyph: "▒", role: "meta" },
+  failed: { glyph: "╳", role: "blocked" },
+};
+
+/** The fewest columns one segment is drawn with, and the most, so a short ladder does not sprawl. */
+const SEGMENT_MIN = 1;
+const SEGMENT_MAX = 8;
+
+/**
+ * The stage the bar names: the one the run is on, else (every stage settled) the last. A failed one
+ * is marked so the line still says so where colour does not reach.
+ */
+function stageCaption(stages: readonly HomeDispatchStage[], index: number | null): PaneSpan[] {
+  const at = index ?? stages.length - 1;
+  const stage = stages[at];
+  if (!stage) return [];
+  const failed = stage.tone === "failed";
+  return [
+    span(plain(stage.name), failed ? "blocked" : index === null ? "ready" : "plain"),
+    ...(failed ? [span(" ✗", "blocked")] : []),
+    span(` ${at + 1}/${stages.length}`, "meta"),
+  ];
+}
+
+/**
+ * A workflow run's stages as one segment each, stretched to fill `columns` after its caption, with a
+ * one-column gap between segments so adjacent stages of one tone still read as two.
+ */
+export function stageBar(stages: readonly HomeDispatchStage[], index: number | null, columns: number): PaneSpan[] {
+  if (stages.length === 0) return [];
+  const caption = stageCaption(stages, index);
+  const captionText = spansText(caption);
+  // A ladder longer than the line drops its gaps before it drops a stage.
+  const gap = 2 * stages.length - 1 <= columns ? " " : "";
+  const gaps = gap.length * (stages.length - 1);
+  const room = columns - captionText.length - 2;
+  const width = Math.min(SEGMENT_MAX, Math.max(SEGMENT_MIN, Math.floor((room - gaps) / stages.length)));
+  const bar = stages.flatMap((stage, i) => {
+    const { glyph, role } = STAGE_SEGMENT[stage.tone];
+    return [...(i > 0 && gap ? [span(gap)] : []), span(glyph.repeat(width), role)];
+  });
+  // Too narrow for both: the bar keeps one column a stage and the caption is cut to what is left.
+  const left = columns - (width * stages.length + gaps) - 2;
+  if (left >= captionText.length) return [...bar, span("  "), ...caption];
+  return left >= 2 ? [...bar, span("  "), span(fit(captionText, left), "meta")] : bar;
+}
+
+/**
+ * The repair rounds a run has used against the most it may: one dot a round, filled as each is
+ * spent, as the dashboard's round meter counts them. Null when the run allows none.
+ */
+export function roundsLine(run: Pick<NonNullable<HomeDispatchInboxItem["run"]>, "step" | "of">): PaneSpan[] | null {
+  if (!run.of || run.of <= 0) return null;
+  const used = Math.min(run.of, Math.max(0, run.step ?? 0));
+  const spent = used >= run.of;
+  return [
+    span("rounds ", "meta"),
+    span("●".repeat(used), spent ? "waiting" : "running"),
+    span("○".repeat(run.of - used), "meta"),
+    span(` R${used}/${run.of}`, spent ? "waiting" : "meta"),
+    ...(spent ? [span(" · no repairs left", "waiting")] : []),
+  ];
+}
+
+/**
+ * The workflow line when there is no stage list to draw (an older daemon, an Inspector-only round, a
+ * finished run): the workflow and where it is, in words.
+ */
+function workflowWords(run: NonNullable<HomeDispatchInboxItem["run"]>, columns: number): PaneSpan[] {
+  const stuck = run.status === "blocked" || run.status === "failed";
+  const where = run.blockedReason ?? run.phase ?? run.status;
+  return [span(clip(dotted([plain(run.slug), plain(where)]), columns), stuck ? "blocked" : "workflow")];
+}
+
+function workflowLine(item: HomeDispatchInboxItem, columns: number): PaneSpan[] | null {
+  const run = item.run;
+  if (run) {
+    if (!run.stages || run.stages.length === 0) return workflowWords(run, columns);
+    const name = fit(plain(run.slug), Math.max(6, Math.floor(columns / 4)));
+    return [span(name, "workflow"), span("  "), ...stageBar(run.stages, run.stageIndex ?? null, columns - name.length - 2)];
+  }
+  if (item.pr) {
+    const checks = item.pr.checks ? `checks ${item.pr.checks}` : null;
+    return [span(clip(dotted([`PR #${item.pr.number}`, checks]), columns), item.pr.checks === "failing" ? "blocked" : "meta")];
+  }
+  return null;
+}
+
+// ── Cards ───────────────────────────────────────────────────────────────────
+
+const glyphFor = (state: HomeDispatchInboxItem["state"]): PaneSpan => {
+  const { glyph, role } = STATE_GLYPH[state];
+  return span(glyph, role);
+};
+
+/** The heading: a glyph, then the name, truncated to the card (the title is the one long field). */
+function heading(glyph: PaneSpan, name: string, columns: number): PaneSpan[] {
+  return [glyph, span(" "), span(clip(plain(name), columns - 2), "strong")];
+}
+
+/** The repository, named only when it is not the calling session's own. */
+const elsewhere = (row: { inThisRepo?: boolean; repoName?: string | null }): string | null =>
+  row.inThisRepo === false && row.repoName ? plain(row.repoName) : null;
+
+/** An active session: task type, model and time running, then its workflow's stages and rounds. */
+export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number): InboxCard {
+  const columns = cardColumns(paneColumns);
+  const facts = dotted([
+    TASK_KIND_INFO[item.kind].label,
+    item.model ? plain(item.model) : AGENT_IDENTITY[item.agent].label,
+    item.elapsedMs !== undefined ? durationLabel(item.elapsedMs) : null,
+    elsewhere(item),
+  ]);
+  const workflow = workflowLine(item, columns);
+  const rounds = item.run ? roundsLine(item.run) : null;
+  return {
+    key: `session:${item.taskId}`,
+    label: plain(item.title),
+    heading: heading(glyphFor(item.state), item.title, columns),
+    lines: [[span(clip(facts, columns), "meta")], ...(workflow ? [workflow] : []), ...(rounds ? [rounds] : [])],
+    attention: false,
+    follow: { taskId: item.taskId, title: item.title },
+  };
+}
+
+/** What a Needs you card says it waits on: the pending request, else the run's block, else its state. */
+export function waitingOn(item: HomeDispatchInboxItem): PaneSpan {
+  if (item.pending) {
+    const label = PENDING_LABEL[item.pending.kind] ?? item.pending.kind;
+    return span(item.pending.dashboardOnly ? `${label} ↗` : label, "waiting");
+  }
+  if (item.run?.blockedReason) return span(`blocked · ${plain(item.run.blockedReason)}`, "blocked");
+  return span(item.state, item.state === "blocked" || item.state === "failed" ? "blocked" : "waiting");
+}
+
+/** Lines of the question a Needs you card quotes, at most. The whole of it is one press away. */
+export const QUESTION_LINES = 2;
+
+/** Something that waits on the person: how long it has waited, on what, and the question itself. */
+export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, now: number): InboxCard {
+  const columns = cardColumns(paneColumns);
+  const waited = now > item.changedAt ? `waited ${durationLabel(now - item.changedAt)}` : null;
+  const question = item.pending?.question ?? item.pending?.summary ?? null;
+  const facts = [span(dotted([waited, elsewhere(item)]), "meta"), ...(waited || elsewhere(item) ? [span(" · ", "meta")] : []), waitingOn(item)];
+  return {
+    key: `needs:${item.taskId}`,
+    label: `${plain(item.title)}, needs you`,
+    heading: heading(glyphFor("waiting"), item.title, columns),
+    lines: [facts, ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
+    attention: true,
+    follow: { taskId: item.taskId, title: item.title },
+  };
+}
+
+/** A resident's loop state as a glyph; the glyph carries the meaning on a monochrome terminal. */
+const RESIDENT_GLYPH: Readonly<Record<HomeDispatchResident["loopState"], { glyph: string; role: PaneRole }>> = {
+  working: { glyph: "●", role: "running" },
+  waiting: { glyph: "◌", role: "meta" },
+  compacting: { glyph: "↻", role: "running" },
+  paused: { glyph: "‖", role: "waiting" },
+  ended: { glyph: "○", role: "meta" },
+};
+
+/** When a resident wakes next, or why it is not looping, or nothing worth a line. */
+function residentNext(run: HomeDispatchResident, now: number): PaneSpan | null {
+  if (run.loopState === "paused") return span(run.pauseReason ? `paused · ${plain(run.pauseReason)}` : "paused", "waiting");
+  if (run.runRequestedAt !== null) return span("run requested", "running");
+  if (run.nextWakeAt !== null) return span(run.nextWakeAt > now ? `wakes in ${durationLabel(run.nextWakeAt - now)}` : "waking", "meta");
+  return null;
+}
+
+/** A resident: its loop state, model and context used, then when it next wakes. */
+export function residentCard(run: HomeDispatchResident, paneColumns: number, now: number): InboxCard {
+  const columns = cardColumns(paneColumns);
+  const { glyph, role } = RESIDENT_GLYPH[run.loopState];
+  const facts = dotted([
+    run.loopState,
+    run.model ? plain(run.model) : null,
+    typeof run.contextPercent === "number" ? `ctx ${Math.round(run.contextPercent)}%` : null,
+    elsewhere(run),
+  ]);
+  const next = residentNext(run, now);
+  return {
+    key: `resident:${run.runId}`,
+    label: plain(run.name),
+    heading: heading(span(glyph, role), run.name, columns),
+    lines: [[span(clip(facts, columns), "meta")], ...(next ? [[next]] : [])],
+    attention: false,
+    follow: { taskId: run.taskId, title: run.name },
+  };
+}

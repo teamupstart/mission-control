@@ -1,0 +1,206 @@
+import { AGENT_IDENTITY } from "@shared/agent.ts";
+import { span, type PaneSpan } from "../../mod/pane/roles.ts";
+import { clip, plain } from "../../mod/pane/text.ts";
+import type { PaneButton, PaneInput, PaneNode } from "../../mod/pane/types.ts";
+import { needsYouCard, residentCard, sessionCard, waitingOn, type InboxCard } from "./inbox-card.ts";
+import { INBOX_TABS, followedItem, tabCount, type InboxSections, type InboxTab } from "./inbox-model.ts";
+import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
+
+/**
+ * What the inbox pane draws, as plain data: the tabbed list of cards, or one followed session. Pure,
+ * so a test reads the whole pane without the engine; `inbox-draw.ts` turns these nodes into elements.
+ */
+
+/**
+ * v1's pane nodes, plus what the inbox adds: a link that opens the dashboard, a card (pressable in
+ * the list, a plain header while following), one block of a followed conversation with the name of
+ * the agent that wrote it, and the composer in its prompt box.
+ */
+export type InboxNode =
+  | PaneNode
+  | { kind: "link"; href: string; label: string }
+  | { kind: "card"; card: InboxCard; press: (() => void) | null }
+  | { kind: "block"; block: TranscriptBlock; agent: string }
+  | { kind: "composer"; input: PaneInput };
+
+export type Health = "connecting" | "live" | "down" | "unauthorized" | "off";
+
+/** The conversation one followed session has, as far as the pane has read it. */
+export interface ChatSnapshot {
+  taskId: string;
+  title: string;
+  messages: Parameters<typeof transcriptBlocks>[0];
+  /** null until the first read answers. */
+  canMessage: boolean | null;
+  /** The session is gone: the conversation stays readable and nothing can be sent. */
+  ended: boolean;
+  error: string | null;
+  sending: boolean;
+  draft: string;
+}
+
+export interface InboxSnapshot {
+  health: Health;
+  sections: InboxSections | null;
+  dashboardUrl: string | null;
+  tab: InboxTab;
+  /** When the list was read, by the engine's clock; how long something has waited is measured from it. */
+  now: number;
+  chat: ChatSnapshot | null;
+  /** One line the person should read now: a send that failed, a send that landed. */
+  notice: { tone: "ok" | "error"; text: string } | null;
+}
+
+export interface InboxActions {
+  selectTab: (tab: InboxTab) => void;
+  follow: (target: { taskId: string; title: string }) => void;
+  back: () => void;
+  setDraft: (text: string) => void;
+  send: (text: string) => void | Promise<void>;
+}
+
+/** Cards a tab draws at most; the engine scrolls the pane body, so this only bounds the work. */
+export const TAB_CARD_CAP = 40;
+
+const text = (spans: PaneSpan[], right?: PaneSpan[]): PaneNode => ({ kind: "text", line: { spans, ...(right ? { right } : {}) } });
+const button = (b: PaneButton): PaneNode => ({ kind: "button", button: b });
+const rule = (width: number): PaneNode => text([span("─".repeat(Math.max(8, Math.min(width, 80))), "meta")]);
+
+export function inboxNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActions): InboxNode[] {
+  return snapshot.chat ? followNodes(snapshot, snapshot.chat, columns, actions) : listNodes(snapshot, columns, actions);
+}
+
+const HEALTH_NOTICE: Readonly<Record<Exclude<Health, "live">, string>> = {
+  connecting: "Connecting to Mission Control…",
+  down: "Mission Control isn't running. Retrying…",
+  unauthorized: "Mission Control refused this session's token.",
+  off: "Headless mode is off in Mission Control, so there is nothing to show here.",
+};
+
+function healthNodes(snapshot: InboxSnapshot): InboxNode[] {
+  return snapshot.health === "live" ? [] : [text([span(HEALTH_NOTICE[snapshot.health], snapshot.health === "connecting" ? "meta" : "waiting")])];
+}
+
+function noticeNodes(snapshot: InboxSnapshot): InboxNode[] {
+  return snapshot.notice ? [text([span(snapshot.notice.text, snapshot.notice.tone === "error" ? "blocked" : "ready")])] : [];
+}
+
+// ── The tabbed list ─────────────────────────────────────────────────────────
+
+const TAB_LABEL: Readonly<Record<InboxTab, string>> = {
+  sessions: "Sessions",
+  "needs-you": "Needs you",
+  residents: "Residents",
+};
+
+const TAB_EMPTY: Readonly<Record<InboxTab, string>> = {
+  sessions: "No active sessions.",
+  "needs-you": "Nothing needs you.",
+  residents: "No residents running.",
+};
+
+/**
+ * The tab row: each tab's name and count, the selected one bold, on hotkeys 1 to 3. A non-zero Needs
+ * you count is drawn as a warning on every tab, so what waits on the person is seen from anywhere.
+ */
+function tabNodes(snapshot: InboxSnapshot, sections: InboxSections | null, actions: InboxActions): InboxNode[] {
+  return INBOX_TABS.map((tab, i) => {
+    const selected = snapshot.tab === tab;
+    const count = sections ? tabCount(sections, tab) : null;
+    const countRole = tab === "needs-you" && count ? "waiting" : "meta";
+    return button({
+      key: `tab:${tab}`,
+      label: TAB_LABEL[tab],
+      group: "tab",
+      plain: true,
+      hotkey: String(i + 1),
+      ...(selected ? { open: true as const } : {}),
+      spans: [span(TAB_LABEL[tab], selected ? "strong" : "meta"), ...(count === null ? [] : [span(` ${count}`, countRole)])],
+      press: () => actions.selectTab(tab),
+    });
+  });
+}
+
+function cardsFor(snapshot: InboxSnapshot, sections: InboxSections, columns: number): InboxCard[] {
+  switch (snapshot.tab) {
+    case "sessions":
+      return sections.sessions.slice(0, TAB_CARD_CAP).map((item) => sessionCard(item, columns));
+    case "needs-you":
+      return sections.needsYou.slice(0, TAB_CARD_CAP).map((item) => needsYouCard(item, columns, snapshot.now));
+    case "residents":
+      return sections.residents.slice(0, TAB_CARD_CAP).map((run) => residentCard(run, columns, snapshot.now));
+  }
+}
+
+function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActions): InboxNode[] {
+  const sections = snapshot.sections;
+  const out: InboxNode[] = [...tabNodes(snapshot, sections, actions), rule(columns), ...healthNodes(snapshot), ...noticeNodes(snapshot)];
+  if (!sections) return out;
+
+  const cards = cardsFor(snapshot, sections, columns);
+  if (cards.length === 0) out.push(text([span(TAB_EMPTY[snapshot.tab], "meta")]));
+  for (const card of cards) out.push({ kind: "card", card, press: () => actions.follow(card.follow) });
+  const more = tabCount(sections, snapshot.tab) - cards.length;
+  if (more > 0) out.push(text([span(`… ${more} more in Mission Control`, "meta")]));
+  if (snapshot.dashboardUrl) out.push({ kind: "link", href: snapshot.dashboardUrl, label: "Open Mission Control ↗" });
+  return out;
+}
+
+// ── One followed session ────────────────────────────────────────────────────
+
+/** The card the followed session has in the list, as the conversation's header. */
+function headerCard(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: number): InboxCard | null {
+  const found = followedItem(snapshot.sections, chat.taskId);
+  if (found) return found.needsYou ? needsYouCard(found.item, columns, snapshot.now) : sessionCard(found.item, columns);
+  const resident = snapshot.sections?.residents.find((run) => run.taskId === chat.taskId);
+  return resident ? residentCard(resident, columns, snapshot.now) : null;
+}
+
+function followNodes(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: number, actions: InboxActions): InboxNode[] {
+  const found = followedItem(snapshot.sections, chat.taskId);
+  const out: InboxNode[] = [
+    button({ key: "nav:back", label: "← Back to inbox", group: "nav", plain: true, press: () => actions.back() }),
+    ...healthNodes(snapshot),
+  ];
+
+  const card = headerCard(snapshot, chat, columns);
+  out.push(card ? { kind: "card", card, press: null } : text([span(clip(plain(chat.title), columns), "strong")]));
+
+  // Waiting on the person: say so and send them to the attention inbox. The decision itself is never
+  // made here; decision controls stay out of a conversation window.
+  if (found?.needsYou) {
+    out.push(text([span("▲ Waiting on you: ", "waiting"), waitingOn(found.item)]));
+    if (snapshot.dashboardUrl) out.push({ kind: "link", href: snapshot.dashboardUrl, label: "Answer in Mission Control ↗" });
+  }
+
+  // The conversation, latest turns last.
+  const agent = found ? AGENT_IDENTITY[found.item.agent].label : "Agent";
+  const blocks = transcriptBlocks(chat.messages);
+  if (chat.canMessage === null && blocks.length === 0 && !chat.error) out.push(text([span("Reading the conversation…", "meta")]));
+  if (chat.canMessage !== null && blocks.length === 0 && !chat.error) out.push(text([span("No messages yet.", "meta")]));
+  for (const block of blocks) out.push({ kind: "block", block, agent });
+
+  if (chat.error) out.push(text([span(chat.error, "blocked")]));
+  out.push(...noticeNodes(snapshot));
+  out.push(...composerNodes(chat, actions));
+  return out;
+}
+
+function composerNodes(chat: ChatSnapshot, actions: InboxActions): InboxNode[] {
+  if (chat.ended) return [text([span("This session has ended. Its conversation stays readable here.", "meta")])];
+  if (chat.canMessage === false) return [text([span("This session can't take messages from here.", "meta")])];
+  if (chat.canMessage === null) return [];
+  return [
+    {
+      kind: "composer",
+      input: {
+        key: `compose:${chat.taskId}`,
+        placeholder: chat.sending ? "Sending…" : `Message ${clip(plain(chat.title), 30)}`,
+        value: chat.draft,
+        submitLabel: "Send",
+        onInput: (value) => actions.setDraft(value),
+        onSubmit: (value) => actions.send(value),
+      },
+    },
+  ];
+}

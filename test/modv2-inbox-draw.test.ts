@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { span } from "../src/mod/pane/roles.ts";
+import { drawInbox, type InboxElements } from "../src/modv2/hooks/inbox-draw.ts";
+import type { InboxNode } from "../src/modv2/hooks/inbox-view.ts";
+
+/** An element as the recorder keeps it: its type and props. */
+interface Drawn {
+  type: string;
+  props: Record<string, unknown>;
+}
+
+const record = (type: string) => (props: Record<string, unknown>): Drawn => ({ type, props });
+const UI: InboxElements = { Box: record("Box"), Text: record("Text"), Button: record("Button"), Input: record("Input"), Link: record("Link"), Markdown: record("Markdown") };
+
+/** Every element in a tree, depth first. */
+function walk(node: unknown): Drawn[] {
+  if (!node || typeof node !== "object") return [];
+  if (Array.isArray(node)) return node.flatMap(walk);
+  const drawn = node as Drawn;
+  return [drawn, ...walk(drawn.props.children)];
+}
+
+const card = (attention: boolean, press: (() => void) | null): InboxNode => ({
+  kind: "card",
+  card: { key: "session:a", label: "a", heading: [span("● a", "strong")], lines: [[span("ship", "meta")]], attention, follow: { taskId: "a", title: "a" } },
+  press,
+});
+
+test("A card is a rounded box, amber when it waits on the person, whose heading is its button in the list", () => {
+  const [plainCard] = drawInbox(UI, [card(false, () => undefined)]) as Drawn[];
+  assert.equal(plainCard?.props.borderStyle, "round");
+  assert.equal(plainCard?.props.borderColor, "subtle");
+  assert.ok(walk(plainCard).some((el) => el.type === "Button" && el.props.key === "session:a"));
+  const [waiting] = drawInbox(UI, [card(true, null)]) as Drawn[];
+  assert.equal(waiting?.props.borderColor, "warning");
+  assert.ok(!walk(waiting).some((el) => el.type === "Button"), "a header card is not pressable");
+});
+
+test("The person's turn sits on Claude's accent rail, the agent's on a grey rail with its name, a tool call in the tool colour", () => {
+  const drawn = drawInbox(UI, [
+    { kind: "block", agent: "Codex", block: { kind: "prompt", id: "1", author: null, text: "fix it" } },
+    { kind: "block", agent: "Codex", block: { kind: "reply", id: "2", markdown: "Done." } },
+    { kind: "block", agent: "Codex", block: { kind: "tool", id: "3", name: "Bash", target: "npm test" } },
+  ]);
+  const rails = walk(drawn).filter((el) => el.type === "Box" && el.props.width === 1);
+  assert.deepEqual(rails.map((rail) => rail.props.backgroundColor), ["claude", "inactive"]);
+  const texts = walk(drawn).filter((el) => el.type === "Text");
+  assert.ok(texts.some((el) => el.props.children === "You" && el.props.color === "claude"));
+  assert.ok(texts.some((el) => el.props.children === "Codex" && el.props.bold === true));
+  assert.ok(walk(drawn).some((el) => el.type === "Markdown" && el.props.text === "Done."));
+  assert.ok(texts.some((el) => el.props.children === "Bash" && el.props.color === "suggestion"));
+});
+
+test("A turn another author wrote is named and dimmed, never drawn as the person's", () => {
+  const drawn = drawInbox(UI, [{ kind: "block", agent: "Claude Code", block: { kind: "prompt", id: "1", author: "Foreman", text: "continue" } }]);
+  const rail = walk(drawn).find((el) => el.type === "Box" && el.props.width === 1);
+  assert.equal(rail?.props.backgroundColor, "subtle");
+  assert.ok(!walk(drawn).some((el) => el.type === "Text" && el.props.children === "You"));
+});

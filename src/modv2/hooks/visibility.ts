@@ -3,12 +3,20 @@
  * `COMPONENTS`; its `userConfig` field, its slash command and the all-components command follow.
  *
  * Shown = the person's override (kept in `$.store`, so it holds across sessions) when there is one,
- * else the `userConfig` default. `/mission-control reset` drops the overrides.
+ * else the `userConfig` setting, else the component's `shownByDefault`. `/mission-control reset`
+ * drops the overrides. The inbox is a pane, so it starts hidden: a pane nobody asked for takes
+ * columns from the chat.
  */
 export const COMPONENTS = {
   banner: {
     command: "mission-control-banner",
     description: "Show or hide the Mission Control banner above the prompt",
+    shownByDefault: true,
+  },
+  inbox: {
+    command: "mission-control-inbox",
+    description: "Show or hide the Mission Control inbox pane beside the chat",
+    shownByDefault: false,
   },
 } as const;
 
@@ -40,10 +48,13 @@ export function anyVisible(visibility: Visibility): boolean {
   return COMPONENT_NAMES.some((name) => visibility[name]);
 }
 
-/** The `userConfig` defaults: a field left out of settings, or not a boolean, shows the component. */
+/** The `userConfig` defaults: a field left out of settings, or not a boolean, takes the component's own. */
 export function defaultsFromOptions(options: Readonly<Record<string, unknown>>): Visibility {
   const out = {} as Visibility;
-  for (const name of COMPONENT_NAMES) out[name] = options[name] !== false;
+  for (const name of COMPONENT_NAMES) {
+    const value = options[name];
+    out[name] = typeof value === "boolean" ? value : COMPONENTS[name].shownByDefault;
+  }
   return out;
 }
 

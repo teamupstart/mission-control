@@ -1,0 +1,112 @@
+import type { HomeDispatchInbox, HomeDispatchInboxItem, HomeDispatchResident } from "@shared/home-dispatch.ts";
+
+/**
+ * The inbox pane's three sections, as plain data. Pure: no engine, no daemon, so every rule here is
+ * tested without either.
+ */
+
+/** The pane's tabs, in the order they are drawn. */
+export const INBOX_TABS = ["sessions", "needs-you", "residents"] as const;
+export type InboxTab = (typeof INBOX_TABS)[number];
+
+export interface InboxSections {
+  needsYou: HomeDispatchInboxItem[];
+  sessions: HomeDispatchInboxItem[];
+  residents: HomeDispatchResident[];
+  /** Every item the inbox listed, for looking one up by task (a followed session that left Sessions). */
+  items: HomeDispatchInboxItem[];
+}
+
+/**
+ * Whether an item is an active session: its agent is at work (`running`) in a session the daemon's
+ * registry still holds.
+ *
+ * `state` alone is not enough. The daemon derives it from the task and its workflow run, never from
+ * the session process, so a task finished in the last seven days reads `ready` and one failed in the
+ * last day reads `failed` long after their sessions are gone. `runtime` is the registry's answer
+ * (`session?.runtime`, null once the session is evicted), the one liveness fact on the wire.
+ */
+export function isActiveSession(item: Pick<HomeDispatchInboxItem, "state" | "runtime">): boolean {
+  return item.state === "running" && item.runtime !== null;
+}
+
+/**
+ * Splits the daemon's inbox and residents into Needs you, Sessions and Residents. Each item appears
+ * in at most one section.
+ *
+ * - **Needs you** is the daemon's own `needsYou` list, in the daemon's order. It is not re-derived
+ *   from `state`: the daemon also counts a blocked run and a resident with a request as needing the
+ *   person, and that rule lives in one place (`needsYouOrder` in the daemon). A question on a task
+ *   whose session is gone is still owed an answer, so it stays. The banner's count is deliberately
+ *   narrower (`waiting` only), so the two numbers can differ.
+ * - **Sessions** are the remaining non-resident active sessions (`isActiveSession`), most recently
+ *   changed first. Backlog, finished, failed and orphaned tasks are left out.
+ * - **Residents** are the resident runs still looping and not already in Needs you, in the daemon's
+ *   order (oldest launch first, as the dashboard's drawer and its keyboard shortcuts number them).
+ */
+export function groupInbox(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">, residents: readonly HomeDispatchResident[]): InboxSections {
+  const byId = new Map(inbox.items.map((item) => [item.taskId, item]));
+  const needing = new Set(inbox.needsYou);
+
+  const needsYou = inbox.needsYou.flatMap((id) => {
+    const item = byId.get(id);
+    return item ? [item] : [];
+  });
+
+  const sessions = inbox.items
+    .filter((item) => !needing.has(item.taskId) && !item.resident && isActiveSession(item))
+    .sort((a, b) => b.changedAt - a.changedAt || a.title.localeCompare(b.title));
+
+  const residentsNeeding = new Set(needsYou.flatMap((item) => (item.resident ? [item.resident.runId] : [])));
+  const looping = residents.filter((run) => run.loopState !== "ended" && !run.needsYou && !residentsNeeding.has(run.runId));
+
+  return { needsYou, sessions, residents: looping, items: [...inbox.items] };
+}
+
+export function tabCount(sections: InboxSections, tab: InboxTab): number {
+  switch (tab) {
+    case "sessions":
+      return sections.sessions.length;
+    case "needs-you":
+      return sections.needsYou.length;
+    case "residents":
+      return sections.residents.length;
+  }
+}
+
+/** The inbox item the followed task is, when the latest inbox still lists it, and whether it needs the person. */
+export function followedItem(sections: InboxSections | null, taskId: string): { item: HomeDispatchInboxItem; needsYou: boolean } | null {
+  if (!sections) return null;
+  const item = sections.items.find((candidate) => candidate.taskId === taskId);
+  if (!item) return null;
+  return { item, needsYou: sections.needsYou.some((needing) => needing.taskId === taskId) };
+}
+
+/** Joins non-empty parts with ` · `, the separator every card line uses. */
+export function dotted(parts: readonly (string | null | undefined | false)[]): string {
+  return parts.filter((part): part is string => typeof part === "string" && part !== "").join(" · ");
+}
+
+/**
+ * How long something has taken, as a card reads it: `<1m`, `12m`, `3h 5m`, `2d 4h`. Coarser as it
+ * grows, because a person scanning a list reads the leading unit and nothing after the second.
+ */
+export function durationLabel(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  if (minutes < 1) return "<1m";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return minutes % 60 === 0 ? `${hours}h` : `${hours}h ${minutes % 60}m`;
+  const days = Math.floor(hours / 24);
+  return hours % 24 === 0 ? `${days}d` : `${days}d ${hours % 24}h`;
+}
+
+/** What a Needs you item is waiting on, as a few words. */
+export const PENDING_LABEL: Readonly<Record<NonNullable<HomeDispatchInboxItem["pending"]>["kind"], string>> = {
+  question: "question",
+  plan: "plan to approve",
+  "plan-decisions": "plan decisions",
+  diff: "diff to review",
+  "plan-review": "plan review",
+  "resident-request": "resident request",
+};

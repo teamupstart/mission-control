@@ -57,6 +57,29 @@ mctl status --line   # Mission Control  3 running · 1 waiting · 4/20 slots
 
 `--line` shows running and waiting always, and blocked, ready and queued only when above zero, so it is safe to call from your own statusline script. `--json` and `--line` give up after 1.5 seconds and, when the daemon is down, the flag is off or the daemon is too old, print nothing and exit 1, so a statusline never hangs or shows an error. Plain `mctl status` prints the reason to stderr. The band uses the same formatter (`src/shared/home-dispatch-status.ts`).
 
+## The v2 mod's inbox pane
+
+The v2 mod (`src/modv2`) draws an inbox pane beside the chat. `/mission-control-inbox` shows or hides it, and `/mission-control on|off|reset` includes it with the banner. It starts hidden, because a pane nobody asked for takes columns from the chat. Its `inbox` setting opens it at start-up, and closing it yourself counts as hiding it. After a restart it always opens on the list.
+
+The pane has three tabs, in this order, on keys 1 to 3:
+
+- **Sessions** lists the active sessions only: running work whose session Mission Control still holds. Each card shows four lines:
+  1. The task name, truncated to fit.
+  2. Task type, model and how long it has run.
+  3. The workflow, a segmented bar with one segment per stage, and the stage it is on, as `Review 2/3`.
+  4. The repair rounds spent against the most allowed, as `rounds ●●○ R2/3`.
+
+  Stage segments use the dashboard's tones, and each tone has its own glyph so the bar reads without colour:
+  - █ passed
+  - ▓ running
+  - ░ waiting
+  - ▒ carried from an earlier round
+  - ╳ failed
+- **Needs you** shows how long each item has waited, what it waits on, and the question.
+- **Residents** shows each resident's loop state, model, context used and next wake.
+
+Pressing a card follows that session in the whole window. Your turns sit on Claude's accent rail under "You", the agent's turns on a grey rail under its name, and tool calls hang beneath in the tool colour. Esc or Back returns to the docked list, and your draft is kept. A session that needs you points to Mission Control to answer, and the pane offers no answer controls of its own.
+
 ## The packaged app
 
 With the `headless-mode` flag on, the desktop app stages its bundled mod to `{stateDir}/mod/` each time it starts, by writing a sibling folder and renaming it into place. Staging does not install the mod. If the installed version differs from the staged one, `mctl doctor` reports `mod-current` as failed and `mctl setup` replaces the install.

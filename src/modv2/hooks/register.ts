@@ -4,6 +4,8 @@ import { fetchInbox, registerSession } from "../../mod/client.ts";
 import { MOD_VERSION } from "../../mod/constants.ts";
 import { bannerModel, bannerTree } from "./banner.ts";
 import { createDaemonFetcher } from "./daemon.ts";
+import type { InboxElements } from "./inbox-draw.ts";
+import { INBOX_PANE_ID, closeInbox, inboxAvailable, renderInbox, startInbox, stopInbox, syncInbox } from "./inbox-pane.ts";
 import { createPoller, type Poller } from "./poller.ts";
 import { INITIAL_STATUS } from "./status.ts";
 import {
@@ -11,7 +13,6 @@ import {
   COMPONENTS,
   COMPONENT_NAMES,
   OVERRIDES_STORE_KEY,
-  anyVisible,
   defaultsFromOptions,
   overridesForAll,
   parseAllCommand,
@@ -24,7 +25,8 @@ import {
 
 /**
  * Wiring only: engine events in, the poller and the components out. What to fetch lives in
- * `poller.ts`, what to draw in `banner.ts`, what is shown in `visibility.ts`.
+ * `poller.ts`, what to draw in `banner.ts`, what is shown in `visibility.ts`; the inbox pane's own
+ * wiring is `inbox-pane.ts`.
  *
  * Everything that is handed `$` is a function declared at the top of the module: the engine follows
  * `$` through the source statically and refuses a closure it cannot see into.
@@ -33,7 +35,7 @@ import {
 // Bump a `shape` tag when that value's shape changes, so a hot reload never reads an old shape.
 const statusAtom = atom({ plugin: "mission-controller", key: "status" } as const, INITIAL_STATUS, { shape: "status-5" });
 /** `null` until `session.start` has read the person's overrides, so nothing is drawn before then. */
-const visibilityAtom = atom({ plugin: "mission-controller", key: "visibility" } as const, null, { shape: "visibility-2" });
+const visibilityAtom = atom({ plugin: "mission-controller", key: "visibility" } as const, null, { shape: "visibility-3" });
 
 /** The session's own wiring. Module variables start over on a hot reload, and `session.start` runs again. */
 let defaults: Visibility = defaultsFromOptions({});
@@ -52,14 +54,30 @@ async function applyOverrides($: EngineInterface, overrides: VisibilityOverrides
   }
   const visibility = resolveVisibility(defaults, overrides);
   await update($, visibilityAtom, () => visibility);
-  poller?.setEnabled(anyVisible(visibility));
+  // The poller feeds the banner alone; the inbox pane polls for itself while it is shown.
+  poller?.setEnabled(visibility.banner);
+  await syncInbox($, visibility.inbox);
   return visibility;
+}
+
+/**
+ * The person closed the inbox pane themselves: remember it hidden, as `/mission-control-inbox` would,
+ * so the command and the pane agree. The pane is already closing, so nothing is closed again.
+ */
+async function rememberInboxClosed($: EngineInterface): Promise<void> {
+  const overrides: VisibilityOverrides = { ...(await readOverrides($)), inbox: false };
+  await $.store.set(OVERRIDES_STORE_KEY, overrides);
+  await update($, visibilityAtom, () => resolveVisibility(defaults, overrides));
 }
 
 async function currentVisibility($: EngineInterface): Promise<Visibility> {
   return (await read($, visibilityAtom)) ?? resolveVisibility(defaults, await readOverrides($));
 }
 
+/**
+ * Starts the banner's poller and the inbox pane's controller. Both register this session the same
+ * way, through one fetcher, because the daemon answers dispatch routes only for a registered session.
+ */
 async function startPolling($: EngineInterface, cwd: string, interactive: boolean): Promise<void> {
   const fetcher = await createDaemonFetcher($);
   const [sessionId, turns, entrypoint, now] = await Promise.all([
@@ -70,20 +88,22 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     $.clock.now(),
   ]);
   promptSeen = turns > 0;
+  const register = () => registerSession(fetcher, {
+    sessionId,
+    harness: "claude",
+    cwd,
+    clientVersion: MOD_VERSION,
+    source: turns > 0 ? "resume" : "startup",
+    entrypoint: entrypoint ?? null,
+    interactive,
+    beforeFirstPrompt: !promptSeen,
+    // modv2 has no launcher, so the daemon must never offer one on its behalf.
+    launcherDisabled: true,
+  });
+  startInbox($, { fetcher, sessionId, register });
   poller = createPoller({
     daemonUrl: fetcher.baseUrl,
-    register: () => registerSession(fetcher, {
-      sessionId,
-      harness: "claude",
-      cwd,
-      clientVersion: MOD_VERSION,
-      source: turns > 0 ? "resume" : "startup",
-      entrypoint: entrypoint ?? null,
-      interactive,
-      beforeFirstPrompt: !promptSeen,
-      // modv2 has no launcher, so the daemon must never offer one on its behalf.
-      launcherDisabled: true,
-    }),
+    register,
     inbox: () => fetchInbox(fetcher, { repoRoot: null, sessionId }),
     publish: async (status) => {
       await update($, statusAtom, () => status);
@@ -114,6 +134,7 @@ export function register(on: On, options: PluginOptions): void {
   on("session.start", async ($, e, next) => {
     poller?.stop();
     poller = null;
+    stopInbox();
     await Promise.all(
       [ALL_COMMAND, ...COMPONENT_NAMES.map((name) => ({ name: COMPONENTS[name].command, description: COMPONENTS[name].description }))]
         .map((command) => $.command.register(command)),
@@ -128,6 +149,7 @@ export function register(on: On, options: PluginOptions): void {
   on("session.end", ($, e, next) => {
     poller?.stop();
     poller = null;
+    stopInbox();
     return next(e);
   });
 
@@ -158,6 +180,7 @@ export function register(on: On, options: PluginOptions): void {
 
   for (const name of COMPONENT_NAMES) {
     on("command.run", { command: COMPONENTS[name].command }, async ($) => {
+      if (name === "inbox" && !inboxAvailable()) return { text: "The Mission Control inbox needs an interactive session.", exitCode: 1 };
       const shown = (await currentVisibility($))[name];
       const overrides: VisibilityOverrides = { ...(await readOverrides($)), [name satisfies Component]: !shown };
       return saved(applyOverrides($, overrides, true), `Mission Control ${name} ${shown ? "hidden" : "shown"}.`);
@@ -177,5 +200,17 @@ export function register(on: On, options: PluginOptions): void {
       Link: "Link" in els ? els.Link : undefined,
       Client: "Client" in els ? els.Client : undefined,
     });
+  });
+
+  on("ui.render", { component: "Pane", requestId: INBOX_PANE_ID }, async ($, e, next) => {
+    const drawn = renderInbox($, $.ui.resolve(e) as unknown as InboxElements, e.props.bodyColumns);
+    return drawn ?? next(e);
+  });
+
+  // Esc while following a session goes back to the list and keeps the pane; any other close stands.
+  on("ui.close", { id: INBOX_PANE_ID }, async ($, e, next) => {
+    if (closeInbox($, e.origin.kind) === "back") return { value: undefined };
+    if (e.origin.kind === "person") await rememberInboxClosed($).catch(() => undefined);
+    return next(e);
   });
 }

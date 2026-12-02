@@ -1,0 +1,152 @@
+// @ts-nocheck
+// Not part of the repository's type check, as with `banner.test.ts` beside it: the kit it imports
+// (`claude-code/testing`) is the engine's own. The engine type-checks it under `claude plugin test`.
+//
+// The inbox pane as the engine draws it: `claude plugin test` mounts it on each surface, which
+// rejects a tree that surface cannot draw. The hooks registered with `on` stand for the engine and
+// the Mission Control daemon, so nothing reaches a real daemon and no model is called. The pure
+// layers are covered by `test/modv2-inbox-*.test.ts`.
+import type { On } from "claude-code";
+import { expect, mock, test } from "claude-code/testing";
+
+const DAEMON = "http://127.0.0.1:7317";
+
+const pane = <S extends "terminal" | "desktop">(surface: S, placement: "dock" | "full" = "dock") =>
+  ({
+    plugin: "mission-controller",
+    surface,
+    component: "Pane",
+    requestId: "mission-control-inbox",
+    props: { title: "Inbox", isFocused: false, bodyColumns: 48, placement, scroll: { offset: 0, bodyRows: 30 }, view: {} },
+  }) as const;
+
+const REGISTRATION = {
+  sessionId: "s1",
+  repoRoot: null,
+  created: true,
+  offerLauncher: false,
+  counts: { running: 1, waiting: 1 },
+  daemonVersion: "0.0.0",
+  minModApi: 1,
+  dashboardUrl: DAEMON,
+};
+
+const INBOX = {
+  items: [
+    { taskId: "ask", title: "auth-docs", kind: "ship", state: "waiting", origin: "dashboard", changedAt: 2, canMessage: true, agent: "codex", runtime: "sdk", pending: { reviewId: "r1", kind: "question", question: "Delete the shim?", allowsText: true, dashboardOnly: false } },
+    {
+      taskId: "fix", title: "fix-auth-bug", kind: "ship", state: "running", origin: "dashboard", changedAt: 1, canMessage: true, agent: "claude", runtime: "sdk", model: "Opus 4.8", elapsedMs: 720_000,
+      run: {
+        workflowId: "w", slug: "general-review", version: 1, status: "running", phase: "review", step: 2, of: 3, checks: [], blockedReason: null, reviewers: [],
+        stages: [{ name: "Checks", tone: "passed" }, { name: "Review", tone: "running" }, { name: "Ship", tone: "waiting" }], stageIndex: 1,
+      },
+    },
+  ],
+  needsYou: ["ask"],
+  counts: { waiting: 1, blocked: 0, ready: 0, running: 1, queued: 0, shelved: 0, failed: 0 },
+  slots: { used: 1, ceiling: 4 },
+  dashboardOnly: 0,
+};
+
+const RESIDENTS = {
+  residents: [
+    { runId: "run-1", taskId: "res", name: "Librarian", builtIn: true, repos: 1, loopState: "waiting", needsYou: false, iteration: 3, nextWakeAt: null, pauseReason: null, wakeReason: null, runRequestedAt: null, contextPercent: 40, costUsd: null },
+  ],
+};
+
+const TRANSCRIPT = {
+  sessionId: "live-1",
+  messages: [
+    { id: "m1", role: "user", text: "fix the failing auth tests", tools: [], ts: 1 },
+    { id: "m2", role: "assistant", text: "Found it: the TTL is in **seconds**.", tools: [{ name: "Bash", input: '{"command":"npm test"}' }], ts: 2 },
+  ],
+  next: 120,
+  canMessage: true,
+  state: "running",
+  elapsedMs: 1000,
+  costUsd: null,
+  subagents: [],
+};
+
+function answer(url: string): unknown {
+  if (url.includes("/dispatch/sessions")) return REGISTRATION;
+  if (url.includes("/dispatch/inbox")) return INBOX;
+  if (url.includes("/dispatch/residents")) return RESIDENTS;
+  if (url.includes("/dispatch/tasks/fix/transcript")) return TRANSCRIPT;
+  return null;
+}
+
+/** The engine beneath the mod, with a daemon that answers the routes above and records every call. */
+function world(on: On, asked: string[], opened: unknown[]) {
+  const clock = mock.clock(on);
+  mock.store(on);
+  mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
+  on("command.register", (_, e) => ({ value: { command: e.name } }));
+  on("session.id", () => ({ value: "s1" }));
+  on("session.turns", () => ({ value: 0 }));
+  on("ui.open", (_, e) => {
+    opened.push(e);
+    return { value: { isPlaced: true } };
+  });
+  on("ui.panes", () => ({ value: [] }));
+  on("http.fetch", (_, e) => {
+    asked.push(e.url);
+    const body = answer(e.url);
+    return { value: { status: body ? 200 : 404, ok: body !== null, headers: {}, text: JSON.stringify(body ?? { error: "no route" }) } };
+  });
+  on("session.start", (_, e) => ({ cwd: e.cwd }));
+  return clock;
+}
+
+test("the inbox opens on Sessions as cards, switches tabs, and follows a session full screen", async ($, on) => {
+  const asked: string[] = [];
+  const opened: { placement?: string; closeOnEscape?: boolean }[] = [];
+  const clock = world(on, asked, opened);
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(opened.length).toBe(0);
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+  expect(opened.at(-1)?.placement).toBeUndefined();
+
+  for (const surface of ["terminal", "desktop"] as const) {
+    const ui = await $.ui.mount(pane(surface));
+    // Sessions first: the active session's card, and no resident until its tab is chosen.
+    expect(await ui.find({ type: "Text", text: /fix-auth-bug/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /Opus 4\.8 · 12m/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /Review/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /R2\/3/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /Librarian/ })).toBeUndefined();
+    await ui.press({ key: "tab:residents" });
+    expect(await ui.find({ type: "Text", text: /Librarian/ })).toBeDefined();
+    await ui.press({ key: "tab:needs-you" });
+    expect(await ui.find({ type: "Text", text: /Delete the shim\?/ })).toBeDefined();
+    await ui.press({ key: "tab:sessions" });
+
+    // Pressing a card follows its session in the whole window, Esc armed to come back.
+    await ui.press({ key: "session:fix" });
+    await clock.settle();
+    expect(opened.at(-1)?.placement).toBe("full");
+    expect(opened.at(-1)?.closeOnEscape).toBe(true);
+    expect(await ui.find({ type: "Text", text: /^You$/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /fix the failing auth tests/ })).toBeDefined();
+    expect(await ui.find({ type: "Markdown" })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /^Bash$/ })).toBeDefined();
+    expect(await ui.find({ type: "Input" })).toBeDefined();
+    await ui.press({ key: "nav:back" });
+    await clock.settle();
+    expect(opened.at(-1)?.placement).toBeUndefined();
+    await ui.unmount();
+  }
+
+  // Only the routes a mod may call.
+  for (const url of asked) expect(/\/dispatch\/|\/api\/health/.test(url)).toBe(true);
+});
+
+test("the inbox stays shut until it is asked for", async ($, on) => {
+  const opened: unknown[] = [];
+  const clock = world(on, [], opened);
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(opened.length).toBe(0);
+});

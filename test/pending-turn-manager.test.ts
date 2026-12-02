@@ -4022,9 +4022,10 @@ for (const agent of ["claude", "codex", "pi"] as const) {
           const event = (type: string, fields: Record<string, string>) => append({
             type: "event_msg", payload: { type, turn_id: "old", ...fields },
           });
-          if (runtime === "terminal") event("agent_message", { message: text });
+          const padded = "  " + text + "\n";
+          if (runtime === "terminal") event("agent_message", { message: padded });
           else append({ type: "event_msg", payload: { type: "item_completed", turn_id: "old",
-            item: { type: "AgentMessage", id: "unphased-final", content: [{ text }] } } });
+            item: { type: "AgentMessage", id: "unphased-final", content: [{ text: padded }] } } });
           scan();
           (await import("../src/server/db.ts")).closeDb();
           event("task_complete", {});
@@ -4033,12 +4034,12 @@ for (const agent of ["claude", "codex", "pi"] as const) {
           event("task_complete", { last_agent_message: text, turn_id: "another-turn" });
           scan();
           assert.ok(!observed.includes(delivered[i]!), "only matching native prose and completion can bind");
-          event("task_complete", { last_agent_message: text });
+          event("task_complete", { last_agent_message: padded });
           scan();
           assert.equal(observed.at(-1), delivered[i]);
           const { writtenReplyDisclosure } = await import("../src/server/voice/direct-answer-records.ts");
           const transcript = sessionMessages(registry.getSession(id)!)!;
-          const prose = transcript.read.initial(transcript.path).messages.filter(message => message.text === text);
+          const prose = transcript.read.initial(transcript.path).messages.filter(message => message.text.trim() === text);
           assert.deepEqual(prose.map(message => writtenReplyDisclosure(id, message)), [null, receipts[i]]);
         }
         write(true);

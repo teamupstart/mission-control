@@ -213,7 +213,10 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       nativeFinal = (ownsRequest() || matchesProposal(record.text)) && record.turnId === turnId;
       cursor = null;
       const [digest, proseId] = legacyHash?.split("/") ?? [];
-      if (!seen || digest !== hashProse(record.text)) continue;
+      if (!seen || !digest) continue;
+      // Older staged legacy records used the exact, untrimmed native text.
+      const trimmed = record.text.trim();
+      if (digest !== hashProse(trimmed) && (trimmed === record.text || digest !== hashProse(record.text))) continue;
       receipt = writtenReplyReceipt(record.text);
       recordId = receipt && proseId ? proseId : `turn:${record.turnId}:final`;
     } else {
@@ -245,7 +248,7 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       if (record.awaitsCompletion) {
         turnId ??= record.turnId ?? null;
         legacyHash = ownsRequest() || matchesProposal(record.text) || (row.receipt && writtenReplyReceipt(record.text) === row.receipt)
-          ? hashProse(record.text) + "/" + record.id : null;
+          ? hashProse(record.text.trim()) + "/" + record.id : null;
         continue;
       }
       nativeFinal = !!record.final && (ownsRequest() || matchesProposal(record.text));

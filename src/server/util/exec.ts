@@ -173,6 +173,8 @@ export async function run(
     timeoutMs?: number;
     cwd?: string;
     env?: NodeJS.ProcessEnv;
+    /** Preserve stdout bytes as a Latin-1 string for callers parsing filesystem names. */
+    stdoutEncoding?: "latin1";
     /**
      * Text to write to the child's stdin.
      *
@@ -227,8 +229,10 @@ export async function run(
           windowsHide: true,
           cwd: opts.cwd,
           env: executable.env,
+          encoding: opts.stdoutEncoding ?? "utf8",
         },
         (err, stdout, stderr) => {
+          if (opts.stdoutEncoding && stderr) stderr = Buffer.from(stderr, opts.stdoutEncoding).toString("utf8");
           const code =
             err && typeof (err as { code?: unknown }).code === "number"
               ? ((err as { code: number }).code as number)

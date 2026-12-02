@@ -278,10 +278,13 @@ test("a dismissed menu comes back when its options are renumbered, though prompt
 });
 
 test("the inbox draws a Dismiss on every row kind, named after the row it removes", () => {
-  const html = renderToStaticMarkup(
+  // The pane draws the selected row's card, so each kind is rendered as the inbox's only row,
+  // where it is selected, and every render must carry exactly that row's own Dismiss.
+  const fold = foldAttention(everyKind());
+  const pages = fold.items.map((item) => renderToStaticMarkup(
     withOverlayHost(
       createElement(AttentionInbox, {
-        fold: foldAttention(everyKind()),
+        fold: { ...fold, items: [item] },
         onClose: () => {},
         onDismiss: async () => null,
         onOpenEnsemble: () => {},
@@ -289,7 +292,9 @@ test("the inbox draws a Dismiss on every row kind, named after the row it remove
         reports: mkReportControls().controls,
       }),
     ),
-  );
+  ));
+  for (const page of pages) assert.equal((page.match(/from the inbox"/g) ?? []).length, 1, "one row Dismiss per row");
+  const html = pages.join("\n");
   for (const subject of [
     "Decide me",
     "Asking",

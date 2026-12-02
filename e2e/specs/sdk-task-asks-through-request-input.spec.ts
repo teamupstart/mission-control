@@ -66,9 +66,11 @@ test("a dispatched SDK task's question arrives as a request_input review, not th
   await composer.fill(ASK_TURN);
   await composer.press("Enter");
 
-  // The question is a review the card announces, and the built-in's driver form never shows.
-  const toReview = card.getByRole("button", { name: "to review" });
+  // The question is a filed review the card announces, and the built-in's driver form never
+  // shows. The tool returned its receipt at once and the agent ended its turn on it.
+  const toReview = card.getByRole("button", { name: /waiting on your answer/ });
   await expect(toReview).toBeVisible({ timeout: 15_000 });
+  await expect(card.getByText("request_input answered: Filed, not answered")).toBeVisible();
   await expect(card.locator(".pane-dialog")).toHaveCount(0);
   await shoot(dashboard, "the-question-as-a-review", card);
 
@@ -81,9 +83,10 @@ test("a dispatched SDK task's question arrives as a request_input review, not th
   await form.getByRole("button", { name: "Submit" }).click();
   await expect(form).toBeHidden();
 
-  // The blocked tool call returns the human's choice, and the agent's turn ends on it.
-  await expect(card.getByText("request_input answered: Answered:")).toBeVisible({ timeout: 15_000 });
-  await expect(card.getByText("• Which linter? → eslint")).toBeVisible();
+  // The human's choice reaches the agent as a message, which the fake echoes back.
+  const delivered = card.locator(".turn-assistant", { hasText: "Mission Control answer to question" });
+  await expect(delivered).toHaveCount(1, { timeout: 15_000 });
+  await expect(delivered.getByText("• Which linter? → eslint")).toBeVisible();
   const answer = card.locator(".transcript-log .review-answer");
   await expect(answer.getByLabel("Chosen: eslint")).toBeVisible();
   await expect(answer.getByLabel("Not chosen: biome")).toBeVisible();

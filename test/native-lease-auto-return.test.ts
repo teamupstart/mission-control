@@ -4,10 +4,6 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { dirname, join } from "node:path";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { gitIn, mkLinkedWorktree, mkOriginAndClone } from "./helpers/git-fixture.ts";
-import {
-  NATIVE_LEASE_AUTO_RETURN_FLAG_ID,
-  SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID,
-} from "../src/shared/feature-flag-registry.ts";
 import { taskRepoRefs } from "../src/shared/task-repos.ts";
 import type { Task } from "../src/shared/types.ts";
 import type { TaskArchiveGate, TaskManagerStartupDeps } from "../src/server/tasks.ts";
@@ -19,20 +15,14 @@ process.env.MISSION_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { worktreeSlotPath } = await import("../src/server/dispatcher.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { getTaskWorktreeRetention } = await import("../src/server/db.ts");
 const {
-  createDaemonRetentionObserver, subscribeNativeLeaseReturns, backgroundWorktreeRetentionStatus, SEVEN_DAY_RETENTION_MS: WEEK,
+  createDaemonRetentionObserver, subscribeNativeLeaseReturns, backgroundWorktreeRetentionStatus, RETENTION_WINDOW_MS: WEEK,
 } = await import("../src/server/task-worktree-retention.ts");
 
 after(() => rmSync(home, { recursive: true, force: true }));
 
 let sequence = 0;
-
-function setFlag(t: TestContext, id: string, enabled: boolean): void {
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
-}
 
 function setPreview(t: TestContext, value: string | undefined): void {
   for (const prefix of ["MISSION", "FLEET", "HARNESS"]) {
@@ -47,11 +37,9 @@ function setPreview(t: TestContext, value: string | undefined): void {
   if (value !== undefined) process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = value;
 }
 
-/** Seven-day retention, with or without the flag under test. */
-function enable(t: TestContext, nativeReturn = true): void {
+/** Enforced cleanup: the default seven-day retention, with early and late native returns. */
+function enable(t: TestContext): void {
   setPreview(t, undefined);
-  setFlag(t, SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID, true);
-  if (nativeReturn) setFlag(t, NATIVE_LEASE_AUTO_RETURN_FLAG_ID, true);
 }
 
 interface WorldOptions {
@@ -191,16 +179,6 @@ function leaveLocalWork(path: string): void {
   writeFileSync(join(path, "docs", "reports", "scout.md"), "# findings\n");
 }
 
-test("with the flag off, a warm pool slot is still held at its deadline, exactly as before", async (t) => {
-  enable(t, false);
-  const w = world(t, { prepare: warm });
-  const pass = await w.runToDeadline();
-  assert.deepEqual(w.state.teardowns, []);
-  assert.equal(pass.cleanups["validation-unknown"], 1);
-  assert.match(w.row()?.lastError ?? "", /uncommitted, untracked or ignored work/);
-  assert.equal(w.task().worktreePath, w.path, "the lease is still held");
-});
-
 test("a clean, published pool slot goes back on the first verified observation, before the window", async (t) => {
   enable(t);
   const w = world(t, { prepare: warm });
@@ -229,7 +207,7 @@ test("a slot with local work is not returned early, archives nothing, and keeps 
   assert.deepEqual(w.state.teardowns, []);
   assert.deepEqual(pass.cleanups, {}, "no claim was even taken: the proof refused first");
   assert.deepEqual(w.state.preserved, []);
-  assert.equal(w.row()?.cleanupDueAt, w.state.now + WEEK, "the window is exactly the seven days");
+  assert.equal(w.row()?.cleanupDueAt, w.state.now + WEEK, "the window is exactly the default seven days");
   assert.equal(w.row()?.cleanupState, "observing");
   assert.equal(w.row()?.retryAt, null);
   assert.equal(readFileSync(join(w.path, "README.md"), "utf8"), "edited by the agent\n");
@@ -399,7 +377,7 @@ test("after the window, unpublished commits on a detached HEAD are held rather t
   assert.match(w.row()?.lastError ?? "", /detached HEAD/);
 });
 
-test("the backstop never reaches a disposable checkout, even with the flag on", async (t) => {
+test("the backstop never reaches a disposable checkout", async (t) => {
   enable(t);
   const w = world(t, { provider: "git", leave: leaveLocalWork });
   const pass = await w.runToDeadline();
@@ -435,8 +413,6 @@ test("a task holding anything but native pool leases is never an early candidate
 
 test("report-only mode neither returns early nor archives", async (t) => {
   setPreview(t, "report-only");
-  setFlag(t, SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID, true);
-  setFlag(t, NATIVE_LEASE_AUTO_RETURN_FLAG_ID, true);
   const w = world(t, { prepare: warm, leave: leaveLocalWork });
   await w.runToDeadline();
   assert.deepEqual(w.state.teardowns, []);
@@ -498,7 +474,7 @@ test("a departing session nudges every finished task that holds only pool slots"
 test("quarantine cleanup schedules task updates without rescheduling its own summary", t => {
   const registry = new Registry();
   const scopes: Array<string | null | undefined> = [];
-  t.after(subscribeNativeLeaseReturns(registry, { nudge: (_, scope) => scopes.push(scope) }, () => false));
+  t.after(subscribeNativeLeaseReturns(registry, { nudge: (_, scope) => scopes.push(scope) }));
   const task = mkTask({ id: "summary-refresh", status: "done", completedAt: null,
     automaticCleanup: { state: "retrying", retryAt: 1, detail: "previous attempt" } });
   registry.upsertTask(task);
@@ -510,7 +486,7 @@ test("quarantine cleanup schedules task updates without rescheduling its own sum
   assert.deepEqual(scopes, [task.id, task.id]);
 });
 
-test("with native auto-return off the subscription skips targeted returns", () => {
+test("in report-only mode the subscription is silent", () => {
   const w = nudgeWorld(false);
   w.emit({ type: "task_upsert", task: w.native });
   w.emit({ type: "session_remove", id: "gone" });
@@ -523,11 +499,9 @@ test("stopping unsubscribes", () => {
   assert.equal(w.listeners.length, 0);
 });
 
-test("the retention diagnostics report the effective mode, and report-only wins over the flag", async (t) => {
+test("the retention diagnostics report the effective mode", async (t) => {
   const mode = async () => (await backgroundWorktreeRetentionStatus([], worktreeSlotPath)).nativeLeaseReturn;
   setPreview(t, undefined);
-  assert.equal(await mode(), "off");
-  setFlag(t, NATIVE_LEASE_AUTO_RETURN_FLAG_ID, true);
   assert.equal(await mode(), "enforce");
   setPreview(t, "report-only");
   assert.equal(await mode(), "report-only");

@@ -1,5 +1,4 @@
 import { useContext, useEffect, useMemo, useState } from "react";
-import type { FeatureFlagId } from "@shared/feature-flags.ts";
 import {
   RESIDENT_WEEKDAYS,
   RESIDENT_WORKDAYS,
@@ -89,8 +88,6 @@ export interface ResidentEditorSection {
   /** One line under the heading saying what the section decides. */
   blurb: string;
   Body: (props: ResidentEditorSectionProps) => React.JSX.Element;
-  /** A preview section: drawn only while this feature flag is on. Its stored settings stay either way. */
-  featureFlag?: FeatureFlagId;
 }
 
 /**
@@ -1006,7 +1003,6 @@ export const RESIDENT_EDITOR_SECTIONS: readonly ResidentEditorSection[] = [
     title: "Active hours",
     blurb: "The days and hours the loop may wake this resident. Outside them it stays running but sleeps.",
     Body: ActiveHoursSection,
-    featureFlag: "resident-active-hours",
   },
   {
     id: "mcp",

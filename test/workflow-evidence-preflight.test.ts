@@ -29,7 +29,6 @@ const { normalizePersonaName, normalizeWorkflowName, WORKFLOW_TEXT_EVIDENCE_LIMI
 const { workflowCaptureFailure } = await import("../src/shared/workflow-lifecycle.ts");
 const { openDb } = await import("../src/server/db.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 
 const repositoryRoot = process.cwd();
 setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repositoryRoot] });
@@ -2031,8 +2030,6 @@ test("capture repair holds a session with an outstanding request_input question 
   await waitFor(() => h.store.listDeliveries(h.run.id).some((d) => d.state === "delivered"), "repair was not delivered");
   h.registry.getSession(id)!.state = "idle";
   await h.register("replacement-handoff");
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true }).ok, true);
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: false }); });
   const reviews = new ReviewManager(h.registry);
   // Message mode, snoozed: in neither count and not amber, so only the completion hold sees it.
   const question = reviews.create(id, "input", "Which linter?", "Which linter?", [

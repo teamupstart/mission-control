@@ -12,7 +12,7 @@ import { PlanView } from "./PlanView.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
- * One agent report in the inbox (`inbox` flag).
+ * One agent report in the inbox.
  *
  * Collapsed to its title, its author's name and its age, so a section of several reads as a
  * list of headings. Opening it shows the body, the link, the answer the report's agent can take

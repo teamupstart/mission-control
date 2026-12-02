@@ -1090,7 +1090,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       ON session_other_sends(sent_at);
 
     -- WHICH TURN A REVIEW MESSAGE WROTE, one row per delivery of a marked outbox message
-    -- (async-input): an answer, or a snoozed question's "carry on". Reserved before the send and
+    --: an answer, or a snoozed question's "carry on". Reserved before the send and
     -- bound by the same rule as session_delegated_turns (delivery-binding.ts). Only a turn a
     -- bound row names is drawn as an answer card; a pasted marker never is. Bound rows are never
     -- pruned, so an old conversation keeps its cards. Contested rows and rows with no offset are
@@ -4978,7 +4978,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "reviews", "snooze_instruction_owed_at", "INTEGER");
   addColumn(d, "reviews", "snooze_instruction_queued_at", "INTEGER");
 
-  // The asynchronous input inbox (`async-input`). `wait_mode = 'message'` marks a
+  // The asynchronous input inbox. `wait_mode = 'message'` marks a
   // `request_input` question whose call returned at once, so its answer can only reach the agent
   // as a message; `meanwhile` is the agent's own line on what it does while the question is
   // open; `closed_reason` records why the daemon closed a question nobody answered ('merged').
@@ -6233,7 +6233,7 @@ export function reviewRevisedBy(id: string): string | null {
  * time the agent is told what to do meanwhile; a second snooze of a question that came back
  * moves `until` and nothing the agent was told.
  *
- * A message-mode question (`wait_mode = 'message'`, the `async-input` flag) is always unheard and
+ * A message-mode question (`wait_mode = 'message'`) is always unheard and
  * detached, yet snoozing it in `judgment` mode owes the agent nothing: that choice reads "Keep
  * doing what it said", and the agent was already told to carry on when the question was filed.
  * Telling it again would interrupt a turn to repeat its own receipt. `option` and `hold` change
@@ -6494,7 +6494,7 @@ export function loadReviewContinuationCandidates(id?: string): ReviewItem[] {
  * for one review after startup reconciliation retries it.
  */
 export function createReviewContinuationPendingTurn(input: ReviewPendingTurnInput): PendingTurn | null {
-  // A message-mode question's answer (`async-input`) is daemon-written news, whoever resolved
+  // A message-mode question's answer is daemon-written news, whoever resolved
   // it, so it takes its own id under the shared prefix. Only a pending ask can change wait mode, so the
   // resolved row already carries its final mode.
   const mode = openDb().prepare("SELECT wait_mode FROM reviews WHERE id = ?").get(input.reviewId) as
@@ -6513,7 +6513,7 @@ export function createReviewContinuationPendingTurn(input: ReviewPendingTurnInpu
 }
 
 /**
- * The turn id prefix of an answer to a message-mode question (`async-input`). Recorded as
+ * The turn id prefix of an answer to a message-mode question. Recorded as
  * daemon-authored (`daemonAuthorOf` in `pending-turns.ts`): it is never captured as a Goal
  * revision or echoed as an operator turn, because the operator's answer is already in the
  * conversation as the answer entry and Foreman's or a standing approval's was never theirs.
@@ -6557,11 +6557,6 @@ export interface ReviewPendingTurnInput {
   noteKey: string;
   text: string;
   now: number;
-  /**
-   * Mark a call-mode question's message too (`async-input` on when it is queued). A
-   * message-mode question's message is always marked: it exists only because the flag was on.
-   */
-  markCallMode?: boolean;
 }
 
 function queueReviewPendingTurn(
@@ -6590,8 +6585,7 @@ function queueReviewPendingTurn(
     // The marker line is composed here, where the row's final text is written, so a fold
     // below can rewrite it to name every review the row carries. The text under it is exactly
     // what the agent received before the marker existed.
-    const marked = eligible.wait_mode === "message" || input.markCallMode === true;
-    const text = marked ? wrapReviewEnvelope(kind.envelope, [input.reviewId], input.text) : input.text;
+    const text = wrapReviewEnvelope(kind.envelope, [input.reviewId], input.text);
     // Only untouched answer rows may grow. Preserve the first answer's escalation clock,
     // prefix and authorship; never rewrite a claimed or uncertain delivery. Look only at
     // the conversation's tail: appending to an earlier answer would pass intervening turns.
@@ -6602,11 +6596,13 @@ function queueReviewPendingTurn(
       // marker existed has no line to extend, so a marked answer never folds into it: folding
       // would drop the new answer's marker, and with it its delivery record and its card. The
       // legacy row is left exactly as it was, and the new answer is queued as its own row.
+      // A review id the marker grammar refuses carries no marker (`wrapReviewEnvelope`), so it
+      // folds as plain text, as it always has.
       const prior = existing ? parseReviewEnvelope(existing.text) : null;
       const carriesMarker = text !== input.text;
       if (existing?.id.startsWith(MESSAGE_ANSWER_TURN_PREFIX) && existing.state === "queued" && existing.claimed_at === null
         && (prior !== null || !carriesMarker)) {
-        const folded = prior && marked
+        const folded = prior
           ? wrapReviewEnvelope(prior.kind, [...prior.reviewIds, input.reviewId], `${prior.rest}\n\n---\n\n${input.text}`)
           : `${existing.text}\n\n---\n\n${input.text}`;
         const row = d.prepare(`UPDATE pending_turns SET text = ?, revision = revision + 1, updated_at = ?

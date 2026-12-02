@@ -10151,7 +10151,7 @@ export class WorkflowManager {
     // on you". A session parked on a permission prompt reads as idle and is the last thing
     // that should be handed another round of work.
     if (reportBucket(session, sessions) === "needs-you") return held("session_needs_you");
-    // `async-input`'s completion hold: an outstanding request_input question, snoozed or not,
+    // The completion hold: an outstanding request_input question, snoozed or not,
     // is still the operator's to answer, so the run does not resume around it. Reported as the
     // same reason, because to the operator it is the same fact: the session is waiting on them.
     if (this.registry.completionHeldByQuestion(session)) return held("session_needs_you");

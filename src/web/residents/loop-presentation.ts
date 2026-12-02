@@ -10,12 +10,12 @@ export type ResidentLoopDetails = ResidentLoopStatus & Partial<Pick<ResidentRunS
 export const RESIDENT_LOOP_CONTROLS_LABEL = "Resident controls";
 
 /** The same status text feeds the card and the fleet filter. */
-export function residentLoopPresentation(loop: ResidentLoopDetails, session: Session | null | undefined, now: number, activeHours: boolean) {
+export function residentLoopPresentation(loop: ResidentLoopDetails, session: Session | null | undefined, now: number) {
   const held = loop.loopState !== "paused" && session != null && reportBucket(session) === "needs-you";
   // A wake can be held until the next window while the resident is still awake in this one.
   const waiting = !held && loop.loopState === "waiting";
-  const heldUntil = waiting ? residentSleepingUntil(loop.settings?.schedule, loop.nextWakeAt, now, activeHours) : null;
-  const asleep = waiting && !residentAwakeAt(loop.settings?.schedule, now, activeHours);
+  const heldUntil = waiting ? residentSleepingUntil(loop.settings?.schedule, loop.nextWakeAt, now) : null;
+  const asleep = waiting && !residentAwakeAt(loop.settings?.schedule, now);
   const wakesAt = heldUntil ?? (asleep ? loop.nextWakeAt : null);
   const remaining = loop.nextWakeAt === null ? null : Math.max(0, Math.ceil((loop.nextWakeAt - now) / 1000));
   const label = held ? "waiting on you" : asleep ? "asleep" : loop.loopState;
@@ -37,8 +37,8 @@ export function residentLoopPresentation(loop: ResidentLoopDetails, session: Ses
   };
 }
 
-export function residentLoopSearchFields(loop: ResidentLoopDetails, session: Session | null, now: number, activeHours: boolean): string[] {
-  const { summary, compactionSummary } = residentLoopPresentation(loop, session, now, activeHours);
+export function residentLoopSearchFields(loop: ResidentLoopDetails, session: Session | null, now: number): string[] {
+  const { summary, compactionSummary } = residentLoopPresentation(loop, session, now);
   return compactionSummary ? [summary, compactionSummary] : [summary];
 }
 

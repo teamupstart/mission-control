@@ -295,12 +295,6 @@ for (const retained of [true, false]) test("change pinned revision previews and 
   });
   await daemon.restart();
   let dialog = await editor(dashboard, daemon, task.title);
-  await expect(dialog.getByRole("button", { name: "Change pinned revision" })).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  const flag = await fetch(daemon.baseURL + "/api/feature-flags", { method: "PUT",
-    headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "flag", id: "pinned-plan-change", enabled: true }) });
-  expect(flag.ok).toBe(true);
-  dialog = await editor(dashboard, daemon, task.title);
   await expect(dialog.getByRole("button", { name: "Change pinned revision" })).toHaveAccessibleDescription("Choose an exact replacement plan revision and preview its prerequisites");
   await dialog.getByRole("button", { name: "Change pinned revision" }).click();
   await expect(dialog.getByRole("button", { name: "Preview revision change" })).toHaveAccessibleDescription("Validate the selected revision and show changes without saving");
@@ -367,9 +361,6 @@ test("a completed replacement without merge proof explains the exact episode and
   expect(episode.merged_at).toBeNull();
   expect(episode.pr_url).toBeNull();
   await daemon.restart();
-  const flag = await fetch(daemon.baseURL + "/api/feature-flags", { method: "PUT",
-    headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "flag", id: "pinned-plan-change", enabled: true }) });
-  expect(flag.ok).toBe(true);
   const dialog = await editor(dashboard, daemon, task.title);
   const read = async () => (await (await fetch(daemon.baseURL + "/api/tasks")).json() as Task[]).find(t => t.id === task.id)!;
   const before = await read();
@@ -398,9 +389,6 @@ test("a validated replacement enables dispatch using its merged dependencies wit
       edge.type === "task" && edge.taskId === replacement.source.id ? { ...edge, satisfiedAt: 10 } : edge)), task.id);
   });
   await daemon.restart();
-  const flag = await fetch(daemon.baseURL + "/api/feature-flags", { method: "PUT",
-    headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "flag", id: "pinned-plan-change", enabled: true }) });
-  expect(flag.ok).toBe(true);
   const dialog = await editor(dashboard, daemon, task.title);
   const read = async () => (await (await fetch(daemon.baseURL + "/api/tasks")).json() as Task[]).find(t => t.id === task.id)!;
   const before = await read();
@@ -471,9 +459,6 @@ async function revisionEditor(page: Page, daemon: DaemonHandle, episode: "same" 
       .find((session) => session.id === origin.session.id)?.hooksSeen ?? false,
     { message: "the planning session reports its lifecycle again after the restart" }).toBe(true);
   }
-  const flag = await fetch(daemon.baseURL + "/api/feature-flags", { method: "PUT",
-    headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "flag", id: "pinned-plan-change", enabled: true }) });
-  expect(flag.ok).toBe(true);
   const dialog = await editor(page, daemon, task.title);
   await dialog.getByRole("button", { name: "Change pinned revision" }).click();
   await dialog.getByLabel("Revision", { exact: true }).fill("2");

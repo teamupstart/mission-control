@@ -60,11 +60,9 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   return await response.json() as T;
 }
 
-/** Voice and the three previews it needs, with a cancel window long enough that no card sends. */
+/** Voice, with a cancel window long enough that no card sends. */
 async function turnVoiceOn(daemon: DaemonHandle): Promise<void> {
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice"]) {
-    await api(daemon, "/api/feature-flags", { kind: "flag", id, enabled: true }, "PUT");
-  }
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: true }, "PUT");
   await api(daemon, "/api/voice/config", { cancelWindow: { enabled: true, seconds: 30 } }, "PUT");
 }
 
@@ -1050,7 +1048,6 @@ test("the voice preview gates the routing controls and background job live", asy
     method: "PUT", headers: { "content-type": "application/json" },
     body: JSON.stringify({ runners: { "voice-routing": "codex" } }),
   })).status).toBe(404);
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "background-reasoning-effort", enabled: true }, "PUT");
   await expect(page.getByRole("combobox", { name: "Goal effort", exact: true })).toBeVisible();
   const changeVoiceEffort = () => page.request.put(`${daemon.baseURL}/api/llm/config`, {
     data: { efforts: { "voice-routing": "high" } },

@@ -4,7 +4,7 @@ import type { SnoozedQuestion } from "./review-snooze.ts";
 import { STUCK_RULE_LABELS } from "./stall-actions.ts";
 
 /**
- * The unified split inbox (`inbox-split` preview flag): every row the inbox holds as one entry in
+ * The unified split inbox: every row the inbox holds as one entry in
  * one list, so a detail pane can show the one that is selected and move on to the next when it
  * leaves. Pure: the component owns selection; this module owns what the list is and in what order.
  *

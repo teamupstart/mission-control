@@ -4,7 +4,6 @@ import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
-import { INBOX_FLAG } from "@shared/inbox.ts";
 import type { VoiceRouter } from "./voice/router.ts";
 import type { VoiceCard } from "@shared/voice-routing.ts";
 import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
@@ -12,7 +11,7 @@ import type { SpokenName } from "@shared/voice-names.ts";
 import { voiceStateStore } from "./voice/state.ts";
 import { storedVoiceUi, voiceIndicatorVersion } from "./ui-config.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
-import { agentKeepsWorking, ASYNC_INPUT_FLAG, questionHoldsCompletion } from "@shared/async-input.ts";
+import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
 import { canonicalJson, type ShapingConfigView, type ShapingSignInView } from "@shared/shaping.ts";
 import { getShapingConfig } from "./shaping/index.ts";
 import { daemonShapingView } from "./shaping/revisions.ts";
@@ -1556,8 +1555,8 @@ export class Registry extends EventEmitter {
       sessions: this.sessionList(),
       restoringSessions: [...this.restoringSessions.values()],
       reviews: [...this.reviews.values()],
-      // Behind its flag, like the routes: with it off no window is handed a report.
-      ...(featureEnabled(INBOX_FLAG) ? { reports: [...this.reports.values()], reportMutes: [...this.reportMutes] } : {}),
+      reports: [...this.reports.values()],
+      reportMutes: [...this.reportMutes],
       // Memory keeps an earlier launch's record so a later publish can carry it forward; what
       // leaves the daemon carries only the record of the session the task is on now.
       tasks: [...this.tasks.values()].map(taskShapingForReads),
@@ -7927,7 +7926,7 @@ export class Registry extends EventEmitter {
   /**
    * Pending reviews this session's agent has stopped on: one it waits on inside a tool call, or a
    * filed plan form (`isFiledGate`), which is a gate though its call returned. A message-mode
-   * question (`async-input`) is counted by `countOpenQuestions` instead, so every reader of
+   * question is counted by `countOpenQuestions` instead, so every reader of
    * `pendingReviews` keeps the meaning it has always had: an agent stopped on the operator. That
    * is what turns a filed plan form's session amber and counts it in "to answer" from filing.
    */
@@ -7953,14 +7952,11 @@ export class Registry extends EventEmitter {
    * Read from the reviews themselves, not from the bucket, because a snoozed question turns
    * nothing amber and must hold completion all the same. Not conditional on session state: the
    * gates already refuse a working session, so in practice this decides the outcome once the
-   * session has stopped. A resident has no completion to hold. The flag is read per check, so
-   * turning it off returns call-mode questions to today's behavior while message-mode questions
-   * keep the hold until they settle (`questionHoldsCompletion`).
+   * session has stopped. A resident has no completion to hold (`questionHoldsCompletion`).
    */
   completionHeldByQuestion(session: Pick<Session, "id" | "task">): boolean {
     if (session.task?.kind === "resident") return false;
-    const flagOn = featureEnabled(ASYNC_INPUT_FLAG);
-    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review, flagOn));
+    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review));
   }
 
   /** Make the whole committed batch visible before synchronous listeners can answer any member. */
@@ -8002,14 +7998,14 @@ export class Registry extends EventEmitter {
   }
 
   /**
-   * Adopt `ReportManager`'s current state of one report and tell every window, while the `inbox`
-   * flag is on. A read or replaced report leaves the cache; its event still goes out, so a
-   * window drops it from the inbox.
+   * Adopt `ReportManager`'s current state of one report and tell every window. A read or
+   * replaced report leaves the cache; its event still goes out, so a window drops it from the
+   * inbox.
    */
   upsertReport(report: ReportItem): void {
     if (reportToRead(report)) this.reports.set(report.id, report);
     else this.reports.delete(report.id);
-    if (featureEnabled(INBOX_FLAG)) this.emitEvent({ type: "report_upsert", report });
+    this.emitEvent({ type: "report_upsert", report });
   }
 
   /** Every report waiting to be read, as the snapshot carries them. */
@@ -8017,10 +8013,10 @@ export class Registry extends EventEmitter {
     return [...this.reports.values()];
   }
 
-  /** Replace the muted authors and tell every window, behind the `inbox` flag like reports. */
+  /** Replace the muted authors and tell every window. */
   setReportMutes(mutes: readonly ReportMute[]): void {
     this.reportMutes = [...mutes];
-    if (featureEnabled(INBOX_FLAG)) this.emitEvent({ type: "report_mutes", mutes: [...mutes] });
+    this.emitEvent({ type: "report_mutes", mutes: [...mutes] });
   }
 
   /** The muted report authors, as the snapshot carries them. */
@@ -10209,7 +10205,7 @@ export class Registry extends EventEmitter {
         error: `This session's task is already ${task.status}, so there is nothing for it to wait on.`,
       };
     }
-    // A message-mode question (`async-input`) does not refuse: its agent kept working past it,
+    // A message-mode question does not refuse: its agent kept working past it,
     // so a blocker on someone else is a separate wait the operator should still see.
     const asking = this.pendingReviews(s.id).some((r) => r.kind === "input" && r.waitMode !== "message");
     if (asking) {
@@ -10632,20 +10628,6 @@ export class Registry extends EventEmitter {
   }
 
   /**
-   * End every declared wait, for the preview flag being switched off: the hold must not outlive
-   * the feature that explains it on the card. Returns how many ended.
-   */
-  clearAllAwaitings(actor: string, now = Date.now()): number {
-    let n = 0;
-    for (const key of this.awaitings.keys()) {
-      const holder = [...this.sessions.values()].find((s) => noteKeyFor(s) === key);
-      const logged = holder?.id ?? this.awaitings.get(key)?.sessionId ?? key;
-      if (this.tryClearAwaitingKey(key, logged, actor, undefined, now)) n++;
-    }
-    return n;
-  }
-
-  /**
    * Watch the session that declared a wait, on every emit, for the turn that ends it.
    *
    * Which turn that is, and whether a turn is the session's own wake or one of Mission Control's
@@ -10956,7 +10938,7 @@ export class Registry extends EventEmitter {
     // revision and leave the human's own echo to be swallowed as the daemon's. Checked first,
     // the packet spends its own owed echo and the human entry waits for its real one.
     //
-    // A review message (`async-input`) owes its echo on its durable delivery row as well, so a
+    // A review message owes its echo on its durable delivery row as well, so a
     // restart between the delivery and its echo cannot capture the daemon's text as the Goal.
     // Both debts describe the same one delivery, so one arrival spends both: evaluated without
     // short-circuiting, or the in-memory claim would leave the durable one to swallow the
@@ -12299,7 +12281,7 @@ export class Registry extends EventEmitter {
       return false;
     }
     // Refused, not consumed: an outstanding request_input question, snoozed or not, keeps the
-    // generation for after it is answered (`async-input`'s completion hold).
+    // generation for after it is answered (the completion hold).
     if (this.completionHeldByQuestion(session)) return false;
     if (listQueueItems(input.logicalKey).length > 0) return false;
     if (!sessionIntentMatches(this.getGoal(id), input.expectedIntent)) return false;

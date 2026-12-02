@@ -40,8 +40,7 @@ function notify(
       } else if (deepLink?.ensembleId) {
         window.location.hash = `#/ensembles/${encodeURIComponent(deepLink.ensembleId)}`;
       } else if (deepLink?.reportId) {
-        // A report toast opens the inbox at its report. Whether it may (the `inbox` flag) is
-        // decided at the click, not when the toast was raised: the flag can go off in between.
+        // A report toast opens the inbox at its report.
         onOpenReport?.(deepLink.reportId);
       }
       n.close();
@@ -55,8 +54,8 @@ function notify(
 
 export interface NotifierDelivery {
   /**
-   * The "What notifies you" switches while the `inbox` flag is on, or null while it is off, when
-   * delivery is exactly `deliverable` (see `shouldDeliver`).
+   * The "What notifies you" switches, or null for delivery exactly as `deliverable` decides (see
+   * `shouldDeliver`).
    */
   notify: NotifySwitches | null;
   /**
@@ -108,7 +107,7 @@ function raiseBatch(alerts: Alert[], settings: AlertSettings, openReport: (repor
  * than being at the desk - the old behaviour, where flipping AFK on ADDED two alert
  * kinds and fired one notification each.
  *
- * With the `inbox` flag on, `shouldDeliver` refines that: each "What notifies you" switch can
+ * `shouldDeliver` refines that: each "What notifies you" switch can
  * silence its own kind, and an agent report - info, but worth hearing at the desk - is
  * delivered unless you are away, when the digest summarises it instead.
  *

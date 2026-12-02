@@ -1,5 +1,4 @@
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
-import { INBOX_FLAG } from "@shared/inbox.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { ResidentNamesContext, agentNamePairView, agentNameView, type AgentNameView } from "../lib/agent-names.ts";
@@ -28,7 +27,6 @@ import { ReportCard } from "./ReportCard.tsx";
 import { reportAuthorLabel, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
 import type { ReportEntryControls, ReportPublishState } from "../lib/sessionReports.ts";
 import { SessionControlRequestCard } from "./SessionControlRequestCard.tsx";
-import { INBOX_SPLIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { activePaneDialog } from "@shared/session.ts";
 import { PaneDialogPrompt } from "./PaneDialogPrompt.tsx";
 import { InboxSplitView } from "./InboxSplitView.tsx";
@@ -118,7 +116,7 @@ export interface InboxReportControls extends ReportEntryControls {
 }
 
 /**
- * A report opened from its notification that the inbox does not list (`inbox` flag): unlisted by
+ * A report opened from its notification that the inbox does not list: unlisted by
  * the setting, already read, or from an author muted after the notification arrived. Drawn on its
  * own above every section, outside the fold, so it moves no section and changes no figure.
  */
@@ -168,7 +166,7 @@ export function AttentionInbox({
   onOpenSession: (sessionId: string) => void;
   onOpenPipelineCommission?: (commissionId: string) => void;
   /**
-   * The Reports section's state and actions (`inbox` flag). Required, with no inert default: a
+   * The Reports section's state and actions. Required, with no inert default: a
    * Reports row whose toggle and Mark read did nothing would look like a working inbox.
    */
   reports: InboxReportControls;
@@ -195,8 +193,6 @@ export function AttentionInbox({
   /** Open one checkout file in the session's Files tab. The inbox closes first, like every deep link. */
   onOpenPath?: (sessionId: string, path: string) => void;
 }): React.JSX.Element {
-  const reportsOn = useFeatureFlag(INBOX_FLAG);
-  const splitOn = useFeatureFlag(INBOX_SPLIT_FLAG_ID);
   const [initialQuestionId] = useState(() => {
     if (!focusSessionId) return;
     for (const item of fold.items) {
@@ -295,7 +291,6 @@ export function AttentionInbox({
       if (error) setRefused((current) => new Map(current).set(item.id, { error, said }));
     });
   };
-  let section: AttentionItem["kind"] | null = null;
 
   // The report a notification opened, as its band draws it. The split pane draws the same card.
   const pinnedCard = (report: ReportItem) => (
@@ -316,9 +311,9 @@ export function AttentionInbox({
       error={readRefused.get(report.id) ?? null}
     />
   );
-  // One row's card and its refused dismissal: the stacked list draws it per row, and the split
-  // pane draws it for the selected entry, narrowed to its one question or report.
-  const itemNode = (item: AttentionItem, split = false) => (
+  // One row's card and its refused dismissal, drawn in the pane for the selected entry, narrowed
+  // to its one question or report.
+  const itemNode = (item: AttentionItem) => (
     <>
       <InboxItem
         item={item}
@@ -339,7 +334,6 @@ export function AttentionInbox({
         onOpenPath={openPathAndLeave}
         onDismiss={dismiss(item)}
         onLeave={onClose}
-        split={split}
       />
       {saysNothingNew(item, refused.get(item.id)?.said) && (
         <p className="inbox-line inbox-error" role="alert">
@@ -360,14 +354,14 @@ export function AttentionInbox({
   const emptyText = snoozed.length > 0
     ? "Nothing needs an answer right now. Snoozed questions come back here on their own at the time you chose."
     : "You are all clear. Agents' questions, ensemble decisions and stuck finalizations collect here as they arrive.";
-  const pinnedReport = reportsOn && pinned?.status === "ready" ? pinned.report : null;
-  const splitEntries = splitOn ? inboxSplitEntries(fold, snoozed, pinnedReport) : [];
+  const pinnedReport = pinned?.status === "ready" ? pinned.report : null;
+  const splitEntries = inboxSplitEntries(fold, snoozed, pinnedReport);
 
   return (
     <Overlay
       id={OVERLAY_IDS.attention}
       onClose={onClose}
-      className={`modal attention-inbox${splitOn ? " is-split" : ""}`}
+      className="modal attention-inbox is-split"
       // `Overlay` defaults `role` to undefined, and an `aria-label` on a role-less div is
       // dropped by most screen readers - so this modal announced itself as nothing at all,
       // alone among the overlays (every sibling passes this). It is also what lets a test
@@ -390,9 +384,7 @@ export function AttentionInbox({
               lists four kinds of obligation over a panel holding five reads as a panel showing
               you less than it has. */}
           <span className="dim">
-            {reportsOn
-              ? " · answers, decisions, halts, stuck sessions, stuck finalizations and reports"
-              : " · answers, decisions, halts and stuck finalizations"}
+            {" · answers, decisions, halts, stuck sessions, stuck finalizations and reports"}
           </span>
           {fold.toRead > 0 && <span className="dim"> · {fold.toRead} to read</span>}
           {snoozed.length > 0 && <span className="dim"> · {snoozed.length} snoozed</span>}
@@ -403,88 +395,40 @@ export function AttentionInbox({
           </button>
         </Tooltip>
       </header>
-      {splitOn ? (
-        <>
-        {/* A notification's report joins the list once it has loaded; until then, or when it could
-            not be loaded, this band says so in the stacked inbox's own words. */}
-        {reportsOn && pinned && pinned.status !== "ready" && (
-          <section className="modal-bleed inbox-split-notice" aria-label="Opened from a notification">
-            <span className="inbox-split-kind">Opened from a notification</span>
-            <p className={`inbox-line${pinned.status === "failed" ? " inbox-error" : " dim"}`} role={pinned.status === "failed" ? "alert" : undefined}>
-              {pinned.status === "failed" ? "This report could not be loaded." : "Loading the report..."}
-            </p>
-          </section>
-        )}
-        <InboxSplitView
-          entries={splitEntries}
-          initialKey={initialSplitKey(splitEntries, focusSessionId ?? null, reports.openReportId)}
-          openReportId={reports.openReportId}
-          onToggleReport={reports.onToggle}
-          renderEntry={(entry) => {
-            if (entry.type === "item") return itemNode(entry.item, true);
-            if (entry.type === "snoozed") return <SnoozedInboxRow review={entry.snoozed.review} session={entry.snoozed.session} />;
-            return (
-              <section className="inbox-entry inbox-pinned" aria-label="Opened from a notification">
-                {pinnedCard(entry.report)}
-              </section>
-            );
-          }}
-          renderSubject={(entry) => <SplitSubject entry={entry} />}
-          headingFor={splitHeading}
-          reportsHeadAction={
-            <>
-              {markAllButton}
-              {markAllRefusal && <p className="inbox-line inbox-error inbox-split-refusal" role="alert">{markAllRefusal}</p>}
-            </>
-          }
-          emptyText={emptyText}
-        />
-        </>
-      ) : (
-      <div className="modal-body">
-        {reportsOn && pinned && (
-          <section className="inbox-entry inbox-pinned" aria-label="Opened from a notification">
-            <h4 className="inbox-section">Opened from a notification</h4>
-            {pinned.status === "ready" ? (
-              pinnedCard(pinned.report)
-            ) : (
-              <p className={`inbox-line${pinned.status === "failed" ? " inbox-error" : " dim"}`} role={pinned.status === "failed" ? "alert" : undefined}>
-                {pinned.status === "failed" ? "This report could not be loaded." : "Loading the report..."}
-              </p>
-            )}
-          </section>
-        )}
-        {fold.items.length === 0 && (
-          <p className="inbox-empty">{emptyText}</p>
-        )}
-        {fold.items.map((item) => {
-          const heading = item.kind === section ? null : SECTION_TITLES[item.kind];
-          section = item.kind;
-          return (
-            <div key={item.id} className="inbox-entry">
-              {heading && item.kind === "agent_reports" ? (
-                <>
-                  <div className="inbox-section-head">
-                    <h4 className="inbox-section">{heading}</h4>
-                    {markAllButton}
-                  </div>
-                  {markAllRefusal && <p className="inbox-line inbox-error" role="alert">{markAllRefusal}</p>}
-                </>
-              ) : heading && <h4 className="inbox-section">{heading}</h4>}
-              {itemNode(item)}
-            </div>
-          );
-        })}
-        {snoozed.length > 0 && (
-          <div className="inbox-entry">
-            <h4 className="inbox-section">Snoozed</h4>
-            {snoozed.map(({ review, session }) => (
-              <SnoozedInboxRow key={review.id} review={review} session={session} />
-            ))}
-          </div>
-        )}
-      </div>
+      {/* A notification's report joins the list once it has loaded; until then, or when it could
+          not be loaded, this band says so. */}
+      {pinned && pinned.status !== "ready" && (
+        <section className="modal-bleed inbox-split-notice" aria-label="Opened from a notification">
+          <span className="inbox-split-kind">Opened from a notification</span>
+          <p className={`inbox-line${pinned.status === "failed" ? " inbox-error" : " dim"}`} role={pinned.status === "failed" ? "alert" : undefined}>
+            {pinned.status === "failed" ? "This report could not be loaded." : "Loading the report..."}
+          </p>
+        </section>
       )}
+      <InboxSplitView
+        entries={splitEntries}
+        initialKey={initialSplitKey(splitEntries, focusSessionId ?? null, reports.openReportId)}
+        openReportId={reports.openReportId}
+        onToggleReport={reports.onToggle}
+        renderEntry={(entry) => {
+          if (entry.type === "item") return itemNode(entry.item);
+          if (entry.type === "snoozed") return <SnoozedInboxRow review={entry.snoozed.review} session={entry.snoozed.session} />;
+          return (
+            <section aria-label="Opened from a notification">
+              {pinnedCard(entry.report)}
+            </section>
+          );
+        }}
+        renderSubject={(entry) => <SplitSubject entry={entry} />}
+        headingFor={splitHeading}
+        reportsHeadAction={
+          <>
+            {markAllButton}
+            {markAllRefusal && <p className="inbox-line inbox-error inbox-split-refusal" role="alert">{markAllRefusal}</p>}
+          </>
+        }
+        emptyText={emptyText}
+      />
     </Overlay>
   );
 }
@@ -504,7 +448,7 @@ function splitHeading(entry: InboxSplitEntry): string {
   }
 }
 
-/** Who a split list row is about, by the same naming rule as the stacked row's header. */
+/** Who a list row is about, by the same naming rule as the pane's header. */
 function SplitSubject({ entry }: { entry: InboxSplitEntry }): React.JSX.Element {
   if (entry.type === "item") return <ItemSubject item={entry.item} />;
   if (entry.type === "snoozed") return <span>{entry.snoozed.session.name || "(unnamed)"}</span>;
@@ -586,19 +530,16 @@ function saysNothingNew(item: AttentionItem, said: ReadonlySet<string> | undefin
  * What a row is about: the name its header prints, and the name its Dismiss says it removes.
  * One function for both, so the button's accessible name always matches the row it sits in.
  *
- * A row about a session names its agent by the one naming rule while the `inbox` flag is on,
- * in a resident's board colour; off, it prints the session name exactly as before. With `voice`
- * on, the name stays the title and the call sign rides beside it (`agentNamePairView`), so a row
+ * A row about a session names its agent by the one naming rule, in a resident's board colour.
+ * With `voice` on, the name stays the title and the call sign rides beside it (`agentNamePairView`), so a row
  * reads as what the agent is working on as well as what to say to it. `spoken` is the single name
  * the row's spoken hints address, where a call sign does stand in for the title.
  */
 function useInboxSubject(item: AttentionItem, form: "pair" | "spoken" = "pair"): AgentNameView {
-  const enabled = useFeatureFlag(INBOX_FLAG);
   const spokenNames = useFeatureFlag(VOICE_FLAG);
   const runs = useContext(ResidentNamesContext);
-  const legacy = inboxSubject(item);
-  if (!("session" in item)) return { name: legacy, colorId: null };
-  return (form === "pair" ? agentNamePairView : agentNameView)(item.session, legacy, enabled, runs, spokenNames);
+  if (!("session" in item)) return { name: inboxSubject(item), colorId: null };
+  return (form === "pair" ? agentNamePairView : agentNameView)(item.session, runs, spokenNames);
 }
 
 function inboxSubject(item: AttentionItem): string {
@@ -632,7 +573,7 @@ function inboxSubject(item: AttentionItem): string {
 function DismissButton({ item, onDismiss }: { item: AttentionItem; onDismiss: () => void }): React.JSX.Element {
   const paused = useContext(PausedResidentsContext);
   const subject = useInboxSubject(item);
-  // A row of message-mode questions (`async-input`) never had its agent waiting inside a call: the
+  // A row of message-mode questions never had its agent waiting inside a call: the
   // words follow whether that agent is still working or has stopped, as the cards below say.
   const tip =
     item.kind !== "session_reviews"
@@ -672,7 +613,6 @@ function InboxItem({
   files,
   onOpenPath,
   onLeave,
-  split = false,
 }: {
   item: AttentionItem;
   initialQuestionId?: string;
@@ -695,11 +635,6 @@ function InboxItem({
   onOpenPath?: (sessionId: string, path: string) => void;
   /** Close the inbox, for the one row whose deep link is an `href` rather than a handler. */
   onLeave: () => void;
-  /**
-   * Drawn in the split inbox's pane (`inbox-split`), where a parked menu is answered in place with
-   * the prompt the review modal draws, rather than pointing at the session card.
-   */
-  split?: boolean;
 }): React.JSX.Element {
   const subjectView = useInboxSubject(item);
   const spokenView = useInboxSubject(item, "spoken");
@@ -773,8 +708,7 @@ function InboxItem({
           <div className="inbox-head">
             <AgentDot agent={item.session.agent} />
             {subject}
-            {/* The split pane draws one question of the row, and its toolbar says which of how many. */}
-            {!split && <span className="dim"> · {item.reviews.length} pending</span>}
+            {/* The pane draws one question of the row, and its toolbar says which of how many. */}
             {item.context && <span className="inbox-context">{item.context}</span>}
             <span className="inbox-spacer" />
             <Tooltip label="Focus this session on the fleet">
@@ -796,7 +730,8 @@ function InboxItem({
         </section>
       );
     case "session_dialog": {
-      const dialog = split ? activePaneDialog(item.session) : null;
+      // A parked menu is answered in place with the prompt the review modal draws.
+      const dialog = activePaneDialog(item.session);
       return (
         <section className="inbox-item inbox-dialog">
           <div className="inbox-head">

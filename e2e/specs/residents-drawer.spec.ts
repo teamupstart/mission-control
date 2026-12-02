@@ -1143,7 +1143,7 @@ test("the drawer's footer launches a profile, and a profile with no repository l
   await expect(dialog.getByRole("combobox", { name: "Repository" })).toHaveValue("");
 });
 
-test("behind its preview, the Profiles heading's chevron folds the launch list away from the keyboard, and the live residents take the room", async ({ dashboard: page, daemon }) => {
+test("the Profiles heading's chevron folds the launch list away from the keyboard, and the live residents take the room", async ({ dashboard: page, daemon }) => {
   const SPARE = "Spare launcher";
   await launch(daemon);
   await createProfile(daemon, SPARE);
@@ -1164,13 +1164,7 @@ test("behind its preview, the Profiles heading's chevron folds the launch list a
   const POINTS_DOWN = "none";
   const POINTS_RIGHT = /^matrix\([-\d.e]+, -1, 1, [-\d.e]+, 0, 0\)$/;
 
-  // Previews start off in the suite.
   await expect(heading).toBeVisible();
-  await expect(toggle).toHaveCount(0);
-  await expect(heading.locator("svg.brh-chevron")).toHaveCount(0);
-  await expect(launchSpare).toBeVisible();
-  await capture(page, "10a-profiles-flag-off");
-  await request(daemon, "/api/feature-flags", { kind: "flag", id: "resident-profiles-fold", enabled: true }, "PUT");
   await expect(toggle).toBeVisible();
 
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -1215,12 +1209,6 @@ test("behind its preview, the Profiles heading's chevron folds the launch list a
   await expect(launchSpare).toBeHidden();
   await toggle.click();
   await expect(chevron).toHaveCSS("transform", POINTS_DOWN);
-  await expect(launchSpare).toBeVisible();
-
-  await toggle.click();
-  await expect(launchSpare).toBeHidden();
-  await request(daemon, "/api/feature-flags", { kind: "flag", id: "resident-profiles-fold", enabled: false }, "PUT");
-  await expect(toggle).toHaveCount(0);
   await expect(launchSpare).toBeVisible();
 });
 

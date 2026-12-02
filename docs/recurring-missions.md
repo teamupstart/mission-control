@@ -42,8 +42,7 @@ The overlay has three screens:
 
 ### Creating missions from a session through MCP
 
-Enable **Settings > Feature flags > Recurring missions through MCP** (`mcp-schedules`).
-Then ask a session, for example: "Create a recurring mission to audit dependencies every
+Ask a session, for example: "Create a recurring mission to audit dependencies every
 Monday at 8am America/New_York in this repository."
 
 The MCP server exposes three tools:
@@ -79,8 +78,7 @@ Creation returns the saved schedule id, canonical definition and `nextRunAt`. It
 launch an agent. Due runs enter the backlog and remain subject to Foreman's usual launch
 controls. The existing one-hour minimum interval, five-field cron, time-zone validation,
 catch-up and overlap rules all apply. Edit, pause, resume or archive in **Missions**.
-Turning the preview flag off closes these MCP entry points; saved missions keep their cadence
-and remain manageable in the dashboard. An older daemon requires an update or restart before
+An older daemon requires an update or restart before
 these tools work.
 
 ### The spine

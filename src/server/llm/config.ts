@@ -23,8 +23,6 @@ import type {
 } from "@shared/llm.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { getAppConfig } from "../db.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
-import { BACKGROUND_REASONING_EFFORT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 
 // The LLM config: a schema-validated blob over the `app_config` KV, mirroring
 // `foreman/config.ts` and `inspector/config.ts`, so a new key needs no migration - Zod's
@@ -50,10 +48,6 @@ import { BACKGROUND_REASONING_EFFORT_FLAG_ID } from "@shared/feature-flag-regist
 // load a spawner.
 
 const CONFIG_ENTRY = APP_CONFIG_ENTRIES.llm;
-
-export function backgroundReasoningEffortEnabled(): boolean {
-  return featureEnabled(BACKGROUND_REASONING_EFFORT_FLAG_ID);
-}
 
 /** The current config, with schema defaults applied over whatever was stored. */
 export function getLlmConfig(): LlmConfig {

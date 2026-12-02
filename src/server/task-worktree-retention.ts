@@ -1,7 +1,5 @@
 import type { Registry } from "./registry.ts";
 import type { TaskManager } from "./tasks.ts";
-import { SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { featureEnabled } from "./feature-flags/index.ts";
 import { checkoutDiagnosticClass, orphanedWorktreeReclaimMode, worktreeCleanupReportOnly } from "./worktrees/orphaned-task-checkout.ts";
 import { getWorktreesConfig } from "./worktrees/config.ts";
 import { holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled, nativeLeaseAutoReturnMode } from "./worktrees/native-lease-return.ts";
@@ -74,11 +72,8 @@ import type { Task } from "@shared/types.ts";
 
 export { isRetentionCandidate, taskResourceGeneration };
 
-export const SEVEN_DAY_RETENTION_MS = 7 * RETENTION_DAY_MS;
-
-export function backgroundWorktreeCleanupMode() {
-  if (worktreeCleanupReportOnly()) return "report-only";
-  return featureEnabled(SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID) ? "enforce" : "configured";
+export function backgroundWorktreeCleanupMode(): "report-only" | "enforce" {
+  return worktreeCleanupReportOnly() ? "report-only" : "enforce";
 }
 
 /**
@@ -309,14 +304,13 @@ export function createDaemonRetentionObserver(
     "backgroundNativeEarlyReturnBlocker"> & Partial<Pick<TaskManager, "destroyTerminalQuarantines">>,
   now = Date.now,
 ): TaskWorktreeRetentionObserver {
-  const retentionMs = () => backgroundWorktreeCleanupMode() === "configured"
-    ? defaultRetentionObserverDeps.retentionMs() : SEVEN_DAY_RETENTION_MS;
+  const { retentionMs } = defaultRetentionObserverDeps;
   const reportOnlyBlocker = (task: Task, path: string) => tasks.backgroundWorktreeReportOnly(task, path);
   return new TaskWorktreeRetentionObserver({
     ...defaultRetentionObserverDeps,
     destroyTerminalQuarantines: tasks.destroyTerminalQuarantines?.bind(tasks),
-    // Orphan-aware only while `orphaned-worktree-reclaim` is evaluated; otherwise exactly the
-    // default Git probe. The same probe re-reads the checkouts inside TaskManager's guards.
+    // Orphan-aware: the default Git probe, plus the orphaned-checkout class. The same probe
+    // re-reads the checkouts inside TaskManager's guards.
     probe: (task) => tasks.backgroundWorktreeActivity(task),
     listTasks: () => registry.listTasks(),
     now,
@@ -878,8 +872,7 @@ interface DueCleanup {
 }
 
 /**
- * Schedule quarantine scans when checkout ownership or use changes. The separate
- * native-lease-auto-return flag also schedules early returns for native-only tasks.
+ * Schedule quarantine scans and early native lease returns when checkout ownership or use changes.
  */
 export function subscribeNativeLeaseReturns(
   registry: Pick<Registry, "listTasks" | "subscribe">,
@@ -892,11 +885,10 @@ export function subscribeNativeLeaseReturns(
   // nudges; without this each observation could ask for the next.
   const seen = new Map<string, string>();
   return registry.subscribe((event) => {
-    if (event.type === "task_upsert" && event.source === "automatic_cleanup_summary") return;
-    if ((event.type === "worktrees_changed" || event.type === "session_remove" ||
+    if (!enabled() || (event.type === "task_upsert" && event.source === "automatic_cleanup_summary")) return;
+    if (event.type === "worktrees_changed" || event.type === "session_remove" ||
         event.type === "workflow_run_upsert" || (event.type === "task_upsert" &&
-        (event.task.status === "done" || event.task.status === "cancelled"))) &&
-        !worktreeCleanupReportOnly()) {
+        (event.task.status === "done" || event.task.status === "cancelled"))) {
       // Let retention adopt any outstanding completion before the slot scan. Released
       // slots still need a scan even when there is no resource-holding task on the board.
       observer.nudge([], event.type === "task_upsert" ? event.task.id : null);
@@ -907,12 +899,11 @@ export function subscribeNativeLeaseReturns(
         seen.delete(task.id);
         return;
       }
-      if (!enabled()) return;
       const key = `${task.status}\0${taskResourceGeneration(task)}`;
       if (seen.get(task.id) === key) return;
       seen.set(task.id, key);
       observer.nudge([task.id]);
-    } else if (event.type === "session_remove" && enabled()) {
+    } else if (event.type === "session_remove") {
       observer.nudge(registry.listTasks().filter(nativeOnly).map((task) => task.id));
     }
   });

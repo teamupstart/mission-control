@@ -22,7 +22,6 @@ import {
   VOICE_LISTENER_PROTOCOL_MAJOR,
   VOICE_LISTENER_PROTOCOL_VERSION,
   VoiceListenerIdSchema,
-  VOICE_REQUIRED_FLAGS,
   VOICE_SHELL_REPORT_LAPSE_MS,
   VOICE_MAX_HOLD_MS,
   voiceMode,
@@ -444,7 +443,6 @@ export class VoiceStateStore {
     const failure = manager.listenerFailure;
     const reasons = voiceUnavailableReasons({
       listenerFailure: !!failure,
-      requiredFlagsOn: VOICE_REQUIRED_FLAGS.every((id) => this.deps.enabled(id)),
       hello,
       shellMicrophone: report?.microphone ?? null,
     });

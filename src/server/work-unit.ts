@@ -1,25 +1,22 @@
 import { randomBytes } from "node:crypto";
-import { WORK_UNIT_ID_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { TASK_KIND_INFO, taskKindHasWorkUnit, taskKindSessionJoinsWorkUnit } from "@shared/task.ts";
 import type { Session, Task } from "@shared/types.ts";
 import { emittedWorkUnitId, encodeWorkUnitId, isWorkUnitId } from "@shared/work-unit.ts";
-import { featureEnabled } from "./feature-flags/index.ts";
 import type { TaskWorkUnitSource } from "./tasks.ts";
 
 /**
- * The one decision a launch makes about its work unit: the task's id when the `work-unit-id`
- * preview is on and the id is well formed, and null otherwise - no task, a resident run (which
- * has none), an older row not yet given one, or the preview off.
+ * The one decision a launch makes about its work unit: the task's id when the id is well
+ * formed, and null otherwise - no task, a resident run (which has none), or an older row not
+ * yet given one.
  *
- * The ONLY place server code reads the flag. Called once per launch, where the launch begins
- * (a dispatch, a restore, a managed resume, a runtime transfer), and that one value goes to
- * everything the launch does: the agent's environment, the launch record the registry installs
- * when the launch succeeds, and the shaping run (Phase 4). Nothing calls it a second time for
- * the same launch, so a switch of the preview while a launch is in flight cannot give its parts
- * different answers, and a switch takes effect at each agent's next start.
+ * Called once per launch, where the launch begins (a dispatch, a restore, a managed resume, a
+ * runtime transfer), and that one value goes to everything the launch does: the agent's
+ * environment, the launch record the registry installs when the launch succeeds, and the
+ * shaping run (Phase 4). Nothing calls it a second time for the same launch, so its parts can
+ * never disagree.
  */
 export function launchWorkUnitId(task: Pick<Task, "workUnitId"> | null | undefined): string | null {
-  if (!task || !featureEnabled(WORK_UNIT_ID_FLAG_ID)) return null;
+  if (!task) return null;
   return isWorkUnitId(task.workUnitId) ? task.workUnitId : null;
 }
 

@@ -6,12 +6,11 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { AGENT_ENVIRONMENT_FLAG, LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
-import { INBOX_FLAG } from "@shared/inbox.ts";
-import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
+import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
-import { ASYNC_INPUT_FLAG, decideWaitMode, FILED_PLAN_DECISIONS_FLAG } from "@shared/async-input.ts";
+import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
@@ -340,8 +339,7 @@ import {
 } from "@shared/protocol.ts";
 import { advertisedDaemonCapabilities } from "@shared/daemon-protocol.ts";
 import {
-  HEADLESS_MODE_FLAG_ID, SESSION_AWAITING_FLAG_ID, MCP_SCHEDULES_FLAG_ID, IDLE_STALLED_FLAG_ID,
-  BACKGROUND_REASONING_EFFORT_FLAG_ID,
+  HEADLESS_MODE_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
 import type {
@@ -2319,7 +2317,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   registerSessionControlRoutes(app, registry, authorizeSessionControl, (sessionId) => {
     residents?.sessionControlRevoked(sessionId);
   });
-  // Agent reports (`inbox` flag): the tool's post, the operator's opened and read, and a
+  // Agent reports: the tool's post, the operator's opened and read, and a
   // session's history.
   registerReportRoutes(app, registry, reports, {
     // The composer's Send for a human, exactly: a reply is an ordinary operator turn.
@@ -5429,13 +5427,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const { env, sessionId, cwd, kind, title, body, decisions, snoozable, revises } = parsed.data;
     const session = registry.findSessionByEnv(env, sessionId, cwd);
     if (!session) return c.json({ error: "no matching session" }, 404);
-    // How this ask waits, decided once here and said in the response (`async-input`, and
-    // `filed-plan-decisions` for a plan form: the one reader of that flag). Read per ask so either
-    // flag takes effect without a restart. `call` is today's long poll; `message` returns the
-    // receipt for the MCP child to hand the agent at once.
+    // How this ask waits, decided once here and said in the response. `call` is the long poll;
+    // `message` returns the receipt for the MCP child to hand the agent at once.
     const wait = decideWaitMode({
-      flagOn: featureEnabled(ASYNC_INPUT_FLAG),
-      gateFlagOn: featureEnabled(FILED_PLAN_DECISIONS_FLAG),
       kind,
       snoozable: snoozable === true,
       asyncCapable: parsed.data.asyncCapable === true,
@@ -5770,7 +5764,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   app.post("/mcp/questions/list", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
-    if (!featureEnabled(ASYNC_INPUT_FLAG)) return c.json({ error: "async-input is disabled" }, 403);
     const parsed = await parseBody(c, ListOpenQuestionsSchema);
     if (!parsed.ok) return parsed.res;
     const { env, sessionId, cwd } = parsed.data;
@@ -5783,7 +5776,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   app.post("/mcp/questions/:id/withdraw", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
-    if (!featureEnabled(ASYNC_INPUT_FLAG)) return c.json({ error: "async-input is disabled" }, 403);
     const parsed = await parseBody(c, WithdrawQuestionSchema);
     if (!parsed.ok) return parsed.res;
     const { env, sessionId, cwd, reason } = parsed.data;
@@ -5911,18 +5903,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // A session declaring it is idle on purpose while a background process finishes. Bound to the
   // caller by its signed credential (`awaitingCaller`), and refused while the session has a
-  // `request_input` pending or stands on a blocker. 404 with `feature` while the preview is off,
-  // which the tool reads.
-  app.post("/mcp/awaiting", requireFeature(SESSION_AWAITING_FLAG_ID), async (c) => {
+  // `request_input` pending or stands on a blocker.
+  app.post("/mcp/awaiting", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, McpReportAwaitingSchema);
     if (!parsed.ok) return parsed.res;
-    // Read again past the body's await: the preview switched off meanwhile ends every wait, and
-    // a declaration let through after that would stand until the next restart. No await
-    // separates this from the write below.
-    if (!featureEnabled(SESSION_AWAITING_FLAG_ID)) {
-      return c.json({ error: "This feature is disabled.", feature: SESSION_AWAITING_FLAG_ID }, 404);
-    }
     const { env, sessionId, ...body } = parsed.data;
     const caller = awaitingCaller(c, env, sessionId);
     if (!caller.ok) return c.json({ error: caller.error }, caller.status);
@@ -6590,15 +6575,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(r, r.ok ? 200 : 500);
   });
 
-  // A Stuck row's fixed message (`inbox` flag), or a Stalled card's in Idle (`idle-stalled`):
-  // Nudge, Continue or Tell it to push. Either preview opens it, because both draw the same fixes.
+  // A Stuck row's fixed message, or a Stalled card's in Idle: Nudge, Continue or Tell it to push.
   // The request names a kind; the outbox picks the words and records them as daemon-written, so
   // the agent's prompt hook never takes them for the operator's Goal. A free-form reply from the
   // same row goes through /send like any other message.
   app.post("/api/sessions/:id/inbox-message", async (c) => {
-    if (!featureEnabled(INBOX_FLAG) && !featureEnabled(IDLE_STALLED_FLAG_ID)) {
-      return c.json({ ok: false, error: "the inbox and Stalled section preview flags are off" }, 403);
-    }
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ ok: false, error: "no such session" }, 404);
     const parsed = await parseBody(c, InboxMessageSchema);
@@ -8046,9 +8027,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.put("/api/foreman/config", async (c) => {
     const parsed = await parseBody(c, ForemanConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
-    if (parsed.data.efforts !== undefined && !featureEnabled(BACKGROUND_REASONING_EFFORT_FLAG_ID)) {
-      return c.json({ error: "This feature is disabled.", feature: BACKGROUND_REASONING_EFFORT_FLAG_ID }, 404);
-    }
     return c.json(applyForemanSettings(parsed.data));
   });
   app.get("/api/foreman/status", (c) => c.json(foremanStatus(registry)));
@@ -8320,9 +8298,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.put("/api/inspector/config", async (c) => {
     const parsed = await parseBody(c, InspectorConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
-    if (parsed.data.effort !== undefined && !featureEnabled(BACKGROUND_REASONING_EFFORT_FLAG_ID)) {
-      return c.json({ error: "This feature is disabled.", feature: BACKGROUND_REASONING_EFFORT_FLAG_ID }, 404);
-    }
     if (parsed.data.localReview !== undefined && !featureEnabled(LOCAL_INSPECTOR_FLAG_ID)) {
       return c.json({ error: "This feature is disabled.", feature: LOCAL_INSPECTOR_FLAG_ID }, 404);
     }
@@ -8555,9 +8530,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (LLM_JOB_SPECS[job].fixedModels && parsed.data.models?.[job]) {
         return c.json({ error: "This job uses a fixed model for each provider." }, 400);
       }
-    }
-    if (parsed.data.efforts !== undefined && !featureEnabled(BACKGROUND_REASONING_EFFORT_FLAG_ID)) {
-      return c.json({ error: "This feature is disabled.", feature: BACKGROUND_REASONING_EFFORT_FLAG_ID }, 404);
     }
     return c.json(applyLlmSettings(parsed.data));
   });
@@ -9522,11 +9494,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(saved);
   });
 
-  app.get("/api/agent-environment", requireFeature(AGENT_ENVIRONMENT_FLAG), async (c) => {
+  app.get("/api/agent-environment", async (c) => {
     const view = await agentEnvironmentPresence();
     return c.json(view, view.variables === null ? 409 : 200);
   });
-  app.put("/api/agent-environment", requireFeature(AGENT_ENVIRONMENT_FLAG), async (c) => {
+  app.put("/api/agent-environment", async (c) => {
     const parsed = await parseBody(c, AgentEnvironmentSaveSchema);
     if (!parsed.ok) return c.json({ error: "Enter up to 32 unique, non-reserved variable names." }, 400);
     const saved = saveAgentEnvironment(parsed.data.names, parsed.data.expectedRevision);
@@ -9613,7 +9585,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       formsEnabled: () => getVoiceConfig().planFormsByVoice,
       emit: event => registry.emitQuestionEvent(event),
       markReadTarget: (target, openId) => {
-        if (!reports || !featureEnabled(INBOX_FLAG)) return undefined;
+        if (!reports) return undefined;
         const key = target.kind === "resident" ? target.key : target.sessionId && sessionAuthorKey(target.sessionId);
         if (openId !== null) {
           const report = reports.get(openId);
@@ -10837,14 +10809,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const scheduleValidationFailure = (c: Context, error: ScheduleValidationError) =>
     c.json({ error: error.message, field: error.field }, 400);
 
-  // MCP aliases share the dashboard handlers and daemon-owned validation. The live
-  // preview gate affects only MCP access, never existing schedules or the scheduler.
+  // MCP aliases share the dashboard handlers and daemon-owned validation.
   const scheduleMcpAuth: MiddlewareHandler = async (c, next) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     await next();
   };
-  app.use("/mcp/schedules", scheduleMcpAuth, requireFeature(MCP_SCHEDULES_FLAG_ID));
-  app.use("/mcp/schedules/*", scheduleMcpAuth, requireFeature(MCP_SCHEDULES_FLAG_ID));
+  app.use("/mcp/schedules", scheduleMcpAuth);
+  app.use("/mcp/schedules/*", scheduleMcpAuth);
 
   const listScheduleCatalog = (c: Context) => {
     const svc = scheduleService();

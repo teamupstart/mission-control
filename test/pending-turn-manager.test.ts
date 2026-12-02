@@ -3306,6 +3306,23 @@ for (const mode of ["steer", "interrupt"] as const) test(`coalescing preserves t
   f.manager.stop(); clearPendingTurns(noteKeyFor(f.registry.getSession(f.id)!));
 });
 
+test("answers to reviews whose ids the marker grammar refuses still fold into one plain message", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 2000000 });
+  const f = steeringFixture("coalesced-synthetic");
+  // Synthetic ids carry no marker (`formatReviewEnvelope` accepts only review-shaped ids), so
+  // the second answer folds into the first as plain text rather than being queued apart.
+  const [first, second] = ["first-steer", "second-steer"];
+  settledQuestion(first, f.id, "human", "message");
+  f.manager.submitReviewContinuation(first, f.id, "First answer");
+  t.mock.timers.tick(30000);
+  settledQuestion(second, f.id, "foreman", "message");
+  f.manager.submitReviewContinuation(second, f.id, "Second answer");
+  t.mock.timers.tick(30000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(f.sends, ["First answer\n\n---\n\nSecond answer"], "one plain message carries both answers");
+  f.manager.stop(); clearPendingTurns(noteKeyFor(f.registry.getSession(f.id)!));
+});
+
 // ---- async-input answer cards: a marked row records its own delivery -----------------------
 
 const { openDb } = await import("../src/server/db.ts");

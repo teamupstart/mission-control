@@ -20,7 +20,6 @@ const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ScheduleManager } = await import("../src/server/schedules/manager.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { listTasks } = await import("../src/server/db.ts");
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
 type QueueManager = import("../src/server/queue.ts").QueueManager;
@@ -65,16 +64,13 @@ test("MCP recurring missions use the existing durable scheduler", async (t) => {
   const definition = { name: "Daily audit", expression: "0 9 * * *", timezone: "UTC", template: {
     title: "Audit dependencies", intent: "Report dependency issues and verify findings.",
   } };
-  const flag = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "mcp-schedules", enabled });
 
-  await t.test("tools are discoverable; authentication and the live flag refuse access", async () => {
+  await t.test("tools are discoverable and authentication refuses access", async () => {
     const names = (await client.listTools()).tools.map(tool => tool.name);
     for (const name of ["create_schedule", "preview_schedule", "list_schedules"]) assert.ok(names.includes(name));
-    await call("create_schedule", definition, /mcp-schedules/);
     for (const [path, method] of [["/mcp/schedules", "GET"], ["/mcp/schedules", "POST"], ["/mcp/schedules/preview", "POST"]] as const) {
       assert.equal((await app.request(path, { method })).status, 401);
     }
-    flag(true);
     assert.deepEqual(await call("list_schedules"), []);
   });
   await t.test("preview validates without writing and defaults to the caller checkout", async () => {
@@ -118,11 +114,7 @@ test("MCP recurring missions use the existing durable scheduler", async (t) => {
     assert.equal((await call<MissionSchedule[]>("list_schedules")).length, 2);
     assert.equal(listTasks().length, 0, "saving never launches or creates a task immediately");
   });
-  await t.test("a due enabled mission files exactly one backlog task, even after MCP access is disabled", async () => {
-    flag(false);
-    await call("create_schedule", definition, /mcp-schedules/);
-    await call("preview_schedule", definition, /mcp-schedules/);
-    await call("list_schedules", {}, /mcp-schedules/);
+  await t.test("a due enabled mission files exactly one backlog task", async () => {
     await schedules.tick(now + 3600_000);
     await schedules.tick(now + 3600_000);
     const filed = listTasks();

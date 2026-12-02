@@ -7,9 +7,9 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 
-// Resident active hours, a preview feature: the days and hours a resident's loop may wake it.
-// The editor draws the Active hours card only while the preview is on, a schedule saves with
-// the profile, and a running resident whose next wake falls outside its window reads as asleep
+// Resident active hours: the days and hours a resident's loop may wake it. The editor draws
+// the Active hours card, a schedule saves with the profile, and a running resident whose next
+// wake falls outside its window reads as asleep
 // with the time its held wake goes out. No model tokens: every agent is the fixture fake.
 
 const PERSONA_ID = "builtin:code-risk-reviewer";
@@ -30,12 +30,8 @@ async function api<T>(daemon: DaemonHandle, path: string, body: unknown, method 
   return await response.json() as T;
 }
 
-const setActiveHours = (daemon: DaemonHandle, enabled: boolean) =>
-  api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-active-hours", enabled }, "PUT");
-
-test("the Active hours card follows its preview flag live, and the schedule chosen in it is saved", async ({
+test("the Active hours card sits under the loop card, and the schedule chosen in it is saved", async ({
   dashboard: page,
-  context,
   daemon,
 }) => {
   await page.setViewportSize({ width: 1500, height: 1100 });
@@ -44,12 +40,6 @@ test("the Active hours card follows its preview flag live, and the schedule chos
   const editor = page.getByRole("region", { name: "New resident profile" });
   const card = editor.getByRole("region", { name: "Active hours", exact: true });
   await expect(editor.getByRole("region", { name: "Loop and guardrails", exact: true })).toBeVisible();
-  await expect(card, "the preview is off by default, so the card is not drawn").toHaveCount(0);
-
-  // Turning the preview on in Settings, in another window, draws the card here without a reload.
-  const settings = await context.newPage();
-  await settings.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await settings.getByRole("button", { name: /^Resident active hours:/ }).click();
   await expect(card).toBeVisible();
 
   // It takes the full-width band directly under the loop card.
@@ -94,6 +84,9 @@ test("the Active hours card follows its preview flag live, and the schedule chos
   await editor.getByLabel("Name").fill("Office Hours");
   await editor.getByRole("combobox", { name: "Persona" }).selectOption(PERSONA_ID);
   await expect(editor.getByText("choose at least one day for active hours, or turn active hours off")).toBeVisible();
+  // The problem stays reachable: the card is still drawn, and Save waits for it to be fixed.
+  await expect(card).toBeVisible();
+  await expect(editor.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await card.getByRole("button", { name: "Weekdays" }).click();
   await days.getByRole("button", { name: "Saturday" }).click();
   await expect(editor.getByText("choose at least one day for active hours, or turn active hours off")).toHaveCount(0);
@@ -113,17 +106,12 @@ test("the Active hours card follows its preview flag live, and the schedule chos
   const saved = profileRegion.getByRole("region", { name: "Active hours", exact: true });
   await expect(saved.getByRole("checkbox", { name: "Sleep outside active hours" })).toBeChecked();
   await expect(saved.getByRole("img", { name: /^Weekly active hours:/ })).toHaveAttribute("aria-label", "Weekly active hours: Mon–Sat, 08:30–18:00 (UTC)");
-
-  // Turning the preview off hides the card again, and keeps what was saved.
-  await settings.getByRole("button", { name: /^Resident active hours:/ }).click();
-  await expect(saved).toHaveCount(0);
 });
 
 test("a running resident whose next wake falls outside its active hours reads as asleep until the window opens", async ({
   dashboard,
   daemon,
 }) => {
-  await setActiveHours(daemon, true);
   // A one-hour window that opens three hours from now, every day: the first wake, five minutes
   // after the opening turn, always falls outside it.
   const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
@@ -161,18 +149,12 @@ test("a running resident whose next wake falls outside its active hours reads as
   // Asleep is not paused: the run is still running and its due wake is unchanged.
   expect(run()!.loop_state).toBe("waiting");
   expect(run()!.iteration).toBe(1);
-
-  // With the preview off the same resident reads as waiting on its ordinary countdown.
-  await setActiveHours(daemon, false);
-  await expect(tags.nth(0)).toHaveText("waiting");
-  await expect(tags.nth(2)).toHaveText(/^next in \d+(s|m)$/);
 });
 
 test("inside its window a resident whose next wake falls after the window closes reads as waiting, not asleep", async ({
   dashboard,
   daemon,
 }) => {
-  await setActiveHours(daemon, true);
   // A window that opened an hour ago and closes about four minutes from now: the resident is
   // awake for the whole test, but its first wake, five minutes after the opening turn, is held.
   const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
@@ -203,7 +185,6 @@ test("outside its window a resident whose next wake is already due inside the ne
   dashboard,
   daemon,
 }) => {
-  await setActiveHours(daemon, true);
   // The window opens three hours from now; the cadence puts the first wake three and a half hours
   // out, inside that window. Nothing is held, yet the resident is asleep until the window opens.
   const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
@@ -233,40 +214,4 @@ test("outside its window a resident whose next wake is already due inside the ne
   await expect(tags.nth(0), "outside its window: asleep, though its wake is not held").toHaveText("asleep");
   await expect(tags.nth(2), "the wake goes out at its own time, inside the next window").toHaveText(new RegExp(`^wakes (\\w{3} )?${dueTime}$`));
   await capture(dock, "04-dock-asleep-due-inside");
-});
-
-test("turning the preview off while the schedule blocks saving keeps the card, so the draft can still be repaired and saved", async ({
-  dashboard: page,
-  context,
-  daemon,
-}) => {
-  await setActiveHours(daemon, true);
-  await page.setViewportSize({ width: 1500, height: 1100 });
-  await page.goto(`${daemon.baseURL}/#/residents`);
-  await page.getByRole("complementary", { name: "Resident profiles" }).getByRole("button", { name: "New" }).click();
-  const editor = page.getByRole("region", { name: "New resident profile" });
-  await editor.getByLabel("Name").fill("Repairable");
-  await editor.getByRole("combobox", { name: "Persona" }).selectOption(PERSONA_ID);
-  const card = editor.getByRole("region", { name: "Active hours", exact: true });
-  await card.getByRole("checkbox", { name: "Sleep outside active hours" }).check();
-  const days = card.getByRole("group", { name: "Active days" });
-  for (const day of ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]) await days.getByRole("button", { name: day }).click();
-  const problem = editor.getByText("choose at least one day for active hours, or turn active hours off");
-  await expect(problem).toBeVisible();
-
-  const settings = await context.newPage();
-  await settings.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = settings.getByRole("button", { name: /^Resident active hours:/ });
-  await expect(flag).toHaveAttribute("aria-pressed", "true");
-  await flag.click();
-  await expect(flag).toHaveAttribute("aria-pressed", "false");
-
-  // The preview is off, but the card holds the error that blocks saving, so it stays to fix it.
-  await expect(card).toBeVisible();
-  await expect(problem).toBeVisible();
-  await days.getByRole("button", { name: "Monday" }).click();
-  await expect(problem).toHaveCount(0);
-  await expect(card, "repaired, the hidden preview section goes away").toHaveCount(0);
-  await editor.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByRole("region", { name: "Resident profile Repairable" })).toContainText("Revision 1");
 });

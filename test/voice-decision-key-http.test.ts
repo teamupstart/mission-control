@@ -37,7 +37,7 @@ const setProvider = (decisionProvider: string | null) => request("/api/voice/con
 
 let logged: string[] = [];
 beforeEach(async () => {
-  for (const id of ["voice", "async-input", "inbox", "filed-plan-decisions"]) flags.applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  flags.applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
   rmSync(decisionKeyPath(), { force: true });
   delete process.env.OPENAI_API_KEY;
   delete process.env.TYPESAFE_API_KEY;

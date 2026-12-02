@@ -178,7 +178,12 @@
       "shell-quote": "^1.11.0"
     },
     "@earendil-works/pi-coding-agent": {
-      "undici": "^8.12.2"
+      "undici": "^8.12.2",
+      "cross-spawn": "^7.1.0",
+      "minimatch": "^11.0.7"
+    },
+    "@earendil-works/pi-mcp": {
+      "cross-spawn": "^7.1.0"
     }
   },
   "electronmon": {

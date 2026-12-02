@@ -34,6 +34,7 @@ import {
   renderClaimArgv,
   type RunningClaim,
 } from "./claim.ts";
+import { taskOwnerKey } from "./owners.ts";
 import { getWorktreesConfig, setWorktreesConfig } from "./config.ts";
 import {
   LegacyTreehouseService,
@@ -666,7 +667,7 @@ export class WorktreeOperationsService {
   }
 
   private taskOwner(task: WorktreeTaskView, position: number): WorktreeOwnerView {
-    return { kind: "task", key: `${task.id}:${position}`, label: task.title };
+    return { kind: "task", key: taskOwnerKey(task.id, position), label: task.title };
   }
 
   private nativeTargets(observed: Observation): NativeTarget[] {

@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ReviewItem } from "@shared/types.ts";
 import { isConversationQuestionRecord, isConversationResolvedReview } from "@shared/review-item.ts";
-import { ASYNC_INPUT_FLAG } from "@shared/async-input.ts";
 import { api, type JsonRead } from "./api.ts";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 
 /**
  * The reviews this session's conversation replays, from both halves of where they live.
@@ -44,7 +42,6 @@ export function useTimelineReviews(
   // its retries ran out. A question missing from it may exist all the same, so the card says the
   // read failed.
   const [failedFor, setFailedFor] = useState<string | null>(null);
-  const asyncInput = useFeatureFlag(ASYNC_INPUT_FLAG);
 
   useEffect(() => {
     let alive = true;
@@ -95,7 +92,7 @@ export function useTimelineReviews(
   // cache while never being one. The work it would be hiding is a Map build over a handful
   // of reviews, and the merge downstream already walks the rows once per render.
   return {
-    reviews: timelineReviewsFor(sessionId, stored, live, asyncInput),
+    reviews: timelineReviewsFor(sessionId, stored, live),
     // A disabled hook reads nothing, so there is nothing to wait for: settled at once. But it read
     // nothing either, so it settles as failed: a delivered answer whose review is not in hand reads
     // "Couldn't load the question", never "no longer available", which only a read may establish.
@@ -231,19 +228,11 @@ export interface TimelineReviews {
  * is true of the request and false of the state, and the gap between them is a frame in which
  * session A's gold answers are drawn into session B's conversation. Filtering here closes it
  * without depending on when React chooses to run the effect.
- *
- * `asyncInput` is the live `async-input` flag. A question that waited inside its call and was
- * closed by a merge is recorded only while the flag is on: with it off, such a question was
- * never in the conversation before this feature, and must not appear there now, even if a merge
- * closed it while the flag was on. A message-mode question is recorded either way. It exists only
- * because the flag was on when it was asked, and turning the flag off leaves it answerable, so
- * its Asked entry stays where the operator can answer it from.
  */
 export function timelineReviewsFor(
   sessionId: string,
   stored: ReviewItem[],
   live: ReviewItem[],
-  asyncInput = false,
 ): ReviewItem[] {
   // One test, applied identically to both sources. `isConversationResolvedReview` is the same
   // predicate the daemon's SQL filter mirrors, and it matters most for the LIVE list, which
@@ -255,7 +244,7 @@ export function timelineReviewsFor(
   const keep = (r: ReviewItem): boolean =>
     r.sessionId === sessionId
     && (isConversationResolvedReview(r)
-      || (isConversationQuestionRecord(r) && (asyncInput || r.waitMode === "message")));
+      || isConversationQuestionRecord(r));
 
   const byId = new Map<string, ReviewItem>();
   // Stored first so the live copy overwrites it, not the other way round: a review in both is

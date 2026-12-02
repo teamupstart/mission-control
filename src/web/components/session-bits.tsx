@@ -1,7 +1,6 @@
 import { actionWaitSentence } from "../workflows/run-model.ts";
 import { prCheckSummary } from "@shared/pr-check-details.ts";
 import { ChecksFailedIcon, PrChecksStatus } from "./PrChecksStatus.tsx";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { canMessage } from "@shared/pane.ts";
 import { branchUpdateLabel, branchConflictPrompt } from "@shared/pr-branch-update.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -1192,7 +1191,7 @@ export function FleetSectionHead({
       )}
       {kind === "stalled" && (
         // Count-agnostic like the others. The section replaces the inbox's Stuck rows for these
-        // stalls (`idle-stalled`), so it says what the cards below it carry: the open work and
+        // stalls, so it says what the cards below it carry: the open work and
         // the step that moves it.
         <span className="fleet-section-why">
           Went quiet with work still open. Each card says what is open and what would move it.
@@ -1701,13 +1700,12 @@ export function PrBranchUpdateStatus(props: { session: Session; url: string; det
 }
 
 function BranchUpdateStatus({ session, url, detailed = false }: { session: Session; url: string; detailed?: boolean }): React.JSX.Element | null {
-  const enabled = useFeatureFlag("automatic-pr-branch-update");
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const update = session.prBranchUpdates?.[url];
   useEffect(() => { setSent(false); setError(null); }, [url, update?.status, update?.reason]);
-  if (!enabled || !update) return null;
+  if (!update) return null;
   // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- The click only keeps a press on the conflict button off the row underneath; the status must keep its live role.
   return <span className="pr-branch-update" role="status" onClick={e => e.stopPropagation()}>
     <Tooltip label={update.reason ?? branchUpdateLabel(update)}>
@@ -1733,9 +1731,8 @@ function BranchUpdateStatus({ session, url, detailed = false }: { session: Sessi
 
 /** Refusals need room that the compact header cannot provide. */
 export function PrBranchUpdateDetails({ session }: { session: Session }): React.JSX.Element | null {
-  const enabled = useFeatureFlag("automatic-pr-branch-update");
   const url = session.prUrl;
-  if (!enabled || !url || !session.prBranchUpdates?.[url]?.reason) return null;
+  if (!url || !session.prBranchUpdates?.[url]?.reason) return null;
   return <div className="detail-pr-update">
     <Tooltip label="Open this pull request on GitHub">
       <a href={url} target="_blank" rel="noreferrer">PR {session.prNumber ? `#${session.prNumber}` : "on GitHub"}</a>
@@ -1823,7 +1820,7 @@ export function PrTileFlag({ session }: { session: Session }): React.JSX.Element
 
 /**
  * The status badge; a button that opens the reviews modal when there is something to answer. A
- * session still working past its message-mode questions (`async-input`) reads "N questions open"
+ * session still working past its message-mode questions reads "N questions open"
  * in the tone it already wears, never amber; once it stops, `stateDisplay` turns it amber and
  * this is today's amber button (`questionBadge`).
  */

@@ -480,7 +480,7 @@ export const TRANSCRIPT_DEFAULT_TAIL_TURNS = 48;
 const PromptOriginSchema = z.enum(["human", "foreman", "workflow"]).default("human");
 
 /**
- * A Stuck row's fixed message (`inbox` flag): Nudge, Continue or Tell it to push. The text is
+ * A Stuck row's fixed message: Nudge, Continue or Tell it to push. The text is
  * the daemon's, chosen by kind, so a caller can never send other words under the
  * daemon-written turn prefix.
  */
@@ -491,6 +491,10 @@ export type InboxMessageInput = z.infer<typeof InboxMessageSchema>;
 
 /** A message the user sends into a session from the dashboard. */
 export const SendTextSchema = z.object({
+  /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
+  answerAloud: z.boolean().optional(),
+  /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
+  answerCommand: z.boolean().optional(),
   text: z.string().min(1),
   /** Whether to submit (press Enter) after typing. Default true. */
   submit: z.boolean().optional().default(true),
@@ -714,8 +718,8 @@ export const CreateReviewSchema = z
      */
     snoozable: z.boolean().optional(),
     /**
-     * The MCP child can return a receipt instead of long-polling (`async-input`, and for a plan
-     * form `filed-plan-decisions` too). The daemon decides how the ask waits and answers
+     * The MCP child can return a receipt instead of long-polling, for a question and for a plan
+     * form. The daemon decides how the ask waits and answers
      * `wait: "message"` or `wait: "call"`; a child from an older build never sends this and is
      * always told `call`.
      */
@@ -1207,7 +1211,7 @@ export const McpClearBlockerSchema = z.object({
   resolution: blockerLine(SESSION_BLOCKER_LIMITS.resolution).optional(),
 });
 
-// ---- agent reports (`inbox` flag) ----
+// ---- agent reports ----
 
 /**
  * What an agent sends with `post_report`. The MCP tool validates the same fields first, so the
@@ -4663,9 +4667,8 @@ export const UI_CONFIG_DEFAULTS = {
   residentCardNameStyles: [] as readonly ResidentCardNameStyle[],
   keybindings: {},
   /**
-   * `notify` and `reportsInInbox` are the `inbox` flag's "What notifies you" switches. Every one
-   * defaults on, which is exactly what each kind of item did before the switches existed, and
-   * none is read while the flag is off.
+   * `notify` and `reportsInInbox` are the "What notifies you" switches. Every one defaults on,
+   * which is exactly what each kind of item did before the switches existed.
    */
   alerts: {
     notifications: false,
@@ -4863,7 +4866,7 @@ export const UiConfigSchema = z.object({
       notifications: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.notifications),
       sound: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.sound),
       /**
-       * Which kinds of item raise a notification (`inbox` flag). A switch only stops the
+       * Which kinds of item raise a notification. A switch only stops the
        * notification; the item is still in the inbox. A record stored before these keys existed
        * parses to every switch on, which is what it already did, so no migration is owed.
        */
@@ -6226,6 +6229,10 @@ export const CONVERSATION_TEXT_MAX_LENGTH = 100_000;
  * multi-line intent or a bulleted gap list at all.
  */
 export const InjectPromptSchema = z.object({
+  /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
+  answerAloud: z.boolean().optional(),
+  /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
+  answerCommand: z.boolean().optional(),
   codeRabbit: z.object({ prKey: z.string().min(1).max(512), observationId: z.string().guid() }).optional(),
   /**
    * A Stacked pull requests prompt or broken-stack action, by identity only (see

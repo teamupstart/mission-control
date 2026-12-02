@@ -1,3 +1,4 @@
+import { DIRECT_ANSWER_SCOPE_LABELS, DIRECT_ANSWER_INTENT_LABELS, type DirectAnswerScope, type DirectAnswerIntent } from "@shared/voice-direct-answers.ts";
 import { useRef, useState } from "react";
 import { VOICE_CONFIG_DEFAULTS, type VoiceConfigPatch, type VoiceState } from "@shared/voice.ts";
 import { SPOKEN_REPLIES_PRIVACY_NOTE, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -73,7 +74,21 @@ function InboxAnnouncements({ config, update, voice }: {
     : !modelReady ? "Announcements use the Mission Control voices and stay silent until they are downloaded. No other voice is used."
     : "Each session and resident speaks in its own Mission Control voice. Mute one from its session toolbar or resident profile.";
   const set = (patch: NonNullable<VoiceConfigPatch["spokenReplies"]>) => void update({ spokenReplies: patch });
-  return <div className="voice-inbox-announcements" role="group" aria-labelledby="inbox-announcements-title" data-anchor="voice/inbox-announcements">
+  return <><div role="group" aria-label="Direct spoken answers">
+    <SwitchRow label="Direct answers" checked={replies.directAnswers} disabled={!config}
+      description="Hear a brief answer from the session or resident you asked."
+      tooltip="Allow sessions and residents to speak a final answer" onChange={checked => set({ directAnswers: checked })} />
+    <div className="kb-row"><label className="kb-row-label" htmlFor="direct-answer-scope">When to answer aloud</label>
+      <div className="kb-row-controls"><Tooltip label="Choose which requests can receive a spoken answer"><select id="direct-answer-scope" className="settings-select" value={replies.scope}
+        disabled={!config || !replies.directAnswers} onChange={e => set({ scope: e.target.value as DirectAnswerScope })}>
+        {Object.entries(DIRECT_ANSWER_SCOPE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></Tooltip></div></div>
+    <div className="kb-row"><label className="kb-row-label" htmlFor="direct-answer-intent">Addressed messages</label>
+      <div className="kb-row-controls"><Tooltip label="Choose which addressed messages can receive a spoken answer"><select id="direct-answer-intent" className="settings-select" value={replies.intent}
+        disabled={!config || !replies.directAnswers || replies.scope !== "addressed"} onChange={e => set({ intent: e.target.value as DirectAnswerIntent })}>
+        {Object.entries(DIRECT_ANSWER_INTENT_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></Tooltip></div></div>
+  </div><div className="voice-inbox-announcements" role="group" aria-labelledby="inbox-announcements-title" data-anchor="voice/inbox-announcements">
     <h4 className="settings-group-label" id="inbox-announcements-title">Inbox announcements</h4>
     <p className="settings-hint" role="note">{effective} Only new items are announced: nothing already in the inbox is read out.</p>
     <SwitchRow label="Announce inbox questions" checked={replies.inboxQuestions} disabled={!config}
@@ -98,7 +113,7 @@ function InboxAnnouncements({ config, update, voice }: {
       </Tooltip>
     </div>}
     {error && <p role="alert" className="settings-error">{error}</p>}
-  </div>;
+  </div></>;
 }
 
 function optionValue(choice: VoiceSpeechVoice | null): string {

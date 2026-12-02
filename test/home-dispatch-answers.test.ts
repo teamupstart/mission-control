@@ -658,7 +658,8 @@ test("a late answer from each home actor is queued as a continuation turn, once"
     assert.ok(turn, `${label}: the continuation turn is created for this actor`);
     assert.equal(turn.state, "queued");
     assert.equal(turn.noteKey, `note-${task}`);
-    assert.equal(turn.text, "The person answered.");
+    // Every review message carries its marker line, then the words the agent receives.
+    assert.equal(turn.text, `[mission-control:answer review=${reviewId}]\n\nThe person answered.`);
     const stored = openDb().prepare(`SELECT state FROM pending_turns WHERE id = ?`).get(turn.id) as { state: string } | undefined;
     assert.equal(stored?.state, "queued", `${label}: it is in the durable outbox`);
     assert.equal(createReviewContinuationPendingTurn({ reviewId, noteKey: `note-${task}`, text: "again", now: 2_000 }), null, `${label}: queued once`);

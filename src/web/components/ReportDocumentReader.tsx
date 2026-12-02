@@ -12,7 +12,7 @@ import { Tooltip } from "./Tooltip.tsx";
 type Loaded = { state: "loading" } | { state: "ready"; text: string } | { state: "failed"; error: string };
 
 /**
- * An agent report's attached document (`inbox` flag), read from the copy Mission Control stored
+ * An agent report's attached document, read from the copy Mission Control stored
  * when the report was posted (`GET /api/reports/:id/document`), so it opens after the session's
  * worktree is gone.
  *

@@ -721,16 +721,15 @@ Git removal also preserves the local branch. Native leases return under the slot
 Explicit Cancel, Clean up and Delete keep their own rules. Workflow checks release their
 own attempt leases after proving the process group empty.
 
-**Settings > Feature flags > Seven-day worktree cleanup** selects seven-day automatic return
-with fresh publication checks. The preview is off by default. Off uses the
-[configured window](configuration.md#task-worktree-retention) with the same safety checks.
-The worker adopts the setting on its next successful observation and checks the current
+The window is the [configured retention](configuration.md#task-worktree-retention),
+**Settings > Worktrees > Task worktree retention** (`worktrees.taskRetentionDays`), seven days
+by default. The worker adopts a change on its next successful observation and checks the current
 window again before returning a checkout. A provider operation already issued can finish.
 
-The daemon environment setting `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` overrides the flag
-and evaluates due checkouts against read-only evidence, including locally available origin refs.
-An unrecognized nonempty value also selects report-only. The old `enforce` value defers to the
-feature flag. The modes preserve the stored Worktrees retention setting.
+The daemon environment setting `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates due
+checkouts against read-only evidence, including locally available origin refs, and returns
+nothing. An unrecognized nonempty value also selects report-only. `enforce`, or no value, is the
+normal behavior. The modes preserve the stored Worktrees retention setting.
 
 The existing local `GET /api/worktrees` diagnostics include `retention` with eligibility times
 and blockers, and `disposable` with a bounded, read-only census of the task and check roots.
@@ -739,9 +738,9 @@ Neither carries a checkout path or claim data: a census entry is named by its `r
 repository `position`. The census reports checkout metadata and task or check provenance when
 available. It provides
 review evidence for unowned directories, check residue and broken Git links. Those entries
-do not authorize cleanup. `retention.nativeLeaseReturn` reports the same three values for
-[pool slots of finished tasks](#pool-slots-of-finished-tasks). `retention.orphanReclaim` reports `off`, `report-only` or `enforce`
-for the [orphaned-checkout class](#orphaned-task-checkouts), and each entry's `checkouts` list
+do not authorize cleanup. `retention.nativeLeaseReturn` reports `report-only` or `enforce` for
+[pool slots of finished tasks](#pool-slots-of-finished-tasks), and `retention.orphanReclaim` the
+same for the [orphaned-checkout class](#orphaned-task-checkouts). Each entry's `checkouts` list
 gives every held checkout's `position`, `provider` and `class`: what is on disk there right now,
 `registered`, `absent`, `dangling-link` or `no-link`. It is read from the filesystem for each
 response and never cached, so it cannot describe an earlier task that used the same slot.
@@ -757,10 +756,8 @@ A disposable Git task checkout is **orphaned** when Git no longer recognizes it.
 main checkout leaves every one of them with a `.git` file that names
 `<repo>/.git/worktrees/<taskId>`, an administrative directory the new clone never registered.
 Every Git command in such a checkout fails, so the ordinary activity probe answers unknown and
-the checkout is held with `git rev-parse exit 128`. That stays true while
-**Settings > Feature flags > Reclaim orphaned task worktrees** (`orphaned-worktree-reclaim`) is
-off. With it on, retention adds one narrow, positive finding modelled on
-[orphaned slots](#orphaned-slots):
+the checkout would be held with `git rev-parse exit 128`. Retention therefore adds one narrow,
+positive finding modelled on [orphaned slots](#orphaned-slots):
 
 - The checkout's provider is `git` and its path is exactly the task's slot path.
 - The path resolves to exactly itself, with no symbolic link at the slot or in any parent.
@@ -848,16 +845,16 @@ inside a directory reachable only by its private name.
 **Terminal homes proved absent.** Retention also holds a terminal task while its terminal home
 is present or its absence cannot be verified. A home with no `terminal_resource_id`, or one
 whose multiplexer cannot be read, can never pass `homeAlive`: a title cannot identify a
-resource, and a title miss after a rename must not undo `killHome`'s refusal. With the flag on,
-such a home is also treated as absent when the backend that recorded it positively answers that
+resource, and a title miss after a rename must not undo `killHome`'s refusal. Such a home is
+also treated as absent when the backend that recorded it positively answers that
 its server is not running and no process of that backend runs for the current user. tmux must
 report `no server running` for its default server, and Herdr's own status must report the
 server stopped. Only then can no session or pane of any name carry the home. A backend that
 cannot answer, a running server, any process of that backend, an emulator-axis home, and a
 legacy home with no recorded backend all stay held, as before.
 
-`MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates both classes, with or without the flag,
-from local objects only. It records what it would do, such as
+`MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates both classes from local objects only.
+It records what it would do, such as
 `report only: orphaned checkout would be removed after archiving 2 local-only file(s)`, and
 never archives, fetches or deletes.
 
@@ -866,8 +863,7 @@ never archives, fetches or deletes.
 A native pool slot is a shared, bounded resource. Holding one for a finished task through the
 whole retention window starves the pool: with ten slots, ten tasks that ended days ago leave
 every new dispatch to fall back to a cold disposable worktree, and those are then held for the
-same window. **Settings > Feature flags > Return worktree pool slots automatically**
-(`native-lease-auto-return`) lets retention return a finished task's slots sooner. It applies
+same window. Retention therefore returns a finished task's slots sooner. It applies
 only to a terminal task (done, failed or cancelled) whose every checkout is a native pool lease.
 A task that also holds a disposable or Treehouse checkout keeps the ordinary rules for all of
 them.
@@ -875,9 +871,7 @@ them.
 **What a slot's return keeps.** The allocator's return resets to the remote default and cleans
 without `-x`, so ignored dependency and build caches survive it, and the previous occupant's
 branch ref stays where it was. For a pool slot, retention therefore stops counting ignored files
-as local work. Without the flag it still does, so a slot with an installed `node_modules` is
-refused with `checkout has uncommitted, untracked or ignored work` at every attempt, and no
-warm slot can ever be returned by retention.
+as local work, so a slot with an installed `node_modules` can still be returned.
 
 **Early return.** Once the daemon has verified, as for any retention clock, that the last
 tracked user has left, it proves each slot read-only and right now:
@@ -920,7 +914,7 @@ to a day, schedule.
 The window is the one every task has: it starts at the verified departure, and a change to the
 slot's Git-visible state starts it again. Two things never change. A disposable checkout with
 local work is still held, and `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` still returns,
-archives and fetches nothing, whatever the flag says. Manual **Return** and **Destroy** keep
+archives and fetches nothing. Manual **Return** and **Destroy** keep
 their own previews and acknowledgements.
 
 ### Check leases
@@ -1198,3 +1192,36 @@ a submit-again remedy. Missing/invalid YAML and exhausted allowance skip with
 warnings before any availability probe. Complete normalized findings have their own 4 MiB /
 1,000-finding bound within the shared 64 MiB run quota; raw stdout/stderr keep their independent
 2 MiB cap. A semantic overflow or unavailable findings artifact blocks even on exit zero.
+
+### Quarantined slots from terminal tasks
+
+The daemon automatically removes a quarantined native pool slot, including its
+checkout and local work, once it verifies that the completed or explicitly killed
+task held the exact lease and has left the checkout. Kill requires both a successful stop acknowledgement
+and verified departure of the same session and task attempt. An acknowledgement survives
+a daemon restart. Kill records the leases present when the stop begins. A release
+during the stop remains eligible when its lease, owner, and dispatch still match.
+Each repository is checked independently, so a new owner of one slot keeps it
+while eligible sibling slots can be removed. If cleanup cannot read the leases, record the acknowledgement,
+or verify proof at departure, the stop and task settlement proceed. The slot stays
+quarantined while proof is missing.
+A routine discovery update for the same terminal process preserves a pending Kill.
+Forced retirement of the session card still needs runtime departure evidence. A
+restored session, replacement process, or newer dispatch invalidates the acknowledgement.
+Cancellation alone and unexplained session exits hold the slot. A released slot
+requires the same dispatch at the original task claim, release, and terminal
+settlement, even when the task still names the lease. That release history can also identify a killed task's slot
+after the task clears its checkout reference. Complete
+warns about loss of local work even after that reference has cleared. Cleanup compares the physical Git
+registration with the identity recorded at lease grant. A mismatch at the final
+check holds the checkout. Older leases without that record stay quarantined.
+Terminal cleanup can proceed after the remote default disappears. After the last
+Git preflight, the daemon rechecks checkout use before committing
+the handoff and starting removal. Git resolves the checkout path in the removal
+process. If an external process replaces the checkout after the daemon starts Git
+and before Git resolves the path, Git can delete the replacement and its local
+files.
+A partial prune carries the observed fingerprint of the remaining checkouts forward so their deadline survives. A later edit starts the usual new retention window. The completion handoff remains task-wide until retention verifies departure. If Git unregisters a checkout but leaves files behind, Reconcile records the partial removal and points the operator to explicit Destroy.
+The next dispatch can provision fresh capacity. Session discovery, process occupancy, workflow
+ownership, task archives and cleanup reservations must all permit removal.
+Report-only mode holds the slot. Existing retention deadlines still apply to other checkouts.

@@ -11,10 +11,11 @@ import "./daemon-log-timestamps.ts";
 // roots before any later import can open a connection. See system-trust-startup.ts.
 import "./system-trust-startup.ts";
 import { reconcileTerminalEnvironmentHandoffs, stopTerminalEnvironmentHandoffs } from "./terminal/environment-handoff.ts";
+import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
+import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, SESSION_AWAITING_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { ASYNC_INPUT_FLAG } from "@shared/async-input.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { announceShaperFolder } from "./shaping/discovery.ts";
 import { wireShapingConfigEvents } from "./shaping/events.ts";
 import { startShaperSignIns } from "./shaping/sign-in/index.ts";
@@ -56,7 +57,6 @@ import { journalScoutPrompt } from "./scouts/prompt-journal.ts";
 import { killLiveLlmRuns, llmRunner } from "./llm/index.ts";
 import { retainedTurnOperation } from "./telemetry/experience.ts";
 import {
-  backgroundReasoningEffortEnabled,
   claudeTransportChoice,
   codexTransportChoice,
   getLlmConfig,
@@ -261,13 +261,6 @@ const stopFeatureFlags = onFeatureFlagsChanged((config) => {
     registry.replaceResidentProfiles(listLiveResidentProfiles());
   }
 });
-// A declared wait holds idle automation, so it must not outlive the preview that draws it on the
-// card: switching the preview off ends every wait, and a daemon starting with it off keeps none.
-const endAwaitingsWhenOff = (): void => {
-  if (!featureEnabled(SESSION_AWAITING_FLAG_ID)) registry.clearAllAwaitings("flag");
-};
-endAwaitingsWhenOff();
-const stopAwaitingFlag = onFeatureFlagsChanged(endAwaitingsWhenOff);
 // Mission Control's own deliveries, stored on a waiting session's wait as they are claimed, so
 // the turn one starts is never taken for the session's wake, even across a restart.
 const stopAutomatedDeliveries = onAutomatedDelivery((delivery) =>
@@ -298,7 +291,7 @@ if (featureEnabled("task-shaping")) void announceShaperFolder();
 // The one daemon-owned native allocator. It is reconciled before Workflow check recovery,
 // then shared by task dispatch, checks, manual leases, routes, and recurring maintenance.
 const worktrees = new WorktreeManager(undefined, {
-  ownerReferenced: async (reference) => nativeWorktreeOwnerReferenced(reference),
+  ownerReferenced: async (reference) => nativeWorktreeOwnerReferenced(reference, database),
   publishChanged: () => registry.emitWorktreesChanged(),
 });
 const legacyWorktrees = new LegacyTreehouseService();
@@ -321,6 +314,14 @@ const inboxAnnouncer = new InboxAnnouncer({
   registry, speakers: speakerStore, claims: announcementClaims, speech: () => voiceStateStore.speech,
   enabled: featureEnabled, config: getVoiceConfig, now: Date.now,
 });
+const directAnswerScan = setInterval(() => {
+  try {
+    scanWrittenReplies(registry, (sessionId, requestId) => admitWrittenAnswer(registry, sessionId, requestId));
+  } catch (error) {
+    console.warn("[spoken-replies] Could not check pending written finals", error instanceof Error ? error.name : "error");
+  }
+}, 1000);
+directAnswerScan.unref();
 const reviews = new ReviewManager(registry, { announcements: inboxAnnouncer });
 // Embedded (SDK-runtime) sessions. Constructed HERE, above `TaskManager`, because the
 // dispatcher branches on it and the startup reconciliation below asks it whether an
@@ -394,13 +395,13 @@ const tasks = new TaskManager(
   pauses,
 );
 // A merge completes the task even with a question open; this closes those questions with the
-// reason `merged` as a condition of that completion (`async-input`). The flag is read per merge.
+// reason `merged` as a condition of that completion.
 tasks.useMergeQuestions({
   closure: (sessionId) => {
-    const closure = reviews.mergeClosure(sessionId, featureEnabled(ASYNC_INPUT_FLAG));
+    const closure = reviews.mergeClosure(sessionId);
     return { persist: closure.persist, publish: () => { closure.publish(); } };
   },
-  blockedInCall: (sessionId) => reviews.blockedInRequestInputCall(sessionId, featureEnabled(ASYNC_INPUT_FLAG)),
+  blockedInCall: (sessionId) => reviews.blockedInRequestInputCall(sessionId),
 });
 // A task dispatched without a call sign takes a distinctive one as it launches, whatever the
 // `voice` flag says, so the name is already stable when voice is turned on: chosen against the
@@ -666,7 +667,6 @@ ensembles = new EnsembleManager(registry, undefined, {
         personaEnvModel: envVar(WORKFLOW_PERSONA_MODEL_ENV) ?? null,
         jobRunner: llmJobRunner("ensemble-comparison", cfg),
         jobModel: (runnerId) => llmJobModel("ensemble-comparison", cfg, runnerId).id,
-        effortEnabled: backgroundReasoningEffortEnabled(),
         jobEffort: cfg.efforts?.["ensemble-comparison"],
       });
     },
@@ -734,7 +734,7 @@ let stopPoller = () => {};
 const retentionObserver = createDaemonRetentionObserver(registry, tasks);
 registry.onSessionsObserved(() => retentionObserver.start());
 // A finished task's pool slots are observed as soon as the task or its session leaves, rather
-// than at the next six-hourly pass. Off, and silent, unless `native-lease-auto-return` is on.
+// than at the next six-hourly pass. Silent in report-only mode.
 const stopNativeLeaseNudges = subscribeNativeLeaseReturns(registry, retentionObserver);
 // Off unless MISSION_AGENTS_SHADOW_MS is set; returns a no-op stopper when disabled.
 const stopAgentsShadow = startAgentsShadow(registry);
@@ -1210,6 +1210,7 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
 async function shutdown(): Promise<void> {
   if (shutdownStarted) return;
   shutdownStarted = true;
+  clearInterval(directAnswerScan);
   const shutdownStartedAt = Date.now();
   // Before anything tears a session down, so the departures that follow are attributed to the
   // daemon stopping rather than reported as endings with no known reason.
@@ -1224,7 +1225,6 @@ async function shutdown(): Promise<void> {
   const stoppingLoopWatchdog = loopWatchdog?.stop();
   const stoppingHandoffs = stopTerminalEnvironmentHandoffs();
   stopFeatureFlags();
-  stopAwaitingFlag();
   stopAutomatedDeliveries();
   stopPersonDeliveries();
   stopShapingConfig();

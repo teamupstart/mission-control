@@ -22,7 +22,6 @@ import type { PipelineCommission, PipelineRun } from "@shared/pipeline.ts";
 import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
 import { mutedAuthorKeys, type ReportItem, type ReportMute } from "@shared/reports.ts";
 import { withCurrentReferenceNames } from "@shared/display-name.ts";
-import { INBOX_FLAG } from "@shared/inbox.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 
@@ -49,13 +48,13 @@ export interface AwaySource {
     ensembleSummaries?: EnsembleSummary[];
     pipelineCommissions?: PipelineCommission[];
     pipelineRuns?: PipelineRun[];
-    /** Live resident runs, which name a resident's alerts while the `inbox` flag is on. */
+    /** Live resident runs, which name a resident's alerts. */
     residentRuns?: ResidentRunSummary[];
     /** Live resident profiles, whose current reference names those alerts use. */
     residentProfiles?: ResidentProfile[];
-    /** Agent reports waiting to be read, present while the `inbox` flag is on. */
+    /** Agent reports waiting to be read. */
     reports?: ReportItem[];
-    /** Muted report authors, present while the `inbox` flag is on. Their reports are not counted. */
+    /** Muted report authors. Their reports are not counted. */
     reportMutes?: ReportMute[];
   };
 }
@@ -148,17 +147,16 @@ export function startAwayWatcher(
   /** The `awaySince` the buffer was opened for, so a NEW away window starts fresh. */
   let bufferedSince: number | null = null;
   /**
-   * The reports waiting to be read right now, or null while the `inbox` flag is off. Read fresh
-   * rather than from the last tick, because closing the window is not on the tick.
+   * The reports waiting to be read right now. Read fresh rather than from the last tick, because
+   * closing the window is not on the tick.
    */
-  const waitingReports = (): ReportItem[] | null =>
-    featureEnabled(INBOX_FLAG) ? listedReports(registry.snapshot()) : null;
+  const waitingReports = (): ReportItem[] => listedReports(registry.snapshot());
 
   // Project at both read boundaries, so a flag change between the last tick, leaving Away,
   // and claiming the digest never needs another occurrence (or a still-live session).
   const displayedBuffer = (source: AwayBuffer | null): AwayBuffer | null => {
     if (!source) return null;
-    const variant = !featureEnabled(INBOX_FLAG) ? "withoutInbox" : featureEnabled(VOICE_FLAG) ? "spoken" : "fallback";
+    const variant = featureEnabled(VOICE_FLAG) ? "spoken" : "fallback";
     return { ...source, events: source.events.map((event) =>
       event.sessionTitles ? { ...event, title: event.sessionTitles[variant] } : event) };
   };
@@ -179,15 +177,13 @@ export function startAwayWatcher(
     // window is never counted as away activity. The merge is then pruned, without adding, so the
     // earlier window is brought up to date too.
     const waiting = waitingReports();
-    // With the flag off no report may be named or counted: the digest loses its report events,
-    // keeps every other event, and nothing is marked counted.
-    const closedWithReports = reconcileReports(closed, waiting ?? [], at, true);
-    pending = reconcileReports(pending ? mergeBuffers(pending, closedWithReports) : closedWithReports, waiting ?? [], at, false);
+    const closedWithReports = reconcileReports(closed, waiting, at, true);
+    pending = reconcileReports(pending ? mergeBuffers(pending, closedWithReports) : closedWithReports, waiting, at, false);
     // Closed before anything else can fail: a window left open after being merged into `pending`
     // would be merged again on the next close, doubling every count in the digest.
     buffer = null;
     bufferedSince = null;
-    if (waiting && deps.reportsCountedInDigest) {
+    if (deps.reportsCountedInDigest) {
       const counted = new Set(pending.events.filter((e) => e.kind === "report").map((e) => e.key));
       const ids = waiting.filter((r) => counted.has(`report:${r.id}`)).map((r) => r.id);
       // A failed write (a busy database) loses only the marks, so a counted report may notify
@@ -241,23 +237,19 @@ export function startAwayWatcher(
         ensembleSummaries: snap.ensembleSummaries ?? [],
         pipelineCommissions: snap.pipelineCommissions,
         pipelineRuns: snap.pipelineRuns,
-        // Read each pass, like the browser's gate, so a toggle names the next alert alike on
-        // both sides without a restart.
-        // Call signs and reference names name an agent only while voice is on as well.
+        // Call signs and reference names name an agent only while voice is on, read each pass
+        // like the browser's gate, so a toggle names the next alert alike on both sides
+        // without a restart.
         //
-        // Reports ride the same gate: while away a report's alert is buffered rather than
-        // delivered, and the digest names who posted. `takenAt` lets a report posted and stamped
+        // While away a report's alert is buffered rather than delivered, and the digest names
+        // who posted. `takenAt` lets a report posted and stamped
         // between two reads still count as news (see `AlertScope.takenAt`).
         //
         // A muted author's reports are left out of this scope, so they are never buffered and the
         // digest never counts them; one buffered before the mute leaves at the next reconcile.
-        ...(featureEnabled(INBOX_FLAG)
-          ? {
-              names: withCurrentReferenceNames(snap.residentRuns ?? [], snap.residentProfiles ?? []),
-              spokenNames: featureEnabled(VOICE_FLAG),
-              reports: listedReports(snap),
-            }
-          : {}),
+        names: withCurrentReferenceNames(snap.residentRuns ?? [], snap.residentProfiles ?? []),
+        spokenNames: featureEnabled(VOICE_FLAG),
+        reports: listedReports(snap),
         takenAt: t,
       };
 
@@ -305,7 +297,6 @@ export function startAwayWatcher(
         );
         // Reports read or replaced since they were buffered leave it, so the Away card's
         // preview does not count them. Unannounced ones join only when the window closes.
-        // With the flag off there are none, so the preview stops counting any.
         buffer = reconcileReports(buffer, scope.reports ? [...scope.reports] : [], t, false);
       }
       prev = scope;

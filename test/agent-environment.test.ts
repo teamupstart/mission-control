@@ -15,7 +15,6 @@ import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { AgentEnvironmentConfigSchema } from "../src/shared/protocol.ts";
 import { tokenPath } from "../src/shared/harness-runtime.mjs";
 import { agentEnvironmentPresence, launchAgentEnvironment, saveAgentEnvironment } from "../src/server/agent-environment.ts";
-import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { isolatedAgentArgv } from "../src/server/agent-subprocess-env.ts";
 import { beginResumeLaunch, createResumeLease, RESUME_START_MS, resumeLeaseRoot, writeResumeEnvironmentSocket, writeResumeRecord } from "../src/server/terminal/resume-lease.ts";
 import { openTerminalEnvironmentHandoff, reconcileTerminalEnvironmentHandoffs, stopTerminalEnvironmentHandoffs, terminalEnvironmentArgv } from "../src/server/terminal/environment-handoff.ts";
@@ -106,8 +105,6 @@ test("each launch reads selected names afresh, prefers the daemon and omits its 
     `#!/bin/sh\nexport SHELL_ONLY=${value} SERVICE_OVERRIDE=shell-choice IGNORED_NAME=ignored\nexec /bin/sh -c "$2"\n`, { mode: 0o700 });
   profile("first");
   saveAgentEnvironment(["SHELL_ONLY", "SERVICE_OVERRIDE", "MISSING_NAME", "CREDENTIAL_ALIAS"]);
-  assert.equal(await launchAgentEnvironment(), undefined);
-  applyFeatureFlagIntent({ kind: "flag", id: "agent-environment", enabled: true });
   assert.equal(await launchAgentEnvironment(true), undefined);
   const view = await agentEnvironmentPresence();
   assert.deepEqual(view.variables, [

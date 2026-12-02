@@ -251,7 +251,6 @@ test("At the top of Idle shows the blocked frame and the Idle section counts", a
 
   await shoot(dashboard, "idle-split-with-blocked-frame");
 
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "idle-rail-section-counts", enabled: true }, "PUT");
   await frame.locator(".tile.is-blocked").click();
   await dashboard.setViewportSize({ width: 700, height: 800 });
   const rail = dashboard.locator("section.board-col.is-rail.tone-idle");
@@ -364,7 +363,11 @@ test("the console rail draws the same rule, since the ordering it renders is sha
   await expect(drilled).toBeVisible();
   await expect(drilled.locator(".fleet-section-held")).toContainText("held by a workflow");
   await expect(drilled.locator(".fleet-section-why")).toBeHidden();
-  // The drilled-in rows are the same RailRow, so the held row is marked here too.
+  // The drilled-in rows are the same RailRow, so the held row is marked here too, once its
+  // section, folded because the open session is free, is expanded.
+  const heldSection = drilled.getByRole("button", { name: "held by a workflow 1", exact: true });
+  await expect(heldSection).toHaveAttribute("aria-expanded", "false");
+  await heldSection.click();
   await expect(drilled.locator(".rail-row.is-held .rail-held")).toHaveText("held");
 });
 
@@ -410,13 +413,8 @@ test("the conversation Idle rail puts counts on expandable sections", async ({ d
   const freeName = await sessionName(daemon, free);
   await idle.locator(".tile").filter({ hasText: freeName }).click();
   const rail = dashboard.locator("section.board-col.is-rail.tone-idle");
-  await expect(rail.locator("header")).toContainText("1 held");
   await dashboard.setViewportSize({ width: 700, height: 800 });
 
-  const setSectionCounts = (enabled: boolean) => api(
-    daemon, "/api/feature-flags", { kind: "flag", id: "idle-rail-section-counts", enabled }, "PUT",
-  );
-  await setSectionCounts(true);
   const header = rail.locator("header");
   await expect(header.getByText("2 sessions", { exact: true })).toBeVisible();
   await expect(header.getByText("1 held", { exact: true })).toHaveCount(0);
@@ -486,10 +484,6 @@ test("the conversation Idle rail puts counts on expandable sections", async ({ d
   await expect(heldSection).toHaveCount(0);
   await expect(rail.locator(".rail-row")).toHaveCount(2);
   await expect(heldRow).toBeFocused();
-
-  await setSectionCounts(false);
-  await expect(header.getByText("2 sessions", { exact: true })).toHaveCount(0);
-  await expect(rail.getByRole("button", { name: "free 2", exact: true })).toHaveCount(0);
 });
 
 for (const focused of ["row", "heading"] as const) {
@@ -499,7 +493,6 @@ for (const focused of ["row", "heading"] as const) {
     const free = await dispatchIdleAgent(dashboard, daemon, "keep reading this free session");
     const held = await dispatchIdleAgent(dashboard, daemon, "move into the collapsed section");
     const run = await openRunOn(daemon, held, "collapsed-destination");
-    await api(daemon, "/api/feature-flags", { kind: "flag", id: "idle-rail-section-counts", enabled: true }, "PUT");
     await useBoardLayout(dashboard, daemon);
 
     const freeName = await sessionName(daemon, free);
@@ -530,7 +523,6 @@ test("the Idle rail scrolls a focused row into view after a live status move", a
   await dispatchIdleAgent(dashboard, daemon, "second free session");
   const held = await dispatchIdleAgent(dashboard, daemon, "alpha moved session");
   const run = await openRunOn(daemon, held, "scroll-destination");
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "idle-rail-section-counts", enabled: true }, "PUT");
   await useBoardLayout(dashboard, daemon);
 
   const freeName = await sessionName(daemon, free);
@@ -563,7 +555,6 @@ test("the Idle rail scrolls a focused row into view after a live status move", a
 test("the Idle rail keeps focus in the rail when a focused session starts working", async ({ dashboard, daemon }) => {
   const free = await dispatchIdleAgent(dashboard, daemon, "keep this conversation open");
   const leaving = await dispatchIdleAgent(dashboard, daemon, "start working from Idle");
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "idle-rail-section-counts", enabled: true }, "PUT");
   await useBoardLayout(dashboard, daemon);
 
   const freeName = await sessionName(daemon, free);

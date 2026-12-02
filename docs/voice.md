@@ -745,18 +745,11 @@ days by default). A bound disclosure stays available in the conversation.
 
 ## Turning voice on
 
-Switch **Voice addressing** on in **Settings > Feature flags**. Voice also needs three other
-previews: **Ask without stopping** (`async-input`), **Reports and inbox upgrades** (`inbox`) and
-**File plan decisions** (`filed-plan-decisions`). A flag cannot require another, so voice can be
-on while any of them is off; it then reads as unavailable, and **Settings > Setup > Voice** has a
-**Voice previews** row that names which are on and which are off. Its button turns on exactly the
-ones that are off, through the same `PUT /api/feature-flags` the Feature flags panel uses. The row
-is optional, so it never raises the Setup banner.
+Switch **Voice addressing** on in **Settings > Feature flags**. The Setup panel re-reads the
+machine when the flag changes in any window, so the **Settings > Setup > Voice** family appears as
+soon as the flag is switched.
 
-The Setup panel re-reads the machine when any flag it depends on changes in any window, so the
-Voice family appears as soon as the flag is switched and the row reports the switch just made.
-
-The family has two more rows, both optional:
+The family has two rows, both optional, so neither raises the Setup banner:
 
 - **Microphone access** reads the microphone permission from the latest listener hello or desktop
   shell report. A denial from either wins while its report is live, as it does for the mode
@@ -953,6 +946,9 @@ the utterance and the word is ordinary speech.
 | Cancel window (duration or Off) | Listening | `cancelWindow { enabled, seconds }` | on, 4 seconds |
 | When unsure (Ask or Show) | Names & routing | `whenUnsure` | `show` |
 | Speak replies aloud | Spoken replies | `speech.playback` | on |
+| Direct answers (preview) | Spoken replies | `spokenReplies.directAnswers` | on |
+| When to answer aloud (preview) | Spoken replies | `spokenReplies.scope` | Addressed spoken messages |
+| Addressed messages (preview) | Spoken replies | `spokenReplies.intent` | Questions only |
 | Announce inbox questions (preview) | Spoken replies | `spokenReplies.inboxQuestions` | on |
 | Announce reports (preview) | Spoken replies | `spokenReplies.reports` | on |
 | Private inbox announcements (preview) | Spoken replies | `spokenReplies.privateAnnouncements` | off |
@@ -1067,6 +1063,53 @@ voice in System Settings > Accessibility > Read & Speak, or choose another voice
 As soon as the daemon reports a live sample, **Stop** can end it, even while
 the picker is waiting for the reply to its play request.
 
+### Direct spoken answers (preview)
+
+With Voice addressing and the **Spoken inbox announcements** preview enabled, open
+**Settings > Voice > Spoken replies**. **Direct answers** lets a session or resident
+answer in its assigned voice. Under **Addressed spoken messages**, “Finch, did CI
+pass?” can receive a brief spoken answer. **Questions only** uses the responder's
+classification of your request. Choose **Any message that invites a reply** to
+include addressed invitations such as “Finch, tell me what you think of the draft.”
+
+Scope and intent changes apply to future sends. Choose **Explicit requests only** to
+hear answers only when you ask. In either mode,
+check **Answer aloud** in the session reply composer or the Send box for one send, type “Did CI pass?
+Answer aloud.”, or say “Finch, answer aloud: did CI pass?” An explicit request also
+works for an instruction such as “Fix CI. Reply aloud.” A quoted command or a
+command inside a code block stays text. Pasting a command into the dashboard composer
+also leaves it silent unless you choose **Answer aloud**. Editing a queued message
+restores its checkbox choice and rechecks the edited words. Speaking into a focused field
+dictates a draft. Answering an inbox question does not ask its author to speak.
+
+The responder calls `spoken_reply` for the delivered request. When native parent
+records identify the request, the daemon asks for an ordinary written final. For
+a single-input Codex turn eligible for playback, it asks the responder to write the exact proposed answer
+and retains a digest. A silent single-input turn uses an ordinary written final. If Codex accepts a steer before the responder sees it, that
+plain final can still play. If the responder sees the steer first, it renews its
+proposal before writing the final. When native binding is unavailable, for
+example when several steers already share a Codex turn, the daemon asks
+the responder to append a daemon-issued receipt. That line is visible in native
+terminals and exported transcripts. The dashboard shows the full written
+answer with the verified receipt hidden. It also hides the request line on the
+operator turn that received it. A line copied from a terminal into another
+message stays visible and searchable. Each recipient of a split address has its own
+request. An operator dispatch reserves its request ID before launch. The agent's first
+prompt includes the request line only when the **Spoken inbox announcements** preview is
+enabled. If Pi's terminal environment has too little room for the extra task context,
+Pi falls back to the original prompt and keeps the preview's request line.
+A queued request follows its conversation through **Continue in terminal**. A session
+restored on the same SDK conversation and work episode can verify a staged receipt.
+A confirmed interruption retires the pending answer. Interim updates, an unconfirmed send, a mismatched receipt, and a reply
+from another resident run remain silent.
+
+An eligible answer plays at most once. It uses the responder's takeaway of up to
+two sentences and 25 words, or “My reply is ready.” if the takeaway is missing,
+unsafe, or over budget. The source mute, Voice mute, call detection, **Speak replies
+aloud**, and availability of that speaker's downloaded voice all apply at handoff.
+While you hold push-to-talk, a verified answer waits for release and is checked again.
+Reading the conversation in another window or reconnecting does not repeat it.
+
 ### Spoken inbox announcements (preview)
 
 With the **Spoken inbox announcements** preview (`voice-spoken-replies`, off by default), Voice
@@ -1101,8 +1144,9 @@ question topic or report title is said only when it is short plain text; one wit
 "token", a sensitive identifier label such as "SSN", "account number" or "date of birth", or a run
 of six or more digits uses generic words instead ("I published a report in your inbox."). **Private inbox announcements** (off at first) always uses the generic words,
 since titles and topics can otherwise be heard by people nearby. Form choices, answers, report
-bodies and attachments are never read. The words are never stored or logged: the daemon's
-`voice_announcements` table holds only each event's key and when it was claimed and handed off.
+bodies and attachments are never read. Spoken words stay out of storage and logs. The daemon's
+`voice_announcements` table stores claimed logical keys, claim timestamps and, for audio handed
+to a listener, handoff timestamps.
 
 **Speaker voices.** Each session is assigned one of the ten Mission Control voices at random
 the first time it needs one, and keeps it across resume, rename, reconnect and restart; a session
@@ -1138,12 +1182,15 @@ stops mid-line recovers the listener's hold and does not replay it.
 
 `GET /api/voice/speakers?session=<id>` or `?resident=<profile id>` returns `{ sourceKey, voiceId,
 muted, unavailable }`, and `PUT /api/voice/speakers/mute` takes `{ sourceKey, muted }`. Both
-answer 404 while the preview is off. Later phases of the
-[spoken replies plan](plans/session-and-resident-spoken-replies/phased-plan.md) add direct
-answers and work acknowledgments to the same queue: a producer opens an announcement job with
+answer 404 while the preview is off. The speaker summary also includes `directAnswersOff: true`
+when direct answers are disabled. Direct answers use the same queue as inbox announcements.
+A producer opens an announcement job with
 its event key, voice, priority (`interactive` for a direct answer, served with routing questions;
 `background` for notices) and policy checks, and the speech manager alone claims the key and
-records the handoff (`src/server/voice/announcement-claims.ts`). The manager also applies the
+records the handoff (`src/server/voice/announcement-claims.ts`). A direct answer and a completion
+acknowledgment share one final slot per recipient and originating request. The first to claim
+that slot can play. A start acknowledgment uses a separate slot for the same recipient and request.
+The manager also applies the
 spoken-line budget to every producer's rendered line before synthesis and again before handoff,
 dropping a line over it rather than cropping it. The review and report owners are each handed
 their announcer when they are constructed.
@@ -1386,7 +1433,7 @@ and on its own `voice_roster` frame when it alone changes. See
 ### Display names
 
 Both names are the first rank of the display name the inbox plan defines (`agentDisplayName` in
-`src/shared/display-name.ts`): with the `inbox` and `voice` flags on, a session with a call sign is
+`src/shared/display-name.ts`): with the `voice` flag on, a session with a call sign is
 called by it on the review modal, question cards outside the inbox, alert titles, the Away digest
 and a report's author, and a resident by its reference name in its board colour. The attention
 inbox is the exception: [One name for an agent](attention-and-alerts.md#one-name-for-an-agent)
@@ -1415,7 +1462,6 @@ The daemon publishes one voice state. Its `mode` is one of:
 `voiceMode(inputs)` in `src/shared/voice.ts` is the one rule, applied in that order. The reasons,
 in the order they are listed:
 
-- `flags`: one of the three previews voice needs is off;
 - `listener`: no listener hello in the last 30 seconds;
 - `model`: the listener's hello says no model is loaded;
 - `microphone`: a hello or a live shell report says access is denied.
@@ -1691,8 +1737,8 @@ What these runs did not establish:
   model step, including a split queued to each agent.
 - `test/voice-config-http.test.ts`: defaults, patches, mute, the token routes, the frames, and
   HTTP 404 responses from gated server endpoints with the flag off.
-- `test/setup-probes.test.ts`: the **Voice previews**, **Microphone access** and **Voice speech
-  model** rows, and the family following the flag.
+- `test/setup-probes.test.ts`: the **Microphone access** and **Voice speech model** rows, and the
+  family following the flag.
 - `test/voice-models.test.ts`: the manifest's shape, that every URL is pinned to a commit, and that
   its sizes and digests are the spike's.
 - `test/voice-model-download.test.ts`, against a local fixture server: a download that verifies, a

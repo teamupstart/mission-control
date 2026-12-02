@@ -5,7 +5,6 @@ import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { INBOX_MESSAGES } from "../../src/shared/inbox.ts";
-import { SESSION_SETTINGS_FLAG_ID } from "../../src/shared/feature-flag-registry.ts";
 import { SESSION_SETTINGS_ACCESS } from "../../src/shared/session-settings-metadata.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
@@ -13,12 +12,11 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { connect } from "../fixtures/session-control.ts";
 
 /**
- * What is at stake: with the `idle-stalled` preview on, a session the daemon's idle stall rules
- * flag leaves the inbox and sits under a Stalled rule in the Idle column, between free and held.
- * Its card says what is open and what it last did, and carries the fix: Nudge sends the fixed
- * message through the real outbox, and Dismiss returns the card to free across a reload. With
- * the `inbox` preview on as well, the same stall is no Stuck row and no "to answer" figure, and
- * switching `idle-stalled` off with the page open puts it back in the inbox.
+ * What is at stake: a session the daemon's idle stall rules flag stays out of the inbox and sits
+ * under a Stalled rule in the Idle column, between free and held. Its card says what is open and
+ * what it last did, and carries the fix: Nudge sends the fixed message through the real outbox,
+ * and Dismiss returns the card to free across a reload. The same stall is no Stuck row and no
+ * "to answer" figure.
  *
  * Real daemon, real stall detector, real routes and the real built dashboard; the agents are the
  * suite's fakes. The idle rule's threshold is lowered to its one-minute floor and the spec waits
@@ -46,12 +44,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
-}
-
-async function setFlag(daemon: DaemonHandle, id: "inbox" | "idle-stalled", enabled: boolean): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id, enabled }, "PUT");
-  expect(config.overrides[id]).toBe(enabled);
 }
 
 /** Dispatch one fake agent on a task and wait for its first turn to settle. */
@@ -92,7 +84,6 @@ const toAnswer = (page: Page) => page.locator("button.pulse-seg", { hasText: "to
 
 test("an active workflow moves an idle task from Stalled to Held until the run ends", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
-  await setFlag(daemon, "idle-stalled", true);
   await api(daemon, "/api/away", { detectStalls: true, stallUnfinishedMinutes: 1 }, "PUT");
   const { session } = await dispatch(daemon, "Task under review");
   await useBoardLayout(page, daemon);
@@ -163,8 +154,6 @@ test("an active workflow moves an idle task from Stalled to Held until the run e
 
 test("an idle stall sits in Idle's Stalled section with what is open and the fix in place", async ({ dashboard: page, daemon }) => {
   test.setTimeout(330_000);
-  // The Stalled section alone, with the inbox preview off: its fixes must not need the inbox.
-  await setFlag(daemon, "idle-stalled", true);
   await api(daemon, "/api/away", { detectStalls: true, stallUnfinishedMinutes: 1 }, "PUT");
 
   const a = await dispatch(daemon, "Fix the parser");
@@ -190,11 +179,10 @@ test("an idle stall sits in Idle's Stalled section with what is open and the fix
   }
   await expect(factsA.getByRole("button", { name: `Dismiss ${a.session.name} from Stalled` })).toBeVisible();
   await expect(idle.locator(".tile.is-stalled")).toHaveCount(2);
-  // Nothing about it reaches the inbox with the inbox preview off.
+  // Nothing about it reaches the inbox.
   await expect(toAnswer(page)).toHaveCount(0);
   await capture(idle, "01-stalled-section", page);
 
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "idle-rail-section-counts", enabled: true }, "PUT");
   await idle.locator(".tile.is-stalled").first().getByRole("button", { name: /^Open / }).press("Enter");
   const rail = page.locator("section.board-col.is-rail.tone-idle");
   const stalledHeading = rail.getByRole("button", { name: "stalled 2", exact: true });
@@ -239,10 +227,8 @@ test("an idle stall sits in Idle's Stalled section with what is open and the fix
   await capture(idleColumn(page), "02-after-nudge-and-dismiss", page);
 });
 
-test("with the inbox on, an idle stall is no Stuck row until the Stalled preview is switched off", async ({ dashboard: page, daemon }) => {
+test("an idle stall is a Stalled card and never a Stuck row, and leaves when stall detection is turned off", async ({ dashboard: page, daemon }) => {
   test.setTimeout(270_000);
-  await setFlag(daemon, "inbox", true);
-  await setFlag(daemon, "idle-stalled", true);
   await api(daemon, "/api/away", { detectStalls: true, stallUnfinishedMinutes: 1 }, "PUT");
   const a = await dispatch(daemon, "Fix the parser");
   await stalled(daemon, a.session);
@@ -250,23 +236,11 @@ test("with the inbox on, an idle stall is no Stuck row until the Stalled preview
 
   await expect(facts(page, a.session)).toBeVisible({ timeout: 15_000 });
   // No Stuck row and nothing to answer: the card is where this stall is drawn.
+  await page.waitForTimeout(6_000); // one stall poll, so a row that was coming would be drawn
   await expect(toAnswer(page)).toHaveCount(0);
 
-  // Switched off with the page open, the same stall is an inbox row again and Idle draws none.
-  await setFlag(daemon, "idle-stalled", false);
-  await expect(facts(page, a.session)).toHaveCount(0, { timeout: 15_000 });
-  await expect(idleColumn(page).locator(".fleet-section-stalled")).toHaveCount(0);
-  await expect(toAnswer(page).locator(".pulse-n")).toHaveText("1", { timeout: 15_000 });
-  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
-  await expect(async () => {
-    if (!(await inbox.isVisible())) await toAnswer(page).click({ timeout: 3000 });
-    await expect(inbox).toBeVisible({ timeout: 3000 });
-  }).toPass({ timeout: 45_000 });
-  await expect(inbox.getByRole("region", { name: `${a.task.title} is stuck` })).toBeVisible();
-
-  // Away's detection settings appear as Stuck rows in the open inbox. Presence itself
-  // is an operator action and is separate from this detector preference.
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: SESSION_SETTINGS_FLAG_ID, enabled: true }, "PUT");
+  // Away's detection setting, turned off through MCP, takes the card away with the page open.
+  // Presence itself is an operator action and is separate from this detector preference.
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
     SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
   ));
@@ -279,9 +253,9 @@ test("with the inbox on, an idle stall is no Stuck row until the Stalled preview
     } });
     expect(result.isError).not.toBe(true);
     await refresh;
-    await expect(inbox.getByRole("region", { name: `${a.task.title} is stuck` })).toHaveCount(0, { timeout: 15_000 });
-    await expect(inbox).toBeVisible();
-    await capture(inbox, "inspector-away-detection-off", page);
+    await expect(facts(page, a.session)).toHaveCount(0, { timeout: 15_000 });
+    await expect(idleColumn(page).locator(".fleet-section-stalled")).toHaveCount(0);
+    await capture(idleColumn(page), "inspector-away-detection-off", page);
   } finally {
     await client.close();
   }
@@ -289,11 +263,9 @@ test("with the inbox on, an idle stall is no Stuck row until the Stalled preview
 
 test("a pinned resident's idle stall leaves the inbox for Idle's Stalled section", async ({ dashboard: page, daemon }) => {
   // The failure this guards: the fleet ordering kept a pinned resident at the top of its column
-  // rather than under the Stalled rule, so while the preview was on its idle stall was either a
-  // Stuck row (contrary to the request) or drawn nowhere. A stall outranks the pin now.
+  // rather than under the Stalled rule, so its idle stall was either a Stuck row (contrary to the
+  // request) or drawn nowhere. A stall outranks the pin now.
   test.setTimeout(330_000);
-  await setFlag(daemon, "inbox", true);
-  await setFlag(daemon, "idle-stalled", true);
   await api(daemon, "/api/away", { detectStalls: true, stallUnfinishedMinutes: 1 }, "PUT");
 
   // A resident pins to the top of its column by default, and the fixture places residents on the

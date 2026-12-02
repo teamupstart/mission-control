@@ -1,4 +1,5 @@
 import { operatorInputGuidance } from "../../ask-channel-prompt.ts";
+import { injectionFingerprint } from "../../injections.ts";
 import { startPi } from "./sdk-startup.ts";
 import { withWorkUnit } from "../../agent-work-unit.ts";
 import type { PiUIBridge } from "./sdk-ui.ts";
@@ -10,6 +11,7 @@ import type {
   SdkEvent,
   SessionRequestAnswer,
   SdkLaunchOptions,
+  LaunchedSdkSession,
   SdkSessionHandle,
   SdkSpec,
   SdkTurn,
@@ -143,6 +145,7 @@ async function encodeImage(path: string, mediaType: string | null): Promise<PiIm
  * and re-subscribes through `onSessionReplaced`.
  */
 class PiSdkSession implements SdkSessionHandle {
+  acceptedPromptFingerprint: string | null = null;
   private unsubscribe: () => void = () => {};
   private session: PiSession;
   private stopped = false;
@@ -230,6 +233,7 @@ class PiSdkSession implements SdkSessionHandle {
   async seed(prompt: string): Promise<void> {
     this.requireLive();
     await this.deliver({ text: prompt }, "steer");
+    this.acceptedPromptFingerprint = injectionFingerprint(prompt);
   }
 
   // ---- delivery ------------------------------------------------------------------------
@@ -602,7 +606,7 @@ class PiSdkSession implements SdkSessionHandle {
 export function piSdkSpec(deps: PiSdkDeps = defaultPiSdkDeps): SdkSpec {
   return {
     answersRequests: true,
-    async launch(opts: SdkLaunchOptions): Promise<SdkSessionHandle> {
+    async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // REFUSED rather than dropped. Both are capabilities Pi does not have and nothing
       // declares it does (`mcp: null`, `multiRepoDispatch: null`), so arriving here means a
       // caller composed a launch this harness cannot honour - and a session that silently

@@ -39,7 +39,7 @@ const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
 const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
 import type { TracesBatchPayload } from "../src/server/telemetry/projection.ts";
 import type { ClaudeSdkDeps, ClaudeSdkQuery, ClaudeSdkQueryOptions } from "../src/server/harness/claude/sdk-types.ts";
-import type { SdkLaunchOptions, SdkSessionHandle } from "../src/server/harness/types.ts";
+import type { SdkLaunchOptions, LaunchedSdkSession } from "../src/server/harness/types.ts";
 import { tempDir } from "./temp-root.mjs";
 
 type DetectionDeps = import("../src/server/environment/organization.ts").OrganizationDetectionDeps;
@@ -310,9 +310,10 @@ test("Codex's app-server gets the context in env and no -c otel override", async
 // ---- the supervisor decides it, for a new launch and a restored one ----
 
 /** A driver that never emits and stops on request. */
-function idleHandle(): SdkSessionHandle {
+function idleHandle(): LaunchedSdkSession {
   let release: (() => void) | null = null;
   return {
+    acceptedPromptFingerprint: null,
     events: {
       [Symbol.asyncIterator]: () => ({
         next: () => new Promise<IteratorResult<never>>((resolve) => {
@@ -331,7 +332,7 @@ function idleHandle(): SdkSessionHandle {
     stop: async () => {
       release?.();
     },
-  } as unknown as SdkSessionHandle;
+  } as unknown as LaunchedSdkSession;
 }
 
 test("the supervisor launches and restores a session under that session's own context", async (t) => {

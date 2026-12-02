@@ -447,7 +447,7 @@ export function reportBucket(s: Session, _sessions: Session[] = [s]): ReportBuck
     if (s.state === "awaiting_input" || s.state === "awaiting_review") return "needs-you";
     if (s.state === "starting" || s.state === "working") return "working";
   }
-  // The idle clause (`async-input`): the agent filed a question and kept working, and has now
+  // The idle clause: the agent filed a question and kept working, and has now
   // stopped with it still pending. Below every working reading on purpose, so an agent still
   // running past its question is not amber. A resident is exempt; see `waitingOnOpenQuestion`.
   if (waitingOnOpenQuestion(s)) return "needs-you";

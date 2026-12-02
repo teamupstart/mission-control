@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import type { AwayConfig } from "@shared/protocol.ts";
 import type { AwayBufferSummary } from "@shared/away-buffer.ts";
 import type { AlertSettings } from "../lib/alertSettings.ts";
-import { INBOX_FLAG } from "@shared/inbox.ts";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { playChime, unlockAudio } from "../lib/chime.ts";
 import { elapsed, reachability } from "../lib/reachability.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -63,7 +61,7 @@ function ChannelRow({
 export type NotifySettings = Pick<AlertSettings, "notify" | "reportsInInbox">;
 
 /**
- * The five "What notifies you" switches (`inbox` flag), in R20's order. A notify switch only stops
+ * The five "What notifies you" switches, in R20's order. A notify switch only stops
  * the notification - the item still reaches the inbox - while the listing switch takes reports out
  * of the inbox list and the to read figure and leaves them in each conversation.
  */
@@ -147,7 +145,7 @@ export function AlertPanel({
   buffered: AwayBufferSummary | null;
   now: number;
   preview: boolean;
-  /** The "What notifies you" switches while the `inbox` flag is on; null hides the group. */
+  /** The "What notifies you" switches; null hides the group. */
   notifySettings?: NotifySettings | null;
   onEnable: () => void;
   onFlipDesktop: (next: boolean) => void;
@@ -333,7 +331,6 @@ export function AlertBar({
   const [now, setNow] = useState(() => Date.now());
   /** Whether the buffered preview is unfolded. Collapses with the popover. */
   const [preview, setPreview] = useState(false);
-  const inboxOn = useFeatureFlag(INBOX_FLAG);
 
   useEffect(() => {
     function onDoc(e: MouseEvent): void {
@@ -402,7 +399,7 @@ export function AlertBar({
           buffered={buffered}
           now={now}
           preview={preview}
-          notifySettings={inboxOn ? { notify: settings.notify, reportsInInbox: settings.reportsInInbox } : null}
+          notifySettings={{ notify: settings.notify, reportsInInbox: settings.reportsInInbox }}
           onFlipNotify={update}
           onEnable={() => void enable()}
           onFlipDesktop={(next) => update({ notifications: next })}

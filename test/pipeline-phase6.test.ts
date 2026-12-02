@@ -494,7 +494,7 @@ test("managed SDK pipeline dispatch composes the selected host prompt with no te
   }));
   assert.deepEqual(withoutDiscovery, [{
     sessionId: launchedSessionId,
-    // The launch's one work unit decision: none, with the work-unit-id preview off.
+    // The launch's one work unit decision: none, since this task row carries no work unit id.
     workUnitId: null,
     agent: "codex",
     name: "Build the SDK path",

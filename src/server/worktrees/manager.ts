@@ -2090,6 +2090,10 @@ export class WorktreeManager {
           else this.publish();
           continue;
         }
+        if (slot.state === "pruning" && existsSync(slot.path) && !registration) {
+          reject("state", "Git registration was removed but checkout files remain; inspect the files and use explicit Destroy to remove the unregistered checkout");
+          continue;
+        }
         if (!existsSync(slot.path) || !registration) {
           reject("state", "slot path or Git registration is missing");
           continue;

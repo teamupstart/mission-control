@@ -1176,6 +1176,7 @@ at the same path stays in place. Older leases without that record stay quarantin
 Terminal cleanup can proceed after the remote default disappears. After the last
 Git preflight, the daemon rechecks checkout use before committing
 the handoff and starting removal.
+A partial prune carries the observed fingerprint of the remaining checkouts forward so their deadline survives. A later edit starts the usual new retention window. The completion handoff remains task-wide until retention verifies departure. If Git unregisters a checkout but leaves files behind, Reconcile records the partial removal and points the operator to explicit Destroy.
 The next dispatch can provision fresh capacity. Session discovery, process occupancy, workflow
 ownership, task archives and cleanup reservations must all permit removal.
 Report-only mode holds the slot. This preview does not change retention deadlines.

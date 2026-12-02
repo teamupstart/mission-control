@@ -10584,6 +10584,8 @@ export function recoverAbandonedTaskWorktreeCleanups(now: number): number {
 }
 
 interface TaskRetentionSettlement {
+  /** Exact old aggregate and its surviving components during partial slot removal. */
+  fingerprintProjection?: { before: string; after: string };
   /** The post-settlement task to persist, exactly as the caller wants it written. */
   settled: Task;
   /** The status the caller froze before probing. Not in the generation, so checked here. */
@@ -10650,6 +10652,9 @@ export function applyTaskSettlementInTransaction(d: DatabaseSync, input: TaskRet
   const existing = d
     .prepare(`SELECT * FROM task_worktree_retention WHERE task_id = ?`)
     .get(settled.id) as unknown as TaskWorktreeRetentionDbRow | undefined;
+  if (input.fingerprintProjection && existing && existing.fingerprint !== input.fingerprintProjection.before) {
+    return { applied: false, adopted: false, displaced: [] };
+  }
   // `upsertTask` joins this transaction rather than opening its own - see its
   // `ownsTransaction` guard - which is what makes the pair atomic.
   const displaced = upsertTask(settled);
@@ -10659,9 +10664,9 @@ export function applyTaskSettlementInTransaction(d: DatabaseSync, input: TaskRet
     adopted = true;
     if (after !== expectedGeneration) {
       d.prepare(
-        `UPDATE task_worktree_retention SET generation = ?, updated_at = ?
+        `UPDATE task_worktree_retention SET generation = ?, fingerprint = ?, updated_at = ?
          WHERE task_id = ? AND generation = ?`,
-      ).run(after, now, settled.id, expectedGeneration);
+      ).run(after, input.fingerprintProjection?.after ?? existing.fingerprint, now, settled.id, expectedGeneration);
     }
   }
   return { applied: true, adopted, displaced };

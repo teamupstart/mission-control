@@ -544,7 +544,12 @@ export class NativeWorktreeGit implements WorktreeGit {
       }
       // The terminal policy authorizes discarding these files. Remove scratch with the
       // checkout in one command, so no asynchronous git clean separates the guards and removal.
-      force = status.value.scratch.length > 0;
+      // Git also requires force for a clean initialized submodule. The checkout
+      // manifest suffices to select the authorized form; registration is checked again at start.
+      force = status.value.scratch.length > 0 || (await lstat(join(path, ".gitmodules")).catch(error => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      })) !== null;
     }
     if (!this.prepare) return { ok: false, reason: "Git executor cannot prepare removal", outcomeUnknown: false };
     const start = await this.prepare("git", this.removeArgs(identity, path, force),

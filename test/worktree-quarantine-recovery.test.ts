@@ -1342,6 +1342,19 @@ for (const rediscovered of [false, true]) {
   });
 }
 
+test("terminal task quarantine removes a clean checkout with an initialized submodule", async t => {
+  const f = await quarantinedTaskLease(t, "initialized-submodule", "done", Date.now());
+  const sub = repo("submodule-source-");
+  rmSync(join(f.lease.path, "local.txt"));
+  gitIn(f.lease.path, "-c", "protocol.file.allow=always", "submodule", "add", sub.clone, "dep");
+  gitIn(f.lease.path, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Add submodule");
+  assert.equal(gitIn(f.lease.path, "status", "--porcelain"), "");
+  assert.ok(existsSync(join(f.lease.path, "dep", ".git")));
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(f.manager.store.slot(f.lease.slotId), null);
+  assert.equal(existsSync(f.lease.path), false);
+});
+
 test("terminal task quarantine frees an eligible slot after its remote is removed", async t => {
   const f = await quarantinedTaskLease(t, "missing-remote", "done", Date.now());
   gitIn(f.task.repoRoot, "remote", "remove", "origin");
@@ -1469,6 +1482,23 @@ test("terminal task quarantine: receipt recovery cannot infer uncaptured leases 
   assert.equal(db.prepare("SELECT id FROM task_kill_receipts WHERE id = 'uncaptured'").get(), undefined);
   assert.equal(manager.store.slot(lease.slotId)?.killedTaskAttempt, null);
   assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "uncommitted");
+});
+
+test("terminal task quarantine: receipt deletion failure still invalidates restored ownership", async t => {
+  const f = await pendingTerminalKill(t, await quarantinedTaskLease(t, "cannot-delete-receipt", "running", null));
+  await f.accept();
+  db.exec(`CREATE TEMP TRIGGER refuse_receipt_delete BEFORE DELETE ON task_kill_receipts
+    BEGIN SELECT RAISE(ABORT, 'receipt delete failed'); END`);
+  t.after(() => { db.exec("DROP TRIGGER refuse_receipt_delete"); });
+  const warnings = t.mock.method(console, "warn", () => {});
+  f.observe("replacement runtime", 2);
+  assert.ok(warnings.mock.calls.some(call => call.arguments.map(String).join(" ").includes("receipt delete failed")));
+  assert.equal(db.prepare(`SELECT count(*) AS n FROM task_kill_receipt_leases l JOIN task_kill_receipts r
+    ON r.id = l.receipt_id WHERE r.task_id = ?`).get(f.task.id)?.n, 0);
+  f.evict();
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(f.manager.store.slot(f.lease.slotId)?.killedTaskAttempt, null);
+  assert.equal(readFileSync(join(f.lease.path, "local.txt"), "utf8"), "uncommitted");
 });
 
 for (const stage of ["lease lookup", "receipt write", "proof promotion"] as const) {
@@ -1656,6 +1686,58 @@ test("terminal task quarantine waits for a done task's completion timestamp", as
   await tasks.destroyTerminalQuarantines();
   assert.equal(manager.store.slot(lease.slotId), null);
   assert.equal(existsSync(lease.path), false);
+});
+
+test("terminal task quarantine records the operator recovery when Git unregisters a surviving checkout", async t => {
+  const git = new NativeWorktreeGit({ run, prepare: async (...args) => {
+    const start = await prepareRun(...args);
+    return start && (() => {
+      const checkout = args[1].at(-1)!;
+      const admin = gitIn(checkout, "rev-parse", "--absolute-git-dir");
+      renameSync(admin, join(tempDir("lost-registration-"), "admin"));
+      return Promise.resolve({ code: 1, stderr: "directory remained", stdout: "", outcomeUnknown: false, overflowed: false });
+    });
+  } });
+  const f = await quarantinedTaskLease(t, "partial-git-removal", "done", Date.now(), { git });
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(f.tasks.getDurable(f.task.id)?.worktreeLeaseId, null);
+  assert.equal(f.manager.store.slot(f.lease.slotId)?.state, "pruning");
+  await f.manager.reconcile();
+  const held = f.manager.store.slot(f.lease.slotId);
+  assert.equal(held?.state, "quarantined");
+  assert.match(held.quarantineReason ?? "", /explicit Destroy/);
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(readFileSync(join(f.lease.path, "local.txt"), "utf8"), "uncommitted");
+});
+
+test("terminal task quarantine preserves a sibling deadline until its own files change", async t => {
+  const f = await quarantinedTaskLease(t, "sibling-deadline", "done", Date.now());
+  const other = repo("retained-sibling-");
+  const lease = acquired(await f.manager.acquire({ repositoryPath: other.clone, baseSha: other.sha,
+    owner: { kind: "task", key: f.task.id + ":1" } }));
+  const multi = { ...f.task, extraRepos: [{ repoRoot: other.clone, provider: "mission" as const, worktreePath: lease.path,
+    worktreeLeaseId: lease.leaseId, branch: null, baseSha: other.sha, prUrl: null, prState: null, mergedAt: null }] };
+  f.registry.upsertTask(multi);
+  const observe = async (now: number) => {
+    const current = f.tasks.getDurable(f.task.id)!;
+    const activity = await f.tasks.backgroundWorktreeActivity(current);
+    assert.equal(activity.kind, "known");
+    return recordTaskWorktreeObservation({taskId: current.id, generation: taskResourceGeneration(current),
+      fingerprint: activity.digest, verifyDeparture: true, now, retentionMs: 7 * 86400_000});
+  };
+  const start = Date.now();
+  const seeded = await observe(start);
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(f.manager.store.slot(f.lease.slotId), null);
+  assert.equal(existsSync(lease.path), true);
+  const unchanged = await observe(start + 1000);
+  assert.equal(unchanged.outcome, "unchanged");
+  assert.equal(unchanged.row?.cleanupDueAt, seeded.row?.cleanupDueAt);
+  writeFileSync(join(lease.path, "edit.txt"), "new work");
+  const edited = await observe(start + 2000);
+  assert.equal(edited.outcome, "changed");
+  assert.equal(edited.row?.lastChangedAt, start + 2000);
+  assert.ok(edited.row!.cleanupDueAt > unchanged.row!.cleanupDueAt);
 });
 
 test("terminal task quarantine recovers capacity after Git removal fails following the committed handoff", async (t) => {

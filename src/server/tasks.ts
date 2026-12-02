@@ -180,7 +180,7 @@ import {
   taskHoldsCleanupResources,
   taskResourceGeneration,
 } from "./task-resource-generation.ts";
-import { defaultWorktreeActivityDeps, readFailureClass, taskActivityFingerprint, worktreeActivityFingerprint, type ActivityFingerprint } from "./git/worktree-activity.ts";
+import { checkoutSetDigest, defaultWorktreeActivityDeps, readFailureClass, taskActivityFingerprint, worktreeActivityFingerprint, type ActivityFingerprint } from "./git/worktree-activity.ts";
 import {
   worktreeRegistrationBlocker,
   worktreeReturnBlocker,
@@ -7135,19 +7135,35 @@ export class TaskManager {
         using reservation = reserveWorktreeCleanup([slot.path]);
         if (!reservation || !current() || await this.backgroundWorktreeOccupancyBlocker(original, slot.path)) return;
         if (!(await this.settleArchivesBeforeTeardown(owner.taskId)).ok || !current()) return;
+        const remainingRefs = taskRepoRefs(original).filter(ref => ref.worktreePath && ref.worktreePath !== slot.path);
+        const partial = remainingRefs.length > 0 && taskRepoRefs(original).some(ref => ref.worktreePath === slot.path);
+        let projection: { before: string; after: string } | undefined;
+        if (partial && getTaskWorktreeRetention(original.id)) {
+          // Only carry a clock across a subset change when we can reproduce its
+          // aggregate. A real edit is first observed by the ordinary retention pass.
+          const activity = await this.backgroundWorktreeActivity(original);
+          if (activity.kind !== "known" || !activity.checkouts) return;
+          const after = checkoutSetDigest(remainingRefs, activity.checkouts);
+          if (!after) return;
+          projection = { before: activity.digest, after };
+        }
         // Commit the task's handoff with the prune intent. After a crash, reconciliation
         // can finish the removal without leaving a task pointing at a vanished checkout.
         await this.worktrees.removeTerminalTaskSlot({
           slotId: slot.id, expectedVersion: slot.version, leaseId, ownerKey: key,
           handoff: {
-            current,
+            current: () => {
+              if (!current()) return false;
+              const ledger = partial && getTaskWorktreeRetention(original.id);
+              return !ledger || ledger.fingerprint === projection?.before;
+            },
             releaseInTransaction: (db) => {
               const task = getDurableTask(owner.taskId)!;
               if (!taskRepoRefs(task).some(ref => ref.worktreeLeaseId === leaseId && ref.worktreePath === slot.path)) return;
               const now = Date.now();
               const settled = { ...task, ...releasedTaskResources(task, [slot.path]), updatedAt: now };
               const result = applyTaskSettlementInTransaction(db, { settled, expectedStatus: original.status,
-                expectedGeneration: generation, now });
+                expectedGeneration: generation, now, fingerprintProjection: projection });
               if (!result.applied) throw new Error("terminal task changed before prune intent");
               return () => this.registry.publishPersistedTask(settled, result.displaced);
             },

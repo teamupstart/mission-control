@@ -90,8 +90,20 @@ export class TaskKillReceipts {
   }
 
   private forget(attempt: KillAttempt): void {
-    if (attempt.acknowledged) openDb().prepare("DELETE FROM task_kill_receipts WHERE id = ?").run(attempt.id);
     this.attempts.delete(attempt);
+    if (!attempt.acknowledged) return;
+    try {
+      openDb().prepare("DELETE FROM task_kill_receipts WHERE id = ?").run(attempt.id);
+    } catch (error) {
+      // Revoke even if receipt deletion alone was refused. A receipt with no captured
+      // leases cannot authorize removal after a restart.
+      try {
+        openDb().prepare("DELETE FROM task_kill_receipt_leases WHERE receipt_id = ?").run(attempt.id);
+      } catch (cleanupError) {
+        console.warn(`[mission-control] could not invalidate persisted Kill leases for ${attempt.sessionId}:`, cleanupError);
+      }
+      console.warn(`[mission-control] could not discard Kill receipt for ${attempt.sessionId}:`, error);
+    }
   }
 
   sessionChanged(session: Session): void {

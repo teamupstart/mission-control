@@ -696,13 +696,23 @@ export async function taskActivityFingerprint(
     (ref): ref is TaskRepoRef & { worktreePath: string } => ref.worktreePath !== null,
   );
   if (refs.length === 0) return unknown("task holds no worktree");
-  const hash = createHash("sha256");
   const checkouts = new Map<string, string>();
   for (const ref of refs) {
     const one = (await checkout?.(ref)) ?? await worktreeActivityFingerprint(ref.worktreePath, deps);
     if (one.kind === "unknown") return one;
     checkouts.set(ref.worktreePath, one.digest);
-    hash.update(`${ref.position}\0${ref.worktreePath}\0${one.digest}\0`);
   }
-  return { kind: "known", digest: hash.digest("hex"), checkouts };
+  return { kind: "known", digest: checkoutSetDigest(refs, checkouts)!, checkouts };
+}
+
+/** Project a previously observed set onto the checkouts a task still owns. */
+export function checkoutSetDigest(refs: readonly TaskRepoRef[], checkouts: ReadonlyMap<string, string>): string | null {
+  const hash = createHash("sha256");
+  for (const ref of refs) {
+    if (!ref.worktreePath) continue;
+    const digest = checkouts.get(ref.worktreePath);
+    if (!digest) return null;
+    hash.update(`${ref.position}\0${ref.worktreePath}\0${digest}\0`);
+  }
+  return hash.digest("hex");
 }

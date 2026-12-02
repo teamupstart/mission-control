@@ -425,11 +425,11 @@ export class TaskWorktreeRetentionObserver {
    * departure proof and the same guarded reclaim as the full one; it only runs sooner. Calls
    * inside the delay coalesce into one pass, which queues behind any pass already in flight.
    */
-  nudge(taskIds: Iterable<string>, scanQuarantines = false): void {
+  nudge(taskIds: Iterable<string>, quarantineScope?: string | null): void {
     if (!this.started || this.stopped) return;
     for (const id of taskIds) this.nudged.add(id);
-    this.scanQuarantines ||= scanQuarantines;
-    if ((!this.nudged.size && !this.scanQuarantines) || this.cancelNudge) return;
+    if (quarantineScope !== undefined) this.quarantineScopes.add(quarantineScope);
+    if ((!this.nudged.size && !this.quarantineScopes.size) || this.cancelNudge) return;
     this.cancelNudge = this.deps.schedule(() => {
       this.cancelNudge = null;
       this.serialized(() => this.runNudged())
@@ -437,14 +437,22 @@ export class TaskWorktreeRetentionObserver {
     }, RETENTION_NUDGE_DELAY_MS);
   }
 
-  private scanQuarantines = false;
+  private readonly quarantineScopes = new Set<string | null>();
 
   private async runNudged(): Promise<void> {
     const ids = new Set(this.nudged);
     this.nudged.clear();
-    const scan = this.scanQuarantines;
-    this.scanQuarantines = false;
+    const scopes = new Set(this.quarantineScopes);
+    this.quarantineScopes.clear();
     if (this.stopped) return;
+    const scan = scopes.size > 0 && terminalQuarantineCleanupEnabled();
+    if (scan) {
+      const candidates = scopes.has(null) ? this.deps.listTasks() : Array.from(scopes, id => id && this.deps.reloadTask(id));
+      for (const task of candidates) {
+        if (task && task.status === "done" && taskRepoRefs(task).some(ref => ref.provider === "mission") &&
+            taskOwesWorktreeReturn(task)) ids.add(task.id);
+      }
+    }
     if (ids.size) await this.runPass(ids);
     if (scan && !this.stopped) await this.deps.destroyTerminalQuarantines?.();
   }
@@ -497,13 +505,18 @@ export class TaskWorktreeRetentionObserver {
       while (!this.stopped) {
         const task = candidates[next++];
         if (!task) return;
-        const observed = await this.observe(task);
-        if (observed.outcome) {
-          outcomes[observed.outcome] = (outcomes[observed.outcome] ?? 0) + 1;
+        try {
+          const observed = await this.observe(task);
+          if (observed.outcome) {
+            outcomes[observed.outcome] = (outcomes[observed.outcome] ?? 0) + 1;
+          }
+          if (!observed.due) continue;
+          const cleanup = await this.reclaimDue(observed.due);
+          if (cleanup) cleanups[cleanup] = (cleanups[cleanup] ?? 0) + 1;
+        } catch (error) {
+          outcomes.failed = (outcomes.failed ?? 0) + 1;
+          console.error(`[retention] observation or cleanup failed for task ${task.id}:`, error);
         }
-        if (!observed.due) continue;
-        const cleanup = await this.reclaimDue(observed.due);
-        if (cleanup) cleanups[cleanup] = (cleanups[cleanup] ?? 0) + 1;
       }
     };
     const workers = Array.from(
@@ -887,10 +900,7 @@ export function subscribeNativeLeaseReturns(
         terminalQuarantineCleanupEnabled()) {
       // Let retention adopt any outstanding completion before the slot scan. Released
       // slots still need a scan even when there is no resource-holding task on the board.
-      const candidates = event.type === "task_upsert" ? [event.task] : registry.listTasks();
-      observer.nudge(candidates.filter((task) => task.status === "done" &&
-        taskRepoRefs(task).some((ref) => ref.provider === "mission") && taskOwesWorktreeReturn(task))
-        .map((task) => task.id), true);
+      observer.nudge([], event.type === "task_upsert" ? event.task.id : null);
     }
     if (event.type === "task_upsert") {
       const task = event.task;

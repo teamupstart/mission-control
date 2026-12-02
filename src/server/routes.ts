@@ -4716,11 +4716,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!resolved) return c.json({ error: `not a git repository: ${parsed.data.path}` }, 400);
     return c.json(resolved);
   });
-  // Roundup report (/bearings): a projection of the live snapshot, as JSON or a
-  // copy-pasteable markdown digest. Localhost reads, like /api/sessions.
-  // Read by a person, so built from the snapshot as the dashboard sees it: agent-written
-  // lines with task ids shown as titles (`task-titles.ts`).
-  const reportSnapshot = () => taskTitlePresenter(registry).snapshot(registry.snapshot());
+  // The roundup reads only the sessions, tasks and pipeline records it presents.
+  // Both report formats share the dashboard’s task-title formatting for session activity.
+  const reportSnapshot = () => {
+    const presenter = taskTitlePresenter(registry);
+    return {
+      sessions: registry.sessionList().map((session) => presenter.session(session)),
+      tasks: registry.listTasks(),
+      pipelineCommissions: registry.listPipelineCommissions(),
+      pipelineRuns: registry.listPipelineRuns(),
+    };
+  };
   app.get("/api/report", (c) => c.json(buildReport(reportSnapshot())));
   app.get("/api/report.md", (c) => c.text(renderReportMarkdown(buildReport(reportSnapshot()))));
 

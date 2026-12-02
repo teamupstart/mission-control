@@ -4,6 +4,7 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReviewItem } from "../src/shared/types.ts";
 import { DECISION_CONTEXT_RULE, inputReviewBody } from "../src/shared/decision-asks.ts";
+import { residentInstructionQuestion } from "../src/shared/resident-instructions.ts";
 import { QuestionBody, questionLinkPath } from "../src/web/components/QuestionBody.tsx";
 import { ClosedQuestionCard } from "../src/web/components/AskedQuestion.tsx";
 
@@ -27,6 +28,26 @@ test("a plain-text body keeps its paragraphs and its line breaks", () => {
     text: "First line\nsecond line\n\nA new paragraph.",
   }));
   assert.match(html, /<p>First line<br\/>\s*second line<\/p>\s*<p>A new paragraph\.<\/p>/);
+});
+
+test("resident proposal passages keep whitespace and nested Markdown fences as literal text", () => {
+  const original = "  Keep this indentation\n\n# Keep this literal";
+  const replacement = "  Show this example:\n````sh\necho hello\n````\n\n- Keep this literal too";
+  const { question } = residentInstructionQuestion({
+    profileName: "Queue watcher",
+    profileRevision: 1,
+    personaName: null,
+    summary: "",
+    changes: [
+      { target: "profile", title: "Update example", rationale: "", find: original, replace: replacement },
+      { target: "profile", title: "Drop the old reminder", rationale: "", find: "**Obsolete**", replace: "" },
+    ],
+  });
+
+  const html = render(createElement(QuestionBody, { className: "question", text: question }));
+  const passages = [...html.matchAll(/<pre><code>([\s\S]*?)<\/code><\/pre>/g)].map((match) => match[1]);
+  assert.deepEqual(passages, [`${original}\n`, `${replacement}\n`, "**Obsolete**\n"]);
+  assert.match(html, /Drop the old reminder/);
 });
 
 test("raw HTML in a context is shown as text, never rendered", () => {

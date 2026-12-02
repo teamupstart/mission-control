@@ -115,6 +115,25 @@ test("retired previews: a stored choice enables nothing, a write is refused, the
   assert.equal(next.ok, true);
   if (next.ok) assert.deepEqual(next.config.overrides, {}, "an earlier explicit off no longer survives under a retired id");
 });
+test("changing one live flag after an upgrade purges only retired choices", () => {
+  const stored = {
+    enableAll: true,
+    overrides: {
+      ...Object.fromEntries(RETIRED_ALWAYS_ON.map((id, index) => [id, index % 2 === 0])),
+      "task-shaping": true,
+      [VOICE_FLAG]: false,
+      "future-preview": true,
+    },
+  };
+  const next = applyFeatureFlagIntent(stored, { kind: "flag", id: "task-shaping", enabled: false });
+  assert.equal(next.ok, true);
+  assert.deepEqual(next.config, {
+    enableAll: true,
+    overrides: { "task-shaping": false, [VOICE_FLAG]: false, "future-preview": true },
+  });
+  assert.equal(resolveFeatureFlag(VOICE_FLAG, next.config), false, "the unrelated explicit off still wins over Enable all");
+});
+
 test("schemas bound keys and entries while accepting future ids", () => {
   assert.deepEqual(FeatureFlagsConfigSchema.parse({}), FEATURE_FLAGS_DEFAULTS);
   assert.deepEqual(FeatureFlagsConfigSchema.parse(undefined), FEATURE_FLAGS_DEFAULTS);

@@ -97,6 +97,8 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
   let unreadable = false;
   let refreshedContext: number | null = null;
   let onRefresh: (() => void) | null = null;
+  /** Runs while a send waits its turn on the session chain, before the last-moment check. */
+  let onSendWait: (() => void) | null = null;
   let task = mkTask({ id: "task", sessionId: session.id, kind: "resident" });
   const registry = {
     subscribe: (fn: (e: ServerEvent) => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
@@ -119,6 +121,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
     compact: async (_id: string, focus: string) => { focuses.push(focus); return compact(); },
     sendWhenIdle: async (_id: string, turn: { text: string }, before?: () => string | null) => {
       if (send === "gate_throw") throw new Error("gate");
+      onSendWait?.();
       if (before?.() || send === "null") return null;
       calls.push(turn.text);
       if (send === "driver_throw") throw new Error("lost acknowledgement");
@@ -134,6 +137,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
     setSend: (value: typeof send) => { send = value; }, setCompact: (fn: typeof compact) => { compact = fn; },
     refreshContext: (value: number) => { refreshedContext = value; },
     onRefresh: (fn: (() => void) | null) => { onRefresh = fn; },
+    onSendWait: (fn: (() => void) | null) => { onSendWait = fn; },
     /** What the registry holds for the run's task, as the loop reads it at wake time. */
     setTask: (patch: Partial<Task>) => { task = { ...task, ...patch }; },
     patch: (value: Partial<Session>) => { session = { ...session, ...value }; emit(); },
@@ -1032,6 +1036,26 @@ test("a sleeping resident whose context is over the threshold does not compact u
   assert.equal(f.calls[0], "compact", "the window opens: compaction first, as for any wake over the threshold");
   assert.match(f.calls[1]!, /mission-resident:run:2/, "then the held wake goes out");
   assert.equal(f.calls.length, 2);
+});
+
+test("a window that closes while a wake waits its turn to send releases it; the wake waits for the next window", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+  // Friday 16:50 UTC: the 16:55 wake is inside the 09:00-17:00 window and is claimed there.
+  const f = fixture({}, true, WORKDAY, FRIDAY_0800_UTC + 8 * HOUR + 50 * 60_000);
+  const elapse = async (ms: number) => { f.advance(ms); t.mock.timers.tick(ms); await settle(); };
+  f.loop(); await settle();
+  // The session chain holds the send for ten minutes, past the 17:00 close.
+  f.onSendWait(() => { f.onSendWait(null); f.advance(10 * 60_000); });
+  t.mock.timers.tick(300_000); f.advance(300_000); await settle();
+  assert.equal(f.calls.filter((call) => call.includes("mission-resident:")).length, 0, "no loop prompt after the window closed");
+  assert.equal(f.rows().at(-1)?.delivery, "released", "the claim is released, not counted as sent");
+  assert.equal(f.run().loopState, "waiting", "the resident sleeps; it is not paused");
+  const monday = FRIDAY_0800_UTC + 3 * 24 * HOUR + HOUR;
+  await elapse(monday - f.now - 1);
+  assert.equal(f.calls.filter((call) => call.includes("mission-resident:")).length, 0, "nothing over the weekend");
+  await elapse(1);
+  assert.match(f.calls.at(-1)!, /mission-resident:/, "the held wake goes out when Monday's window opens");
 });
 
 test("a window that closes while a compaction runs sends no wake after it; the wake waits for the next window", async (t) => {

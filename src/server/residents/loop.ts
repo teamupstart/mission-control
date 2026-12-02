@@ -348,7 +348,11 @@ export class ResidentLoop {
       reserveInjection(session.id, text, "resident");
       reserved = true;
       const accepted = await this.deps.sdk.sendWhenIdle(session.id, { text }, () => {
-        const blocked = this.blocker(run, session);
+        // The window can close while this send waits its turn on the session chain. A refusal
+        // releases the claim, and the next arming holds the wake until the window opens.
+        const blocked = trigger === "loop" && !residentAwakeAt(run.settings.schedule, this.now())
+          ? "Resident is outside its active hours."
+          : this.blocker(run, session);
         if (!blocked) crossed = true;
         return blocked;
       });

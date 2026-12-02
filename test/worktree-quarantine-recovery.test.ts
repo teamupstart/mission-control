@@ -1842,8 +1842,8 @@ test("terminal task quarantine: released checkout is removed by the worktrees_ch
   // Drive only the short timer. The initial pass must finish before quarantine so it
   // cannot account for the removal, and the periodic callback stays pending throughout.
   const scheduled = new Map<number, () => void>();
-  const periodicScheduled = Promise.withResolvers<void>();
-  const targetedScan = Promise.withResolvers<void>();
+  const periodicScheduled = deferred();
+  const targetedScan = deferred();
   const observer = new TaskWorktreeRetentionObserver({
     ...defaultRetentionObserverDeps,
     listTasks: () => registry.listTasks(),

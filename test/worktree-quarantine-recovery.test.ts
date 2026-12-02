@@ -1258,9 +1258,10 @@ async function pendingTerminalKill(t: TestContext, fixture: Awaited<ReturnType<t
   const { releasedTaskResources } = await import("../src/server/dispatcher.ts");
   const sessionId = "terminal-pending-kill";
   // No signalable PID: this stop can succeed only when the pane close acknowledges it.
-  registry.applyDiscovery([{ syntheticId: sessionId, agent: "claude", name: "pending kill", nameSource: "tmux",
+  const observe = (name: string, startedAt = 1) => registry.applyDiscovery([{ syntheticId: sessionId, agent: "claude", name, nameSource: "tmux",
     cwd: lease.path, gitRoot: lease.path, repoRoot: task.repoRoot, gitBranch: null,
-    pid: 0, tty: null, terminals: [mkMuxHandle()], startedAt: 1 }]);
+    pid: 0, tty: null, terminals: [mkMuxHandle()], startedAt }]);
+  observe("pending kill");
   registry.upsertTask({ ...task, sessionId });
 
   const release = async (currentLease = lease) => {
@@ -1306,8 +1307,48 @@ async function pendingTerminalKill(t: TestContext, fixture: Awaited<ReturnType<t
     assert.equal(registry.getSession(sessionId), undefined);
     assert.equal(tasks.getDurable(id)?.status, "failed");
   };
-  return { ...fixture, original, release, accept, evict };
+  return { ...fixture, original, release, accept, evict, observe, sessionId };
 }
+
+for (const replacement of [false, true]) {
+  test(`terminal task quarantine: ${replacement ? "a replacement invalidates" : "routine terminal discovery preserves"} a pending Kill`, async t => {
+    const f = await pendingTerminalKill(t, await quarantinedTaskLease(t, "observed-" + replacement, "running", null));
+    f.observe("updated pane title", replacement ? 2 : 1);
+    await f.accept();
+    f.evict();
+    await f.tasks.destroyTerminalQuarantines();
+    assert.equal(existsSync(f.lease.path), replacement);
+    assert.equal(f.manager.store.slot(f.lease.slotId)?.state ?? null, replacement ? "quarantined" : null);
+  });
+}
+
+for (const rediscovered of [false, true]) {
+  test(`terminal task quarantine: forced retirement waits for ${rediscovered ? "a rediscovered runtime to invalidate Kill" : "confirmed runtime departure"}`, async t => {
+    const { openTaskSessionClosure } = await import("../src/server/db.ts");
+    const f = await pendingTerminalKill(t, await quarantinedTaskLease(t, "retired-" + rediscovered, "running", null));
+    await f.accept();
+    openTaskSessionClosure(f.task.id, f.sessionId, Date.now(), Date.now() + 240_000);
+    assert.ok(f.registry.retireConcludedMissionSession(f.task.id, f.sessionId));
+    t.mock.timers.tick(8_000);
+    assert.equal(f.registry.getSession(f.sessionId), undefined);
+    assert.equal(f.manager.store.slot(f.lease.slotId)?.killedTaskAttempt, null);
+    await f.tasks.destroyTerminalQuarantines();
+    assert.equal(readFileSync(join(f.lease.path, "local.txt"), "utf8"), "uncommitted");
+    if (rediscovered) f.observe("surviving process");
+    f.registry.applyDiscovery([]);
+    await f.tasks.destroyTerminalQuarantines();
+    assert.equal(existsSync(f.lease.path), rediscovered);
+    assert.equal(f.manager.store.slot(f.lease.slotId)?.state ?? null, rediscovered ? "quarantined" : null);
+  });
+}
+
+test("terminal task quarantine frees an eligible slot after its remote is removed", async t => {
+  const f = await quarantinedTaskLease(t, "missing-remote", "done", Date.now());
+  gitIn(f.task.repoRoot, "remote", "remove", "origin");
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(f.manager.store.slot(f.lease.slotId), null);
+  assert.equal(existsSync(f.lease.path), false);
+});
 
 for (const race of ["redispatch", "eviction"] as const) {
   test(`terminal task quarantine: ${race} while Kill is awaiting acknowledgement`, async (t) => {

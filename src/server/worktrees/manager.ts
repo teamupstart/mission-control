@@ -2510,19 +2510,12 @@ export class WorktreeManager {
         }
         registrationCurrent = () => checkoutRegistration(slot.path, identity.gitCommonDirectory) === expected;
       }
-      let observed: [
-        Awaited<ReturnType<WorktreeGit["inspect"]>>,
-        Awaited<ReturnType<WorktreeGit["observedDefaultSha"]>>,
-      ];
+      let inspection: Awaited<ReturnType<WorktreeGit["inspect"]>>;
       try {
-        observed = await Promise.all([
-          this.deps.git.inspect(slot.path),
-          this.deps.git.observedDefaultSha(identity),
-        ]);
+        inspection = await this.deps.git.inspect(slot.path);
       } catch (error) {
         return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
       }
-      const [inspection, target] = observed;
       if (registration.bare || registration.locked || registration.prunable) {
         return { outcome: "refused", reason: "slot has no safe Git worktree registration" };
       }
@@ -2535,20 +2528,18 @@ export class WorktreeManager {
       if (inspection.value.dirty && !input.allowDirty) {
         return { outcome: "refused", reason: "slot is dirty" };
       }
-      if (!target.ok) {
-        return { outcome: target.outcomeUnknown ? "outcomeUnknown" : "refused", reason: target.reason };
-      }
-      let merged: Awaited<ReturnType<WorktreeGit["mergedInto"]>>;
-      try {
-        merged = await this.deps.git.mergedInto(slot.path, target.value);
-      } catch (error) {
-        return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
-      }
-      if (!merged.ok) {
-        return { outcome: merged.outcomeUnknown ? "outcomeUnknown" : "refused", reason: merged.reason };
-      }
-      if (!merged.value && !input.allowUnmerged) {
-        return { outcome: "refused", reason: "slot HEAD is not merged into the observed remote default" };
+      if (!authority) {
+        try {
+          const target = await this.deps.git.observedDefaultSha(identity);
+          if (!target.ok) return { outcome: target.outcomeUnknown ? "outcomeUnknown" : "refused", reason: target.reason };
+          const merged = await this.deps.git.mergedInto(slot.path, target.value);
+          if (!merged.ok) return { outcome: merged.outcomeUnknown ? "outcomeUnknown" : "refused", reason: merged.reason };
+          if (!merged.value && !input.allowUnmerged) {
+            return { outcome: "refused", reason: "slot HEAD is not merged into the observed remote default" };
+          }
+        } catch (error) {
+          return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
+        }
       }
       let remove: PreparedWorktreeRemoval = () => this.deps.git.remove(identity, slot.path, inspection.value.dirty);
       if (registrationCurrent) {

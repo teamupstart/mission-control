@@ -1163,7 +1163,9 @@ Each repository is checked independently, so a new owner of one slot keeps it
 while eligible sibling slots can be removed. If cleanup cannot read the leases, record the acknowledgement,
 or verify proof at departure, the stop and task settlement proceed. The slot stays
 quarantined while proof is missing.
-A restored session or a newer dispatch invalidates the acknowledgement.
+A routine discovery update for the same terminal process preserves a pending Kill.
+Forced retirement of the session card still needs runtime departure evidence. A
+restored session, replacement process, or newer dispatch invalidates the acknowledgement.
 Cancellation alone and unexplained session exits hold the slot. A released slot
 requires the same dispatch at the original task claim, release, and terminal
 settlement, even when the task still names the lease. That release history can also identify a killed task's slot
@@ -1171,7 +1173,8 @@ after the task clears its checkout reference. With the preview enabled, Complete
 warns about loss of local work even after that reference has cleared. Cleanup compares the physical Git
 registration with the identity recorded at lease grant. A replacement checkout
 at the same path stays in place. Older leases without that record stay quarantined.
-After the last Git preflight, the daemon rechecks checkout use before committing
+Terminal cleanup can proceed after the remote default disappears. After the last
+Git preflight, the daemon rechecks checkout use before committing
 the handoff and starting removal.
 The next dispatch can provision fresh capacity. Session discovery, process occupancy, workflow
 ownership, task archives and cleanup reservations must all permit removal.

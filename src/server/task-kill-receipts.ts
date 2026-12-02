@@ -13,6 +13,9 @@ interface KillAttempt {
   leases: TaskSlotIdentity[];
   acknowledged: boolean;
   departed: boolean;
+  cardRemoved: boolean;
+  // Only live terminal discovery can refresh a pending stop without restoring the runtime.
+  terminalProcess?: Pick<Session, "pid" | "startedAt">;
 }
 
 // Checkout ownership can change independently in each repository. This key binds the
@@ -32,7 +35,7 @@ export class TaskKillReceipts {
     const rows = db.prepare("SELECT id, task_id, session_id, generation FROM task_kill_receipts").all();
     for (const row of rows) {
       this.attempts.add({ id: String(row.id), taskId: String(row.task_id), sessionId: String(row.session_id),
-        generation: String(row.generation), acknowledged: true, departed: false,
+        generation: String(row.generation), acknowledged: true, departed: false, cardRemoved: false,
         leases: leases.all(String(row.id)).map(lease => ({ slotId: String(lease.slot_id), leaseId: String(lease.lease_id),
           position: Number(lease.position), path: String(lease.path) })) });
     }
@@ -49,7 +52,8 @@ export class TaskKillReceipts {
     }
     if (!leases.length) return null;
     const attempt = { id: randomUUID(), taskId: task.id, sessionId: session.id,
-      generation: killGeneration(task, session.id), leases, acknowledged: false, departed: false };
+      generation: killGeneration(task, session.id), leases, acknowledged: false, departed: false, cardRemoved: false,
+      terminalProcess: session.runtime === "terminal" && session.startedAt !== null ? { pid: session.pid, startedAt: session.startedAt } : undefined };
     this.attempts.add(attempt);
     return { attempt, [Symbol.dispose]: () => { if (!attempt.acknowledged) this.attempts.delete(attempt); } };
   }
@@ -57,7 +61,7 @@ export class TaskKillReceipts {
   private matchingLeases(attempt: KillAttempt) {
     const task = getTask(attempt.taskId);
     if (!task) return;
-    if (task.sessionId !== attempt.sessionId && !(attempt.departed && task.sessionId === null &&
+    if (task.sessionId !== attempt.sessionId && !((attempt.cardRemoved || attempt.departed) && task.sessionId === null &&
         (task.status === "failed" || task.status === "cancelled"))) return;
     if (attempt.generation !== killGeneration(task, attempt.sessionId)) return;
     const current = exactTaskSlots(openDb(), task);
@@ -70,7 +74,7 @@ export class TaskKillReceipts {
     if (!this.attempts.has(attempt) || !this.matchingLeases(attempt)) return;
     if (current && (attempt.departed ||
         (current.runtime === "sdk" && current.state !== "stopping" && current.state !== "exited"))) return;
-    if (!current && !attempt.departed) return;
+    if (!current && !attempt.cardRemoved && !attempt.departed) return;
     inTransaction(() => {
       const db = openDb();
       db.prepare("INSERT INTO task_kill_receipts (id, task_id, session_id, generation) VALUES (?, ?, ?, ?)")
@@ -91,9 +95,14 @@ export class TaskKillReceipts {
   }
 
   sessionChanged(session: Session): void {
-    if (session.state === "exited" || session.state === "stopping") return;
     for (const attempt of this.attempts) {
       if (attempt.sessionId !== session.id) continue;
+      if (session.state === "exited" || session.state === "stopping") {
+        attempt.terminalProcess = undefined;
+        continue;
+      }
+      if (session.runtime === "terminal" && attempt.terminalProcess &&
+          session.pid === attempt.terminalProcess.pid && session.startedAt === attempt.terminalProcess.startedAt) continue;
       // SDK registerAndEvict publishes a temporary card after recording a failed
       // restore. A real driver adoption persists "starting" before registration.
       if (session.runtime === "sdk" && session.state === "starting") {
@@ -104,15 +113,21 @@ export class TaskKillReceipts {
     }
   }
 
-  departed(sessionId: string): void {
+  removed(sessionId: string, runtimeDeparted: boolean): void {
     for (const attempt of this.attempts) {
-      if (attempt.sessionId === sessionId) this.observeDeparture(attempt);
+      if (attempt.sessionId !== sessionId) continue;
+      attempt.cardRemoved = true;
+      if (runtimeDeparted) this.observeDeparture(attempt);
     }
   }
 
-  recoverAfterDiscovery(absent: (sessionId: string, taskId: string) => boolean): void {
+  recoverAfterDiscovery(absent: (sessionId: string, taskId: string) => boolean, seen?: ReadonlySet<string>): void {
     for (const attempt of this.attempts) {
-      if (!attempt.acknowledged || !absent(attempt.sessionId, attempt.taskId)) continue;
+      if (attempt.cardRemoved && seen?.has(attempt.sessionId)) {
+        this.forget(attempt);
+        continue;
+      }
+      if ((!attempt.acknowledged && !attempt.cardRemoved) || !absent(attempt.sessionId, attempt.taskId)) continue;
       const sdk = getSdkSession(attempt.sessionId);
       if (sdk && sdk.status !== "failed" && sdk.status !== "exited") continue;
       this.observeDeparture(attempt);

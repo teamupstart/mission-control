@@ -4192,7 +4192,7 @@ export type ServerEvent =
     }
   | { type: "session_transfers"; page: import("./session-transfer.ts").SessionTransferPage; changed?: import("./session-transfer.ts").SessionTransferSummary }
   | { type: "session_upsert"; session: Session }
-  | { type: "session_remove"; id: string }
+  | { type: "session_remove"; id: string; reason?: "runtime_departed" | "retired" }
   | { type: "restoring_session_upsert"; session: RestoringSession }
   | { type: "restoring_session_remove"; id: string }
   | { type: "review_upsert"; review: ReviewItem }

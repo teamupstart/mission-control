@@ -11,6 +11,7 @@ import { run } from "./util/exec.ts";
 import { getInspectorPr } from "./db.ts";
 import { parsePrUrl } from "./inspector/github.ts";
 import { resolveCommitTree } from "./workflows/commit-id.ts";
+import { WORKFLOW_RUN_TERMINAL_STATUSES } from "@shared/workflow.ts";
 import { activeWorkflowOwnsSession } from "./foreman/review-followup.ts";
 import { WorkflowStore } from "./workflows/store.ts";
 import { questionsAwaitingOperator } from "@shared/async-input.ts";
@@ -1498,7 +1499,7 @@ export class TaskManager {
         // `agentWentAway` keeps its own `mergedPrFor` check as the belt for any caller
         // that does not.
         this.reconcileMergedTasks();
-        this.taskKills.departed(e.id);
+        this.taskKills.removed(e.id, e.reason === "runtime_departed");
         this.reconcileTasksBoundTo(e.id);
         // Recheck promptly after registry removal. Forced retirement still owes runtime
         // cleanup until discovery or the SDK supervisor confirms that it stopped.
@@ -1549,10 +1550,13 @@ export class TaskManager {
     // the half the startup loop above cannot reach: it only visits a task still holding a
     // worktree or a home, so an ASSIGNED task - handed to an agent the operator started, so
     // it never had resources of ours - was skipped by it on every restart, forever.
+    this.subscriptions.push(registry.onDiscoveryCompleted(seen => {
+      this.taskKills.recoverAfterDiscovery((sessionId, taskId) =>
+        !seen.has(sessionId) && !registry.getSession(sessionId) && !this.supervisor?.handleFor(sessionId) &&
+        this.supervisor?.taskLiveness(taskId) !== true, seen);
+    }));
     this.subscriptions.push(registry.onSessionsObserved(() => {
       this.completedInitialSessionSweep = true;
-      this.taskKills.recoverAfterDiscovery((sessionId, taskId) =>
-        !registry.getSession(sessionId) && this.supervisor?.taskLiveness(taskId) !== true);
       for (const session of this.registry.sessionList()) this.settleIfEpisodeFinished(session);
       this.reconcileMergedTasks();
       this.reconcileTasksWithNoLiveSession(sessionlessAtStartup);
@@ -7123,8 +7127,8 @@ export class TaskManager {
         const episode = taskWorkEpisodeForTask(task.id);
         if (db.prepare(`SELECT 1 FROM workflow_runs r JOIN workflow_bindings b ON b.id = r.binding_id
             WHERE (b.session_id IN (?, ?) OR b.session_cwd = ? OR b.note_key = ?)
-              AND r.status NOT IN ('completed','failed','cancelled') LIMIT 1`)
-          .get(task.sessionId, episode?.sessionId ?? null, slot.path, episode?.agentSessionId ?? null)) return false;
+              AND r.status NOT IN (${WORKFLOW_RUN_TERMINAL_STATUSES.map(() => "?").join(", ")}) LIMIT 1`)
+          .get(task.sessionId, episode?.sessionId ?? null, slot.path, episode?.agentSessionId ?? null, ...WORKFLOW_RUN_TERMINAL_STATUSES)) return false;
         return !this.backgroundWorktreeUseBlocker(task, [canonicalWorktreePath(slot.path)]);
       };
       await this.withCleanupReservation(owner.taskId, undefined, async () => {

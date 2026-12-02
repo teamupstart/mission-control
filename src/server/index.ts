@@ -49,6 +49,7 @@ import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
 import { StoredPauseStateSchema } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { confirmPreviousDaemonRuntimeClosures } from "./managed-episodes.ts";
 import { acquireStateOwnership } from "./state-ownership.ts";
 import { ensureToken } from "./auth.ts";
 import { Registry } from "./registry.ts";
@@ -181,6 +182,7 @@ await initializeExecutableEnvironment();
 // the kernel while leaving the metadata available to explain who owned the previous run.
 const stateOwnership = acquireStateOwnership();
 const database = openDb();
+confirmPreviousDaemonRuntimeClosures(undefined, stateOwnership);
 // The desktop window's launch colour follows the stored skin, whoever stored it.
 syncWindowBackground();
 for (const problem of pendingPlanWriteWarnings()) console.warn("Plan write recovery:", problem);

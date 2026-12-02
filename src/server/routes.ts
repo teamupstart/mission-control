@@ -1,6 +1,8 @@
 import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { episodeForTask, managedEpisode, episodeHistory, validateEpisodeResume,
+  claimEpisodeLaunch, authorizeEpisodeSubmission } from "./managed-episodes.ts";
 import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environment.ts";
 import { isDeepStrictEqual } from "node:util";
 import { disposableWorktreeCensus } from "./worktrees/disposable-census.ts";
@@ -238,6 +240,7 @@ import {
   RenameArchiveSchema,
   DeleteArchiveSchema,
   OpenArchiveArtifactSchema,
+  EndManagedEpisodeSchema,
   LaunchSessionTerminalSchema,
   SaveSessionFileSchema,
   AppendFileCommentMessageSchema,
@@ -4456,6 +4459,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const { backend, payload } = parsed.data;
 
     if (payload === "agent") {
+      if (session.managedEpisode?.disposition) return c.json({ok:false,error:"The episode is ending"},409);
       const reserved = transferForNote(noteKeyFor(session));
       if (reserved) return c.json({ ok: false, error: "This conversation is already being handed over. Check its transfer in Sitrep", transfer: transferSummary(reserved) }, 409);
       if (transferRetiredSource(session.id)) return c.json({ ok: false, error: "This source has already continued in terminal. Focus its successor or check the transfer in Sitrep" }, 409);
@@ -7227,6 +7231,54 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!session) return c.json({ error: "no such session" }, 404);
     const r = await focus(session, focusTerminals ?? configuredTerminalDeps);
     return c.json(r, r.ok ? 200 : 500);
+  });
+
+  app.get("/api/managed-episodes", (c) => c.json(episodeHistory()));
+  app.post("/api/managed-episodes/:id/end", async (c) => {
+    const parsed = await parseBody(c, EndManagedEpisodeSchema);
+    if (!parsed.ok) return parsed.res;
+    try {
+      const result = await tasks.completeManagedEpisode(c.req.param("id"), parsed.data, workflows?.cancel.bind(workflows));
+      if (!result.ok) return c.json({ok: false, error: result.error}, result.reason === "missing" ? 404 : 409);
+      return c.json(result);
+    } catch (err) { return c.json({ok:false,error:String(err)},409); }
+  });
+  app.post("/api/managed-episodes/:id/resume", async (c) => {
+    const parsed = await parseBody(c, LaunchSessionTerminalSchema);
+    if (!parsed.ok) return parsed.res;
+    const e = managedEpisode(c.req.param("id"));
+    if (!e || e.refusal) return c.json({ok:false,error:"Unknown managed episode"},404);
+    const unavailable = () => !registry.sessionsObserved() || registry.sessionList().some(s =>
+      s.id === e.sessionId || (s.agent === e.source.agent && s.agentSessionId === e.source.agentSessionId)) ||
+      !!transferForSource(e.sessionId) || !!sdkSessions?.handleFor(e.sessionId);
+    try {
+      validateEpisodeResume(e);
+      if (parsed.data.payload !== "agent") throw new Error("History resume requires an agent terminal");
+      const reason = "Original runtime departure is unconfirmed";
+      const blocker = unavailable() ? reason : await tasks.managedRuntimeDepartureBlocker(e, reason);
+      if (blocker) throw new Error(blocker);
+      const task = e.taskId ? getDurableTaskRow(e.taskId) ?? null : null;
+      const context = resumeContext(e.source, task, workflows?.resumeNeedsEvidence(e.source) ?? false,
+        !!(task && ensembles?.store.memberForTask(task.id)), true);
+      context.extraDirs = e.grants.filter(grant => grant.path !== e.source.cwd).map(grant => grant.path);
+      const prepared = await prepareTerminalResume(e.source,context);
+      const receipt = prepared.lease.id;
+      try {
+        const current = managedEpisode(e.id);
+        if (!current || unavailable()) throw new Error("The conversation is already active");
+        if (e.taskId !== current.taskId || !isDeepStrictEqual(e.source, current.source) || !isDeepStrictEqual(e.grants, current.grants))
+          throw new Error("The resume source, task binding or directory grants changed during preparation. Retry from history.");
+        validateEpisodeResume(current);
+        if (!claimEpisodeLaunch(e.id,receipt)) throw new Error("Another action owns the episode");
+      } catch (error) { prepared.dispose(); throw error; }
+      try {
+        const result = await launchManagedAgentTerminal(parsed.data.backend, { mode:"guarded-episode", name:e.name, prepared,
+          authorizeSubmission:() => !unavailable() && authorizeEpisodeSubmission(e.id,receipt) },terminalLauncher);
+        return c.json(result,result.ok ? 200 : 409);
+      } finally {
+        await tasks.finishManagedEpisodeLaunch(e.id, receipt);
+      }
+    } catch (error) { return c.json({ok:false,error:String(error)},409); }
   });
 
   app.post("/api/sessions/:id/kill", async (c) => {
@@ -10827,7 +10879,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       throw error;
     }
     if (!t) return c.json({ error: "no such task" }, 404);
-    return c.json({ ...t, sessionClosureRequested: taskHasWorktrees(t) && t.sessionId !== null });
+    return c.json({ ...t, sessionClosureRequested: !episodeForTask(t) && taskHasWorktrees(t) && t.sessionId !== null });
   });
 
   app.delete("/api/tasks/:id", async (c) => {

@@ -149,6 +149,7 @@ class PiSdkSession implements SdkSessionHandle {
   private unsubscribe: () => void = () => {};
   private session: PiSession;
   private stopped = false;
+  runtimeClosed?: Promise<void>;
   /** Set while `clearContext` is in flight, so the rebind knows the binding is a clear. */
   private clearing = false;
   /** The last `state` we published, so a stream of deltas does not become a stream of events. */
@@ -455,6 +456,7 @@ class PiSdkSession implements SdkSessionHandle {
     }
     try {
       await this.runtime.dispose();
+      this.runtimeClosed = Promise.resolve();
     } catch (err) {
       console.error(
         `[sdk] pi disposal failed: ${classifyPiFailure(err, this.providerOfRecord()).message}`,
@@ -605,6 +607,7 @@ class PiSdkSession implements SdkSessionHandle {
  */
 export function piSdkSpec(deps: PiSdkDeps = defaultPiSdkDeps): SdkSpec {
   return {
+    runsInDaemon: true,
     answersRequests: true,
     async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // REFUSED rather than dropped. Both are capabilities Pi does not have and nothing

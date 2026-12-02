@@ -21,6 +21,7 @@
 
 #if defined(__APPLE__)
 #include <signal.h>
+#include <libproc.h>
 #include <sys/sysctl.h>
 #endif
 
@@ -93,6 +94,36 @@ napi_value VoiceProcessBirth(napi_env env, napi_callback_info info) {
 #else
   return ThrowTypeError(env, "Read the Linux process birth from procfs");
 #endif
+}
+
+// XNU's PROC_PIDUNIQIDENTIFIERINFO includes the immutable original parent
+// pidversion (bsd/sys/proc_info_private.h). Older kernels leave it zero.
+napi_value HasOriginalParent(napi_env env, napi_callback_info info) {
+  bool matches = false;
+#if defined(__APPLE__)
+  struct UniqueInfo {
+    uint8_t executable_uuid[16];
+    uint64_t unique_id, parent_unique_id;
+    int32_t version, original_parent_version;
+    uint64_t reserved[2];
+  } child{}, parent{};
+  static_assert(sizeof(UniqueInfo) == 56);
+  size_t argc = 2;
+  napi_value args[2];
+  int32_t pid, ppid;
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 ||
+      napi_get_value_int32(env, args[0], &pid) != napi_ok || pid <= 0 ||
+      napi_get_value_int32(env, args[1], &ppid) != napi_ok || ppid <= 0)
+    return ThrowTypeError(env, "Expected child and parent PIDs");
+  constexpr int unique_identity = 17;
+  matches = proc_pidinfo(pid, unique_identity, 0, &child, sizeof(child)) == sizeof(child) &&
+      proc_pidinfo(ppid, unique_identity, 0, &parent, sizeof(parent)) == sizeof(parent) &&
+      child.original_parent_version != 0 && child.original_parent_version == parent.version &&
+      child.parent_unique_id == parent.unique_id;
+#endif
+  napi_value result;
+  napi_get_boolean(env, matches, &result);
+  return result;
 }
 
 // A capture-only listener locks one byte for its private lease. The daemon obtains
@@ -229,6 +260,11 @@ napi_value AcquireStateLock(napi_env env, napi_callback_info info) {
         std::string("could not acquire state ownership: ") + std::strerror(lock_errno));
   }
 
+  // Read the predecessor after flock succeeds, before replacing its metadata.
+  struct stat previous_stat{};
+  const bool has_previous_stat = fstat(fd, &previous_stat) == 0;
+  char previous_owner[4097];
+  const auto previous_size = pread(fd, previous_owner, sizeof(previous_owner), 0);
   if (ftruncate(fd, 0) != 0 || lseek(fd, 0, SEEK_SET) < 0 || !WriteAll(fd, owner) || fsync(fd) != 0) {
     const int write_errno = errno;
     close(fd);
@@ -250,6 +286,23 @@ napi_value AcquireStateLock(napi_env env, napi_callback_info info) {
       napi_wrap(env, wrapped, handle, FinalizeStateLock, nullptr, nullptr) != napi_ok) {
     FinalizeStateLock(env, handle, nullptr);
     return ThrowSystemError(env, "ELOCKHANDLE", "could not create state ownership handle");
+  }
+  if (previous_size > 0 && static_cast<size_t>(previous_size) < sizeof(previous_owner)) {
+    napi_value previous;
+    if (has_previous_stat) {
+#if defined(__APPLE__)
+      const auto modified = previous_stat.st_mtimespec;
+#else
+      const auto modified = previous_stat.st_mtim;
+#endif
+      // Round up: the predecessor is known to own the lock by this instant.
+      const double acquired_by = modified.tv_sec * 1000.0 + (modified.tv_nsec + 999999) / 1000000;
+      napi_value time;
+      if (napi_create_double(env, acquired_by, &time) == napi_ok)
+        napi_set_named_property(env, wrapped, "previousWrittenAt", time);
+    }
+    if (napi_create_string_utf8(env, previous_owner, previous_size, &previous) == napi_ok)
+      napi_set_named_property(env, wrapped, "previousOwner", previous);
   }
   return wrapped;
 }
@@ -903,6 +956,7 @@ napi_value HostTimeUs(napi_env env, napi_callback_info) {
 
 NAPI_MODULE_INIT() {
   napi_property_descriptor properties[] = {
+      {"hasOriginalParent", nullptr, HasOriginalParent, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"voiceProcessBirth", nullptr, VoiceProcessBirth, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"captureProcessLock", nullptr, CaptureProcessLock, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"captureProcessExited", nullptr, CaptureProcessExited, nullptr, nullptr, nullptr, napi_default, nullptr},

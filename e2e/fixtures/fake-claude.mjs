@@ -2338,6 +2338,7 @@ rl.on("line", (line) => {
     }
     if (prompt.includes(SLOW_STOP)) slowStop = true;
 
+    if (prompt === "E2E_EXIT_SDK_PROCESS") process.exit(1);
     if (prompt === EXPIRE_AUTH_TURN) authenticationExpired = true;
     if (prompt === WEDGE_AUTH_TURN) authenticationExpired = authenticationWedged = true;
     if (authenticationExpired && !AUTHENTICATED_AT_START) {

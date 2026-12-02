@@ -1,10 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { ADVISOR_CHOICES, AGENT_TYPES, THINKING_LEVELS, PERMISSION_MODES } from "@shared/types.ts";
 import type { AdvisorChoice, AgentType, PermissionMode, ThinkingLevel } from "@shared/types.ts";
 // The same helper the schedule store narrows its five persisted enums with, and for the
 // same doctrine: a stored value this build has never heard of reads as `null`, never as the
 // nearest thing we do know.
 import { readPersistedEnum } from "@shared/schedules.ts";
-import { openDb } from "../db.ts";
+import type { StateOwnership } from "../state-ownership.ts";
+import type { processBirth } from "../util/process-birth.ts";
+import { inTransaction, openDb } from "../db.ts";
 import { z } from "zod";
 
 const ProcessLifetime = z.object({
@@ -130,6 +133,7 @@ export interface SdkSessionRow {
 
 /** What the supervisor writes when it launches (or relaunches) a session. */
 export interface SdkSessionWrite {
+  driverInstance?: string;
   residentCompactionTokenLimit?: number;
   id: string;
   agent: AgentType;
@@ -252,6 +256,69 @@ export function getSdkSession(id: string): SdkSessionRow | null {
   return row ? mapRow(row) : null;
 }
 
+export function recordSdkRuntimeClosed(id: string, instance: string): void {
+  openDb().prepare("UPDATE sdk_sessions SET runtime_closed_at=? WHERE id=? AND driver_instance=? AND runtime_closed_at IS NULL")
+    .run(Date.now(), id, instance);
+}
+
+// SDK creation and update times are written by the exclusive daemon. This also
+// recovers a liveness witness for fences saved before lastWriteAt was recorded.
+export function lastSdkWriteDuringOwnership(acquiredBy: number, takeover: number): number | undefined {
+  const row = openDb().prepare(`SELECT MAX(at) AS at FROM (
+    SELECT MAX(created_at) AS at FROM sdk_sessions WHERE created_at > ? AND created_at < ?
+    UNION ALL SELECT MAX(updated_at) FROM sdk_sessions WHERE updated_at > ? AND updated_at < ?)`)
+    .get(acquiredBy, takeover, acquiredBy, takeover);
+  return typeof row?.at === "number" ? row.at : undefined;
+}
+
+/** Called under exclusive state-home ownership, before this daemon starts any driver. */
+export function recoverRetiredSdkDrivers(sessionIds: readonly string[], inProcessAgents: readonly string[],
+  readBirth: typeof processBirth, owner?: Pick<StateOwnership, "previousOwnerStartedAt" | "previousOwner" | "lockCreatedAt">): void {
+  if (!sessionIds.length) return;
+  const ids = JSON.stringify(sessionIds);
+  const selected = "id IN (SELECT value FROM json_each(?))";
+  const db = openDb();
+  const now = Date.now();
+  const previous = owner?.previousOwner;
+  const lastWriteAt = previous && lastSdkWriteDuringOwnership(previous.acquiredBy, now);
+  let boot: string | undefined;
+  try { boot = readBirth(process.pid).split("/")[0]; } catch { /* Host boot is unknown. */ }
+  inTransaction(() => {
+    db.prepare(`UPDATE sdk_sessions SET runtime_closed_at=? WHERE ${selected} AND runtime_closed_at IS NULL
+      AND agent IN (SELECT value FROM json_each(?))`).run(now, ids, JSON.stringify(inProcessAgents));
+    // The exclusive writer fixes the first takeover window. A later restart cannot widen it.
+    db.prepare(`UPDATE sdk_sessions SET retired_child_latest=?, retired_owner_json=?, retired_child_earliest=CASE
+      WHEN ? BETWEEN 1 AND created_at - 1 THEN ? WHEN ? BETWEEN 1 AND created_at - 1 THEN ? ELSE 0 END
+      WHERE ${selected} AND runtime_closed_at IS NULL AND retired_child_latest IS NULL AND recovery_process_json IS NULL
+      AND NOT EXISTS (SELECT 1 FROM sdk_child_lifetimes c WHERE c.session_id=sdk_sessions.id)`)
+      .run(now, previous ? JSON.stringify({...previous, lastWriteAt}) : null,
+        owner?.previousOwnerStartedAt ?? null, owner?.previousOwnerStartedAt ?? null,
+        owner?.lockCreatedAt ?? null, owner?.lockCreatedAt ?? null, ids);
+    if (!boot) return;
+    // A reboot proves even a birthless child is gone. Retire its record in the same
+    // transaction as its driver's receipt, before recovery consults current PID occupancy.
+    db.prepare(`UPDATE sdk_child_lifetimes SET closed=1 WHERE closed=0 AND session_id IN
+      (SELECT id FROM sdk_sessions WHERE ${selected} AND observed_boot <> ?)`).run(ids, boot);
+    db.prepare(`UPDATE sdk_sessions SET runtime_closed_at=? WHERE ${selected}
+      AND runtime_closed_at IS NULL AND observed_boot <> ?`).run(now, ids, boot);
+    db.prepare(`UPDATE sdk_sessions SET observed_boot=? WHERE ${selected}
+      AND runtime_closed_at IS NULL AND observed_boot IS NULL`).run(boot, ids);
+  });
+}
+
+export function confirmFencedSdkDriverClosed(sessionId: string, driverInstance: string | null, retiredAt: number): boolean {
+  // A new adoption clears the fence. An inventory sampled for its predecessor
+  // must never acknowledge the new driver, even if it has the same session ID.
+  return !!openDb().prepare(`UPDATE sdk_sessions SET runtime_closed_at=COALESCE(runtime_closed_at,?)
+    WHERE id=? AND driver_instance IS ? AND retired_child_latest=? AND recovery_process_json IS NULL
+    AND NOT EXISTS (SELECT 1 FROM sdk_child_lifetimes c WHERE c.session_id=sdk_sessions.id)`)
+    .run(Date.now(), sessionId, driverInstance, retiredAt).changes;
+}
+
+export function sdkRuntimeClosed(id: string): boolean {
+  return !!openDb().prepare("SELECT 1 FROM sdk_sessions WHERE id=? AND runtime_closed_at IS NOT NULL").get(id);
+}
+
 /**
  * Write (or rewrite) a session's row.
  *
@@ -259,12 +326,13 @@ export function getSdkSession(id: string): SdkSessionRow | null {
  * restart is the SAME session continuing, so it must land on the same row - two rows for one
  * conversation would give a second restart two things to resume.
  */
-export function upsertSdkSession(write: SdkSessionWrite, now = Date.now()): void {
+export function upsertSdkSession(write: SdkSessionWrite, now = Date.now()): string {
+  const instance = write.driverInstance ?? randomUUID();
   openDb()
     .prepare(
       `INSERT INTO sdk_sessions (id, agent, agent_session_id, cwd, extra_dirs_json, task_id, model, effort, advisor_model,
-                                 permission_mode, status, turn_in_progress, resident_compaction_token_limit, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 permission_mode, status, turn_in_progress, resident_compaction_token_limit, created_at, updated_at, driver_instance)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          agent = excluded.agent,
          agent_session_id = excluded.agent_session_id,
@@ -278,7 +346,8 @@ export function upsertSdkSession(write: SdkSessionWrite, now = Date.now()): void
          status = excluded.status,
          turn_in_progress = excluded.turn_in_progress,
          resident_compaction_token_limit = COALESCE(excluded.resident_compaction_token_limit, sdk_sessions.resident_compaction_token_limit),
-         recovery_process_json = NULL,
+         recovery_process_json = NULL, driver_instance = excluded.driver_instance, runtime_closed_at = NULL, observed_boot = NULL,
+         retired_child_earliest = NULL, retired_child_latest = NULL, retired_owner_json = NULL,
          updated_at = excluded.updated_at`,
     )
     .run(
@@ -297,7 +366,9 @@ export function upsertSdkSession(write: SdkSessionWrite, now = Date.now()): void
       write.residentCompactionTokenLimit ?? null,
       now,
       now,
+      instance,
     );
+  return instance;
 }
 
 /** Record the resume identity; reported models only fill an unset restart choice. */

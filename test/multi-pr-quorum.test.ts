@@ -1,6 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { mkTask as baseTask } from "./helpers/session-fixture.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { Task, TaskRepoEntry } from "../src/shared/types.ts";
@@ -34,7 +35,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
 const { pollAndReconcilePrs } = await import("../src/server/pr.ts");
-const { openDb, replaceSessionWorkEpisode, recordWorkEpisodeRepoPr, markWorkEpisodeMerged, historicalTaskWorkEpisodeBindingsForTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, managedTasksAwaitingPrMerge, bindTaskWorkEpisode, replaceSessionWorkEpisode, recordWorkEpisodeRepoPr, markWorkEpisodeMerged, historicalTaskWorkEpisodeBindingsForTask } = await import("../src/server/db.ts");
 
 const managers: InstanceType<typeof TaskManager>[] = [];
 after(() => {
@@ -688,4 +689,168 @@ test("a chat retains both checkouts and PR summaries after every repository merg
   assert.deepEqual(f.registry.getSession(f.id)!.task!.repoPrs.map(pr => [pr.prUrl, pr.prState]), [
     [PR_A, "merged"], [PR_B, "merged"],
   ]);
+});
+
+test("restart excludes settled managed history while polling the ended episode until its original quorum settles", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { confirmManagedShutdown, endManagedEpisode, observeManagedEpisode, managedEpisode } = await import("../src/server/managed-episodes.ts");
+  const f = fixture("managed-reassignment");
+  applyFeatureFlagIntent({ kind:"flag", id:"managed-session-completion", enabled:true });
+  const original = f.registry.getTask(f.taskId)!;
+  const episode = observeManagedEpisode(f.registry.getSession(f.id)!,original,{capability: () => true})!;
+  assert.equal(episode.refusal,null);
+  const a = "https://github.com/example/repo/pull/143";
+  const b = "https://github.com/example/other/pull/144";
+  const historical = "https://github.com/example/repo/pull/142";
+  primaryPr(f,a);
+  extraPr(f,b);
+  openDb().prepare(`INSERT INTO historical_task_work_episode_bindings(task_id,episode_id,session_id,agent_session_id,
+    branch,pr_url,bound_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`)
+    .run(f.taskId,"earlier-managed",f.id,f.episode.agentSessionId,"earlier",historical,1,1);
+  // Closed multi-repo history with a primary merge and no waiting edge should
+  // contribute neither a task lookup nor checkout head observations after restart.
+  const settledIds = new Set<string>();
+  for (let i = 0; i < 12; i++) {
+    const id = "settled-history-" + i;
+    settledIds.add(id);
+    f.registry.upsertTask(multiRepoTask({id, sessionId: id, status: "done", outcome: "merged " + a, completedAt: 1}));
+    bindTaskWorkEpisode({...f.episode, taskId: id, episodeId: id, sessionId: id, prUrl: a, mergedAt: 1, boundAt: 1,
+      repoChanges: [{repoRoot: "/other", verdict: "unchanged"}]});
+    openDb().prepare(`INSERT INTO managed_episodes(id,task_id,session_id,source,name,grants,attachments,provenance,
+      state,disposition,delivery_outcome,shutdown_at) VALUES(?,?,?,'{}',?,'[]','[]','task','ended','Completed',?,1)`)
+      .run(id, id, id, id, "merged " + a);
+  }
+  assert.ok(managedTasksAwaitingPrMerge().includes(f.taskId), "observed URLs remain eligible even without a dependent");
+  const dependent = "dependent-on-managed";
+  f.registry.upsertTask(baseTask({id:dependent,dependencies:[{type:"task",taskId:f.taskId,title:original.title,
+    episodeId:episode.id,sessionId:f.id,agentSessionId:f.episode.agentSessionId,branch:original.branch,prUrl:a,selectedAt:1,satisfiedAt:null}]}));
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  managers.push(tasks);
+  registry.applyDiscovery([]);
+  assert.equal(managedEpisode(episode.id)?.state,"recoverable");
+  assert.equal(registry.getTask(f.taskId)?.status,"running");
+  const change = endManagedEpisode(episode.id)!;
+  registry.publishPersistedTask(change.updated,change.displaced);
+  confirmManagedShutdown(episode.id, f.id);
+  assert.equal(managedEpisode(episode.id)?.state, "ended");
+  const replacement = multiRepoTask({id:"replacement-tenant",status:"running",sessionId:"replacement-session",worktreePath:f.cwd});
+  registry.upsertTask(replacement);
+  f.tasks.stopMissionSessionClosures();
+  tasks.stopMissionSessionClosures();
+  const abandoned = "https://github.com/example/repo/pull/141";
+  const insertAbandoned = openDb().prepare(`INSERT INTO historical_task_work_episode_bindings(task_id,episode_id,session_id,agent_session_id,
+    branch,pr_url,bound_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`);
+  // Neither a verified episode nor an unshipped episode owes another conversation's PR.
+  openDb().prepare("UPDATE managed_episodes SET disposition='Ended without shipping',delivery_outcome=NULL WHERE id=?").run("settled-history-1");
+  openDb().prepare(`INSERT INTO managed_episodes(id,task_id,session_id,source,name,grants,attachments,provenance,state,
+    disposition,observed_pr_url,observed_pr_state) VALUES(?,?,?,'{}',?,'[]','[]','task','ended','Ended without shipping',?,'closed')`)
+    .run("abandoned-settled-history-0", "settled-history-0", "old-session", "abandoned", abandoned);
+  for (const id of ["settled-history-0", "settled-history-1"]) {
+    insertAbandoned.run(id, "abandoned-" + id, "old-session", "old-conversation", "abandoned", abandoned, 1, 1);
+    assert.ok(historicalTaskWorkEpisodeBindingsForTask(id).some(row => row.prUrl === abandoned && row.mergedAt === null));
+    assert.ok(!managedTasksAwaitingPrMerge().includes(id));
+  }
+  closeDb();
+  const restarted = new Registry();
+  const manager = new TaskManager(restarted);
+  managers.push(manager);
+  restarted.applyDiscovery([]);
+  const fixtureAfterRestart = {...f,registry:restarted,tasks:manager};
+  const poll = (url:string) => pollMerged(fixtureAfterRestart,{[url]:Date.now()});
+  const observedIds = () => restarted.repoChangeEvidenceTargets().map(target => target.task.id);
+  assert.deepEqual(historicalTaskWorkEpisodeBindingsForTask("settled-history-0"), [], "discard provenance once no edge or managed episode needs it");
+  assert.ok(!restarted.taskPrPollTargets().includes(abandoned));
+  assert.ok(observedIds().includes(f.taskId));
+  assert.ok(observedIds().every(id => !settledIds.has(id)));
+  const before = restarted.getTask(replacement.id);
+  assert.ok([a,b,historical].every(url => restarted.taskPrPollTargets().includes(url)));
+  assert.equal(managedEpisode(episode.id)?.observedPrState, "open");
+  await poll(historical);
+  assert.equal(managedEpisode(episode.id)?.observedPrState, "open", "another episode's merge does not change this observation");
+  assert.equal(restarted.getTask(dependent)!.dependencies[0]!.satisfiedAt,null);
+  await poll(a);
+  assert.equal(managedEpisode(episode.id)?.observedPrState, "merged");
+  assert.equal(managedEpisode(episode.id)?.deliveryOutcome, null);
+  assert.equal(restarted.getTask(dependent)!.dependencies[0]!.satisfiedAt,null);
+  assert.ok(managedTasksAwaitingPrMerge().includes(f.taskId), "the remaining secondary PR is still outstanding");
+  await poll(b);
+  const stamp = restarted.getTask(dependent)!.dependencies[0]!.satisfiedAt;
+  assert.equal(typeof stamp,"number");
+  assert.ok(!managedTasksAwaitingPrMerge().includes(f.taskId));
+  assert.ok(!observedIds().includes(f.taskId), "settling the last edge retires this source too");
+  await poll(b);
+  assert.equal(restarted.getTask(dependent)!.dependencies[0]!.satisfiedAt,stamp);
+  assert.equal(restarted.getTask(f.taskId)?.outcome,"Ended without shipping");
+  assert.deepEqual(restarted.getTask(replacement.id),before);
+});
+
+test("history follows closed and reopened PR observations by URL after the live session leaves", async t => {
+  const {applyFeatureFlagIntent} = await import("../src/server/feature-flags/index.ts");
+  const {episodeHistory, managedDeparture} = await import("../src/server/managed-episodes.ts");
+  applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
+  t.after(() => { applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: false}); });
+  const f = fixture("history-pr-status", {provider: null, worktreePath: null, extraRepos: []});
+  const url = "https://github.com/example/repo/pull/2201";
+  primaryPr(f, url);
+  const id = f.registry.getSession(f.id)!.managedEpisode!.id;
+  managedDeparture(f.id);
+  const restarted = new Registry();
+  assert.equal(restarted.getSession(f.id), undefined);
+  for (const state of ["closed", "open"] as const) {
+    await pollAndReconcilePrs(restarted, async () => null, async target =>
+      target === url ? {state, mergedAt: null} : null, undefined, Date.now(), async () => null);
+    const history = episodeHistory().find(episode => episode.id === id)!;
+    assert.equal(history.observedPrState, state);
+    assert.equal(history.deliveryOutcome, null);
+    assert.equal(history.state, "recoverable");
+  }
+});
+
+test("first Complete after an observed PR merge presents and preserves the delivered outcome", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { managedEpisode } = await import("../src/server/managed-episodes.ts");
+  const { buildApp } = await import("../src/server/routes.ts");
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { CompleteModal } = await import("../src/web/components/CompleteModal.tsx");
+  const { withOverlayHost } = await import("./helpers/overlay-host.ts");
+  applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
+  t.after(() => { applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: false}); });
+  const f = fixture("merged-before-end", {provider: null, worktreePath: null, extraRepos: []});
+  primaryPr(f, PR_A);
+  assert.equal(f.registry.getSession(f.id)?.managedEpisode?.refusal, null);
+  primaryPr(f, PR_A, Date.now());
+  const done = f.registry.getTask(f.taskId)!;
+  assert.equal(done.status, "done");
+  assert.equal(done.outcome, `merged ${PR_A}`);
+  assert.ok(done.completedAt);
+  const session = f.registry.getSession(f.id)!;
+  const episode = session.managedEpisode!;
+  assert.equal(episode.deliveryOutcome, done.outcome);
+  assert.equal(episode.disposition, null);
+  const html = renderToStaticMarkup(withOverlayHost(createElement(CompleteModal, {
+    session, tasks: [done], onClose() {},
+  })));
+  if (process.env.MC_EVIDENCE_DIR) {
+    mkdirSync(process.env.MC_EVIDENCE_DIR, {recursive: true});
+    writeFileSync(join(process.env.MC_EVIDENCE_DIR, "merged-confirmation.html"), html);
+  }
+  assert.ok(html.includes(done.outcome));
+  assert.match(html, />Complete<\/button>/);
+  assert.doesNotMatch(html, /End without shipping/);
+  // The fixture represents a terminal with an invented PID. Exercise the end route
+  // up to its persisted shutdown obligation without signalling a host process.
+  t.mock.method(f.tasks, "sweepMissionSessionClosures", async () => {});
+  const app = buildApp({registry: f.registry, tasks: f.tasks, queues: {} as never, reviews: {} as never});
+  const response = await app.request(`/api/managed-episodes/${episode.id}/end`, {
+    method: "POST", headers: {host: "127.0.0.1:7317", "content-type": "application/json"}, body: JSON.stringify({expectedSessionId: session.id, expectedTaskId: done.id, expectedDisposition: "Completed"})
+  });
+  assert.equal(response.status, 200, await response.text());
+  assert.equal(managedEpisode(episode.id)?.disposition, "Completed");
+  const {getTask} = await import("../src/server/db.ts");
+  const closed = getTask(f.taskId)!;
+  assert.equal(closed.outcome, done.outcome);
+  assert.equal(closed.completedAt, done.completedAt);
+  assert.equal(closed.outcomeUrl, PR_A);
 });

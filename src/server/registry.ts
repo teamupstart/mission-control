@@ -1,3 +1,4 @@
+import { activeManagedEpisodes, episodeForTask, managedDeparture, witnessEpisodeResume, observeManagedEpisode, witnessManagedLaunch, awaitingReceiptAdoption, managedRestoreState, adoptManagedReceipt } from "./managed-episodes.ts";
 import { noteWorktreeUse } from "./worktrees/use-reservation.ts";
 import { explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
@@ -308,6 +309,8 @@ import {
   taskReposFor,
   workEpisodeRepoPr,
   workEpisodeRepoPrsForTask,
+  managedTasksAwaitingPrMerge,
+  recordManagedPrObservation,
   workCycleFor as dbWorkCycleFor,
   hasDeliveredSpokenHold,
   workCycleForBoundSession,
@@ -2566,6 +2569,24 @@ export class Registry extends EventEmitter {
     // change-gated, so a burst costs one fold and a fold that moved nothing costs no frame.
     if (LINE_INPUT_EVENTS.has(e.type)) this.scheduleLineRecompute();
   }
+  private managedViewFor(s: Session): Session["managedEpisode"] {
+    const taskId = dbTaskIdForSession(s.id);
+    return observeManagedEpisode(s, taskId ? this.tasks.get(taskId) ?? getDurableTask(taskId) : undefined);
+  }
+
+  private applyCreatedPrimaryPr(next: Session, binding: SessionWorkEpisode | null, url: string): boolean {
+    // A creation can precede the first authoritative poll, or replay after a
+    // replacement was accepted. Only the poller can replace a bound primary.
+    if (binding && (binding.awaitingAgentRebind || binding.agentSessionId !== next.agentSessionId ||
+        (binding.prUrl && binding.prUrl !== url) || binding.mergedAt !== null)) return false;
+    next.prUrl = url;
+    next.prNumber = prNumberFromUrl(url);
+    next.prState = "open";
+    next.prChecks = null;
+    next.prCheckDetails = null;
+    return !!binding && recordManagedPrObservation(url, "open", binding);
+  }
+
   private emitSession(s: Session): void {
     // Wait bookkeeping writes SQLite, and must never stop a publish: a failure is logged, and the
     // wait is left to a later reading, `pruneAwaitings` or its own deadline.
@@ -2574,6 +2595,7 @@ export class Registry extends EventEmitter {
     } catch (err) {
       console.error(`[registry] could not judge the wait of session ${s.id}:`, err);
     }
+    s.managedEpisode = this.managedViewFor(s);
     s.sessionControlEnabled = this.sessionControlEnabled(s.id);
     s.sessionInspectionOnly = !s.sessionControlEnabled && this.sessionControlEnabled(s.id, "read");
     s.sessionControlRequest = this.sessionControlRequests.get(s.id) ?? null;
@@ -3087,7 +3109,7 @@ export class Registry extends EventEmitter {
   discoveryAdmission(): DiscoveryAdmission {
     const hidden = new Set<string>();
     if (getTerminalsConfig().externalSessions) return { admit: undefined, hiddenCwds: hidden };
-    const bound = new Set<string>();
+    const bound = new Set(activeManagedEpisodes().map(episode => episode.sessionId));
     for (const task of this.tasks.values()) {
       if (task.sessionId && isActiveTask(task.status)) bound.add(task.sessionId);
     }
@@ -3560,6 +3582,14 @@ export class Registry extends EventEmitter {
     }
     if (prev && this.clearEffortTrackingOnRebind(prev, base) && base.meta) {
       base.meta = { ...base.meta, thinkingLevel: null };
+    }
+    if (d.missionLaunchHome && d.startedAt > 0) {
+      witnessManagedLaunch(d.missionLaunchHome, base);
+      const adopted = adoptManagedReceipt(base, d.missionLaunchHome, d.missionLaunchOwner);
+      if (adopted) {
+        base.agentSessionId = adopted.nativeId;
+        for (const change of adopted.changes) this.publishPersistedTask(change.updated, change.displaced);
+      }
     }
     this.ensureWorkEpisode(
       base,
@@ -4097,19 +4127,11 @@ export class Registry extends EventEmitter {
     // read the branch from the checkout now and adopt it in place before the poller confirms
     // the PR. The ordinary discovery refresh remains authoritative for later branch moves.
     const gitBranch = s.gitBranch ?? (s.cwd ? gitInfo(s.cwd).branch : null);
-    const next: Session = {
-      ...s,
-      gitBranch,
-      prUrl: url,
-      prNumber: prNumberFromUrl(url),
-      prState: "open",
-      // Unknown at creation, and cleared so a session cannot carry a previous PR's rollup.
-      prChecks: null,
-      prCheckDetails: null,
-    };
+    const next: Session = { ...s, gitBranch };
+    const recorded = this.applyCreatedPrimaryPr(next, sessionWorkEpisodeFor(s.id), url);
     this.resolveInspectionSummaries(next);
     this.sessions.set(next.id, next);
-    if (!sessionEqual(s, next)) this.emitSession(next);
+    if (recorded || !sessionEqual(s, next)) this.emitSession(next);
     for (const opened of urls) this.announcePrOpened(next, opened);
   }
 
@@ -4179,6 +4201,9 @@ export class Registry extends EventEmitter {
     const signal = fromSubagent ? null : spec.workCycleSignal(evt);
     // A keyless emulator hook can arrive before OS discovery. Retain its exact native
     // identity across restart, but let only the coordinator's launch proof attach it.
+    if (evt.event === "SessionStart" && evt.source === "resume" && evt.sessionId && evt.cwd) {
+      witnessEpisodeResume(evt.agent, evt.sessionId, evt.cwd, ts);
+    }
     const transfer = evt.sessionId ? transferForNote(evt.sessionId) : null;
     if (transfer && evt.event === "SessionStart" && evt.source === "resume" && transfer.facts.sourceStopped
       && ts >= (transfer.facts.launchAt ?? Infinity)
@@ -4279,17 +4304,7 @@ export class Registry extends EventEmitter {
       // provenance for the poller was requested later in review and remains an open scope
       // question, not a guarantee this code makes. What the hook path above does guarantee
       // is that a URL an agent merely printed (`gh pr view`) never decorates a card.
-      const pr = evt.prUrl && evt.prCreated && taskHasRepository(target.task ?? {})
-        ? {
-            prUrl: evt.prUrl,
-            prNumber: prNumberFromUrl(evt.prUrl),
-            prState: "open" as const,
-            // Checks are unknown at creation; the poller fills them in. Reset so a
-            // reused session can't carry the previous PR's status onto a new one.
-            prChecks: null,
-            prCheckDetails: null,
-          }
-        : {};
+      const createdPr = evt.prCreated && taskHasRepository(target.task ?? {}) ? evt.prUrl : null;
       const agentSessionId = evt.sessionId ?? target.agentSessionId;
       const agentRebound =
         target.agentSessionId !== null &&
@@ -4308,7 +4323,6 @@ export class Registry extends EventEmitter {
           : null);
       let next: Session = {
         ...target,
-        ...pr,
         instrumented: true,
         stateConfirmed: true,
         hooksSeen: true,
@@ -4329,7 +4343,7 @@ export class Registry extends EventEmitter {
       if (this.clearEffortTrackingOnRebind(target, next) && next.meta) {
         next.meta = { ...next.meta, thinkingLevel: null };
       }
-      this.ensureWorkEpisode(
+      const binding = this.ensureWorkEpisode(
         next,
         ts,
         evt.sessionId && !fromSubagent
@@ -4346,6 +4360,7 @@ export class Registry extends EventEmitter {
               : { kind: "hook_work" }
           : { kind: "none" },
       );
+      const recorded = createdPr && this.applyCreatedPrimaryPr(next, binding, createdPr);
       // Binding the agent session id can change the note key, so re-resolve
       // everything keyed by it NOW rather than waiting for the next discovery
       // sweep. A `/clear` mints a new agent session id mid-pane, and until this
@@ -4398,7 +4413,7 @@ export class Registry extends EventEmitter {
       const promptKeys = !fromSubagent && this.awaitings.size > 0 ? this.hookPromptKeys(spec, evt) : null;
       if (promptKeys) this.awaitingTurnPrompts.set(next.id, promptKeys);
       try {
-        if (!sessionEqual(target, next) || next.lastActivity !== target.lastActivity) this.emitSession(next);
+        if (recorded || !sessionEqual(target, next) || next.lastActivity !== target.lastActivity) this.emitSession(next);
       } finally {
         this.awaitingTurnPrompts.delete(next.id);
       }
@@ -5056,7 +5071,7 @@ export class Registry extends EventEmitter {
 
   private cleanupDependencyProvenance(): void {
     const legacyTaskIds = new Set<string>();
-    const completedSources = new Set(this.completedDependencySources().map((task) => task.id));
+    const completedSources = new Set([...this.completedDependencySources().map((task) => task.id), ...managedTasksAwaitingPrMerge()]);
     const episodeKeys = new Set<string>();
     for (const task of this.tasks.values()) {
       for (const dependency of task.dependencies) {
@@ -5438,8 +5453,10 @@ export class Registry extends EventEmitter {
         if (!matchesSession && !matchesTask) return dependency;
         // A done task may still owe a multi-repo quorum. TaskManager repairs its edges
         // from that quorum; observing only the primary here must not release them early.
-        if (dependency.type === "task" &&
-          (this.tasks.get(dependency.taskId) ?? getDurableTask(dependency.taskId))?.status === "done") return dependency;
+        if (dependency.type === "task") {
+          const source = this.tasks.get(dependency.taskId) ?? getDurableTask(dependency.taskId);
+          if (source?.status === "done" || (source && source.extraRepos.length && episodeForTask(source))) return dependency;
+        }
         if (
           dependencyBoundaryAt !== null &&
           (dependency.selectedAt === null || dependency.selectedAt >= dependencyBoundaryAt)
@@ -5564,6 +5581,7 @@ export class Registry extends EventEmitter {
     if (!session.agentSessionId) return null;
     let existing = sessionWorkEpisodeFor(session.id);
     if (!existing) {
+      if (awaitingReceiptAdoption(session.id)) return null;
       const episode = this.startWorkEpisode(
         session.id,
         session.agentSessionId,
@@ -6487,6 +6505,7 @@ export class Registry extends EventEmitter {
       const acceptedEpisode = match?.episodeId ? this.acceptPrForEpisode(s, match, at) : null;
       if (match?.episodeId && !acceptedEpisode) match = null;
       if (match && acceptedEpisode) {
+        if (match.state !== "merged") recordManagedPrObservation(match.url, match.state, acceptedEpisode);
         this.reconcileSessionDependencies(s, match, at);
         this.reconcileTaskDependencyEpisodes(acceptedEpisode, match.branch, match.url, at);
         const binding = taskWorkEpisodeForSession(s.id);
@@ -6632,8 +6651,14 @@ export class Registry extends EventEmitter {
   }
 
   private mergeObservationTasks(): Task[] {
-    return [...this.tasks.values()].filter((task) => completableByMerge(task.status))
-      .concat(this.completedDependencySources());
+    const sources = new Map(this.completedDependencySources().map(task => [task.id, task]));
+    for (const id of managedTasksAwaitingPrMerge()) {
+      if (sources.has(id)) continue;
+      const task = this.tasks.get(id) ?? getDurableTask(id);
+      if (task) sources.set(id, task);
+    }
+    for (const task of this.tasks.values()) if (completableByMerge(task.status)) sources.set(task.id, task);
+    return [...sources.values()];
   }
 
   private unresolvedDependencyReferences(binding: TaskWorkEpisodeBinding): boolean {
@@ -6705,6 +6730,7 @@ export class Registry extends EventEmitter {
         match.createdAt < episode.startedAt ||
         !updateWorkEpisodePr(episode.sessionId, episode.episodeId, match.branch, match.url, match.headSha, at)) return;
     }
+    if (match.state !== "merged") recordManagedPrObservation(match.url, match.state, target.binding);
     this.bindPendingTaskDependencies(target.taskId, { ...target.binding, prUrl: match.url }, at);
     if (match.state === "merged" && match.mergedAt !== null) {
       // TaskManager applies the task's full merge quorum before releasing its edges.
@@ -7865,6 +7891,7 @@ export class Registry extends EventEmitter {
     this.sdkLaunchTasks.delete(id);
     this.promptReporters.delete(id);
     const leaving = this.sessions.get(id);
+    if (leaving?.managedEpisode) managedDeparture(id);
     if (!this.sessions.delete(id)) return;
     this.sessionControlGrants.delete(id);
     this.sessionControlRequests.delete(id);
@@ -8339,6 +8366,7 @@ export class Registry extends EventEmitter {
    */
   promptResourceBlockerForSession(sessionId: string): string | null {
     const heldSession = this.getSession(sessionId);
+    if (managedRestoreState(sessionId) === "ending") return "This managed session is being closed";
     if (heldSession && transferHold(heldSession)) return transferHold(heldSession);
     // The operator's pause, pending or frozen: nothing new is typed into a paused session.
     // Every scheduler that should HOLD rather than fail asks `session.pause` itself first;
@@ -9021,6 +9049,7 @@ export class Registry extends EventEmitter {
           id: t.id,
           title: t.title,
           fullTitle: fullTaskTitle(t.title, t.intent),
+          boundToSession: t.sessionId === sessionId,
           kind: t.kind,
           workspaceKind: t.workspaceKind ?? null,
           workflowId: t.workflowId,
@@ -13174,6 +13203,7 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   // byJson over an OPTIONAL bounded list: an agent finishing, a fold, or a counter tick each
   // move nothing else on the card - the parent is typically idle and still while its agents
   // work - so leaving it out would freeze the sub-cards until something unrelated moved.
+  managedEpisode: byJson,
   subagents: byJson,
   // byJson over a small nested object the badge renders as a unit, and the one field here
   // whose comparison matters most while it is NULL: on a fleet with no pipeline provider

@@ -38,6 +38,7 @@ export async function startPi(
   };
   const handle: LaunchedSdkSession = {
     acceptedPromptFingerprint: ready.then(session => session.acceptedPromptFingerprint, () => null),
+    get runtimeClosed() { return driver?.runtimeClosed; },
     get recoveryProcessId() { return driver?.recoveryProcessId ?? null; },
     events: out,
     send: async (turn: SdkTurn) => requireReady().send(turn),

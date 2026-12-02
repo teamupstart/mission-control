@@ -1,3 +1,5 @@
+import { sessionEndActions } from "../lib/session-end-actions.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import type { Session } from "@shared/types.ts";
 import { stateDisplay } from "../lib/format.ts";
@@ -110,7 +112,7 @@ export interface LegendEntry {
  * reaches the terminal is `focus`. Same slot, same place in the row, different action and
  * different word, exactly as the footer already switches them.
  */
-export function terminalLegend(session: Session): readonly LegendEntry[] {
+export function terminalLegend(session: Session, preview = false): readonly LegendEntry[] {
   // A finished session has no action bar in either host - both gate the whole row on the
   // session being live - so there is no control here and nothing to teach.
   if (session.state === "exited" || session.state === "stopping") return [];
@@ -122,8 +124,9 @@ export function terminalLegend(session: Session): readonly LegendEntry[] {
   // No checkout, no diff to open - and the footer draws no button either, rather than a
   // disabled one, which is why this is the one fact that removes an entry.
   if (session.cwd) rows.push({ action: "diff", label: "diff" });
-  rows.push({ action: "complete", label: "complete" });
-  rows.push({ action: "kill", label: "kill" });
+  const actions = sessionEndActions(session, preview);
+  if (actions.showComplete) rows.push({ action: "complete", label: "complete" });
+  if (actions.showKill) rows.push({ action: "kill", label: "kill" });
   return rows;
 }
 
@@ -143,9 +146,10 @@ export function terminalLegend(session: Session): readonly LegendEntry[] {
  */
 function TerminalKeyLegend({ session }: { session: Session }): React.JSX.Element | null {
   const { bindings } = useKeybindings();
+  const preview = useFeatureFlag("managed-session-completion");
   const [hints] = useKeybindingHints();
   if (!hints) return null;
-  const rows = terminalLegend(session)
+  const rows = terminalLegend(session, preview)
     .map((entry) => ({ ...entry, chord: formatChord(bindings[entry.action]) }))
     .filter((entry) => entry.chord);
   if (rows.length === 0) return null;

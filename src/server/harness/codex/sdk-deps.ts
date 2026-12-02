@@ -1,6 +1,7 @@
 import { constants as bufferConstants } from "node:buffer";
 import type { NamedAgentEnvironment } from "../../executables/named-variable.ts";
-import { spawn } from "node:child_process";
+import { spawnSdkChild } from "../../sdk/spawn-child.ts";
+import type { SdkChildOwner } from "../types.ts";
 import { StringDecoder } from "node:string_decoder";
 import { locateExecutable } from "../../executables/locator.ts";
 import { sdkSubprocessEnv } from "../claude/sdk-deps.ts";
@@ -49,12 +50,9 @@ export function spawnAppServer(
   args: readonly string[],
   cwd: string,
   env: Record<string, string | undefined>,
+  owner?: SdkChildOwner,
 ): AppServerTransport {
-  const child = spawn(executable, ["app-server", ...args], {
-    cwd,
-    env,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const child = spawnSdkChild(executable, ["app-server", ...args], {cwd, env}, owner);
   const failure: { error: Error | null } = { error: null };
   const fail = (err: Error): void => {
     failure.error ??= err;
@@ -69,6 +67,7 @@ export function spawnAppServer(
   child.stderr?.resume();
   return {
     pid: child.pid ?? null,
+    runtimeClosed: new Promise<void>(resolve => child.once("close", () => resolve())),
     send(frame) {
       if (!child.stdin || child.stdin.destroyed) {
         throw new Error("this session's app-server has closed its input");
@@ -180,6 +179,7 @@ export interface CodexSdkDeps {
     cwd: string,
     stateHome?: string,
     options?: {
+      childOwner?: SdkChildOwner;
       residentStateDir?: string;
       codexHome?: string;
       namedEnvironment?: NamedAgentEnvironment;
@@ -217,6 +217,6 @@ export const defaultCodexSdkDeps: CodexSdkDeps = {
     const env = codexAppServerEnv(process.env, cwd, stateHome, options?.traceContext, options?.workUnitId, options?.namedEnvironment);
     if (options?.residentStateDir) env.RESIDENT_STATE_DIR = options.residentStateDir;
     if (options?.codexHome) env.CODEX_HOME = options.codexHome;
-    return spawnAppServer(await codexExecutable(), args, cwd, env);
+    return spawnAppServer(await codexExecutable(), args, cwd, env, options?.childOwner);
   },
 };

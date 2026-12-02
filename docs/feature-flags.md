@@ -272,3 +272,71 @@ review dispatch. If the preview is off when a queued or retried read-enabled rev
 dispatched, the run blocks before that reviewer can access the checkout. Published grants
 and audit history remain readable. Publish a new workflow version after granting or
 removing read access. [Workflow instructions](workflows.md#give-a-persona-read-access-to-the-submitted-checkout)
+
+**Managed session completion** (`managed-session-completion`) preserves eligible work
+episodes across unexpected exits. The Board's Session history offers Resume or Complete.
+History includes every recoverable episode and pending shutdown, plus the 50 most recent verified shutdowns.
+The original conversation and directory grants, including directories attached when a standalone session gains a task, must still be verifiable before Resume.
+If the source, task binding or directory grants change during launch preparation, retry Resume from history to use the current binding.
+Live and history confirmations show the last PR state observed for that episode. Ending with verified delivery records Completed. If the runtime session, task binding or delivery disposition changes before confirmation reaches the daemon,
+review the updated confirmation and submit it again. End without shipping leaves unresolved dependencies waiting. A stop or resume whose
+outcome is uncertain remains pending. Disabling the preview preserves enrolled episodes. If an enrolled
+session later gains a task, its attached checkouts still pass through the provider admission check.
+Production checkout providers currently lack guarded recovery admission, so tasks with
+owned checkouts retain their existing completion and retention behavior.
+
+When discovery reports a recorded runtime PID as a zombie, the process has exited.
+History can verify its departure while its parent still has to reap it. A verified host reboot also
+proves a tracked SDK child has exited, even if its saved record lacked a start time and another
+process now occupies that PID. If a task-bound
+terminal was enrolled with a PID but no start time, a complete process inventory that
+no longer contains that PID also allows Resume or shutdown. A live process at the
+recorded PID keeps recovery pending when the original start time is unknown.
+
+After a daemon crash, a surviving Claude or Codex SDK child keeps history Resume and
+shutdown pending until the child exits. For an older session with no recorded child identity
+or close receipt, Resume and Retry shutdown check the host process inventory. The daemon
+can confirm departure on the same boot while unrelated services keep running. On macOS it
+checks the kernel's original parent identity. On Linux it checks possible adoptive parents
+and direct systemd service launches. A Linux service reparented to PID 1 can keep running
+when its POSIX session proves it came from a different launcher. For a shared session or
+an older lock, recovery can also use a retained kernel syscall audit record in the local
+system journal. The record must identify that same process lifetime under PID 1 while the
+former daemon was still writing SDK state. A recorded launch by another SDK driver can also
+identify an unrelated process. An incomplete inventory or a survivor whose origin is
+still ambiguous keeps the episode pending. A verified host reboot also proves departure.
+
+When a complete inventory finds a possible child, history reports its PID and observed
+start time. If the service owner identifies the process as theirs and independent launch
+records are unavailable, they can start a replacement after the new Mission Control
+daemon takes ownership, check that the replacement is serving, and retire the old
+process. Retry **Resume** or **Retry shutdown** in history. A fresh, complete inventory
+must verify that every ambiguous older lifetime has exited. The replacement can keep
+serving throughout verification. The service owner controls the rollover.
+
+### Recovering with a Linux launcher's fork record
+
+An administrator can identify a surviving service that shares the former daemon's POSIX
+session, even after the service's own launcher has exited. Use an independent launch
+record that identifies the child's PID and kernel birth and the PID that actually forked
+it. A current process listing shows the adoptive parent and cannot establish the fork.
+The service can stay running throughout recovery.
+
+After checking the launcher's record, the administrator can publish a root-owned regular
+file at `/run/mission-control-fork-origins/<child-pid>.json`. Create the root-owned
+directory with mode 0755 and publish the readable file by rename with mode 0644.
+Use the PID namespace in which the daemon reads the process table. For example, a
+launcher that recorded child 4122, parent 4107 and kernel start tick 812340 would supply:
+
+```json
+{"pid":4122,"parentPid":4107,"namespace":"pid:[4026531836]","birth":"b363fd5e-a892-460e-ad7b-c23e9dd3dd93/812340","source":"jobs supervisor launch event 337"}
+```
+
+`birth` combines the kernel boot ID and field 22 of the child's procfs stat record.
+`namespace` is the link value of `/proc/self/ns/pid` from the observation.
+`parentPid` is the original launcher's own `getpid()` at fork, in its own PID namespace,
+which the daemon can compare with the PID the retired lock holder recorded for itself.
+`source` identifies the administrator-verified fork evidence.
+Retry **Resume** or **Retry shutdown** in history. The daemon
+rechecks the live birth and every other possible child. When no independent evidence
+identifies a survivor, the episode continues waiting for verified departure.

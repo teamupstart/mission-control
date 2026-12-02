@@ -28,6 +28,14 @@ export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
 export const FEATURE_FLAGS = [
   {
+    id: "managed-session-completion",
+    label: "Managed session completion",
+    description: "Keep managed conversations recoverable until you explicitly complete them.",
+    stage: "preview", optIn: true,
+    sessionSetting: "Only the operator can change the lifecycle of new sessions.",
+    keywords: ["session", "complete", "resume", "checkout"],
+  },
+  {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,
     label: "Inspector review recovery",
     description: "Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.",

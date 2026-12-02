@@ -174,7 +174,7 @@ function defaultReplies(overrides: Record<string, unknown> = {}) {
 
 /** Launch a session on a scripted server and start collecting its events. */
 async function launch(
-  server: FakeServer,
+  server: AppServerTransport,
   opts: Partial<Parameters<ReturnType<typeof codexSdkSpec>["launch"]>[0]> = {},
   connectArgs?: string[][],
 ): Promise<{ handle: LaunchedSdkSession; events: SdkEvent[]; drained: Promise<void> }> {
@@ -2112,6 +2112,37 @@ test("a secret question is refused explicitly instead of rendered as ordinary te
   );
   await handle.stop();
   await drained;
+});
+
+test("Codex frame EOF ends the session but closure evidence waits for child close", {timeout: 10_000}, async t => {
+  const cwd = tempDir("codex-child-close-");
+  // Node runs cwd/app-server with the same argv as the production transport. Keep
+  // stdin open after closing stdout so the driver can observe EOF on a live process.
+  writeFileSync(join(cwd, "app-server"), `
+    const {createInterface} = require("node:readline");
+    const {writeSync, closeSync} = require("node:fs");
+    const replies = ${JSON.stringify(defaultReplies())};
+    createInterface({input: process.stdin}).on("line", line => {
+      const {id, method} = JSON.parse(line);
+      if (method === "fixture/end-frames") closeSync(1);
+      else if (id !== undefined) writeSync(1, JSON.stringify({jsonrpc: "2.0", id, result: replies[method]}) + "\\n");
+    });
+  `);
+  const transport = spawnAppServer(process.execPath, [], cwd, {});
+  t.after(() => transport.close());
+  const {handle, events, drained} = await launch(transport, {cwd, prompt: ""});
+  const proof = handle.runtimeClosed;
+  assert.ok(proof);
+  let closed = false;
+  void proof.then(() => { closed = true; });
+  transport.send({method: "fixture/end-frames"});
+  await drained;
+  assert.equal(events.at(-1)?.kind, "exited");
+  process.kill(transport.pid!, 0);
+  assert.equal(closed, false);
+  await transport.close();
+  await proof;
+  assert.equal(closed, true);
 });
 
 test("a subprocess spawn error rejects launch with its diagnostic", async () => {

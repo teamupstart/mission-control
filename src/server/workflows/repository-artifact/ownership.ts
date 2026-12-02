@@ -502,9 +502,10 @@ export class RepositoryOwnership {
           `SELECT
       (SELECT count(*) FROM workflow_repository_snapshot_claims WHERE state='active') AS active,
       count(*) FILTER(WHERE state='cleanup_pending') + (SELECT count(*) FROM workflow_repository_digest_removals WHERE superseded=1 AND rollback_phase!='adopted') AS cleanup,
-      coalesce(sum(json_extract(metadata_json,'$.byteCount')),0) +
+      coalesce(sum(max(json_extract(a.metadata_json,'$.byteCount'),coalesce(q.byte_count,0))),0) +
       (SELECT coalesce(sum(byte_count),0) FROM workflow_repository_digest_removals WHERE superseded=1) AS bytes
-      FROM workflow_repository_artifacts`,
+      FROM workflow_repository_artifacts a
+      LEFT JOIN workflow_repository_digest_removals q ON q.digest=a.digest AND q.superseded=0 AND q.quarantined=1`,
         )
         .get(),
     );

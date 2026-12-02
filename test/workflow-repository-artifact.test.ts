@@ -1678,6 +1678,75 @@ test("retained corrupt generations consume temporary capacity through restart an
   await f.service.reconcile();
 });
 
+test("status counts the enlarged quarantine once after replacement publication fails, then both generations after retry", async t => {
+  const f = fixture(t);
+  f.write("a", "submitted");
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(holder);
+  const originalCharge = f.service.status().bytes;
+  const object = f.git("hash-object", "a");
+  const root = join(f.root, "digests");
+  const published = join(root, holder.digest, object);
+  const authentic = readFileSync(published);
+  const extra = Buffer.alloc(8192, 1);
+  rmSync(published);
+  writeFileSync(published, Buffer.concat([authentic, extra]), { mode: 0o400 });
+
+  const candidate = await f.prepare(), incoming = f.submission();
+  const io = nativePlanFiles();
+  const restore = interceptRemovalIO(t, { renamePlanEntry(...args) {
+    if (args[1] === "artifact" && args[2] === holder.digest) {
+      throw Object.assign(new Error("replacement publication failed"), { code: "EIO" });
+    }
+    return io.renamePlanEntry(...args);
+  } });
+  await assert.rejects(f.service.promote(candidate, incoming), { code: "artifact_unavailable" });
+  restore();
+
+  const reservation = f.db.prepare(`SELECT id, byte_count, superseded FROM workflow_repository_digest_removals
+    WHERE digest=? AND quarantined=1`).get(holder.digest)!;
+  const quarantineCharge = originalCharge + extra.length;
+  assert.equal(reservation.byte_count, quarantineCharge);
+  assert.equal(reservation.superseded, 0);
+  assert.equal(existsSync(join(root, holder.digest)), false);
+  const retired = join(root, ".removing-" + reservation.id, object);
+  assert.equal(readFileSync(retired).length, authentic.length + extra.length);
+  assert.equal(f.service.status().bytes, quarantineCharge);
+
+  // If installation reaches the published name but its parent sync fails,
+  // the new claim still rolls back and the current reservation owns the charge.
+  const fs = (await import("node:fs")).default;
+  const sync = fs.fsyncSync, parent = lstatSync(root, { bigint: true });
+  let parentSyncFailed = false;
+  const fault = t.mock.method(fs, "fsyncSync", (fd: number) => {
+    const dir = fstatSync(fd, { bigint: true });
+    if (dir.ino === parent.ino && dir.dev === parent.dev && existsSync(published)) {
+      parentSyncFailed = true;
+      throw Object.assign(new Error("published parent sync failed"), { code: "EIO" });
+    }
+    return sync(fd);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(f.service.promote(candidate, incoming), { code: "artifact_unavailable" });
+  } finally {
+    fault.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.ok(parentSyncFailed);
+  assert.deepEqual(readFileSync(published), authentic);
+  assert.equal(f.db.prepare("SELECT 1 FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(incoming), undefined);
+  assert.equal(f.service.status().bytes, quarantineCharge);
+
+  const replacement = await f.service.promote(candidate, incoming);
+  f.activate(replacement);
+  assert.deepEqual(readFileSync(published), authentic);
+  assert.equal(f.service.status().bytes, quarantineCharge + originalCharge);
+  for (const claim of [holder, replacement]) await f.service.release(claim.submissionId);
+  await f.service.reconcile();
+  assert.equal(f.service.status().bytes, quarantineCharge);
+});
+
 test("native removal inventory rejects the first entry beyond the manifest limit and leaves the digest charged", async t => {
   const f = fixture(t);
   f.write("a", "owned");
@@ -1690,7 +1759,8 @@ test("native removal inventory rejects the first entry beyond the manifest limit
   const directory = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     assert.equal((await io.readBoundedRemovalFiles(directory, files.length)).length, files.length);
-    for (let i = 0; i < 32; i++) writeFileSync(join(root, "extra-" + i), "foreign");
+    const extra = join(root, "extra");
+    writeFileSync(extra, "foreign");
     await assert.rejects(io.readBoundedRemovalFiles(directory, files.length), { code: "EOVERFLOW" });
     const limits: number[] = [];
     const restore = interceptRemovalIO(t, { readBoundedRemovalFiles(fd, limit) {
@@ -1702,10 +1772,10 @@ test("native removal inventory rejects the first entry beyond the manifest limit
     assert.ok(limits.length && limits.every(limit => limit === files.length));
     assert.equal(f.service.artifacts()[0]!.cleanupError, "deletion_failed");
     assert.equal(f.service.status().bytes, charge);
-    assert.equal(readdirSync(root).length, files.length + 32);
-    assert.equal(readFileSync(join(root, "extra-31"), "utf8"), "foreign");
+    assert.deepEqual(new Set(readdirSync(root)), new Set([...files, "extra"]));
+    assert.equal(readFileSync(extra, "utf8"), "foreign");
     restore();
-    for (let i = 0; i < 32; i++) rmSync(join(root, "extra-" + i));
+    rmSync(extra);
     await f.service.reconcile();
     assert.equal(f.service.status().bytes, 0);
   } finally { closeSync(directory); }

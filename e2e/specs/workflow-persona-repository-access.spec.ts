@@ -257,11 +257,13 @@ for (const { title, provider, marker } of scenarios) {
       await expect.poll(async () => (await detail()).repositoryReview.snapshot?.state).toBe("released");
       const latest = (await detail()).repositoryReview.snapshot.digest as string;
       expect(latest).not.toBe(first);
-      expect(existsSync(join(daemon.home, "workflow-repositories", "digests", latest))).toBe(false);
-      expect(withDaemonDb(daemon, db => db.prepare(`SELECT
-        (SELECT count(*) FROM workflow_repository_artifacts WHERE digest=?) +
-        (SELECT count(*) FROM workflow_repository_digest_removals WHERE digest=?) AS charges`)
-        .get(latest, latest)?.charges)).toBe(0);
+      await expect.poll(() => ({
+        directoryExists: existsSync(join(daemon.home, "workflow-repositories", "digests", latest)),
+        charges: withDaemonDb(daemon, db => db.prepare(`SELECT
+          (SELECT count(*) FROM workflow_repository_artifacts WHERE digest=?) +
+          (SELECT count(*) FROM workflow_repository_digest_removals WHERE digest=?) AS charges`)
+          .get(latest, latest)?.charges),
+      }), { timeout: 30_000 }).toEqual({ directoryExists: false, charges: 0 });
       await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
       const history = dashboard.getByRole("region", { name: "Repository queries" });
       await expect(history.getByText(/Latest submission snapshot/)).toContainText(latest.slice(0, 12));

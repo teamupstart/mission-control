@@ -26,7 +26,7 @@ function capture() {
 const OWNERS: Record<string, string> = {
   get: "P10", describe: "P10", logs: "P10", status: "P10", config: "P10",
   run: "P13", claude: "P13", daemon: "P13",
-  setup: "P14", doctor: "P14",
+  setup: "P14", trust: "P14", doctor: "P14",
 };
 
 test("the registry lists every spec 7.13 command once, each with its owner", () => {
@@ -36,7 +36,7 @@ test("the registry lists every spec 7.13 command once, each with its owner", () 
 });
 
 // P14 replaced `setup` and `doctor`; their behavior is pinned in home-dispatch-setup-doctor.test.ts.
-const REPLACED = new Set(["setup", "doctor", "status"]);
+const REPLACED = new Set(["setup", "doctor", "status", "trust"]);
 for (const command of COMMANDS.filter((c) => !REPLACED.has(c.name))) {
   test(`mctl ${command.name} is a stub that says not implemented and exits 1`, async () => {
     const { io, out, err } = capture();
@@ -64,12 +64,12 @@ test("help lists every command, and an unknown or missing command is a usage err
 });
 
 // P2's handoff: P14 owns the step bodies except `agents` (P15) and `codex` (P7).
-const STEP_OWNERS = { daemon: "P14", flag: "P14", mod: "P14", agents: "P15", codex: "P7", doctor: "P14" };
+const STEP_OWNERS = { daemon: "P14", flag: "P14", trust: "P14", mod: "P14", agents: "P15", codex: "P7", doctor: "P14" };
 
 test("the setup steps are the spec 7.14 list in order; only agents and codex are still stubs", async () => {
   assert.deepEqual(SETUP_STEPS.map((s) => s.id), [...SETUP_STEP_IDS]);
   assert.deepEqual(Object.fromEntries(SETUP_STEPS.map((s) => [s.id, s.owner])), STEP_OWNERS);
-  assert.deepEqual([...SETUP_STEP_IDS], ["daemon", "flag", "mod", "agents", "codex", "doctor"]);
+  assert.deepEqual([...SETUP_STEP_IDS], ["daemon", "flag", "trust", "mod", "agents", "codex", "doctor"]);
   for (const step of SETUP_STEPS) {
     assert.equal(step.implemented, step.owner === "P14", `${step.id} implemented only when P14 owns it`);
     if (step.implemented) continue;

@@ -6,6 +6,23 @@ Run `node dist/cli/mctl.mjs doctor` to check the daemon, flag, Claude, installed
 
 Setup retries a failed plugin install once. If it still fails, the report includes commands to register the staged marketplace and install the plugin. A failed upgrade can leave the plugin uninstalled; run the recovery commands or retry setup. Setup refuses to stage the mod inside a Git checkout, including through a symlink. Set `MISSION_HOME` to a persistent state directory outside the checkout. Setup also refuses an existing `mission-control` marketplace that points elsewhere; remove that registration before retrying.
 
+## Workflow trust
+
+A task whose workflow delivers (pushes a branch and opens a pull request) is refused at dispatch until two things hold: Live delivery is on for the machine, and the repository is in the Workflows allowlist. The refusal reads `This workflow uses Live delivery, which is not granted for this repository`. Both are what the dashboard grants in Settings, Workflows and Trust.
+
+`mctl setup` makes both grants for you, without asking, in its `trust` step after `flag`. It trusts the repository you ran it from, found through git, so run it from the checkout you dispatch into. A worktree or a subdirectory resolves to the repository it belongs to, and the grant covers every worktree of it. The step grants only the Workflows cell: Foreman, Inspector and shipping keep their own grants. It changes only what is missing, so a second run reports `already trusted`. Outside a git repository, or when the app runs setup from the dashboard, the step is skipped and says how to grant later. `mctl setup --off` leaves trust as it is.
+
+`mctl trust` does the same by hand, for another repository or to take a grant back:
+
+```sh
+mctl trust                 # Live delivery, whether this repository is trusted, and every trusted entry
+mctl trust status --json   # the same as JSON
+mctl trust grant [path]    # turn Live delivery on and trust the repository at path (default: here)
+mctl trust revoke [path]   # remove that repository's own entry; Live delivery stays on
+```
+
+`revoke` says so when a broader entry, such as a parent directory, still covers the repository. These commands use the operator's daemon token, so an agent session cannot make a grant: `mission_settings` keeps `workflows.liveEnabled` and `workflows.repoAllowlist` with the operator.
+
 Run `node dist/cli/mctl.mjs setup --off` to turn off the preview without uninstalling the plugin. To remove it, run `claude plugin uninstall mission-control@mission-control --scope user`. Service installation and the Codex setup step are not available in this build.
 
 ## The Mission Control pane

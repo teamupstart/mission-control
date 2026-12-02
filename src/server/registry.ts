@@ -8517,7 +8517,7 @@ export class Registry extends EventEmitter {
     if (JSON.stringify(summary) === JSON.stringify(current.automaticCleanup)) return;
     const next = { ...current, automaticCleanup: summary };
     this.tasks.set(taskId, next);
-    this.emitEvent({ type: "task_upsert", task: next });
+    this.emitEvent({ type: "task_upsert", task: next, source: "automatic_cleanup_summary" });
   }
 
   /**

@@ -495,6 +495,22 @@ test("a departing session nudges every finished task that holds only pool slots"
   assert.deepEqual(w.nudged, [["nudge-native"]]);
 });
 
+test("the quarantine preview schedules task updates without rescheduling its own summary", t => {
+  setFlag(t, "terminal-task-quarantine-cleanup", true);
+  const registry = new Registry();
+  const scopes: Array<string | null | undefined> = [];
+  t.after(subscribeNativeLeaseReturns(registry, { nudge: (_, scope) => scopes.push(scope) }, () => false));
+  const task = mkTask({ id: "summary-refresh", status: "done", completedAt: null,
+    automaticCleanup: { state: "retrying", retryAt: 1, detail: "previous attempt" } });
+  registry.upsertTask(task);
+  assert.deepEqual(scopes, [task.id]);
+  registry.refreshTaskAutomaticCleanup(task.id);
+  assert.equal(registry.getTask(task.id)?.automaticCleanup, null);
+  assert.deepEqual(scopes, [task.id]);
+  registry.upsertTask({ ...task, completedAt: Date.now() });
+  assert.deepEqual(scopes, [task.id, task.id]);
+});
+
 test("with the flag off the subscription is silent", () => {
   const w = nudgeWorld(false);
   w.emit({ type: "task_upsert", task: w.native });

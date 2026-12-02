@@ -894,6 +894,7 @@ export function subscribeNativeLeaseReturns(
   // nudges; without this each observation could ask for the next.
   const seen = new Map<string, string>();
   return registry.subscribe((event) => {
+    if (event.type === "task_upsert" && event.source === "automatic_cleanup_summary") return;
     if ((event.type === "feature_flags" || event.type === "worktrees_changed" || event.type === "session_remove" ||
         event.type === "workflow_run_upsert" || (event.type === "task_upsert" &&
         (event.task.status === "done" || event.task.status === "cancelled"))) &&

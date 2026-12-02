@@ -4207,7 +4207,7 @@ export type ServerEvent =
    * because it is small and a window that applies it twice ends in the same state.
    */
   | { type: "report_mutes"; mutes: import("./reports.ts").ReportMute[] }
-  | { type: "task_upsert"; task: Task }
+  | { type: "task_upsert"; task: Task; source?: "automatic_cleanup_summary" }
   | { type: "task_remove"; id: string }
   | { type: "persona_upsert"; persona: PersonaView }
   | { type: "persona_remove"; id: PersonaId }

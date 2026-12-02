@@ -115,8 +115,8 @@ Sealing makes two bounded passes, one to measure the checkout and one to copy it
 Pending candidates and private reader leases share a 2 GiB
 allowance for object files, manifests and lease data. Each write reserves its bytes
 before it starts. A candidate or lease holds its share until its directory is removed.
-A repair also reserves the actual size of the old digest before moving it into the
-pending directory. Failed cleanup retains this charge for the next maintenance pass.
+Recovery charges any rollback directory left by an earlier writer to its pending
+allocation until cleanup succeeds.
 Recovery accounts for surviving candidates and leases before moving a published
 digest back into pending storage. If the digest does not fit, it stays published
 until cleanup frees enough space for the move.
@@ -212,9 +212,13 @@ for all its claims, including when materialization discovers the damage. A trans
 read error or a failure writing a private lease leaves the digest ready so any holder can retry.
 If the shared digest directory is missing or invalid, every ready digest in the store
 becomes unavailable. Affected submissions can still resume or retry.
-Promoting a fresh, verified copy of the same digest can repair its existing claims. The
-service replaces only a digest directory it owns and whose contents match the flat file
-layout. It checks that layout before recording an intent. A rejected candidate can
+Promoting a fresh, verified copy of the same digest can repair a missing directory or
+missing objects for its existing claims. It authenticates the surviving files against
+the manifest, links missing files from the sealed candidate into the existing directory,
+and verifies the completed directory and the identities of its surviving files. An
+unrecognized file stays in place and the snapshot stays charged. If a verified copy
+appears at the published name with a different directory identity, publication keeps
+the displaced generation charged until its removal can be confirmed. A rejected candidate can
 be discarded while foreign entries stay in place. If publication is interrupted, reconciliation replays the recorded intent for
 existing holders. It verifies the published copy or, if the directory is still missing,
 verifies and installs the pending copy. The interrupted submission acquires a claim only
@@ -223,12 +227,52 @@ Each lease reconstructs a private loose Git object store
 from verified files, along with the layer descriptor used by the MCP. This works after both
 the checkout and its Git common directory have disappeared.
 
-Failed capture, submission deletion and evidence retention release claims. The digest row
-itself holds cleanup intent and any retryable deletion error. Cleanup syncs the
-digest parent before deleting the ownership row, including on retry when the digest
-directory is already gone. Publication and release commit
-their final row states atomically, so neither operation needs a separately committed
-intermediate state. Startup releases provisional
+A completed Local Inspector pass releases the run's superseded repository claims and its
+current claim once the submitted segment has no remaining repository readers. An Inspector
+on an unselected branch holds no claim once the recorded routing decision excludes it. A failed or
+incomplete review retains its snapshot for retry. The Pull Request action, post-PR gate
+and Shipping use the recorded review and tree/base provenance. New review submissions
+capture the current checkout. A shipping-only action continuation needs no repository capture.
+
+When a workflow run reaches `completed`, it releases unused repository claims from every
+submission and round, including runs with Local Inspector disabled or absent. A failed
+Inspector routed to a completed End keeps its snapshot for ordinary evidence retention. An older
+submission with a queued, running, retrying or waiting repository reader keeps its claim
+until the reader settles. The last release schedules cleanup immediately, independently of the
+21-day raw evidence window. Other runs' claims and existing reader leases continue to protect shared digests.
+Startup applies the same rule to runs that completed before cleanup was scheduled.
+
+Publication records the directory's device and inode. Replacing a missing generation
+keeps its original charge even while other runs use the new copy. If the directory is missing when
+the final claim and reader lease are released, cleanup records a failure and keeps its
+byte charge through restart. A fresh capture of the same digest takes a separate charge.
+Before the first rename, cleanup syncs the private staging
+directory and its parent so the slot remains reachable after a storage crash. It
+records the identity of the directory containing the vacant slot for this ticket. It holds the source open and verifies the
+moved inode in that slot before moving it to the public retirement name. If a different
+entry moved, cleanup can restore it to a vacant published name, even after a daemon restart.
+The move stays journaled until both rename parents have been synced.
+An occupied name preserves both entries and keeps the snapshot bytes charged for retry. A new capture can
+publish and read the same digest while the old files are being removed. Each detached
+copy stays charged until its files are gone and the parent directory has been synced.
+The worker moves the retired snapshot into a reserved private slot and verifies its device
+and inode. Only the manifest and object IDs listed by that snapshot's verified manifest
+are eligible for removal. Cleanup checks the SHA-256 of each file through its open
+descriptor. An unexpected file or different contents keep the snapshot charged for retry.
+Cleanup records the regular files and their identities, moves them into
+private sibling slots, and verifies each moved file before unlinking any of them.
+A replacement made through an old snapshot directory handle survives. The ticket
+and its byte charge remain until every recorded file has been removed and synced. After an interrupted
+move, the worker can return a displaced entry only to a vacant retirement name. An atomic
+rename replaces the empty directory with a receipt whose inode is recorded in SQLite.
+The receipt proves removal if the daemon stops before it records success. A missing
+detached name without a verified slot, receipt or recorded removal leaves the bytes
+charged for retry.
+Startup replays interrupted removals by directory identity. Worktrees, command output
+and other workflow evidence keep their own retention policies.
+
+Failed capture, submission deletion and evidence retention also release claims. Cleanup
+records a deletion error for the affected copy so maintenance can retry. Startup releases provisional
 claims and reclaims marked pending and lease directories. A submission still capturing
 after restart can replace its released claim in a new promotion transaction, even when
 another active submission holds the original digest. An evidence-recovery child reuses its

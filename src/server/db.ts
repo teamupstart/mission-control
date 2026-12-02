@@ -1631,6 +1631,22 @@ function createSchemaObjects(d: DatabaseSync): void {
       created_at INTEGER NOT NULL, verified_at INTEGER, verification_error TEXT, cleanup_requested_at INTEGER,
       cleanup_attempted_at INTEGER, cleanup_error TEXT
     );
+    -- A superseded removal can outlive the newly published artifact for the same digest.
+    CREATE TABLE IF NOT EXISTS workflow_repository_manifest_objects (
+      digest TEXT PRIMARY KEY, object_hashes_json TEXT NOT NULL, published_device TEXT, published_inode TEXT
+    );
+    CREATE TABLE IF NOT EXISTS workflow_repository_digest_removals (
+      id TEXT PRIMARY KEY, digest TEXT NOT NULL, device TEXT, inode TEXT, byte_count INTEGER NOT NULL,
+      detached INTEGER NOT NULL DEFAULT 0, superseded INTEGER NOT NULL DEFAULT 0, cleanup_attempted_at INTEGER, cleanup_error TEXT,
+      directory_removed INTEGER NOT NULL DEFAULT 0, receipt_inode TEXT, transit_guard TEXT,
+      transit_revision INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS workflow_repository_removal_files (
+      removal_id TEXT PRIMARY KEY REFERENCES workflow_repository_digest_removals(id) ON DELETE CASCADE,
+      inventory_json TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, phase TEXT NOT NULL DEFAULT 'reserved' CHECK(phase IN ('reserved','moving','staged'))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_repository_current_removal
+      ON workflow_repository_digest_removals(digest) WHERE superseded=0;
     CREATE TABLE IF NOT EXISTS workflow_repository_snapshot_claims (
       submission_id TEXT PRIMARY KEY REFERENCES workflow_submissions(id) ON DELETE CASCADE,
       digest TEXT NOT NULL REFERENCES workflow_repository_artifacts(digest) ON DELETE RESTRICT,
@@ -4106,6 +4122,14 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
  * idempotent - this block runs on every start, not just on an upgrade.
  */
 function migrate(d: DatabaseSync): void {
+  addColumn(d, "workflow_repository_manifest_objects", "published_device", "TEXT");
+  addColumn(d, "workflow_repository_manifest_objects", "published_inode", "TEXT");
+  addColumn(d, "workflow_repository_removal_files", "verified", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_digest_removals", "directory_removed", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_digest_removals", "receipt_inode", "TEXT");
+  addColumn(d, "workflow_repository_digest_removals", "transit_guard", "TEXT");
+  addColumn(d, "workflow_repository_digest_removals", "transit_revision", "INTEGER NOT NULL DEFAULT 0");
+  d.exec("CREATE INDEX IF NOT EXISTS idx_repository_removal_transit ON workflow_repository_digest_removals(transit_guard) WHERE transit_guard IS NOT NULL");
   addColumn(d, "terminal_launch_warnings", "unread_names", "TEXT");
   addColumn(d, "workflow_versions", "source_snapshot_fingerprint", "TEXT");
   const pending = d.prepare(`SELECT id, graph_json FROM workflow_versions

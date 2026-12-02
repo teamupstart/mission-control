@@ -1,17 +1,22 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
+  constants,
   cpSync,
   truncateSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -26,19 +31,31 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { REPOSITORY_HISTORY_POLICY_V1 } from "../src/shared/repository-access.ts";
 import { openDb } from "../src/server/db.ts";
-import { WorkflowStore } from "../src/server/workflows/store.ts";
+import { nativePlanFiles } from "../src/server/plans/native.ts";
+import { clearWorkflowTables, WorkflowStore } from "../src/server/workflows/store.ts";
 import { WorkflowRepositoryArtifactService } from "../src/server/workflows/repository-artifact/service.ts";
 import { sampleCheckoutBoundary, seal } from "../src/server/workflows/repository-artifact/seal.ts";
+import { DetachedDigestDirectory } from "../src/server/workflows/repository-artifact/detached-directory.ts";
 import { RepositoryArtifactStorage } from "../src/server/workflows/repository-artifact/storage.ts";
 import { descriptor, manifestSchema, MAX_CAPTURE_OBJECT_BYTES, RepositoryCaptureChanged, verifyDirectory } from "../src/server/workflows/repository-artifact/format.ts";
 import type { RepositoryMaterializationRequest } from "../src/server/workflows/persona-workload/contracts.ts";
 import { createRepositoryReader } from "../src/server/workflows/persona-workload/reader.ts";
 import { captureStableWorkflowContext } from "../src/server/workflows/context.ts";
 
+import { deferred } from "./helpers/deferred.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { tempDir } from "./temp-root.mjs";
 
-ensureNativeStateLockAddon();
+const nativeAddon = ensureNativeStateLockAddon();
+function interceptRemovalIO(t: TestContext, overrides: Partial<Pick<ReturnType<typeof nativePlanFiles>, "renamePlanEntry" | "unlinkEntryAt" | "readRemovalFiles" | "stageRemovalFile">>) {
+  const addon = createRequire(import.meta.url).cache[nativeAddon]!;
+  const original = addon.exports;
+  const replacement = Object.create(original, Object.getOwnPropertyDescriptors(overrides));
+  addon.exports = replacement;
+  const restore = () => { if (addon.exports === replacement) addon.exports = original; };
+  t.after(restore);
+  return restore;
+}
 const signal = new AbortController().signal;
 function fixture(t: TestContext, format = "sha1", storage?: RepositoryArtifactStorage) {
   const temp = tempDir("artifact-fixture-"),
@@ -55,8 +72,11 @@ function fixture(t: TestContext, format = "sha1", storage?: RepositoryArtifactSt
   git("init", "-q", "-b", "main", "--object-format=" + format);
   git("config", "user.name", "Fixture");
   git("config", "user.email", "fixture@example.test");
-  const store = new WorkflowStore(),
-    db = openDb();
+  // Each fixture owns a separate filesystem. Its accounting must cover that
+  // same filesystem, including cleanup failures intentionally left by a test.
+  const db = openDb();
+  clearWorkflowTables(db);
+  const store = new WorkflowStore(db);
   const requests = new Map<string, RepositoryMaterializationRequest>();
   const lookup = (id: string) => requests.get(id) ?? null;
   const service = WorkflowRepositoryArtifactService.forRoot(store, root, storage);
@@ -831,47 +851,31 @@ test("first capture reports a startup reconciliation failure and retries before 
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);
 });
 
-test("displaced digest bytes reserve temporary storage until pending cleanup succeeds", async (t) => {
-  const f = fixture(t, "sha1", new RepositoryArtifactStorage(150_000, 218_000));
+test("repair fills missing files from the sealed candidate within the temporary storage allowance", async t => {
+  const f = fixture(t, "sha1", new RepositoryArtifactStorage(150_000, 161_000));
   f.write("file", Buffer.alloc(64_000, 0x61));
+  f.write("other", Buffer.alloc(24_000, 0x62));
   const holder = await f.service.promote(await f.prepare(), f.submission());
   f.activate(holder);
+  const charge = f.service.status().bytes;
   const candidate = await f.prepare();
-  const pending = join(realpathSync(f.root), "pending", candidate.id);
-  const blob = f.git("hash-object", "file");
-  const source = join(f.root, "digests", holder.digest, blob);
-  chmodSync(source, 0o600);
-  truncateSync(source, 240_000);
-  const incoming = f.submission();
-  await assert.rejects(f.service.promote(candidate, incoming), { code: "artifact_unavailable" });
-  assert.equal(lstatSync(source).size, 240_000);
-  assert.equal(existsSync(join(pending, "promotion")), false);
-  truncateSync(source, 128_000);
-  const fs = (await import("node:fs")).default;
-  const { syncBuiltinESMExports } = await import("node:module");
-  const remove = fs.rmSync, previous = join(pending, "previous");
-  const fault = t.mock.method(fs, "rmSync", (...args: Parameters<typeof remove>) => {
-    if (args[0] === previous) throw Object.assign(new Error("busy"), { code: "EBUSY" });
-    return remove(...args);
-  });
-  syncBuiltinESMExports();
-  try {
-    f.activate(await f.service.promote(candidate, incoming));
-    assert.equal(lstatSync(join(previous, blob)).size, 128_000);
-    for (let i = 0; i < 2; i++) assert.equal((await f.service.reconcile()).orphans, 1);
-    f.write("file", Buffer.alloc(5_000));
-    await f.service.discard(await f.prepare());
-    f.write("file", Buffer.alloc(110_000));
-    await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
-  } finally {
-    fault.mock.restore();
-    syncBuiltinESMExports();
-  }
-  assert.equal((await f.service.reconcile()).orphans, 0);
-  assert.equal(existsSync(previous), false);
-  await f.service.discard(await f.prepare());
+  const published = join(f.root, "digests", holder.digest);
+  const surviving = join(published, f.git("hash-object", "file"));
+  const inode = lstatSync(surviving, { bigint: true }).ino;
+  chmodSync(surviving, 0o600);
+  rmSync(join(published, "manifest.json"));
+  rmSync(join(published, f.git("hash-object", "other")));
+
+  const incoming = await f.service.promote(candidate, f.submission());
+  f.activate(incoming);
+  assert.ok(await f.service.verify(holder, signal));
+  assert.ok(await f.service.verify(incoming, signal));
+  assert.equal(f.service.status().bytes, charge);
+  assert.equal(lstatSync(surviving, { bigint: true }).ino, inode);
+  assert.equal(lstatSync(surviving).mode & 0o777, 0o400);
+  assert.deepEqual(readdirSync(join(f.root, "pending")), []);
   await f.service.release(holder.submissionId);
-  await f.service.release(incoming);
+  await f.service.release(incoming.submissionId);
   await f.service.reconcile();
 });
 
@@ -1549,6 +1553,12 @@ test("promotion repairs an owned corrupt digest from verified bytes and preserve
   assert.ok(lstatSync(unknown).isDirectory());
   assert.equal(f.service.activeSnapshot(first.submissionId), null);
   rmSync(unknown, { recursive: true });
+  const refused = await f.prepare();
+  await assert.rejects(f.service.promote(refused, id), { code: "artifact_unavailable" });
+  assert.equal(readFileSync(path, "utf8"), "corrupt");
+  await f.service.discard(refused);
+  // A missing object can be repaired once the foreign file is out of the way.
+  renameSync(path, join(f.root, "preserved-corrupt-file"));
   const second = await f.service.promote(await f.prepare(), id);
   assert.equal(second.digest, first.digest);
   f.activate(second);
@@ -1561,6 +1571,94 @@ test("promotion repairs an owned corrupt digest from verified bytes and preserve
   }
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);
   await f.service.reconcile();
+});
+
+for (const contents of ["foreign bytes", "identical bytes, new inode"] as const) {
+  test(`live same-digest repair preserves a surviving file substituted after authentication (${contents}) and retains the charge`, async t => {
+    const f = fixture(t);
+    f.write("a", "snapshot data");
+    const holder = await f.service.promote(await f.prepare(), f.submission());
+    f.activate(holder);
+    const published = join(realpathSync(f.root), "digests", holder.digest);
+    const leaf = join(published, f.git("hash-object", "a"));
+    const valid = readFileSync(leaf);
+    const foreign = contents === "foreign bytes" ? Buffer.alloc(valid.length, 0x78) : valid;
+    const charge = f.service.status().bytes;
+    rmSync(join(published, "manifest.json"));
+    const candidate = await f.prepare();
+    const incoming = f.submission();
+    const service = f.service as unknown as {
+      inspectRemovalFiles: (...args: [string, string, { dev: bigint; ino: bigint }]) => Promise<unknown>;
+    };
+    const inspect = service.inspectRemovalFiles.bind(service);
+    let substituted = false;
+    const fault = t.mock.method(service, "inspectRemovalFiles", async (...args: Parameters<typeof inspect>) => {
+      const inventory = await inspect(...args);
+      if (args[0] === published && !substituted) {
+        substituted = true;
+        renameSync(leaf, join(f.root, "authenticated-leaf"));
+        writeFileSync(leaf, foreign, { flag: "wx", mode: 0o400 });
+      }
+      return inventory;
+    });
+    await assert.rejects(f.service.promote(candidate, incoming), { code: "artifact_unavailable" });
+    fault.mock.restore();
+    assert.ok(substituted);
+    assert.deepEqual(readFileSync(leaf), foreign);
+    assert.equal(f.service.status().bytes, charge);
+    assert.equal(f.db.prepare("SELECT state FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(incoming), undefined);
+    if (contents === "foreign bytes") {
+      await f.service.release(holder.submissionId);
+      await f.service.reconcile();
+      assert.deepEqual(readFileSync(leaf), foreign);
+      assert.equal(f.service.status().bytes, charge);
+      assert.equal(f.service.artifacts()[0]?.cleanupError, "deletion_failed");
+    }
+  });
+}
+
+test("restart completes an interrupted in-place repair from the sealed candidate", async t => {
+  const f = fixture(t);
+  f.write("file", "surviving snapshot data");
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(holder);
+  const charge = f.service.status().bytes;
+  const published = join(f.root, "digests", holder.digest);
+  const original = lstatSync(published, { bigint: true }).ino;
+  const object = f.git("hash-object", "file");
+  rmSync(join(published, object));
+  rmSync(join(published, "manifest.json"));
+  const incoming = f.submission();
+  // Interrupt after a real link and before the restored directory is ready.
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { createRequire } from "node:module";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    const [root, checkout, submission, addonPath] = process.argv.slice(1);
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+    const candidate = await service.prepare({ checkout, sourceBase: null }, new AbortController().signal);
+    const require = createRequire(import.meta.url);
+    const io = require(addonPath);
+    require.cache[addonPath].exports = Object.create(io, { linkMissingEntry: { value(...args) {
+      io.linkMissingEntry(...args);
+      process.exit(0);
+    } } });
+    await service.promote(candidate, submission);
+    throw Error("repair never installed a missing file");
+  `, f.root, f.checkout, incoming, nativeAddon], { encoding: "utf8" });
+
+  assert.ok(existsSync(join(published, object)));
+  assert.equal(existsSync(join(published, "manifest.json")), false);
+  assert.equal(f.service.status().bytes, charge);
+  assert.equal((await f.service.reconcile()).orphans, 0);
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  assert.equal(lstatSync(published, { bigint: true }).ino, original);
+  assert.ok(await f.service.verify(holder, signal));
+  assert.equal(f.db.prepare("SELECT state FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(incoming), undefined);
+  assert.equal(f.service.status().bytes, charge);
+  await f.service.release(holder.submissionId);
+  await f.service.reconcile();
+  assert.equal(f.service.status().bytes, 0);
 });
 
 for (const published of [false, true]) {
@@ -1592,14 +1690,48 @@ for (const published of [false, true]) {
   });
 }
 
+test("replaying a legacy repair preserves foreign bytes in the previous directory until its contents are authenticated", async t => {
+  const f = fixture(t);
+  f.write("file", "original");
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(holder);
+  const charge = f.service.status().bytes;
+  const candidate = interruptedCapture(f);
+  const pending = join(f.root, "pending", candidate.id);
+  const published = join(f.root, "digests", holder.digest);
+  const previous = join(pending, "previous");
+  writeFileSync(join(pending, "promotion"), holder.digest);
+  renameSync(published, previous);
+  renameSync(join(pending, "artifact"), published);
+  rmSync(join(previous, "manifest.json"));
+  const name = f.git("hash-object", "file");
+  const oldLeaf = join(previous, name);
+  renameSync(oldLeaf, join(f.root, "authentic"));
+  writeFileSync(oldLeaf, "keep this evidence", { mode: 0o400, flag: "wx" });
+  f.db.prepare("DELETE FROM workflow_repository_manifest_objects WHERE digest=?").run(holder.digest);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.equal(readFileSync(oldLeaf, "utf8"), "keep this evidence");
+  assert.equal(f.service.status().bytes, charge);
+  renameSync(oldLeaf, join(f.root, "preserved"));
+  renameSync(join(f.root, "authentic"), oldLeaf);
+  assert.equal((await f.service.reconcile()).orphans, 0);
+  assert.equal(existsSync(pending), false);
+  assert.equal(readFileSync(join(f.root, "preserved"), "utf8"), "keep this evidence");
+  assert.ok(await f.service.verify(holder, signal));
+  await f.service.release(holder.submissionId);
+  await f.service.reconcile();
+});
+
 for (const when of ["before", "after"]) {
   test(`missing digest repair survives process exit ${when} publishing the candidate`, async (t) => {
     const f = fixture(t);
     f.write("file", "holder bytes");
     const holder = await f.service.promote(await f.prepare(), f.submission());
     f.activate(holder);
+    const charge = f.service.activeSnapshot(holder.submissionId)!.artifact.byteCount;
     const dest = join(realpathSync(f.root), "digests", holder.digest);
-    rmSync(dest, { recursive: true });
+    const displaced = join(f.root, "displaced");
+    renameSync(dest, displaced);
     await assert.rejects(f.service.verify(holder, signal), { code: "artifact_unavailable" });
     const incoming = f.submission();
     execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
@@ -1644,6 +1776,12 @@ for (const when of ["before", "after"]) {
     }
     assert.equal((await f.service.reconcile()).orphans, 0);
     assert.equal(existsSync(pending), false);
+    assert.equal(f.service.status().bytes, 2 * charge);
+    const retired = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=? AND superseded=1").all(holder.digest);
+    assert.equal(retired.length, 1);
+    assert.equal(retired[0]!.inode, String(lstatSync(displaced, { bigint: true }).ino));
+    assert.equal((await f.service.reconcile()).deleted, 0);
+    assert.equal(f.service.status().bytes, 2 * charge);
     assert.deepEqual(f.db.prepare("SELECT submission_id, state FROM workflow_repository_snapshot_claims WHERE digest=?")
       .all(holder.digest).map(row => [row.submission_id, row.state]), [[holder.submissionId, "active"]]);
     const lease = await f.service.materialize(f.request(holder), signal);
@@ -1666,29 +1804,1663 @@ test("promotion preserves an unowned corrupt directory at the candidate digest",
   assert.equal((await f.service.reconcile()).orphans, 1);
 });
 
+test("same-digest and unrelated captures publish during a stalled unlink and retry only the detached generation after restart", { timeout: 20_000 }, async t => {
+  const f = fixture(t);
+  f.write("file", "submitted");
+  const first = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(first);
+  const bytes = f.service.activeSnapshot(first.submissionId)!.artifact.byteCount;
+  const started = deferred();
+  const resume = deferred();
+  t.signal.addEventListener("abort", resume.resolve, { once: true });
+  const io = nativePlanFiles();
+  const restoreUnlink = interceptRemovalIO(t, { async unlinkEntryAt(parent, name, expectedDirectory) {
+    if (typeof expectedDirectory === "number") return io.unlinkEntryAt(parent, name, expectedDirectory);
+    started.resolve();
+    await resume.promise;
+    throw Object.assign(new Error("busy"), { code: "EBUSY" });
+  } });
+  try {
+    await f.service.release(first.submissionId);
+    await started.promise;
+    assert.equal(existsSync(join(f.root, "digests", first.digest)), false);
+    const second = await f.service.promote(await f.prepare(), f.submission());
+    f.activate(second);
+    assert.equal(second.digest, first.digest);
+    assert.equal(f.service.status().bytes, 2 * bytes);
+    const replacement = await f.service.materialize(f.request(second), signal);
+    assert.ok(existsSync(replacement.objectDirectory));
+    await replacement.release();
+
+    f.write("file", "unrelated snapshot");
+    const other = await f.service.promote(await f.prepare(), f.submission());
+    f.activate(other);
+    assert.notEqual(other.digest, first.digest);
+    const lease = await f.service.materialize(f.request(other), signal);
+    assert.ok(existsSync(lease.objectDirectory));
+    await lease.release();
+    const charged = f.service.status().bytes;
+    resume.resolve();
+    await t.waitFor(() => assert.ok(f.db.prepare(`SELECT 1 FROM workflow_repository_digest_removals
+      WHERE digest=? AND superseded=1 AND cleanup_error='deletion_failed'`).get(first.digest)));
+    assert.equal(f.service.status().bytes, charged);
+    assert.equal(f.service.activeSnapshot(second.submissionId)?.artifact.cleanupError, null);
+    restoreUnlink();
+    execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { WorkflowStore } from "./src/server/workflows/store.ts";
+      import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+      await WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), process.argv[1]).reconcile();
+    `, f.root]);
+    assert.equal(f.service.status().bytes, charged - bytes);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.ok(await f.service.verify(second, signal));
+    await f.service.release(other.submissionId);
+    await f.service.release(second.submissionId);
+    await f.service.reconcile();
+  } finally {
+    resume.resolve();
+    restoreUnlink();
+  }
+});
+
+test("a same-digest claim activated during cleanup inspection keeps the original directory readable and charged", { timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  const baseline = f.service.status().bytes;
+  f.write("file", "owned during inspection");
+  const first = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(first);
+  const charged = f.service.status().bytes;
+  const source = realpathSync(join(f.root, "digests", first.digest));
+  const original = lstatSync(source, { bigint: true }).ino;
+  const candidate = await f.prepare();
+  const inspecting = deferred(), resume = deferred();
+  t.signal.addEventListener("abort", resume.resolve, { once: true });
+  const io = nativePlanFiles();
+  let paused = false;
+  const restoreListing = interceptRemovalIO(t, { async readRemovalFiles(fd) {
+    const files = await io.readRemovalFiles(fd);
+    if (!paused && fstatSync(fd, { bigint: true }).ino === original) {
+      paused = true;
+      inspecting.resolve();
+      await resume.promise;
+    }
+    return files;
+  } });
+  try {
+    await f.service.release(first.submissionId);
+    const cleanup = f.service.reconcile();
+    await inspecting.promise;
+    const next = await f.service.promote(candidate, f.submission());
+    f.activate(next);
+    assert.equal(next.digest, first.digest);
+    assert.equal(f.service.activeSnapshot(next.submissionId)?.digest, first.digest);
+    resume.resolve();
+    assert.deepEqual(await cleanup, { deleted: 0, orphans: 0 });
+    assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE digest=?").get(first.digest), undefined);
+    assert.equal(lstatSync(source, { bigint: true }).ino, original);
+    assert.ok(await f.service.verify(next, signal));
+    assert.ok(charged > baseline);
+    assert.equal(f.service.status().bytes, charged);
+    await f.service.release(next.submissionId);
+    await t.waitFor(() => assert.equal(f.service.status().bytes, baseline));
+    assert.equal(existsSync(source), false);
+  } finally {
+    resume.resolve();
+    restoreListing();
+  }
+});
+
+test("an initial detach collision preserves the foreign directory, published snapshot and retry charge", async t => {
+  const f = fixture(t);
+  const baseline = f.service.status().bytes;
+  f.write("file", "reviewed");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const charged = f.service.status().bytes;
+  const published = join(f.root, "digests", snapshot.digest);
+  const reserved = lstatSync(published, { bigint: true });
+  const manifest = readFileSync(join(published, "manifest.json"));
+  let foreign: bigint | undefined;
+  const io = nativePlanFiles();
+  const restore = interceptRemovalIO(t, {
+    renamePlanEntry(parent, from, to, exchange, destinationParent) {
+      if (to.startsWith(".removing-")) {
+        const occupied = join(f.root, "digests", to);
+        mkdirSync(occupied);
+        foreign = lstatSync(occupied, { bigint: true }).ino;
+      }
+      io.renamePlanEntry(parent, from, to, exchange, destinationParent);
+    },
+  });
+  await f.service.release(snapshot.submissionId);
+  await t.waitFor(() => assert.equal(f.service.artifacts().find(a => a.digest === snapshot.digest)?.cleanupError, "deletion_failed"));
+  const ticket = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest)!;
+  const retired = join(f.root, "digests", `.removing-${ticket.id}`);
+  assert.equal(ticket.inode, String(reserved.ino));
+  assert.equal(ticket.detached, 0);
+  assert.equal(ticket.cleanup_error, "deletion_failed");
+  assert.equal(Number(ticket.byte_count), charged - baseline);
+  assert.equal(f.service.status().bytes, charged);
+  assert.equal(lstatSync(published, { bigint: true }).ino, reserved.ino);
+  assert.deepEqual(readFileSync(join(published, "manifest.json")), manifest);
+  assert.equal(lstatSync(retired, { bigint: true }).ino, foreign);
+  assert.deepEqual(readdirSync(retired), []);
+  restore();
+  const parked = join(f.root, "reserved");
+  renameSync(published, parked);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(existsSync(published), false, "an unrelated retirement-name collision never becomes the published snapshot");
+  assert.equal(lstatSync(retired, { bigint: true }).ino, foreign);
+  assert.equal(f.service.status().bytes, charged);
+  const next = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(next);
+  assert.equal(next.digest, snapshot.digest);
+  assert.equal(f.service.status().bytes, charged + Number(ticket.byte_count));
+  assert.equal(lstatSync(retired, { bigint: true }).ino, foreign);
+  renameSync(retired, join(f.root, "foreign"));
+  renameSync(parked, retired);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.ok(await f.service.verify(next, signal));
+  assert.equal(f.service.status().bytes, charged);
+  await f.service.release(next.submissionId);
+  await f.service.reconcile();
+  assert.equal(f.service.status().bytes, baseline);
+  assert.equal(lstatSync(join(f.root, "foreign"), { bigint: true }).ino, foreign);
+});
+
+function inspectRemovalSlots<T>(guardPath: string, inspect: (slots: number) => T) {
+  const guard = openSync(guardPath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const slots = nativePlanFiles().openRemovalSlots(guard);
+    try { return inspect(slots); } finally { closeSync(slots); }
+  } finally { closeSync(guard); }
+}
+
+test("an unreserved private slot cannot displace evidence or authorize restoration to a vacant digest name", async t => {
+  const f = fixture(t);
+  const baseline = f.service.status().bytes;
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const charged = f.service.status().bytes;
+  const { RepositoryOwnership } = await import("../src/server/workflows/repository-artifact/ownership.ts");
+  const reserve = RepositoryOwnership.prototype.reserveRemoval;
+  const entries = join(f.root, "detaching", "entries");
+  t.mock.method(RepositoryOwnership.prototype, "reserveRemoval", function(this: InstanceType<typeof RepositoryOwnership>, ...args: Parameters<typeof reserve>) {
+    const ticket = reserve.apply(this, args)!;
+    mkdirSync(join(entries, ticket.id), { mode: 0o700, recursive: true });
+    writeFileSync(join(entries, ticket.id, "contents"), "unrelated");
+    return ticket;
+  });
+  await f.service.release(snapshot.submissionId);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  const ticket = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest)!;
+  assert.equal(ticket.transit_guard, null);
+  assert.equal(ticket.cleanup_error, "deletion_failed");
+  const source = join(f.root, "digests", snapshot.digest);
+  const parked = join(f.root, "original");
+  renameSync(source, parked);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(existsSync(source), false);
+  const foreign = join(entries, String(ticket.id));
+  assert.equal(readFileSync(join(foreign, "contents"), "utf8"), "unrelated");
+  assert.equal(f.service.status().bytes, charged);
+  renameSync(foreign, join(f.root, "preserved"));
+  renameSync(parked, source);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(f.service.status().bytes, baseline);
+});
+
+for (const interrupted of [false, true]) {
+  for (const collision of [false, true]) {
+    const when = interrupted ? "restart after an interrupted mismatched rename" : "initial detach";
+    test(`${when} preserves a substituted source and its charge with a ${collision ? "newly occupied" : "vacant"} restore destination`, async t => {
+      const f = fixture(t);
+      const before = f.service.status().bytes;
+      f.write("file", "reserved snapshot");
+      const snapshot = await f.service.promote(await f.prepare(), f.submission());
+      const charged = f.service.status().bytes;
+      const root = join(f.root, "digests"), source = join(root, snapshot.digest);
+      const original = join(f.root, "reserved"), foreign = join(f.root, "other-directory");
+      mkdirSync(foreign);
+      writeFileSync(join(foreign, "contents"), "other evidence");
+      const reservedInode = lstatSync(source, { bigint: true }).ino;
+      const foreignInode = lstatSync(foreign, { bigint: true }).ino;
+      const manifest = readFileSync(join(source, "manifest.json"));
+      const { spawnSync } = await import("node:child_process");
+      const worker = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+        import { createRequire } from "node:module";
+        import { mkdirSync, renameSync } from "node:fs";
+        import { join } from "node:path";
+        import { nativePlanFiles } from "./src/server/plans/native.ts";
+        import { WorkflowStore } from "./src/server/workflows/store.ts";
+        import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+        const [root, digest, submissionId, addonPath, interrupted, occupied] = process.argv.slice(1);
+        const source = join(root, "digests", digest);
+        const io = nativePlanFiles();
+        const addon = createRequire(import.meta.url).cache[addonPath];
+        const override = { renamePlanEntry(parent, from, to, exchange, targetParent) {
+          if (from === digest) {
+            renameSync(source, join(root, "reserved"));
+            renameSync(join(root, "other-directory"), source);
+          } else if (occupied === "true" && to === digest) mkdirSync(source);
+          io.renamePlanEntry(parent, from, to, exchange, targetParent);
+          if (from === digest && interrupted === "true") process.exit(75);
+        } };
+        addon.exports = Object.create(io, Object.getOwnPropertyDescriptors(override));
+        const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+        await service.release(submissionId);
+        await service.reconcile();
+      `, f.root, snapshot.digest, snapshot.submissionId, nativeAddon, String(interrupted), String(collision)]);
+      assert.equal(worker.status, interrupted ? 75 : 0, String(worker.stderr));
+      const ticketForDigest = () => f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest)!;
+      const ticket = ticketForDigest();
+      assert.equal(ticket.inode, String(reservedInode));
+      assert.equal(ticket.detached, 0);
+      assert.equal(ticket.byte_count, charged - before);
+      assert.equal(f.service.status().bytes, charged);
+      assert.equal(lstatSync(original, { bigint: true }).ino, reservedInode);
+      assert.deepEqual(readFileSync(join(original, "manifest.json")), manifest);
+      const assertStagedSubstitute = () => {
+        const io = nativePlanFiles();
+        inspectRemovalSlots(join(f.root, "detaching"), slots => {
+          const dir = io.openPlanEntry(slots, String(ticket.id), constants.O_DIRECTORY | constants.O_RDONLY);
+          try {
+            assert.equal(fstatSync(dir, { bigint: true }).ino, foreignInode);
+            const file = io.openPlanEntry(dir, "contents", constants.O_RDONLY);
+            try { assert.equal(readFileSync(file, "utf8"), "other evidence"); } finally { closeSync(file); }
+          } finally { closeSync(dir); }
+        });
+      };
+      if (interrupted) {
+        assert.equal(existsSync(source), false);
+        assert.equal(ticket.cleanup_error, null);
+        assert.ok(ticket.transit_guard);
+        assert.equal(lstatSync(join(f.root, "detaching")).mode & 0o111, 0);
+        assertStagedSubstitute();
+        if (collision) mkdirSync(source);
+      }
+      const occupant = collision ? lstatSync(source, { bigint: true }).ino : null;
+      // A fresh service must recover using only the ticket and the filesystem.
+      execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+        import { WorkflowStore } from "./src/server/workflows/store.ts";
+        import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+        await WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), process.argv[1]).reconcile();
+      `, f.root]);
+      assert.equal(ticketForDigest().cleanup_error, "deletion_failed");
+      assert.equal(f.service.status().bytes, charged);
+      if (collision) {
+        assertStagedSubstitute();
+        assert.equal(lstatSync(source, { bigint: true }).ino, occupant);
+        renameSync(source, join(f.root, "occupied"));
+        assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+      }
+      assert.equal(lstatSync(source, { bigint: true }).ino, foreignInode);
+      assert.equal(readFileSync(join(source, "contents"), "utf8"), "other evidence");
+      assert.equal(f.service.status().bytes, charged);
+      assert.equal(lstatSync(original, { bigint: true }).ino, reservedInode);
+      // Once the unrelated directory leaves the published name a new capture can
+      // publish, even though the displaced original is still fully charged.
+      renameSync(source, foreign);
+      const next = await f.service.promote(await f.prepare(), f.submission());
+      f.activate(next);
+      assert.equal(next.digest, snapshot.digest);
+      assert.equal(f.service.status().bytes, charged + Number(ticket.byte_count));
+      renameSync(original, join(root, `.removing-${ticket.id}`));
+      await f.service.reconcile();
+      assert.ok(await f.service.verify(next, signal));
+      assert.equal(f.service.status().bytes, charged);
+      assert.equal(readFileSync(join(foreign, "contents"), "utf8"), "other evidence");
+      await f.service.release(next.submissionId);
+      await f.service.reconcile();
+      assert.equal(f.service.status().bytes, before);
+    });
+  }
+}
+
+for (const boundary of ["before rename", "with the original in the private detach slot", "after rename"] as const) {
+  test(`restart ${boundary} recovers the digest reservation, charges through parent sync and preserves republication`, { timeout: 20_000 }, async t => {
+    const f = fixture(t);
+    f.write("file", "reviewed");
+    const baseline = f.service.status().bytes;
+    const submission = f.submission();
+    // Only the child has opened the artifact service. Exit with detached=0 on
+    // either side of the real rename, then recover from disk in the parent.
+    const { spawnSync } = await import("node:child_process");
+    const stopped = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { WorkflowStore } from "./src/server/workflows/store.ts";
+      import { RepositoryOwnership } from "./src/server/workflows/repository-artifact/ownership.ts";
+      import { DetachedDigestDirectory } from "./src/server/workflows/repository-artifact/detached-directory.ts";
+      import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+      import { createRequire } from "node:module";
+      import { nativePlanFiles } from "./src/server/plans/native.ts";
+      const [root, checkout, id, boundary, addonPath] = process.argv.slice(1);
+      const store = new WorkflowStore();
+      const service = WorkflowRepositoryArtifactService.forRoot(store, root);
+      const snapshot = await service.promote(await service.prepare({ checkout, sourceBase: null }, new AbortController().signal), id);
+      store.commitRepositoryCaptureActivation({ ...snapshot, capture: {
+        context: {}, evidence: {}, fingerprint: "fp", repositoryFingerprint: "repo", readiness: null,
+      } });
+      if (boundary === "before rename") {
+        const reserve = RepositoryOwnership.prototype.reserveRemoval;
+        RepositoryOwnership.prototype.reserveRemoval = function(...args) {
+          reserve.apply(this, args);
+          process.exit(73);
+        };
+      } else if (boundary === "with the original in the private detach slot") {
+        const io = nativePlanFiles();
+        const addon = createRequire(import.meta.url).cache[addonPath];
+        const override = { renamePlanEntry(parent, from, ...args) {
+          io.renamePlanEntry(parent, from, ...args);
+          if (from === snapshot.digest) process.exit(73);
+        } };
+        addon.exports = Object.create(io, Object.getOwnPropertyDescriptors(override));
+      } else {
+        const detach = DetachedDigestDirectory.detach;
+        DetachedDigestDirectory.detach = function(...args) {
+          detach.apply(this, args);
+          process.exit(73);
+        };
+      }
+      await service.release(id);
+      await service.reconcile();
+    `, f.root, f.checkout, submission, boundary, nativeAddon]);
+    assert.equal(stopped.status, 73, String(stopped.stderr));
+    const ticket = f.db.prepare(`SELECT * FROM workflow_repository_digest_removals WHERE digest=(
+      SELECT digest FROM workflow_repository_snapshot_claims WHERE submission_id=?)`).get(submission)!;
+    assert.equal(ticket.detached, 0);
+    const bytes = Number(ticket.byte_count);
+    assert.ok(bytes > 0);
+    assert.equal(f.service.status().bytes, baseline + bytes);
+    const root = realpathSync(join(f.root, "digests"));
+    const source = join(root, String(ticket.digest));
+    const retired = join(root, `.removing-${ticket.id}`);
+    assert.equal(existsSync(source), boundary === "before rename");
+    assert.equal(existsSync(retired), boundary === "after rename");
+    if (boundary === "with the original in the private detach slot") {
+      assert.ok(ticket.transit_guard);
+      inspectRemovalSlots(join(f.root, "detaching"), slots => {
+        const fd = nativePlanFiles().openPlanEntry(slots, String(ticket.id), constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        try {
+          const identity = fstatSync(fd, { bigint: true });
+          assert.equal(String(identity.ino), ticket.inode);
+          assert.equal(String(identity.dev), ticket.device);
+          assert.ok(nativePlanFiles().readPlanDirectory(fd).includes("manifest.json"));
+        } finally { closeSync(fd); }
+      });
+    } else {
+      const identity = lstatSync(boundary === "after rename" ? retired : source, { bigint: true });
+      assert.equal(String(identity.ino), ticket.inode);
+      assert.equal(String(identity.dev), ticket.device);
+    }
+
+    const fs = (await import("node:fs/promises")).default;
+    const { syncBuiltinESMExports } = await import("node:module");
+    const open = fs.open;
+    const resume = deferred();
+    t.signal.addEventListener("abort", resume.resolve, { once: true });
+    let awaitingFinalSync = false;
+    t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
+      const handle = await open(...args);
+      const sync = handle.sync.bind(handle);
+      if (String(args[0]) === root) t.mock.method(handle, "sync", async () => {
+        if (f.db.prepare("SELECT directory_removed FROM workflow_repository_digest_removals WHERE id=?").get(ticket.id!)?.directory_removed) {
+          awaitingFinalSync = true;
+          await resume.promise;
+        }
+        await sync();
+      });
+      return handle;
+    });
+    syncBuiltinESMExports();
+    try {
+      const recovery = f.service.reconcile();
+      await t.waitFor(() => assert.ok(awaitingFinalSync));
+      assert.equal(existsSync(source), false);
+      assert.equal(f.db.prepare("SELECT detached FROM workflow_repository_digest_removals WHERE id=?").get(ticket.id!)?.detached, 1);
+      assert.equal(f.service.status().bytes, baseline + bytes);
+      const replacement = await f.service.promote(await f.prepare(), f.submission());
+      f.activate(replacement);
+      assert.equal(replacement.digest, ticket.digest);
+      assert.equal(f.service.status().bytes, baseline + 2 * bytes);
+      resume.resolve();
+      assert.deepEqual(await recovery, { deleted: 1, orphans: 0 });
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+      assert.equal(f.db.prepare("SELECT 1 FROM workflow_repository_digest_removals WHERE digest=?").get(replacement.digest), undefined);
+      assert.equal(f.service.status().bytes, baseline + bytes);
+      assert.deepEqual(readdirSync(root), [replacement.digest]);
+      assert.ok(await f.service.verify(replacement, signal));
+      await f.service.release(replacement.submissionId);
+      await f.service.reconcile();
+    } finally {
+      resume.resolve();
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+}
+
+test("a regular-file substitution at the unlink boundary cannot replace a protected snapshot leaf", async t => {
+  const f = fixture(t);
+  const baseline = f.service.status().bytes;
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const guard = join(f.root, "removals");
+  const source = join(f.root, "replacement");
+  writeFileSync(source, "other workflow evidence");
+  const replacement = lstatSync(source, { bigint: true });
+  let publicLeaf = "";
+  const io = nativePlanFiles();
+  let protectedListing = false;
+  interceptRemovalIO(t, {
+    async readRemovalFiles(fd) {
+      const files = await io.readRemovalFiles(fd);
+      const ticket = f.db.prepare("SELECT id, inode FROM workflow_repository_digest_removals WHERE digest=? AND detached=1").get(snapshot.digest);
+      if (ticket && files.some(file => file.name === "manifest.json")) {
+        assert.equal(String(fstatSync(fd, { bigint: true }).ino), ticket.inode);
+        assert.equal(lstatSync(guard).mode & 0o111, 0);
+        assert.equal(existsSync(join(f.root, "digests", `.removing-${ticket.id}`)), false);
+        protectedListing = true;
+      }
+      return files;
+    },
+    async unlinkEntryAt(parent, name, expectedDirectory) {
+      if (typeof expectedDirectory === "string" && name.endsWith(".file.manifest.json")) {
+        const ticket = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest)!;
+        assert.ok(protectedListing);
+        const held = fstatSync(parent, { bigint: true });
+        assert.equal(String(held.dev), ticket.device);
+        assert.notEqual(String(held.ino), ticket.inode);
+        assert.ok(ticket.transit_guard);
+        assert.equal(lstatSync(guard).mode & 0o111, 0);
+        if (process.getuid?.() !== 0) {
+          assert.throws(() => renameSync(source, join(guard, "entries", name)), { code: "EACCES" });
+        }
+        const retired = join(f.root, "digests", `.removing-${ticket.id}`);
+        publicLeaf = join(retired, "manifest.json");
+        assert.throws(() => renameSync(source, publicLeaf), { code: "ENOENT" });
+        // Reuse the public path and replace its leaf just before the real unlink.
+        mkdirSync(retired);
+        writeFileSync(publicLeaf, "prior contents");
+        renameSync(source, publicLeaf);
+      }
+      return io.unlinkEntryAt(parent, name, expectedDirectory);
+    },
+  });
+  await f.service.release(snapshot.submissionId);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(lstatSync(publicLeaf, { bigint: true }).ino, replacement.ino);
+  assert.equal(readFileSync(publicLeaf, "utf8"), "other workflow evidence");
+  assert.equal(f.service.status().bytes, baseline);
+});
+
+for (const boundary of ["leaf staging", "leaf unlink"] as const) {
+  test(`a replacement through a pre-staging directory descriptor survives ${boundary} and retry`, async t => {
+    const f = fixture(t);
+    const baseline = f.service.status().bytes;
+    const snapshot = await f.service.promote(await f.prepare(), f.submission());
+    const charged = f.service.status().bytes;
+    const name = "manifest.json";
+    const published = join(f.root, "digests", snapshot.digest);
+    const original = readFileSync(join(published, name));
+    writeFileSync(join(f.root, "other-evidence"), original);
+    const replacement = lstatSync(join(f.root, "other-evidence"), { bigint: true }).ino;
+    const originalInode = lstatSync(join(published, name), { bigint: true }).ino;
+    assert.notEqual(replacement, originalInode);
+    const held = openSync(published, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    const fixtureRoot = openSync(f.root, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    t.after(() => { closeSync(held); closeSync(fixtureRoot); });
+    const io = nativePlanFiles();
+    let swapped = false;
+    const restore = interceptRemovalIO(t, {
+      async stageRemovalFile(source, file, parent, slot, identity) {
+        if (boundary === "leaf staging" && file === name && !swapped) {
+          assert.equal(fstatSync(source, { bigint: true }).ino, fstatSync(held, { bigint: true }).ino);
+          io.renamePlanEntry(held, name, "original", false, fixtureRoot);
+          io.renamePlanEntry(fixtureRoot, "other-evidence", name, false, held);
+          swapped = true;
+        }
+        return io.stageRemovalFile(source, file, parent, slot, identity);
+      },
+      async unlinkEntryAt(parent, slot, expected) {
+        if (boundary === "leaf unlink" && slot.endsWith(".file." + name) && !swapped) {
+          // The original leaf is in the private slot. Reuse its old name through
+          // the descriptor obtained while the published snapshot still existed.
+          assert.notEqual(fstatSync(parent, { bigint: true }).ino, fstatSync(held, { bigint: true }).ino);
+          io.renamePlanEntry(fixtureRoot, "other-evidence", name, false, held);
+          swapped = true;
+        }
+        return io.unlinkEntryAt(parent, slot, expected);
+      },
+    });
+    await f.service.release(snapshot.submissionId);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.ok(swapped);
+    restore();
+    const verifyReplacement = () => {
+      const file = io.openPlanEntry(held, name, constants.O_RDONLY);
+      try {
+        assert.equal(fstatSync(file, { bigint: true }).ino, replacement);
+        assert.deepEqual(readFileSync(file), original);
+      } finally { closeSync(file); }
+      const ticket = f.db.prepare("SELECT cleanup_error,byte_count FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest)!;
+      assert.equal(ticket.cleanup_error, "deletion_failed");
+      assert.equal(ticket.byte_count, charged - baseline);
+      assert.equal(f.service.status().bytes, charged);
+    };
+    verifyReplacement();
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    verifyReplacement();
+    io.renamePlanEntry(held, name, "other-evidence", false, fixtureRoot);
+    if (boundary === "leaf staging") io.renamePlanEntry(fixtureRoot, "original", name, false, held);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.equal(f.service.status().bytes, baseline);
+    assert.equal(lstatSync(join(f.root, "other-evidence"), { bigint: true }).ino, replacement);
+  });
+}
+
+for (const checkpoint of ["stageRemovalFile", "unlinkEntryAt"] as const) {
+  test(`restart after the first private leaf ${checkpoint === "stageRemovalFile" ? "move" : "unlink"} resumes the recorded inventory once`, async t => {
+    const f = fixture(t);
+    const baseline = f.service.status().bytes;
+    f.write("file", "multiple snapshot entries");
+    const snapshot = await f.service.promote(await f.prepare(), f.submission());
+    const charged = f.service.status().bytes;
+    const { spawnSync } = await import("node:child_process");
+    const stopped = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { createRequire } from "node:module";
+      import { nativePlanFiles } from "./src/server/plans/native.ts";
+      import { WorkflowStore } from "./src/server/workflows/store.ts";
+      import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+      const [root, submission, addon, operation] = process.argv.slice(1);
+      const io = nativePlanFiles();
+      const override = { async [operation](...args) {
+        await io[operation](...args);
+        process.exit(79);
+      } };
+      createRequire(import.meta.url).cache[addon].exports = Object.create(io, Object.getOwnPropertyDescriptors(override));
+      const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+      await service.release(submission);
+      await service.reconcile();
+    `, f.root, snapshot.submissionId, nativeAddon, checkpoint]);
+    assert.equal(stopped.status, 79, String(stopped.stderr));
+    const inventory = () => f.db.prepare(`SELECT r.id,r.byte_count,f.phase,json_array_length(f.inventory_json) AS count
+      FROM workflow_repository_digest_removals r JOIN workflow_repository_removal_files f ON f.removal_id=r.id WHERE r.digest=?`).get(snapshot.digest);
+    const record = inventory()!;
+    assert.equal(record.phase, checkpoint === "stageRemovalFile" ? "moving" : "staged");
+    assert.equal(record.byte_count, charged - baseline);
+    assert.equal(f.service.status().bytes, charged);
+    assert.ok(Number(record.count) > 1);
+    inspectRemovalSlots(join(f.root, "removals"), entries => {
+      const privateFiles = nativePlanFiles().readPlanDirectory(entries).filter(name => name.startsWith(record.id + ".file."));
+      assert.equal(privateFiles.length, checkpoint === "stageRemovalFile" ? 1 : Number(record.count) - 1);
+    });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(inventory(), undefined);
+    assert.deepEqual(readdirSync(join(f.root, "removals", "entries")), []);
+    assert.equal(f.service.status().bytes, baseline);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.equal(f.service.status().bytes, baseline);
+  });
+}
+
+test("displacement before first inspection preserves the published charge through retry, restart and same-digest recapture", async t => {
+  const f = fixture(t);
+  f.write("tracked", "displaced before inspection");
+  const baseline = f.service.status().bytes;
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const charge = f.service.status().bytes - baseline;
+  assert.ok(charge > 0);
+  const namespace = join(f.root, "digests");
+  const source = join(namespace, snapshot.digest);
+  const original = lstatSync(source, { bigint: true });
+  const displaced = join(f.root, "displaced");
+  const manifest = readFileSync(join(source, "manifest.json"));
+  renameSync(source, displaced);
+  await f.service.release(snapshot.submissionId);
+  const ticket = () => f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.equal((await f.service.reconcile()).deleted, 0);
+    const row = ticket()!;
+    assert.equal(row.cleanup_error, "deletion_failed");
+    assert.equal(row.directory_removed, 0);
+    assert.equal(row.device, String(original.dev));
+    assert.equal(row.inode, String(original.ino));
+    assert.equal(row.byte_count, charge);
+    assert.equal(f.service.status().bytes, baseline + charge);
+  }
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), process.argv[1]);
+    assert.equal((await service.reconcile()).deleted, 0);
+    assert.equal(service.status().bytes, Number(process.argv[2]));
+  `, f.root, String(baseline + charge)]);
+  assert.deepEqual(readFileSync(join(displaced, "manifest.json")), manifest);
+  const replacement = await f.service.promote(await f.prepare(), f.submission());
+  assert.equal(replacement.digest, snapshot.digest);
+  assert.ok(f.activate(replacement));
+  assert.equal(ticket()!.superseded, 1);
+  assert.equal(f.service.status().bytes, baseline + 2 * charge);
+  const replacementInode = lstatSync(source, { bigint: true }).ino;
+  assert.notEqual(replacementInode, original.ino);
+  // Restore the original to its own retirement name while the new generation is active.
+  renameSync(displaced, join(namespace, ".removing-" + ticket()!.id));
+  assert.equal((await f.service.reconcile()).deleted, 1);
+  assert.equal(ticket(), undefined);
+  assert.equal(f.service.status().bytes, baseline + charge);
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  assert.equal(lstatSync(source, { bigint: true }).ino, replacementInode);
+  assert.ok(await f.service.verify(replacement, signal));
+  await f.service.release(replacement.submissionId);
+  await f.service.reconcile();
+  assert.equal(f.service.status().bytes, baseline);
+});
+
+for (const occupant of ["vacant", "verified copy"] as const) {
+  test(`same-digest republication with a surviving shared claim keeps the displaced generation charged (${occupant})`, async t => {
+    const f = fixture(t);
+    const base = f.service.status().bytes;
+    const first = await f.service.promote(await f.prepare(), f.submission());
+    const shared = await f.service.promote(await f.prepare(), f.submission());
+    assert.ok(f.activate(first));
+    assert.ok(f.activate(shared));
+    const bytes = f.service.status().bytes - base;
+    assert.ok(bytes > 0);
+    const published = join(f.root, "digests", first.digest);
+    const displaced = join(f.root, "displaced-with-reader");
+    const original = lstatSync(published, { bigint: true });
+    renameSync(published, displaced);
+    if (occupant === "verified copy") {
+      cpSync(displaced, published, { recursive: true });
+      assert.notEqual(lstatSync(published, { bigint: true }).ino, original.ino);
+      assert.ok(await f.service.verify(shared, signal));
+    }
+    await f.service.release(first.submissionId);
+    const replacement = await f.service.promote(await f.prepare(), f.submission());
+    assert.ok(f.activate(replacement));
+    assert.equal(f.service.activeSnapshot(shared.submissionId)?.digest, replacement.digest);
+    assert.ok(await f.service.verify(shared, signal));
+    assert.equal(f.service.status().bytes, base + 2 * bytes);
+    const old = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=? AND superseded=1").get(first.digest)!;
+    assert.equal(old.device, String(original.dev));
+    assert.equal(old.inode, String(original.ino));
+    assert.equal(old.byte_count, bytes);
+    const duplicate = await f.service.promote(await f.prepare(), f.submission());
+    assert.equal(f.service.status().bytes, base + 2 * bytes);
+    await f.service.release(duplicate.submissionId);
+    await f.service.release(replacement.submissionId);
+    assert.equal((await f.service.reconcile()).deleted, 0);
+    assert.ok(await f.service.verify(shared, signal));
+    await f.service.release(shared.submissionId);
+    await f.service.reconcile();
+    assert.equal(existsSync(published), false);
+    assert.equal(f.service.status().bytes, base + bytes);
+    assert.equal(lstatSync(displaced, { bigint: true }).ino, original.ino);
+    renameSync(displaced, join(dirname(published), ".removing-" + old.id));
+    assert.equal((await f.service.reconcile()).deleted, 1);
+    assert.equal((await f.service.reconcile()).deleted, 0);
+    assert.equal(f.service.status().bytes, base);
+  });
+}
+
+test("recapture before inspection keeps a missing legacy publication charged without an inode or removal receipt", async t => {
+  const f = fixture(t);
+  const baseline = f.service.status().bytes;
+  const first = await f.service.promote(await f.prepare(), f.submission());
+  const charge = f.service.status().bytes - baseline;
+  const candidate = await f.prepare();
+  // Earlier publications have manifest hashes but no published directory identity.
+  f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=NULL,published_inode=NULL WHERE digest=?").run(first.digest);
+  const source = join(f.root, "digests", first.digest);
+  const manifest = readFileSync(join(source, "manifest.json"));
+  const displaced = join(f.root, "displaced");
+  renameSync(source, displaced);
+  const schedule = t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  await f.service.release(first.submissionId);
+  assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE digest=?").get(first.digest), undefined);
+  const replacement = await f.service.promote(candidate, f.submission());
+  schedule.mock.restore();
+  assert.equal(replacement.digest, first.digest);
+  assert.ok(f.activate(replacement));
+  assert.ok(await f.service.verify(replacement, signal));
+  assert.equal(f.service.status().bytes, baseline + 2 * charge);
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  await f.service.release(replacement.submissionId);
+  assert.equal((await f.service.reconcile()).deleted, 1);
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  const retained = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(first.digest)!;
+  assert.equal(retained.inode, null);
+  assert.equal(retained.directory_removed, 0);
+  assert.equal(retained.cleanup_error, "deletion_failed");
+  assert.equal(retained.byte_count, charge);
+  assert.equal(f.service.status().bytes, baseline + charge);
+  assert.deepEqual(readFileSync(join(displaced, "manifest.json")), manifest);
+});
+
+test("unrelated bytes under a manifest object name stay intact and charged", async t => {
+  const f = fixture(t);
+  f.write("file", "owned bytes");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const root = join(f.root, "digests", snapshot.digest);
+  const name = f.git("hash-object", "file");
+  const charged = f.service.status().bytes;
+  renameSync(join(root, name), join(f.root, "original"));
+  writeFileSync(join(root, name), "other evidence", { flag: "wx", mode: 0o400 });
+  await f.service.release(snapshot.submissionId);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest), undefined);
+  assert.equal(f.service.artifacts().find(a => a.digest === snapshot.digest)?.cleanupError, "deletion_failed");
+  assert.equal(f.service.status().bytes, charged);
+  assert.equal(readFileSync(join(root, name), "utf8"), "other evidence");
+  const incoming = f.submission();
+  const candidate = await f.prepare();
+  await assert.rejects(f.service.promote(candidate, incoming), { code: "artifact_unavailable" });
+  await f.service.discard(candidate);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(f.service.activeSnapshot(incoming), null);
+  assert.equal(readFileSync(join(root, name), "utf8"), "other evidence");
+  assert.equal(f.service.status().bytes, charged);
+  renameSync(join(root, name), join(f.root, "preserved"));
+  renameSync(join(f.root, "original"), join(root, name));
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(readFileSync(join(f.root, "preserved"), "utf8"), "other evidence");
+});
+
+for (const legacy of [false, true]) {
+  test(`a foreign regular file with a valid object ID survives cleanup of a ${legacy ? "legacy" : "current"} snapshot`, async t => {
+    const f = fixture(t);
+    const baseline = f.service.status().bytes;
+    const snapshot = await f.service.promote(await f.prepare(), f.submission());
+    const charged = f.service.status().bytes;
+    const root = join(f.root, "digests", snapshot.digest);
+    const manifest = readFileSync(join(root, "manifest.json"));
+    const bytes = Buffer.from("blob 5\0other");
+    const name = createHash("sha1").update(bytes).digest("hex");
+    assert.ok(!manifestSchema.parse(JSON.parse(manifest.toString())).objects.some(o => o.id === name));
+    writeFileSync(join(root, name), bytes, { flag: "wx", mode: 0o400 });
+    const list = () => f.db.prepare("SELECT 1 FROM workflow_repository_manifest_objects WHERE digest=?").get(snapshot.digest);
+    assert.ok(list());
+    if (legacy) f.db.prepare("DELETE FROM workflow_repository_manifest_objects WHERE digest=?").run(snapshot.digest);
+    await f.service.release(snapshot.submissionId);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest), undefined);
+    assert.equal(f.service.artifacts().find(a => a.digest === snapshot.digest)?.cleanupError, "deletion_failed");
+    assert.deepEqual(readFileSync(join(root, name)), bytes);
+    assert.deepEqual(readFileSync(join(root, "manifest.json")), manifest);
+    assert.equal(f.service.status().bytes, charged);
+    renameSync(join(root, name), join(f.root, "preserved"));
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(list(), undefined);
+    assert.equal(f.service.status().bytes, baseline);
+    assert.deepEqual(readFileSync(join(f.root, "preserved")), bytes);
+  });
+}
+
+for (const timing of ["before detach", "after detach"] as const) {
+  test(`asynchronous digest cleanup preserves foreign and valid entries and accounting ${timing}`, async t => {
+    const f = fixture(t);
+    const snapshot = await f.service.promote(await f.prepare(), f.submission());
+    const bytes = f.service.status().bytes;
+    const path = join(f.root, "digests", snapshot.digest);
+    const manifest = readFileSync(join(path, "manifest.json"));
+    const name = timing === "before detach" ? "unexpected.txt" : "f".repeat(40);
+    if (timing === "before detach") writeFileSync(join(path, name), "unowned");
+    else {
+      const finalize = DetachedDigestDirectory.finalize;
+      t.mock.method(DetachedDigestDirectory, "finalize", (...args: Parameters<typeof finalize>) => {
+        const retired = join(f.root, "digests", `.removing-${args[2].id}`);
+        symlinkSync("manifest.json", join(retired, name));
+        return finalize.call(DetachedDigestDirectory, ...args);
+      });
+    }
+    await f.service.release(snapshot.submissionId);
+    await t.waitFor(() => assert.equal(f.service.artifacts().find(a => a.digest === snapshot.digest)?.cleanupError, "deletion_failed"));
+    assert.equal(f.service.artifacts().find(a => a.digest === snapshot.digest)?.state, "cleanup_pending");
+    assert.equal(f.service.status().bytes, bytes);
+    if (timing === "before detach") {
+      assert.deepEqual(readFileSync(join(path, "manifest.json")), manifest);
+      assert.equal(readFileSync(join(path, name), "utf8"), "unowned");
+      rmSync(join(path, name));
+    } else {
+      t.mock.restoreAll();
+      const ticket = f.db.prepare("SELECT id, transit_guard FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest)!;
+      assert.ok(ticket.transit_guard);
+      const guard = join(f.root, "removals");
+      assert.equal(lstatSync(guard).mode & 0o111, 0);
+      inspectRemovalSlots(guard, slots => {
+        const io = nativePlanFiles();
+        const staged = io.openPlanEntry(slots, String(ticket.id), constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        try {
+          const file = io.openPlanEntry(staged, "manifest.json", constants.O_RDONLY | constants.O_NOFOLLOW);
+          try { assert.deepEqual(readFileSync(file), manifest); } finally { closeSync(file); }
+          assert.throws(() => io.openPlanEntry(staged, name, constants.O_RDONLY | constants.O_NOFOLLOW), { code: "ELOOP" });
+          io.unlinkPlanEntry(staged, name, false);
+        } finally { closeSync(staged); }
+      });
+    }
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  });
+}
+
+test("a displaced detached directory stays charged across retry and restart until its inode returns", async t => {
+  const f = fixture(t);
+  const before = f.service.status().bytes;
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const charged = f.service.status().bytes;
+  assert.ok(charged > before);
+  const moved = join(f.root, "displaced");
+  let retired = "";
+  const staging = t.mock.method(DetachedDigestDirectory, "finalize", async (...args: Parameters<typeof DetachedDigestDirectory.finalize>) => {
+    retired = join(f.root, "digests", `.removing-${args[2].id}`);
+    renameSync(retired, moved);
+    throw Object.assign(new Error("staging interrupted"), { code: "EIO" });
+  });
+  await f.service.release(snapshot.submissionId);
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  staging.mock.restore();
+  const manifest = readFileSync(join(moved, "manifest.json"));
+  assert.equal(existsSync(retired), false);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    await WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), process.argv[1]).reconcile();
+  `, f.root]);
+  const ticket = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest)!;
+  assert.equal(ticket.directory_removed, 0);
+  assert.equal(ticket.cleanup_error, "deletion_failed");
+  assert.equal(ticket.byte_count, charged - before);
+  assert.equal(f.service.status().bytes, charged);
+  assert.deepEqual(readFileSync(join(moved, "manifest.json")), manifest);
+  renameSync(moved, retired);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(f.service.status().bytes, before);
+});
+
+test("restart with the original in the final removal slot before either rename parent sync releases its charge once", async t => {
+  const f = fixture(t);
+  const baseline = f.service.status().bytes;
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const charged = f.service.status().bytes;
+  const original = lstatSync(join(f.root, "digests", snapshot.digest), { bigint: true });
+  const { spawnSync } = await import("node:child_process");
+  const stopped = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { createRequire } from "node:module";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    import { nativePlanFiles } from "./src/server/plans/native.ts";
+    const [root, submission, addonPath] = process.argv.slice(1);
+    const io = nativePlanFiles();
+    const override = { renamePlanEntry(parent, from, ...args) {
+      io.renamePlanEntry(parent, from, ...args);
+      if (from.startsWith(".removing-")) process.exit(78);
+    } };
+    createRequire(import.meta.url).cache[addonPath].exports = Object.create(io, Object.getOwnPropertyDescriptors(override));
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+    await service.release(submission);
+    await service.reconcile();
+  `, f.root, snapshot.submissionId, nativeAddon]);
+  assert.equal(stopped.status, 78, String(stopped.stderr));
+  const readTicket = () => f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest);
+  const ticket = readTicket()!;
+  assert.equal(ticket.detached, 1);
+  assert.ok(ticket.transit_guard);
+  assert.equal(ticket.directory_removed, 0);
+  assert.equal(ticket.receipt_inode, null);
+  assert.ok(charged > baseline);
+  assert.equal(ticket.byte_count, charged - baseline);
+  assert.equal(f.service.status().bytes, charged);
+  assert.equal(existsSync(join(f.root, "digests", `.removing-${ticket.id}`)), false);
+  const guard = join(f.root, "removals");
+  inspectRemovalSlots(guard, entries => {
+    const io = nativePlanFiles();
+    assert.deepEqual(io.readPlanDirectory(entries), [ticket.id]);
+    const fd = io.openPlanEntry(entries, String(ticket.id), constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      const staged = fstatSync(fd, { bigint: true });
+      assert.equal(staged.dev, original.dev);
+      assert.equal(staged.ino, original.ino);
+      assert.equal(String(staged.dev), ticket.device);
+      assert.equal(String(staged.ino), ticket.inode);
+    } finally { closeSync(fd); }
+  });
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), process.argv[1]);
+    const baseline = Number(process.argv[2]);
+    assert.deepEqual(await service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(service.status().bytes, baseline);
+    assert.deepEqual(await service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.equal(service.status().bytes, baseline);
+  `, f.root, String(baseline)]);
+  assert.equal(readTicket(), undefined);
+  assert.deepEqual(readdirSync(join(guard, "entries")), []);
+  assert.equal(f.service.status().bytes, baseline);
+});
+
+for (const boundary of ["after receipt creation before recording its inode",
+  "after recording the receipt inode before replacing the staged directory", "after replacement before SQLite confirmation"] as const) {
+  test(`restart ${boundary} recognizes the removal receipt and releases the charge once`, async t => {
+    const f = fixture(t);
+    const baseline = f.service.status().bytes;
+    const snapshot = await f.service.promote(await f.prepare(), f.submission());
+    const charged = f.service.status().bytes;
+    const replaced = boundary.startsWith("after replacement");
+    const recordedBeforeReplace = boundary.startsWith("after recording");
+    const { spawnSync } = await import("node:child_process");
+    const stopped = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { WorkflowStore } from "./src/server/workflows/store.ts";
+      import { RepositoryOwnership } from "./src/server/workflows/repository-artifact/ownership.ts";
+      import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+      const stopAt = process.argv[3];
+      if (stopAt === "recorded") {
+        const record = RepositoryOwnership.prototype.recordRemovalReceipt;
+        RepositoryOwnership.prototype.recordRemovalReceipt = function(...args) {
+          record.apply(this, args);
+          process.exit(74);
+        };
+      } else RepositoryOwnership.prototype[stopAt] = () => process.exit(74);
+      const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), process.argv[1]);
+      await service.release(process.argv[2]);
+      await service.reconcile();
+    `, f.root, snapshot.submissionId, recordedBeforeReplace ? "recorded" : replaced ? "confirmDirectoryRemoved" : "recordRemovalReceipt"]);
+    assert.equal(stopped.status, 74, String(stopped.stderr));
+    const ticket = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest)!;
+    assert.equal(ticket.directory_removed, 0);
+    assert.equal(ticket.detached, 1);
+    assert.ok(charged > baseline);
+    assert.equal(Number(ticket.byte_count), charged - baseline);
+    assert.equal(f.service.status().bytes, charged);
+    const guardPath = join(f.root, "removals");
+    assert.equal(lstatSync(guardPath).mode & 0o111, 0);
+    if (!replaced) {
+      const io = nativePlanFiles();
+      const flags = constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW;
+      inspectRemovalSlots(guardPath, slots => {
+        const names = [String(ticket.id), ticket.id + ".receipt"];
+        assert.deepEqual(io.readPlanDirectory(slots).sort(), names);
+        const inodes = names.map(name => {
+          const fd = io.openPlanEntry(slots, name, flags);
+          try { return String(fstatSync(fd, { bigint: true }).ino); }
+          finally { closeSync(fd); }
+        });
+        assert.equal(inodes[0], ticket.inode);
+        assert.notEqual(inodes[1], ticket.inode);
+        assert.equal(ticket.receipt_inode, recordedBeforeReplace ? inodes[1] : null);
+      });
+    } else {
+      assert.ok(ticket.receipt_inode);
+      assert.notEqual(ticket.receipt_inode, ticket.inode);
+    }
+    // The exposed name can be reused even while the protected receipt awaits replay.
+    const replacement = join(f.root, "digests", `.removing-${ticket.id}`);
+    mkdirSync(replacement);
+    const stat = lstatSync(replacement, { bigint: true });
+    execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import assert from "node:assert/strict";
+      import { WorkflowStore } from "./src/server/workflows/store.ts";
+      import { RepositoryOwnership } from "./src/server/workflows/repository-artifact/ownership.ts";
+      import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+      const expected = process.argv[3];
+      let reused;
+      if (expected) {
+        const record = RepositoryOwnership.prototype.recordRemovalReceipt;
+        RepositoryOwnership.prototype.recordRemovalReceipt = function(id, inode) {
+          reused = inode;
+          return record.call(this, id, inode);
+        };
+      }
+      const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), process.argv[1]);
+      assert.equal((await service.reconcile()).deleted, 1);
+      if (expected) assert.equal(reused, expected);
+      assert.equal(service.status().bytes, Number(process.argv[2]));
+      assert.equal((await service.reconcile()).deleted, 0);
+      assert.equal(service.status().bytes, Number(process.argv[2]));
+    `, f.root, String(baseline), recordedBeforeReplace ? String(ticket.receipt_inode) : ""]);
+    assert.equal(f.service.status().bytes, baseline);
+    assert.equal(f.db.prepare("SELECT 1 FROM workflow_repository_digest_removals WHERE id=?").get(ticket.id!), undefined);
+    assert.deepEqual(readdirSync(join(guardPath, "entries")), []);
+    assert.equal(lstatSync(replacement, { bigint: true }).ino, stat.ino);
+  });
+}
+
+test("legacy staged inventory preserves a matching-inode object with the wrong hash and keeps the full charge", async t => {
+  const f = fixture(t);
+  const baseline = f.service.status().bytes;
+  f.write("tracked", "authentic object");
+  const objectName = f.git("hash-object", "tracked");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const charged = f.service.status().bytes;
+  const io = nativePlanFiles();
+  // Stop before the first private unlink with the complete inventory durably staged.
+  const restore = interceptRemovalIO(t, { async unlinkEntryAt() { throw new Error("pause before unlink"); } });
+  await f.service.release(snapshot.submissionId);
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  restore();
+  const record = () => f.db.prepare(`SELECT r.*,f.phase,f.inventory_json,f.verified FROM workflow_repository_digest_removals r
+    JOIN workflow_repository_removal_files f ON r.id=f.removal_id WHERE r.digest=?`).get(snapshot.digest);
+  const staged = record()!;
+  assert.equal(staged.phase, "staged");
+  const files = JSON.parse(String(staged.inventory_json)) as { name: string; identity: string }[];
+  const object = files.find(file => file.name === objectName)!;
+  const guard = join(f.root, "removals");
+  const slot = staged.id + ".file." + objectName;
+  const foreign = Buffer.from("unrelated staged evidence");
+  writeFileSync(join(f.root, "foreign"), foreign, { flag: "wx" });
+  const root = openSync(f.root, constants.O_DIRECTORY);
+  t.after(() => closeSync(root));
+  inspectRemovalSlots(guard, slots => {
+    io.renamePlanEntry(slots, slot, "authentic", false, root);
+    io.renamePlanEntry(root, "foreign", slot, false, slots);
+    const fd = io.openPlanEntry(slots, slot, constants.O_RDONLY);
+    try { object.identity = io.heldRemovalFileIdentity(fd); } finally { closeSync(fd); }
+  });
+  // Earlier inventories authorized by filesystem identity alone.
+  f.db.prepare("UPDATE workflow_repository_removal_files SET verified=0,inventory_json=? WHERE removal_id=?")
+    .run(JSON.stringify(files), staged.id!);
+  f.db.prepare("DELETE FROM workflow_repository_manifest_objects WHERE digest=?").run(snapshot.digest);
+  f.db.prepare("UPDATE workflow_repository_digest_removals SET cleanup_error=NULL,cleanup_attempted_at=NULL WHERE id=?").run(staged.id!);
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  const retained = record()!;
+  assert.equal(retained.id, staged.id);
+  assert.equal(retained.cleanup_error, "deletion_failed");
+  assert.ok(retained.cleanup_attempted_at);
+  assert.equal(retained.byte_count, charged - baseline);
+  assert.equal(retained.directory_removed, 0);
+  assert.equal(retained.receipt_inode, null);
+  assert.equal(retained.phase, "staged");
+  assert.equal(retained.verified, 0);
+  assert.equal(f.service.status().bytes, charged);
+  inspectRemovalSlots(guard, slots => {
+    assert.equal(io.readPlanDirectory(slots).length, files.length + 1);
+    const fd = io.openPlanEntry(slots, slot, constants.O_RDONLY);
+    try {
+      assert.equal(io.heldRemovalFileIdentity(fd), object.identity);
+      assert.deepEqual(readFileSync(fd), foreign);
+    } finally { closeSync(fd); }
+    io.renamePlanEntry(slots, slot, "foreign", false, root);
+    io.renamePlanEntry(root, "authentic", slot, false, slots);
+  });
+  f.db.prepare("UPDATE workflow_repository_removal_files SET inventory_json=? WHERE removal_id=?")
+    .run(staged.inventory_json!, staged.id!);
+  assert.equal((await f.service.reconcile()).deleted, 1);
+  assert.equal(record(), undefined);
+  assert.equal(f.service.status().bytes, baseline);
+  assert.deepEqual(readFileSync(join(f.root, "foreign")), foreign);
+});
+
+for (const boundary of ["snapshot sync after moves", "private sync after moves", "private sync after unlinks"] as const) {
+  test(`a failed ${boundary} retains the inventory and full charge until one successful retry`, async t => {
+    const f = fixture(t);
+    const baseline = f.service.status().bytes;
+    f.write("tracked", "snapshot contents");
+    const snapshot = await f.service.promote(await f.prepare(), f.submission());
+    const charged = f.service.status().bytes;
+    const published = join(f.root, "digests", snapshot.digest);
+    const files = readdirSync(published).map(name => ({ name, bytes: readFileSync(join(published, name)) }));
+    assert.ok(files.length > 1);
+    const afterUnlinks = boundary.endsWith("unlinks");
+    const { spawnSync } = await import("node:child_process");
+    const worker = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import fs from "node:fs";
+      import { createRequire, syncBuiltinESMExports } from "node:module";
+      import { nativePlanFiles } from "./src/server/plans/native.ts";
+      const [root, submission, addon, boundary, count] = process.argv.slice(1);
+      const io = nativePlanFiles();
+      let target, moves = 0, unlinks = 0, failures = 0;
+      const override = {
+        async stageRemovalFile(source, name, parent, ...args) {
+          await io.stageRemovalFile(source, name, parent, ...args);
+          if (++moves === Number(count) && boundary.endsWith("moves"))
+            target = fs.fstatSync(boundary.startsWith("snapshot") ? source : parent, { bigint: true });
+        },
+        async unlinkEntryAt(parent, name, expected) {
+          await io.unlinkEntryAt(parent, name, expected);
+          if (typeof expected === "string" && ++unlinks === Number(count) && boundary.endsWith("unlinks"))
+            target = fs.fstatSync(parent, { bigint: true });
+        },
+      };
+      createRequire(import.meta.url).cache[addon].exports = Object.create(io, Object.getOwnPropertyDescriptors(override));
+      const sync = fs.fsync;
+      fs.fsync = (fd, callback) => {
+        const stat = fs.fstatSync(fd, { bigint: true });
+        if (!target || target.dev !== stat.dev || target.ino !== stat.ino) return sync(fd, callback);
+        failures++;
+        callback(Object.assign(new Error("file inventory sync failed"), { code: "EIO" }));
+      };
+      syncBuiltinESMExports();
+      const { WorkflowStore } = await import("./src/server/workflows/store.ts");
+      const { WorkflowRepositoryArtifactService } = await import("./src/server/workflows/repository-artifact/service.ts");
+      const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+      await service.release(submission);
+      const result = await service.reconcile();
+      process.exit(failures === 1 && result.deleted === 0 ? 0 : 1);
+    `, f.root, snapshot.submissionId, nativeAddon, boundary, String(files.length)]);
+    assert.equal(worker.status, 0, String(worker.stderr));
+    const readTicket = () => f.db.prepare(`SELECT r.*,f.phase FROM workflow_repository_digest_removals r
+      JOIN workflow_repository_removal_files f ON r.id=f.removal_id WHERE digest=?`).get(snapshot.digest);
+    const ticket = readTicket()!;
+    assert.equal(ticket.phase, afterUnlinks ? "staged" : "moving");
+    assert.equal(ticket.directory_removed, 0);
+    assert.equal(ticket.receipt_inode, null);
+    assert.equal(ticket.cleanup_error, "deletion_failed");
+    assert.equal(ticket.byte_count, charged - baseline);
+    assert.equal(f.service.status().bytes, charged);
+    const guard = join(f.root, "removals");
+    inspectRemovalSlots(guard, slots => {
+      const io = nativePlanFiles();
+      const names = afterUnlinks ? [] : files.map(f => ticket.id + ".file." + f.name);
+      assert.deepEqual(io.readPlanDirectory(slots).sort(), [String(ticket.id), ...names].sort());
+      const dir = io.openPlanEntry(slots, String(ticket.id), constants.O_DIRECTORY);
+      try { assert.deepEqual(io.readPlanDirectory(dir), []); } finally { closeSync(dir); }
+      if (!afterUnlinks) for (const file of files) {
+        const fd = io.openPlanEntry(slots, ticket.id + ".file." + file.name, constants.O_RDONLY);
+        try { assert.deepEqual(readFileSync(fd), file.bytes); } finally { closeSync(fd); }
+      }
+    });
+    if (boundary === "private sync after moves") {
+      // Older tickets have neither a verified inventory nor cached manifest hashes.
+      // At this boundary the authentic manifest survives only in its private file slot.
+      f.db.prepare("UPDATE workflow_repository_removal_files SET verified=0 WHERE removal_id=?").run(ticket.id!);
+      f.db.prepare("DELETE FROM workflow_repository_manifest_objects WHERE digest=?").run(snapshot.digest);
+    }
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(readTicket(), undefined);
+    assert.deepEqual(readdirSync(join(guard, "entries")), []);
+    assert.equal(f.service.status().bytes, baseline);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.equal(f.service.status().bytes, baseline);
+  });
+}
+
+for (const boundary of ["replacement", "unlink"] as const) {
+  test(`a failed private sync after receipt ${boundary} preserves the ticket and charge until one successful retry`, async t => {
+    const f = fixture(t);
+    const baseline = f.service.status().bytes;
+    const snapshot = await f.service.promote(await f.prepare(), f.submission());
+    const charged = f.service.status().bytes;
+    const { spawnSync } = await import("node:child_process");
+    const worker = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import fs from "node:fs";
+      import { createRequire, syncBuiltinESMExports } from "node:module";
+      import { nativePlanFiles } from "./src/server/plans/native.ts";
+      const [root, submission, addonPath, boundary] = process.argv.slice(1);
+      const io = nativePlanFiles();
+      let receiptParent, failures = 0;
+      const override = { async replaceEmptyDirectoryAt(parent, ...args) {
+        await io.replaceEmptyDirectoryAt(parent, ...args);
+        if (boundary === "replacement") receiptParent = fs.fstatSync(parent, { bigint: true });
+      }, async unlinkEntryAt(parent, name, expected) {
+        await io.unlinkEntryAt(parent, name, expected);
+        if (boundary === "unlink" && typeof expected === "number") receiptParent = fs.fstatSync(parent, { bigint: true });
+      } };
+      createRequire(import.meta.url).cache[addonPath].exports = Object.create(io, Object.getOwnPropertyDescriptors(override));
+      const sync = fs.fsync;
+      fs.fsync = (fd, callback) => {
+        const current = fs.fstatSync(fd, { bigint: true });
+        if (!receiptParent || current.dev !== receiptParent.dev || current.ino !== receiptParent.ino) return sync(fd, callback);
+        failures++;
+        callback(Object.assign(new Error("receipt sync failed"), { code: "EIO" }));
+      };
+      syncBuiltinESMExports();
+      const { WorkflowStore } = await import("./src/server/workflows/store.ts");
+      const { WorkflowRepositoryArtifactService } = await import("./src/server/workflows/repository-artifact/service.ts");
+      const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+      await service.release(submission);
+      const result = await service.reconcile();
+      process.exit(failures === 1 && result.deleted === 0 ? 0 : 1);
+    `, f.root, snapshot.submissionId, nativeAddon, boundary]);
+    assert.equal(worker.status, 0, String(worker.stderr));
+    const readTicket = () => f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest);
+    const ticket = readTicket()!;
+    assert.equal(ticket.directory_removed, boundary === "unlink" ? 1 : 0);
+    assert.equal(typeof ticket.receipt_inode, "string");
+    assert.equal(ticket.cleanup_error, "deletion_failed");
+    assert.ok(charged > baseline);
+    assert.equal(ticket.byte_count, charged - baseline);
+    assert.equal(f.service.status().bytes, charged);
+    const guard = join(f.root, "removals");
+    inspectRemovalSlots(guard, slots => {
+      const io = nativePlanFiles();
+      if (boundary === "unlink") {
+        assert.deepEqual(io.readPlanDirectory(slots), []);
+        return;
+      }
+      assert.deepEqual(io.readPlanDirectory(slots), [ticket.id]);
+      const fd = io.openPlanEntry(slots, String(ticket.id), constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try {
+        const receipt = fstatSync(fd, { bigint: true });
+        assert.equal(String(receipt.dev), ticket.device);
+        assert.equal(String(receipt.ino), ticket.receipt_inode);
+        assert.notEqual(String(receipt.ino), ticket.inode);
+      } finally { closeSync(fd); }
+    });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.deepEqual(readdirSync(join(guard, "entries")), []);
+    assert.equal(readTicket(), undefined);
+    assert.equal(f.service.status().bytes, baseline);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.equal(f.service.status().bytes, baseline);
+  });
+}
+
+test("a failed receipt unlink after confirmed removal keeps the receipt and charge until one successful retry", async t => {
+  const f = fixture(t);
+  const baseline = f.service.status().bytes;
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const charged = f.service.status().bytes;
+  assert.ok(charged > baseline);
+  const io = nativePlanFiles();
+  let failedInode: string | undefined;
+  let confirmedAtUnlink = false;
+  const restore = interceptRemovalIO(t, {
+    async unlinkEntryAt(parent, name, expectedDirectory) {
+      if (typeof expectedDirectory === "string") return io.unlinkEntryAt(parent, name, expectedDirectory);
+      const confirmed = f.db.prepare("SELECT directory_removed, receipt_inode FROM workflow_repository_digest_removals WHERE id=?").get(name)!;
+      failedInode = String(fstatSync(expectedDirectory, { bigint: true }).ino);
+      confirmedAtUnlink = confirmed.directory_removed === 1 && confirmed.receipt_inode === failedInode;
+      throw Object.assign(new Error("receipt busy"), { code: "EBUSY" });
+    },
+  });
+  await f.service.release(snapshot.submissionId);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  const ticket = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest)!;
+  const receipt = join(f.root, "removals", "entries", String(ticket.id));
+  assert.ok(confirmedAtUnlink);
+  assert.equal(ticket.directory_removed, 1);
+  assert.equal(ticket.cleanup_error, "deletion_failed");
+  assert.equal(ticket.byte_count, charged - baseline);
+  assert.equal(String(lstatSync(receipt, { bigint: true }).ino), failedInode);
+  assert.equal(ticket.receipt_inode, failedInode);
+  assert.notEqual(ticket.inode, failedInode);
+  assert.equal(f.service.status().bytes, charged);
+  restore();
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(existsSync(receipt), false);
+  assert.equal(f.db.prepare("SELECT 1 FROM workflow_repository_digest_removals WHERE id=?").get(ticket.id!), undefined);
+  assert.equal(f.service.status().bytes, baseline);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(f.service.status().bytes, baseline);
+});
+
+for (const destination of ["vacant", "occupied", "unreserved slot"] as const) {
+  test(`restart after final staging preserves displaced evidence with ${destination === "vacant" ? "a vacant retirement name" : destination === "occupied" ? "an occupied retirement name" : "an unreserved slot"}`, async t => {
+    const f = fixture(t);
+    const baseline = f.service.status().bytes;
+    const snapshot = await f.service.promote(await f.prepare(), f.submission());
+    const charged = f.service.status().bytes;
+    const namespace = join(f.root, "digests");
+    const originalInode = lstatSync(join(namespace, snapshot.digest), { bigint: true }).ino;
+    const original = join(f.root, "original");
+    const foreign = join(f.root, "other-evidence");
+    mkdirSync(foreign);
+    writeFileSync(join(foreign, "marker"), "keep");
+    const foreignInode = lstatSync(foreign, { bigint: true }).ino;
+
+    const { spawnSync } = await import("node:child_process");
+    const stopped = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { createRequire } from "node:module";
+      import { mkdirSync, renameSync } from "node:fs";
+      import { join } from "node:path";
+      import { WorkflowStore } from "./src/server/workflows/store.ts";
+      import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+      import { DetachedDigestDirectory } from "./src/server/workflows/repository-artifact/detached-directory.ts";
+      import { nativePlanFiles } from "./src/server/plans/native.ts";
+      const [root, submission, addonPath, destination] = process.argv.slice(1);
+      if (destination === "unreserved slot") {
+        DetachedDigestDirectory.finalize = (guard, source, ticket) => {
+          mkdirSync(join(guard, "entries"), { mode: 0o700 });
+          renameSync(join(root, "digests", ".removing-" + ticket.id), join(root, "original"));
+          renameSync(join(root, "other-evidence"), join(guard, "entries", ticket.id));
+          process.exit(76);
+        };
+      } else {
+        const io = nativePlanFiles();
+        const addon = createRequire(import.meta.url).cache[addonPath];
+        const override = { renamePlanEntry(parent, from, ...args) {
+          if (from.startsWith(".removing-")) {
+            const retired = join(root, "digests", from);
+            renameSync(retired, join(root, "original"));
+            renameSync(join(root, "other-evidence"), retired);
+            io.renamePlanEntry(parent, from, ...args);
+            process.exit(76);
+          }
+          io.renamePlanEntry(parent, from, ...args);
+        } };
+        addon.exports = Object.create(io, Object.getOwnPropertyDescriptors(override));
+      }
+      const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+      await service.release(submission);
+      await service.reconcile();
+    `, f.root, snapshot.submissionId, nativeAddon, destination]);
+    assert.equal(stopped.status, 76, String(stopped.stderr));
+    const readTicket = () => f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest);
+    const ticket = readTicket()!;
+    const retired = join(namespace, `.removing-${ticket.id}`);
+    const guard = join(f.root, "removals");
+    const assertStaged = () => inspectRemovalSlots(guard, slots => {
+      const fd = nativePlanFiles().openPlanEntry(slots, String(ticket.id), constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try { assert.equal(fstatSync(fd, { bigint: true }).ino, foreignInode); }
+      finally { closeSync(fd); }
+    });
+    assert.equal(ticket.detached, 1);
+    assert.equal(ticket.directory_removed, 0);
+    assert.equal(!!ticket.transit_guard, destination !== "unreserved slot");
+    assert.equal(ticket.byte_count, charged - baseline);
+    assert.equal(lstatSync(original, { bigint: true }).ino, originalInode);
+    assert.equal(existsSync(retired), false);
+    assertStaged();
+    const occupant = join(f.root, "occupant");
+    if (destination === "occupied") mkdirSync(retired);
+    const occupantInode = lstatSync(retired, { bigint: true, throwIfNoEntry: false })?.ino;
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.equal(f.service.status().bytes, charged);
+    assert.equal(readTicket()!.cleanup_error, "deletion_failed");
+    if (destination === "unreserved slot") {
+      assertStaged();
+      assert.equal(existsSync(retired), false);
+      // Clear the unrelated collision using its held parent, outside the worker.
+      inspectRemovalSlots(guard, slots => {
+        const root = openSync(f.root, constants.O_DIRECTORY);
+        try { nativePlanFiles().renamePlanEntry(slots, String(ticket.id), "other-evidence", false, root); }
+        finally { closeSync(root); }
+      });
+    } else {
+      if (destination === "occupied") {
+        assertStaged();
+        assert.equal(lstatSync(retired, { bigint: true }).ino, occupantInode);
+        renameSync(retired, occupant);
+        assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+      }
+      assert.equal(lstatSync(retired, { bigint: true }).ino, foreignInode);
+      renameSync(retired, foreign);
+    }
+    assert.equal(readFileSync(join(foreign, "marker"), "utf8"), "keep");
+    assert.equal(readTicket()!.transit_guard, null);
+    assert.equal(f.service.status().bytes, charged);
+    renameSync(original, retired);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(readTicket(), undefined);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.equal(f.service.status().bytes, baseline);
+    assert.equal(lstatSync(foreign, { bigint: true }).ino, foreignInode);
+    if (occupantInode) assert.equal(lstatSync(occupant, { bigint: true }).ino, occupantInode);
+  });
+}
+
+test("an empty substitution before the final move survives with its inode and retry charge", async t => {
+  const f = fixture(t);
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const manifest = readFileSync(join(f.root, "digests", snapshot.digest, "manifest.json"));
+  const charged = f.service.status().bytes;
+  const moved = join(f.root, "original");
+  let retired = "", replacement: bigint | undefined;
+  const finalize = DetachedDigestDirectory.finalize;
+  const substitute = t.mock.method(DetachedDigestDirectory, "finalize", async (...args: Parameters<typeof finalize>) => {
+    retired = join(f.root, "digests", `.removing-${args[2].id}`);
+    renameSync(retired, moved);
+    mkdirSync(retired);
+    replacement = lstatSync(retired, { bigint: true }).ino;
+    return finalize.call(DetachedDigestDirectory, ...args);
+  });
+  await f.service.release(snapshot.submissionId);
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  substitute.mock.restore();
+  assert.equal(lstatSync(retired, { bigint: true }).ino, replacement);
+  assert.deepEqual(readdirSync(retired), []);
+  assert.deepEqual(readFileSync(join(moved, "manifest.json")), manifest);
+  assert.equal(f.service.status().bytes, charged);
+  assert.equal(f.service.artifacts().find(a => a.digest === snapshot.digest)?.cleanupError, "deletion_failed");
+  renameSync(retired, join(f.root, "replacement"));
+  renameSync(moved, retired);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+});
+
+// Intercept only sync on the held digest namespace descriptor.
+async function interceptDigestSync(t: TestContext, parent: string, intercept: () => void) {
+  const fs = (await import("node:fs/promises")).default;
+  const open = fs.open;
+  const mock = t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (String(args[0]) === parent) {
+      const sync = handle.sync.bind(handle);
+      t.mock.method(handle, "sync", async () => { intercept(); await sync(); });
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  const restore = () => { mock.mock.restore(); syncBuiltinESMExports(); };
+  t.after(restore);
+  return restore;
+}
+
+test("a replacement at the detached name during protected rmdir survives successful cleanup", async t => {
+  const f = fixture(t);
+  const before = f.service.status().bytes;
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const parent = realpathSync(join(f.root, "digests"));
+  let retired = "", replacement: bigint | undefined;
+  await interceptDigestSync(t, parent, () => {
+    const ticket = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest)!;
+    retired = join(parent, `.removing-${ticket.id}`);
+    if (ticket.detached && !ticket.directory_removed && !existsSync(retired)) {
+      assert.equal(lstatSync(join(f.root, "removals")).mode & 0o111, 0);
+      if (process.getuid?.() !== 0) {
+        assert.throws(() => lstatSync(join(f.root, "removals", "entries", String(ticket.id))), { code: "EACCES" });
+      }
+      mkdirSync(retired);
+      replacement = lstatSync(retired, { bigint: true }).ino;
+    }
+  });
+  await f.service.release(snapshot.submissionId);
+  assert.equal((await f.service.reconcile()).deleted, 1);
+  assert.ok(replacement);
+  assert.equal(lstatSync(retired, { bigint: true }).ino, replacement);
+  assert.deepEqual(readdirSync(retired), []);
+  assert.equal(f.service.status().bytes, before);
+});
+
+test("first-use detach syncs the entries link and guard link before moving the published snapshot", async t => {
+  const f = fixture(t);
+  const baseline = f.service.status().bytes;
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const charged = f.service.status().bytes;
+  const source = join(f.root, "digests", snapshot.digest);
+  const original = lstatSync(source, { bigint: true }).ino;
+  const manifest = readFileSync(join(source, "manifest.json"));
+  const root = realpathSync(f.root), guard = join(root, "detaching");
+  assert.equal(existsSync(guard), false);
+  const fs = (await import("node:fs/promises")).default;
+  const open = fs.open;
+  let failAt: string | undefined;
+  const completed: string[] = [];
+  const opened = t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    const path = String(args[0]);
+    if (path === guard || path === root) {
+      const sync = handle.sync.bind(handle);
+      t.mock.method(handle, "sync", async () => {
+        assert.equal(fstatSync(handle.fd, { bigint: true }).ino, lstatSync(path, { bigint: true }).ino);
+        assert.ok(lstatSync(join(guard, "entries")).isDirectory());
+        if (failAt === path) throw Object.assign(new Error("staging directory sync failed"), { code: "EIO" });
+        await sync();
+        completed.push(path);
+      });
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  const io = nativePlanFiles();
+  let moved = 0;
+  interceptRemovalIO(t, { renamePlanEntry(parent, from, ...args) {
+    if (from === snapshot.digest) {
+      assert.deepEqual(completed, [guard, root]);
+      moved++;
+    }
+    io.renamePlanEntry(parent, from, ...args);
+  } });
+  try {
+    failAt = guard;
+    await f.service.release(snapshot.submissionId);
+    for (const path of [guard, root]) {
+      completed.length = 0;
+      failAt = path;
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+      assert.deepEqual(completed, path === guard ? [] : [guard]);
+      assert.equal(moved, 0);
+      assert.equal(lstatSync(source, { bigint: true }).ino, original);
+      assert.deepEqual(readFileSync(join(source, "manifest.json")), manifest);
+      const ticket = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest)!;
+      assert.equal(ticket.detached, 0);
+      assert.equal(ticket.transit_guard, null);
+      assert.equal(ticket.cleanup_error, "deletion_failed");
+      assert.equal(f.service.status().bytes, charged);
+    }
+    completed.length = 0;
+    failAt = undefined;
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(moved, 1);
+    assert.equal(f.service.status().bytes, baseline);
+  } finally { opened.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("a failed private parent sync keeps the restored entry journaled for restart", async t => {
+  const f = fixture(t);
+  const baseline = f.service.status().bytes;
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const charged = f.service.status().bytes;
+  const root = join(f.root, "digests");
+  const source = join(root, snapshot.digest);
+  const original = join(f.root, "original");
+  const manifest = readFileSync(join(source, "manifest.json"));
+  const foreign = join(f.root, "other-evidence");
+  mkdirSync(foreign);
+  writeFileSync(join(foreign, "marker"), "keep");
+  const foreignInode = lstatSync(foreign, { bigint: true }).ino;
+  const { spawnSync } = await import("node:child_process");
+  const stopped = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import fs from "node:fs";
+    import { createRequire, syncBuiltinESMExports } from "node:module";
+    import { join } from "node:path";
+    import { nativePlanFiles } from "./src/server/plans/native.ts";
+    const [root, digest, id, addonPath] = process.argv.slice(1);
+    const io = nativePlanFiles();
+    let privateParent, failed = false;
+    const override = { renamePlanEntry(parent, from, to, exchange, target) {
+      if (from === digest) {
+        privateParent = fs.fstatSync(target, { bigint: true }).ino;
+        const source = join(root, "digests", from);
+        fs.renameSync(source, join(root, "original"));
+        fs.renameSync(join(root, "other-evidence"), source);
+      }
+      io.renamePlanEntry(parent, from, to, exchange, target);
+    } };
+    createRequire(import.meta.url).cache[addonPath].exports = Object.create(io, Object.getOwnPropertyDescriptors(override));
+    const sync = fs.fsync;
+    fs.fsync = (fd, callback) => {
+      if (fs.fstatSync(fd, { bigint: true }).ino !== privateParent) return sync(fd, callback);
+      failed = true;
+      callback(Object.assign(new Error("private directory sync failed"), { code: "EIO" }));
+    };
+    syncBuiltinESMExports();
+    const { WorkflowStore } = await import("./src/server/workflows/store.ts");
+    const { WorkflowRepositoryArtifactService } = await import("./src/server/workflows/repository-artifact/service.ts");
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+    await service.release(id);
+    await service.reconcile();
+    process.exit(failed ? 77 : 1);
+  `, f.root, snapshot.digest, snapshot.submissionId, nativeAddon]);
+  assert.equal(stopped.status, 77, String(stopped.stderr));
+  const readTicket = () => f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest);
+  const ticket = readTicket()!;
+  assert.ok(ticket.transit_guard);
+  assert.equal(ticket.detached, 0);
+  assert.equal(ticket.cleanup_error, "deletion_failed");
+  assert.equal(ticket.byte_count, charged - baseline);
+  assert.equal(f.service.status().bytes, charged);
+  assert.equal(lstatSync(source, { bigint: true }).ino, foreignInode);
+  assert.equal(readFileSync(join(source, "marker"), "utf8"), "keep");
+  // Model the prior rename surviving a storage crash while its rollback did not.
+  inspectRemovalSlots(join(f.root, "detaching"), slots => {
+    const parent = openSync(root, constants.O_DIRECTORY);
+    try { nativePlanFiles().renamePlanEntry(parent, snapshot.digest, String(ticket.id), false, slots); }
+    finally { closeSync(parent); }
+  });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(readTicket()!.transit_guard, null);
+  assert.equal(lstatSync(source, { bigint: true }).ino, foreignInode);
+  assert.equal(f.service.status().bytes, charged);
+  assert.deepEqual(readFileSync(join(original, "manifest.json")), manifest);
+  renameSync(source, foreign);
+  renameSync(original, source);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(readTicket(), undefined);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(f.service.status().bytes, baseline);
+  assert.equal(readFileSync(join(foreign, "marker"), "utf8"), "keep");
+});
+
+test("a failed first parent sync leaves detach unconfirmed, files intact and bytes charged until retry", async t => {
+  const f = fixture(t);
+  const before = f.service.status().bytes;
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const charged = f.service.status().bytes;
+  const parent = realpathSync(join(f.root, "digests"));
+  const source = join(parent, snapshot.digest);
+  const files = readdirSync(source).map(name => [name, readFileSync(join(source, name))] as const);
+  let failures = 0;
+  const restore = await interceptDigestSync(t, parent, () => {
+    failures++;
+    throw Object.assign(new Error("detach sync failed"), { code: "EIO" });
+  });
+  await f.service.release(snapshot.submissionId);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(failures, 1);
+  assert.equal(existsSync(source), false);
+  const ticket = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest)!;
+  assert.ok(ticket.transit_guard, "the public parent has not synced yet");
+  assert.equal(ticket.detached, 0);
+  assert.equal(ticket.directory_removed, 0);
+  assert.equal(ticket.cleanup_error, "deletion_failed");
+  assert.equal(ticket.byte_count, charged - before);
+  assert.equal(f.service.status().bytes, charged);
+  const retired = join(parent, `.removing-${ticket.id}`);
+  assert.deepEqual(readdirSync(retired).sort(), files.map(([name]) => name).sort());
+  for (const [name, bytes] of files) assert.deepEqual(readFileSync(join(retired, name)), bytes);
+  restore();
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(existsSync(retired), false);
+  assert.equal(f.db.prepare("SELECT 1 FROM workflow_repository_digest_removals WHERE id=?").get(ticket.id!), undefined);
+  assert.equal(f.service.status().bytes, before);
+});
+
 test("cleanup records a retry and logs the filesystem code when unlink fails", async (t) => {
   const f = fixture(t);
   const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const accountedBytes = () => f.service.artifacts().find(row => row.digest === snapshot.digest)?.byteCount ?? 0;
+  const bytes = accountedBytes();
+  assert.ok(bytes > 0);
   await f.service.release(snapshot.submissionId);
   const warnings = t.mock.method(console, "warn", () => {});
-  const fs = (await import("node:fs")).default;
-  const { syncBuiltinESMExports } = await import("node:module");
-  const unlink = t.mock.method(fs, "unlinkSync", () => {
+  const io = nativePlanFiles();
+  const restoreUnlink = interceptRemovalIO(t, { async unlinkEntryAt(parent, name, expectedDirectory) {
+    if (typeof expectedDirectory === "number") return io.unlinkEntryAt(parent, name, expectedDirectory);
     throw Object.assign(new Error("private path"), { code: "EBUSY" });
-  });
-  syncBuiltinESMExports();
+  } });
   try {
     await f.service.reconcile();
   } finally {
-    unlink.mock.restore();
-    syncBuiltinESMExports();
+    restoreUnlink();
   }
   assert.equal(f.service.artifacts()[0]?.cleanupError, "deletion_failed");
+  assert.equal(accountedBytes(), bytes);
   assert.deepEqual(warnings.mock.calls.map(call => call.arguments[0]), [
     "[workflow] event=repository_digest_cleanup error=EBUSY",
   ]);
   await f.service.reconcile();
   assert.deepEqual(f.service.artifacts(), []);
+  assert.equal(accountedBytes(), 0);
 });
 
 test("digest deletion keeps cleanup ownership until the parent sync succeeds on retry", async (t) => {
@@ -1696,19 +3468,15 @@ test("digest deletion keeps cleanup ownership until the parent sync succeeds on 
   const snapshot = await f.service.promote(await f.prepare(), f.submission());
   await f.service.release(snapshot.submissionId);
   const parent = join(f.root, "digests"), path = join(parent, snapshot.digest);
-  const fs = (await import("node:fs")).default;
-  const { syncBuiltinESMExports } = await import("node:module");
-  const inode = lstatSync(parent).ino, sync = fs.fsyncSync;
   let attempts = 0;
-  const fail = t.mock.method(fs, "fsyncSync", (fd: number) => {
-    if (fs.fstatSync(fd).ino === inode) {
-      assert.equal(existsSync(path), false);
+  const restore = await interceptDigestSync(t, realpathSync(parent), () => {
+    assert.equal(existsSync(path), false);
+    const row = f.db.prepare("SELECT directory_removed FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest);
+    if (row?.directory_removed) {
       attempts++;
       throw Object.assign(new Error("directory sync failed"), { code: "EIO" });
     }
-    sync(fd);
   });
-  syncBuiltinESMExports();
   try {
     for (let n = 1; n <= 2; n++) {
       assert.equal((await f.service.reconcile()).deleted, 0);
@@ -1717,9 +3485,28 @@ test("digest deletion keeps cleanup ownership until the parent sync succeeds on 
       assert.ok(f.db.prepare("SELECT 1 FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(snapshot.submissionId));
     }
   } finally {
-    fail.mock.restore();
+    restore();
+  }
+  // A failed republish can leave its renamed candidate at the published path
+  // while the prior deletion is still charged. Roll back only that candidate.
+  const candidate = await f.prepare();
+  const fsSync = (await import("node:fs")).default;
+  const rename = fsSync.renameSync;
+  const interrupted = t.mock.method(fsSync, "renameSync", (...args: Parameters<typeof rename>) => {
+    rename(...args);
+    if (String(args[1]) === join(realpathSync(parent), snapshot.digest)) throw new Error("Interrupted after publication");
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(f.service.promote(candidate, f.submission()), { code: "artifact_unavailable" });
+  } finally {
+    interrupted.mock.restore();
     syncBuiltinESMExports();
   }
+  assert.ok(existsSync(path));
+  await f.service.discard(candidate);
+  assert.equal(existsSync(path), false);
+  assert.equal(f.service.artifacts()[0]?.cleanupError, "deletion_failed");
   assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
   assert.deepEqual(f.service.artifacts(), []);
   assert.equal(f.db.prepare("SELECT 1 FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(snapshot.submissionId), undefined);

@@ -142,7 +142,6 @@ import {
   SessionActionCompletedOutputSchema,
   WorkflowCaptureExpectationSchema,
   WorkflowContextSnapshotSchema,
-  WorkflowCheckOutcomeSchema,
 } from "@shared/protocol.ts";
 import type { InspectionUpdated, InspectorComment, InspectorPr } from "@shared/types.ts";
 import type { Registry } from "../registry.ts";
@@ -1031,6 +1030,7 @@ export class WorkflowManager {
     this.registry.initializeWorkflowBindings(this.bindingSummaries());
     this.registry.registerWorkflowReset((noteKey) => {
       const removed = this.store.resetForNoteKey(noteKey);
+      for (const digest of this.store.pendingRepositoryCleanup()) this.repositoryArtifacts.scheduleDigestCleanup(digest);
       this.options.commandArtifacts?.reconcile();
       reconcileWorkflowEvidenceFiles(this.store);
       this.orphanedEvidenceImages = workflowEvidenceOrphanCount(this.store);
@@ -2635,7 +2635,7 @@ export class WorkflowManager {
           && existingRun.status === "waiting_for_session"
         ) {
           const version = this.store.getWorkflowVersionById(existingRun.workflowVersionId);
-          if (!version || (workflowRequiresRepositoryCapture(version.graph, workflowCapturedLocalInspector(existing.evidence)) && !this.store.hasActiveRepositoryClaim(existing.id))) {
+          if (!version || (workflowRequiresRepositoryCapture(version.graph, workflowCapturedLocalInspector(existing.evidence), existing) && !this.store.hasActiveRepositoryClaim(existing.id))) {
             return { ok: false, reason: "conflict", message: "The original submitted checkout is unavailable. Submit a new capture." };
           }
           const revived = this.store.reviveFailedSubmission(
@@ -3581,7 +3581,7 @@ export class WorkflowManager {
     const stillPending = (owner: { run: WorkflowRun; version: WorkflowVersion }): boolean => {
       const run = this.store.getRun(owner.run.id);
       return Boolean(run) && !["cancelled", "failed", "waiting_for_new_head"].includes(run!.status)
-        && this.localReviewState(owner.run.id, owner.version).kind === "pending";
+        && this.store.localReviewState(owner.run.id, owner.version).kind === "pending";
     };
     for (const run of this.localReviewOwners(adopted.key)) {
       // A cancelled or failed owner still decides, and it decides no: it never finishes a local
@@ -3592,7 +3592,7 @@ export class WorkflowManager {
       if (run.status === "waiting_for_new_head") return null;
       const version = this.store.getWorkflowVersionById(run.workflowVersionId);
       if (version?.completionPolicy.kind !== "inspector") return null;
-      const review = this.localReviewState(run.id, version);
+      const review = this.store.localReviewState(run.id, version);
       if (review.kind === "pending") {
         pending.push({ run, version });
         continue;
@@ -3634,7 +3634,7 @@ export class WorkflowManager {
     repositoryRoot: string | null,
   ): Promise<WorkflowLocalReviewMatch | null> {
     if (!getInspectorConfig().localReview || !repositoryRoot || !head.baseRefName) return null;
-    const review = this.localReviewState(run.id, version);
+    const review = this.store.localReviewState(run.id, version);
     if (review.kind !== "passed" || localReviewBaseBranch(review.match.baseRef) !== head.baseRefName) return null;
     const tree = await (this.options.resolveCommitTree ?? resolveCommitTree)(repositoryRoot, head.headSha)
       .catch(() => null);
@@ -3647,60 +3647,10 @@ export class WorkflowManager {
     // completed attempts, so its own status is read again too: such a run vouches for nothing.
     const status = this.store.getRun(run.id)?.status;
     if (!status || ["cancelled", "failed", "waiting_for_new_head"].includes(status)) return null;
-    const after = this.localReviewState(run.id, version);
+    const after = this.store.localReviewState(run.id, version);
     if (after.kind !== "passed" || after.match.attemptId !== review.match.attemptId
       || after.match.treeOid !== review.match.treeOid) return null;
     return { ...review.match, headSha: head.headSha };
-  }
-
-  /**
-   * Where the run's latest submission stands on its Local Inspector review.
-   *
-   * `passed` when every Local Inspector node in the version has a latest attempt that completed
-   * with a passed review, all on one tree and base. `pending` while that review has not been
-   * decided yet: a node still queued, running or waiting, or a round that has not reached the
-   * stage. `none` for everything else - no stage in the version, a skipped, failed or blocked
-   * attempt, or an Inspector-only round. A continuation segment (the Pull Request action's) runs
-   * nothing before its action, so the review it carries is the one its parent segment recorded.
-   */
-  private localReviewState(runId: string, version: WorkflowVersion):
-    | { kind: "passed"; match: Omit<WorkflowLocalReviewMatch, "headSha"> }
-    | { kind: "pending" }
-    | { kind: "none" } {
-    const nodes = new Set(version.graph.nodes
-      .filter((node) => node.kind === "check" && node.slot === "inspector")
-      .map((node) => node.id));
-    if (nodes.size === 0) return { kind: "none" };
-    let submission = this.store.latestSubmission(runId);
-    while (submission?.mode === "full_workflow") {
-      const attempts = this.store.listAttempts(submission.id).filter((attempt) => nodes.has(attempt.nodeId));
-      if (attempts.length === 0) {
-        if (submission.segment === 0 || !submission.parentSubmissionId) return { kind: "pending" };
-        submission = this.store.getSubmission(submission.parentSubmissionId);
-        continue;
-      }
-      let match: Omit<WorkflowLocalReviewMatch, "headSha"> | null = null;
-      let pending = false;
-      for (const nodeId of nodes) {
-        // Ordered oldest first, so the last one is the node's current answer.
-        const attempt = attempts.filter((row) => row.nodeId === nodeId).at(-1);
-        if (!attempt || ["queued", "running", "retry_wait", "waiting"].includes(attempt.state)) {
-          pending = true;
-          continue;
-        }
-        if (attempt.state !== "completed") return { kind: "none" };
-        const outcome = WorkflowCheckOutcomeSchema.safeParse(attempt.output);
-        const review = outcome.success ? outcome.data.localInspector : undefined;
-        if (outcome.data?.status !== "passed" || review?.status !== "passed"
-          || !review.publicationTree || !review.baseRef) return { kind: "none" };
-        if (match && (match.treeOid !== review.publicationTree || match.baseRef !== review.baseRef)) return { kind: "none" };
-        match ??= { submissionId: submission.id, attemptId: attempt.id,
-          treeOid: review.publicationTree, baseRef: review.baseRef };
-      }
-      if (pending) return { kind: "pending" };
-      return match ? { kind: "passed", match } : { kind: "none" };
-    }
-    return { kind: "none" };
   }
 
   /**
@@ -8381,8 +8331,8 @@ export class WorkflowManager {
       // Preserve the submitted setting on a permission denial so the stage can block.
       const canCaptureForInspector = localInspectorEnabled
         && !checkBlockedReason(getWorkflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
-      const needsRepository = version && workflowRequiresRepositoryCapture(version.graph, canCaptureForInspector);
-      if (version && workflowRequiresRepositoryCapture(version.graph) && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) {
+      const needsRepository = version && workflowRequiresRepositoryCapture(version.graph, canCaptureForInspector, submission);
+      if (version && workflowRequiresRepositoryCapture(version.graph, false, submission) && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) {
         sealing = true;
         throw new Error("Persona repository access preview is off");
       }
@@ -9432,7 +9382,7 @@ export class WorkflowManager {
     if (!resolved) return false;
     const { attempt, snapshot, state, binding, version, node } = resolved;
     if (!WorkflowContextSnapshotSchema.safeParse(child.context).success) return false;
-    if (workflowRequiresRepositoryCapture(version.graph, workflowCapturedLocalInspector(child.evidence)) && !this.store.hasActiveRepositoryClaim(child.id)) return false;
+    if (workflowRequiresRepositoryCapture(version.graph, workflowCapturedLocalInspector(child.evidence), child) && !this.store.hasActiveRepositoryClaim(child.id)) return false;
     const seal = await this.prepareSessionActionContinuation({
       attempt,
       snapshot,
@@ -10634,6 +10584,10 @@ export class WorkflowManager {
   }
 
   private publishRun(runId: string): void {
+    this.store.releaseUnusedRepositoryClaims(runId);
+    for (const digest of this.store.pendingRepositoryCleanup(runId)) {
+      this.repositoryArtifacts.scheduleDigestCleanup(digest);
+    }
     const summary = this.store.runSummary(runId);
     if (!summary || runIsTerminal(summary)) this.inspectorFeedbackRefreshes.delete(runId);
     if (summary) this.registry.upsertWorkflowRun(summary);

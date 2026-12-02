@@ -2106,9 +2106,19 @@ export interface WorkflowDraftGraph {
   edges: WorkflowEdge[];
 }
 
-export function workflowRequiresRepositoryCapture(graph: PublishedWorkflowGraph, localInspectorEnabled = false): boolean {
-  return graph.nodes.some((node) => (node.kind === "persona" && node.persona.repositoryAccess === "read")
-    || (localInspectorEnabled && node.kind === "check" && node.slot === "inspector"));
+export function workflowNodeReadsRepository(node: PublishedWorkflowNode, localInspectorEnabled: boolean): boolean {
+  return (node.kind === "persona" && node.persona.repositoryAccess === "read")
+    || (localInspectorEnabled && node.kind === "check" && node.slot === "inspector");
+}
+
+export function workflowRequiresRepositoryCapture(
+  graph: PublishedWorkflowGraph,
+  localInspectorEnabled = false,
+  submission?: Pick<WorkflowSubmission, "refinementReason" | "continuationNodeId">,
+): boolean {
+  if (submission?.refinementReason === "session_action" && submission.continuationNodeId
+    && sessionActionContinuationReachesOnlyEnd(graph, submission.continuationNodeId)) return false;
+  return graph.nodes.some(node => workflowNodeReadsRepository(node, localInspectorEnabled));
 }
 
 export function workflowCapturedLocalInspector(evidence: WorkflowJson): boolean {

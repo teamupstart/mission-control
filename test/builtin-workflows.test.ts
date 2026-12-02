@@ -12,6 +12,7 @@ import {
   normalizeWorkflowName,
   personaSnapshotIsOutdated,
   sessionActionContinuationReachesOnlyEnd,
+  workflowRequiresRepositoryCapture,
 } from "../src/shared/workflow.ts";
 import type {
   PublishedWorkflowGraph,
@@ -83,6 +84,10 @@ test("No-Mistakes Review terminates its Pull Request action directly at End", ()
     sessionActionContinuationReachesOnlyEnd(current.graph, pullRequest.id),
     true,
   );
+  assert.ok(workflowRequiresRepositoryCapture(current.graph, true));
+  assert.equal(workflowRequiresRepositoryCapture(current.graph, true, {
+    refinementReason: "session_action", continuationNodeId: pullRequest.id,
+  }), false);
 });
 
 test("the shipped graph validates clean against the real built-in Persona catalog", () => {

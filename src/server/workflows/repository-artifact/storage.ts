@@ -48,16 +48,6 @@ export class RepositoryArtifactStorage {
       throw Object.assign(new Error("Temporary repository artifacts exceed storage limit"), { code: "artifact_storage_limit" });
   }
 
-  trackDisplaced(pending: string, bytes: number) {
-    const account = this.accounts.get(pending) ?? { required: 0, total: 0, displaced: 0 };
-    const delta = bytes - account.displaced;
-    if (delta > 0) this.checkTemporary(delta);
-    this.temporaryBytes += delta;
-    account.total += delta;
-    account.displaced = bytes;
-    this.accounts.set(pending, account);
-  }
-
   /** An in-process candidate may still carry its original charge. A recovered
    * empty candidate needs a new reservation before the published bytes return. */
   reclaimPublished(pending: string, bytes: number, move: () => void) {

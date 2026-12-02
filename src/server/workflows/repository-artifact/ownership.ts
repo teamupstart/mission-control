@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { RepositoryViewFieldsSchema } from "@shared/repository-access.ts";
+import type { RemovalFile } from "../../plans/native.ts";
 import type { WorkflowStore } from "../store.ts";
 import { workflowErrorCode, workflowLog } from "../log.ts";
-import { digestSchema, sha256, type Manifest, unavailable } from "./format.ts";
+import { digestSchema, oid, publishedFilename, sha256, type Manifest, unavailable } from "./format.ts";
 
 const metadata = RepositoryViewFieldsSchema.omit({
   snapshotDigest: true,
@@ -47,6 +49,27 @@ const artifact = z.strictObject({
   cleanup_error: z.string().nullable(),
   metadata_json: z.string().transform((v) => metadata.parse(JSON.parse(v))),
 });
+const fileInventory = z.array(z.object({ name: z.string().refine(publishedFilename), identity: z.string().min(1) }));
+const removalFileRecord = z.object({
+  phase: z.enum(["reserved", "moving", "staged"]),
+  inventory_json: z.string(),
+  verified: z.union([z.literal(0), z.literal(1)]),
+});
+const removal = z.object({
+  id: z.uuid(),
+  digest: digestSchema,
+  device: z.string().nullable(),
+  inode: z.string().nullable(),
+  detached: z.number().int(),
+  directory_removed: z.number().int(),
+  receipt_inode: z.string().nullable(),
+  transit_guard: z.string().nullable(),
+  transit_revision: z.int(),
+  superseded: z.number().int(),
+});
+export type DigestRemoval = z.infer<typeof removal>;
+type DirectoryIdentity = { dev: bigint; ino: bigint };
+type PriorPublication = { installedAtMissingName: boolean; rollback?: DirectoryIdentity };
 const claim = z.strictObject({
   submission_id: z.string(),
   digest: digestSchema,
@@ -90,7 +113,7 @@ export class RepositoryOwnership {
   localLease(leaseId: string) {
     return this.store.transact(db => db.prepare("SELECT group_pid FROM workflow_repository_local_owners WHERE lease_id=?").get(leaseId));
   }
-  attach(submissionId: string, digest: string, manifest: Manifest, publish: () => void) {
+  attach(submissionId: string, digest: string, manifest: Manifest, publish: () => DirectoryIdentity, prior: PriorPublication) {
     return this.store.transact((db) => {
       if (
         !db.prepare("SELECT 1 FROM workflow_submissions WHERE id=? AND status='capturing'").get(submissionId)
@@ -98,6 +121,7 @@ export class RepositoryOwnership {
         unavailable();
       const now = Date.now(),
         locator = locatorFor(digest);
+      const alreadyTracked = this.hasArtifact(digest);
       // Startup can release a pre-activation claim while another holder keeps its
       // digest alive. Retire that record before restoring readiness on the new claim.
       db.prepare("DELETE FROM workflow_repository_snapshot_claims WHERE submission_id=? AND state='released'")
@@ -118,7 +142,9 @@ export class RepositoryOwnership {
           `INSERT INTO workflow_repository_snapshot_claims(submission_id,digest,state,created_at)
         VALUES(?,?,'provisional',?)`,
         ).run(submissionId, digest, now);
-      publish();
+      // Publication takes its own byte charge. The old directory remains charged to
+      // its removal until its last unlink and parent sync are durable.
+      this.recordPublication(digest, manifest, publish(), alreadyTracked ? prior : undefined);
       return { submissionId, digest, locator };
     });
   }
@@ -143,13 +169,13 @@ export class RepositoryOwnership {
     });
   }
   release(submissionId: string) {
-    this.store.transact((db) =>
+    return this.store.transact((db) =>
       db
         .prepare(
           `UPDATE workflow_repository_snapshot_claims SET state='released', released_at=?
-      WHERE submission_id=? AND state!='released'`,
+      WHERE submission_id=? AND state!='released' RETURNING digest`,
         )
-        .run(Date.now(), submissionId),
+        .get(Date.now(), submissionId)?.digest,
     );
   }
   recoverProvisional() {
@@ -177,6 +203,155 @@ export class RepositoryOwnership {
         )
         .run(Date.now()),
     );
+  }
+  recoverUnusedClaims() {
+    const runs = this.store.transact(db => db.prepare(`SELECT DISTINCT s.run_id FROM workflow_submissions s
+      JOIN workflow_repository_snapshot_claims c ON c.submission_id=s.id WHERE c.state!='released'`).all());
+    for (const row of runs) this.store.releaseUnusedRepositoryClaims(String(row.run_id));
+  }
+  canRemove(digest: string) {
+    return this.store.transact(db => Boolean(db.prepare(`SELECT 1 FROM workflow_repository_artifacts
+      WHERE digest=? AND state='cleanup_pending' AND NOT EXISTS (
+        SELECT 1 FROM workflow_repository_snapshot_claims WHERE digest=? AND state!='released'
+      ) AND NOT EXISTS (
+        SELECT 1 FROM workflow_repository_local_owners o JOIN workflow_repository_workloads w ON w.id=o.workload_id
+        WHERE w.digest=? AND o.lease_id IS NOT NULL
+      )`).get(digest, digest, digest)));
+  }
+  currentRemoval(digest: string) {
+    const row = this.store.transact(db => db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=? AND superseded=0").get(digest));
+    return row ? removal.parse(row) : null;
+  }
+  removalById(id: string) {
+    const row = this.store.transact(db => db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE id=?").get(id));
+    return row ? removal.parse(row) : null;
+  }
+  removals() {
+    return this.store.transact(db => db.prepare("SELECT * FROM workflow_repository_digest_removals").all().map(row => removal.parse(row)));
+  }
+  recordPublication(digest: string, manifest: Manifest, published: DirectoryIdentity, prior?: PriorPublication) {
+    this.store.transact(db => {
+      const reserved = db.prepare("UPDATE workflow_repository_digest_removals SET superseded=1 WHERE digest=? AND superseded=0").run(digest);
+      if (prior && !reserved.changes) {
+        // A verified copy can already be at the published name. Only a rollback
+        // directory matching the old identity accounts for that generation.
+        // Legacy rows without an inode need evidence of a missing publication.
+        db.prepare(`INSERT INTO workflow_repository_digest_removals(id,digest,device,inode,byte_count,superseded,cleanup_error,cleanup_attempted_at)
+          SELECT ?,a.digest,m.published_device,m.published_inode,json_extract(a.metadata_json,'$.byteCount'),1,'deletion_failed',?
+          FROM workflow_repository_artifacts a LEFT JOIN workflow_repository_manifest_objects m ON m.digest=a.digest
+          WHERE a.digest=? AND (
+            (m.published_inode IS NULL AND ?) OR
+            (m.published_inode IS NOT NULL AND (m.published_device IS NOT ? OR m.published_inode IS NOT ?)
+              AND (m.published_device IS NOT ? OR m.published_inode IS NOT ?)))`)
+          .run(randomUUID(), Date.now(), digest, Number(prior.installedAtMissingName && !prior.rollback),
+            String(published.dev), String(published.ino), prior.rollback?.dev.toString() ?? null, prior.rollback?.ino.toString() ?? null);
+      }
+      this.recordManifestObjects(digest, manifest, published);
+    });
+  }
+  private recordManifestObjects(digest: string, manifest: Manifest, published?: DirectoryIdentity) {
+    const hashes = manifest.objects.map(o => [o.id, o.sha256]);
+    this.store.transact(db => db.prepare(`INSERT INTO workflow_repository_manifest_objects(digest,object_hashes_json,published_device,published_inode)
+      SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM workflow_repository_artifacts WHERE digest=?)
+        OR EXISTS (SELECT 1 FROM workflow_repository_digest_removals WHERE digest=?)
+      ON CONFLICT(digest) DO UPDATE SET published_device=excluded.published_device,published_inode=excluded.published_inode
+      WHERE excluded.published_inode IS NOT NULL`).run(digest, JSON.stringify(hashes),
+        published?.dev.toString() ?? null, published?.ino.toString() ?? null, digest, digest));
+  }
+  async removalFileHashes(digest: string, files: RemovalFile[], loadManifest: () => Promise<Manifest>) {
+    if (!files.length) return [];
+    const row = this.store.transact(db => db.prepare("SELECT object_hashes_json FROM workflow_repository_manifest_objects WHERE digest=?").get(digest));
+    let hashes: Map<string, string>;
+    if (row) {
+      hashes = new Map(z.array(z.tuple([oid, digestSchema])).parse(JSON.parse(String(row.object_hashes_json))));
+    } else {
+      const manifest = await loadManifest();
+      hashes = new Map(manifest.objects.map(object => [object.id, object.sha256]));
+      this.recordManifestObjects(digest, manifest);
+    }
+    hashes.set("manifest.json", digest);
+    return files.map(file => ({ file, hash: hashes.get(file.name) ?? unavailable() }));
+  }
+  private forgetUnusedManifest(digest: string) {
+    this.store.transact(db => db.prepare(`DELETE FROM workflow_repository_manifest_objects WHERE digest=?
+      AND NOT EXISTS (SELECT 1 FROM workflow_repository_artifacts WHERE digest=?)
+      AND NOT EXISTS (SELECT 1 FROM workflow_repository_digest_removals WHERE digest=?)`).run(digest, digest, digest));
+  }
+  reserveRemoval(digest: string, identity: DirectoryIdentity | undefined, files: RemovalFile[] | undefined) {
+    return this.store.transact(db => {
+      if (!this.canRemove(digest)) return null;
+      // Commit the directory identity before rename so restart can replay either side.
+      const published = db.prepare("SELECT published_device,published_inode FROM workflow_repository_manifest_objects WHERE digest=?").get(digest);
+      const device = identity?.dev.toString() ?? published?.published_device ?? null;
+      const inode = identity?.ino.toString() ?? published?.published_inode ?? null;
+      if (inode === null) unavailable();
+      if (published?.published_inode != null && (device !== published.published_device || inode !== published.published_inode)) unavailable();
+      const row = db.prepare(`INSERT INTO workflow_repository_digest_removals(id,digest,device,inode,byte_count)
+        SELECT ?,digest,?,?,json_extract(metadata_json,'$.byteCount') FROM workflow_repository_artifacts
+        WHERE digest=? RETURNING *`).get(randomUUID(), device, inode, digest);
+      const ticket = removal.parse(row);
+      if (files) this.recordRemovalFiles(ticket.id, files, true);
+      return ticket;
+    });
+  }
+  recordRemovalFiles(id: string, files: RemovalFile[], verified: boolean) {
+    this.store.transact(db => db.prepare("INSERT INTO workflow_repository_removal_files(removal_id,inventory_json,verified) VALUES(?,?,?)")
+      .run(id, JSON.stringify(files), Number(verified)));
+  }
+  removalFiles(id: string) {
+    const row = this.store.transact(db => db.prepare("SELECT phase,inventory_json,verified FROM workflow_repository_removal_files WHERE removal_id=?").get(id));
+    if (!row) return null;
+    const { phase, inventory_json, verified } = removalFileRecord.parse(row);
+    return { phase, verified: !!verified, files: fileInventory.parse(JSON.parse(inventory_json)) };
+  }
+  advanceRemovalFiles(id: string, from: "reserved" | "moving", to: "moving" | "staged") {
+    this.store.transact(db => {
+      if (!db.prepare("UPDATE workflow_repository_removal_files SET phase=? WHERE removal_id=? AND phase=? RETURNING removal_id").get(to, id, from)) unavailable();
+    });
+  }
+  confirmDetach(id: string) {
+    return this.store.transact(db => {
+      const row = db.prepare("UPDATE workflow_repository_digest_removals SET detached=1 WHERE id=? AND transit_guard IS NULL RETURNING *").get(id);
+      return row ? removal.parse(row) : unavailable();
+    });
+  }
+  beginTransit(ticket: DigestRemoval, guard: string) {
+    return this.store.transact(db => {
+      const row = db.prepare(`UPDATE workflow_repository_digest_removals SET transit_guard=?, transit_revision=transit_revision+1
+        WHERE id=? AND detached=? AND directory_removed=0 AND transit_guard IS ? AND transit_revision=? RETURNING *`)
+        .get(guard, ticket.id, ticket.detached, ticket.transit_guard, ticket.transit_revision);
+      return row ? removal.parse(row) : unavailable();
+    });
+  }
+  finishTransit(ticket: DigestRemoval) {
+    return this.store.transact(db => !!db.prepare(`UPDATE workflow_repository_digest_removals SET transit_guard=NULL
+      WHERE id=? AND transit_guard=? AND transit_revision=? RETURNING id`).get(ticket.id, ticket.transit_guard, ticket.transit_revision));
+  }
+  hasTransit(guard: string) {
+    return this.store.transact(db => !!db.prepare("SELECT 1 FROM workflow_repository_digest_removals WHERE transit_guard GLOB ? LIMIT 1").get(guard + "/*"));
+  }
+  confirmDirectoryRemoved(id: string) {
+    this.store.transact(db => db.prepare("UPDATE workflow_repository_digest_removals SET directory_removed=1 WHERE id=? AND detached=1").run(id));
+  }
+  recordRemovalReceipt(id: string, inode: string) {
+    this.store.transact(db => {
+      if (!db.prepare(`UPDATE workflow_repository_digest_removals SET receipt_inode=?
+        WHERE id=? AND detached=1 AND (receipt_inode IS NULL OR receipt_inode=?) RETURNING id`).get(inode, id, inode)) unavailable();
+    });
+  }
+  finishRemoval(ticket: DigestRemoval) {
+    return this.store.transact(db => {
+      const row = db.prepare(`DELETE FROM workflow_repository_digest_removals
+        WHERE id=? AND transit_guard IS NULL AND directory_removed=1 RETURNING superseded`).get(ticket.id);
+      if (!row) return false;
+      if (row.superseded) this.forgetUnusedManifest(ticket.digest);
+      else if (!this.cleanup(ticket.digest)) unavailable();
+      return true;
+    });
+  }
+  finishLease(id: string) {
+    return this.store.transact(db => db.prepare(`UPDATE workflow_repository_local_owners SET lease_id=NULL, lease_nonce=NULL
+      WHERE lease_id=? AND group_pid IS NULL RETURNING (SELECT digest FROM workflow_repository_workloads WHERE id=workload_id) AS digest`).get(id)?.digest);
   }
   hasArtifact(digest: string) {
     return this.store.transact((db) =>
@@ -207,7 +382,20 @@ export class RepositoryOwnership {
       else db.prepare(update + " AND digest=?").run(digest);
     });
   }
-  cleanup(digest: string, remove: () => void) {
+  recordDeletionFailure(digest: string, error: unknown, ticket?: DigestRemoval) {
+    workflowLog("warn", { event: "repository_digest_cleanup", error: workflowErrorCode(error) });
+    this.store.transact(db => {
+      const now = Date.now();
+      if (ticket) {
+        const row = db.prepare(`UPDATE workflow_repository_digest_removals SET cleanup_attempted_at=?, cleanup_error='deletion_failed'
+          WHERE id=? RETURNING superseded`).get(now, ticket.id);
+        if (!row || row.superseded) return;
+      }
+      db.prepare(`UPDATE workflow_repository_artifacts SET cleanup_attempted_at=?, cleanup_error='deletion_failed'
+        WHERE digest=? AND state='cleanup_pending'`).run(now, digest);
+    });
+  }
+  cleanup(digest: string, remove?: () => void) {
     return this.store.transact((db) => {
       if (
         db
@@ -216,32 +404,32 @@ export class RepositoryOwnership {
       )
         return false;
       try {
-        remove();
+        remove?.();
       } catch (error) {
-        workflowLog("warn", { event: "repository_digest_cleanup", error: workflowErrorCode(error) });
-        db.prepare(
-          `UPDATE workflow_repository_artifacts SET state='cleanup_pending',cleanup_attempted_at=?,
-          cleanup_error='deletion_failed' WHERE digest=?`,
-        ).run(Date.now(), digest);
+        this.recordDeletionFailure(digest, error);
         return false;
       }
       db.prepare("DELETE FROM workflow_repository_snapshot_claims WHERE digest=? AND state='released'").run(
         digest,
       );
       db.prepare("DELETE FROM workflow_repository_artifacts WHERE digest=?").run(digest);
+      this.forgetUnusedManifest(digest);
       return true;
     });
   }
   status() {
-    return this.store.transact((db) =>
+    const row = this.store.transact((db) =>
       db
         .prepare(
           `SELECT
       (SELECT count(*) FROM workflow_repository_snapshot_claims WHERE state='active') AS active,
-      count(*) FILTER(WHERE state='cleanup_pending') AS cleanup,
-      coalesce(sum(json_extract(metadata_json,'$.byteCount')),0) AS bytes FROM workflow_repository_artifacts`,
+      count(*) FILTER(WHERE state='cleanup_pending') + (SELECT count(*) FROM workflow_repository_digest_removals WHERE superseded=1) AS cleanup,
+      coalesce(sum(json_extract(metadata_json,'$.byteCount')),0) +
+      (SELECT coalesce(sum(byte_count),0) FROM workflow_repository_digest_removals WHERE superseded=1) AS bytes
+      FROM workflow_repository_artifacts`,
         )
         .get(),
     );
+    return z.object({ active: z.int(), cleanup: z.int(), bytes: z.int() }).parse(row);
   }
 }

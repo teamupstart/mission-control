@@ -58,7 +58,7 @@ export function enableLocalInspector() {
   setInspectorConfig({ enabled: true, localReview: true, runner: "codex", model: "gpt-5.6-sol" });
 }
 
-export function seed(id: string, repo: string): Store {
+export function seed(id: string, repo: string, publishedGraph = graph): Store {
   const db = openDb();
   const defaults = JSON.stringify({ triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 5 });
   db.prepare(`INSERT INTO workflow_definitions (id, name, normalized_name, description, draft_graph_json,
@@ -67,7 +67,7 @@ export function seed(id: string, repo: string): Store {
     .run(`workflow-${id}`, `Review ${id}`, `review-${id}`, defaults, `version-${id}`);
   db.prepare(`INSERT INTO workflow_versions (id, workflow_id, version, source_draft_revision, graph_json,
       completion_policy_json, binding_defaults_json, published_at)
-    VALUES (?, ?, 1, 1, ?, '{"kind":"none"}', ?, 1)`).run(`version-${id}`, `workflow-${id}`, JSON.stringify(graph), defaults);
+    VALUES (?, ?, 1, 1, ?, '{"kind":"none"}', ?, 1)`).run(`version-${id}`, `workflow-${id}`, JSON.stringify(publishedGraph), defaults);
   const store = new WorkflowStore();
   const binding = store.insertBinding({
     id: `binding-${id}`, workflowVersionId: `version-${id}`, noteKey: `note-${id}`, sessionId: `session-${id}`,
@@ -102,9 +102,9 @@ export function repository() {
 }
 
 /** Capture the submitted checkout as the submission's active repository artifact. */
-export async function capture(store: Store, submissionId: string, source: Source) {
+export async function capture(store: Store, submissionId: string, source: Source, localInspectorEnabled = true) {
   const evidence = { ...context.evidence, headSha: source.head, reviewCommit: source.head,
-    localInspectorEnabled: true, contentTreeOid: source.tree };
+    localInspectorEnabled, contentTreeOid: source.tree };
   const artifacts = WorkflowRepositoryArtifactService.forRoot(store);
   store.setSubmissionState(submissionId, "capturing");
   const candidate = await artifacts.prepare({ checkout: source.repo, sourceBase: source.base }, new AbortController().signal);

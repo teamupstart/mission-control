@@ -1286,6 +1286,7 @@ export class Registry extends EventEmitter {
   private discoveredIdentity = new Map<string, { agentSessionId: string | null; transcriptPath: string | null }>();
   /** Whether a discovery sweep has ever completed - see `sessionsObserved`. */
   private sweptSessions = false;
+  private lastDiscoveredIds: ReadonlySet<string> | undefined;
   /** Latest completed discovery input, also used when a task refreshes its session. */
   private terminalInventory: readonly TerminalEnumeration[] = [];
   /** Positive launch observations newer than the cached inventory, scoped to exact resources. */
@@ -1999,7 +2000,7 @@ export class Registry extends EventEmitter {
       throw error;
     }
     const current = this.sessions.get(sessionId);
-    if (current) this.beginEviction(current);
+    if (current) this.beginEviction(current, "retired");
     return true;
   }
 
@@ -2032,7 +2033,7 @@ export class Registry extends EventEmitter {
     if (!session) return false;
     retireTaskSessionClosure(taskId, sessionId, Date.now());
     if (!this.retiredMissionTargets.has(sessionId)) this.retiredMissionTargets.set(sessionId, session);
-    this.beginEviction(session);
+    this.beginEviction(session, "retired");
     return owed.retiredAt === null;
   }
 
@@ -2247,6 +2248,13 @@ export class Registry extends EventEmitter {
   removeRestoringSession(id: string): void {
     if (!this.restoringSessions.delete(id)) return;
     this.emitEvent({ type: "restoring_session_remove", id });
+  }
+
+  /** Completed process observations include retired terminals that have lost their dashboard card. */
+  onDiscoveryCompleted(fn: (seen: ReadonlySet<string>) => void): () => void {
+    this.on("discovery_completed", fn);
+    if (this.lastDiscoveredIds) fn(this.lastDiscoveredIds);
+    return () => this.off("discovery_completed", fn);
   }
 
   onSessionsObserved(fn: () => void): () => void {
@@ -3097,7 +3105,7 @@ export class Registry extends EventEmitter {
         const previous = this.retiredMissionTargets.get(d.syntheticId) ?? this.sessions.get(d.syntheticId);
         this.retiredMissionTargets.set(d.syntheticId, this.mergeDiscovered(previous, d, now, discovered));
         const live = this.sessions.get(d.syntheticId);
-        if (live) this.beginEviction(live);
+        if (live) this.beginEviction(live, "retired");
         continue;
       }
       this.retiredMissionTargets.delete(d.syntheticId);
@@ -3144,7 +3152,7 @@ export class Registry extends EventEmitter {
     for (const [id, s] of this.sessions) {
       if (s.runtime !== "terminal") continue;
       if (seen.has(id) || this.exitTimers.has(id)) continue;
-      this.beginEviction(s);
+      this.beginEviction(s, "runtime_departed");
     }
 
     // Hints LAST, once the map is whole. `mergeDiscovered` resolved each session's
@@ -3170,6 +3178,8 @@ export class Registry extends EventEmitter {
     // the fold reads two config blobs and the ledger, and a throw here would otherwise take
     // down the discovery sweep that keeps the whole dashboard current.
     if (now - this.lastLineSummaryAt >= LINE_IDLE_INTERVAL_MS) this.scheduleLineRecompute();
+    this.lastDiscoveredIds = seen;
+    this.emit("discovery_completed", seen);
     if (firstSweep) this.emit("sessions_observed");
   }
 
@@ -3838,7 +3848,7 @@ export class Registry extends EventEmitter {
         // The same exited-then-linger-then-`session_remove` sequence a vanished pane gets.
         // `reason` and `resumable` are the supervisor's to act on (a resumable exit is what
         // a restart relaunches from); the card only ever needed to know it is over.
-        this.beginEviction(s);
+        this.beginEviction(s, "runtime_departed");
         return;
     }
   }
@@ -7670,14 +7680,14 @@ export class Registry extends EventEmitter {
    * Idempotent by way of the timer: a session already on its way out keeps its original
    * deadline instead of having it pushed back by a repeat signal.
    */
-  private beginEviction(s: Session): void {
+  private beginEviction(s: Session, reason: "runtime_departed" | "retired"): void {
     if (this.exitTimers.has(s.id)) return;
     if (s.state !== "exited") {
       const exited: Session = { ...s, state: "exited" };
       this.sessions.set(s.id, exited);
       this.emitSession(exited);
     }
-    const t = unref(setTimeout(() => this.remove(s.id), EXIT_LINGER_MS));
+    const t = unref(setTimeout(() => this.remove(s.id, reason), EXIT_LINGER_MS));
     this.exitTimers.set(s.id, t);
     // AFTER the timer is armed, so the `exitTimers` guard above has already made this
     // once-per-eviction, and BEFORE `remove` can run, so a listener still finds the row it
@@ -7704,7 +7714,7 @@ export class Registry extends EventEmitter {
     });
   }
 
-  private remove(id: string): void {
+  private remove(id: string, reason: "runtime_departed" | "retired"): void {
     this.exitTimers.delete(id);
     this.prObservations.delete(id);
     // Per-repo observations are keyed `(session, repo)`, so one session leaves several. The
@@ -7735,7 +7745,7 @@ export class Registry extends EventEmitter {
     if (!this.sessions.delete(id)) return;
     this.sessionControlGrants.delete(id);
     this.sessionControlRequests.delete(id);
-    this.emitEvent({ type: "session_remove", id });
+    this.emitEvent({ type: "session_remove", id, reason });
     // Eviction is the INSTANT a queue becomes orphaned - `orphanedQueueFor` derives
     // liveness from this very map - so no sibling's hint is right until this runs.
     // Waiting for the next sweep to notice isn't enough on its own either: the card
@@ -8503,7 +8513,7 @@ export class Registry extends EventEmitter {
     if (JSON.stringify(summary) === JSON.stringify(current.automaticCleanup)) return;
     const next = { ...current, automaticCleanup: summary };
     this.tasks.set(taskId, next);
-    this.emitEvent({ type: "task_upsert", task: next });
+    this.emitEvent({ type: "task_upsert", task: next, source: "automatic_cleanup_summary" });
   }
 
   /**

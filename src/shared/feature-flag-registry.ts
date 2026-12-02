@@ -167,4 +167,5 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "seven-day-worktree-cleanup",
   "orphaned-worktree-reclaim",
   "native-lease-auto-return",
+  "terminal-task-quarantine-cleanup",
 ] as const;

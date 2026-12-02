@@ -359,7 +359,7 @@ test("an unknown ownership read in the prune transaction rolls back without remo
   const prepare = db.prepare.bind(db);
   let atomicReads = 0;
   t.mock.method(db, "prepare", (sql: string) => {
-    if (db.isTransaction && sql.includes("SELECT 1 FROM tasks")) {
+    if (db.isTransaction && /^\s*SELECT\b/i.test(sql) && /\bFROM tasks\b/i.test(sql)) {
       atomicReads++;
       throw new Error("domain read failed inside prune transaction");
     }

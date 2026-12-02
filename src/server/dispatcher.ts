@@ -170,7 +170,7 @@ import type {
 } from "./pipelines/types.ts";
 import { WorktreeManager } from "./worktrees/manager.ts";
 import { claimWarningsBlock, type WorktreeClaimWarning } from "./worktrees/claim.ts";
-import { taskOwner } from "./worktrees/owners.ts";
+import { taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { taskClaimWarning, taskProvisioningView } from "./task-claims.ts";
 import { LegacyTreehouseService } from "./worktrees/legacy-treehouse.ts";
 
@@ -3275,7 +3275,7 @@ export async function provisionWorktree(
     const acquired = await manager.acquire({
       repositoryPath: repoRoot,
       baseSha: exactBase,
-      owner: { kind: "task", key: `${taskId}:${slot}` },
+      owner: { kind: "task", key: taskOwnerKey(taskId, slot) },
       awaitingDomainRecord: true,
       runClaim: true,
       ...(abandoned ? { abandoned } : {}),

@@ -18,6 +18,7 @@ const RETIRED_ALWAYS_ON = [
   "async-input", "filed-plan-decisions", "work-unit-id", "session-awaiting", "inbox", "inbox-split",
   "idle-rail-section-counts", "idle-stalled", "mcp-schedules", "macos-terminal", "background-reasoning-effort",
   "markdown-questions", "seven-day-worktree-cleanup", "orphaned-worktree-reclaim", "native-lease-auto-return",
+  "terminal-task-quarantine-cleanup",
 ] as const;
 
 const definitions = [

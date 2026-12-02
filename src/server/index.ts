@@ -289,7 +289,7 @@ if (featureEnabled("task-shaping")) void announceShaperFolder();
 // The one daemon-owned native allocator. It is reconciled before Workflow check recovery,
 // then shared by task dispatch, checks, manual leases, routes, and recurring maintenance.
 const worktrees = new WorktreeManager(undefined, {
-  ownerReferenced: async (reference) => nativeWorktreeOwnerReferenced(reference),
+  ownerReferenced: async (reference) => nativeWorktreeOwnerReferenced(reference, database),
   publishChanged: () => registry.emitWorktreesChanged(),
 });
 const legacyWorktrees = new LegacyTreehouseService();

@@ -7208,6 +7208,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // SDK teardown may spend seconds flushing its subprocess and event stream. Interactive
     // Kill and Complete need only the supervisor's accepted stop; terminal handoff and
     // daemon shutdown keep using the blocking `stopSession`/`SdkSupervisor.stop` contract.
+    const boundTask = registry.taskForSession(session.id, session.cwd);
+    using request = boundTask ? tasks.taskKills.begin(boundTask, session) : null;
     const r = await requestSessionStop(session, sdkSessions, undefined, pauses);
     // The INTENT, recorded whether or not an ending follows. P2 requires the two stay
     // orthogonal: a kill the agent survives and a session that vanishes with no request are
@@ -7219,6 +7221,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       actor: resolveOperationContext(c.req.raw.headers).actor,
       operationId: resolveOperationContext(c.req.raw.headers).operationId ?? undefined,
     });
+    if (r.ok && request) {
+      try {
+        tasks.taskKills.accept(request.attempt, registry.getSession(session.id));
+      } catch (error) {
+        console.warn(`[mission-control] could not record quarantine cleanup proof for accepted Kill of ${session.id}:`, error);
+      }
+    }
     return c.json(r, r.ok ? 200 : 500);
   });
 

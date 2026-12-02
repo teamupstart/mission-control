@@ -340,6 +340,29 @@ test("probes are bounded and passes never overlap", async () => {
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
 
+test("a failed ledger write does not skip another observation or the quarantine scan", async t => {
+  const { defaultRetentionObserverDeps } = await import("../src/server/task-worktree-retention.ts");
+  const broken = mkT({ id: "ledger-write-failed" });
+  const healthy = mkT({ id: "ledger-write-ok" });
+  for (const task of [broken, healthy]) upsertTask(task);
+  const events: string[] = [];
+  t.mock.method(console, "error", () => {});
+  const observer = new TaskWorktreeRetentionObserver({
+    ...defaultRetentionObserverDeps, concurrency: 1, listTasks: () => [broken, healthy],
+    probe: async () => ({ kind: "known", digest: "current" }),
+    record: input => {
+      events.push(input.taskId);
+      if (input.taskId === broken.id) throw new Error("fixture ledger write failed");
+      return recordTaskWorktreeObservation(input);
+    },
+    destroyTerminalQuarantines: async () => { events.push("scan"); },
+  });
+  const result = await observer.runPass();
+  assert.equal(result.outcomes.failed, 1);
+  assert.equal(result.outcomes.seeded, 1);
+  assert.deepEqual(events, [broken.id, healthy.id, "scan"]);
+});
+
 test("a nudge observes only the named tasks, once, after its delay", async () => {
   const { observer, state } = harness({ tasks: [mkT({ id: "n-a" }), mkT({ id: "n-b" }), mkT({ id: "n-c" })] });
   observer.start();

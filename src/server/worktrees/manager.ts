@@ -42,6 +42,7 @@ import {
   NativeWorktreeGit,
   type GitResult,
   type WorktreeGit,
+  type PreparedWorktreeRemoval,
   type WorktreeRegistration,
 } from "./git.ts";
 import {
@@ -52,6 +53,7 @@ import {
 } from "./marker.ts";
 import { bothAttempts, OBSERVATION_RETRY_DELAY_MS, pauseFor } from "./observation-retry.ts";
 import { observeSlotOrphan, type SlotOrphanEvidence } from "./orphan.ts";
+import { checkoutRegistration } from "./registration.ts";
 import { taskOwner } from "./owners.ts";
 import {
   inspectWorktreeOccupancy,
@@ -66,6 +68,7 @@ import {
   quarantineRecoverable,
   type WorktreePoolRow,
   type WorktreeQuarantineCategory,
+  type TerminalTaskHandoff,
   type WorktreeSlotRow,
 } from "./store.ts";
 
@@ -169,6 +172,25 @@ export interface NativePoolStatus {
    */
   defaultFingerprint: string | null;
   slots: NativeSlotStatus[];
+}
+
+interface TerminalTaskRemoval {
+  slotId: string;
+  expectedVersion: number;
+  leaseId: string;
+  ownerKey: string;
+  handoff: TerminalTaskHandoff;
+}
+
+interface RemoveSlotOptions {
+  slotId: string;
+  expectedVersion?: number;
+  allowDirty: boolean;
+  allowUnmerged: boolean;
+  /** Delete a slot Git no longer recognizes, whose files nothing can verify. */
+  allowUnverifiable?: boolean;
+  /** Preview-first Destroy alone may discard a positively unreferenced quarantine lease. */
+  allowStaleLease?: boolean;
 }
 
 export type WorktreeRemoveResult =
@@ -1174,6 +1196,7 @@ export class WorktreeManager {
           reservation.version,
           input.baseSha,
           this.deps.now(),
+          input.owner.kind === "task" ? checkoutRegistration(reservation.path, identity.gitCommonDirectory) : null,
         );
         if (!leased) {
           this.quarantine(reservation, "transition", "lease commit lost its slot compare-and-swap");
@@ -1795,7 +1818,7 @@ export class WorktreeManager {
         [active, prior].filter((reference) => reference !== null),
         active
           ? { leaseId: active.leaseId, ownerKind: active.owner.kind, ownerKey: active.owner.key }
-          : undefined);
+          : undefined)?.slot ?? null;
     } catch (error) {
       return { outcome: "outcomeUnknown", reason: `prune ownership transaction failed: ${bounded(String(error))}` };
     }
@@ -2065,6 +2088,10 @@ export class WorktreeManager {
         if (slot.state === "pruning" && !existsSync(slot.path) && !registration) {
           if (!this.store.removePruned(slot.id, slot.version)) errors.push(`slot ${slot.ordinal}: prune completion raced`);
           else this.publish();
+          continue;
+        }
+        if (slot.state === "pruning" && existsSync(slot.path) && !registration) {
+          reject("state", "Git registration was removed but checkout files remain; inspect the files and use explicit Destroy to remove the unregistered checkout");
           continue;
         }
         if (!existsSync(slot.path) || !registration) {
@@ -2399,16 +2426,20 @@ export class WorktreeManager {
    * Dirty or unmerged work may be explicitly acknowledged; unknown identity, ownership,
    * registration, or process state is never overrideable.
    */
-  async removeSlot(input: {
-    slotId: string;
-    expectedVersion?: number;
-    allowDirty: boolean;
-    allowUnmerged: boolean;
-    /** Delete a slot Git no longer recognizes, whose files nothing can verify. */
-    allowUnverifiable?: boolean;
-    /** Preview-first Destroy alone may discard a positively unreferenced quarantine lease. */
-    allowStaleLease?: boolean;
-  }): Promise<WorktreeRemoveResult> {
+  removeSlot(input: RemoveSlotOptions): Promise<WorktreeRemoveResult> {
+    return this.removeSlotWithPolicy(input);
+  }
+
+  removeTerminalTaskSlot(input: TerminalTaskRemoval): Promise<WorktreeRemoveResult> {
+    return this.removeSlotWithPolicy({
+      slotId: input.slotId, expectedVersion: input.expectedVersion,
+      allowStaleLease: true, allowDirty: true, allowUnmerged: true,
+    }, input);
+  }
+
+  private async removeSlotWithPolicy(input: RemoveSlotOptions,
+    authority?: TerminalTaskRemoval,
+  ): Promise<WorktreeRemoveResult> {
     // Its occupancy checks take the observation lock for the process read alone (see
     // `occupancyBlocker`). The Git removal itself is not under it: a slow `git worktree
     // remove` must never make an unrelated preview wait. Lock order is slot, then
@@ -2430,9 +2461,15 @@ export class WorktreeManager {
       if (prior === "invalid") {
         return { outcome: "refused", reason: "last-released lease identity is incomplete" };
       }
+      const reference = active ?? prior;
+      if (authority && (slot.state !== "quarantined" || !reference || (active && prior) ||
+          reference.owner.kind !== "task" || reference.owner.key !== authority.ownerKey ||
+          reference.leaseId !== authority.leaseId || !authority.handoff.current())) {
+        return { outcome: "conflict", reason: "terminal task ownership changed" };
+      }
+      const unreferenced = [active, prior].filter((ref): ref is WorktreeOwnerReference => ref !== null && !(authority && ref === reference));
       const ownershipBlocker = async (): Promise<WorktreeRemoveResult | null> => {
-        for (const reference of [active, prior]) {
-          if (!reference) continue;
+        for (const reference of unreferenced) {
           try {
             if (await this.ownerReferenced(reference) !== false) {
               return { outcome: "refused", reason: "domain owner still references this lease" };
@@ -2466,21 +2503,23 @@ export class WorktreeManager {
       if (!listed.ok) return { outcome: listed.outcomeUnknown ? "outcomeUnknown" : "refused", reason: listed.reason };
       const registration = registrationFor(listed.value, slot.path);
       if (!registration) {
+        if (authority) return { outcome: "refused", reason: "terminal cleanup requires a registered checkout" };
         return this.removeOrphanLocked(slot, input.allowUnverifiable === true, [active, prior], ownershipBlocker);
       }
-      let observed: [
-        Awaited<ReturnType<WorktreeGit["inspect"]>>,
-        Awaited<ReturnType<WorktreeGit["observedDefaultSha"]>>,
-      ];
+      let registrationCurrent: (() => boolean) | undefined;
+      if (authority) {
+        const expected = checkoutRegistration(slot.path, identity.gitCommonDirectory);
+        if (!expected || !this.store.matchesLeaseRegistration(slot, expected)) {
+          return { outcome: "conflict", reason: "terminal checkout registration cannot be verified" };
+        }
+        registrationCurrent = () => checkoutRegistration(slot.path, identity.gitCommonDirectory) === expected;
+      }
+      let inspection: Awaited<ReturnType<WorktreeGit["inspect"]>>;
       try {
-        observed = await Promise.all([
-          this.deps.git.inspect(slot.path),
-          this.deps.git.observedDefaultSha(identity),
-        ]);
+        inspection = await this.deps.git.inspect(slot.path);
       } catch (error) {
         return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
       }
-      const [inspection, target] = observed;
       if (registration.bare || registration.locked || registration.prunable) {
         return { outcome: "refused", reason: "slot has no safe Git worktree registration" };
       }
@@ -2493,20 +2532,28 @@ export class WorktreeManager {
       if (inspection.value.dirty && !input.allowDirty) {
         return { outcome: "refused", reason: "slot is dirty" };
       }
-      if (!target.ok) {
-        return { outcome: target.outcomeUnknown ? "outcomeUnknown" : "refused", reason: target.reason };
+      if (!authority) {
+        try {
+          const target = await this.deps.git.observedDefaultSha(identity);
+          if (!target.ok) return { outcome: target.outcomeUnknown ? "outcomeUnknown" : "refused", reason: target.reason };
+          const merged = await this.deps.git.mergedInto(slot.path, target.value);
+          if (!merged.ok) return { outcome: merged.outcomeUnknown ? "outcomeUnknown" : "refused", reason: merged.reason };
+          if (!merged.value && !input.allowUnmerged) {
+            return { outcome: "refused", reason: "slot HEAD is not merged into the observed remote default" };
+          }
+        } catch (error) {
+          return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
+        }
       }
-      let merged: Awaited<ReturnType<WorktreeGit["mergedInto"]>>;
-      try {
-        merged = await this.deps.git.mergedInto(slot.path, target.value);
-      } catch (error) {
-        return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
-      }
-      if (!merged.ok) {
-        return { outcome: merged.outcomeUnknown ? "outcomeUnknown" : "refused", reason: merged.reason };
-      }
-      if (!merged.value && !input.allowUnmerged) {
-        return { outcome: "refused", reason: "slot HEAD is not merged into the observed remote default" };
+      let remove: PreparedWorktreeRemoval = () => this.deps.git.remove(identity, slot.path, inspection.value.dirty);
+      if (registrationCurrent) {
+        try {
+          const prepared = await this.deps.git.prepareTerminalRemoval(identity, slot.path, inspection.value.dirty, registrationCurrent);
+          if (!prepared.ok) return { outcome: prepared.outcomeUnknown ? "outcomeUnknown" : "refused", reason: prepared.reason };
+          remove = prepared.value;
+        } catch (error) {
+          return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
+        }
       }
       const finalOwnershipBlocker = await ownershipBlocker();
       if (finalOwnershipBlocker) return finalOwnershipBlocker;
@@ -2515,21 +2562,37 @@ export class WorktreeManager {
       // with the versioned prune intent, without yielding after the process scan.
       const finalBlocker = await this.occupancyBlocker(slot.path);
       if (finalBlocker) return { outcome: "refused", reason: finalBlocker };
-      let pruning: WorktreeSlotRow | null;
+      if (registrationCurrent && !registrationCurrent()) {
+        return { outcome: "conflict", reason: "terminal checkout registration changed before prune intent" };
+      }
+      let intent: ReturnType<WorktreeStore["markPruning"]>;
       try {
-        pruning = this.store.markPruning(slot.id, slot.version, this.deps.now(),
-          [active, prior].filter((reference) => reference !== null),
+        intent = this.store.markPruning(slot.id, slot.version, this.deps.now(),
+          unreferenced,
           active
             ? { leaseId: active.leaseId, ownerKind: active.owner.kind, ownerKey: active.owner.key }
-            : undefined);
+            : undefined,
+          authority ? {
+            current: () => !this.pendingDomainLeases.has(authority.leaseId) && authority.handoff.current(),
+            releaseInTransaction: authority.handoff.releaseInTransaction,
+          } : undefined);
       } catch (error) {
         return { outcome: "outcomeUnknown", reason: `prune ownership transaction failed: ${bounded(String(error))}` };
       }
-      if (!pruning) return { outcome: "conflict", reason: "slot or domain ownership changed before prune intent" };
-      this.publish();
+      if (!intent) return { outcome: "conflict", reason: "slot or domain ownership changed before prune intent" };
+      const pruning = intent.slot;
       let removed: Awaited<ReturnType<WorktreeGit["remove"]>>;
       try {
-        removed = await this.deps.git.remove(identity, slot.path, inspection.value.dirty);
+        // Start the command before notifying subscribers that the checkout was handed off.
+        // Even a synchronous subscriber must not slip a new owner into that gap.
+        let pending;
+        try {
+          pending = remove();
+        } finally {
+          intent.publish?.();
+          this.publish();
+        }
+        removed = await pending;
       } catch (error) {
         return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
       }

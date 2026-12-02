@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { WorktreeOwnerReference } from "./manager.ts";
-import { nativeWorktreeOwnerReferenced } from "./owners.ts";
+import { nativeWorktreeOwnerReferenced, releasedTaskDispatch } from "./owners.ts";
 
 export const WORKTREE_SLOT_STATES = [
   "provisioning",
@@ -102,6 +102,12 @@ export function quarantineAutoRecoverable(slot: Pick<WorktreeSlotRow,
     slot.activeLeaseId === null && slot.activeOwnerKind === null && slot.activeOwnerKey === null;
 }
 
+export interface TerminalTaskHandoff {
+  current(): boolean;
+  /** Apply inside the prune transaction. Return any publication due after commit. */
+  releaseInTransaction(db: DatabaseSync): (() => void) | void;
+}
+
 export interface WorktreePoolRow {
   id: string;
   gitCommonDirectory: string;
@@ -128,6 +134,8 @@ export interface WorktreeSlotRow {
   activeOwnerKind: string | null;
   activeOwnerKey: string | null;
   leasedAt: number | null;
+  killedTaskAttempt: string | null;
+  releasedTaskDispatch: number | null;
   lastReleasedLeaseId: string | null;
   lastReleasedOwnerKind: string | null;
   lastReleasedOwnerKey: string | null;
@@ -188,6 +196,8 @@ function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
     activeOwnerKind: row.active_owner_kind === null ? null : String(row.active_owner_kind),
     activeOwnerKey: row.active_owner_key === null ? null : String(row.active_owner_key),
     leasedAt: row.leased_at === null ? null : Number(row.leased_at),
+    killedTaskAttempt: nullableString(row.killed_task_attempt),
+    releasedTaskDispatch: row.released_task_dispatch == null ? null : Number(row.released_task_dispatch),
     lastReleasedLeaseId:
       row.last_released_lease_id === null ? null : String(row.last_released_lease_id),
     lastReleasedOwnerKind:
@@ -426,19 +436,28 @@ export class WorktreeStore {
     return Number(changed.changes) === 1 ? this.slot(input.slotId) : null;
   }
 
-  finalizeLease(slotId: string, version: number, currentHeadSha: string, now: number): WorktreeSlotRow | null {
+  finalizeLease(slotId: string, version: number, currentHeadSha: string, now: number, registration: string | null = null): WorktreeSlotRow | null {
     const changed = this.db
       .prepare(
         `UPDATE worktree_slots SET
-           state = 'leased', version = version + 1, current_head_sha = ?, last_used_at = ?,
+           state = 'leased', terminal_registration = ?,
+           task_claim_lease_id = CASE WHEN active_owner_kind = 'task' THEN active_lease_id END, task_claim_dispatch = NULL,
+           released_task_dispatch = NULL, killed_task_attempt = NULL, version = version + 1, current_head_sha = ?, last_used_at = ?,
            last_released_lease_id = NULL, last_released_owner_kind = NULL,
            last_released_owner_key = NULL, quarantine_reason = NULL, quarantine_category = NULL,
            quarantined_at = NULL, last_error = NULL,
            updated_at = ?
          WHERE id = ? AND state = 'provisioning' AND version = ?`,
       )
-      .run(currentHeadSha, now, now, slotId, version);
+      .run(registration, currentHeadSha, now, now, slotId, version);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
+  }
+
+  /** Only the lease grant can establish this identity. Legacy grants have no proof. */
+  matchesLeaseRegistration(slot: WorktreeSlotRow, registration: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM worktree_slots
+      WHERE id = ? AND version = ? AND state = 'quarantined' AND terminal_registration = ?`)
+      .get(slot.id, slot.version, registration);
   }
 
   markReturning(slotId: string, version: number, targetSha: string, now: number): WorktreeSlotRow | null {
@@ -460,7 +479,7 @@ export class WorktreeStore {
            state = 'available', version = version + 1, current_head_sha = ?,
            last_released_lease_id = active_lease_id,
            last_released_owner_kind = active_owner_kind,
-           last_released_owner_key = active_owner_key,
+           last_released_owner_key = active_owner_key, released_task_dispatch = ${releasedTaskDispatch},
            active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL,
            leased_at = NULL, last_used_at = ?, quarantine_reason = NULL, quarantine_category = NULL,
            quarantined_at = NULL, last_error = NULL,
@@ -536,7 +555,7 @@ export class WorktreeStore {
       `UPDATE worktree_slots SET state = 'quarantined', version = version + 1,
          last_released_lease_id = active_lease_id,
          last_released_owner_kind = active_owner_kind,
-         last_released_owner_key = active_owner_key,
+         last_released_owner_key = active_owner_key, released_task_dispatch = ${releasedTaskDispatch},
          active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL,
          leased_at = NULL, last_used_at = ?,
          quarantine_reason = ?, quarantine_category = 'state',
@@ -556,15 +575,19 @@ export class WorktreeStore {
   markPruning(slotId: string, version: number, now: number,
     unreferenced: readonly WorktreeOwnerReference[],
     staleLease?: { leaseId: string; ownerKind: string; ownerKey: string },
-  ): WorktreeSlotRow | null {
+    handoff?: TerminalTaskHandoff,
+  ): { slot: WorktreeSlotRow; publish?: () => void } | null {
     this.db.exec("BEGIN IMMEDIATE;");
     try {
-      let pruning: WorktreeSlotRow | null = null;
-      if (unreferenced.every((reference) => !nativeWorktreeOwnerReferenced(reference, this.db))) {
+      let pruning: { slot: WorktreeSlotRow; publish?: () => void } | null = null;
+      if ((!handoff || handoff.current()) && unreferenced.every((reference) => !nativeWorktreeOwnerReferenced(reference, this.db))) {
         const changed = this.db
           .prepare(
             `UPDATE worktree_slots SET state = 'pruning', version = version + 1,
                last_error = NULL, updated_at = ?,
+               ${handoff && staleLease ? `last_released_lease_id = active_lease_id,
+               last_released_owner_kind = active_owner_kind, last_released_owner_key = active_owner_key,
+               released_task_dispatch = ${releasedTaskDispatch},` : ""}
                active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL, leased_at = NULL
              WHERE id = ? AND state IN ('available', 'quarantined') AND version = ?
                AND ${staleLease
@@ -572,7 +595,10 @@ export class WorktreeStore {
                  : "active_lease_id IS NULL AND active_owner_kind IS NULL AND active_owner_key IS NULL"}`,
           )
           .run(now, slotId, version, ...(staleLease ? [staleLease.leaseId, staleLease.ownerKind, staleLease.ownerKey] : []));
-        if (Number(changed.changes) === 1) pruning = this.slot(slotId);
+        if (Number(changed.changes) === 1) {
+          const publish = handoff?.releaseInTransaction(this.db);
+          pruning = { slot: this.slot(slotId)!, publish: publish || undefined };
+        }
       }
       this.db.exec("COMMIT;");
       return pruning;

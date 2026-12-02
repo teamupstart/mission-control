@@ -8,6 +8,7 @@ import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.t
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
 import { DatabaseSync } from "node:sqlite";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
+import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
 import { taskHasWorktrees } from "@shared/task-repos.ts";
 import { z } from "zod";
 import { TaskShapingSchema, TaskSkillPromptSchema, type TaskShaping, type TaskSkillPrompt } from "@shared/shaping.ts";
@@ -353,7 +354,11 @@ let db: DatabaseSync | undefined;
 // 73: distinguish unread login-shell variables from confirmed missing names on terminal launches.
 // 74: spoken reply speaker voices and mutes (`voice_speakers`) and announcement claims
 //     (`voice_announcements`), new empty tables: a speaker is assigned on first need.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 74;
+// 75: bind terminal quarantine cleanup to the checkout registration, releasing dispatch,
+//     and durable acknowledgement and departure evidence for the killed attempt.
+// 76: persist the exact checkout leases observed when a task Kill began.
+// 77: bind each native task lease to its original claiming dispatch.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 77;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -3713,6 +3718,22 @@ function createSchemaObjects(d: DatabaseSync): void {
       dispatched_at INTEGER
     );
 
+    CREATE TABLE IF NOT EXISTS task_kill_receipts (
+      id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL,
+      generation TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS task_kill_receipt_leases (
+      receipt_id TEXT NOT NULL REFERENCES task_kill_receipts(id) ON DELETE CASCADE,
+      slot_id TEXT NOT NULL,
+      lease_id TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      path TEXT NOT NULL,
+      PRIMARY KEY (receipt_id, slot_id)
+    );
+
     -- ---- line comments in the Files workspace ----
     --
     -- A comment anchored to a line of a file a session is working in, and the review queue
@@ -4119,6 +4140,14 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "pending_turns", "interrupt_attempted_at", "INTEGER");
   addColumn(d, "task_session_closures", "retired_at", "INTEGER");
   migrateWorktreeOrdinalHighWater(d);
+  addColumn(d, "worktree_slots", "task_claim_lease_id", "TEXT");
+  addColumn(d, "worktree_slots", "task_claim_dispatch", "INTEGER");
+  if (hasColumn(d, "task_kill_receipt_leases", "referenced")) {
+    d.exec("ALTER TABLE task_kill_receipt_leases DROP COLUMN referenced");
+  }
+  addColumn(d, "worktree_slots", "terminal_registration", "TEXT");
+  addColumn(d, "worktree_slots", "killed_task_attempt", "TEXT");
+  addColumn(d, "worktree_slots", "released_task_dispatch", "INTEGER");
   // Dependency claims. Null on every existing slot, which is exact: no slot was ever claimed
   // before these columns existed, so each one's next claim runs every step.
   addColumn(d, "worktree_slots", "deps_state", "TEXT");
@@ -8140,6 +8169,7 @@ export function upsertTask(
         );
       });
     }
+    bindTaskLeaseDispatch(d, t);
     // A reopened/replaced attempt or a fully reclaimed task cannot retain an old return
     // authorization. Partial returns keep it until the last owned checkout is released.
     d.prepare(`DELETE FROM task_worktree_returns WHERE task_id = ? AND
@@ -10549,6 +10579,18 @@ export function recoverAbandonedTaskWorktreeCleanups(now: number): number {
   return Number(changes);
 }
 
+interface TaskRetentionSettlement {
+  /** Exact old aggregate and its surviving components during partial slot removal. */
+  fingerprintProjection?: { before: string; after: string };
+  /** The post-settlement task to persist, exactly as the caller wants it written. */
+  settled: Task;
+  /** The status the caller froze before probing. Not in the generation, so checked here. */
+  expectedStatus: TaskStatus;
+  /** `taskResourceGeneration` of the frozen pre-settlement task. */
+  expectedGeneration: string;
+  now: number;
+}
+
 /**
  * Settle a task whose agent restart proved gone, and carry its retention clock across, in ONE
  * transaction.
@@ -10583,51 +10625,47 @@ export function recoverAbandonedTaskWorktreeCleanups(now: number): number {
  *    resources this task does not own, so ordinary observation replaces it under the normal
  *    external-generation rule rather than having this settlement adopt someone else's clock.
  */
-export function settleTaskWithRetentionAdoption(input: {
-  /** The post-settlement task to persist, exactly as the caller wants it written. */
-  settled: Task;
-  /** The status the caller froze before probing. Not in the generation, so checked here. */
-  expectedStatus: TaskStatus;
-  /** `taskResourceGeneration` of the frozen pre-settlement task. */
-  expectedGeneration: string;
-  now: number;
-}): { committed: boolean; adopted: boolean; displaced: readonly string[] } {
-  const d = openDb();
+export function settleTaskWithRetentionAdoption(input: TaskRetentionSettlement) {
+  const { applied, adopted, displaced } = inTransaction(() =>
+    applyTaskSettlementInTransaction(openDb(), input));
+  return { committed: applied, adopted, displaced };
+}
+
+/** Apply the handoff under the caller's write transaction. Publish only after its commit. */
+export function applyTaskSettlementInTransaction(d: DatabaseSync, input: TaskRetentionSettlement): {
+  applied: boolean; adopted: boolean; displaced: readonly string[];
+} {
+  if (!d.isTransaction || d !== openDb()) throw new Error("task settlement requires the active daemon transaction");
   const { settled, expectedStatus, expectedGeneration, now } = input;
-  d.exec("BEGIN IMMEDIATE");
-  try {
-    const current = getTask(settled.id);
-    if (
-      !current
-      || current.status !== expectedStatus
-      || taskResourceGeneration(current) !== expectedGeneration
-    ) {
-      d.exec("COMMIT");
-      return { committed: false, adopted: false, displaced: [] };
-    }
-    const existing = d
-      .prepare(`SELECT * FROM task_worktree_retention WHERE task_id = ?`)
-      .get(settled.id) as unknown as TaskWorktreeRetentionDbRow | undefined;
-    // `upsertTask` joins this transaction rather than opening its own - see its
-    // `ownsTransaction` guard - which is what makes the pair atomic.
-    const displaced = upsertTask(settled);
-    const after = taskResourceGeneration(settled);
-    let adopted = false;
-    if (existing && existing.generation === expectedGeneration) {
-      adopted = true;
-      if (after !== expectedGeneration) {
-        d.prepare(
-          `UPDATE task_worktree_retention SET generation = ?, updated_at = ?
-           WHERE task_id = ? AND generation = ?`,
-        ).run(after, now, settled.id, expectedGeneration);
-      }
-    }
-    d.exec("COMMIT");
-    return { committed: true, adopted, displaced };
-  } catch (err) {
-    if (d.isTransaction) d.exec("ROLLBACK");
-    throw err;
+  const current = getTask(settled.id);
+  if (
+    !current
+    || current.status !== expectedStatus
+    || taskResourceGeneration(current) !== expectedGeneration
+  ) {
+    return { applied: false, adopted: false, displaced: [] };
   }
+  const existing = d
+    .prepare(`SELECT * FROM task_worktree_retention WHERE task_id = ?`)
+    .get(settled.id) as unknown as TaskWorktreeRetentionDbRow | undefined;
+  if (input.fingerprintProjection && existing && existing.fingerprint !== input.fingerprintProjection.before) {
+    return { applied: false, adopted: false, displaced: [] };
+  }
+  // `upsertTask` joins this transaction rather than opening its own - see its
+  // `ownsTransaction` guard - which is what makes the pair atomic.
+  const displaced = upsertTask(settled);
+  const after = taskResourceGeneration(settled);
+  let adopted = false;
+  if (existing && existing.generation === expectedGeneration) {
+    adopted = true;
+    if (after !== expectedGeneration) {
+      d.prepare(
+        `UPDATE task_worktree_retention SET generation = ?, fingerprint = ?, updated_at = ?
+         WHERE task_id = ? AND generation = ?`,
+      ).run(after, input.fingerprintProjection?.after ?? existing.fingerprint, now, settled.id, expectedGeneration);
+    }
+  }
+  return { applied: true, adopted, displaced };
 }
 
 // ---- closing a concluded recurring mission's agent session ----

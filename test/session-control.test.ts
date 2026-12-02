@@ -17,6 +17,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+const { TaskKillReceipts } = await import("../src/server/task-kill-receipts.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
@@ -1180,6 +1181,7 @@ test("a granted controller cannot choose Remind me later for the operator", asyn
 function completionTasks(refuse?: (call: CompletionCall) => Error | null) {
   const calls: CompletionCall[] = [];
   const tasks = {
+    taskKills: new TaskKillReceipts(() => assert.fail("the completion fixture has no quarantined lease")),
     async complete(id: string, outcome: string, outcomeUrl?: string, satisfyDependents = false, requireStopped = false, confirmIncompleteScout = false) {
       const call = { id, outcome, outcomeUrl, satisfyDependents, requireStopped, confirmIncompleteScout };
       calls.push(call);

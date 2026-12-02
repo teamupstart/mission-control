@@ -6,7 +6,7 @@ import {
 } from "./environment-checks.ts";
 import type { PipelineProviderId } from "./pipeline.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
-import { VOICE_FLAG, VOICE_REQUIRED_FLAGS } from "./voice.ts";
+import { VOICE_FLAG } from "./voice.ts";
 
 // External tooling Mission Control can explain, split from the daemon probes for the same
 // reason `ENVIRONMENT_CHECK_INFO` is split from `server/environment`: the dashboard needs
@@ -48,6 +48,12 @@ export const SETUP_DEPENDENCY_IDS = [
 ] as const;
 
 export type SetupDependencyId = (typeof SETUP_DEPENDENCY_IDS)[number];
+
+/**
+ * Ids kept in `SETUP_DEPENDENCY_IDS` only because it is append-only. Setup never probes or
+ * lists them (`setupDependencyAvailable`), so a stored reference to one names nothing.
+ */
+export const RETIRED_SETUP_DEPENDENCY_IDS: ReadonlySet<SetupDependencyId> = new Set(["voice-previews"]);
 
 /** The order the Setup panel teaches the machine in. */
 export const SETUP_FAMILY_IDS = [
@@ -260,10 +266,6 @@ export type SetupRemedy =
   // shell owns the installer. `fallback` is copy-only text for a dashboard opened outside
   // the desktop app, whose operator may be running Mission Control from a checkout instead.
   | { kind: "integrations"; note: string; fallback: { argv: readonly string[]; note: string } }
-  // Turn preview feature flags on, through the same `PUT /api/feature-flags` the Feature flags
-  // panel uses. It names flags and nothing else: the browser could switch any of them anyway,
-  // and the daemon's flag route refuses an id it does not know.
-  | { kind: "feature-flags"; flags: readonly FeatureFlagId[]; label: string; note: string }
   // Download the speech model through `POST /api/voice/model/download`. It names nothing: the
   // daemon's manifest says what is fetched and what it must hash to, and the panel draws the
   // download's progress from the live voice state rather than from this snapshot.
@@ -625,20 +627,15 @@ export const SETUP_DEPENDENCY_INFO: Record<SetupDependencyId, SetupDependencyInf
       note: "Sign the CodeRabbit CLI in through your browser, then press Re-check.",
     },
   },
-  // Voice reads as unavailable while any flag it depends on is off, because a flag cannot
-  // require another. The probe names which are off and offers to turn exactly those on.
+  // Retired (`RETIRED_SETUP_DEPENDENCY_IDS`): the previews voice needed are no longer flags.
+  // Kept only because the id tuple is append-only; it is never probed or listed.
   "voice-previews": {
     id: "voice-previews",
     label: "Voice previews",
     family: "voice",
     requirement: "optional",
-    enables: "Voice needs Ask without stopping, Reports and inbox upgrades and File plan decisions. Until all three are on, it does not listen.",
-    remedy: {
-      kind: "feature-flags",
-      flags: VOICE_REQUIRED_FLAGS,
-      label: "Turn on the previews voice needs",
-      note: "Turn on Ask without stopping, Reports and inbox upgrades and File plan decisions in Settings > Feature flags.",
-    },
+    enables: "Retired. Voice no longer depends on any preview feature.",
+    remedy: { kind: "link", url: "#/settings/voice", label: "Open Voice settings" },
   },
   "voice-model": {
     id: "voice-model",
@@ -665,7 +662,6 @@ export const SETUP_DEPENDENCY_INFO: Record<SetupDependencyId, SetupDependencyInf
       label: "Check again",
       note: "macOS asks for the microphone when voice first listens. If it was denied, allow Mission Control in System Settings > Privacy & Security > Microphone, then check again.",
     },
-    after: "voice-previews",
   },
   [MACOS_TERMINAL_ID]: {
     id: MACOS_TERMINAL_ID,
@@ -682,14 +678,12 @@ export const SETUP_DEPENDENCY_INFO: Record<SetupDependencyId, SetupDependencyInf
 };
 
 /**
- * Every preview flag a Setup reading depends on: a family that follows one, and the flags a
- * `feature-flags` remedy turns on, whose probe reads them. A dashboard re-reads Setup when any
- * of these changes, so a row never reports a flag as it was before the switch.
+ * Every preview flag a Setup reading depends on: a family that follows one. A dashboard re-reads
+ * Setup when any of these changes, so a row never reports a flag as it was before the switch.
  */
-export const SETUP_FLAG_INPUTS: readonly FeatureFlagId[] = [...new Set<FeatureFlagId>([
-  ...Object.values(SETUP_FAMILY_INFO).flatMap((family) => (family.flag ? [family.flag] : [])),
-  ...Object.values(SETUP_DEPENDENCY_INFO).flatMap((info) => (info.remedy.kind === "feature-flags" ? info.remedy.flags : [])),
-])];
+export const SETUP_FLAG_INPUTS: readonly FeatureFlagId[] = [...new Set<FeatureFlagId>(
+  Object.values(SETUP_FAMILY_INFO).flatMap((family) => (family.flag ? [family.flag] : [])),
+)];
 
 /**
  * The resolved state of `SETUP_FLAG_INPUTS` as one string, one character per flag.

@@ -2070,7 +2070,7 @@ export const api = {
     ),
   sendText: (id: string, text: string, submit = true) =>
     post(`/api/sessions/${encodeURIComponent(id)}/send`, { text, submit }),
-  /** Queue a Stuck row's fixed Nudge, Continue or push message (`inbox` flag). */
+  /** Queue a Stuck row's fixed Nudge, Continue or push message. */
   sendInboxMessage: (id: string, kind: InboxMessageKind) =>
     post(`/api/sessions/${encodeURIComponent(id)}/inbox-message`, { kind }),
   /**

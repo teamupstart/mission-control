@@ -3,8 +3,6 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReviewItem, Session } from "../src/shared/types.ts";
-import type { FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
-import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import { ResidentNamesContext } from "../src/web/lib/agent-names.ts";
 import { SnoozeReviewSchema } from "../src/shared/protocol.ts";
 import { reviewToolResult } from "../src/shared/review-item.ts";
@@ -210,39 +208,28 @@ test("a question hidden from the inbox shows again when its reminder brings it b
   assert.equal(fold.items[0]?.kind, "session_reviews");
 });
 
-// ---- the snoozed row's name (`inbox` flag): the same rule as every other inbox row ----
+// ---- the snoozed row's name: the same rule as every other inbox row ----
 
-/** The row's header name, with the `inbox` flag on or off and the given live resident runs. */
-function snoozedRowHead(session: Session, inbox: boolean, residentRuns: { taskId: string; colorId: string; name: string }[] = []): string {
-  const config: FeatureFlagsConfig = { enableAll: false, overrides: inbox ? { inbox: true } : {} };
+/** The row's header name, with the given live resident runs. */
+function snoozedRowHead(session: Session, residentRuns: { taskId: string; colorId: string; name: string }[] = []): string {
   const runs = residentRuns.map((run) => ({
     taskId: run.taskId,
     settings: { identity: { name: run.name }, board: { colorId: run.colorId } },
   }));
   const html = renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: config },
-      createElement(ResidentNamesContext.Provider, { value: runs },
-        createElement(SnoozedInboxRow, { review: snoozed("judgment"), session }))),
+    createElement(ResidentNamesContext.Provider, { value: runs },
+      createElement(SnoozedInboxRow, { review: snoozed("judgment"), session })),
   );
   return /<div class="inbox-head">.*?(<strong[^>]*>[^<]*<\/strong>)/.exec(html)![1]!;
 }
 
-test("with the inbox flag off, a snoozed row names its session exactly as before", () => {
+test("a snoozed row names its agent by the one rule, a resident in its board colour", () => {
   const named = mkSession({ id: "s1", name: "add-lint", task: mkTaskSummary({ id: "t1", title: "Add a linter" }) });
-  assert.equal(snoozedRowHead(named, false), "<strong>add-lint</strong>");
-  // Off, a resident run changes nothing either.
-  assert.equal(snoozedRowHead(named, false, [{ taskId: "t1", name: "Linter watcher", colorId: "teal" }]), "<strong>add-lint</strong>");
-  // The row's own fallback for a session with no name is kept.
-  assert.equal(snoozedRowHead(mkSession({ id: "s2", name: "", task: null }), false), "<strong>(unnamed)</strong>");
-});
-
-test("with the inbox flag on, a snoozed row names its agent by the one rule, a resident in its board colour", () => {
-  const named = mkSession({ id: "s1", name: "add-lint", task: mkTaskSummary({ id: "t1", title: "Add a linter" }) });
-  assert.equal(snoozedRowHead(named, true), "<strong>Add a linter</strong>");
+  assert.equal(snoozedRowHead(named), "<strong>Add a linter</strong>");
   assert.equal(
-    snoozedRowHead(named, true, [{ taskId: "t1", name: "Linter watcher", colorId: "teal" }]),
+    snoozedRowHead(named, [{ taskId: "t1", name: "Linter watcher", colorId: "teal" }]),
     '<strong class="agent-name-resident" style="--resident:var(--resident-teal)">Linter watcher</strong>',
   );
   // With nothing to name it, the rule's own fallback replaces the row's.
-  assert.equal(snoozedRowHead(mkSession({ id: "s2", name: "", task: null }), true), "<strong>a session</strong>");
+  assert.equal(snoozedRowHead(mkSession({ id: "s2", name: "", task: null })), "<strong>a session</strong>");
 });

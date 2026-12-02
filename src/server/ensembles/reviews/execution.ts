@@ -35,7 +35,6 @@ export interface ComparativeExecutionDeps {
   /** The `ensemble-comparison` job model, resolved for whichever runner ends up chosen. */
   jobModel(runnerId: LlmRunnerId): string;
   jobRunner: ResolvedLlmRunner;
-  effortEnabled: boolean;
   jobEffort?: ThinkingLevel | null;
 }
 
@@ -58,9 +57,7 @@ export function resolveEvaluatorExecution(
       ).id
     : deps.jobModel(runner.id);
   const personaEffort = guidance.kind === "persona" ? guidance.effort : undefined;
-  const effort = deps.effortEnabled
-    ? resolveLlmEffort(runner.id, modelId, personaEffort ?? deps.jobEffort).level
-    : null;
+  const effort = resolveLlmEffort(runner.id, modelId, personaEffort ?? deps.jobEffort).level;
   return {
     runnerId: runner.id,
     modelId,

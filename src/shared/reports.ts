@@ -1,4 +1,4 @@
-// Agent reports (`inbox` preview flag): what an agent posts with `post_report` so the operator
+// Agent reports: what an agent posts with `post_report` so the operator
 // can read it, said once for the daemon, the MCP child and the dashboard.
 //
 // Browser-safe: no `node:` import may reach this module.

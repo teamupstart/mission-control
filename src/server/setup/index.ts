@@ -62,9 +62,7 @@ import { listRepos } from "../repos.ts";
 import { locateExecutable, loginShellVariables } from "../executables/locator.ts";
 import { MIN_NODE_MAJOR, nodePrerequisiteMessage } from "../../../scripts/init-prerequisites.mjs";
 import { servingRuntime } from "../owned-runtime.ts";
-import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
 import type { FeatureFlagId } from "@shared/feature-flags.ts";
-import { VOICE_REQUIRED_FLAGS } from "@shared/voice.ts";
 import { voiceMicrophoneSetupStatus, voiceModelSetupStatus } from "@shared/voice-models.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { voiceModelManager } from "../voice/models.ts";
@@ -526,48 +524,6 @@ async function codeRabbitAuthStatus(deps: SetupDeps): Promise<SetupStatus | Setu
   }
 }
 
-function flagLabel(id: FeatureFlagId): string {
-  return FEATURE_FLAGS.find((flag) => flag.id === id)?.label ?? id;
-}
-
-/** "a", "a and b", "a, b and c". */
-function listSentence(parts: readonly string[]): string {
-  if (parts.length <= 1) return parts[0] ?? "";
-  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
-}
-
-/**
- * Whether the flags voice depends on are on. Unsatisfied, the row names which are on and which
- * are off, and its Fix turns on exactly the ones that are off.
- */
-export function voicePreviewsStatus(flagEnabled: (id: FeatureFlagId) => boolean): SetupProbeResult {
-  const on = VOICE_REQUIRED_FLAGS.filter((id) => flagEnabled(id));
-  const off = VOICE_REQUIRED_FLAGS.filter((id) => !flagEnabled(id));
-  const names = (ids: readonly FeatureFlagId[]) => listSentence(ids.map(flagLabel));
-  const verb = (ids: readonly FeatureFlagId[]) => (ids.length === 1 ? "is" : "are");
-  if (off.length === 0) {
-    return { status: { state: "satisfied", evidence: `${names(on)} ${verb(on)} on` } };
-  }
-  const why = on.length > 0
-    ? `${names(on)} ${verb(on)} on. ${names(off)} ${verb(off)} off.`
-    : `${names(off)} ${verb(off)} off.`;
-  // Voice needs three flags, so one, two or all three can be off here.
-  const label = off.length === 1
-    ? `Turn on ${flagLabel(off[0]!)}`
-    : off.length === VOICE_REQUIRED_FLAGS.length
-      ? "Turn on all three"
-      : "Turn on the two that are off";
-  return {
-    status: { state: "needs-setup", why, evidence: null },
-    remedy: {
-      kind: "feature-flags",
-      flags: off,
-      label,
-      note: `Turn on ${names(off)}, as switching ${off.length === 1 ? "it" : "them"} in Settings > Feature flags would.`,
-    },
-  };
-}
-
 export const SETUP_PROBES: Record<SetupDependencyId, SetupProbe> = {
   "claude-mcp-trust": async (deps) => deps.mcpTrust?.("claude") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "codex-mcp-trust": async (deps) => deps.mcpTrust?.("codex") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
@@ -594,7 +550,8 @@ export const SETUP_PROBES: Record<SetupDependencyId, SetupProbe> = {
   "acli-cli": (deps) => present(acliBin(), deps, "acli"),
   "acli-auth": acliAuthStatus,
   "coderabbit-auth": codeRabbitAuthStatus,
-  "voice-previews": async (deps) => voicePreviewsStatus(deps.flagEnabled ?? featureEnabled),
+  // Retired and never probed (`RETIRED_SETUP_DEPENDENCY_IDS`); the Record is exhaustive.
+  "voice-previews": async () => ({ state: "unknown", why: "Retired.", evidence: null }),
   "voice-model": async (deps) => voiceModelSetupStatus((deps.voiceModel ?? (() => voiceModelManager.state()))()),
   "voice-microphone": async (deps) => {
     const reading = (deps.voiceMicrophone ?? (() => voiceStateStore.microphoneReading()))();
@@ -776,8 +733,7 @@ function flagsAsOfNow(flagOn: (id: FeatureFlagId) => boolean): (id: FeatureFlagI
 /** One fresh, concurrent snapshot of every setup fact the page renders. */
 export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Promise<SetupChecksView> {
   // The flags are read once, before anything is probed, and that one reading decides which
-  // families are listed, what the `voice-previews` probe reports and the stamp the reading
-  // carries. Read live at each of those, a switch made while the probes run could list no Voice
+  // families are listed and the stamp the reading carries. Read live at each of those, a switch made while the probes run could list no Voice
   // rows under a stamp that says Voice is on, and the dashboard would never read it again.
   const flagEnabled = flagsAsOfNow(deps.flagEnabled ?? featureEnabled);
   const scoped: SetupDeps = { ...deps, flagEnabled };

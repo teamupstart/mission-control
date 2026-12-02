@@ -21,7 +21,6 @@ import type {
 } from "@shared/pipeline.ts";
 import { visibleSetupFamilyIds } from "@shared/conductor-integration.ts";
 import { resolveFeatureFlag, type FeatureFlagId } from "@shared/feature-flags.ts";
-import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
 import { formatBytes } from "@shared/format-bytes.ts";
 import { VoiceModelProgress } from "./VoiceModelProgress.tsx";
 import type { VoiceState } from "@shared/voice.ts";
@@ -536,55 +535,6 @@ function ProviderInstallerRemedy({
 }
 
 /**
- * Turn on the preview flags a row names, one `PUT /api/feature-flags` each, the way the Feature
- * flags panel switches them. Stops at the first refusal and says which flag it was.
- */
-function FeatureFlagsRemedy({
-  flags,
-  label,
-  note,
-  onRepaired,
-}: {
-  flags: readonly FeatureFlagId[];
-  label: string;
-  note: string;
-  onRepaired(): void;
-}): React.JSX.Element {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function turnOn(): Promise<void> {
-    setBusy(true);
-    setError(null);
-    try {
-      for (const id of flags) {
-        const result = await api.setFeatureFlags({ kind: "flag", id, enabled: true });
-        if (!result.ok) {
-          // Named by its label, the name Settings > Feature flags shows, so the hint below leads there.
-          const label = FEATURE_FLAGS.find((flag) => flag.id === id)?.label ?? id;
-          setError(`${label} could not be turned on${result.error ? `: ${result.error}` : "."}`);
-          return;
-        }
-      }
-    } finally {
-      setBusy(false);
-      onRepaired();
-    }
-  }
-  return (
-    <div className="setup-remedy-actions">
-      <div className="setup-run-controls">
-        <Tooltip label={note}>
-          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void turnOn()}>
-            {busy ? "Turning on..." : label}
-          </button>
-        </Tooltip>
-      </div>
-      {error && <RemedyNotice tone="error" detail={error} hint="Switch it in Settings > Feature flags, then press Re-check." />}
-    </div>
-  );
-}
-
-/**
  * The voice state from the event stream, so the speech model's row follows a download as it runs
  * instead of waiting for a Re-check. Null outside Settings or before the first snapshot.
  */
@@ -691,9 +641,6 @@ function liveStatusLabel(row: SetupRowView, voice: VoiceState | null): string | 
 
 function Remedy({ row, onRepaired }: { row: SetupRowView; onRepaired(): void }): React.JSX.Element | null {
   const remedy = row.remedy;
-  if (remedy.kind === "feature-flags") {
-    return <FeatureFlagsRemedy flags={remedy.flags} label={remedy.label} note={remedy.note} onRepaired={onRepaired} />;
-  }
   if (remedy.kind === "voice-model-download") {
     return <VoiceModelRemedy label={remedy.label} note={remedy.note} />;
   }

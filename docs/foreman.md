@@ -327,8 +327,8 @@ The first quiet window is **20 minutes** by default and is configurable from 1 t
 under **Settings → Foreman → Safety**.
 
 Prompted completion is also refused while the session has an outstanding `request_input`
-question, pending or snoozed, under the `async-input` preview flag's
-[completion rules](sessions.md#asking-without-stopping); the same generation is consumed once
+question, pending or snoozed, under the
+[completion rules](sessions.md#asking-without-stopping) of Ask without stopping; the same generation is consumed once
 the question is answered or dismissed. Foreman's answer to a question filed without stopping
 reaches the agent as a message, like yours.
 

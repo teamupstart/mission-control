@@ -13,7 +13,7 @@ import { voiceStateStore } from "../src/server/voice/state.ts";
 import { voiceModelManager } from "../src/server/voice/models.ts";
 import { setVoiceConfig } from "../src/server/voice/config.ts";
 import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "../src/server/voice/routes.ts";
-import { VOICE_CAPTURE_START_HEADER, VOICE_REQUIRED_FLAGS, VoiceShellReportSchema } from "../src/shared/voice.ts";
+import { VOICE_CAPTURE_START_HEADER, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import { VOICE_TEST_MODEL } from "../src/shared/voice-models.ts";
 import { VoiceUtteranceSchema, type VoiceUtterance } from "../src/shared/voice-routing.ts";
 import { stateDir, tokenPath } from "../src/shared/harness-runtime.mjs";
@@ -45,7 +45,7 @@ test("the published sherpa addon transcribes a recording through the listener an
   await mkdir(installed, { recursive: true });
   await symlink(model, join(installed, VOICE_TEST_MODEL.revision), "dir");
   ensureToken();
-  for (const id of [...VOICE_REQUIRED_FLAGS, "voice"] as const) applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
   setVoiceConfig({ muted: false, backend: "sherpa-onnx", cancelWindow: { enabled: false } });
   voiceModelManager.sync();
   await voiceModelManager.idle();

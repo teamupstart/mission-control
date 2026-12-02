@@ -745,18 +745,11 @@ days by default). A bound disclosure stays available in the conversation.
 
 ## Turning voice on
 
-Switch **Voice addressing** on in **Settings > Feature flags**. Voice also needs three other
-previews: **Ask without stopping** (`async-input`), **Reports and inbox upgrades** (`inbox`) and
-**File plan decisions** (`filed-plan-decisions`). A flag cannot require another, so voice can be
-on while any of them is off; it then reads as unavailable, and **Settings > Setup > Voice** has a
-**Voice previews** row that names which are on and which are off. Its button turns on exactly the
-ones that are off, through the same `PUT /api/feature-flags` the Feature flags panel uses. The row
-is optional, so it never raises the Setup banner.
+Switch **Voice addressing** on in **Settings > Feature flags**. The Setup panel re-reads the
+machine when the flag changes in any window, so the **Settings > Setup > Voice** family appears as
+soon as the flag is switched.
 
-The Setup panel re-reads the machine when any flag it depends on changes in any window, so the
-Voice family appears as soon as the flag is switched and the row reports the switch just made.
-
-The family has two more rows, both optional:
+The family has two rows, both optional, so neither raises the Setup banner:
 
 - **Microphone access** reads the microphone permission from the latest listener hello or desktop
   shell report. A denial from either wins while its report is live, as it does for the mode
@@ -1386,7 +1379,7 @@ and on its own `voice_roster` frame when it alone changes. See
 ### Display names
 
 Both names are the first rank of the display name the inbox plan defines (`agentDisplayName` in
-`src/shared/display-name.ts`): with the `inbox` and `voice` flags on, a session with a call sign is
+`src/shared/display-name.ts`): with the `voice` flag on, a session with a call sign is
 called by it on the review modal, question cards outside the inbox, alert titles, the Away digest
 and a report's author, and a resident by its reference name in its board colour. The attention
 inbox is the exception: [One name for an agent](attention-and-alerts.md#one-name-for-an-agent)
@@ -1415,7 +1408,6 @@ The daemon publishes one voice state. Its `mode` is one of:
 `voiceMode(inputs)` in `src/shared/voice.ts` is the one rule, applied in that order. The reasons,
 in the order they are listed:
 
-- `flags`: one of the three previews voice needs is off;
 - `listener`: no listener hello in the last 30 seconds;
 - `model`: the listener's hello says no model is loaded;
 - `microphone`: a hello or a live shell report says access is denied.
@@ -1691,8 +1683,8 @@ What these runs did not establish:
   model step, including a split queued to each agent.
 - `test/voice-config-http.test.ts`: defaults, patches, mute, the token routes, the frames, and
   HTTP 404 responses from gated server endpoints with the flag off.
-- `test/setup-probes.test.ts`: the **Voice previews**, **Microphone access** and **Voice speech
-  model** rows, and the family following the flag.
+- `test/setup-probes.test.ts`: the **Microphone access** and **Voice speech model** rows, and the
+  family following the flag.
 - `test/voice-models.test.ts`: the manifest's shape, that every URL is pinned to a commit, and that
   its sizes and digests are the spike's.
 - `test/voice-model-download.test.ts`, against a local fixture server: a download that verifies, a

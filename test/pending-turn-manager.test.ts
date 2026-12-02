@@ -3251,20 +3251,24 @@ test("daemon authorship does not exempt a filed question's answer from the inter
 for (const count of [1, 5]) {
   test(`${count} self-contained answers wake once with daemon authorship and no Goal or human echo`, async (t) => {
     const { asyncInputAnswer } = await import("../src/shared/async-input.ts");
+    const { wrapReviewEnvelope } = await import("../src/shared/review-message-envelope.ts");
     const f = sdkFixture(`self-contained-${count}`, async () => "started");
     const episode = scoutEpisode(f.registry, f.id);
     observeInjections((sessionId, text, origin) => journalScoutPrompt(f.registry, sessionId, text, origin));
     t.after(() => observeInjections(null));
+    const ids: string[] = [];
     const texts: string[] = [];
     for (let i = 0; i < count; i++) {
-      const id = `self-contained-${count}-${i}`;
+      // Real review ids, so each answer carries the marker that lets the next one fold in.
+      const id = crypto.randomUUID();
+      ids.push(id);
       settledQuestion(id, f.id, "foreman", "message");
       const text = asyncInputAnswer({ id, sessionId: f.id, kind: "input", title: "Which?", body: `Question ${i}?`,
         status: "answered", response: "eslint", meanwhile: "Prepare the tests", createdAt: 1, resolvedAt: 2 });
       texts.push(text);
       assert.equal(f.manager.submitReviewContinuation(id, f.id, text).ok, true);
     }
-    const combined = texts.join("\n\n---\n\n");
+    const combined = wrapReviewEnvelope("answer", ids, texts.join("\n\n---\n\n"));
     idle(f.registry, f.id);
     await settles(() => (f.registry.getSession(f.id)?.pendingTurns.length ?? 1) === 0);
     assert.deepEqual(f.calls, [combined]);
@@ -3278,12 +3282,15 @@ for (const count of [1, 5]) {
 
 for (const mode of ["steer", "interrupt"] as const) test(`coalescing preserves the first answer's ${mode} deadline`, async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 2000000 });
+  const { wrapReviewEnvelope } = await import("../src/shared/review-message-envelope.ts");
   const f = steeringFixture(`coalesced-${mode}`, mode === "interrupt" ? { beforeSteer: async () => { throw new Error("steer refused"); } } : {});
-  settledQuestion(`first-${mode}`, f.id, "human", "message");
-  f.manager.submitReviewContinuation(`first-${mode}`, f.id, "First answer");
+  // Real review ids, so the first answer carries the marker the second one folds into.
+  const [first, second] = [crypto.randomUUID(), crypto.randomUUID()];
+  settledQuestion(first, f.id, "human", "message");
+  f.manager.submitReviewContinuation(first, f.id, "First answer");
   t.mock.timers.tick(30000);
-  settledQuestion(`second-${mode}`, f.id, "foreman", "message");
-  f.manager.submitReviewContinuation(`second-${mode}`, f.id, "Second answer");
+  settledQuestion(second, f.id, "foreman", "message");
+  f.manager.submitReviewContinuation(second, f.id, "Second answer");
   const deadline = mode === "steer" ? 60000 : 180000;
   t.mock.timers.tick(deadline - 30001);
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -3292,7 +3299,7 @@ for (const mode of ["steer", "interrupt"] as const) test(`coalescing preserves t
   t.mock.timers.tick(1);
   await new Promise<void>((resolve) => setImmediate(resolve));
   if (mode === "steer") {
-    assert.deepEqual(f.sends, ["First answer\n\n---\n\nSecond answer"]);
+    assert.deepEqual(f.sends, [wrapReviewEnvelope("answer", [first, second], "First answer\n\n---\n\nSecond answer")]);
     assert.equal(f.registry.getGoal(f.id), null);
     assert.equal(originOf(f.id, f.sends[0]!), "harness");
   } else assert.equal(f.interrupts(), 1);
@@ -3345,9 +3352,7 @@ test("a refused marked delivery releases its reservation", async () => {
   f.manager.stop(); clearPendingTurns(f.key);
 });
 
-test("a marked call-mode late answer (flag on) is never captured as a Goal revision at the send door", async (t) => {
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true }).ok, true);
-  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: false }));
+test("a marked call-mode late answer is never captured as a Goal revision at the send door", async () => {
   const f = sdkFixture("marked-call-answer", async () => "started");
   const reviewId = crypto.randomUUID();
   settledQuestion(reviewId, f.id, "human");

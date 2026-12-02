@@ -223,8 +223,7 @@ to that daemon. Stop the standalone daemon and reopen the app to use the menu.
 
 ### Session control requests
 
-Behind the `session-control-requests` preview flag, `request_session_control` lets a session ask
-for its own grant. Asking and accepting are separate authorities:
+`request_session_control` lets a session ask for its own grant. Asking and accepting are separate authorities:
 
 - **The ask.** `POST /mcp/session-control/requests` requires the machine token and the signed
   Registry session credential, so the asker is always the verified caller and never a body id.
@@ -245,8 +244,7 @@ for its own grant. Asking and accepting are separate authorities:
 - **The decline.** Declining only removes an ask, so like a revoke it needs no click, but it
   still refuses tool, agent-credential and agent-actor callers.
 
-An ask expires when its conversation changes, its session ends, the daemon restarts or the
-flag turns off. The limit stated below applies to it unchanged.
+An ask expires when its conversation changes, its session ends or the daemon restarts. The limit stated below applies to it unchanged.
 
 ### Resident launch grants
 

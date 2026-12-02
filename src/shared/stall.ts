@@ -58,8 +58,7 @@ export type StallKind =
 
 /**
  * The stall kinds that fire only on an IDLE session: the two rules that read "went quiet with
- * something still expected". With the `idle-stalled` flag on these leave the inbox for Idle's
- * Stalled section, because the session is already drawn in Idle and its card is where the
+ * something still expected". These leave the inbox for Idle's Stalled section, because the session is already drawn in Idle and its card is where the
  * context and the fix belong. The other two stay inbox rows: a silent-working session is in
  * Working, and an escalation is a decision handed to a person, whatever column it sits in.
  */

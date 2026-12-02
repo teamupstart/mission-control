@@ -33,10 +33,8 @@ const { createRuntime, defaultPiSdkDeps } = await import("../src/server/harness/
 const { prepareTerminalResume } = await import("../src/server/harness/resume.ts");
 const { resumeContext } = await import("../src/server/resume-context.ts");
 const { launchPreparedResume } = await import("../src/server/terminal/resume-launch.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { saveAgentEnvironment } = await import("../src/server/agent-environment.ts");
 
-applyFeatureFlagIntent({ kind: "flag", id: "agent-environment", enabled: true });
 saveAgentEnvironment([token, removable]);
 after(() => rmSync(home, { recursive: true, force: true }));
 

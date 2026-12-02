@@ -2,7 +2,6 @@ import { Fragment, useContext, useEffect, useState } from "react";
 import type { Session } from "@shared/types.ts";
 import { residentRestartRequestId } from "@shared/residents.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { authorizeResidentLaunch } from "../lib/session-control-authorization.ts";
 import { controlResident, type ResidentControlAction } from "./api.ts";
 import { residentLoopActions, residentLoopPresentation, type ResidentLoopDetails } from "./loop-presentation.ts";
@@ -36,8 +35,7 @@ export function ResidentLoopStatusLine({ loop, session, tags = false }: {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [loop.nextWakeAt]);
-  const activeHours = useFeatureFlag("resident-active-hours");
-  const { tone, label, iteration, next, queued, reasons, compaction, summary, compactionSummary } = residentLoopPresentation(loop, session, now, activeHours);
+  const { tone, label, iteration, next, queued, reasons, compaction, summary, compactionSummary } = residentLoopPresentation(loop, session, now);
   if (tags) {
     return <span className="resident-loop-status resident-loop-tags" aria-label="Resident loop status">
       <span className="resident-loop-tag-row">

@@ -19,9 +19,9 @@ import {
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
- * The attention inbox as one list and a detail pane (`inbox-split` preview flag).
+ * The attention inbox as one list and a detail pane.
  *
- * Every row the stacked inbox draws is an entry here, grouped the same way, and the selected one
+ * Every row the inbox holds is an entry here, grouped the same way, and the selected one
  * is drawn in the pane by the same card the stacked inbox uses (`renderEntry`), so this view adds
  * no second answer surface for any kind. What it adds is selection: J and K step through the list,
  * the tabs filter it, and when the selected entry leaves because it was settled (answered,

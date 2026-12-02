@@ -32,11 +32,11 @@ export interface SettingsMatrixColumn {
   label: string;
 }
 
-export function modelSlotColumns(showEffort: boolean): SettingsMatrixColumn[] {
+export function modelSlotColumns(): SettingsMatrixColumn[] {
   return [
     { key: "provider", label: "Provider" },
     { key: "model", label: "Model" },
-    ...(showEffort ? [{ key: "effort", label: "Reasoning effort" }] : []),
+    { key: "effort", label: "Reasoning effort" },
   ];
 }
 

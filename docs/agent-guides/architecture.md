@@ -226,8 +226,7 @@ Archives must settle before teardown. Explicit cleanup and check-lease release r
 existing ownership paths. See the [retention policy](../worktrees-and-checks.md#task-worktree-retention)
 and [configuration reference](../configuration.md#task-worktree-retention).
 
-With `native-lease-auto-return`, a terminal task that holds only native pool leases may be
-claimed before its deadline (`RetentionClaimInput.early`, after a verified departure and a
+A terminal task that holds only native pool leases may be claimed before its deadline (`RetentionClaimInput.early`, after a verified departure and a
 read-only proof that every slot is clean and published), and past its deadline
 `reclaimForRetention` archives each slot's uncommitted and untracked files before the provider
 resets it. Both go through the one reclaim core, so the retention module still imports no
@@ -393,9 +392,8 @@ which each table's owner imports, so the shared claim space never depends on imp
 either table, and an unbound row of the same words in the other table is a rival that contests
 both, exactly as two controllers do. Outbox rows the daemon writes about a review
 (`review-continuation:` ids) start with a marker line owned by
-`src/shared/review-message-envelope.ts`: a message-mode answer always, and a call-mode late answer
-or a snooze instruction only while `async-input` is enabled when the row is queued
-(`queueReviewPendingTurn`); with the flag off those two are written unmarked, exactly as before.
+`src/shared/review-message-envelope.ts`: a message-mode answer, a call-mode late answer and a
+snooze instruction alike (`queueReviewPendingTurn`).
 At delivery, `pending-turns.ts` reserves a `session_review_deliveries` row through
 `review-deliveries.ts` for such a row instead of noting another send, and only for a row with
 that id prefix, so an operator message that starts with the marker is noted like any other send.

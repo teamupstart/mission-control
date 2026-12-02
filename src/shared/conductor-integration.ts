@@ -1,4 +1,5 @@
 import {
+  RETIRED_SETUP_DEPENDENCY_IDS,
   SETUP_DEPENDENCY_IDS,
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
@@ -45,12 +46,14 @@ const CONDUCTOR_SETUP_DEPENDENCIES: ReadonlySet<SetupDependencyId> = new Set(["a
  * Whether Setup reports this dependency.
  *
  * A hidden dependency is neither probed nor listed, so it cannot raise the Setup banner or
- * count toward a family's readiness. Its id stays in the append-only catalog.
+ * count toward a family's readiness. Its id stays in the append-only catalog. A retired one is
+ * hidden whatever the integration says.
  */
 export function setupDependencyAvailable(
   id: SetupDependencyId,
   enabled: boolean = CONDUCTOR_INTEGRATION_ENABLED,
 ): boolean {
+  if (RETIRED_SETUP_DEPENDENCY_IDS.has(id)) return false;
   return enabled || !CONDUCTOR_SETUP_DEPENDENCIES.has(id);
 }
 

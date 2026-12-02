@@ -242,7 +242,7 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       if (cursor?.startsWith("entry:")) {
         cursor = typeof record.parentId === "string" && cursor === "entry:" + record.parentId ? "entry:" + record.id : null;
       }
-      if (record.legacyProse) {
+      if (record.awaitsCompletion) {
         turnId ??= record.turnId ?? null;
         legacyHash = ownsRequest() || matchesProposal(record.text) || (row.receipt && writtenReplyReceipt(record.text) === row.receipt)
           ? hashProse(record.text) + "/" + record.id : null;

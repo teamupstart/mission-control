@@ -295,7 +295,7 @@ export type NativeReplyRecord = { threadId?: string; turnId?: string } & (
   | { kind: "abort" }
   | { kind: "complete"; turnId: string; text: string }
   | { kind: "link"; id: string; parentId: string | null }
-  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; parentId?: string | null; takenMidTurn?: boolean; final?: boolean; legacyProse?: boolean }
+  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; parentId?: string | null; takenMidTurn?: boolean; final?: boolean; awaitsCompletion?: boolean }
 );
 export type EmitReplyRecord = (record: NativeReplyRecord) => void;
 export type ReplyEvidencePage = Omit<TranscriptForwardPage, "messages" | "finishOversizedRecord"> & {

@@ -4022,7 +4022,9 @@ for (const agent of ["claude", "codex", "pi"] as const) {
           const event = (type: string, fields: Record<string, string>) => append({
             type: "event_msg", payload: { type, turn_id: "old", ...fields },
           });
-          event("agent_message", { message: text });
+          if (runtime === "terminal") event("agent_message", { message: text });
+          else append({ type: "event_msg", payload: { type: "item_completed", turn_id: "old",
+            item: { type: "AgentMessage", id: "unphased-final", content: [{ text }] } } });
           scan();
           (await import("../src/server/db.ts")).closeDb();
           event("task_complete", {});

@@ -43,7 +43,7 @@ function commandText(text: string): string[] {
       if (marker && marker[1]!.startsWith(fence) && !marker[2]!.trim()) fence = undefined;
       return false;
     }
-    if (!marker) return true;
+    if (!marker || (marker[1]![0] === "`" && marker[2]!.includes("`"))) return true;
     fence = marker[1];
     return false;
   }).join("\n");

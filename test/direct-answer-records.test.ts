@@ -70,7 +70,7 @@ test("typed and addressed requests respect both scopes, both intents and the one
         assert.equal(directAnswerEligible(policy("Did CI pass?"), "information"), automatic);
         assert.equal(directAnswerEligible(policy("Share your thoughts."), "invitation"), automatic && intent === "invitations");
         assert.equal(directAnswerEligible(policy("Fix CI."), "work"), false);
-        for (const words of ["Answer aloud: fix CI.", "Did CI pass? Answer aloud.", "answer aloud did CI pass"]) {
+        for (const words of ["```status```\nAnswer aloud", "Answer aloud: fix CI.", "Did CI pass? Answer aloud.", "answer aloud did CI pass"]) {
           assert.equal(policy(words), "explicit");
           assert.equal(directAnswerEligible(policy(words), "work"), true);
         }

@@ -228,13 +228,13 @@ function decodeCodexRecord(value: unknown) {
     } : itemProse(item);
     if (!prose) return null;
     const { role, text } = prose;
-    const legacyProse = legacy && role === "assistant";
+    const awaitsCompletion = role === "assistant" && (legacy || (!!prose.id && item.phase == null));
     const final = !legacy && role === "assistant" && !!prose.id && item.phase === "final_answer" && !!text;
-    const candidate = legacyProse ? writtenReplyReceipt(text) : null;
+    const candidate = awaitsCompletion ? writtenReplyReceipt(text) : null;
     const stableId = prose.id ?? (candidate || (role === "user" && parseRequestLine(text))
       ? "legacy-prose:" + createHash("sha256").update(JSON.stringify(rec)).digest("hex") : null);
     const source = legacy ? p : item;
-    return { ...base, kind: "message" as const, role, text, stableId, legacy, legacyProse, final, candidate,
+    return { ...base, kind: "message" as const, role, text, stableId, legacy, awaitsCompletion, final, candidate,
       clientId: source.client_id ?? source.clientId };
   }
   if (rec.type !== "custom_tool_call" && rec.type !== "function_call" &&
@@ -259,7 +259,7 @@ function codexReplyEvidence(value: unknown, emit: EmitReplyRecord) {
       break;
     case "message":
       emit({ kind: "message", id: r.stableId ?? String(r.id ?? ""), role: r.role, text: r.text,
-        turnId, threadId, final: r.final, legacyProse: r.legacyProse });
+        turnId, threadId, final: r.final, awaitsCompletion: r.awaitsCompletion });
       break;
   }
 }

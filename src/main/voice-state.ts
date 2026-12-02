@@ -11,7 +11,7 @@ import { desktopVoiceEndpointPath, stateDir } from "../shared/harness-runtime.mj
 import type { TrayVoiceState } from "./voice-tray.ts";
 import { showVoiceMuteError } from "./tray.ts";
 import { logMain } from "./main-log.ts";
-import { voiceStateOff, type VoiceShellReport } from "../shared/voice.ts";
+import { localHoldAllowed, voiceStateOff, type VoiceShellReport } from "../shared/voice.ts";
 import { hasPendingMacListenerRecovery, type VoiceSigner } from "../server/voice/macos-supervisor.ts";
 import { VOICE_SUPERVISOR_PROOF_HEADER } from "../server/voice/supervisor-auth.ts";
 import { hotkeySpeechJob } from "./voice-hotkey-tap.ts";
@@ -68,6 +68,12 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
   let lastReportUs = -1;
   const disabled = () => state.mode === "off";
 
+  let directPress: { session: string; press: number } | undefined;
+  function cancelDirectPress() {
+    if (directPress) listener?.holdEdge({ ...directPress, action: "cancel" });
+    directPress = undefined;
+  }
+
   let lastEdge: VoiceShellReport | undefined;
 
   function makeReport(owner: VoiceHardware): VoiceShellReport {
@@ -114,6 +120,15 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
 
   async function sendEdge(current: NonNullable<typeof connection>, owner: VoiceHardware) {
     const edge = lastEdge = makeReport(owner);
+    if (edge.pushToTalkSession && edge.pushToTalk && edge.pushToTalkPressedAtHostUs !== undefined &&
+        hasSnapshot && localHoldAllowed(state, edge.callActive) && edge.microphone === "granted") {
+      directPress = { session: edge.pushToTalkSession, press: edge.pushToTalkPressedAtHostUs };
+      listener?.holdEdge({ ...directPress, action: "start" });
+    } else if (directPress) {
+      const release = edge.pushToTalkReleasedAtHostUs;
+      listener?.holdEdge(release === undefined ? { ...directPress, action: "cancel" } : { ...directPress, action: "release", release });
+      directPress = undefined;
+    }
     if (edge.pushToTalk) return deliver(current, owner, edge);
     // Key-up closes capture. Bound both the wait for a lost reply and the retries.
     // Reuse the original timestamp so even an in-flight retry cannot end a newer hold.
@@ -126,6 +141,7 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
   }
 
   function requestReport(): Promise<boolean> {
+    if (directPress && hardware && !(hasSnapshot && localHoldAllowed(state, hardware.report().callActive))) cancelDirectPress();
     if (hardware && connection && hardware.holdingToTalk !== (lastEdge?.pushToTalk ?? false)) {
       return sendEdge(connection, hardware);
     }
@@ -142,6 +158,7 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
   }
 
   function stopHardware() {
+    cancelDirectPress();
     if (layoutSubscription !== undefined) systemPreferences.unsubscribeNotification(layoutSubscription);
     layoutSubscription = undefined;
     hardware?.stop();

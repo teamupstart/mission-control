@@ -1,3 +1,4 @@
+import { fixtureSupervisorEnv, fixtureVoiceSupervisor } from "./helpers/voice-supervisor.ts";
 import { deferred } from "./helpers/deferred.ts";
 import assert from "node:assert/strict";
 import test, { before, after, describe } from "node:test";
@@ -13,7 +14,10 @@ import { voiceStateStore, wireVoiceStateEvents } from "../src/server/voice/state
 import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { ensureToken } from "../src/server/auth.ts";
 import { tokenPath } from "../src/shared/harness-runtime.mjs";
-import { VOICE_CAPTURE_START_HEADER, VOICE_CAPTURE_END_HEADER, VOICE_HELD_REVISION_HEADER, VoiceShellReportSchema } from "../src/shared/voice.ts";
+import {
+  VOICE_CAPTURE_START_HEADER, VOICE_CAPTURE_END_HEADER, VOICE_HELD_REVISION_HEADER, VOICE_HELLO_LAPSE_MS,
+  VOICE_RELEASE_REVISION_HEADER, VOICE_RELEASE_TIME_HEADER, VoiceShellReportSchema,
+} from "../src/shared/voice.ts";
 import { setVoiceConfig } from "../src/server/voice/config.ts";
 import { VoiceNameRegistry, wireVoiceNameEvents } from "../src/server/voice/names.ts";
 import { Registry } from "../src/server/registry.ts";
@@ -242,6 +246,159 @@ test("sherpa skips a blank decode and posts speech from the next file segment", 
   });
   assert.deepEqual(decoded, [blank, speech]);
   assert.deepEqual(posts, ["check the build"]);
+});
+
+test("a supervised direct grant survives a directive before heartbeat renewal and is revoked on supervisor exit", async t => {
+  ensureNativeStateLockAddon();
+  voiceStateStore.reset();
+  Object.assign(process.env, fixtureSupervisorEnv);
+  const supervisor = fixtureVoiceSupervisor();
+  setVoiceConfig({ listeningMode: "push-to-talk", backend: "fluidaudio", muted: false });
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled: true });
+  t.after(() => {
+    voiceStateStore.reset();
+    setVoiceConfig({ listeningMode: "always-on", backend: "auto" });
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled: false });
+  });
+  const monotonic = performance.now.bind(performance);
+  let stallMs = 0;
+  t.mock.method(performance, "now", () => monotonic() + stallMs);
+  t.mock.method(voiceStateStore, "hostNowUs", () => voiceHostTimeUs() + stallMs * 1000);
+  const token = ensureToken();
+  const supervised = (state: "started" | "exited") => app.request("/voice/listener/supervised", {
+    method: "POST", headers: { "content-type": "application/json", "x-harness-token": token, ...supervisor.headers(state) },
+    body: JSON.stringify({ state, instance: supervisor.instance }),
+  });
+  assert.equal((await supervised("started")).status, 200);
+  const headers = new Headers({ "x-mission-voice-instance": supervisor.instance });
+  const listener = new FakeVoiceListener("http://localhost", tokenPath(), async (url, init) => {
+    const merged = new Headers(init.headers);
+    headers.forEach((value, key) => merged.set(key, value));
+    return app.request(url, { ...init, headers: merged });
+  });
+  assert.ok((await listener.hello({ version: "4.3" })).ok);
+  const registration = { registeredHotkey: "cmd+ctrl+alt+v", capabilities: { hotkey: { available: true } },
+    pushToTalkSession: voiceStateStore.state().pushToTalkSession };
+  const report = () => voiceStateStore.acceptShellReport(VoiceShellReportSchema.parse({
+    ...registration, reportedAtHostUs: voiceStateStore.hostNowUs(),
+  }));
+  report();
+  const armed = await listener.poll();
+  assert.ok(armed.localHold);
+  const press = voiceStateStore.hostNowUs();
+  stallMs = VOICE_HELLO_LAPSE_MS + 1;
+  // The directive is the first request processed after both the listener and desktop readings lapse.
+  assert.deepEqual(await listener.poll(), armed);
+  const other = new FakeVoiceListener("http://localhost", tokenPath(), async (url, init) => app.request(url, init));
+  await assert.rejects(other.poll(), /409/);
+  const release = voiceStateStore.hostNowUs();
+  const revision = `${armed.localHold.grant}:${press}`;
+  headers.set("x-voice-local-release-us", String(release));
+  headers.set(VOICE_CAPTURE_START_HEADER, String(press));
+  headers.set(VOICE_CAPTURE_END_HEADER, String(Math.floor(release / 1000)));
+  assert.deepEqual(await (await listener.utterance("hello", [], revision)).json(), { accepted: true });
+  report();
+  assert.ok((await listener.hello({ version: "4.3" })).ok);
+  assert.deepEqual((await listener.poll()).localHold, armed.localHold);
+  assert.deepEqual(await (await listener.utterance("hello", [], revision)).json(), { accepted: false });
+  setVoiceConfig({ muted: true });
+  assert.equal((await listener.poll()).localHold, undefined);
+  setVoiceConfig({ muted: false });
+  const rearmed = await listener.poll();
+  assert.ok(rearmed.localHold);
+  assert.notEqual(rearmed.localHold.grant, armed.localHold.grant);
+  stallMs += VOICE_HELLO_LAPSE_MS + 1;
+  assert.equal((await supervised("exited")).status, 200);
+  await assert.rejects(listener.poll(), /409/);
+  assert.equal(voiceStateStore.directive().localHold, undefined);
+});
+
+test("a lost shell-report pair routes once even when the next press arrives before decoding finishes", async t => {
+  ensureNativeStateLockAddon();
+  voiceStateStore.reset();
+  setVoiceConfig({ listeningMode: "push-to-talk", backend: "fluidaudio", muted: false });
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled: true });
+  t.after(() => {
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled: false });
+    voiceStateStore.reset();
+    setVoiceConfig({ listeningMode: "always-on", backend: "auto" });
+  });
+  let bounds: Record<string, string> = {};
+  const client = new FakeVoiceListener("http://localhost", tokenPath(), async (url, init) => {
+    const headers = new Headers(init.headers);
+    for (const [name, value] of Object.entries(bounds)) headers.set(name, value);
+    return app.request(url, { ...init, headers, signal: AbortSignal.timeout(3000) });
+  });
+  assert.ok((await client.hello({ version: "4.3" })).ok);
+  voiceStateStore.acceptShellReport(VoiceShellReportSchema.parse({
+    registeredHotkey: "cmd+ctrl+alt+v", capabilities: { hotkey: { available: true } },
+    reportedAtHostUs: voiceHostTimeUs(), pushToTalkSession: voiceStateStore.state().pushToTalkSession,
+  }));
+  const armed = await client.poll();
+  assert.ok(armed.localHold);
+  const firstPress = voiceHostTimeUs();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const firstRelease = voiceHostTimeUs();
+  const nextPress = firstRelease + 1;
+  const report = (down: boolean, stamp: number) => voiceStateStore.acceptShellReport(VoiceShellReportSchema.parse({
+    registeredHotkey: "cmd+ctrl+alt+v", capabilities: { hotkey: { available: true } },
+    reportedAtHostUs: voiceHostTimeUs(), pushToTalkSession: armed.localHold!.session, pushToTalk: down,
+    ...(down ? { pushToTalkPressedAtHostUs: stamp } : { pushToTalkReleasedAtHostUs: stamp }),
+  }));
+  await new Promise(resolve => setTimeout(resolve, 5));
+  report(true, nextPress);
+  const post = (press: number, release: number, endMs: number, includeRelease = true) => {
+    bounds = { [VOICE_CAPTURE_START_HEADER]: String(press), [VOICE_CAPTURE_END_HEADER]: String(endMs),
+      "x-voice-speech-start-host-us": String(press), "x-voice-local-release-us": String(release) };
+    if (!includeRelease) delete bounds["x-voice-local-release-us"];
+    return client.utterance("hello", [], `${armed.localHold!.grant}:${press}`);
+  };
+  const submit = async (press: number, release: number, includeRelease = true) =>
+    (await post(press, release, Math.floor(release / 1000), includeRelease)).json();
+  assert.deepEqual(await submit(firstPress, firstRelease, false), { accepted: false }, "missing release cannot authorize routing");
+  assert.deepEqual(await submit(firstPress, nextPress + 1), { accepted: false }, "reject a pair spanning the newer press");
+  assert.deepEqual(await submit(firstPress, firstRelease), { accepted: true }, "a later press cannot revoke earlier completed audio");
+  assert.deepEqual(await submit(firstPress, firstRelease), { accepted: false });
+  const nextRelease = voiceHostTimeUs();
+  report(false, nextRelease);
+  assert.deepEqual(await submit(nextPress, nextRelease, false), { accepted: false }, "a recorded shell release still requires the direct header");
+  assert.deepEqual(await submit(nextPress, nextRelease), { accepted: true });
+  assert.deepEqual(await submit(nextPress, nextRelease), { accepted: false });
+
+  for (const [name, extraMs] of [
+    ["accepts audio ending at the direct release cutoff before shell key-up", 0],
+    ["after a cutoff, rejects a clipped retry shifted by one microsecond and accepts the original release exactly once", 1],
+  ] as const) {
+    await t.test(name, async () => {
+      const press = voiceHostTimeUs();
+      report(true, press);
+      const active = await client.poll();
+      assert.equal(active.capture, true);
+      assert.equal(active.revision, `${armed.localHold!.grant}:${press}`);
+      // Allow a full millisecond of audio before the capture-end header rounds down.
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const release = voiceHostTimeUs();
+      const cutoffMs = Math.floor(release / 1000);
+      await new Promise(resolve => setTimeout(resolve, extraMs));
+      const response = await post(press, release, cutoffMs + extraMs);
+      assert.deepEqual(await response.json(), { accepted: extraMs === 0 });
+      if (extraMs > 0) {
+        assert.equal(response.headers.get(VOICE_RELEASE_REVISION_HEADER), active.revision);
+        const returnedCutoff = response.headers.get(VOICE_RELEASE_TIME_HEADER);
+        assert.equal(returnedCutoff, String(cutoffMs));
+        const clipped = async (releaseUs: number) => (await post(press, releaseUs, Number(returnedCutoff))).json();
+        const shiftedRelease = release % 1000 === 0 ? release + 1 : release - 1;
+        assert.equal(Math.floor(shiftedRelease / 1000), cutoffMs);
+        assert.deepEqual(await clipped(shiftedRelease), { accepted: false }, "different physical release in the same millisecond");
+        assert.deepEqual(await clipped(release), { accepted: true }, "original release remains eligible");
+        assert.deepEqual(await clipped(release), { accepted: false }, "replay");
+      }
+      assert.equal(voiceStateStore.state().mode, "push-to-talk");
+      assert.deepEqual(voiceStateStore.directive(), active);
+      report(false, release);
+      assert.equal(voiceStateStore.directive().capture, false);
+    });
+  }
 });
 
 for (const listeningMode of ["always-on", "push-to-talk"] as const) {

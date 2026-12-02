@@ -8,6 +8,10 @@ import { VOICE_SPEECH_STOP_UNCONFIRMED } from "../shared/voice.ts";
 import { logMain } from "./main-log.ts";
 import type { ShellVoiceState } from "./voice-state-schema.ts";
 
+type HoldEdge = { session: string; press: number } & (
+  { action: "start" | "cancel" } | { action: "release"; release: number }
+);
+
 /** An exited helper is replaced only while the same verified model is still wanted. */
 export class VoiceListener {
   private directory: string | null = null;
@@ -26,6 +30,12 @@ export class VoiceListener {
     private readonly supervisor?: MacListenerSupervisor) {}
 
   reconnect() { this.supervisor?.reconnect(); }
+
+  holdEdge(edge: HoldEdge) {
+    const pipe = this.child?.stdin;
+    if (this.closed || this.stopping || !pipe?.writable) return;
+    pipe.write(JSON.stringify(edge) + "\n");
+  }
 
   get pid() { return this.child?.pid ?? -1; }
 
@@ -72,6 +82,7 @@ export class VoiceListener {
 
   private observe(child: ChildProcess, directory: string) {
     this.child = child;
+    child.stdin?.on("error", () => { if (this.child === child) this.terminate(); });
     const pid = child.pid ?? "none";
     this.log(`Voice listener launch pid=${pid} modelRevision=${JSON.stringify(basename(directory))}`);
     // close follows both a normal exit and a spawn error (including a missing binary).
@@ -126,10 +137,11 @@ export function nativeVoiceListener(executable: string, endpoint: () => { origin
       MISSION_VOICE_DAEMON_CERT: certificate,
       MISSION_VOICE_SUPERVISOR_ID: owner,
       MISSION_VOICE_TOKEN_FILE: tokenPath(),
+      MISSION_VOICE_HOLD_PIPE: "1",
       MISSION_VOICE_MODEL_DIR: directory,
     };
     delete env.MISSION_VOICE_LISTENER_INSTANCE;
-    const captureOnly = () => spawn(executable, [], {stdio: "ignore", env});
+    const captureOnly = () => spawn(executable, [], {stdio: ["pipe", "ignore", "ignore"], env});
     if (!supervisor) return captureOnly();
     return supervisor.start(env).catch(error => {
       // An adopted daemon may trust a different launch service. Its definitive

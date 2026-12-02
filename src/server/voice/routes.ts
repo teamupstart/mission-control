@@ -53,7 +53,7 @@ import { parseBody } from "../http-body.ts";
 import { setVoiceConfirmation, setVoiceIndicator, storedVoiceUi, voiceIndicatorVersion } from "../ui-config.ts";
 import { getVoiceConfig, providerIntentReceipt, providerIntentWindow, providerRevision, reserveProviderWrite, setVoiceConfig } from "./config.ts";
 import { speechModelManager, voiceModelManager, type VoiceModelManager } from "./models.ts";
-import { voiceStateStore, type VoiceStateStore } from "./state.ts";
+import { voiceStateStore, withinReleasedHold, type VoiceStateStore } from "./state.ts";
 
 /**
  * A hello lists at most 64 devices of two bounded strings each, and a shell report at most 32
@@ -64,10 +64,6 @@ const VOICE_BODY_MAX_BYTES = 128 * 1024;
 
 function speechCaptureKey(owner: string | undefined, revision: string | undefined, onsetUs: number): string {
   return JSON.stringify([owner, revision, onsetUs]);
-}
-
-function withinReleasedHold(timeUs: number, release: { pressedAtUs: number; at: number }): boolean {
-  return timeUs >= release.pressedAtUs && timeUs < release.at * 1000;
 }
 
 function writeExpired(value?: string): boolean {
@@ -626,50 +622,37 @@ export function registerVoiceUtteranceRoutes(
     const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
     if (!voiceStateStore.ownsCapture(owner)) return c.json({ accepted: false });
     const submitted = c.req.query("revision");
-    const state = voiceStateStore.state();
-    let directive = voiceStateStore.directive(state);
-    const revision = voiceStateStore.resolveCaptureRevision(submitted, directive);
-    const conflict = voiceStateStore.speech.captureConflict(parsed.data.capturedAt, voiceStateStore.captureGrantTime(revision));
-    if (conflict === "stale") return c.json({ accepted: false });
-    if (conflict === "while-speaking") {
-      const { id, capturedAt, text } = parsed.data;
-      router.heard.record({ id, time: capturedAt, text, outcome: "ignored", matchedName: null,
-        pauseMs: null, rule: "while-speaking", detail: "Heard while speaking" });
-      return c.json({ accepted: false });
-    }
-    if (state.mode === "push-to-talk" && directive.capture && revision === directive.revision) {
-      // The physical key may already be up. Sending to the router here would make
-      // delivery irreversible before the shell has confirmed the audio boundary.
-      await waitForDirective(voiceStateStore, revision, c.req.raw.signal);
-      const disabled = disabledFeatureResponse(c, VOICE_FLAG);
-      if (disabled) return disabled;
-      if (c.req.raw.signal.aborted || !voiceStateStore.ownsCapture(owner)) return c.json({ accepted: false });
-      directive = voiceStateStore.directive();
-      if (directive.revision === revision) {
-        c.header(VOICE_HELD_REVISION_HEADER, revision);
-        return c.json({ accepted: false });
-      }
-    }
-    const release = revision ? voiceStateStore.releasedCapture(revision) : undefined;
-    const heldBeforeRelease = release !== undefined && revision === release.revision;
+    const releaseHeader = c.req.header("x-voice-local-release-us");
+    const releaseUs = releaseHeader === undefined ? undefined : Number(releaseHeader);
     const startHeader = c.req.header(VOICE_CAPTURE_START_HEADER);
     const startUs = startHeader ? Number(startHeader) : undefined;
-    if (startUs !== undefined && (!Number.isSafeInteger(startUs) || startUs < 0)) return c.json({ accepted: false });
     const endHeader = c.req.header(VOICE_CAPTURE_END_HEADER);
     const end = endHeader ? Number(endHeader) : NaN;
     const onsetHeader = c.req.header(VOICE_SPEECH_START_HEADER);
-    const onsetUs = onsetHeader === undefined ? undefined : Number(onsetHeader);
-    if (onsetUs !== undefined && (!onsetHeader?.trim() || !Number.isSafeInteger(onsetUs) || startUs === undefined ||
-        onsetUs < startUs || !Number.isSafeInteger(end) || onsetUs >= end * 1000)) return c.json({ accepted: false });
-    if (heldBeforeRelease) {
-      if (startUs === undefined || !withinReleasedHold(startUs, release) ||
-          !Number.isSafeInteger(end) || end > release.at || startUs >= end * 1000) {
-        c.header(VOICE_RELEASE_REVISION_HEADER, release.revision);
-        c.header(VOICE_RELEASE_TIME_HEADER, String(release.at));
-        return c.json({ accepted: false });
-      }
+    const onsetUs = onsetHeader === undefined ? undefined : Number(onsetHeader.trim() || NaN);
+    const classify = (revision: string | undefined) =>
+      voiceStateStore.classifyUtterance(revision, releaseUs, parsed.data.capturedAt, { startUs, onsetUs, endMs: end });
+    let disposition = classify(submitted);
+    if (disposition.kind === "held") {
+      await waitForDirective(voiceStateStore, disposition.revision, c.req.raw.signal);
+      const disabled = disabledFeatureResponse(c, VOICE_FLAG);
+      if (disabled) return disabled;
+      if (c.req.raw.signal.aborted || !voiceStateStore.ownsCapture(owner)) return c.json({ accepted: false });
+      disposition = classify(disposition.revision);
     }
-    if (!heldBeforeRelease && !(directive.capture && revision === directive.revision)) return c.json({ accepted: false });
+    if (disposition.kind === "held") c.header(VOICE_HELD_REVISION_HEADER, disposition.revision);
+    if (disposition.kind === "cutoff") {
+      c.header(VOICE_RELEASE_REVISION_HEADER, disposition.release.revision);
+      c.header(VOICE_RELEASE_TIME_HEADER, String(disposition.release.at));
+    }
+    if (disposition.kind === "while-speaking") {
+      const { id, capturedAt, text } = parsed.data;
+      router.heard.record({ id, time: capturedAt, text, outcome: "ignored", matchedName: null,
+        pauseMs: null, rule: "while-speaking", detail: "Heard while speaking" });
+    }
+    if (disposition.kind !== "current" && disposition.kind !== "released") return c.json({ accepted: false });
+    const release = disposition.kind === "released" ? disposition.release : undefined;
+    const heldBeforeRelease = release !== undefined;
     if (!heldBeforeRelease && onsetUs !== undefined) {
       voiceStateStore.reportTranscript(owner, submitted, { phase: "words", onset: onsetUs, text: parsed.data.text, final: true });
     }

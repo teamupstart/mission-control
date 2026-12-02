@@ -232,7 +232,8 @@ closed. Run the development command from a terminal app that already has microph
 An explicit denial is sent in the hello and exits with status 2. The first-time consent
 prompt belongs to the desktop launcher in [phase 10](plans/voice-addressing-for-agents/phase-10-shell-and-tray.md).
 
-On startup and every ten seconds, the helper posts protocol 4.2 to `/voice/listener/hello`.
+On startup and every ten seconds, the helper posts to `/voice/listener/hello`. The Swift
+helper advertises version 4.3 when it has the desktop's private hold pipe and 4.2 otherwise.
 The response carries the daemon's protocol version. With 4.2 on both sides, FluidAudio
 can capture a minute and report overflow. Against a 4.0 or 4.1 daemon, the helper keeps
 the 30-second total buffer limit, including closing silence, and settles a dropped
@@ -245,8 +246,10 @@ Send the UUID in `x-voice-listener-id` on each hello, directive poll and utteran
 alongside the daemon token. The first compatible hello claims the listener lease.
 While its microphone permission is granted, a listener with a different UUID
 receives HTTP 409 `listener_in_use` and exits before
-opening the microphone. A new process can claim capture 30 seconds after the owner's last
-hello. It receives a fresh revision even when settings are identical. The daemon checks
+opening the microphone. A new process can normally claim capture 30 seconds after the owner's last
+hello. A served Direct push-to-talk grant keeps its owner across that lapse while the daemon
+can verify the same supervised launch or watched capture process. A new owner receives a fresh
+revision even when settings are identical. The daemon checks
 ownership again when a held poll completes and before routing each utterance.
 A helper with undetermined, restricted or unknown permission can report its status to Setup
 and poll with capture off. A granted listener can replace it immediately. The replacement
@@ -258,7 +261,7 @@ Selecting a different backend releases the previous owner's lease and wakes its 
 Only the selected backend can acquire or renew the lease. A hello from another backend
 receives HTTP 409 `backend_not_selected`. In `auto`, either backend can acquire a free lease.
 
-Every utterance POST also requires the capture directive's revision. Older protocol majors
+Every utterance POST also requires a capture revision. Older protocol majors
 receive HTTP 409 `unsupported_protocol` at hello. The helper sends one hello
 at a time, so a loading heartbeat completes before it announces CoreML readiness.
 The hello lists inputs by stable UID and reports built-in and Bluetooth transport. It
@@ -304,7 +307,32 @@ The completed segment goes directly to recognition with the spoken roster for ad
 Its final `words` update carries `final: true` to replace the last partial and retain those
 words when the next phrase starts.
 
-A push-to-talk capture directive identifies its revision in the `x-voice-held-revision`
+A FluidAudio 4.3 listener can receive `localHold: { session, grant }` in the directive.
+Both values are UUIDs. Use `session` to match shortcut edges from the private pipe.
+For each direct hold, set the `revision` query parameter on `POST /voice/utterances` to
+`<grant>:<pressUs>`, using the grant UUID and the physical key-down time in decimal
+monotonic host microseconds. Send the exact physical key-up time on that same clock in
+`x-voice-local-release-us`. The daemon can admit the utterance before it receives shell key-up.
+
+The daemon accepts a direct release only under the currently valid grant it served to the
+listener. Key-down must be at or after grant issuance. Key-up must be after key-down and
+no later than the current host time. Both the hold duration and the time from key-up to
+submission must be less than two minutes.
+
+If the daemon has already recorded the hold, the submitted key-up must match its recorded
+timestamp exactly. Without a matching record, the daemon rejects a hold if a reported
+shell edge falls strictly between its key-down and key-up, or if its interval overlaps a
+recorded hold. It also rejects a key-down at or before the newest shell edge discarded
+from its key history.
+
+If the release passes validation but the audio ends past key-up, the daemon returns
+`{ accepted: false }` with the hold's revision in `x-voice-release-revision` and the release time rounded down to milliseconds
+in `x-voice-release-host-ms`. When the revision matches, clip the audio at that cutoff,
+decode it again, and retry with the same revision and exact original `x-voice-local-release-us`.
+Changing the release by even one microsecond invalidates the retry. Once the daemon accepts
+the utterance, it rejects further submissions for that hold.
+
+A daemon-directed push-to-talk capture directive identifies its revision in the `x-voice-held-revision`
 response header. During a hold the helper still ends a recognition phrase after 800 ms of
 silence, so each decode stays within the recognizer's limit, but those phrases are internal. It
 reports only the hold's first speech onset, retains the phrases in capture order, and after a
@@ -321,8 +349,9 @@ host milliseconds). A helper applying that exact held revision uses key-up as th
 the unfinished phrase. If its input tap still owes samples through that time, the helper
 collects the pre-release portion of the last callback before closing. A stalled input
 closes after 250 ms and delivers only phrases completed before the stall. Manual mute stops the input immediately. The helper can finish decoding and posting
-the held audio with the original revision. If another press arrives before the tap closes,
-the helper keeps polling for privacy changes and rechecks the directive after closure.
+the held audio with the original revision. If a direct press arrives before the previous tap's
+last callback, the helper finishes that hold with the audio already buffered through key-up,
+releases the tap and opens the next hold. Daemon-directed capture rechecks the directive after closure.
 A second key press can record while the helper
 finishes decoding previous holds in spoken order. The daemon lists up to eight authorized
 released revisions in `x-voice-draining-revisions`. A poll that missed an intervening key-up
@@ -400,7 +429,8 @@ transcripts and logs no recognized words.
 A listener posts `{ id, text, words, capturedAt, backend }` to `POST /voice/utterances?revision=...`
 with both `x-harness-token` and `x-voice-listener-id`. Set the latter to the UUID from that
 listener's accepted hello. For automatic speech, use the segment's `captureRevision` or its original
-poll revision. Use the held directive revision for push-to-talk. The daemon
+poll revision. For push-to-talk, use the direct hold's `<grant>:<pressUs>` revision or the
+held directive revision for daemon-directed capture. The daemon
 returns `{ accepted: false }` for a missing or revoked capture grant before the utterance reaches
 Recently heard, a card or the queue. This also covers a mute and unmute while a POST is in flight.
 Reassigning a spoken name or changing its target task or session issues a fresh revision,
@@ -427,7 +457,7 @@ Every part is bound to the sessions on the roster when the capture arrived; if a
 takes over a call sign before a later part is delivered, that part reports `not-running`.
 The response is `{ accepted }`. A terminal refusal produces a diagnostic without the
 transcript, and the listener continues with later speech. While listening, the daemon can route a capture immediately.
-A POST made while push-to-talk is held waits for the shell's key-up timestamp before
+A daemon-directed push-to-talk POST made while the key is held waits for the shell's key-up timestamp before
 anything reaches Recently heard, a card or the queue. If the same key is still held after
 25 seconds, the daemon returns `accepted: false` and its revision in `x-voice-held-revision`.
 The listener retries the same POST and utterance ID after at least 250 ms. It drops that
@@ -2338,3 +2368,13 @@ of the listener's speech gate with a simulated preview loop. It reduced the non-
 that showed words by 72%, with no change in the median time to the first correct preview on its
 room-microphone set. Measured against this build through the real overlay, the hold adds about
 110 ms at the median to the first useful live preview; see [Tests](#first-preview-hold-measurements).
+
+### Direct push-to-talk
+
+On supported macOS desktops, selecting Push-to-talk automatically lets the shortcut open the FluidAudio listener's microphone over a private pipe. The microphone
+stays closed between holds. While the daemon is busy, release still ends capture at the
+keyboard timestamp. Once armed, the listener keeps handling shortcut edges over the open
+pipe when a daemon heartbeat or directive poll times out. It retries the request and
+applies any grant withdrawal it receives. Delivery waits for the daemon to check the grant, destination and
+audio bounds. Losing the desktop connection, losing speech during capture or missing
+the release for two minutes discards the hold. **Settings > Feature flags > Advanced** lets you turn off Direct push-to-talk to use daemon-directed capture.

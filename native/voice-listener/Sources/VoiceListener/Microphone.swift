@@ -2,6 +2,8 @@ import AVFoundation
 import CoreAudio
 import Clibfvad
 
+func hostTimeUs() -> Int64 { Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000) }
+
 func permission() -> String {
     switch AVCaptureDevice.authorizationStatus(for: .audio) {
     case .authorized: return "granted"
@@ -686,7 +688,7 @@ final class Microphone {
         }
     }
 
-    @discardableResult func stop(releasedAt: Int64? = nil) -> [Segment] {
+    @discardableResult func stop(releasedAt: Int64? = nil, handoff: Bool = false) -> [Segment] {
         releaseTimeout?.cancel()
         releaseTimeout = nil
         if let configurationObserver {
@@ -700,9 +702,9 @@ final class Microphone {
             defer { heldSpeech = nil; segmenter = nil; continuation.finish() }
             guard let releasedAt else { return [] }
             // The timeout closes a stalled input before its final callback.
-            // Only a tap that covered key-up can certify unfinished speech.
+            // On a handoff, finish the available speech through key-up before opening the new tap.
             var final: Segment?
-            if let segmenter, segmenter.covers(releasedAt) {
+            if let segmenter, handoff || segmenter.covers(releasedAt) {
                 final = segmenter.finish(at: releasedAt)
             }
             if heldSpeech == nil { return final.map { [$0] } ?? [] }

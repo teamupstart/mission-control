@@ -393,7 +393,10 @@ either table, and an unbound row of the same words in the other table is a rival
 both, exactly as two controllers do. Outbox rows the daemon writes about a review
 (`review-continuation:` ids) start with a marker line owned by
 `src/shared/review-message-envelope.ts`: a message-mode answer, a call-mode late answer and a
-snooze instruction alike (`queueReviewPendingTurn`).
+snooze instruction alike (`queueReviewPendingTurn`), whenever the review id is review-shaped.
+`formatReviewEnvelope` writes no marker for an id that is not (a synthetic or hand-built id), so
+that row is plain text, and it folds onto the conversation's queued answer row by plain
+concatenation, leaving the folded row unmarked. A marked answer never folds into an unmarked row.
 At delivery, `pending-turns.ts` reserves a `session_review_deliveries` row through
 `review-deliveries.ts` for such a row instead of noting another send, and only for a row with
 that id prefix, so an operator message that starts with the marker is noted like any other send.

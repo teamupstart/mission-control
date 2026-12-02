@@ -115,8 +115,10 @@ Sealing makes two bounded passes, one to measure the checkout and one to copy it
 Pending candidates and private reader leases share a 2 GiB
 allowance for object files, manifests and lease data. Each write reserves its bytes
 before it starts. A candidate or lease holds its share until its directory is removed.
-Recovery charges any rollback directory left by an earlier writer to its pending
-allocation until cleanup succeeds.
+Recovery keeps an earlier writer's rollback directory charged to its pending allocation.
+It journals the verified directory and file identities before the background removal
+worker disposes of them. A substituted file keeps both the allocation and its retry
+charge, including across restart.
 Recovery accounts for surviving candidates and leases before moving a published
 digest back into pending storage. If the digest does not fit, it stays published
 until cleanup frees enough space for the move.
@@ -221,7 +223,8 @@ appears at the published name with a different directory identity, publication k
 the displaced generation charged until its removal can be confirmed. A rejected candidate can
 be discarded while foreign entries stay in place. If publication is interrupted, reconciliation replays the recorded intent for
 existing holders. It verifies the published copy or, if the directory is still missing,
-verifies and installs the pending copy. The interrupted submission acquires a claim only
+verifies and installs the pending copy with a no-replace rename. A directory that appears
+during verification keeps its name and contents. The interrupted submission acquires a claim only
 through a successful promotion transaction.
 Each lease reconstructs a private loose Git object store
 from verified files, along with the layer descriptor used by the MCP. This works after both

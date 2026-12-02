@@ -68,6 +68,12 @@ export class DetachedDigestDirectory {
     return dir;
   }
 
+  async checkInventory(files: RemovalFile[]) {
+    const expected = new Map(files.map(file => [file.name, file.identity]));
+    const current = await this.io.readRemovalFiles(this.fd);
+    if (current.length !== files.length || current.some(file => expected.get(file.name) !== file.identity)) unavailable();
+  }
+
   close() { closeSync(this.fd); }
 
   /** Hold the source open across rename and compare the destination descriptor
@@ -232,7 +238,11 @@ export class DetachedDigestDirectory {
     try {
       if (io.heldRemovalFileIdentity(fd) !== file.identity) unavailable();
       const actual = createHash("sha256");
-      for await (const chunk of createReadStream("", { fd, autoClose: false })) actual.update(chunk);
+      let bytes = 0;
+      for await (const chunk of createReadStream("", { fd, autoClose: false })) {
+        actual.update(chunk);
+        bytes += chunk.length;
+      }
       if (actual.digest("hex") !== hash || io.heldRemovalFileIdentity(fd) !== file.identity) unavailable();
       if (options.seal) {
         const stat = fstatSync(fd);
@@ -243,6 +253,7 @@ export class DetachedDigestDirectory {
         }
         await syncFd(fd);
       }
+      return bytes;
     } finally { closeSync(fd); }
   }
 
@@ -326,7 +337,7 @@ export class DetachedDigestDirectory {
       // Only a slot reserved while vacant can contain a displaced entry from
       // our interrupted move. Never replace its public name on replay.
       if (ticket.transit_guard !== key || ticket.directory_removed || ticket.receipt_inode !== null) unavailable();
-      io.renamePlanEntry(entries, ticket.id, `.removing-${ticket.id}`, false, source.fd);
+      io.renamePlanEntry(entries, ticket.id, ticket.rollback_nonce ? "previous" : `.removing-${ticket.id}`, false, source.fd);
       await settleVacantSlot();
       return unavailable();
     };

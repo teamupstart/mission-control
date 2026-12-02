@@ -66,6 +66,9 @@ const removal = z.object({
   transit_guard: z.string().nullable(),
   transit_revision: z.int(),
   superseded: z.number().int(),
+  byte_count: z.int().nonnegative(),
+  rollback_nonce: z.uuid().nullable(),
+  rollback_phase: z.enum(["reserved", "ready", "synced"]),
 });
 export type DigestRemoval = z.infer<typeof removal>;
 type DirectoryIdentity = { dev: bigint; ino: bigint };
@@ -294,6 +297,26 @@ export class RepositoryOwnership {
       return ticket;
     });
   }
+  reserveRollback(id: string, nonce: string, digest: string, dir: DirectoryIdentity, files: Array<RemovalFile & { bytes: number }>) {
+    return this.store.transact(db => {
+      const bytes = files.reduce((sum, file) => sum + file.bytes, 0);
+      const ticket = removal.parse(db.prepare(`INSERT INTO workflow_repository_digest_removals
+        (id, digest, device, inode, byte_count, detached, superseded, rollback_nonce)
+        VALUES(?,?,?,?,?,1,1,?) RETURNING *`).get(id, digest, String(dir.dev), String(dir.ino), bytes, nonce));
+      this.recordRemovalFiles(id, files.map(({ name, identity }) => ({ name, identity })), true);
+      return ticket;
+    });
+  }
+  readyRollback(ticket: DigestRemoval) {
+    return this.store.transact(db => removal.parse(db.prepare(`UPDATE workflow_repository_digest_removals
+      SET rollback_phase='ready' WHERE id=? AND rollback_nonce IS NOT NULL AND rollback_phase='reserved' RETURNING *`).get(ticket.id)));
+  }
+  confirmRollbackSynced(id: string) {
+    this.store.transact(db => {
+      if (!db.prepare(`UPDATE workflow_repository_digest_removals SET rollback_phase='synced'
+        WHERE id=? AND rollback_nonce IS NOT NULL AND rollback_phase='ready' AND directory_removed=1 AND transit_guard IS NULL`).run(id).changes) unavailable();
+    });
+  }
   recordRemovalFiles(id: string, files: RemovalFile[], verified: boolean) {
     this.store.transact(db => db.prepare("INSERT INTO workflow_repository_removal_files(removal_id,inventory_json,verified) VALUES(?,?,?)")
       .run(id, JSON.stringify(files), Number(verified)));
@@ -342,7 +365,8 @@ export class RepositoryOwnership {
   finishRemoval(ticket: DigestRemoval) {
     return this.store.transact(db => {
       const row = db.prepare(`DELETE FROM workflow_repository_digest_removals
-        WHERE id=? AND transit_guard IS NULL AND directory_removed=1 RETURNING superseded`).get(ticket.id);
+        WHERE id=? AND transit_guard IS NULL AND directory_removed=1
+          AND (rollback_nonce IS NULL OR rollback_phase='synced') RETURNING superseded`).get(ticket.id);
       if (!row) return false;
       if (row.superseded) this.forgetUnusedManifest(ticket.digest);
       else if (!this.cleanup(ticket.digest)) unavailable();

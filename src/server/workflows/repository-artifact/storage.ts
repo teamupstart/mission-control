@@ -75,9 +75,9 @@ export class RepositoryArtifactStorage {
     return reserved;
   }
 
-  async restoreAbandoned(path: string, kind: "pending" | "leases") {
+  async restoreAbandoned(path: string, kind: "pending" | "leases", reservedRollbackBytes = 0) {
     const reserved = this.reserveUnmeasured(path);
-    const displaced = kind === "pending" ? await payloadBytes(join(path, "previous"), 1) : 0;
+    const displaced = kind === "pending" ? Math.max(reservedRollbackBytes, await payloadBytes(join(path, "previous"), 1)) : 0;
     const total = kind === "pending" ? displaced + await payloadBytes(join(path, "artifact"), 1)
       : await payloadBytes(join(path, "objects"), 2) + await payloadBytes(join(path, "shallow"), 0);
     this.temporaryBytes += total - reserved;

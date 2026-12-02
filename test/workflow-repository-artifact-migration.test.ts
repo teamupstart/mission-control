@@ -60,7 +60,9 @@ test("upgrading an earlier artifact preview replaces the running-status trigger"
 
 test("upgrading a detached removal preserves its charge and leaves physical removal unconfirmed", () => {
   const db = openDb();
-  db.exec(`ALTER TABLE workflow_repository_digest_removals DROP COLUMN directory_removed;
+  db.exec(`ALTER TABLE workflow_repository_digest_removals DROP COLUMN rollback_nonce;
+    ALTER TABLE workflow_repository_digest_removals DROP COLUMN rollback_phase;
+    ALTER TABLE workflow_repository_digest_removals DROP COLUMN directory_removed;
     ALTER TABLE workflow_repository_digest_removals DROP COLUMN receipt_inode;
     ALTER TABLE workflow_repository_digest_removals DROP COLUMN transit_revision;
     DROP INDEX idx_repository_removal_transit;
@@ -74,6 +76,8 @@ test("upgrading a detached removal preserves its charge and leaves physical remo
   assert.equal(row.receipt_inode, null);
   assert.equal(row.transit_guard, null);
   assert.equal(row.transit_revision, 0);
+  assert.equal(row.rollback_nonce, null);
+  assert.equal(row.rollback_phase, "reserved");
   assert.equal(row.byte_count, 321);
   assert.equal(row.cleanup_error, "deletion_failed");
 });

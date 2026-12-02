@@ -47,7 +47,7 @@ import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const nativeAddon = ensureNativeStateLockAddon();
-function interceptRemovalIO(t: TestContext, overrides: Partial<Pick<ReturnType<typeof nativePlanFiles>, "renamePlanEntry" | "unlinkEntryAt" | "readRemovalFiles" | "stageRemovalFile">>) {
+function interceptRemovalIO(t: TestContext, overrides: Partial<Pick<ReturnType<typeof nativePlanFiles>, "renamePlanEntry" | "unlinkEntryAt" | "readRemovalFiles" | "stageRemovalFile" | "linkMissingEntry">>) {
   const addon = createRequire(import.meta.url).cache[nativeAddon]!;
   const original = addon.exports;
   const replacement = Object.create(original, Object.getOwnPropertyDescriptors(overrides));
@@ -943,22 +943,14 @@ test("recovery charges a previous writer's displaced bytes if cleanup still fail
   renameSync(dest, previous);
   renameSync(join(pending, "artifact"), dest);
 
-  const fs = (await import("node:fs")).default;
-  const { syncBuiltinESMExports } = await import("node:module");
-  const remove = fs.rmSync;
-  const fault = t.mock.method(fs, "rmSync", (...args: Parameters<typeof remove>) => {
-    if (args[0] === previous) throw Object.assign(new Error("busy"), { code: "EBUSY" });
-    return remove(...args);
+  const restore = interceptRemovalIO(t, {
+    async unlinkEntryAt() { throw Object.assign(new Error("busy"), { code: "EBUSY" }); },
   });
-  syncBuiltinESMExports();
   try {
-    assert.equal((await f.service.reconcile()).orphans, 1);
+    for (let i = 0; i < 2; i++) assert.equal((await f.service.reconcile()).orphans, 1);
     await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
     assert.ok(f.service.activeSnapshot(holder.submissionId));
-  } finally {
-    fault.mock.restore();
-    syncBuiltinESMExports();
-  }
+  } finally { restore(); }
   assert.equal((await f.service.reconcile()).orphans, 0);
   await f.service.discard(await f.prepare());
   await f.service.release(holder.submissionId);
@@ -1617,6 +1609,66 @@ for (const contents of ["foreign bytes", "identical bytes, new inode"] as const)
   });
 }
 
+test("a vacant publication refuses a directory installed before the no-replace rename", async t => {
+  const f = fixture(t);
+  const candidate = await f.prepare();
+  const id = f.submission();
+  const dest = join(f.root, "digests", candidate.digest);
+  let witness: bigint | undefined;
+  let collision: string | undefined;
+  const io = nativePlanFiles();
+  const restore = interceptRemovalIO(t, { renamePlanEntry(...args) {
+    if (args[1] === "artifact" && args[2] === candidate.digest) {
+      mkdirSync(dest);
+      witness = lstatSync(dest, { bigint: true }).ino;
+      try { io.renamePlanEntry(...args); }
+      catch (e) { collision = (e as NodeJS.ErrnoException).code; throw e; }
+    } else io.renamePlanEntry(...args);
+  } });
+  await assert.rejects(f.service.promote(candidate, id), { code: "artifact_unavailable" });
+  restore();
+  assert.equal(collision, "EEXIST");
+  assert.equal(lstatSync(dest, { bigint: true }).ino, witness);
+  assert.deepEqual(readdirSync(dest), []);
+  assert.equal(f.db.prepare("SELECT state FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(id), undefined);
+  assert.ok(existsSync(join(f.root, "pending", candidate.id, "artifact")));
+  renameSync(dest, join(f.root, "preserved-directory"));
+  assert.ok(f.activate(await f.service.promote(candidate, id)));
+});
+
+test("a second missing file occupied during in-place repair survives EEXIST and retry preserves one charge", async t => {
+  const f = fixture(t);
+  f.write("file", "submitted content");
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(holder);
+  const charge = f.service.status().bytes;
+  const candidate = await f.prepare();
+  const id = f.submission();
+  const published = join(f.root, "digests", holder.digest);
+  const object = f.git("hash-object", "file");
+  rmSync(join(published, object));
+  rmSync(join(published, "manifest.json"));
+  const installed: string[] = [];
+  let collision: string | undefined;
+  const io = nativePlanFiles();
+  const restore = interceptRemovalIO(t, { linkMissingEntry(from, to, name) {
+    if (installed.length === 1) writeFileSync(join(published, name), "keep this file", { flag: "wx" });
+    try { io.linkMissingEntry(from, to, name); installed.push(name); }
+    catch (e) { collision = (e as NodeJS.ErrnoException).code; throw e; }
+  } });
+  await assert.rejects(f.service.promote(candidate, id), { code: "artifact_unavailable" });
+  restore();
+  assert.deepEqual(installed, [object]);
+  assert.equal(collision, "EEXIST");
+  assert.equal(readFileSync(join(published, "manifest.json"), "utf8"), "keep this file");
+  assert.equal(f.db.prepare("SELECT state FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(id), undefined);
+  assert.equal(f.service.status().bytes, charge);
+  renameSync(join(published, "manifest.json"), join(f.root, "preserved-file"));
+  assert.ok(f.activate(await f.service.promote(candidate, id)));
+  assert.ok(await f.service.verify(holder, signal));
+  assert.equal(f.service.status().bytes, charge);
+});
+
 test("restart completes an interrupted in-place repair from the sealed candidate", async t => {
   const f = fixture(t);
   f.write("file", "surviving snapshot data");
@@ -1722,6 +1774,58 @@ test("replaying a legacy repair preserves foreign bytes in the previous director
   await f.service.reconcile();
 });
 
+test("a legacy rollback file substituted after authentication stays intact and charged through restart", async t => {
+  const f = fixture(t);
+  f.write("file", "original");
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(holder);
+  const charge = f.service.status().bytes;
+  const candidate = interruptedCapture(f);
+  const pending = join(realpathSync(f.root), "pending", candidate.id);
+  const published = join(f.root, "digests", holder.digest);
+  const previous = join(pending, "previous");
+  writeFileSync(join(pending, "promotion"), holder.digest);
+  renameSync(published, previous);
+  renameSync(join(pending, "artifact"), published);
+  const file = join(previous, f.git("hash-object", "file"));
+  const authentic = join(f.root, "authenticated-rollback-object");
+  const service = f.service as unknown as {
+    inspectRemovalFiles: (...args: [string, string, { dev: bigint; ino: bigint }]) => Promise<unknown>;
+  };
+  const inspect = service.inspectRemovalFiles.bind(service);
+  const hook = t.mock.method(service, "inspectRemovalFiles", async (...args: Parameters<typeof inspect>) => {
+    const files = await inspect(...args);
+    if (args[0] === previous) {
+      renameSync(file, authentic);
+      writeFileSync(file, "foreign evidence", { flag: "wx", mode: 0o400 });
+    }
+    return files;
+  });
+  assert.equal((await f.service.reconcile()).orphans, 1);
+  hook.mock.restore();
+  const ticket = () => f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id);
+  assert.equal(ticket()?.cleanup_error, "deletion_failed");
+  assert.equal(ticket()?.byte_count, charge);
+  assert.equal(f.service.status().bytes, 2 * charge);
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), process.argv[1]);
+    assert.equal((await service.reconcile()).orphans, 1);
+    assert.equal(service.status().bytes, Number(process.argv[2]));
+  `, f.root, String(2 * charge)]);
+  assert.equal(readFileSync(file, "utf8"), "foreign evidence");
+  renameSync(file, join(f.root, "preserved-evidence"));
+  renameSync(authentic, file);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(ticket(), undefined);
+  assert.equal(f.service.status().bytes, charge);
+  assert.equal(existsSync(pending), false);
+  assert.ok(await f.service.verify(holder, signal));
+});
+
 for (const when of ["before", "after"]) {
   test(`missing digest repair survives process exit ${when} publishing the candidate`, async (t) => {
     const f = fixture(t);
@@ -1735,23 +1839,21 @@ for (const when of ["before", "after"]) {
     await assert.rejects(f.service.verify(holder, signal), { code: "artifact_unavailable" });
     const incoming = f.submission();
     execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
-      import fs from "node:fs";
-      import { syncBuiltinESMExports } from "node:module";
+      import { createRequire } from "node:module";
       import { WorkflowStore } from "./src/server/workflows/store.ts";
       import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
-      const [root, checkout, dest, submissionId, when] = process.argv.slice(1);
+      const [root, checkout, addonPath, submissionId, when] = process.argv.slice(1);
       const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
       const candidate = await service.prepare({ checkout, sourceBase: null }, new AbortController().signal);
-      const rename = fs.renameSync;
-      fs.renameSync = (from, to) => {
-        if (to === dest && when === "before") process.exit(0);
-        rename(from, to);
-        if (to === dest && when === "after") process.exit(0);
-      };
-      syncBuiltinESMExports();
+      const require = createRequire(import.meta.url), io = require(addonPath);
+      require.cache[addonPath].exports = Object.create(io, { renamePlanEntry: { value(...args) {
+        if (args[1] === "artifact" && when === "before") process.exit(0);
+        io.renamePlanEntry(...args);
+        if (args[1] === "artifact" && when === "after") process.exit(0);
+      } } });
       await service.promote(candidate, submissionId);
       throw new Error("promotion missed simulated crash");
-    `, f.root, f.checkout, dest, incoming, when]);
+    `, f.root, f.checkout, nativeAddon, incoming, when]);
     const [candidate] = readdirSync(join(f.root, "pending"));
     assert.ok(candidate);
     const pending = join(f.root, "pending", candidate);
@@ -4953,8 +5055,12 @@ test("publication sync failures before and after rename roll back the claim and 
   t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
     rename(...args);
     if (String(args[1]) === join(pending, "promotion")) events.push("installed intent");
-    if (String(args[1]) === dest) events.push("published");
   });
+  const io = nativePlanFiles();
+  interceptRemovalIO(t, { renamePlanEntry(...args) {
+    io.renamePlanEntry(...args);
+    if (args[1] === "artifact" && args[2] === c.digest) events.push("published");
+  } });
   syncBuiltinESMExports();
   try {
     for (const failure of ["file", "parent"] as const) {

@@ -137,7 +137,7 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
     description: "Dispatch work to Mission Control from a Claude Code terminal session.",
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
-    keywords: ["headless", "terminal", "cli", "dispatch"],
+    keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
   });
   // Session control requests ships off until the operator opts in.
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === "session-control-requests")?.stage, "preview");

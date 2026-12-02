@@ -1,5 +1,7 @@
 # Phase 16: App packaging of the mod (WP15)
 
+> **Settings sub-menu (plan revision 21, see `plan.md` 0.8).** The Settings > Feature flags > Headless mode sub-menu now draws the app half of setup: it calls the readiness read and the shim, step and run actions this phase's work added, and shows the PATH line. No packaging change.
+
 > **PARTLY DONE (plan revision 20, see `plan.md` 0.7).** The app stages the bundled mod at start behind the `headless-mode` flag (`src/main/headless-mod-stage.ts`, tested in `test/headless-app-setup.test.ts`), including the test that an app-staged newer build makes doctor report `mod-current` stale and a full setup bring it current. No `electron-builder.yml` entry was needed, because `dist/**/*` already ships `dist/mod` outside `asar`; the diff touches no release config. Still open: the packaged-app dry run (`npm run package`, where the machine supports it) and the live walkthrough, which P18 owns. Below is the earlier text.
 
 Source: `plan.md`, `phased-plan.md`. Common rules: `phased-plan.md` section 3. Spec v18, 7.10a.

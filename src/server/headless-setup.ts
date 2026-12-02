@@ -10,11 +10,12 @@ import { installMctlShim, MCTL_PATH_LINE, mctlCommandState, type MctlCommandStat
 import { HEADLESS_MODE_FLAG_ID } from "../shared/feature-flag-registry.ts";
 import {
   HEADLESS_SETUP_ROUTES, HeadlessSetupRunRequestSchema, HeadlessSetupShimRequestSchema, HeadlessSetupStepRequestSchema,
-  type HeadlessReadiness, type HeadlessReadinessRow,
+  headlessSetupDisplay, type HeadlessReadinessRow, type HeadlessSetupRead,
 } from "../shared/headless-setup.ts";
 import { requireFeature } from "./feature-flags/index.ts";
 import { parseBody } from "./http-body.ts";
 import { trustedLoopbackJsonRequest } from "./loopback.ts";
+import { probeLoginShellPath } from "./executables/locator.ts";
 import { loginShellPath } from "./util/path-env.ts";
 
 /**
@@ -28,6 +29,11 @@ export interface HeadlessSetupDeps {
   setup: () => Partial<SetupDeps>;
   /** The login shell's PATH, which decides whether `mctl` is "on PATH". */
   loginPath: () => string;
+  /**
+   * Reads the login shell's PATH again. The readiness read calls it first, so a person who has just added
+   * the `mctl` folder to their profile sees the row turn green on the next check, not after a restart.
+   */
+  refreshLoginPath?: () => Promise<void>;
   home: () => string;
   /** The running app's binary and root, or null when the daemon was not started by the app. */
   app: () => MctlShimSource | null;
@@ -37,16 +43,34 @@ export interface HeadlessSetupDeps {
    * start a Claude process per read. Only the passive read uses it; the setup actions always probe afresh.
    */
   modsProbe?: ModsProbeMemo;
+  /** Forgets what `modsProbe` kept. A read that follows a person's own action or Check again asks for it, so it never shows a minute-old answer. */
+  resetModsProbe?: () => void;
   /** Where the `mctl` shim may look for the app; tests narrow it so a real install does not answer. */
   appSearch?: { searchDirs?: readonly string[] };
 }
 
+/**
+ * The PATH this process started with. The executable locator later rewrites `process.env.PATH` to its own
+ * snapshot, which already holds `~/.local/bin`, so a login shell started from that would always report the
+ * folder as present. Read once at load, before the daemon initialises the locator.
+ */
+const STARTUP_PATH = process.env.PATH;
+
 export function defaultHeadlessSetupDeps(): HeadlessSetupDeps {
+  // "On PATH" means on the PATH a new terminal gets. The daemon's own executable snapshot always puts
+  // `~/.local/bin` first for the tools it launches, so it cannot answer that: ask the login shell itself.
+  let terminalPath: string | null = null;
+  let memo = createModsProbeMemo(60_000);
   return {
     setup: () => ({ env: { ...process.env, PATH: loginShellPath() }, runCache: {} }),
-    // One minute: a person who just fixed something sees it next time they look, and a poll costs nothing.
-    modsProbe: createModsProbeMemo(60_000),
-    loginPath: loginShellPath,
+    // One minute for a passive read. A read the person asked for (`?fresh=1`) forgets it first.
+    modsProbe: (key, run) => memo(key, run),
+    resetModsProbe: () => { memo = createModsProbeMemo(60_000); },
+    loginPath: () => terminalPath ?? STARTUP_PATH ?? "",
+    refreshLoginPath: async () => {
+      const probed = await probeLoginShellPath({ ...process.env, PATH: STARTUP_PATH });
+      if (probed.path) terminalPath = probed.path;
+    },
     home: () => process.env.HOME ?? homedir(),
     app: () => {
       const executable = process.env.MISSION_APP_EXECUTABLE;
@@ -59,7 +83,7 @@ export function defaultHeadlessSetupDeps(): HeadlessSetupDeps {
 function mctlRow(state: MctlCommandState): HeadlessReadinessRow {
   const label = "mctl command";
   const foreignFix = (path: string) => ({ kind: "manual" as const, text: `Check what ${path} is. If it is not yours, move it aside and install the command again; do not add its folder to PATH for it.` });
-  const pathFix = { kind: "manual" as const, text: "Add this line to your shell profile, then open a new terminal: " + MCTL_PATH_LINE };
+  const pathFix = { kind: "manual" as const, text: "Add this line to ~/.zprofile (or your shell's profile), then open a new terminal: " + MCTL_PATH_LINE, command: MCTL_PATH_LINE };
   switch (state.state) {
     case "not-installed":
       return { id: "mctl", label, state: "missing", detail: "not installed", fix: { kind: "shim" } };
@@ -104,7 +128,8 @@ const CHECK_LABELS: Record<string, string> = {
 };
 
 function checkRow(check: DoctorCheck): HeadlessReadinessRow {
-  const state = check.status === "ok" ? "ok" : check.status === "warn" ? "unknown" : "missing";
+  // The LaunchAgent is optional, so its check only warns, but "not installed" is a settled fact, not an unconfirmed one: the row is missing.
+  const state = check.status === "ok" ? "ok" : check.status === "warn" && check.name !== "foreman-launch-agent" ? "unknown" : "missing";
   const label = CHECK_LABELS[check.name] ?? check.name;
   if (state === "ok") return { id: check.name, label, state, detail: oneLine(check.message), fix: { kind: "none" } };
   // A check that could not run says to fix another one first; running the mod step would not help.
@@ -113,11 +138,11 @@ function checkRow(check: DoctorCheck): HeadlessReadinessRow {
   const fix: HeadlessReadinessRow["fix"] = stepFixed && !blocked
     ? { kind: "step", step: "mod" }
     : check.fix ? { kind: "manual", text: check.fix } : { kind: "none" };
-  return { id: check.name, label, state, detail: oneLine(check.message), fix };
+  return { id: check.name, label, state, detail: oneLine(check.message), fix, ...(blocked ? { waiting: true } : {}) };
 }
 
 /** One row per headless setup check, in `mctl setup` order. */
-export async function headlessReadiness(deps: HeadlessSetupDeps): Promise<HeadlessReadiness> {
+export async function headlessReadiness(deps: HeadlessSetupDeps): Promise<HeadlessSetupRead> {
   const setupDeps = resolveDeps({ ...deps.setup(), ...(deps.modsProbe ? { modsProbe: deps.modsProbe } : {}) });
   const [command, checks] = await Promise.all([
     mctlCommandState({ home: deps.home(), loginPath: deps.loginPath(), ...(deps.appSearch ? { app: deps.appSearch } : {}) }),
@@ -126,7 +151,8 @@ export async function headlessReadiness(deps: HeadlessSetupDeps): Promise<Headle
   // Every doctor check except the two the app already knows (the daemon answered, the flag is on) is a
   // row, in doctor's order, so a check added to doctor shows up here without another list to edit.
   const rows = checks.filter((check) => check.name !== "daemon" && check.name !== "flag").map(checkRow);
-  return { rows: [mctlRow(command), ...rows] };
+  const all = [mctlRow(command), ...rows];
+  return { rows: all, display: headlessSetupDisplay({ rows: all }) };
 }
 
 export function registerHeadlessSetupRoutes(
@@ -145,7 +171,12 @@ export function registerHeadlessSetupRoutes(
   };
   const busy = (c: Parameters<MiddlewareHandler>[0]) => c.json({ error: "A headless setup action is already running." }, 409);
 
-  app.get(HEADLESS_SETUP_ROUTES.readiness, async (c) => c.json(await headlessReadiness(deps)));
+  app.get(HEADLESS_SETUP_ROUTES.readiness, async (c) => {
+    if (c.req.query("fresh") === "1") deps.resetModsProbe?.();
+    // A failed refresh leaves the last known PATH in place, which is what the row would have said anyway.
+    await deps.refreshLoginPath?.().catch(() => undefined);
+    return c.json(await headlessReadiness(deps));
+  });
 
   app.post(HEADLESS_SETUP_ROUTES.installShim, async (c) => {
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);

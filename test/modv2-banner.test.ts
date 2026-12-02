@@ -175,8 +175,8 @@ test("each count row turns compact only when its full words would not fit beside
   const row1 = 2 + 1 + "Mission Control".length + 2 + 23 + 4;
   assert.equal(bannerModel(healthy(2, 1, 2), row1, TALL)!.totals?.compact, false);
   assert.equal(bannerModel(healthy(2, 1, 2), row1 - 1, TALL)!.totals?.compact, true);
-  // Row 2 in full: the gutter and its gap (3), then the six entries at one digit each, in a card (4).
-  const row2 = 3 + "■ ship 0   ■ scout 0   ■ plan 0   ■ bugfix 0   ■ backlog 0   ◆ residents 0".length + 4;
+  // Row 2 in full, flush left: the six entries at one digit each, in a card (4).
+  const row2 = "■ ship 0   ■ scout 0   ■ plan 0   ■ bugfix 0   ■ backlog 0   ◆ residents 0".length + 4;
   const compactKinds = (columns: number, kinds: Partial<KindCounts> = {}) => {
     const { work } = bannerModel(healthy(1, 0, 0, "running", kinds), columns, TALL)!;
     return work.show === "kinds" && work.compact;

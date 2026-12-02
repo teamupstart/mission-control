@@ -7,7 +7,7 @@ import { type CountedKind, type DaemonHealth, type ForemanState, type KindCounts
  *
  *   ╭──────────────────────────────────────────────────────────────────────────────╮
  *   │ ▀▀ Mission Control                                    3 running · 1 needs you │
- *   │    ■ ship 2   ■ scout 2   ■ plan 0   ■ bugfix 0   ■ backlog 2   ◆ residents 2 │
+ *   │ ■ ship 2   ■ scout 2   ■ plan 0   ■ bugfix 0   ■ backlog 2   ◆ residents 2    │
  *   │ ●  Daemon http://127.0.0.1:7317  ·  ● Foreman                                  │
  *   ╰──────────────────────────────────────────────────────────────────────────────╯
  *
@@ -158,7 +158,7 @@ const rowLook = (kind: RowKind): RowLook =>
   ROW_LOOK_OVERRIDES[kind] ?? { label: TASK_KIND_INFO[kind as CountedKind].label, mark: "■", color: TASK_KIND_INFO[kind as CountedKind].accent };
 
 const TITLE = "Mission Control";
-/** The logo's two cells, and the dot under them: rows 2 and 3 start under the title. */
+/** The logo's two cells, and the dot under them. */
 const GUTTER = 2;
 /** The least space kept between the title and the totals. */
 const TITLE_GAP = 2;
@@ -237,7 +237,7 @@ export function bannerModel(status: MissionStatus, columns: number, maxRows: num
   const inner = columns - FRAME_COLUMNS[frame];
   return {
     totals: totalsOf(status, inner - (LOGO.length + 1 + TITLE.length + TITLE_GAP)),
-    work: workRow(status, inner - (GUTTER + 1)),
+    work: workRow(status, inner),
     health,
     healthColor: HEALTH_COLOR[health],
     daemon: daemonLine(status, columns < COMPACT_DAEMON_BELOW),
@@ -342,12 +342,7 @@ function rows(model: BannerModel, els: BannerElements): RenderElement[] {
         ...(model.totals ? [els.Box({ key: "totals", flexDirection: "row", children: totalsCells(els, model.totals) })] : []),
       ],
     }),
-    els.Box({
-      key: "work",
-      flexDirection: "row",
-      gap: 1,
-      children: [els.Box({ key: "work-gutter", width: GUTTER }), workCells(els, model.work)],
-    }),
+    els.Box({ key: "work", flexDirection: "row", children: [workCells(els, model.work)] }),
     els.Box({
       key: "daemon",
       flexDirection: "row",

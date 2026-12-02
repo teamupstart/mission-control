@@ -26,6 +26,8 @@
 
 #include <chrono>
 #include <cstring>
+#include <map>
+#include <set>
 #include <new>
 #include <string>
 #include <vector>
@@ -317,6 +319,20 @@ napi_value LinkSymlinkNoReplace(napi_env env, napi_callback_info info) {
 
 // Both operations preserve the destination: exchange retains it at source, and
 // exclusive rename refuses an occupied destination, including an empty directory.
+int RenameEntriesAt(int from, const std::string& source, int to, const std::string& destination, bool exchange) {
+  int result;
+  do {
+#ifdef __APPLE__
+    result = renameatx_np(from, source.c_str(), to, destination.c_str(),
+                         exchange ? RENAME_SWAP : RENAME_EXCL);
+#else
+    result = renameat2(from, source.c_str(), to, destination.c_str(),
+                       exchange ? RENAME_EXCHANGE : RENAME_NOREPLACE);
+#endif
+  } while (result != 0 && errno == EINTR);
+  return result;
+}
+
 napi_value RenamePaths(napi_env env, napi_callback_info info, bool exchange) {
   size_t argc = 2;
   napi_value argv[2];
@@ -327,16 +343,7 @@ napi_value RenamePaths(napi_env env, napi_callback_info info, bool exchange) {
       source.find('\0') != std::string::npos || destination.find('\0') != std::string::npos) {
     return ThrowTypeError(env, "rename requires two filesystem paths");
   }
-  int result;
-  do {
-#ifdef __APPLE__
-    result = renameatx_np(AT_FDCWD, source.c_str(), AT_FDCWD, destination.c_str(),
-                         exchange ? RENAME_SWAP : RENAME_EXCL);
-#else
-    result = renameat2(AT_FDCWD, source.c_str(), AT_FDCWD, destination.c_str(),
-                       exchange ? RENAME_EXCHANGE : RENAME_NOREPLACE);
-#endif
-  } while (result != 0 && errno == EINTR);
+  const int result = RenameEntriesAt(AT_FDCWD, source, AT_FDCWD, destination, exchange);
   if (result != 0) {
     const int error = errno;
     return ThrowSystemError(env, error == EEXIST ? "EEXIST" : error == ENOENT ? "ENOENT" : "ERENAME",
@@ -347,6 +354,72 @@ napi_value RenamePaths(napi_env env, napi_callback_info info, bool exchange) {
 
 napi_value ExchangePaths(napi_env env, napi_callback_info info) { return RenamePaths(env, info, true); }
 napi_value RenameNoReplace(napi_env env, napi_callback_info info) { return RenamePaths(env, info, false); }
+
+struct FilesystemWork {
+  std::string result;
+  virtual ~FilesystemWork() = default;
+  int error = 0;
+  napi_async_work work = nullptr;
+  napi_deferred deferred = nullptr;
+};
+
+struct ExclusiveRenameWork : FilesystemWork {
+  std::string source, destination;
+};
+
+void ExclusiveRenameExecute(napi_env, void* data) {
+  auto* move = static_cast<ExclusiveRenameWork*>(data);
+  if (RenameEntriesAt(AT_FDCWD, move->source, AT_FDCWD, move->destination, false) != 0) move->error = errno;
+}
+
+void FilesystemComplete(napi_env env, napi_status status, void* data) {
+  auto* move = static_cast<FilesystemWork*>(data);
+  if (status == napi_ok && !move->error) {
+    napi_value value = Undefined(env);
+    if (!move->result.empty()) napi_create_string_utf8(env, move->result.data(), move->result.size(), &value);
+    napi_resolve_deferred(env, move->deferred, value);
+  } else {
+    const char* reason = move->error ? std::strerror(move->error) : "filesystem worker failed";
+    // libuv does not name ESTALE on every supported platform.
+    const char* code = move->error == ESTALE ? "ESTALE" :
+        move->error ? uv_err_name(uv_translate_sys_error(move->error)) : "EASYNC";
+    napi_value message, error, error_code;
+    napi_create_string_utf8(env, reason, NAPI_AUTO_LENGTH, &message);
+    napi_create_string_utf8(env, code, NAPI_AUTO_LENGTH, &error_code);
+    napi_create_error(env, error_code, message, &error);
+    napi_reject_deferred(env, move->deferred, error);
+  }
+  napi_delete_async_work(env, move->work);
+  delete move;
+}
+
+napi_value ScheduleFilesystemWork(napi_env env, const char* name, FilesystemWork* move, napi_async_execute_callback execute) {
+  napi_value promise, resource;
+  if (napi_create_promise(env, &move->deferred, &promise) != napi_ok ||
+      napi_create_string_utf8(env, name, NAPI_AUTO_LENGTH, &resource) != napi_ok ||
+      napi_create_async_work(env, nullptr, resource, execute, FilesystemComplete,
+                             move, &move->work) != napi_ok || napi_queue_async_work(env, move->work) != napi_ok) {
+    if (move->work) napi_delete_async_work(env, move->work);
+    delete move;
+    return ThrowSystemError(env, "EASYNC", "could not schedule filesystem operation");
+  }
+  return promise;
+}
+
+napi_value RenameNoReplaceAsync(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value argv[2];
+  std::string source, destination;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 2 ||
+      !ReadString(env, argv[0], &source) || !ReadString(env, argv[1], &destination) ||
+      source.find('\0') != std::string::npos || destination.find('\0') != std::string::npos)
+    return ThrowTypeError(env, "exclusive rename requires two filesystem paths");
+  auto* move = new (std::nothrow) ExclusiveRenameWork{};
+  if (!move) return ThrowSystemError(env, "ENOMEM", "could not allocate exclusive rename");
+  move->source = source;
+  move->destination = destination;
+  return ScheduleFilesystemWork(env, "exclusive rename", move, ExclusiveRenameExecute);
+}
 
 // Plan filesystem operations resolve one component at a time from held directory
 // descriptors. Never accept a path here: even an intermediate symlink would defeat
@@ -770,6 +843,8 @@ void RemoveDirectoryExecute(napi_env, void* data) {
   work->parent = -1;
 }
 
+#include "cleanup_receipt.h"
+
 void RemoveDirectoryComplete(napi_env env, napi_status status, void* data) {
   auto* work = static_cast<RemoveDirectoryWork*>(data);
   if (work->parent >= 0) close(work->parent);
@@ -912,6 +987,14 @@ NAPI_MODULE_INIT() {
       {"linkSymlinkNoReplace", nullptr, LinkSymlinkNoReplace, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"exchangePaths", nullptr, ExchangePaths, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"renameNoReplace", nullptr, RenameNoReplace, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"readPublicationIntent", nullptr, ReadPublicationIntent, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"moveStagedPublicationAsync", nullptr, MoveStagedPublicationAsync, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"bindCleanupJournal", nullptr, BindCleanupJournal, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"sealCleanupInventory", nullptr, SealCleanupInventory, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"removeCleanupPayload", nullptr, RemoveCleanupPayload, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"prepareCleanupReceipt", nullptr, PrepareCleanupReceipt, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"finalizeCleanupReceipt", nullptr, FinishCleanupReceipt, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"renameNoReplaceAsync", nullptr, RenameNoReplaceAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"readRepositoryLink", nullptr, ReadRepositoryLink, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"openPlanEntry", nullptr, OpenPlanEntry, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"openPlanDirectory", nullptr, OpenPlanDirectory, nullptr, nullptr, nullptr, napi_default, nullptr},

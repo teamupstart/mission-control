@@ -18,7 +18,7 @@ async function payloadBytes(path: string, depth: number): Promise<number> {
 
 /** Shared by all pending candidates and reader leases in this state root. */
 export class RepositoryArtifactStorage {
-  private readonly accounts = new Map<string, { required: number; total: number; displaced: number }>();
+  private readonly accounts = new Map<string, { required: number; total: number; displaced: number; cleanupTicket?: string }>();
   private temporaryBytes = 0;
   private writingBytes = 0;
 
@@ -48,6 +48,14 @@ export class RepositoryArtifactStorage {
       throw Object.assign(new Error("Temporary repository artifacts exceed storage limit"), { code: "artifact_storage_limit" });
   }
 
+  /** A legacy proof already reserves the full allowance. Bound a promotion rename
+   * by the bytes that can coexist there, without reducing that conservative charge. */
+  async reservedPromotionMove(pending: string, retained: "artifact" | "previous") {
+    const reserved = this.accounts.get(pending)?.total ?? 0;
+    const retainedBytes = await payloadBytes(join(pending, retained), 1);
+    return (incoming: number) => this.checkTemporary(retainedBytes + incoming - reserved);
+  }
+
   trackDisplaced(pending: string, bytes: number) {
     const account = this.accounts.get(pending) ?? { required: 0, total: 0, displaced: 0 };
     const delta = bytes - account.displaced;
@@ -60,14 +68,14 @@ export class RepositoryArtifactStorage {
 
   /** An in-process candidate may still carry its original charge. A recovered
    * empty candidate needs a new reservation before the published bytes return. */
-  reclaimPublished(pending: string, bytes: number, move: () => void) {
+  async reclaimPublished(pending: string, bytes: number, move: () => Promise<void>) {
     const account = this.accounts.get(pending) ?? { required: 0, total: 0, displaced: 0 };
     const extra = Math.max(0, bytes - (account.total - account.displaced));
     if (extra) this.checkTemporary(extra);
     this.temporaryBytes += extra;
     account.total += extra;
     this.accounts.set(pending, account);
-    try { move(); }
+    try { await move(); }
     catch (error) {
       this.temporaryBytes -= extra;
       account.total -= extra;
@@ -75,17 +83,33 @@ export class RepositoryArtifactStorage {
     }
   }
 
-  reserveUnmeasured(path: string) {
-    // Fail closed if the surviving payload cannot be measured. The next cleanup
-    // can still remove it or replace this conservative charge with a precise one.
-    const old = this.accounts.get(path)?.total ?? 0;
+  reserveUnmeasured(path: string, cleanupTicket?: string) {
+    const previous = this.accounts.get(path);
+    const old = previous?.total ?? 0;
     const reserved = Math.max(old, this.temporaryLimit);
     this.temporaryBytes += reserved - old;
-    this.accounts.set(path, { required: 0, total: reserved, displaced: 0 });
+    this.accounts.set(path, { required: 0, total: reserved, displaced: 0, cleanupTicket: cleanupTicket ?? previous?.cleanupTicket });
     return reserved;
   }
 
+  hasCharge(path: string) {
+    return this.accounts.has(path);
+  }
+
+  /** Only the issuer can attest that this charge predates removal under this ticket. */
+  recordCleanupTicket(path: string, ticket: string) {
+    const account = this.accounts.get(path);
+    if (account && account.cleanupTicket === undefined) account.cleanupTicket = ticket;
+  }
+
+  /** An inherited ticket can own payload outside the visible tree even before replay opens the journal. */
+  reserveForReplay(path: string, ticket: string) {
+    if (this.accounts.get(path)?.cleanupTicket !== ticket) this.reserveUnmeasured(path, ticket);
+  }
+
+  /** Measure an abandoned allocation before issuing its first cleanup ticket. */
   async restoreAbandoned(path: string, kind: "pending" | "leases") {
+    if (this.accounts.get(path)?.cleanupTicket !== undefined) return;
     const reserved = this.reserveUnmeasured(path);
     const displaced = kind === "pending" ? await payloadBytes(join(path, "previous"), 1) : 0;
     const total = kind === "pending" ? displaced + await payloadBytes(join(path, "artifact"), 1)

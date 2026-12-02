@@ -1605,6 +1605,7 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS workflow_repository_local_owners (
       workload_id TEXT PRIMARY KEY REFERENCES workflow_repository_workloads(id) ON DELETE CASCADE,
       group_pid INTEGER, group_identity TEXT, lease_id TEXT UNIQUE, lease_nonce TEXT,
+      lease_cleanup_claimed INTEGER NOT NULL DEFAULT 0, lease_deleted INTEGER NOT NULL DEFAULT 0,
       home_path TEXT, home_dev TEXT, home_ino TEXT,
       CHECK ((group_pid IS NULL) = (group_identity IS NULL)),
       CHECK (group_pid > 1 AND length(group_identity) > 0),
@@ -5547,6 +5548,8 @@ function migrate(d: DatabaseSync): void {
   // selects the row it already has by primary key.
   addColumn(d, "workflow_check_leases", "provider", "TEXT NOT NULL DEFAULT 'treehouse'");
   addColumn(d, "workflow_check_leases", "lease_id", "TEXT");
+  addColumn(d, "workflow_repository_local_owners", "lease_cleanup_claimed", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_local_owners", "lease_deleted", "INTEGER NOT NULL DEFAULT 0");
 
   // `inspector_comments(pr_key)` is the leftmost prefix of the unique index on
   // (pr_key, fingerprint), so it can serve no query that one cannot. Dropped rather

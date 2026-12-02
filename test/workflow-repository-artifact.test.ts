@@ -1,7 +1,8 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { dirname, join, relative } from "node:path";
+import { cleanupBinding } from "../src/server/workflows/repository-artifact/cleanup-native.ts";
+import { basename, dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   appendFileSync,
@@ -9,11 +10,13 @@ import {
   cpSync,
   truncateSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -37,8 +40,11 @@ import { captureStableWorkflowContext } from "../src/server/workflows/context.ts
 
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { tempDir } from "./temp-root.mjs";
+import { waitForWorkerObservation } from "./helpers/worker-observation.ts";
+import { REPOSITORY_DEFAULT_BUDGETS, REPOSITORY_OPERATION_IDS, type PersonaWorkloadRequest } from "../src/shared/repository-access.ts";
 
 ensureNativeStateLockAddon();
+const cleanup = cleanupBinding();
 const signal = new AbortController().signal;
 function fixture(t: TestContext, format = "sha1", storage?: RepositoryArtifactStorage) {
   const temp = tempDir("artifact-fixture-"),
@@ -93,6 +99,27 @@ function fixture(t: TestContext, format = "sha1", storage?: RepositoryArtifactSt
     request,
     prepare: (sourceBase: string | null = null) => service.prepare({ checkout, sourceBase }, signal),
   };
+}
+
+function withdrawnDirectory(path: string) {
+  const dir = lstatSync(path, { bigint: true });
+  const { nonce } = JSON.parse(readFileSync(join(path, "owner.json"), "utf8"));
+  return path + "." + dir.dev + "." + dir.ino + "." + nonce + ".cleanup.removing";
+}
+
+function boundWithdrawalTicket(captured: string) {
+  const journal = join(dirname(dirname(captured)), ".repository-cleanup", "entries", basename(captured) + ".payload");
+  const stat = lstatSync(journal, { bigint: true });
+  const inventory = lstatSync(join(journal, "observed"), { bigint: true });
+  return captured.replace(/\.removing$/, "." + [stat.dev, stat.ino, inventory.dev, inventory.ino, "withdrawn"].join("."));
+}
+
+function beforePayloadRemoval(t: TestContext, before: (path: string) => void) {
+  const remove = cleanup.removeCleanupPayload;
+  return t.mock.method(cleanup, "removeCleanupPayload", (...args: Parameters<typeof remove>) => {
+    before(join(args[0], args[5].toString()));
+    return remove(...args);
+  });
 }
 
 // Exit with a marked pending directory and, optionally, a second promoted candidate.
@@ -831,6 +858,1398 @@ test("first capture reports a startup reconciliation failure and retries before 
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);
 });
 
+test("promotion and cleanup ticket replay service heartbeats during slow staging removal", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "captured bytes");
+  const candidate = await f.prepare();
+  const pending = join(realpathSync(f.root), "pending", candidate.id);
+  const removing = withdrawnDirectory(pending);
+  const fs = (await import("node:fs")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const releases = t.mock.method(storage, "release");
+  const heartbeatCounts: number[] = [];
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 5);
+  const busy = Object.assign(new Error("interrupted removal"), { code: "EBUSY" });
+  const finish = cleanup.finalizeCleanupReceipt;
+  const slow = t.mock.method(cleanup, "finalizeCleanupReceipt", async (...args: Parameters<typeof finish>) => {
+    if (join(args[0], args[1] + ".removing") === removing && args[6] === "prepared") {
+      const before = ticks;
+      await new Promise(resolve => setTimeout(resolve, 100));
+      heartbeatCounts.push(ticks - before);
+      if (heartbeatCounts.length === 1) throw busy;
+    }
+    return finish(...args);
+  });
+  // Exercise the watchdog symptom as well if removal regresses to synchronous I/O.
+  const rmdirSync = fs.rmdirSync;
+  const sync = t.mock.method(fs, "rmdirSync", (...args: Parameters<typeof rmdirSync>) => {
+    if (args[0] !== removing && args[0] !== pending) return rmdirSync(...args);
+    const before = ticks;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    heartbeatCounts.push(ticks - before);
+    if (heartbeatCounts.length === 1) throw busy;
+    return rmdirSync(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const snapshot = await f.service.promote(candidate, f.submission());
+    f.activate(snapshot);
+    assert.equal(releases.mock.callCount(), 0);
+    assert.ok(readdirSync(dirname(pending)).some(name => name.endsWith(".prepared")));
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.deepEqual(readdirSync(dirname(pending)), []);
+    assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[pending]]);
+    assert.equal(heartbeatCounts.length, 2);
+    t.diagnostic(`Heartbeats during 100 ms removal delays: promotion=${heartbeatCounts[0]}, replay=${heartbeatCounts[1]}`);
+    assert.ok(heartbeatCounts.every(count => count > 0));
+    await f.service.release(snapshot.submissionId);
+    await f.service.reconcile();
+  } finally {
+    clearInterval(timer);
+    sync.mock.restore();
+    slow.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("recursive payload removal services heartbeats during the native walk", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const candidate = await f.prepare();
+  const pending = realpathSync(join(f.root, "pending", candidate.id));
+  const tree = join(pending, "auxiliary");
+  for (let i = 0; i < 128; i++) {
+    const nested = join(tree, String(i), "nested");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(nested, "payload"), "bytes");
+  }
+  const gate = join(f.root, ".repository-cleanup");
+  const remove = cleanup.removeCleanupPayload;
+  let ticks = 0;
+  t.mock.method(cleanup, "removeCleanupPayload", async (...args: Parameters<typeof remove>) => {
+    if (Buffer.from(args[5]).toString() !== "auxiliary") return remove(...args);
+    const start = performance.now();
+    const timer = setInterval(() => {
+      if ((lstatSync(gate).mode & 0o777) === 0o600) ticks++;
+    }, 1);
+    try { await remove(...args); } finally { clearInterval(timer); }
+    t.diagnostic(`${ticks} heartbeats inside native recursive payload removal (${(performance.now() - start).toFixed(1)} ms)`);
+  });
+  const release = t.mock.method(storage, "release");
+  const snapshot = await f.service.promote(candidate, f.submission());
+  assert.ok(ticks >= 2, "expected heartbeat progress during recursive payload removal");
+  assert.deepEqual(readdirSync(dirname(pending)), []);
+  assert.deepEqual(release.mock.calls.map(call => call.arguments), [[pending]]);
+  await f.service.release(snapshot.submissionId);
+  await f.service.reconcile();
+});
+
+for (const operation of ["promotion", "fresh restart"] as const) {
+  test(`${operation} services heartbeats inside the native receipt finalizer`, async t => {
+    const f = fixture(t);
+    f.write("file", "snapshot");
+    const bulk = join(dirname(f.root), "auxiliary");
+    mkdirSync(bulk);
+    // Deletion verifies each journaled child. The confirmed worker retires those entries.
+    for (let i = 0; i < 1024; i++) mkdirSync(join(bulk, String(i)));
+    const gate = join(f.root, ".repository-cleanup");
+    const finish = cleanup.finalizeCleanupReceipt;
+    const measurements: { confirmed: boolean; ticks: number; duration: number }[] = [];
+    t.mock.method(cleanup, "finalizeCleanupReceipt", async (...args: Parameters<typeof finish>) => {
+      let ticks = 0;
+      const start = performance.now();
+      const timer = setInterval(() => {
+        // Only the running native worker closes the directory's search permissions.
+        if ((lstatSync(gate).mode & 0o777) === 0o600) ticks++;
+      }, 1);
+      try { return await finish(...args); }
+      finally {
+        clearInterval(timer);
+        measurements.push({ confirmed: args[6] === "confirmed", ticks, duration: performance.now() - start });
+      }
+    });
+    if (operation === "promotion") {
+      const candidate = await f.prepare();
+      renameSync(bulk, join(f.root, "pending", candidate.id, "auxiliary"));
+      const snapshot = await f.service.promote(candidate, f.submission());
+      await f.service.release(snapshot.submissionId);
+    } else {
+      // The writer exits with a genuine prepared ticket and the native journal
+      // intact. This process has never started its service or charged the allocation.
+      assert.throws(() => execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+        import { renameSync } from "node:fs";
+        import { join } from "node:path";
+        import { WorkflowStore } from "./src/server/workflows/store.ts";
+        import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+        import { cleanupBinding } from "./src/server/workflows/repository-artifact/cleanup-native.ts";
+        const [root, checkout, bulk] = process.argv.slice(1);
+        const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+        const candidate = await service.prepare({ checkout, sourceBase: null }, new AbortController().signal);
+        renameSync(bulk, join(root, "pending", candidate.id, "auxiliary"));
+        cleanupBinding().finalizeCleanupReceipt = () => process.exit(71);
+        await service.discard(candidate);
+      `, f.root, f.checkout, bulk]), { status: 71 });
+      assert.ok(readdirSync(join(f.root, "pending")).some(name => name.endsWith(".prepared")));
+      assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    }
+    assert.deepEqual(readdirSync(join(f.root, "pending")), []);
+    assert.deepEqual(measurements.map(m => m.confirmed), [false, true]);
+    for (const { confirmed, ticks, duration } of measurements) {
+      const phase = confirmed ? "receipt retirement" : "original deletion";
+      t.diagnostic(`${operation}: ${ticks} heartbeats inside native ${phase} (${duration.toFixed(1)} ms)`);
+      assert.ok(ticks >= 2, `expected heartbeat progress during native ${phase}`);
+    }
+    if (operation === "promotion") await f.service.reconcile();
+  });
+}
+
+test("replacing the staging directory during the parent sync preserves its new marker and storage charge", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "snapshot");
+  const candidate = await f.prepare();
+  const parent = realpathSync(join(f.root, "pending"));
+  const pending = join(parent, candidate.id);
+  const original = join(dirname(parent), "interrupted-original");
+  const owner = join(pending, "owner.json");
+  const fs = (await import("node:fs/promises")).default;
+  const open = fs.open;
+  const releases = t.mock.method(storage, "release");
+  let replacementInode: bigint | undefined;
+  t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
+    const fd = await open(...args);
+    if (args[0] === parent && replacementInode === undefined && readdirSync(parent).some(name => name.endsWith(".cleanup"))) {
+      const sync = fd.sync.bind(fd);
+      t.mock.method(fd, "sync", async () => {
+        renameSync(pending, original);
+        mkdirSync(pending);
+        writeFileSync(owner, "replacement marker");
+        replacementInode = lstatSync(pending, { bigint: true }).ino;
+        await sync();
+      });
+    }
+    return fd;
+  });
+  const snapshot = await f.service.promote(candidate, f.submission());
+  f.activate(snapshot);
+  assert.equal(lstatSync(pending, { bigint: true }).ino, replacementInode);
+  assert.equal(readFileSync(owner, "utf8"), "replacement marker");
+  assert.equal(releases.mock.callCount(), 0);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.equal(readFileSync(owner, "utf8"), "replacement marker");
+  assert.equal(releases.mock.callCount(), 0);
+  const [ticket] = readdirSync(parent).filter(name => name.endsWith(".cleanup"));
+  assert.ok(ticket);
+  renameSync(pending, join(parent, ticket + ".removing"));
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.equal(lstatSync(pending, { bigint: true }).ino, replacementInode);
+  assert.equal(readFileSync(owner, "utf8"), "replacement marker");
+  assert.equal(releases.mock.callCount(), 0);
+  rmSync(pending, { recursive: true });
+  assert.ok(existsSync(join(original, "owner.json")));
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.ok(existsSync(join(parent, ticket)));
+  assert.equal(releases.mock.callCount(), 0);
+  renameSync(original, pending);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[pending]]);
+  assert.deepEqual(readdirSync(parent), []);
+  await f.service.release(snapshot.submissionId);
+  await f.service.reconcile();
+});
+
+test("a replacement arriving between payload enumeration and removal keeps its same-named payload", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "captured");
+  const candidate = await f.prepare();
+  const pending = realpathSync(join(f.root, "pending", candidate.id));
+  const payload = "payload";
+  writeFileSync(join(pending, payload), "original");
+  const releases = t.mock.method(storage, "release");
+  let replaced = false;
+  beforePayloadRemoval(t, path => {
+    if (!replaced && path.endsWith("/" + payload)) {
+      if (existsSync(pending)) renameSync(pending, join(f.root, "moved-original"));
+      mkdirSync(pending);
+      writeFileSync(join(pending, "owner.json"), "replacement marker");
+      writeFileSync(join(pending, payload), "replacement payload");
+      replaced = true;
+    }
+  });
+  const snapshot = await f.service.promote(candidate, f.submission());
+  f.activate(snapshot);
+  assert.ok(replaced);
+  assert.equal(readFileSync(join(pending, payload), "utf8"), "replacement payload");
+  assert.equal(readFileSync(join(pending, "owner.json"), "utf8"), "replacement marker");
+  assert.equal(releases.mock.callCount(), 0);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.equal(readFileSync(join(pending, payload), "utf8"), "replacement payload");
+  rmSync(pending, { recursive: true });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[pending]]);
+  await f.service.release(snapshot.submissionId);
+  await f.service.reconcile();
+});
+
+for (const operation of ["promotion", "replay"] as const) {
+  test(`${operation} preserves the withdrawn directory replacement after payload enumeration`, async t => {
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage);
+    f.write("file", "snapshot");
+    const candidate = await f.prepare();
+    const pending = realpathSync(join(f.root, "pending", candidate.id));
+    const captured = withdrawnDirectory(pending);
+    const moved = join(f.root, "original");
+    const marker = operation === "replay" ? readFileSync(join(pending, "owner.json"), "utf8") : "replacement owner";
+    mkdirSync(join(pending, "payload"));
+    writeFileSync(join(pending, "payload", "keep"), "original");
+    const fs = (await import("node:fs/promises")).default;
+    const read = fs.readdir;
+    let interrupted = false, replaced = false;
+    let replacementInode: bigint | undefined;
+    t.mock.method(fs, "readdir", async (...args: Parameters<typeof read>) => {
+      const names = await read(...args);
+      if (args[0] === captured && !replaced) {
+        if (operation === "replay" && !interrupted) {
+          interrupted = true;
+          throw Object.assign(new Error("interrupted enumeration"), { code: "EIO" });
+        }
+        renameSync(captured, moved);
+        mkdirSync(join(captured, "payload"), { recursive: true });
+        writeFileSync(join(captured, "payload", "keep"), "replacement");
+        if (operation === "replay") await fs.link(join(moved, "owner.json"), join(captured, "owner.json"));
+        else writeFileSync(join(captured, "owner.json"), marker);
+        replacementInode = lstatSync(captured, { bigint: true }).ino;
+        replaced = true;
+      }
+      return names;
+    });
+    const snapshot = await f.service.promote(candidate, f.submission());
+    f.activate(snapshot);
+    if (operation === "replay") assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.ok(replaced);
+    const ticket = boundWithdrawalTicket(captured);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.equal(lstatSync(captured, { bigint: true }).ino, replacementInode);
+      assert.equal(readFileSync(join(captured, "payload", "keep"), "utf8"), "replacement");
+      assert.equal(readFileSync(join(captured, "owner.json"), "utf8"), marker);
+      assert.ok(existsSync(ticket));
+      assert.ok(storage.hasCharge(pending));
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    }
+    rmSync(captured, { recursive: true });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.ok(storage.hasCharge(pending));
+    renameSync(moved, captured);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(storage.hasCharge(pending), false);
+    assert.equal(existsSync(ticket), false);
+    await f.service.release(snapshot.submissionId);
+    await f.service.reconcile();
+  });
+}
+
+test("promotion preserves a nested replacement installed after observation and before traversal", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "captured");
+  const candidate = await f.prepare();
+  const pending = realpathSync(join(f.root, "pending", candidate.id));
+  const relative = join("auxiliary", "parent", "child");
+  const captured = withdrawnDirectory(pending), child = join(captured, relative);
+  mkdirSync(join(pending, relative), { recursive: true });
+  writeFileSync(join(pending, relative, "keep"), "original");
+  const saved = join(f.root, "saved-child"), replacement = join(f.root, "saved-replacement");
+  const observe = cleanup.sealCleanupInventory;
+  let inode: bigint | undefined;
+  t.mock.method(cleanup, "sealCleanupInventory", async (...args: Parameters<typeof observe>) => {
+    const inventory = await observe(...args);
+    if (args[0] !== captured || inode !== undefined) return inventory;
+    renameSync(child, saved);
+    mkdirSync(child);
+    writeFileSync(join(child, "keep"), "replacement");
+    inode = lstatSync(child, { bigint: true }).ino;
+    return inventory;
+  });
+  const release = t.mock.method(storage, "release");
+  const snapshot = await f.service.promote(candidate, f.submission());
+  f.activate(snapshot);
+  assert.ok(inode);
+  assert.equal(existsSync(child), true, "the unobserved replacement must survive promotion");
+  assert.equal(readFileSync(join(child, "keep"), "utf8"), "replacement");
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { RepositoryArtifactStorage } from "./src/server/workflows/repository-artifact/storage.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    const [root, pending] = process.argv.slice(1);
+    const storage = new RepositoryArtifactStorage();
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root, storage);
+    assert.deepEqual(await service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.ok(storage.hasCharge(pending));
+  `, f.root, pending]);
+  assert.equal(lstatSync(child, { bigint: true }).ino, inode);
+  assert.equal(readFileSync(join(child, "keep"), "utf8"), "replacement");
+  renameSync(child, replacement);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.ok(existsSync(boundWithdrawalTicket(captured)));
+  assert.equal(readFileSync(join(saved, "keep"), "utf8"), "original");
+  assert.ok(storage.hasCharge(pending));
+  assert.equal(release.mock.callCount(), 0);
+  renameSync(saved, child);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(release.mock.calls.map(call => call.arguments), [[pending]]);
+  assert.equal(lstatSync(replacement, { bigint: true }).ino, inode);
+  await f.service.release(snapshot.submissionId);
+  await f.service.reconcile();
+});
+
+for (const operation of ["promotion", "replay"] as const) {
+  test(`${operation} preserves an empty nested replacement while the native worker walks its original`, async t => {
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage);
+    f.write("file", "snapshot");
+    const candidate = await f.prepare();
+    const pending = realpathSync(join(f.root, "pending", candidate.id));
+    const withdrawn = withdrawnDirectory(pending);
+    const subtree = "auxiliary";
+    const relativeChild = join(subtree, "parent", "child");
+    const child = join(withdrawn, relativeChild);
+    const moved = join(f.root, "moved-child");
+    const saved = join(f.root, "saved-replacement");
+    const setup = join(pending, relativeChild);
+    mkdirSync(setup, { recursive: true });
+    // Observe the worker actually unlink a file through its open child descriptor.
+    // The remaining files keep that walk in flight without a production test hook.
+    for (let i = 0; i < 2048; i++) writeFileSync(join(setup, String(i)), "");
+    const probes = readdirSync(setup).filter((_, index) => index % 64 === 0).map(name => join(child, name));
+    const original = lstatSync(setup, { bigint: true }).ino;
+    let replacement: bigint | undefined;
+    let interrupt = operation === "replay";
+    const remove = cleanup.removeCleanupPayload;
+    t.mock.method(cleanup, "removeCleanupPayload", async (...args: Parameters<typeof remove>) => {
+      if (args[5].toString() !== subtree || replacement !== undefined) return remove(...args);
+      if (interrupt) {
+        interrupt = false;
+        throw Object.assign(new Error("interrupt before nested traversal"), { code: "EIO" });
+      }
+      const walk = remove(...args);
+      const deadline = performance.now() + 5000;
+      while (probes.every(name => existsSync(name))) {
+        if (performance.now() >= deadline) {
+          await walk;
+          throw new Error("no observed file deletion during payload traversal");
+        }
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      renameSync(child, moved);
+      mkdirSync(child);
+      replacement = lstatSync(child, { bigint: true }).ino;
+      await walk;
+    });
+    const snapshot = await f.service.promote(candidate, f.submission());
+    f.activate(snapshot);
+    if (operation === "replay") await f.service.reconcile();
+    assert.ok(replacement, "the child was replaced during native payload traversal");
+    assert.equal(lstatSync(child, { bigint: true }).ino, replacement, "cleanup must preserve the empty replacement");
+    assert.equal(lstatSync(moved, { bigint: true }).ino, original);
+    const ticket = boundWithdrawalTicket(withdrawn);
+    assert.ok(existsSync(ticket));
+    assert.ok(storage.hasCharge(pending));
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.equal(lstatSync(child, { bigint: true }).ino, replacement);
+    if (operation === "replay") {
+      // Simulate a crash after the rename but before the worker checks which
+      // inode it took. The new process must return the unexpected occupant and
+      // recover its charge using only the ticket and journal on disk.
+      const vault = join(f.root, ".repository-cleanup", "entries", basename(withdrawn) + ".payload");
+      const held = "d" + lstatSync(moved, { bigint: true }).dev + "." + original;
+      renameSync(child, join(vault, held));
+      execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+        import assert from "node:assert/strict";
+        import { WorkflowStore } from "./src/server/workflows/store.ts";
+        import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+        import { RepositoryArtifactStorage } from "./src/server/workflows/repository-artifact/storage.ts";
+        const [root, checkout] = process.argv.slice(1);
+        const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root, new RepositoryArtifactStorage());
+        assert.deepEqual(await service.reconcile(), { deleted: 0, orphans: 1 });
+        await assert.rejects(service.prepare({ checkout, sourceBase: null }, new AbortController().signal),
+          { code: "artifact_unavailable" });
+      `, f.root, f.checkout]);
+      assert.equal(lstatSync(child, { bigint: true }).ino, replacement);
+      assert.equal(existsSync(join(vault, held)), false);
+    }
+    renameSync(child, saved);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.ok(existsSync(ticket));
+    assert.ok(storage.hasCharge(pending));
+    renameSync(moved, child);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(storage.hasCharge(pending), false);
+    assert.equal(lstatSync(saved, { bigint: true }).ino, replacement);
+    await f.service.release(snapshot.submissionId);
+    await f.service.reconcile();
+  });
+}
+
+for (const priorCharge of ["no previous charge", "a previous size estimate"] as const) {
+  test(`fresh replay keeps moved payload charged across gate and identity failures with ${priorCharge}`, async t => {
+    const storage = new RepositoryArtifactStorage(128_000, 160_000);
+    const f = fixture(t, "sha1", storage);
+    f.write("file", randomBytes(96_000));
+    assert.throws(() => execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { WorkflowStore } from "./src/server/workflows/store.ts";
+      import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+      import { cleanupBinding } from "./src/server/workflows/repository-artifact/cleanup-native.ts";
+      const [root, checkout] = process.argv.slice(1);
+      const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+      const candidate = await service.prepare({ checkout, sourceBase: null }, new AbortController().signal);
+      cleanupBinding().removeCleanupPayload = async () => process.exit(71);
+      await service.discard(candidate);
+    `, f.root, f.checkout]), { status: 71 });
+
+    const parent = realpathSync(join(f.root, "pending"));
+    const ticket = readdirSync(parent).find(name => name.endsWith(".withdrawn"));
+    assert.ok(ticket);
+    const allocation = join(parent, ticket.split(".")[0]!);
+    const payload = join(parent, ticket.replace(/\.cleanup\..+$/, ".cleanup.removing"), "artifact");
+    const moved = join(f.root, "moved-artifact");
+    renameSync(payload, moved);
+    const blob = join(moved, f.git("hash-object", "file"));
+    assert.ok(lstatSync(blob).size >= 96_000);
+    assert.equal(storage.hasCharge(allocation), false);
+    if (priorCharge === "a previous size estimate") {
+      // A recovered estimate for this path has no link to the writer's ticket.
+      await storage.restoreAbandoned(allocation, "pending");
+      assert.ok(storage.hasCharge(allocation));
+    }
+
+    // The first replay cannot open the gate to inspect the writer's journal.
+    const gate = join(f.root, ".repository-cleanup");
+    const savedGate = join(f.root, "saved-gate");
+    const warnings = t.mock.method(console, "warn");
+    renameSync(gate, savedGate);
+    writeFileSync(gate, "gate unavailable");
+    try {
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    } finally {
+      rmSync(gate);
+      renameSync(savedGate, gate);
+    }
+    async function admitsCapture() {
+      const candidate = await f.prepare().catch(error => {
+        assert.equal(error.code, "artifact_unavailable");
+        return null;
+      });
+      if (!candidate) return false;
+      await f.service.discard(candidate);
+      return true;
+    }
+    const afterGateFailure = await admitsCapture();
+    // The next replay can read the journal and detects the missing original.
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    const afterIdentityFailure = await admitsCapture();
+    assert.deepEqual(warnings.mock.calls.map(call => call.arguments[0]).filter(message =>
+      String(message).startsWith("[workflow] event=repository_orphan_cleanup")), [
+      "[workflow] event=repository_orphan_cleanup error=ENOTDIR",
+      "[workflow] event=repository_orphan_cleanup error=ESTALE",
+    ]);
+    assert.deepEqual({ afterGateFailure, afterIdentityFailure }, { afterGateFailure: false, afterIdentityFailure: false });
+    assert.ok(existsSync(join(parent, ticket)));
+    assert.ok(existsSync(blob));
+    assert.ok(storage.hasCharge(allocation));
+
+    renameSync(moved, payload);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.deepEqual(readdirSync(parent), []);
+    assert.equal(storage.hasCharge(allocation), false);
+    if (priorCharge === "a previous size estimate") {
+      // A recovered estimate for this path has no link to the writer's ticket.
+      await storage.restoreAbandoned(allocation, "pending");
+      assert.ok(storage.hasCharge(allocation));
+    }
+    assert.equal(await admitsCapture(), true);
+    t.diagnostic("Capture admission was blocked after ENOTDIR and ESTALE, then succeeded after the restored original was deleted.");
+  });
+}
+
+test("restart after partial payload removal replays the private tree and retains its charge", async t => {
+  const storage = new RepositoryArtifactStorage(128_000, 160_000);
+  const f = fixture(t, "sha1", storage);
+  f.write("file", randomBytes(96_000));
+  assert.throws(() => execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import fs from "node:fs/promises";
+    import { cleanupBinding } from "./src/server/workflows/repository-artifact/cleanup-native.ts";
+    import { join } from "node:path";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    const [root, checkout] = process.argv.slice(1);
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+    const candidate = await service.prepare({ checkout, sourceBase: null }, new AbortController().signal);
+    const binding = cleanupBinding(), remove = binding.removeCleanupPayload;
+    binding.removeCleanupPayload = async (...args) => {
+      const path = join(args[0], args[5].toString());
+      if (path.endsWith(".cleanup.removing/artifact")) {
+        await fs.unlink(join(path, "manifest.json"));
+        process.exit(71);
+      }
+      return remove(...args);
+    };
+    await service.discard(candidate);
+  `, f.root, f.checkout]), { status: 71 });
+
+  const parent = realpathSync(join(f.root, "pending"));
+  const ticket = readdirSync(parent).find(name => name.endsWith(".withdrawn"));
+  assert.ok(ticket);
+  const pending = join(parent, ticket.split(".")[0]!);
+  const captured = join(parent, ticket.replace(/\.cleanup\..+$/, ".cleanup.removing"));
+  const payload = join(captured, "artifact");
+  assert.ok(existsSync(join(captured, "owner.json")));
+  assert.ok(readdirSync(payload).length > 0);
+  assert.equal(existsSync(join(payload, "manifest.json")), false);
+  let busy = true;
+  beforePayloadRemoval(t, path => {
+    if (path === payload) {
+      if (busy) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      mkdirSync(join(pending, "artifact"), { recursive: true });
+      writeFileSync(join(pending, "artifact", "keep"), "replacement payload");
+    }
+  });
+  const releases = t.mock.method(storage, "release");
+  await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
+  assert.ok(existsSync(payload));
+  busy = false;
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.equal(readFileSync(join(pending, "artifact", "keep"), "utf8"), "replacement payload");
+  assert.equal(releases.mock.calls.filter(call => call.arguments[0] === pending).length, 0);
+  rmSync(pending, { recursive: true });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(releases.mock.calls.filter(call => call.arguments[0] === pending).length, 1);
+  await f.service.discard(await f.prepare());
+});
+
+function interruptLegacyStagingRemoval(pending: string, id: string, nonce: string) {
+  assert.throws(() => execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { mkdirSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
+    import { join } from "node:path";
+    const [path, id, nonce] = process.argv.slice(1);
+    writeFileSync(join(path, "owner.tmp"), JSON.stringify({ id, nonce, kind: "pending", createdAt: Date.now() }),
+      { flag: "wx", mode: 0o600, flush: true });
+    renameSync(join(path, "owner.tmp"), join(path, "owner.json"));
+    mkdirSync(join(path, "artifact"));
+    writeFileSync(join(path, "artifact", "a".repeat(40)), "removed");
+    writeFileSync(join(path, "artifact", "manifest.json"), "surviving original");
+    unlinkSync(join(path, "artifact", "a".repeat(40)));
+    process.exit(71);
+  `, pending, id, nonce]), { status: 71 });
+}
+
+test("restart retains unticketed legacy staging and its full charge when no directory identity was recorded", async t => {
+  const storage = new RepositoryArtifactStorage(128_000, 160_000);
+  const f = fixture(t, "sha1", storage);
+  const id = randomUUID();
+  mkdirSync(join(f.root, "pending", id), { recursive: true });
+  const parent = realpathSync(join(f.root, "pending")), pending = join(parent, id);
+  interruptLegacyStagingRemoval(pending, id, randomUUID());
+  const owner = readFileSync(join(pending, "owner.json"));
+  for (let pass = 0; pass < 2; pass++) {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.deepEqual(readdirSync(parent), [id]);
+    assert.deepEqual(readFileSync(join(pending, "owner.json")), owner);
+    assert.equal(readFileSync(join(pending, "artifact", "manifest.json"), "utf8"), "surviving original");
+    assert.ok(storage.hasCharge(pending));
+    await assert.rejects(storage.write(f.root, join(f.root, "one-byte-probe"), "x", "additional", signal),
+      { code: "artifact_storage_limit" });
+  }
+});
+
+test("legacy staging cleanup interrupted before its first ticket recovers only the independently identified original", async t => {
+  const storage = new RepositoryArtifactStorage(128_000, 160_000);
+  const f = fixture(t, "sha1", storage);
+  f.write("file", randomBytes(48_000));
+  const id = randomUUID(), nonce = randomUUID();
+  mkdirSync(join(f.root, "pending", id), { recursive: true });
+  const parent = realpathSync(join(f.root, "pending")), pending = join(parent, id);
+  const owner = join(pending, "owner.json");
+  // This record is from before the interruption, independently of the later occupant.
+  const original = lstatSync(pending, { bigint: true });
+  const base = id + "." + original.dev + "." + original.ino + "." + nonce + ".cleanup";
+  const proof = join(parent, base + ".recover");
+  interruptLegacyStagingRemoval(pending, id, nonce);
+  const manifest = join("artifact", "manifest.json");
+  const releases = t.mock.method(storage, "release");
+  async function retained() {
+    const { deleted, orphans } = await f.service.reconcile();
+    assert.equal(deleted, 0);
+    assert.ok(orphans > 0);
+    assert.ok(storage.hasCharge(pending));
+    await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
+    assert.equal(releases.mock.calls.filter(call => call.arguments[0] === pending).length, 0);
+  }
+  assert.deepEqual(readdirSync(parent), [id]);
+  await retained();
+  // A byte-for-byte copy of the owner's record is insufficient.
+  writeFileSync(proof, readFileSync(owner));
+  await retained();
+  assert.equal(readFileSync(join(pending, manifest), "utf8"), "surviving original");
+  rmSync(proof);
+  linkSync(owner, proof);
+
+  const moved = join(f.root, "moved-original");
+  renameSync(pending, moved);
+  await retained();
+  mkdirSync(pending);
+  linkSync(join(moved, "owner.json"), owner);
+  mkdirSync(join(pending, "artifact"));
+  writeFileSync(join(pending, manifest), "replacement");
+  await retained();
+  assert.equal(readFileSync(join(pending, manifest), "utf8"), "replacement");
+  assert.equal(lstatSync(owner).ino, lstatSync(proof).ino);
+  assert.equal(readFileSync(join(moved, manifest), "utf8"), "surviving original");
+  renameSync(pending, join(f.root, "saved-replacement"));
+  renameSync(moved, pending);
+
+  // A second process exits after accepting the proof but before deleting payload.
+  assert.throws(() => execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { cleanupBinding } from "./src/server/workflows/repository-artifact/cleanup-native.ts";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    cleanupBinding().removeCleanupPayload = async () => process.exit(72);
+    await WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), process.argv[1]).reconcile();
+  `, f.root]), { status: 72 });
+  assert.ok(existsSync(boundWithdrawalTicket(join(parent, base + ".removing"))));
+  assert.equal(readFileSync(join(parent, base + ".removing", manifest), "utf8"), "surviving original");
+  assert.ok(storage.hasCharge(pending));
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(readdirSync(parent), []);
+  assert.equal(readFileSync(join(f.root, "saved-replacement", manifest), "utf8"), "replacement");
+  assert.equal(storage.hasCharge(pending), false);
+  assert.equal(releases.mock.calls.filter(call => call.arguments[0] === pending).length, 1);
+  await f.service.discard(await f.prepare());
+});
+
+test("current promotion replay refuses a staging replacement after enumeration", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const { id, digest } = interruptedCapture(f);
+  const pending = realpathSync(join(f.root, "pending", id)), saved = join(f.root, "saved-pending");
+  const published = join(f.root, "digests", digest);
+  mkdirSync(dirname(published));
+  renameSync(join(pending, "artifact"), published);
+  const original = lstatSync(published, { bigint: true }).ino;
+  writeFileSync(join(pending, "promotion"), digest);
+  const measure = storage.restoreAbandoned.bind(storage);
+  const swap = t.mock.method(storage, "restoreAbandoned", async (...args: Parameters<typeof measure>) => {
+    await measure(...args);
+    renameSync(pending, saved);
+    mkdirSync(pending);
+    linkSync(join(saved, "owner.json"), join(pending, "owner.json"));
+    writeFileSync(join(pending, "promotion"), digest);
+  });
+  const release = t.mock.method(storage, "release");
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  assert.deepEqual(readdirSync(pending).sort(), ["owner.json", "promotion"]);
+  assert.equal(lstatSync(published, { bigint: true }).ino, original);
+  assert.ok(storage.hasCharge(pending));
+  assert.equal(release.mock.callCount(), 0);
+  swap.mock.restore();
+  renameSync(pending, join(f.root, "saved-replacement"));
+  renameSync(saved, pending);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(release.mock.calls.map(call => call.arguments), [[pending]]);
+});
+
+for (const writer of ["current", "legacy"] as const) {
+  test(`${writer} publication rollback refuses a staging swap at the digest rename`, async t => {
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage);
+    const { id, digest } = interruptedCapture(f);
+    const pending = realpathSync(join(f.root, "pending", id));
+    const saved = join(f.root, "original-staging"), replacement = join(f.root, "replacement");
+    const owner = join(pending, "owner.json");
+    if (writer === "legacy") {
+      const { nonce, createdAt } = JSON.parse(readFileSync(owner, "utf8"));
+      writeFileSync(owner, JSON.stringify({ kind: "pending", id, nonce, createdAt }));
+      linkSync(owner, withdrawnDirectory(pending).replace(/\.removing$/, ".recover"));
+    }
+    const published = join(f.root, "digests", digest);
+    mkdirSync(dirname(published));
+    renameSync(join(pending, "artifact"), published);
+    const original = lstatSync(published, { bigint: true }).ino;
+    const manifest = readFileSync(join(published, "manifest.json"));
+    writeFileSync(join(pending, "promotion"), digest);
+    const reclaim = storage.reclaimPublished.bind(storage);
+    const swap = t.mock.method(storage, "reclaimPublished", (path: string, bytes: number, move: () => Promise<void>) =>
+      reclaim(path, bytes, () => {
+        renameSync(pending, saved);
+        mkdirSync(pending);
+        linkSync(join(saved, "owner.json"), owner);
+        writeFileSync(join(pending, "keep"), "replacement");
+        return move();
+      }));
+    const release = t.mock.method(storage, "release");
+    assert.equal((await f.service.reconcile()).deleted, 0);
+    assert.equal(swap.mock.callCount(), 1);
+    assert.deepEqual(readdirSync(pending).sort(), ["keep", "owner.json"]);
+    assert.equal(lstatSync(published, { bigint: true }).ino, original);
+    assert.deepEqual(readFileSync(join(published, "manifest.json")), manifest);
+    assert.ok(existsSync(join(saved, "promotion")));
+    assert.ok(storage.hasCharge(pending));
+    assert.equal(release.mock.callCount(), 0);
+
+    swap.mock.restore();
+    renameSync(pending, replacement);
+    renameSync(saved, pending);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.equal(existsSync(published), false);
+    assert.equal(storage.hasCharge(pending), false);
+    assert.deepEqual(release.mock.calls.map(call => call.arguments), [[pending]]);
+    assert.equal(readFileSync(join(replacement, "keep"), "utf8"), "replacement");
+  });
+}
+
+for (const interference of ["staging swap", "occupied previous", "swap before install", "occupied digest"] as const) {
+  test(`active publication replay preserves the digest on a late ${interference}`, async t => {
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage);
+    const submissionId = f.submission();
+    const { id, digest } = interruptedCapture(f, submissionId);
+    f.activate({ submissionId, digest });
+    const pending = realpathSync(join(f.root, "pending", id)), saved = join(f.root, "saved-staging");
+    const published = join(f.root, "digests", digest), previous = join(pending, "previous");
+    writeFileSync(join(pending, "promotion"), digest);
+    const manifest = join(published, "manifest.json");
+    chmodSync(manifest, 0o600);
+    writeFileSync(manifest, "damaged");
+    const original = lstatSync(published).ino, candidate = lstatSync(join(pending, "artifact")).ino;
+    const replaceStaging = () => {
+      renameSync(pending, saved);
+      mkdirSync(pending);
+      linkSync(join(saved, "owner.json"), join(pending, "owner.json"));
+      mkdirSync(join(pending, "artifact"));
+      writeFileSync(join(pending, "artifact", "keep"), "replacement");
+    };
+    let occupant = 0;
+    const duringInstall = interference === "swap before install" || interference === "occupied digest";
+    const move = cleanup.moveStagedPublicationAsync;
+    const install = t.mock.method(cleanup, "moveStagedPublicationAsync", (...args: Parameters<typeof move>) => {
+      if (args[3] === "install") {
+        if (interference === "swap before install") replaceStaging();
+        if (interference === "occupied digest") {
+          mkdirSync(published);
+          occupant = lstatSync(published).ino;
+        }
+      }
+      return move(...args);
+    });
+    const track = storage.trackDisplaced.bind(storage);
+    let checks = 0;
+    const late = t.mock.method(storage, "trackDisplaced", (path: string, bytes: number) => {
+      track(path, bytes);
+      if (!bytes || ++checks !== 2 || duringInstall) return;
+      if (interference === "staging swap") replaceStaging();
+      else {
+        mkdirSync(previous);
+        occupant = lstatSync(previous).ino;
+      }
+    });
+    const release = t.mock.method(storage, "release");
+    assert.equal((await f.service.reconcile()).deleted, 0);
+    assert.equal(checks, 2);
+    if (interference === "occupied digest") {
+      assert.equal(lstatSync(published).ino, occupant);
+      assert.equal(lstatSync(previous).ino, original);
+      renameSync(published, join(f.root, "occupant"));
+    } else {
+      assert.equal(lstatSync(published).ino, original);
+      assert.equal(readFileSync(manifest, "utf8"), "damaged");
+    }
+    assert.ok(storage.hasCharge(pending));
+    assert.equal(release.mock.callCount(), 0);
+    if (interference === "staging swap" || interference === "swap before install") {
+      assert.equal(readFileSync(join(pending, "artifact", "keep"), "utf8"), "replacement");
+      assert.equal(existsSync(previous), false);
+      renameSync(pending, join(f.root, "replacement"));
+      renameSync(saved, pending);
+    } else if (interference === "occupied previous") {
+      assert.equal(lstatSync(previous).ino, occupant);
+      renameSync(previous, join(f.root, "occupant"));
+    }
+    install.mock.restore();
+    late.mock.restore();
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(lstatSync(published).ino, candidate);
+    await f.service.verify(f.service.activeSnapshot(submissionId)!, signal);
+    assert.deepEqual(release.mock.calls.map(call => call.arguments), [[pending]]);
+    await f.service.release(submissionId);
+    await f.service.reconcile();
+  });
+}
+
+test("replay retains staging for an invalid or changed publication intent", async t => {
+  const storage = new RepositoryArtifactStorage(), f = fixture(t, "sha1", storage);
+  const { id, digest } = interruptedCapture(f);
+  const pending = realpathSync(join(f.root, "pending", id));
+  const intent = join(pending, "promotion"), published = join(f.root, "digests", digest);
+  mkdirSync(dirname(published));
+  renameSync(join(pending, "artifact"), published);
+  const original = lstatSync(published).ino;
+  const releases = t.mock.method(storage, "release");
+  async function retained() {
+    assert.equal((await f.service.reconcile()).deleted, 0);
+    assert.equal(lstatSync(published).ino, original);
+    assert.ok(existsSync(join(pending, "owner.json")));
+    assert.ok(storage.hasCharge(pending));
+    assert.equal(releases.mock.callCount(), 0);
+  }
+  const elsewhere = join(f.root, "other-intent");
+  symlinkSync(elsewhere, intent);
+  await retained();
+  writeFileSync(elsewhere, digest);
+  await retained();
+  assert.ok(lstatSync(intent).isSymbolicLink());
+  assert.equal(readFileSync(elsewhere, "utf8"), digest);
+  rmSync(intent);
+  for (const invalid of ["", digest + "x", "z".repeat(64)]) {
+    writeFileSync(intent, invalid);
+    await retained();
+    assert.equal(readFileSync(intent, "utf8"), invalid);
+  }
+
+  writeFileSync(intent, digest);
+  const measure = storage.restoreAbandoned.bind(storage);
+  const changed = t.mock.method(storage, "restoreAbandoned", async (...args: Parameters<typeof measure>) => {
+    await measure(...args);
+    writeFileSync(intent, "0".repeat(64));
+  });
+  await retained();
+  assert.equal(changed.mock.callCount(), 1);
+  changed.mock.restore();
+  writeFileSync(intent, digest);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[pending]]);
+  assert.equal(existsSync(published), false);
+});
+
+for (const mode of ["rollback", "repair"] as const) {
+  test(`fresh publication replay services heartbeats during delayed lookups, intent reads and renames (${mode})`, async t => {
+    const f = fixture(t);
+    const submission = mode === "repair" ? f.submission() : undefined;
+    const { id, digest } = interruptedCapture(f, submission);
+    const pending = realpathSync(join(f.root, "pending", id));
+    const published = join(f.root, "digests", digest);
+    const candidate = lstatSync(join(pending, "artifact")).ino;
+    writeFileSync(join(pending, "promotion"), digest);
+    if (submission) {
+      f.activate({ submissionId: submission, digest });
+      chmodSync(join(published, "manifest.json"), 0o600);
+      writeFileSync(join(published, "manifest.json"), "damaged");
+    } else {
+      mkdirSync(dirname(published));
+      renameSync(join(pending, "artifact"), published);
+    }
+
+    // A blocked FIFO read holds the child's only libuv worker. A queued filesystem operation
+    // cannot finish until the main-loop timer writes a byte to release that worker.
+    const fifo = join(dirname(f.root), "worker-gate");
+    execFileSync("mkfifo", [fifo]);
+    const output = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import fs, { closeSync, constants, existsSync, openSync, read, writeSync } from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { join } from "node:path";
+      import { WorkflowStore } from "./src/server/workflows/store.ts";
+      import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+      import { cleanupBinding } from "./src/server/workflows/repository-artifact/cleanup-native.ts";
+      const [root, fifo, intent, published] = process.argv.slice(1);
+      const fd = openSync(fifo, constants.O_RDWR);
+      const binding = cleanupBinding(), move = binding.moveStagedPublicationAsync;
+      const observations = [], gates = [];
+      const sampleExists = existsSync;
+      const syncLookups = new Set();
+      for (const name of ["existsSync", "lstatSync", "readFileSync", "readdirSync", "realpathSync"]) {
+        const original = fs[name];
+        fs[name] = (...args) => {
+          if (args[0] === root || String(args[0]).startsWith(root + "/")) syncLookups.add(name);
+          return original(...args);
+        };
+      }
+      syncBuiltinESMExports();
+      const queued = (op, source, run) => {
+        const sample = { op, ticks: 0, sourceAtRelease: false };
+        observations.push(sample);
+        gates.push(new Promise((resolve, reject) => {
+          read(fd, Buffer.alloc(1), 0, 1, null, error => error ? reject(error) : resolve());
+          setTimeout(() => {
+            sample.sourceAtRelease = sampleExists(source);
+            writeSync(fd, "x");
+          }, 100);
+        }));
+        const timer = setInterval(() => sample.ticks++, 5);
+        return Promise.resolve(run()).finally(() => clearInterval(timer));
+      };
+      binding.moveStagedPublicationAsync = (...args) => {
+        const [digest, pending, , op] = args;
+        return queued(op, op === "install" ? join(pending, "artifact") : digest, () => move(...args));
+      };
+      const readIntent = binding.readPublicationIntent;
+      binding.readPublicationIntent = (...args) => queued("intent", intent, () => readIntent(...args));
+      for (const name of ["lstat", "readdir"]) {
+        const original = fs.promises[name];
+        let sampled = false;
+        fs.promises[name] = (...args) => {
+          if (sampled || args[0] !== published) return original(...args);
+          sampled = true;
+          return queued(name, published, () => original(...args));
+        };
+      }
+      const result = await WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root).reconcile();
+      await Promise.all(gates);
+      closeSync(fd);
+      console.log(JSON.stringify({ result, observations, syncLookups: [...syncLookups] }));
+    `, realpathSync(f.root), fifo, join(pending, "promotion"), realpathSync(published)], { env: { ...process.env, UV_THREADPOOL_SIZE: "1" }, encoding: "utf8", timeout: 30_000 });
+    const { result, observations, syncLookups } = JSON.parse(output.trimEnd().split("\n").at(-1)!) as {
+      result: { deleted: number; orphans: number }; syncLookups: string[]; observations: { op: string; ticks: number; sourceAtRelease: boolean }[];
+    };
+    assert.deepEqual(result, { deleted: 1, orphans: 0 });
+    assert.deepEqual(syncLookups, []);
+    const operations = observations.map(sample => sample.op);
+    for (const op of ["intent", "lstat", "readdir"]) assert.ok(operations.includes(op), op);
+    assert.deepEqual(operations.filter(op => ["displace", "install", "rollback", "restore"].includes(op)),
+      submission ? ["displace", "install"] : ["rollback"]);
+    for (const sample of observations) {
+      t.diagnostic(`${sample.op}: ${sample.ticks} heartbeats with the filesystem worker delayed for 100 ms`);
+      assert.ok(sample.ticks >= 2);
+      assert.ok(sample.sourceAtRelease);
+    }
+    assert.equal(existsSync(pending), false);
+    if (submission) {
+      assert.equal(lstatSync(published).ino, candidate);
+      await f.service.verify(f.service.activeSnapshot(submission)!, signal);
+      await f.service.release(submission);
+      await f.service.reconcile();
+    } else assert.equal(existsSync(published), false);
+  });
+}
+
+test("rollback reserves capacity across the queued rename and refunds a refused move", async t => {
+  const limit = 160_000;
+  const storage = new RepositoryArtifactStorage(limit, limit), f = fixture(t, "sha1", storage);
+  const { id, digest } = interruptedCapture(f);
+  const pending = realpathSync(join(f.root, "pending", id)), artifact = join(pending, "artifact");
+  const published = join(f.root, "digests", digest);
+  mkdirSync(dirname(published));
+  renameSync(artifact, published);
+  writeFileSync(join(pending, "promotion"), digest);
+  const bytes = readdirSync(published).reduce((size, name) => size + lstatSync(join(published, name)).size, 0);
+  const other = join(f.root, "other-writer");
+  mkdirSync(other);
+  await storage.write(other, join(other, "allocated"), Buffer.alloc(limit - bytes), "additional", signal);
+  const move = cleanup.moveStagedPublicationAsync;
+  const occupied = t.mock.method(cleanup, "moveStagedPublicationAsync", async (...args: Parameters<typeof move>) => {
+    assert.equal(args[3], "rollback");
+    await assert.rejects(storage.write(other, join(other, "probe"), "x", "additional", signal),
+      { code: "artifact_storage_limit" });
+    mkdirSync(artifact);
+    return move(...args);
+  });
+  const releases = t.mock.method(storage, "release");
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  assert.equal(occupied.mock.callCount(), 1);
+  assert.ok(storage.hasCharge(pending));
+  assert.equal(releases.mock.callCount(), 0);
+  assert.ok(existsSync(join(published, "manifest.json")));
+  assert.deepEqual(readdirSync(artifact), []);
+  // Only the failed transfer's extra bytes become available to the other writer.
+  await storage.write(other, join(other, "probe"), Buffer.alloc(bytes), "additional", signal);
+  await assert.rejects(storage.write(other, join(other, "excess"), "x", "additional", signal),
+    { code: "artifact_storage_limit" });
+  rmSync(other, { recursive: true });
+  storage.release(other);
+  renameSync(artifact, join(f.root, "preserved-occupant"));
+  occupied.mock.restore();
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(releases.mock.calls.filter(call => call.arguments[0] === pending).length, 1);
+  assert.equal(storage.hasCharge(pending), false);
+});
+
+for (const [phase, flushDirectory] of [
+  ["displacement", "staging"], ["displacement", "digest-directory"],
+  ["installation", "staging"], ["installation", "digest-directory"],
+] as const) {
+  test(`active publication replay retains the displaced digest after a failed ${flushDirectory} flush following ${phase}`, async t => {
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage), submissionId = f.submission();
+    const { id, digest } = interruptedCapture(f, submissionId);
+    f.activate({ submissionId, digest });
+    const pending = realpathSync(join(f.root, "pending", id));
+    const previous = join(pending, "previous"), artifact = join(pending, "artifact");
+    const published = join(f.root, "digests", digest);
+    const installed = phase === "installation";
+    const old = lstatSync(published).ino, candidate = lstatSync(artifact).ino;
+    writeFileSync(join(pending, "promotion"), digest);
+    chmodSync(join(published, "manifest.json"), 0o600);
+    writeFileSync(join(published, "manifest.json"), "damaged");
+    const fsp = (await import("node:fs/promises")).default, open = fsp.open;
+    const moves = t.mock.method(cleanup, "moveStagedPublicationAsync");
+    const release = t.mock.method(storage, "release");
+    let flushes = 0, stagingFlushed = false;
+    const digests = realpathSync(dirname(published));
+    const fault = t.mock.method(fsp, "open", async (...args: Parameters<typeof open>) => {
+      const dir = await open(...args);
+      const path = String(args[0]);
+      if (path === pending || path === digests) {
+        const sync = dir.sync.bind(dir);
+        t.mock.method(dir, "sync", async () => {
+          const reachedPhase = existsSync(previous) && existsSync(published) === installed;
+          if (reachedPhase && path === (flushDirectory === "staging" ? pending : digests)) {
+            if (path === digests) assert.ok(stagingFlushed);
+            flushes++;
+            throw Object.assign(new Error("publication flush failed"), { code: "EIO" });
+          }
+          await sync();
+          if (reachedPhase && path === pending) stagingFlushed = true;
+        });
+      }
+      return dir;
+    });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.equal(flushes, 1);
+    assert.deepEqual(moves.mock.calls.map(call => call.arguments[3]), installed ? ["displace", "install"] : ["displace"]);
+    assert.equal(f.service.activeSnapshot(submissionId), null);
+    assert.equal(existsSync(published), installed);
+    assert.equal(existsSync(artifact), !installed);
+    assert.equal(lstatSync(installed ? published : artifact).ino, candidate);
+    assert.equal(lstatSync(previous).ino, old);
+    assert.equal(readFileSync(join(pending, "promotion"), "utf8"), digest);
+    assert.ok(storage.hasCharge(pending));
+    assert.equal(release.mock.callCount(), 0);
+    fault.mock.restore();
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(lstatSync(published).ino, candidate);
+    await f.service.verify(f.service.activeSnapshot(submissionId)!, signal);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.deepEqual(release.mock.calls.map(call => call.arguments), [[pending]]);
+    assert.equal(storage.hasCharge(pending), false);
+    await f.service.release(submissionId);
+    await f.service.reconcile();
+  });
+}
+
+test("uncommitted publication replay services heartbeats during the staging flush and retries a failed flush", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const { id, digest } = interruptedCapture(f);
+  const pending = realpathSync(join(f.root, "pending", id)), artifact = join(pending, "artifact");
+  const published = join(f.root, "digests", digest);
+  mkdirSync(dirname(published));
+  renameSync(artifact, published);
+  writeFileSync(join(pending, "promotion"), digest);
+  const fsp = (await import("node:fs/promises")).default;
+  const open = fsp.open;
+  let flushes = 0;
+  const release = t.mock.method(storage, "release");
+  t.mock.method(fsp, "open", async (...args: Parameters<typeof open>) => {
+    const dir = await open(...args);
+    if (String(args[0]) === pending) {
+      const sync = dir.sync.bind(dir);
+      t.mock.method(dir, "sync", async () => {
+        if (existsSync(artifact) && existsSync(join(pending, "promotion"))) {
+          assert.ok(storage.hasCharge(pending));
+          assert.equal(release.mock.callCount(), 0);
+          if (++flushes === 1) {
+            let ticks = 0;
+            const timer = setInterval(() => ticks++, 5);
+            try { await new Promise(resolve => setTimeout(resolve, 100)); }
+            finally { clearInterval(timer); }
+            t.diagnostic(`${ticks} heartbeats during the 100 ms rollback staging flush`);
+            assert.ok(ticks > 1);
+            throw Object.assign(new Error("staging sync failed"), { code: "EIO" });
+          }
+        }
+        await sync();
+      });
+    }
+    return dir;
+  });
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  assert.equal(flushes, 1);
+  assert.ok(existsSync(artifact));
+  assert.ok(storage.hasCharge(pending));
+  assert.equal(release.mock.callCount(), 0);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.ok(flushes >= 2);
+  assert.deepEqual(release.mock.calls.map(call => call.arguments), [[pending]]);
+});
+
+for (const boundary of ["before committing a new digest", "before displacing an active digest", "after displacing an active digest"] as const) {
+  test(`verified legacy promotion recovers a writer interrupted ${boundary}`, async t => {
+    const activeHolder = boundary !== "before committing a new digest";
+    const storage = new RepositoryArtifactStorage(128_000, 160_000);
+    const f = fixture(t, "sha1", storage);
+    f.write("file", "original publication");
+    const submissionId = activeHolder ? f.submission() : undefined;
+    const candidate = interruptedCapture(f, submissionId);
+    const { digest, id } = candidate;
+    if (submissionId) f.activate({ digest, submissionId });
+    const pending = realpathSync(join(f.root, "pending", id));
+    const owner = join(pending, "owner.json");
+    const { nonce, createdAt } = JSON.parse(readFileSync(owner, "utf8"));
+    writeFileSync(owner, JSON.stringify({ id, nonce, kind: "pending", createdAt }));
+    const captured = withdrawnDirectory(pending);
+    const proof = captured.replace(/\.removing$/, ".recover");
+    const artifact = join(pending, "artifact");
+    const original = lstatSync(artifact, { bigint: true }).ino;
+    const published = join(f.root, "digests", digest);
+    writeFileSync(join(pending, "promotion"), digest);
+    const publishedManifest = join(published, "manifest.json");
+    if (boundary === "before displacing an active digest") {
+      chmodSync(publishedManifest, 0o600);
+      truncateSync(publishedManifest, 160_000);
+    } else if (activeHolder) {
+      renameSync(published, join(pending, "previous")); // stopped before installing the replacement
+    } else {
+      mkdirSync(dirname(published));
+      renameSync(artifact, published); // stopped before committing the publication
+    }
+    linkSync(owner, proof);
+    const extra = join(f.root, "one-byte-allocation");
+    if (!activeHolder) {
+      cpSync(published, join(pending, "previous"), { recursive: true });
+      const bytes = readdirSync(published).reduce((sum, name) => sum + lstatSync(join(published, name)).size, 0);
+      // Leave room for both intact digest directories, then charge one extra byte.
+      await storage.write(f.root, join(f.root, "other-accounted-bytes"), Buffer.alloc(160_000 - 2 * bytes), "additional", signal);
+      mkdirSync(extra);
+      await storage.write(extra, join(extra, "file"), "x", "additional", signal);
+    }
+    const manifest = join(activeHolder ? artifact : published, "manifest.json");
+    const saved = join(f.root, "saved-manifest");
+    renameSync(manifest, saved);
+    assert.equal((await f.service.reconcile()).deleted, 0);
+    assert.ok(existsSync(proof), "a failed publication recovery must keep its identity proof");
+    assert.ok(existsSync(join(pending, "promotion")));
+    if (boundary === "after displacing an active digest") assert.ok(existsSync(join(pending, "previous")));
+    assert.ok(storage.hasCharge(pending));
+    renameSync(saved, manifest);
+    if (!activeHolder) {
+      assert.equal((await f.service.reconcile()).deleted, 0, "one byte over quota must retain the publication");
+      assert.equal(lstatSync(published, { bigint: true }).ino, original);
+      assert.equal(existsSync(artifact), false);
+      assert.ok(existsSync(proof));
+      assert.ok(storage.hasCharge(pending));
+      assert.deepEqual(readFileSync(join(pending, "previous", "manifest.json")), readFileSync(manifest));
+      rmSync(extra, { recursive: true });
+      storage.release(extra); // the same two verified inputs now fit at the exact limit
+    }
+    if (boundary === "before displacing an active digest") {
+      // The candidate and the damaged publication together exceed the reservation.
+      assert.equal((await f.service.reconcile()).deleted, 0);
+      assert.ok(existsSync(proof));
+      assert.equal(lstatSync(publishedManifest).size, 160_000);
+      assert.equal(existsSync(join(pending, "previous")), false);
+      truncateSync(publishedManifest, 1);
+    }
+
+    let recoveredInode: bigint | undefined;
+    beforePayloadRemoval(t, path => {
+      if (path === join(captured, activeHolder ? "previous" : "artifact")) {
+        recoveredInode = lstatSync(activeHolder ? published : path, { bigint: true }).ino;
+      }
+    });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(recoveredInode, original, "the digest rename must finish before payload deletion");
+    assert.deepEqual(readdirSync(dirname(pending)), []);
+    assert.equal(storage.hasCharge(pending), false);
+    assert.equal(existsSync(published), activeHolder);
+    if (submissionId) {
+      const snapshot = f.service.activeSnapshot(submissionId);
+      assert.ok(snapshot);
+      assert.equal(snapshot.digest, digest);
+      await f.service.verify(snapshot, signal);
+      await f.service.release(submissionId);
+      await f.service.reconcile();
+    }
+  });
+}
+
+test("a legacy ticket surviving the old writer's rmdir needs explicit deletion confirmation", async t => {
+  const storage = new RepositoryArtifactStorage(128_000, 160_000);
+  const f = fixture(t, "sha1", storage);
+  const id = randomUUID(), nonce = randomUUID();
+  mkdirSync(join(f.root, "pending", id), { recursive: true });
+  const parent = realpathSync(join(f.root, "pending")), path = join(parent, id);
+  assert.throws(() => execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { linkSync, lstatSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    const [parent, id, nonce] = process.argv.slice(1);
+    const path = join(parent, id), owner = join(path, "owner.json");
+    writeFileSync(owner, JSON.stringify({ id, nonce, kind: "pending", createdAt: Date.now() }), { mode: 0o600 });
+    const dir = lstatSync(path, { bigint: true });
+    linkSync(owner, join(parent, [id, dir.dev, dir.ino, "cleanup"].join(".")));
+    unlinkSync(owner);
+    rmdirSync(path);
+    process.exit(71); // before the old writer synced the parent or unlinked its ticket
+  `, parent, id, nonce]), { status: 71 });
+  const [name] = readdirSync(parent);
+  assert.ok(name && name.endsWith(".cleanup"));
+  const ticket = join(parent, name);
+  const confirmed = ticket + ".deletion-confirmed";
+  for (let pass = 0; pass < 2; pass++) {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.deepEqual(readdirSync(parent), [name]);
+    assert.ok(storage.hasCharge(path));
+    await assert.rejects(storage.write(f.root, join(f.root, "probe"), "x", "additional", signal),
+      { code: "artifact_storage_limit" });
+  }
+  const newerTicket = join(parent, name.replace(/\.cleanup$/, "." + nonce + ".cleanup.deletion-confirmed"));
+  renameSync(ticket, newerTicket);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.ok(storage.hasCharge(path));
+  renameSync(newerTicket, ticket);
+  renameSync(ticket, confirmed); // explicit disposition of this exact legacy ticket
+  const otherLink = join(f.root, "other-owner");
+  linkSync(confirmed, otherLink);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.ok(existsSync(confirmed));
+  assert.ok(storage.hasCharge(path));
+  rmSync(otherLink);
+  mkdirSync(path);
+  writeFileSync(join(path, "keep"), "replacement");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.ok(existsSync(confirmed));
+  assert.ok(storage.hasCharge(path));
+  assert.equal(readFileSync(join(path, "keep"), "utf8"), "replacement");
+  renameSync(path, join(f.root, "saved-replacement"));
+  const competing = ticket + ".removing";
+  mkdirSync(competing);
+  assert.equal(lstatSync(confirmed).nlink, 1);
+  const { deleted } = await f.service.reconcile();
+  assert.equal(deleted, 0);
+  assert.ok(existsSync(confirmed));
+  assert.ok(existsSync(competing));
+  assert.ok(storage.hasCharge(path));
+  rmSync(competing, { recursive: true });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.deepEqual(readdirSync(parent), []);
+  assert.equal(storage.hasCharge(path), false);
+  await f.service.discard(await f.prepare());
+});
+
+test("replay retains an ownerless withdrawn directory with surviving payload", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "original bytes");
+  const candidate = interruptedCapture(f);
+  const path = realpathSync(join(f.root, "pending", candidate.id));
+  const captured = withdrawnDirectory(path);
+  const ticket = captured.replace(/\.removing$/, ".binding");
+  linkSync(join(path, "owner.json"), ticket);
+  renameSync(path, captured);
+  rmSync(join(captured, "owner.json"));
+  const payload = join(captured, "artifact", "manifest.json");
+  const before = readFileSync(payload);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.deepEqual(readFileSync(payload), before);
+  assert.ok(storage.hasCharge(path));
+  assert.deepEqual(readdirSync(dirname(path)).sort(), [basename(captured), basename(ticket)].sort());
+  linkSync(ticket, join(captured, "owner.json"));
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(storage.hasCharge(path), false);
+});
+
+test("fresh replay deletes a verified empty ownerless withdrawn directory and releases its charge once", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const candidate = interruptedCapture(f);
+  const path = realpathSync(join(f.root, "pending", candidate.id));
+  const captured = withdrawnDirectory(path);
+  const ticket = captured.replace(/\.removing$/, ".binding");
+  linkSync(join(path, "owner.json"), ticket);
+  renameSync(path, captured);
+  for (const name of readdirSync(captured)) rmSync(join(captured, name), { recursive: true });
+  assert.deepEqual(readdirSync(captured), []);
+  const release = storage.release.bind(storage);
+  const releases = t.mock.method(storage, "release", (allocation: string) => {
+    assert.equal(allocation, path);
+    assert.ok(storage.hasCharge(path));
+    assert.equal(existsSync(captured), false);
+    assert.equal(existsSync(ticket), false);
+    release(allocation);
+  });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(readdirSync(dirname(path)), []);
+  assert.equal(storage.hasCharge(path), false);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(releases.mock.callCount(), 1);
+});
+
+test("fresh replay preserves an unissued nested receipt at the owner-unlink boundary", async t => {
+  const storage = new RepositoryArtifactStorage(128_000, 160_000);
+  const f = fixture(t, "sha1", storage);
+  const { id } = interruptedCapture(f);
+  const path = realpathSync(join(f.root, "pending", id));
+  const captured = withdrawnDirectory(path), ticket = captured.replace(/\.removing$/, ".binding");
+  linkSync(join(path, "owner.json"), ticket);
+  renameSync(path, captured);
+  for (const name of readdirSync(captured)) rmSync(join(captured, name), { recursive: true });
+  // The kernel has unlinked the owner, but cleanup has never issued a receipt.
+  const receipt = join(captured, ".receipt");
+  mkdirSync(receipt);
+  const ino = lstatSync(receipt, { bigint: true }).ino;
+  const releases = t.mock.method(storage, "release");
+  for (let pass = 0; pass < 2; pass++) {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.ok(existsSync(boundWithdrawalTicket(captured)));
+    assert.equal(lstatSync(receipt, { bigint: true }).ino, ino);
+    assert.deepEqual(readdirSync(receipt), []);
+    assert.ok(storage.hasCharge(path));
+    assert.equal(releases.mock.callCount(), 0);
+  }
+  const saved = join(f.root, "unrelated-receipt");
+  renameSync(receipt, saved);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(lstatSync(saved, { bigint: true }).ino, ino);
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+});
+
+test("legacy cleanup tickets and tickets with a different nonce cannot remove payloads", async t => {
+  const f = fixture(t);
+  for (const legacy of [true, false]) {
+    const candidate = interruptedCapture(f);
+    const parent = realpathSync(join(f.root, "pending"));
+    const pending = join(parent, candidate.id);
+    const stat = lstatSync(pending, { bigint: true });
+    const suffix = legacy ? ".cleanup" : "." + randomUUID() + ".cleanup";
+    const ticket = join(parent, candidate.id + "." + stat.dev + "." + stat.ino + suffix);
+    const fs = (await import("node:fs/promises")).default;
+    if (legacy) {
+      const owner = join(pending, "owner.json");
+      const { id, nonce, kind, createdAt } = JSON.parse(readFileSync(owner, "utf8"));
+      writeFileSync(owner, JSON.stringify({ id, nonce, kind, createdAt }));
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+      assert.ok(existsSync(join(pending, "artifact", "manifest.json")));
+    }
+    await fs.link(join(pending, "owner.json"), ticket);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    const surviving = legacy ? ticket + ".removing" : pending;
+    assert.ok(existsSync(join(surviving, "artifact", "manifest.json")));
+    assert.ok(existsSync(join(surviving, "owner.json")));
+    assert.ok(existsSync(legacy ? ticket + ".binding" : ticket));
+    if (legacy) {
+      // A legacy ticket still finishes its original, payload-free removal.
+      rmSync(join(surviving, "artifact"), { recursive: true });
+      rmSync(join(surviving, "wrapper"), { recursive: true });
+    } else {
+      rmSync(ticket);
+    }
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  }
+});
+
 test("displaced digest bytes reserve temporary storage until pending cleanup succeeds", async (t) => {
   const f = fixture(t, "sha1", new RepositoryArtifactStorage(150_000, 218_000));
   f.write("file", Buffer.alloc(64_000, 0x61));
@@ -847,14 +2266,11 @@ test("displaced digest bytes reserve temporary storage until pending cleanup suc
   assert.equal(lstatSync(source).size, 240_000);
   assert.equal(existsSync(join(pending, "promotion")), false);
   truncateSync(source, 128_000);
-  const fs = (await import("node:fs")).default;
-  const { syncBuiltinESMExports } = await import("node:module");
-  const remove = fs.rmSync, previous = join(pending, "previous");
-  const fault = t.mock.method(fs, "rmSync", (...args: Parameters<typeof remove>) => {
-    if (args[0] === previous) throw Object.assign(new Error("busy"), { code: "EBUSY" });
-    return remove(...args);
+
+  const previous = join(withdrawnDirectory(pending), "previous");
+  const fault = beforePayloadRemoval(t, path => {
+    if (path === previous) throw Object.assign(new Error("busy"), { code: "EBUSY" });
   });
-  syncBuiltinESMExports();
   try {
     f.activate(await f.service.promote(candidate, incoming));
     assert.equal(lstatSync(join(previous, blob)).size, 128_000);
@@ -865,7 +2281,6 @@ test("displaced digest bytes reserve temporary storage until pending cleanup suc
     await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
   } finally {
     fault.mock.restore();
-    syncBuiltinESMExports();
   }
   assert.equal((await f.service.reconcile()).orphans, 0);
   assert.equal(existsSync(previous), false);
@@ -899,16 +2314,12 @@ test("restart reserves published rollback bytes and retries the next digest afte
     const payload = join(pending, "artifact"), published = join(root, "digests", candidate.digest);
     writeFileSync(join(pending, "promotion"), candidate.digest);
     renameSync(payload, published);
-    return { payload, published };
+    return { payload: join(withdrawnDirectory(pending), "artifact"), published };
   });
-  const fs = (await import("node:fs")).default;
-  const { syncBuiltinESMExports } = await import("node:module");
-  const remove = fs.rmSync;
-  const fault = t.mock.method(fs, "rmSync", (...args: Parameters<typeof remove>) => {
-    if (paths.some(p => p.payload === args[0])) throw Object.assign(new Error("busy"), { code: "EBUSY" });
-    return remove(...args);
+
+  const fault = beforePayloadRemoval(t, path => {
+    if (paths.some(p => p.payload === path)) throw Object.assign(new Error("busy"), { code: "EBUSY" });
   });
-  syncBuiltinESMExports();
   try {
     for (let i = 0; i < 2; i++) {
       await f.service.reconcile();
@@ -918,7 +2329,6 @@ test("restart reserves published rollback bytes and retries the next digest afte
     await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
   } finally {
     fault.mock.restore();
-    syncBuiltinESMExports();
   }
   // Directory iteration may retry the refused rename before its peer is removed.
   await f.service.reconcile();
@@ -934,26 +2344,20 @@ test("recovery charges a previous writer's displaced bytes if cleanup still fail
   f.activate(holder);
   const candidate = interruptedCapture(f);
   const pending = join(realpathSync(f.root), "pending", candidate.id);
-  const previous = join(pending, "previous"), dest = join(f.root, "digests", holder.digest);
+  const previous = join(withdrawnDirectory(pending), "previous"), dest = join(f.root, "digests", holder.digest);
   writeFileSync(join(pending, "promotion"), holder.digest);
-  renameSync(dest, previous);
+  renameSync(dest, join(pending, "previous"));
   renameSync(join(pending, "artifact"), dest);
 
-  const fs = (await import("node:fs")).default;
-  const { syncBuiltinESMExports } = await import("node:module");
-  const remove = fs.rmSync;
-  const fault = t.mock.method(fs, "rmSync", (...args: Parameters<typeof remove>) => {
-    if (args[0] === previous) throw Object.assign(new Error("busy"), { code: "EBUSY" });
-    return remove(...args);
+  const fault = beforePayloadRemoval(t, path => {
+    if (path === previous) throw Object.assign(new Error("busy"), { code: "EBUSY" });
   });
-  syncBuiltinESMExports();
   try {
     assert.equal((await f.service.reconcile()).orphans, 1);
     await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
     assert.ok(f.service.activeSnapshot(holder.submissionId));
   } finally {
     fault.mock.restore();
-    syncBuiltinESMExports();
   }
   assert.equal((await f.service.reconcile()).orphans, 0);
   await f.service.discard(await f.prepare());
@@ -985,15 +2389,11 @@ for (const kind of ["pending", "leases"] as const) {
     const snapshot = JSON.parse(output.trimEnd().split("\n").at(-1)!);
     const parent = join(realpathSync(f.root), kind);
     const [id] = readdirSync(parent);
-    const payload = join(parent, id!, kind === "pending" ? "artifact" : "objects");
-    const fs = (await import("node:fs")).default;
-    const { syncBuiltinESMExports } = await import("node:module");
-    const remove = fs.rmSync;
-    const fault = t.mock.method(fs, "rmSync", (...args: Parameters<typeof remove>) => {
-      if (args[0] === payload) throw Object.assign(new Error("busy"), { code: "EBUSY" });
-      return remove(...args);
+    const payload = join(withdrawnDirectory(join(parent, id!)), kind === "pending" ? "artifact" : "objects");
+
+    const fault = beforePayloadRemoval(t, path => {
+      if (path === payload) throw Object.assign(new Error("busy"), { code: "EBUSY" });
     });
-    syncBuiltinESMExports();
     try {
       // materialize can be the first caller after restart, before any new capture.
       const request = f.request(snapshot);
@@ -1007,7 +2407,6 @@ for (const kind of ["pending", "leases"] as const) {
       await f.service.discard(await f.prepare());
     } finally {
       fault.mock.restore();
-      syncBuiltinESMExports();
     }
     assert.equal((await f.service.reconcile()).orphans, 0);
     assert.equal(existsSync(payload), false);
@@ -1036,9 +2435,405 @@ test("an unmeasurable retained lease blocks allocation while independent digests
   assert.ok(existsSync(ticket));
   await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
   rmSync(join(dir, id), { recursive: true });
+  assert.equal((await f.service.reconcile()).orphans, 1);
+  await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
   rmSync(ticket);
-  await f.service.releaseLocalLease(id, randomUUID());
-  assert.equal((await f.service.reconcile()).orphans, 0);
+  await assert.rejects(f.service.releaseLocalLease(id, randomUUID()), { code: "artifact_unavailable" });
+  await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
+});
+
+for (const moved of ["lease directory", "leases namespace"] as const) {
+  test(`local release retains the charge when the ${moved} moves before ticket creation`, async t => {
+    const storage = new RepositoryArtifactStorage(128_000, 160_000);
+    const f = fixture(t, "sha1", storage);
+    f.write("file", randomBytes(96_000));
+    const snapshot = await f.service.promote(await f.prepare(), f.submission());
+    f.activate(snapshot);
+    const lease = await f.service.materialize(f.request(snapshot), signal);
+    const path = lease.objectDirectory;
+    const { id, nonce } = JSON.parse(readFileSync(join(path, "owner.json"), "utf8"));
+    const release = () => f.service.releaseLocalLease(id, nonce);
+    const namespace = dirname(path);
+    const source = moved === "lease directory" ? path : namespace;
+    const aside = join(f.root, "moved-lease");
+    assert.deepEqual(readdirSync(namespace), [id]);
+    assert.ok(storage.hasCharge(path));
+    renameSync(source, aside);
+
+    const error = await release().then(() => null, reason => reason);
+    assert.ok(storage.hasCharge(path), "the missing lease must remain charged while its objects survive");
+    assert.equal(error?.code, "artifact_unavailable");
+    assert.ok(readdirSync(join(aside, relative(source, path), "objects")).length > 0);
+    await assert.rejects(release(), { code: "artifact_unavailable" });
+    await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
+
+    renameSync(aside, source);
+    await release();
+    assert.equal(existsSync(path), false);
+    assert.equal(storage.hasCharge(path), false);
+    await release(); // an already completed release is idempotent
+    await f.service.discard(await f.prepare());
+    await f.service.release(snapshot.submissionId);
+    await f.service.reconcile();
+  });
+}
+
+for (const writer of ["current process", "previous process"] as const) {
+  test(`local release preserves an unticketed lease replacement with the authentic marker from the ${writer}`, async t => {
+    const storage = new RepositoryArtifactStorage(128_000, 160_000);
+    const f = fixture(t, "sha1", storage);
+    f.write("file", randomBytes(96_000));
+    const snapshot = await f.service.promote(await f.prepare(), f.submission());
+    f.activate(snapshot);
+    const request = f.request(snapshot);
+    const path = writer === "current process" ? (await f.service.materialize(request, signal)).objectDirectory :
+      execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+        import { WorkflowStore } from "./src/server/workflows/store.ts";
+        import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+        const [root, json] = process.argv.slice(1), request = JSON.parse(json);
+        const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+        service.setActiveRequestLookup(() => request);
+        console.log((await service.materialize(request, new AbortController().signal)).objectDirectory);
+      `, f.root, JSON.stringify(request)], { encoding: "utf8" }).trimEnd().split("\n").at(-1)!;
+    const owner = join(path, "owner.json");
+    const { id, nonce } = JSON.parse(readFileSync(owner, "utf8"));
+    const release = () => f.service.releaseLocalLease(id, nonce);
+    const original = join(f.root, "moved-lease");
+    renameSync(path, original);
+    mkdirSync(path);
+    linkSync(join(original, "owner.json"), owner);
+    writeFileSync(join(path, "keep"), "replacement bytes");
+    const replacement = lstatSync(path, { bigint: true });
+    assert.deepEqual(readdirSync(dirname(path)), [id]);
+    assert.equal(lstatSync(owner, { bigint: true }).ino, lstatSync(join(original, "owner.json"), { bigint: true }).ino);
+
+    await assert.rejects(release(), { code: "artifact_unavailable" });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    await assert.rejects(release(), { code: "artifact_unavailable" });
+    assert.deepEqual(readdirSync(dirname(path)), [id]);
+    // A stale ticket must not let supervisor reconciliation measure the empty
+    // replacement as the cost of the original lease.
+    const wrongTicket = join(dirname(path), [id, replacement.dev, replacement.ino, nonce, "cleanup"].join("."));
+    linkSync(owner, wrongTicket);
+    await assert.rejects(release(), { code: "artifact_unavailable" });
+    const workloadId = persistSupervisorLease(f, id, nonce);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
+    assert.ok(existsSync(wrongTicket));
+    rmSync(wrongTicket);
+    assert.equal(lstatSync(path, { bigint: true }).ino, replacement.ino);
+    assert.equal(readFileSync(join(path, "keep"), "utf8"), "replacement bytes");
+    assert.ok(readdirSync(join(original, "objects")).length > 0);
+    assert.ok(storage.hasCharge(path));
+    await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
+
+    renameSync(path, join(f.root, "preserved-replacement"));
+    renameSync(original, path);
+    await release();
+    f.store.confirmLocalRepositoryCleanup(workloadId);
+    assert.equal(existsSync(path), false);
+    assert.equal(storage.hasCharge(path), false);
+    assert.equal(readFileSync(join(f.root, "preserved-replacement", "keep"), "utf8"), "replacement bytes");
+    await f.service.discard(await f.prepare());
+    await f.service.release(snapshot.submissionId);
+    await f.service.reconcile();
+  });
+}
+
+function persistSupervisorWorkload(f: ReturnType<typeof fixture>) {
+  const workloadId = randomUUID(), attemptId = randomUUID();
+  const submissionId = f.submission();
+  f.store.insertAttempt({ id: attemptId, submissionId, nodeId: "review", attempt: 1, state: "running",
+    persona: null, inputFingerprint: "fixture", now: 1 });
+  f.store.insertLlmCall({ id: workloadId, runId: submissionId, submissionId, nodeAttemptId: attemptId,
+    purpose: "persona_review", runner: "codex", model: "fixture", attempt: 1, state: "running", startedAt: 1,
+    finishedAt: null, durationMs: null, inputBytes: 0, outputBytes: 0, costUsd: null, errorCode: null });
+  f.db.prepare("INSERT INTO workflow_repository_workloads(id, attempt_id, digest, state, deadline) VALUES(?,?,?,'cancellation_pending',?)")
+    .run(workloadId, attemptId, "0".repeat(64), Date.now() + 30_000);
+  return workloadId;
+}
+
+function persistSupervisorLease(f: ReturnType<typeof fixture>, id: string, nonce: string) {
+  const workloadId = persistSupervisorWorkload(f);
+  f.db.prepare("INSERT INTO workflow_repository_local_owners(workload_id, lease_id, lease_nonce) VALUES(?,?,?)")
+    .run(workloadId, id, nonce);
+  return workloadId;
+}
+
+function supervisorLease(f: ReturnType<typeof fixture>) {
+  const id = randomUUID(), nonce = randomUUID();
+  const workloadId = persistSupervisorLease(f, id, nonce);
+  const path = join(realpathSync(dirname(f.root)), basename(f.root), "leases", id);
+  mkdirSync(join(path, "objects"), { recursive: true });
+  const original = lstatSync(path, { bigint: true });
+  writeFileSync(join(path, "owner.json"), JSON.stringify({ id, nonce, kind: "leases", createdAt: Date.now(),
+    directory: { dev: String(original.dev), ino: String(original.ino) } }));
+  writeFileSync(join(path, "objects", "blob"), "original payload");
+  return { id, nonce, workloadId, path };
+}
+
+test("fresh supervisor release retains a missing unticketed lease and recognizes confirmed deletion", async t => {
+  const { LocalRepositoryWorkloadOwnership } = await import("../src/server/workflows/persona-workload/local-ownership.ts");
+  const storage = new RepositoryArtifactStorage(128_000, 160_000);
+  const f = fixture(t, "sha1", storage);
+  const { workloadId, path } = supervisorLease(f);
+  const saved = join(f.root, "saved-lease");
+  renameSync(path, saved);
+  const release = t.mock.method(storage, "release");
+  const supervisor = new LocalRepositoryWorkloadOwnership(f.store, () => false);
+  const close = () => supervisor.confirmClosed(workloadId, f.service);
+  // Startup must see the supervisor row even when no filesystem name remains.
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { RepositoryArtifactStorage } from "./src/server/workflows/repository-artifact/storage.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    const [root, path] = process.argv.slice(1);
+    const storage = new RepositoryArtifactStorage();
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root, storage);
+    assert.deepEqual(await service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.ok(storage.hasCharge(path));
+  `, f.root, path]);
+  assert.equal(storage.hasCharge(path), false);
+  await assert.rejects(close(), { code: "artifact_unavailable" });
+  assert.ok(storage.hasCharge(path));
+  assert.ok(f.store.repositoryLocalOwner(workloadId));
+  assert.equal(readFileSync(join(saved, "objects", "blob"), "utf8"), "original payload");
+  await assert.rejects(storage.write(f.root, join(f.root, "probe"), "x", "additional", signal),
+    { code: "artifact_storage_limit" });
+  assert.equal(release.mock.callCount(), 0);
+  renameSync(saved, path);
+  const fs = (await import("node:fs/promises")).default;
+  const unlink = fs.unlink.bind(fs);
+  let witnessed = false;
+  t.mock.method(fs, "unlink", async (file: Parameters<typeof unlink>[0]) => {
+    if (typeof file === "string" && file.startsWith(path + ".") && file.endsWith(".retired")) {
+      assert.equal(f.store.repositoryLocalOwner(workloadId)?.lease_deleted, 1);
+      assert.ok(storage.hasCharge(path));
+      witnessed = true;
+    }
+    return unlink(file);
+  });
+  await close();
+  assert.ok(witnessed, "supervisor confirmation precedes retirement of the last filesystem proof");
+  await close();
+  assert.equal(existsSync(path), false);
+  assert.equal(storage.hasCharge(path), false);
+  assert.deepEqual(release.mock.calls.map(call => call.arguments), [[path]]);
+  // The supervisor owner still exists when another daemon retries the same closure.
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { RepositoryArtifactStorage } from "./src/server/workflows/repository-artifact/storage.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    import { LocalRepositoryWorkloadOwnership } from "./src/server/workflows/persona-workload/local-ownership.ts";
+    const [root, workload, path] = process.argv.slice(1);
+    const store = new WorkflowStore(), storage = new RepositoryArtifactStorage();
+    const service = WorkflowRepositoryArtifactService.forRoot(store, root, storage);
+    storage.release = () => assert.fail("confirmed deletion was charged again");
+    await new LocalRepositoryWorkloadOwnership(store, () => false).confirmClosed(workload, service);
+    assert.deepEqual(await service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.equal(storage.hasCharge(path), false);
+  `, f.root, workloadId, path]);
+  f.store.confirmLocalRepositoryCleanup(workloadId);
+});
+
+for (const ticketState of ["a new lease", "an inherited ticket"] as const) {
+  test(`provider launch and supervisor cleanup exclude each other with ${ticketState}`, async t => {
+    const { LocalRepositoryWorkloadOwnership } = await import("../src/server/workflows/persona-workload/local-ownership.ts");
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage);
+    const { workloadId, path, id, nonce } = supervisorLease(f);
+    t.after(() => f.store.confirmLocalRepositoryCleanup(workloadId));
+    const launched = join(f.root, "launched"), finished = join(f.root, "finish-provider");
+    const worker = join(f.root, "fixture-provider.mjs");
+    writeFileSync(worker, `
+      import { existsSync, writeFileSync } from "node:fs";
+      import { setTimeout } from "node:timers/promises";
+      writeFileSync("launched", "started");
+      while (!existsSync("finish-provider")) await setTimeout(10);
+      console.log(JSON.stringify({ status: "failed", code: "invalid_verdict" }));
+    `);
+    let authorizations = 0;
+    const supervisor = new LocalRepositoryWorkloadOwnership(f.store, () => { authorizations++; return true; });
+    const request: PersonaWorkloadRequest = {
+      version: 1, workloadId, attemptId: randomUUID(), submissionId: randomUUID(), idempotencyKey: randomUUID(),
+      accounting: { callId: workloadId, runId: randomUUID(), purpose: "inspector_review", attempt: 1 },
+      execution: { provider: "codex", model: "fixture" }, prompt: "", images: [],
+      artifact: { locator: "fixture", digest: "0".repeat(64) }, policy: { version: 1, operations: [...REPOSITORY_OPERATION_IDS] },
+      budgets: REPOSITORY_DEFAULT_BUDGETS, deadline: Date.now() + 30_000, cancellationGeneration: 0,
+      requiredCapability: "repository_evidence_v1",
+    };
+    const launch = () => supervisor.runProvider({ request, binary: process.execPath, cwd: f.root,
+      env: {}, signal, mcp: { command: process.execPath, args: [], env: {} } }, process.execPath, worker);
+
+    const provider = launch();
+    try {
+      await Promise.race([provider.then(() => assert.fail("provider exited before cleanup ran")),
+        waitForWorkerObservation(() => existsSync(launched), 5_000).then(observed => assert.ok(observed))]);
+      assert.ok(f.store.repositoryLocalOwner(workloadId)?.group_pid);
+      await assert.rejects(f.service.releaseLocalLease(id, nonce), { code: "artifact_unavailable" });
+      assert.deepEqual(readdirSync(dirname(path)), [id]);
+      assert.equal(readFileSync(join(path, "objects", "blob"), "utf8"), "original payload");
+    } finally {
+      writeFileSync(finished, "");
+      await provider;
+    }
+    rmSync(launched);
+    const fs = (await import("node:fs/promises")).default;
+    const ticket = withdrawnDirectory(path).replace(/\.removing$/, "");
+    async function tryLaunchDuringCleanup() {
+      await assert.rejects(launch(), /Repository provider worker did not return a complete result/);
+      assert.equal(authorizations, 2, "both launches reached the supervisor gate");
+      assert.equal(existsSync(launched), false);
+      throw Object.assign(new Error("interrupted before withdrawal"), { code: "EIO" });
+    }
+    if (ticketState === "an inherited ticket") {
+      linkSync(join(path, "owner.json"), ticket);
+      const open = fs.open.bind(fs);
+      t.mock.method(fs, "open", (...args: Parameters<typeof open>) =>
+        args[0] === path ? tryLaunchDuringCleanup() : open(...args));
+    } else {
+      const link = fs.link.bind(fs);
+      t.mock.method(fs, "link", (...args: Parameters<typeof link>) =>
+        args[0] === join(path, "owner.json") ? tryLaunchDuringCleanup() : link(...args));
+    }
+    await assert.rejects(f.service.releaseLocalLease(id, nonce), { code: "EIO" });
+    assert.equal(f.store.repositoryLocalOwner(workloadId)?.group_pid, null);
+    assert.ok(existsSync(path));
+    assert.equal(existsSync(ticket), ticketState === "an inherited ticket");
+
+    // A new daemon resumes the durable claim and completes deletion once.
+    execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import assert from "node:assert/strict";
+      import { WorkflowStore } from "./src/server/workflows/store.ts";
+      import { RepositoryArtifactStorage } from "./src/server/workflows/repository-artifact/storage.ts";
+      import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+      const [root, workload, path] = process.argv.slice(1);
+      const store = new WorkflowStore(), storage = new RepositoryArtifactStorage();
+      const service = WorkflowRepositoryArtifactService.forRoot(store, root, storage);
+      assert.equal(store.repositoryLocalOwner(workload).lease_cleanup_claimed, 1);
+      assert.deepEqual(await service.reconcile(), { deleted: 1, orphans: 0 });
+      assert.deepEqual(await service.reconcile(), { deleted: 0, orphans: 0 });
+      assert.equal(store.repositoryLocalOwner(workload).lease_deleted, 1);
+      assert.equal(storage.hasCharge(path), false);
+    `, f.root, workloadId, path]);
+    assert.deepEqual(readdirSync(dirname(path)), []);
+  });
+}
+
+test("fresh supervisor replay retires a surviving ticket for a lease already recorded deleted", async t => {
+  const { LocalRepositoryWorkloadOwnership } = await import("../src/server/workflows/persona-workload/local-ownership.ts");
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const { workloadId, id, nonce, path } = supervisorLease(f);
+  t.after(() => f.store.confirmLocalRepositoryCleanup(workloadId));
+  assert.throws(() => execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import fs from "node:fs/promises";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    const [root, id, nonce, path] = process.argv.slice(1);
+    const unlink = fs.unlink;
+    fs.unlink = file => {
+      if (file.startsWith(path + ".") && file.endsWith(".retired")) process.exit(71);
+      return unlink(file);
+    };
+    await WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root).releaseLocalLease(id, nonce);
+  `, f.root, id, nonce, path]), { status: 71 });
+  assert.equal(f.store.repositoryLocalOwner(workloadId)?.lease_deleted, 1);
+  assert.equal(existsSync(path), false);
+  const tickets = readdirSync(dirname(path));
+  assert.equal(tickets.length, 1);
+  assert.ok(tickets[0]!.endsWith(".retired"));
+  const marker = JSON.parse(readFileSync(join(dirname(path), tickets[0]!), "utf8"));
+  assert.equal(marker.id, id);
+  assert.equal(marker.nonce, nonce);
+  const reserve = t.mock.method(storage, "reserveForReplay");
+  const unmeasured = t.mock.method(storage, "reserveUnmeasured");
+  const release = t.mock.method(storage, "release");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(readdirSync(dirname(path)), []);
+  const supervisor = new LocalRepositoryWorkloadOwnership(f.store, () => false);
+  await supervisor.confirmClosed(workloadId, f.service);
+  await supervisor.confirmClosed(workloadId, f.service);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(storage.hasCharge(path), false);
+  for (const call of [reserve, unmeasured, release]) assert.equal(call.mock.callCount(), 0);
+});
+
+test("opening a pre-upgrade supervisor database preserves its outstanding reader lease", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const f = fixture(t);
+  const id = randomUUID(), nonce = randomUUID(), workload = persistSupervisorWorkload(f);
+  const home = join(dirname(f.root), "pre-upgrade");
+  mkdirSync(home);
+  const database = join(home, "harness.db");
+  f.db.prepare("VACUUM INTO ?").run(database);
+  const old = new DatabaseSync(database);
+  try {
+    old.exec(`ALTER TABLE workflow_repository_local_owners DROP COLUMN lease_cleanup_claimed;
+      ALTER TABLE workflow_repository_local_owners DROP COLUMN lease_deleted;`);
+    old.prepare("INSERT INTO workflow_repository_local_owners(workload_id, lease_id, lease_nonce) VALUES(?,?,?)")
+      .run(workload, id, nonce);
+  } finally { old.close(); }
+  const output = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { openDb } from "./src/server/db.ts";
+    import { RepositoryOwnership } from "./src/server/workflows/repository-artifact/ownership.ts";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    openDb();
+    const store = new WorkflowStore();
+    const row = store.repositoryLocalOwner(process.argv[1]);
+    console.log(JSON.stringify([row.lease_id, row.lease_nonce, row.lease_cleanup_claimed, row.lease_deleted,
+      new RepositoryOwnership(store).outstandingLocalLeases().includes(row.lease_id)]));
+  `, workload], { encoding: "utf8", env: { ...process.env, MISSION_HOME: home } });
+  assert.deepEqual(JSON.parse(output.trim()), [id, nonce, 0, 0, true]);
+});
+
+test("supervisor release after upgrade verifies an unticketed legacy lease before freeing its charge", async t => {
+  const { LocalRepositoryWorkloadOwnership } = await import("../src/server/workflows/persona-workload/local-ownership.ts");
+  const storage = new RepositoryArtifactStorage(128_000, 160_000);
+  const f = fixture(t, "sha1", storage);
+  const id = randomUUID(), nonce = randomUUID();
+  const workloadId = persistSupervisorLease(f, id, nonce);
+  mkdirSync(join(f.root, "leases", id, "objects"), { recursive: true });
+  const path = realpathSync(join(f.root, "leases", id));
+  const owner = join(path, "owner.json");
+  writeFileSync(owner, JSON.stringify({ id, nonce, kind: "leases", createdAt: Date.now() }), { mode: 0o600 });
+  writeFileSync(join(path, "objects", "blob"), "original");
+  const original = lstatSync(path, { bigint: true });
+  const proof = [path, original.dev, original.ino, nonce, "cleanup.recover"].join(".");
+  const supervisor = new LocalRepositoryWorkloadOwnership(f.store, () => false);
+  const release = () => supervisor.confirmClosed(workloadId, f.service);
+
+  await assert.rejects(release(), { code: "artifact_unavailable" });
+  assert.ok(storage.hasCharge(path));
+  assert.equal(readFileSync(join(path, "objects", "blob"), "utf8"), "original");
+  assert.ok(f.store.repositoryLocalOwner(workloadId));
+  await assert.rejects(storage.write(f.root, join(f.root, "probe"), "x", "additional", signal),
+    { code: "artifact_storage_limit" });
+  linkSync(owner, proof);
+  // An owned lease waits for the supervisor even when maintenance can verify its proof.
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.ok(existsSync(proof));
+  await assert.rejects(f.service.releaseLocalLease(id, randomUUID()), { code: "artifact_unavailable" });
+  const moved = join(f.root, "original-lease");
+  renameSync(path, moved);
+  mkdirSync(path);
+  linkSync(proof, owner);
+  await assert.rejects(release(), { code: "artifact_unavailable" });
+  assert.deepEqual(readdirSync(path), ["owner.json"]);
+  assert.equal(readFileSync(join(moved, "objects", "blob"), "utf8"), "original");
+  assert.ok(storage.hasCharge(path));
+  await assert.rejects(storage.write(f.root, join(f.root, "probe"), "x", "additional", signal),
+    { code: "artifact_storage_limit" });
+  renameSync(path, join(f.root, "saved-replacement"));
+  renameSync(moved, path);
+  await release();
+  f.store.confirmLocalRepositoryCleanup(workloadId);
+  assert.equal(f.store.repositoryLocalOwner(workloadId), undefined);
+  assert.deepEqual(readdirSync(dirname(path)), []);
+  assert.equal(storage.hasCharge(path), false);
+  assert.ok(existsSync(join(f.root, "saved-replacement", "owner.json")));
   await f.service.discard(await f.prepare());
 });
 
@@ -1054,9 +2849,9 @@ test("reader leases share storage with pending candidates until their directorie
   assert.ok(f.service.activeSnapshot(snapshot.submissionId));
   const fs = (await import("node:fs")).default;
   const { syncBuiltinESMExports } = await import("node:module");
-  const remove = fs.rmdirSync;
-  const blocked = t.mock.method(fs, "rmdirSync", (...args: Parameters<typeof remove>) => {
-    if (args[0] === first.objectDirectory) throw Object.assign(new Error("lease still busy"), { code: "EBUSY" });
+  const remove = cleanup.finalizeCleanupReceipt;
+  const blocked = t.mock.method(cleanup, "finalizeCleanupReceipt", (...args: Parameters<typeof remove>) => {
+    if (join(args[0], args[1]).startsWith(first.objectDirectory + ".")) throw Object.assign(new Error("lease still busy"), { code: "EBUSY" });
     return remove(...args);
   });
   syncBuiltinESMExports();
@@ -1146,7 +2941,6 @@ for (const kind of ["pending", "leases"] as const) {
     f.write("a", "shared bytes");
     const snapshot = await f.service.promote(await f.prepare(), f.submission());
     f.activate(snapshot);
-    const fs = (await import("node:fs")).default;
     const promises = (await import("node:fs/promises")).default;
     const { syncBuiltinESMExports } = await import("node:module");
     const writeFile = promises.writeFile;
@@ -1161,14 +2955,16 @@ for (const kind of ["pending", "leases"] as const) {
     });
     const failCleanup = () => { throw Object.assign(new Error("private cleanup details"), { code: "EBUSY" }); };
     // Fail once during payload deletion and once after the owner marker is unlinked.
-    const cleanup = kind === "pending" ? t.mock.method(fs, "rmSync", failCleanup)
-      : t.mock.method(fs, "rmdirSync", failCleanup);
+    const finishLease = cleanup.finalizeCleanupReceipt;
+    const cleanupFault = kind === "pending" ? beforePayloadRemoval(t, failCleanup)
+      : t.mock.method(cleanup, "finalizeCleanupReceipt", (...args: Parameters<typeof finishLease>) =>
+        args[6] === "confirmed" ? failCleanup() : finishLease(...args));
     syncBuiltinESMExports();
     try {
       await assert.rejects(kind === "pending" ? f.prepare() : f.service.materialize(f.request(snapshot), signal),
         { code: "artifact_unavailable" });
     } finally {
-      cleanup.mock.restore();
+      cleanupFault.mock.restore();
       write.mock.restore();
       syncBuiltinESMExports();
     }
@@ -1178,13 +2974,10 @@ for (const kind of ["pending", "leases"] as const) {
     ]);
     const dir = join(f.root, kind);
     const leftovers = readdirSync(dir);
-    if (kind === "pending") {
-      assert.equal(leftovers.length, 1);
-      assert.ok(existsSync(join(dir, leftovers[0]!, "owner.json")));
-    } else {
-      assert.equal(leftovers.length, 2);
-      assert.ok(leftovers.some(name => name.endsWith(".cleanup")));
-    }
+    assert.equal(leftovers.length, kind === "pending" ? 2 : 1);
+    const ticket = leftovers.find(name => name.endsWith(kind === "pending" ? ".withdrawn" : ".confirmed"));
+    assert.ok(ticket);
+    assert.equal(existsSync(join(dir, ticket.replace(/\.cleanup\..+$/, ".cleanup.removing"), "owner.json")), kind === "pending");
     assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
     assert.deepEqual(readdirSync(dir), []);
     const lease = await f.service.materialize(f.request(snapshot), signal);
@@ -1194,9 +2987,907 @@ for (const kind of ["pending", "leases"] as const) {
   });
 }
 
+function interruptedReceipt(f: ReturnType<typeof fixture>, phase: "journal-bound" | "inventory-sealed" | "payload-collected" | "issued" | "prepared" | "confirmed" | "before-deletion" | "after-deletion" | "after-journal-deletion" | "before-issued-unlink" | "after-issued-unlink") {
+  assert.throws(() => execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { mkdirSync, rmdirSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    import { cleanupBinding } from "./src/server/workflows/repository-artifact/cleanup-native.ts";
+    const [root, checkout, phase] = process.argv.slice(1);
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+    const candidate = await service.prepare({ checkout, sourceBase: null }, new AbortController().signal);
+    const binding = cleanupBinding(), finish = binding.finalizeCleanupReceipt;
+    if (phase === "journal-bound") {
+      const bind = binding.bindCleanupJournal;
+      binding.bindCleanupJournal = async (...args) => { await bind(...args); process.exit(71); };
+    }
+    if (phase === "inventory-sealed") {
+      const seal = binding.sealCleanupInventory;
+      binding.sealCleanupInventory = async (...args) => { await seal(...args); process.exit(71); };
+    }
+    if (phase === "payload-collected") binding.prepareCleanupReceipt = async () => process.exit(71);
+    if (phase === "issued") {
+      const prepare = binding.prepareCleanupReceipt;
+      binding.prepareCleanupReceipt = async (...args) => { await prepare(...args); process.exit(71); };
+    }
+    binding.finalizeCleanupReceipt = async (...args) => {
+      if (args[6] === phase) process.exit(71);
+      if ((phase === "before-issued-unlink" || phase === "after-issued-unlink") && args[6] === "confirmed") {
+        const vault = join(root, ".repository-cleanup", "entries", args[1] + ".removing.payload");
+        const before = phase === "before-issued-unlink";
+        const obstruction = vault + (before ? ".retiring" : ".stamp");
+        mkdirSync(obstruction);
+        try { await finish(...args); }
+        catch (error) {
+          if (error.code !== (before ? "ESTALE" : "EINVAL")) throw error;
+          rmdirSync(obstruction);
+          process.exit(71);
+        }
+        throw new Error("expected the journal retirement obstruction to stop the worker");
+      }
+      if (phase === "before-deletion" && args[6] === "prepared") {
+        writeFileSync(join(args[0], args[1] + ".removing", "keep"), "original");
+        try { await finish(...args); }
+        catch (error) {
+          if (error.code !== "ENOTEMPTY" && error.code !== "EEXIST") throw error;
+          process.exit(71);
+        }
+        throw new Error("expected the overwrite to refuse a nonempty original");
+      }
+      if ((phase === "after-deletion" && args[6] === "prepared") ||
+          (phase === "after-journal-deletion" && args[6] === "confirmed")) {
+        const next = phase === "after-deletion" ? "confirmed" : "retired";
+        const destination = join(args[0], [args[1], args[4], args[5], next].join("."));
+        mkdirSync(destination); // stop the ticket rename after the worker has completed deletion
+        try { await finish(...args); }
+        catch (error) { if (error.code !== "EEXIST") throw error; }
+        rmdirSync(destination);
+        process.exit(71);
+      }
+      return finish(...args);
+    };
+    await service.discard(candidate);
+  `, f.root, f.checkout, phase]), { status: 71 });
+  const parent = realpathSync(join(f.root, "pending"));
+  const suffix = phase === "journal-bound" || phase === "inventory-sealed" ? ".binding" : phase === "issued" || phase === "payload-collected" ? ".withdrawn" : ["confirmed", "after-journal-deletion", "before-issued-unlink", "after-issued-unlink"].includes(phase) ? ".confirmed" : ".prepared";
+  const ticket = readdirSync(parent).find(name => name.endsWith(suffix));
+  assert.ok(ticket);
+  const path = join(parent, ticket.split(".")[0]!);
+  const target = ticket.replace(/\.cleanup\..+$/, ".cleanup.removing");
+  const captured = join(parent, target);
+  const work = join(f.root, ".repository-cleanup", "entries");
+  return { parent, ticket, path, captured, installed: join(work, target), journal: join(work, target + ".payload") };
+}
+
+for (const state of ["before publication", "after publication"] as const) {
+  test(`fresh replay preserves a replacement for an issued nested receipt ${state}`, async t => {
+    const storage = new RepositoryArtifactStorage(128_000, 160_000);
+    const f = fixture(t, "sha1", storage);
+    const { parent, ticket, path, captured, journal } = interruptedReceipt(f, "issued");
+    const nested = join(captured, ".receipt"), proof = join(parent, ticket);
+    const saved = join(f.root, "genuine-receipt"), replacement = join(f.root, "saved-replacement");
+    if (state === "before publication") {
+      // Restore the durable state after exclusive issuance, before its no-replace rename.
+      renameSync(nested, journal + ".mint.0");
+      linkSync(proof, join(captured, "owner.json"));
+    } else {
+      renameSync(nested, saved);
+    }
+    mkdirSync(nested);
+    const inode = lstatSync(nested, { bigint: true }).ino;
+    const releases = t.mock.method(storage, "release");
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.equal(lstatSync(nested, { bigint: true }).ino, inode);
+    assert.deepEqual(readdirSync(nested), []);
+    assert.ok(existsSync(proof));
+    if (state === "before publication") assert.equal(lstatSync(join(captured, "owner.json")).ino, lstatSync(proof).ino);
+    assert.ok(storage.hasCharge(path));
+    assert.equal(releases.mock.callCount(), 0);
+    renameSync(nested, replacement);
+    if (state === "after publication") {
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+      assert.ok(storage.hasCharge(path));
+      renameSync(saved, nested);
+    }
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+    assert.equal(lstatSync(replacement, { bigint: true }).ino, inode);
+    assert.deepEqual(readdirSync(dirname(journal)), []);
+  });
+}
+
+test("fresh replay retries the armed overwrite only after recovering its original", async t => {
+  const storage = new RepositoryArtifactStorage(128_000, 160_000);
+  const f = fixture(t, "sha1", storage);
+  const { parent, ticket, path, installed } = interruptedReceipt(f, "before-deletion");
+  const work = dirname(installed);
+  const seal = join(work, ticket.replace(/\.prepared$/, ".seal"));
+  const authorization = join(work, ticket.replace(/\.prepared$/, ".armed"));
+  assert.equal(lstatSync(seal).mode & 0o777, 0o600);
+  assert.throws(() => lstatSync(join(seal, "source", "receipt")), { code: "EACCES" });
+  assert.equal(lstatSync(authorization).ino, lstatSync(join(parent, ticket)).ino);
+  const moved = join(f.root, "saved-original");
+  renameSync(installed, moved);
+  const releases = t.mock.method(storage, "release");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.equal(lstatSync(seal).mode & 0o777, 0o600);
+  assert.ok(existsSync(authorization));
+  assert.ok(existsSync(join(parent, ticket)));
+  assert.ok(storage.hasCharge(path));
+  assert.equal(releases.mock.callCount(), 0);
+  assert.equal(readFileSync(join(moved, "keep"), "utf8"), "original");
+  rmSync(join(moved, "keep"));
+  renameSync(moved, installed);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+  assert.deepEqual(readdirSync(work), []);
+  assert.equal(storage.hasCharge(path), false);
+});
+
+test("cleanup checks whether the worker can traverse its 0600 gate", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const { id } = interruptedCapture(f);
+  const path = realpathSync(join(f.root, "pending", id));
+  const captured = withdrawnDirectory(path);
+  const original = lstatSync(path, { bigint: true }).ino;
+  const payload = join("artifact", "manifest.json");
+  const manifest = readFileSync(join(path, payload));
+  const gate = join(f.root, ".repository-cleanup"), entries = join(gate, "entries");
+  mkdirSync(entries, { recursive: true, mode: 0o700 });
+  // On macOS a search ACL exercises the privileged lookup without elevating
+  // the test process. On Linux the probe uses the runner's actual credentials.
+  if (process.platform === "darwin") execFileSync("/bin/chmod", ["+a", "everyone allow search", gate]);
+  const canTraverse = () => {
+    chmodSync(gate, 0o600);
+    try { return lstatSync(entries).isDirectory(); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EACCES") throw error;
+      return false;
+    } finally { chmodSync(gate, 0o700); }
+  };
+  const bypass = canTraverse();
+  if (process.platform === "darwin") assert.ok(bypass, "the fixture must permit search through mode 0600");
+  const releases = t.mock.method(storage, "release");
+  if (bypass) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+      assert.equal(lstatSync(captured, { bigint: true }).ino, original);
+      assert.deepEqual(readFileSync(join(captured, payload)), manifest);
+      assert.equal(lstatSync(captured.replace(/\.removing$/, ".binding")).ino, lstatSync(join(captured, "owner.json")).ino);
+      assert.ok(storage.hasCharge(path));
+      assert.equal(releases.mock.callCount(), 0);
+    }
+    t.diagnostic("Lookup through mode 0600 succeeded. Both cleanup attempts preserved the original, ticket and charge.");
+    if (process.platform === "darwin") execFileSync("/bin/chmod", ["-N", gate]);
+    if (canTraverse()) return;
+  }
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(storage.hasCharge(path), false);
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+});
+
+for (const phase of ["after-deletion", "confirmed"] as const) {
+  test(`replay refuses a searchable receipt seal at ${phase}`, {
+    skip: process.platform !== "darwin" || process.geteuid?.() === 0 ? "requires an unprivileged macOS search ACL fixture" : false,
+  }, async t => {
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage);
+    const { parent, ticket, path, installed, journal } = interruptedReceipt(f, phase);
+    const seal = join(dirname(journal), ticket.replace(/\.(prepared|confirmed)$/, ".seal"));
+    const receipt = lstatSync(installed, { bigint: true }).ino, records = lstatSync(journal, { bigint: true }).ino;
+    execFileSync("/bin/chmod", ["+a", "everyone allow search", seal]);
+    assert.equal(lstatSync(seal).mode & 0o777, 0o600);
+    assert.ok(lstatSync(join(seal, "source")).isDirectory());
+    const releases = t.mock.method(storage, "release");
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.ok(existsSync(join(parent, ticket)));
+    assert.equal(lstatSync(journal, { bigint: true }).ino, records);
+    assert.equal(lstatSync(installed, { bigint: true }).ino, receipt);
+    assert.ok(storage.hasCharge(path));
+    assert.equal(releases.mock.callCount(), 0);
+    execFileSync("/bin/chmod", ["-N", seal]);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+  });
+}
+
+test("fresh confirmed replay preserves a replacement payload journal until the original returns", async t => {
+  const storage = new RepositoryArtifactStorage(128_000, 160_000);
+  const f = fixture(t, "sha1", storage);
+  const { parent, ticket, path, journal } = interruptedReceipt(f, "confirmed");
+  const original = join(f.root, "original-journal"), replacement = join(f.root, "replacement-journal");
+  const held = readdirSync(journal).find(name => name.startsWith("d"));
+  assert.ok(held);
+  renameSync(journal, original);
+  mkdirSync(journal);
+  const inode = lstatSync(journal, { bigint: true }).ino;
+  const release = t.mock.method(storage, "release");
+  for (const occupied of [true, false]) {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.ok(existsSync(join(parent, ticket)));
+    assert.ok(existsSync(join(original, held)));
+    assert.ok(storage.hasCharge(path));
+    assert.equal(release.mock.callCount(), 0);
+    if (occupied) {
+      assert.equal(lstatSync(journal, { bigint: true }).ino, inode);
+      renameSync(journal, replacement);
+    }
+  }
+  renameSync(original, journal);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.deepEqual(release.mock.calls.map(call => call.arguments), [[path]]);
+  assert.equal(storage.hasCharge(path), false);
+  assert.deepEqual(readdirSync(parent), []);
+  assert.deepEqual(readdirSync(dirname(journal)), []);
+  assert.equal(lstatSync(replacement, { bigint: true }).ino, inode);
+});
+
+for (const state of ["journal moved", "replacement in custody", "journal missing after reopen", "issued unlinked without disposition", "issued missing from nonempty journal", "held directory missing after custody", "held directory and inventory entry missing after custody"] as const) {
+  test(`fresh confirmed replay across the custody move: ${state}`, async t => {
+    const storage = new RepositoryArtifactStorage(128_000, 160_000);
+    const f = fixture(t, "sha1", storage);
+    const { parent, ticket, path, journal } = interruptedReceipt(f, "confirmed");
+    const seal = join(dirname(journal), ticket.replace(/\.confirmed$/, ".seal"));
+    const source = join(seal, "source"), inside = join(source, "journal");
+    const saved = join(f.root, "original-journal"), replacement = join(f.root, "saved-replacement");
+    const held = readdirSync(journal).find(name => name.startsWith("d"));
+    assert.ok(held);
+    const releases = t.mock.method(storage, "release");
+    let replacementInode: bigint | undefined;
+    chmodSync(seal, 0o700);
+    renameSync(journal, inside);
+    if (state === "journal missing after reopen") {
+      renameSync(journal + ".identity", join(source, "journal.identity"));
+      chmodSync(seal, 0o600);
+      // A second process exits after making the seal searchable, before resealing.
+      execFileSync(process.execPath, ["-e", "require('node:fs').chmodSync(process.argv[1], 0o700)", seal]);
+      renameSync(inside, saved);
+    } else if (state === "issued unlinked without disposition") {
+      renameSync(journal + ".identity", join(source, "journal.identity"));
+      mkdirSync(saved);
+      for (const name of readdirSync(inside)) renameSync(join(inside, name), join(saved, name));
+      chmodSync(seal, 0o600);
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+      assert.ok(existsSync(join(saved, held)));
+      assert.ok(existsSync(join(parent, ticket)));
+      assert.ok(storage.hasCharge(path));
+      assert.equal(releases.mock.callCount(), 0);
+      chmodSync(seal, 0o700);
+      for (const name of readdirSync(saved)) renameSync(join(saved, name), join(inside, name));
+      chmodSync(seal, 0o600);
+    } else if (state === "held directory missing after custody" || state === "held directory and inventory entry missing after custody") {
+      renameSync(journal + ".identity", join(source, "journal.identity"));
+      const child = join(inside, held), inventory = join(inside, "i" + held.slice(1));
+      const original = lstatSync(child, { bigint: true }).ino;
+      const record = readlinkSync(inventory);
+      const paired = state === "held directory and inventory entry missing after custody";
+      if (paired) renameSync(inventory, saved + ".inventory");
+      assert.ok(lstatSync(join(inside, "issued")).isSymbolicLink());
+      renameSync(child, saved);
+      chmodSync(seal, 0o600);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+        assert.ok(existsSync(join(parent, ticket)));
+        assert.ok(storage.hasCharge(path));
+        assert.equal(releases.mock.callCount(), 0);
+        assert.equal(lstatSync(saved, { bigint: true }).ino, original);
+      }
+      chmodSync(seal, 0o700);
+      if (paired) renameSync(saved + ".inventory", inventory);
+      assert.equal(readlinkSync(inventory), record);
+      renameSync(saved, child);
+      chmodSync(seal, 0o600);
+    } else if (state === "issued missing from nonempty journal") {
+      renameSync(journal + ".identity", join(source, "journal.identity"));
+      const heldInode = lstatSync(join(inside, held), { bigint: true }).ino;
+      const issued = join(inside, "issued"), savedIssued = join(f.root, "saved-issuance");
+      renameSync(issued, savedIssued);
+      chmodSync(seal, 0o600);
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+      assert.ok(existsSync(join(parent, ticket)));
+      assert.ok(storage.hasCharge(path));
+      assert.equal(releases.mock.callCount(), 0);
+      chmodSync(seal, 0o700);
+      assert.equal(lstatSync(join(inside, held), { bigint: true }).ino, heldInode);
+      assert.ok(lstatSync(join(inside, "i" + held.slice(1))).isSymbolicLink());
+      renameSync(savedIssued, issued);
+      chmodSync(seal, 0o600);
+    } else {
+      assert.ok(lstatSync(journal + ".identity").isSymbolicLink());
+      if (state === "replacement in custody") {
+        renameSync(inside, saved);
+        mkdirSync(inside);
+        replacementInode = lstatSync(inside, { bigint: true }).ino;
+      }
+      chmodSync(seal, 0o600);
+    }
+    if (state === "replacement in custody" || state === "journal missing after reopen") {
+      for (let retry = 0; retry < 2; retry++) {
+        assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+        assert.ok(storage.hasCharge(path));
+        assert.ok(existsSync(join(parent, ticket)));
+        assert.ok(existsSync(join(saved, held)));
+        assert.equal(releases.mock.callCount(), 0);
+      }
+      chmodSync(seal, 0o700);
+      if (state === "replacement in custody") {
+        assert.equal(lstatSync(inside, { bigint: true }).ino, replacementInode);
+        assert.deepEqual(readdirSync(inside), []);
+        renameSync(inside, replacement);
+      }
+      renameSync(saved, inside);
+      chmodSync(seal, 0o600);
+    }
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+    assert.equal(storage.hasCharge(path), false);
+    assert.deepEqual(readdirSync(parent), []);
+    assert.deepEqual(readdirSync(dirname(journal)), []);
+    if (replacementInode !== undefined) assert.equal(lstatSync(replacement, { bigint: true }).ino, replacementInode);
+  });
+}
+
+for (const phase of ["before-issued-unlink", "after-issued-unlink"] as const) {
+  test(`fresh replay recognizes durable drain after the native worker exits at ${phase}`, async t => {
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage);
+    const { parent, ticket, path, journal } = interruptedReceipt(f, phase);
+    assert.ok(lstatSync(journal + ".drained").isSymbolicLink());
+    if (phase === "before-issued-unlink") {
+      const seal = join(dirname(journal), ticket.replace(/\.confirmed$/, ".seal"));
+      chmodSync(seal, 0o700);
+      const records = readdirSync(join(seal, "source", "journal"));
+      assert.ok(records.includes("issued") && records.includes("observed"));
+      assert.ok(records.some(name => name.startsWith("x")));
+      assert.ok(records.every(name => name === "issued" || name === "observed" || name.startsWith("x") || name.startsWith("members.")));
+      chmodSync(seal, 0o600);
+    } else {
+      assert.deepEqual(readdirSync(journal + ".retiring"), []);
+    }
+    const release = t.mock.method(storage, "release");
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.deepEqual(release.mock.calls.map(call => call.arguments), [[path]]);
+    assert.equal(storage.hasCharge(path), false);
+    assert.deepEqual(readdirSync(parent), []);
+    assert.deepEqual(readdirSync(dirname(journal)), []);
+  });
+}
+
+test("withdrawn replay requires its original journal after payload collection", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const { path, parent, ticket, journal, captured } = interruptedReceipt(f, "payload-collected");
+  const saved = join(f.root, "saved-journal");
+  const held = readdirSync(journal).find(name => name.startsWith("d"));
+  assert.ok(held);
+  const original = lstatSync(join(journal, held), { bigint: true }).ino;
+  assert.deepEqual(readdirSync(captured), ["owner.json"]);
+  const expectedTicket = boundWithdrawalTicket(captured);
+  assert.equal(join(parent, ticket), expectedTicket);
+  const issuance = readlinkSync(journal + ".identity");
+  renameSync(journal, saved);
+  renameSync(journal + ".identity", saved + ".identity");
+  const releases = t.mock.method(storage, "release");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.ok(existsSync(join(parent, ticket)));
+    assert.equal(lstatSync(join(saved, held), { bigint: true }).ino, original);
+    assert.equal(existsSync(journal), false);
+    assert.ok(storage.hasCharge(path));
+    assert.equal(releases.mock.callCount(), 0);
+  }
+  // Even a consistent pair at the private names cannot substitute for the
+  // journal independently pinned in the ownership ticket.
+  mkdirSync(journal);
+  const substitute = lstatSync(journal, { bigint: true });
+  symlinkSync(issuance.replace(/[^/]+$/, substitute.dev + "." + substitute.ino), journal + ".identity");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.equal(lstatSync(journal, { bigint: true }).ino, substitute.ino);
+  assert.ok(existsSync(expectedTicket));
+  assert.ok(storage.hasCharge(path));
+  assert.equal(releases.mock.callCount(), 0);
+  renameSync(journal, saved + ".substitute");
+  rmSync(journal + ".identity");
+  renameSync(saved, journal);
+  renameSync(saved + ".identity", journal + ".identity");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+  assert.equal(storage.hasCharge(path), false);
+  assert.deepEqual(readdirSync(parent), []);
+});
+
+test("withdrawn replay requires the sealed inventory after payload collection", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const { parent, ticket, path, journal } = interruptedReceipt(f, "payload-collected");
+  const journalInode = lstatSync(journal, { bigint: true }).ino;
+  const issuance = readlinkSync(journal + ".identity");
+  const saved = join(f.root, "saved-inventory");
+  mkdirSync(saved);
+  for (const name of readdirSync(journal)) renameSync(join(journal, name), join(saved, name));
+  const held = readdirSync(saved).find(name => name.startsWith("d"));
+  assert.ok(held);
+  const heldInode = lstatSync(join(saved, held), { bigint: true }).ino;
+  const release = t.mock.method(storage, "release");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.deepEqual(readdirSync(journal), []);
+  assert.equal(lstatSync(journal, { bigint: true }).ino, journalInode);
+  assert.equal(readlinkSync(journal + ".identity"), issuance);
+  assert.equal(lstatSync(join(saved, held), { bigint: true }).ino, heldInode);
+  assert.ok(existsSync(join(parent, ticket)));
+  assert.ok(storage.hasCharge(path));
+  assert.equal(release.mock.callCount(), 0);
+  for (const name of readdirSync(saved)) renameSync(join(saved, name), join(journal, name));
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.deepEqual(release.mock.calls.map(call => call.arguments), [[path]]);
+  assert.deepEqual(readdirSync(parent), []);
+  assert.equal(storage.hasCharge(path), false);
+});
+
+test("fresh binding replay reuses the issued journal before the ticket rename", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const { parent, ticket, path, journal } = interruptedReceipt(f, "journal-bound");
+  const original = lstatSync(journal, { bigint: true });
+  const bind = cleanup.bindCleanupJournal;
+  const rebound = t.mock.method(cleanup, "bindCleanupJournal", async (...args: Parameters<typeof bind>) => {
+    const identity = await bind(...args);
+    assert.equal(identity, original.dev + "." + original.ino);
+    assert.ok(existsSync(join(parent, ticket)));
+    return identity;
+  });
+  const release = t.mock.method(storage, "release");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(rebound.mock.callCount(), 1);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.deepEqual(release.mock.calls.map(call => call.arguments), [[path]]);
+  assert.deepEqual(readdirSync(parent), []);
+  assert.equal(storage.hasCharge(path), false);
+});
+
+test("fresh binding replay records the existing sealed inventory before removing payload", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const { parent, ticket, path, journal, captured } = interruptedReceipt(f, "inventory-sealed");
+  const observed = join(journal, "observed");
+  const original = lstatSync(observed, { bigint: true });
+  assert.ok(original.isSymbolicLink());
+  assert.ok(existsSync(join(parent, ticket)));
+  const bound = boundWithdrawalTicket(captured);
+  const remove = beforePayloadRemoval(t, () => {
+    assert.equal(lstatSync(observed, { bigint: true }).ino, original.ino);
+    assert.equal(existsSync(join(parent, ticket)), false);
+    assert.equal(lstatSync(bound).ino, lstatSync(join(captured, "owner.json")).ino);
+    assert.ok(storage.hasCharge(path));
+  });
+  const release = t.mock.method(storage, "release");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.ok(remove.mock.callCount() > 0);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.deepEqual(release.mock.calls.map(call => call.arguments), [[path]]);
+  assert.equal(storage.hasCharge(path), false);
+  assert.deepEqual(readdirSync(parent), []);
+});
+
+test("an older withdrawn ticket cannot initialize a missing journal", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const { path, parent, ticket, journal } = interruptedReceipt(f, "payload-collected");
+  const older = join(parent, ticket.replace(/\.cleanup\..+$/, ".cleanup.withdrawn"));
+  renameSync(join(parent, ticket), older);
+  const saved = join(f.root, "saved-journal");
+  renameSync(journal, saved);
+  renameSync(journal + ".identity", saved + ".identity");
+  const releases = t.mock.method(storage, "release");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.ok(existsSync(older));
+  assert.equal(existsSync(journal), false);
+  assert.ok(storage.hasCharge(path));
+  assert.equal(releases.mock.callCount(), 0);
+  renameSync(saved, journal);
+  renameSync(saved + ".identity", journal + ".identity");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+  assert.deepEqual(readdirSync(parent), []);
+});
+
+for (const phase of ["armed", "disposed", "disposed with receipt"] as const) {
+  const title = phase === "armed" ? "fresh replay verifies the installed receipt after an individual held directory is deleted"
+    : phase === "disposed" ? "fresh replay completes after a durable child deletion disposition and receipt removal"
+    : "fresh replay protects the installed child receipt after a durable deletion disposition";
+  test(title, async t => {
+    const storage = new RepositoryArtifactStorage(128_000, 160_000);
+    const f = fixture(t, "sha1", storage);
+    const { parent, ticket, path, journal } = interruptedReceipt(f, "confirmed");
+    const work = dirname(journal), seal = join(work, ticket.replace(/\.confirmed$/, ".seal"));
+    const inside = join(seal, "source", "journal");
+    const held = readdirSync(journal).find(name => name.startsWith("d"));
+    assert.ok(held);
+    const key = held.slice(1), target = join(inside, held), armed = join(inside, "a" + key);
+    // Reconstruct the protected overwrite, then exit on either side of the
+    // durable disposition for this individual directory.
+    assert.throws(() => execFileSync(process.execPath, ["--input-type=module", "-e", `
+      import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, rmdirSync, symlinkSync } from "node:fs";
+      import { dirname, join } from "node:path";
+      const [journal, seal, key, phase] = process.argv.slice(1);
+      const identity = path => {
+        const st = lstatSync(path, { bigint: true });
+        return st.dev + "." + st.ino;
+      };
+      const journalKey = identity(journal);
+      const childSeal = join(dirname(journal), ".payload-" + journalKey + "-" + key);
+      const childSource = join(childSeal, "source"), receipt = join(childSource, "receipt");
+      mkdirSync(receipt, { recursive: true, mode: 0o700 });
+      symlinkSync([journalKey, identity(childSeal), identity(childSource)].join("/") + ":0", childSeal + ".identity");
+      chmodSync(seal, 0o700);
+      const source = join(seal, "source"), inside = join(source, "journal");
+      renameSync(journal, inside);
+      renameSync(journal + ".identity", join(source, "journal.identity"));
+      symlinkSync([journalKey, key, "0", identity(receipt)].join("/"), join(inside, "a" + key));
+      renameSync(receipt, join(inside, "d" + key));
+      if (phase !== "armed") {
+        const fd = openSync(inside, "r");
+        fsyncSync(fd);
+        renameSync(join(inside, "a" + key), join(inside, "x" + key));
+        fsyncSync(fd);
+        if (phase === "disposed") rmdirSync(join(inside, "d" + key));
+        fsyncSync(fd);
+        closeSync(fd);
+      }
+      chmodSync(childSeal, 0o600);
+      chmodSync(seal, 0o600);
+      process.exit(71);
+    `, journal, seal, key, phase]), { status: 71 });
+    const saved = join(f.root, "genuine-child-authorization");
+    const releases = t.mock.method(storage, "release");
+    chmodSync(seal, 0o700);
+    if (phase === "disposed") {
+      assert.ok(lstatSync(join(inside, "x" + key)).isSymbolicLink());
+      assert.equal(existsSync(target), false);
+    } else if (phase === "disposed with receipt") {
+      const disposition = join(inside, "x" + key), genuine = lstatSync(target, { bigint: true }).ino;
+      renameSync(target, saved);
+      mkdirSync(target);
+      const replacement = lstatSync(target, { bigint: true }).ino;
+      chmodSync(seal, 0o600);
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+      assert.ok(storage.hasCharge(path));
+      assert.ok(existsSync(join(parent, ticket)));
+      assert.equal(releases.mock.callCount(), 0);
+      chmodSync(seal, 0o700);
+      assert.equal(lstatSync(target, { bigint: true }).ino, replacement);
+      assert.ok(lstatSync(disposition).isSymbolicLink());
+      renameSync(target, saved + ".replacement");
+      renameSync(saved, target);
+      assert.equal(lstatSync(target, { bigint: true }).ino, genuine);
+    } else {
+      const receipt = lstatSync(target, { bigint: true }).ino;
+      renameSync(armed, saved);
+      for (const wrong of [false, true]) {
+        if (wrong) symlinkSync(readlinkSync(saved).replace(/\.\d+$/, ".0"), armed);
+        chmodSync(seal, 0o600);
+        assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+        assert.ok(existsSync(join(parent, ticket)));
+        assert.ok(storage.hasCharge(path));
+        assert.equal(releases.mock.callCount(), 0);
+        chmodSync(seal, 0o700);
+        assert.equal(lstatSync(target, { bigint: true }).ino, receipt);
+      }
+      rmSync(armed);
+      renameSync(saved, armed);
+    }
+    chmodSync(seal, 0o600);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+    assert.equal(storage.hasCharge(path), false);
+    assert.deepEqual(readdirSync(parent), []);
+    assert.deepEqual(readdirSync(work), []);
+  });
+}
+
+for (const operation of ["promotion", "fresh replay"] as const) {
+  test(`${operation} retires issued and releases the confirmed charge once`, async t => {
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage);
+    const fs = (await import("node:fs/promises")).default;
+    const unlink = fs.unlink;
+    const retired: string[] = [];
+    t.mock.method(fs, "unlink", async (...args: Parameters<typeof unlink>) => {
+      const file = String(args[0]);
+      if (file.endsWith(".retired")) {
+        assert.ok(lstatSync(file).isFile());
+        retired.push(file);
+      }
+      return unlink(...args);
+    });
+    let path: string;
+    let submissionId: string | undefined;
+    const release = t.mock.method(storage, "release");
+    if (operation === "promotion") {
+      const candidate = await f.prepare();
+      path = realpathSync(join(f.root, "pending", candidate.id));
+      const snapshot = await f.service.promote(candidate, f.submission());
+      f.activate(snapshot);
+      submissionId = snapshot.submissionId;
+    } else {
+      const fixture = interruptedReceipt(f, "confirmed");
+      path = fixture.path;
+      assert.ok(lstatSync(join(fixture.journal, "issued")).isSymbolicLink());
+      assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    }
+    assert.equal(retired.length, 1);
+    assert.ok(retired[0]!.startsWith(path + "."));
+    assert.equal(storage.hasCharge(path), false);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.deepEqual(release.mock.calls.map(call => call.arguments), [[path]]);
+    assert.deepEqual(readdirSync(join(f.root, ".repository-cleanup", "entries")), []);
+    if (submissionId) {
+      await f.service.release(submissionId);
+      await f.service.reconcile();
+    }
+  });
+}
+
+test("fresh confirmed replay validates issued before retiring the journal", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const { parent, ticket, path, journal } = interruptedReceipt(f, "confirmed");
+  const issued = join(journal, "issued"), original = readlinkSync(issued);
+  rmSync(issued);
+  symlinkSync(original.replace(/\.\d+$/, ".0"), issued);
+  const releases = t.mock.method(storage, "release");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.ok(existsSync(join(parent, ticket)));
+  assert.ok(storage.hasCharge(path));
+  assert.equal(releases.mock.callCount(), 0);
+  rmSync(issued);
+  symlinkSync(original, issued);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+  assert.deepEqual(readdirSync(dirname(journal)), []);
+});
+
+test("fresh replay keeps an armed journal overwrite sealed until its original returns", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const { parent, ticket, path, journal } = interruptedReceipt(f, "confirmed");
+  const proof = join(parent, ticket), target = journal + ".retiring";
+  const seal = join(dirname(journal), ticket.replace(/\.confirmed$/, ".seal"));
+  const stamp = join(seal, "source", "journal-receipt");
+  const key = (file: string) => {
+    const st = lstatSync(file, { bigint: true });
+    return st.dev + "." + st.ino;
+  };
+  // Reconstruct the durable state immediately before the native overwrite.
+  for (const name of readdirSync(journal)) rmSync(join(journal, name), { recursive: true });
+  renameSync(journal, target);
+  renameSync(journal + ".identity", journal + ".drained");
+  chmodSync(seal, 0o700);
+  mkdirSync(stamp);
+  symlinkSync([key(proof), key(target), "0", key(stamp)].join("/"), journal + ".armed");
+  chmodSync(seal, 0o600);
+  const saved = join(f.root, "saved-drained-journal"), inode = key(target);
+  renameSync(target, saved);
+  const releases = t.mock.method(storage, "release");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.equal(lstatSync(seal).mode & 0o777, 0o600);
+  assert.ok(storage.hasCharge(path));
+  assert.ok(lstatSync(journal + ".armed").isSymbolicLink());
+  assert.ok(existsSync(proof));
+  assert.equal(releases.mock.callCount(), 0);
+  assert.equal(key(saved), inode);
+  renameSync(saved, target);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+  assert.deepEqual(readdirSync(dirname(journal)), []);
+});
+
+test("fresh confirmed replay recognizes completed journal deletion before the ticket rename", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const { parent, ticket, path, journal } = interruptedReceipt(f, "after-journal-deletion");
+  assert.ok(existsSync(join(parent, ticket)));
+  assert.equal(existsSync(journal), false);
+  assert.equal(existsSync(journal + ".identity"), false);
+  const proof = journal + ".armed", installed = journal + ".retiring";
+  const stamp = lstatSync(installed, { bigint: true });
+  assert.equal(readlinkSync(proof).split("/").at(-1), stamp.dev + "." + stamp.ino);
+  assert.notEqual(readlinkSync(journal + ".drained").split("/").at(-1), stamp.dev + "." + stamp.ino);
+  const releases = t.mock.method(storage, "release");
+  // Even the genuine installed stamp is insufficient without its authorization.
+  renameSync(proof, journal + ".stamp");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.ok(storage.hasCharge(path));
+  assert.equal(releases.mock.callCount(), 0);
+  assert.equal(lstatSync(installed, { bigint: true }).ino, stamp.ino);
+  renameSync(journal + ".stamp", proof);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+  assert.deepEqual(readdirSync(parent), []);
+  assert.deepEqual(readdirSync(dirname(journal)), []);
+  assert.equal(storage.hasCharge(path), false);
+});
+
+for (const kind of ["receipt source", "private receipt"] as const) {
+  test(`fresh replay skips an occupied unrecorded ${kind} and releases exactly once`, async t => {
+    const storage = new RepositoryArtifactStorage(128_000, 160_000);
+    const f = fixture(t, "sha1", storage);
+    const { parent, ticket, path, captured, journal } = interruptedReceipt(f, kind === "receipt source" ? "prepared" : "issued");
+    const work = dirname(journal), proof = join(parent, ticket);
+    let occupant: string;
+    if (kind === "receipt source") {
+      occupant = join(work, ticket.replace(/\.prepared$/, ".seal"));
+      // The writer created the shell and stopped before recording either inode.
+      mkdirSync(occupant, { mode: 0o700 });
+      assert.equal(existsSync(occupant + ".identity"), false);
+      renameSync(occupant, join(f.root, "interrupted-seal"));
+      mkdirSync(occupant, { mode: 0o700 });
+    } else {
+      // Reconstruct the mkdir preceding issuance, while the authentic owner still exists.
+      occupant = journal + ".mint.0";
+      renameSync(join(captured, ".receipt"), occupant);
+      rmSync(join(journal, "issued"));
+      linkSync(proof, join(captured, "owner.json"));
+    }
+    const inode = lstatSync(occupant, { bigint: true }).ino;
+    const finish = cleanup.finalizeCleanupReceipt;
+    const finalizer = t.mock.method(cleanup, "finalizeCleanupReceipt", (...args: Parameters<typeof finish>) => {
+      if (kind === "private receipt") assert.notEqual(args[5], inode);
+      return finish(...args);
+    });
+    const release = storage.release.bind(storage);
+    const releases = t.mock.method(storage, "release", (allocation: string) => {
+      assert.ok(storage.hasCharge(allocation));
+      assert.equal(existsSync(captured), false);
+      assert.deepEqual(readdirSync(parent), []);
+      release(allocation);
+    });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(lstatSync(occupant, { bigint: true }).ino, inode);
+    assert.deepEqual(readdirSync(occupant), []);
+    assert.deepEqual(readdirSync(work), [basename(occupant)]);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.equal(storage.hasCharge(path), false);
+    assert.ok(finalizer.mock.callCount() > 0);
+    assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+  });
+}
+
+test("fresh replay completes deletion interrupted before ticket confirmation and releases once", async t => {
+  const storage = new RepositoryArtifactStorage(128_000, 160_000);
+  const f = fixture(t, "sha1", storage);
+  const { parent, ticket, path, captured, installed } = interruptedReceipt(f, "after-deletion");
+  assert.equal(existsSync(captured), false);
+  assert.equal(lstatSync(installed, { bigint: true }).ino.toString(), ticket.split(".").at(-2));
+  const release = storage.release.bind(storage);
+  const releases = t.mock.method(storage, "release", (allocation: string) => {
+    assert.ok(storage.hasCharge(allocation));
+    assert.equal(existsSync(installed), false);
+    assert.deepEqual(readdirSync(parent), []);
+    release(allocation);
+  });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+  assert.equal(storage.hasCharge(path), false);
+  await storage.write(f.root, join(f.root, "probe"), "x", "additional", signal);
+});
+
+test("fresh replay refuses a wrong-inode authorization for the genuine installed receipt", async t => {
+  const storage = new RepositoryArtifactStorage(128_000, 160_000);
+  const f = fixture(t, "sha1", storage);
+  const { parent, ticket, path, installed } = interruptedReceipt(f, "after-deletion");
+  const proof = join(parent, ticket);
+  const authorization = join(dirname(installed), ticket.replace(/\.prepared$/, ".armed"));
+  const saved = join(f.root, "genuine-authorization");
+  renameSync(authorization, saved);
+  writeFileSync(authorization, readFileSync(proof));
+  assert.notEqual(lstatSync(authorization).ino, lstatSync(proof).ino);
+  const receipt = lstatSync(installed, { bigint: true }).ino;
+  const releases = t.mock.method(storage, "release");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.equal(lstatSync(installed, { bigint: true }).ino, receipt);
+  assert.ok(existsSync(proof));
+  assert.ok(storage.hasCharge(path));
+  await assert.rejects(storage.write(f.root, join(f.root, "probe"), "x", "additional", signal), { code: "artifact_storage_limit" });
+  assert.equal(releases.mock.callCount(), 0);
+  rmSync(authorization);
+  renameSync(saved, authorization);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.equal(storage.hasCharge(path), false);
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+});
+
+test("fresh replay retains the prepared ticket and charge when its receipt was relocated without deleting the original", async t => {
+  const storage = new RepositoryArtifactStorage(128_000, 160_000);
+  const f = fixture(t, "sha1", storage);
+  const { parent, ticket, path, captured, installed } = interruptedReceipt(f, "prepared");
+  const moved = join(f.root, "surviving-original");
+  const originalInode = lstatSync(captured, { bigint: true }).ino;
+  renameSync(captured, moved);
+  renameSync(join(moved, ".receipt"), installed);
+  assert.equal(lstatSync(installed, { bigint: true }).ino.toString(), ticket.split(".").at(-2));
+  const releases = t.mock.method(storage, "release");
+  for (let pass = 0; pass < 2; pass++) {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.ok(existsSync(join(parent, ticket)));
+    assert.ok(existsSync(installed));
+    assert.equal(lstatSync(moved, { bigint: true }).ino, originalInode);
+    assert.ok(storage.hasCharge(path));
+    await assert.rejects(storage.write(f.root, join(f.root, "probe"), "x", "additional", signal), { code: "artifact_storage_limit" });
+    assert.equal(releases.mock.callCount(), 0);
+  }
+  renameSync(installed, join(moved, ".receipt"));
+  renameSync(moved, captured);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+  assert.equal(storage.hasCharge(path), false);
+});
+
+for (const phase of ["prepared", "confirmed"] as const) {
+  const obstruction = phase === "prepared" ? "a journaled child is missing" : "a replacement occupies the private receipt name";
+  test(`fresh ${phase} replay retains its ticket and charge when ${obstruction}`, async t => {
+    const storage = new RepositoryArtifactStorage(128_000, 160_000);
+    const f = fixture(t, "sha1", storage);
+    const { parent, ticket, path, captured, installed, journal } = interruptedReceipt(f, phase);
+    const holding = join(f.root, "saved-entry");
+    let obstructed: string;
+    if (phase === "prepared") {
+      const child = readdirSync(journal).find(name => name.startsWith("d"));
+      assert.ok(child, "expected an emptied child held for this ticket");
+      obstructed = join(journal, child);
+      renameSync(obstructed, holding);
+    } else {
+      obstructed = installed;
+      renameSync(installed, holding);
+      mkdirSync(installed);
+    }
+    const survivor = phase === "prepared" ? captured : installed;
+    const inode = lstatSync(survivor, { bigint: true }).ino;
+    const releases = t.mock.method(storage, "release");
+    for (let pass = 0; pass < 2; pass++) {
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+      assert.equal(lstatSync(survivor, { bigint: true }).ino, inode);
+      assert.ok(existsSync(join(parent, ticket)));
+      assert.ok(existsSync(holding));
+      assert.ok(storage.hasCharge(path));
+      await assert.rejects(storage.write(f.root, join(f.root, "quota-probe"), "x", "additional", signal),
+        { code: "artifact_storage_limit" });
+      assert.equal(releases.mock.callCount(), 0);
+    }
+    if (phase === "confirmed") {
+      const savedReplacement = join(f.root, "saved-replacement");
+      renameSync(installed, savedReplacement);
+      assert.equal(lstatSync(savedReplacement, { bigint: true }).ino, inode);
+    }
+    renameSync(holding, obstructed);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.deepEqual(readdirSync(parent), []);
+    assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+    assert.equal(storage.hasCharge(path), false);
+  });
+}
+
 for (const kind of ["pending", "leases"] as const) {
   test(`cleanup ownership survives process exit ${kind === "pending" ? "before" : "after"} removing a ${kind} directory`, async (t) => {
-    const f = fixture(t);
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage);
     f.write("file", "submitted");
     const snapshot = await f.service.promote(await f.prepare(), f.submission());
     f.activate(snapshot);
@@ -1204,7 +3895,7 @@ for (const kind of ["pending", "leases"] as const) {
     assert.throws(() => execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
       import fs from "node:fs";
       import { join } from "node:path";
-      import { syncBuiltinESMExports } from "node:module";
+      import { cleanupBinding } from "./src/server/workflows/repository-artifact/cleanup-native.ts";
       import { WorkflowStore } from "./src/server/workflows/store.ts";
       import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
       const [root, checkout, kind, json] = process.argv.slice(1);
@@ -1214,32 +3905,95 @@ for (const kind of ["pending", "leases"] as const) {
       const allocation = kind === "pending" ? await service.prepare({ checkout, sourceBase: null }, signal)
         : await service.materialize(request, signal);
       const path = kind === "pending" ? join(fs.realpathSync(root), kind, allocation.id) : allocation.objectDirectory;
-      const remove = fs.rmdirSync;
-      fs.rmdirSync = (...args) => {
-        if (args[0] !== path) return remove(...args);
-        if (kind === "leases") remove(...args);
+      const binding = cleanupBinding();
+      const finish = binding.finalizeCleanupReceipt;
+      binding.finalizeCleanupReceipt = async (...args) => {
+        if (!join(args[0], args[1]).startsWith(path + ".")) return finish(...args);
+        if (kind === "leases") await finish(...args);
         process.exit(71);
       };
-      syncBuiltinESMExports();
       if (kind === "pending") await service.discard(allocation);
       else await allocation.release();
     `, f.root, f.checkout, kind, JSON.stringify(request)]), { status: 71 });
-    const parent = join(f.root, kind);
-    const ticket = readdirSync(parent).find(name => name.endsWith(".cleanup"));
+    const parent = realpathSync(join(f.root, kind));
+    const ticket = readdirSync(parent).find(name => name.endsWith(kind === "pending" ? ".prepared" : ".confirmed"));
     assert.ok(ticket);
     const path = join(parent, ticket.split(".")[0]!);
+    const base = ticket.replace(/\.\d+\.\d+\.(prepared|confirmed)$/, "");
+    const captured = join(parent, base + ".removing");
+    const inode = BigInt(base.split(".")[2]!);
     if (kind === "pending") {
-      assert.deepEqual(readdirSync(path), []);
-      const original = join(f.checkout, "..", "interrupted-removal");
-      renameSync(path, original);
       mkdirSync(path);
       assert.equal((await f.service.reconcile()).orphans, 1);
       assert.deepEqual(readdirSync(path), []);
-      assert.ok(existsSync(join(parent, ticket)));
       rmSync(path, { recursive: true });
-      renameSync(original, path);
-    } else assert.equal(existsSync(path), false);
+      // Even an empty, withdrawn original may have been moved. Absence while
+      // prepared is ambiguous until the recorded receipt occupies its name.
+      const moved = join(f.root, "moved-before-deletion");
+      renameSync(captured, moved);
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+      assert.ok(existsSync(join(parent, ticket)));
+      assert.equal(lstatSync(moved, { bigint: true }).ino, inode);
+      // A receipt from the former public overwrite protocol cannot prove which
+      // inode was deleted. Keep its charge even if both public names are gone.
+      const legacy = ticket.replace(/\.prepared$/, ".deleted");
+      renameSync(join(parent, ticket), join(parent, legacy));
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+      assert.ok(storage.hasCharge(path));
+      assert.ok(existsSync(join(parent, legacy)));
+      renameSync(join(parent, legacy), join(parent, ticket));
+      renameSync(moved, captured);
+
+      // Substitute an occupied directory at the last boundary before custody.
+      const finish = cleanup.finalizeCleanupReceipt;
+      let replacementInode: bigint | undefined;
+      const lateMove = t.mock.method(cleanup, "finalizeCleanupReceipt", async (...args: Parameters<typeof finish>) => {
+        if (args[1] === base && args[6] === "prepared") {
+          renameSync(captured, moved);
+          mkdirSync(captured);
+          replacementInode = lstatSync(captured, { bigint: true }).ino;
+        }
+        return finish(...args);
+      });
+      try {
+        assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+        assert.ok(storage.hasCharge(path));
+        assert.ok(existsSync(join(parent, ticket)));
+        assert.equal(lstatSync(moved, { bigint: true }).ino, inode);
+        assert.equal(lstatSync(captured, { bigint: true }).ino, replacementInode);
+        assert.deepEqual(readdirSync(captured), []);
+      } finally { lateMove.mock.restore(); }
+      t.diagnostic("Occupied replacement and moved original retained their inodes. Replay kept the ticket and storage charge.");
+      rmSync(captured, { recursive: true });
+      assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+      assert.ok(storage.hasCharge(path));
+      renameSync(moved, captured);
+      // Resume from an interruption inside the native worker, after it has
+      // withdrawn both names but before it has replaced the original inode.
+      const gate = join(f.root, ".repository-cleanup");
+      const work = join(gate, "entries");
+      renameSync(join(captured, ".receipt"), join(work, base + ".receipt"));
+      assert.equal(String(lstatSync(join(work, base + ".receipt"), { bigint: true }).ino), ticket.split(".").at(-2));
+      renameSync(captured, join(work, base + ".removing"));
+      chmodSync(gate, 0o600);
+    } else {
+      // Lose the final ticket unlink after the receipt itself is gone. Replay
+      // sees two absent paths here too, but has durable proof of deletion.
+      const fs = (await import("node:fs/promises")).default;
+      const unlink = fs.unlink;
+      const interrupt = t.mock.method(fs, "unlink", async (...args: Parameters<typeof unlink>) => {
+        if (String(args[0]).endsWith(".retired")) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        return unlink(...args);
+      });
+      try {
+        assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+        assert.equal(existsSync(captured), false);
+        assert.equal(existsSync(path), false);
+        assert.ok(readdirSync(parent).some(name => name.endsWith(".retired")));
+      } finally { interrupt.mock.restore(); }
+    }
     assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(storage.hasCharge(path), false);
     assert.deepEqual(readdirSync(parent), []);
     await f.service.release(snapshot.submissionId);
     await f.service.reconcile();
@@ -1361,19 +4115,16 @@ for (const [operation, replacement] of [
       if (operation === "materialize") return f.service.materialize(f.request(first), signal);
       return f.service.reconcile();
     };
-    const fs = (await import("node:fs")).default;
-    const { syncBuiltinESMExports } = await import("node:module");
-    const stat = fs.lstatSync;
-    const fault = t.mock.method(fs, "lstatSync", (...args: Parameters<typeof stat>) => {
+    const fs = (await import("node:fs/promises")).default;
+    const stat = fs.lstat;
+    const fault = t.mock.method(fs, "lstat", async (...args: Parameters<typeof stat>) => {
       if (String(args[0]) === root) throw Object.assign(new Error("read failed"), { code: "EIO" });
       return stat(...args);
     });
-    syncBuiltinESMExports();
     try {
       await assert.rejects(run(), { code: operation === "reconcile" ? "EIO" : "artifact_unavailable" });
     } finally {
       fault.mock.restore();
-      syncBuiltinESMExports();
     }
     for (const s of [first, second]) assert.equal(f.service.activeSnapshot(s.submissionId)?.artifact.state, "ready");
 
@@ -1754,19 +4505,15 @@ test("capture discards stale candidates on retry and on boundary exceptions", as
 test("a discard filesystem failure preserves retry, exhaustion and the original guard error", async (t) => {
   const f = fixture(t);
   f.write("submitted", "stable bytes");
-  const fs = (await import("node:fs")).default;
-  const { syncBuiltinESMExports } = await import("node:module");
+
   const warnings = t.mock.method(console, "warn", () => {});
-  const original = fs.rmSync;
   for (const outcome of ["retry", "exhausted", "guard-error"]) {
     const stale = new Set<string>();
     let reads = 0;
     const guardError = new Error("guard rejected the submission");
-    const blocked = t.mock.method(fs, "rmSync", (...args: Parameters<typeof original>) => {
-      if (stale.has(dirname(String(args[0])))) throw Object.assign(new Error("private path"), { code: "EBUSY" });
-      return original(...args);
+    const blocked = beforePayloadRemoval(t, path => {
+      if (stale.has(dirname(path))) throw Object.assign(new Error("private path"), { code: "EBUSY" });
     });
-    syncBuiltinESMExports();
     let accepted: Awaited<ReturnType<typeof f.prepare>> | undefined;
     try {
       const capture = captureStableWorkflowContext(async () => ++reads, async () => {
@@ -1777,7 +4524,7 @@ test("a discard filesystem failure preserves retry, exhaustion and the original 
         prepare: () => f.prepare(),
         stillCurrent: c => f.service.stillCurrent(c, signal),
         discard: async c => {
-          stale.add(realpathSync(join(f.root, "pending", c.id)));
+          stale.add(withdrawnDirectory(realpathSync(join(f.root, "pending", c.id))));
           await f.service.discard(c);
         },
       });
@@ -1792,7 +4539,6 @@ test("a discard filesystem failure preserves retry, exhaustion and the original 
       assert.equal(reads, outcome === "guard-error" ? 1 : 2);
     } finally {
       blocked.mock.restore();
-      syncBuiltinESMExports();
     }
     assert.deepEqual(await f.service.reconcile(), { deleted: stale.size, orphans: 0 });
     assert.deepEqual(readdirSync(join(f.root, "pending")), accepted ? [accepted.id] : []);
@@ -2617,24 +5363,21 @@ test("publication intent recovers a rename without a committed row and refuses u
   const foreign = join(f.root, "digests", "a".repeat(64));
   mkdirSync(foreign);
   writeFileSync(join(foreign, "unowned"), "preserve");
-  const fs = (await import("node:fs")).default;
-  const { syncBuiltinESMExports } = await import("node:module");
-  const inode = lstatSync(dirname(dest)).ino, fsync = fs.fsyncSync;
-  const fail = t.mock.method(fs, "fsyncSync", (fd: number) => {
-    if (fs.fstatSync(fd).ino === inode) throw Object.assign(new Error("directory sync failed"), { code: "EIO" });
-    fsync(fd);
-  });
-  syncBuiltinESMExports();
-  try {
-    for (let i = 0; i < 2; i++) {
-      assert.equal((await f.service.reconcile()).orphans, 2);
-      assert.ok(existsSync(join(parent, "promotion")));
-      assert.equal(existsSync(dest), false);
+  const fsp = (await import("node:fs/promises")).default;
+  const open = fsp.open;
+  const fail = t.mock.method(fsp, "open", async (...args: Parameters<typeof open>) => {
+    const dir = await open(...args);
+    if (String(args[0]) === realpathSync(dirname(dest))) {
+      t.mock.method(dir, "sync", async () => { throw Object.assign(new Error("directory sync failed"), { code: "EIO" }); });
     }
-  } finally {
-    fail.mock.restore();
-    syncBuiltinESMExports();
+    return dir;
+  });
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await f.service.reconcile()).orphans, 2);
+    assert.ok(existsSync(join(parent, "promotion")));
+    assert.equal(existsSync(dest), false);
   }
+  fail.mock.restore();
   assert.equal((await f.service.reconcile()).orphans, 1);
   assert.ok(existsSync(foreign));
   assert.ok(!existsSync(parent) && !existsSync(dest));

@@ -88,7 +88,25 @@ export class RepositoryOwnership {
     });
   }
   localLease(leaseId: string) {
-    return this.store.transact(db => db.prepare("SELECT group_pid FROM workflow_repository_local_owners WHERE lease_id=?").get(leaseId));
+    return this.store.transact(db => db.prepare("SELECT group_pid, lease_nonce, lease_cleanup_claimed, lease_deleted FROM workflow_repository_local_owners WHERE lease_id=?").get(leaseId));
+  }
+  outstandingLocalLeases() {
+    return this.store.transact(db => db.prepare(
+      "SELECT lease_id FROM workflow_repository_local_owners WHERE lease_id IS NOT NULL AND lease_deleted=0",
+    ).all().map(row => String(row.lease_id)));
+  }
+  claimLeaseCleanup(id: string, nonce: string) {
+    this.store.transact(db => {
+      // The provider records its group under the inverse condition before opening its launch gate.
+      if (!db.prepare(`UPDATE workflow_repository_local_owners SET lease_cleanup_claimed=1
+        WHERE lease_id=? AND lease_nonce=? AND group_pid IS NULL AND lease_deleted=0`).run(id, nonce).changes) unavailable();
+    });
+  }
+  confirmLeaseDeletion(id: string, nonce: string) {
+    this.store.transact(db => {
+      if (!db.prepare(`UPDATE workflow_repository_local_owners SET lease_deleted=1
+        WHERE lease_id=? AND lease_nonce=? AND group_pid IS NULL AND lease_cleanup_claimed=1`).run(id, nonce).changes) unavailable();
+    });
   }
   attach(submissionId: string, digest: string, manifest: Manifest, publish: () => void) {
     return this.store.transact((db) => {

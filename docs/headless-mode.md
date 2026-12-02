@@ -61,6 +61,12 @@ mctl status --line   # Mission Control  3 running · 1 waiting · 4/20 slots
 
 The v2 mod (`src/modv2`) draws an inbox pane beside the chat. `/mission-control-inbox` shows or hides it, and `/mission-control on|off|reset` includes it with the banner. It starts hidden, because a pane nobody asked for takes columns from the chat. Its `inbox` setting opens it at start-up, and closing it yourself counts as hiding it. After a restart it always opens on the list.
 
+`/mission-control-focus` puts the keyboard on the pane, opening it first when it is hidden; Esc returns to the prompt. The mod engine delivers no chords to a mod, so the mod binds no key itself: bind the command to a key through Claude Code's own keybindings, or use the engine's `ctrl+x tab` to focus the pane.
+
+The banner above the prompt has three rows. The first holds the title and the running and needs-you counts, always drawn, even at zero. The second counts open tasks by kind, with the backlog (queued and shelved tasks) after bugfix and `residents` last; `document` and `pipeline` appear only while they have open work. The third reads `● Daemon <url> · ● Foreman`, two still dots: green when well, amber, red or gray otherwise, with a short reason after the address when the daemon is not healthy.
+
+While the banner is shown, the mod raises a toast when a poll finds a task newly waiting on you (`Needs you: <title>`, held for eight seconds), a task newly running (`Started: <title>`) or a task newly added to the backlog (`Added to backlog: <title>`). Several tasks of one kind in one poll become one toast with a count. The first poll of a session, and the first after the daemon was unreachable, announce nothing. A task that resumes after you answer it, or moves from running into the backlog, is not announced.
+
 The pane has four tabs, in this order, on keys 1 to 4:
 
 - **Running** lists the active sessions only: running work whose session Mission Control still holds. Each card shows four lines:

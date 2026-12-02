@@ -3,6 +3,7 @@ import test from "node:test";
 import type { HomeDispatchInbox, HomeSessionRegistrationAnswer } from "../src/shared/home-dispatch.ts";
 import type { DaemonResult } from "../src/mod/client.ts";
 import { createPoller, type PollerDeps } from "../src/modv2/hooks/poller.ts";
+import type { Notice } from "../src/modv2/hooks/notices.ts";
 import type { MissionStatus } from "../src/modv2/hooks/status.ts";
 
 type Counts = HomeDispatchInbox["counts"];
@@ -48,6 +49,7 @@ const inbox = (counts: Counts = COUNTS): DaemonResult<HomeDispatchInbox> => ({
 /** A poller over scripted daemon answers and a hand-turned clock. */
 function harness(script: { register: Array<DaemonResult<HomeSessionRegistrationAnswer>>; inbox: Array<DaemonResult<HomeDispatchInbox>> }) {
   const published: MissionStatus[] = [];
+  const notices: Notice[] = [];
   const timers: Array<{ ms: number; fn: () => void; cancelled: boolean }> = [];
   const calls = { register: 0, inbox: 0 };
   const deps: PollerDeps = {
@@ -62,6 +64,9 @@ function harness(script: { register: Array<DaemonResult<HomeSessionRegistrationA
     },
     publish: (status) => {
       published.push(status);
+    },
+    notify: (batch) => {
+      notices.push(...batch);
     },
     after: (ms, fn) => {
       const timer = { ms, fn, cancelled: false };
@@ -80,7 +85,7 @@ function harness(script: { register: Array<DaemonResult<HomeSessionRegistrationA
     live[0]!.cancelled = true;
     live[0]!.fn();
   };
-  return { poller: createPoller(deps), published, calls, pending, fire };
+  return { poller: createPoller(deps), published, notices, calls, pending, fire };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -157,6 +162,7 @@ test("a refresh during a fetch runs once more when it settles, and never starts 
     register: async () => registration(),
     inbox: () => new Promise((resolve) => held.push(resolve)),
     publish: () => undefined,
+    notify: () => undefined,
     after: () => ({ cancel: () => undefined }),
     now: async () => 0,
     log: () => undefined,
@@ -191,4 +197,41 @@ test("a stopped poller neither fetches nor schedules", async () => {
   await settle();
   assert.equal(h.calls.register, 0);
   assert.equal(h.pending().length, 0);
+});
+
+const withItems = (...items: Array<[string, string, HomeDispatchInbox["items"][number]["state"]]>): DaemonResult<HomeDispatchInbox> => {
+  const base = inbox();
+  if (base.kind !== "ok") throw new Error("the fixture is ok");
+  const listed = items.map(([taskId, title, state], i) => ({ taskId, title, state, kind: "ship", origin: "dashboard", changedAt: i, canMessage: false, agent: "claude", runtime: null }) as unknown as HomeDispatchInbox["items"][number]);
+  return { kind: "ok", value: { ...base.value, items: listed } };
+};
+
+test("a toast names what became new between polls, and the first poll announces nothing", async () => {
+  const h = harness({
+    register: [registration()],
+    inbox: [withItems(["a", "Old work", "running"]), withItems(["a", "Old work", "waiting"], ["b", "Fresh idea", "queued"])],
+  });
+  h.poller.setEnabled(true);
+  await settle();
+  assert.deepEqual(h.notices, [], "work already there at start is not announced");
+  h.fire();
+  await settle();
+  assert.deepEqual(h.notices, [
+    { kind: "needsYou", titles: ["Old work"] },
+    { kind: "backlog", titles: ["Fresh idea"] },
+  ]);
+});
+
+test("after the daemon goes quiet the next poll starts a new comparison, so nothing is announced late", async () => {
+  const h = harness({
+    register: [registration(), registration()],
+    inbox: [withItems(["a", "One", "running"]), { kind: "down" }, withItems(["a", "One", "running"], ["b", "Two", "waiting"])],
+  });
+  h.poller.setEnabled(true);
+  await settle();
+  h.fire();
+  await settle();
+  h.fire();
+  await settle();
+  assert.deepEqual(h.notices, []);
 });

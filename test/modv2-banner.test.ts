@@ -96,12 +96,12 @@ test("the logo is the dashboard's mark and never changes: blue, green over amber
 
 test("a healthy daemon: the totals, the kinds, its address as a link, and Foreman", () => {
   const model = bannerModel(healthy(2, 1, 2, "running", { ship: 2, scout: 2 }), WIDE, TALL)!;
-  assert.deepEqual(model.totals?.stats.map((s) => [s.label, s.count]), [["running", 2], ["needs you", 1], ["backlog", 2]]);
-  assert.deepEqual(kindsOf(model), [["ship", 2], ["scout", 2], ["plan", 0], ["bugfix", 0], ["document", 0], ["resident", 0]]);
-  assert.equal(model.healthWord, "Healthy");
-  assert.equal(sentence(model), "Daemon running at http://127.0.0.1:7317");
+  assert.deepEqual(model.totals?.stats.map((s) => [s.label, s.count]), [["running", 2], ["needs you", 1]]);
+  assert.deepEqual(kindsOf(model), [["ship", 2], ["scout", 2], ["plan", 0], ["bugfix", 0], ["backlog", 2], ["residents", 0]]);
+  assert.equal(model.healthColor, BRAND.green);
+  assert.equal(sentence(model), "Daemon http://127.0.0.1:7317");
   assert.equal(model.daemon.isLink, true);
-  assert.deepEqual(model.foreman, { word: "Foreman running", color: BRAND.green });
+  assert.deepEqual(model.foreman, { word: "Foreman", color: BRAND.green });
 });
 
 test("Foreman that is meant to run but is not stands out; Foreman that is off is quiet", () => {
@@ -110,16 +110,15 @@ test("Foreman that is meant to run but is not stands out; Foreman that is off is
   assert.equal(bannerModel(healthy(1, 1, 1, null), WIDE, TALL)!.foreman, null);
 });
 
-test("each unhealthy state has its own word, color, border and sentence, and no counts or Foreman", () => {
+test("each unhealthy state has its own color, border and sentence, and no counts or Foreman", () => {
   const cases = [
-    [unwell("degraded", "token"), "Degraded", BRAND.amber, "warning", "Daemon at http://127.0.0.1:7317 refused the token", true],
-    [unwell("degraded", "error"), "Degraded", BRAND.amber, "warning", "Daemon at http://127.0.0.1:7317 is answering with errors", true],
+    [unwell("degraded", "token"), "Degraded", BRAND.amber, "warning", "Daemon http://127.0.0.1:7317 refused the token", true],
+    [unwell("degraded", "error"), "Degraded", BRAND.amber, "warning", "Daemon http://127.0.0.1:7317 is answering with errors", true],
     [unwell("unreachable"), "Unreachable", BRAND.red, "error", "No daemon at http://127.0.0.1:7317 · retrying", false],
     [unwell("connecting"), "Connecting", BRAND.gray, "inactive", "Reaching http://127.0.0.1:7317", false],
   ] as const;
   for (const [status, word, color, border, text, isLink] of cases) {
     const model = bannerModel(status, WIDE, TALL)!;
-    assert.equal(model.healthWord, word);
     assert.equal(model.healthColor, color);
     assert.equal(model.borderColor, border);
     assert.equal(sentence(model), text);
@@ -134,31 +133,32 @@ test("the border stays the theme's quiet gray while all is well", () => {
   assert.equal(bannerModel(healthy(1, 1, 1), WIDE, TALL)!.borderColor, "inactive");
 });
 
-test("nothing running and nothing waiting reads as all clear, with the backlog still shown", () => {
+test("row 1 keeps both counts at zero, with no all clear and no backlog", () => {
   const model = bannerModel(healthy(0, 0, 2), WIDE, TALL)!;
-  assert.equal(model.totals?.allClear, true);
-  assert.deepEqual(model.totals?.stats.map((s) => s.group), ["backlog"]);
+  assert.deepEqual(model.totals?.stats.map((s) => [s.group, s.count]), [["running", 0], ["needsYou", 0]]);
 });
 
-test("the six named kinds are always drawn in order, resident after document, and pipeline only while it has open work", () => {
-  assert.deepEqual(kindsOf(bannerModel(healthy(1, 0, 0), WIDE, TALL)!), [["ship", 0], ["scout", 0], ["plan", 0], ["bugfix", 0], ["document", 0], ["resident", 0]]);
+test("the backlog holds the place document had, which now shows only while it has work", () => {
+  const quiet = [["ship", 0], ["scout", 0], ["plan", 0], ["bugfix", 0], ["backlog", 0], ["residents", 0]];
+  assert.deepEqual(kindsOf(bannerModel(healthy(1, 0, 0), WIDE, TALL)!), quiet);
   assert.deepEqual(
-    kindsOf(bannerModel(healthy(1, 0, 0, "running", { pipeline: 1 }), WIDE, TALL)!),
-    [["ship", 0], ["scout", 0], ["plan", 0], ["bugfix", 0], ["document", 0], ["resident", 0], ["pipeline", 1]],
+    kindsOf(bannerModel(healthy(1, 0, 3, "running", { document: 1, pipeline: 1 }), WIDE, TALL)!),
+    [["ship", 0], ["scout", 0], ["plan", 0], ["bugfix", 0], ["backlog", 3], ["document", 1], ["residents", 0], ["pipeline", 1]],
   );
 });
 
 test("a daemon that sends the totals but not the kinds asks to be restarted, and keeps its totals", () => {
   const model = bannerModel({ ...healthy(1, 0, 2), kinds: null }, WIDE, TALL)!;
   assert.equal(kindsOf(model), "restart Mission Control to see tasks by kind");
-  assert.deepEqual(model.totals?.stats.map((s) => s.count), [1, 0, 2]);
+  assert.deepEqual(model.totals?.stats.map((s) => s.count), [1, 0]);
+  assert.equal(kindsOf(model), "restart Mission Control to see tasks by kind");
 });
 
-test("each kind is a square in its dashboard accent, and a resident a purple diamond", () => {
+test("each kind is a square in its dashboard accent, the backlog a gray one, and residents a purple diamond", () => {
   const model = bannerModel(healthy(1, 0, 0, "running", { pipeline: 1 }), WIDE, TALL)!;
   assert.ok(model.work.show === "kinds");
   for (const k of model.work.kinds) {
-    const expected = k.kind === "resident" ? ["◆", BRAND.purple] : ["■", TASK_KIND_INFO[k.kind].accent];
+    const expected = k.kind === "resident" ? ["◆", BRAND.purple] : k.kind === "backlog" ? ["■", BRAND.gray] : ["■", TASK_KIND_INFO[k.kind].accent];
     assert.deepEqual([k.mark, k.color], expected, k.kind);
   }
 });
@@ -171,12 +171,12 @@ test("a narrower terminal drops the sentence around the address before it drops 
 });
 
 test("each count row turns compact only when its full words would not fit beside what precedes it", () => {
-  // Row 1 in full: ▀▀ Mission Control, two cells, then "2 running · 1 needs you · 2 backlog" (35), in a card (4).
-  const row1 = 2 + 1 + "Mission Control".length + 2 + 35 + 4;
+  // Row 1 in full: ▀▀ Mission Control, two cells, then "2 running · 1 needs you" (23), in a card (4).
+  const row1 = 2 + 1 + "Mission Control".length + 2 + 23 + 4;
   assert.equal(bannerModel(healthy(2, 1, 2), row1, TALL)!.totals?.compact, false);
   assert.equal(bannerModel(healthy(2, 1, 2), row1 - 1, TALL)!.totals?.compact, true);
-  // Row 2 in full: the gutter and its gap (3), then the six kinds at one digit each (74), in a card (4).
-  const row2 = 3 + "■ ship 0   ■ scout 0   ■ plan 0   ■ bugfix 0   ■ document 0   ◆ resident 0".length + 4;
+  // Row 2 in full: the gutter and its gap (3), then the six entries at one digit each, in a card (4).
+  const row2 = 3 + "■ ship 0   ■ scout 0   ■ plan 0   ■ bugfix 0   ■ backlog 0   ◆ residents 0".length + 4;
   const compactKinds = (columns: number, kinds: Partial<KindCounts> = {}) => {
     const { work } = bannerModel(healthy(1, 0, 0, "running", kinds), columns, TALL)!;
     return work.show === "kinds" && work.compact;
@@ -194,12 +194,12 @@ test("the card needs five rows, and the banner is drawn bare with fewer", () => 
 });
 
 /** Element constructors that record what they were given, so the tree can be read back in a test. */
-function fakeElements(withClientAndLink: boolean): BannerElements {
+function fakeElements(withLink: boolean): BannerElements {
   const el = (type: string) => (props: object) => ({ type, props }) as never;
   return {
     Box: el("Box"),
     Text: el("Text"),
-    ...(withClientAndLink ? { Link: el("Link"), Client: el("Client") } : {}),
+    ...(withLink ? { Link: el("Link") } : {}),
   };
 }
 
@@ -237,7 +237,7 @@ test("a kind with no open work is drawn dim, and one with work in its color with
     [TASK_KIND_INFO.scout.accent, true],
     [TASK_KIND_INFO.plan.accent, true],
     [TASK_KIND_INFO.bugfix.accent, true],
-    [TASK_KIND_INFO.document.accent, true],
+    [BRAND.gray, true],
     [BRAND.purple, true],
   ]);
   assert.ok(find(tree, "Text").some((t) => t.props.children === "3" && t.props.bold === true));
@@ -250,16 +250,14 @@ test("the title is plain text and the daemon's address is the link", () => {
   assert.ok(find(tree, "Text").some((t) => t.props.children === "Mission Control" && t.props.bold === true));
 });
 
-test("the daemon dot is the animated surface module where the surface can run one", () => {
-  const [client] = find(bannerTree(bannerModel(healthy(1, 1, 1), WIDE, TALL)!, fakeElements(true)), "Client");
-  assert.equal(client?.props.module, "./daemon-dot.js");
-  assert.deepEqual(client?.props.props, { health: "healthy" });
+test("the daemon dot is a still dot in the daemon's color, like Foreman's", () => {
+  const tree = bannerTree(bannerModel(healthy(1, 1, 1), WIDE, TALL)!, fakeElements(true));
+  assert.equal(find(tree, "Client").length, 0);
+  const dots = find(tree, "Text").filter((t) => t.props.children === "●" || t.props.children === "● ");
+  assert.deepEqual(dots.map((d) => d.props.color), [BRAND.green, BRAND.green]);
 });
 
-test("without surface modules or links the dot is drawn still and the address is plain text", () => {
+test("without links the address is plain text", () => {
   const tree = bannerTree(bannerModel(healthy(1, 1, 1), WIDE, TALL)!, fakeElements(false));
-  assert.equal(find(tree, "Client").length, 0);
-  const texts = find(tree, "Text").map((t) => t.props);
-  assert.ok(texts.some((p) => p.children === "●" && p.color === BRAND.green));
-  assert.ok(texts.some((p) => p.children === DAEMON));
+  assert.ok(find(tree, "Text").some((t) => t.props.children === DAEMON));
 });

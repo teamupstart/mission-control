@@ -35,6 +35,12 @@ export const ALL_COMMAND = {
   argumentHint: "[on|off|reset]",
 } as const;
 
+/** Moves the keyboard to the inbox pane, opening the pane first when it is hidden. */
+export const FOCUS_COMMAND = {
+  name: "mission-control-focus",
+  description: "Focus the Mission Control inbox pane, opening it if it is hidden",
+} as const;
+
 export function resolveVisibility(defaults: Visibility, overrides: VisibilityOverrides): Visibility {
   const out = { ...defaults };
   for (const name of COMPONENT_NAMES) {

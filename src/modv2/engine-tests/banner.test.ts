@@ -79,21 +79,21 @@ test("a healthy daemon: the dashboard's counts, the daemon's address as a link, 
 
   for (const surface of ["terminal", "desktop"] as const) {
     const ui = await $.ui.mount(banner(surface));
-    expect((await ui.find({ type: "Text", text: /Healthy/ }))?.text).toContain("Healthy");
-    expect(await ui.find({ type: "Text", text: /Daemon running at/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /^Daemon $/ })).toBeDefined();
     if (surface === "terminal") {
       expect((await ui.find({ type: "Link" }))?.props.href).toBe(DAEMON);
     } else {
       // A remote surface links only `https:`, so the desktop app draws the loopback address as text.
       expect(await ui.find({ type: "Text", text: new RegExp(DAEMON.replaceAll(".", "\\.")) })).toBeDefined();
     }
-    expect(await ui.find({ type: "Text", text: /Foreman running/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /^Foreman$/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /1 needs you/ })).toBeDefined();
-    expect(await ui.find({ type: "Text", text: /2 backlog/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /backlog 2/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /all clear/ })).toBeUndefined();
     expect(await ui.find({ type: "Text", text: /ship 2/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /scout 2/ })).toBeDefined();
-    expect(await ui.find({ type: "Text", text: /document 0/ })).toBeDefined();
-    expect(await ui.find({ type: "Text", text: /◆ resident 2/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /document/ })).toBeUndefined();
+    expect(await ui.find({ type: "Text", text: /◆ residents 2/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /pipeline/ })).toBeUndefined();
     await ui.unmount();
   }
@@ -105,7 +105,6 @@ test("a daemon that does not answer is unreachable and shows no counts", async (
   await clock.settle();
 
   const ui = await $.ui.mount(banner("terminal"));
-  expect((await ui.find({ type: "Text", text: /Unreachable/ }))?.text).toContain("Unreachable");
   expect(await ui.find({ type: "Text", text: /No daemon at/ })).toBeDefined();
   expect(await ui.find({ type: "Text", text: /counts unavailable/ })).toBeDefined();
   expect(await ui.find({ type: "Link" })).toBeUndefined();
@@ -119,7 +118,6 @@ test("a refused token is degraded", async ($, on) => {
   await clock.settle();
 
   const ui = await $.ui.mount(banner("terminal"));
-  expect((await ui.find({ type: "Text", text: /Degraded/ }))?.text).toContain("Degraded");
   expect(await ui.find({ type: "Text", text: /refused the token/ })).toBeDefined();
   await ui.unmount();
 });
@@ -131,7 +129,7 @@ test("the card fits a five-row band, and the banner is drawn bare in a shorter o
 
   for (const maxRows of [5, 4, 3]) {
     const ui = await $.ui.mount(banner("terminal", maxRows));
-    expect(await ui.find({ type: "Text", text: /Healthy/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /^Daemon $/ })).toBeDefined();
     await ui.unmount();
   }
 });

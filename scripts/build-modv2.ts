@@ -7,7 +7,6 @@
 //   .claude-plugin/plugin.json  src/modv2/.claude-plugin/plugin.json, which owns the `userConfig` defaults
 //   hooks/hooks.json            names ./register.js
 //   hooks/register.js           the bundled hooks module (`@shared` and v1's daemon link inlined)
-//   hooks/daemon-dot.js         the banner's animated dot, a surface module the engine loads by itself
 //   types/index.d.ts            the `$.state` contract
 //
 // `claude-code` stays external: the engine provides it at run time.
@@ -41,7 +40,6 @@ await writeFile(join(pluginDir, "hooks/hooks.json"), `${JSON.stringify({ modules
 const options: BuildOptions = {
   entryPoints: {
     register: join(source, "hooks/register.ts"),
-    "daemon-dot": join(source, "hooks/daemon-dot.ts"),
   },
   outdir: join(pluginDir, "hooks"),
   bundle: true,

@@ -5,12 +5,14 @@ import { MOD_VERSION } from "../../mod/constants.ts";
 import { bannerModel, bannerTree } from "./banner.ts";
 import { createDaemonFetcher } from "./daemon.ts";
 import type { InboxElements } from "./inbox-draw.ts";
-import { INBOX_PANE_ID, closeInbox, inboxAvailable, renderInbox, startInbox, stopInbox, syncInbox } from "./inbox-pane.ts";
+import { INBOX_PANE_ID, closeInbox, focusInbox, inboxAvailable, renderInbox, startInbox, stopInbox, syncInbox } from "./inbox-pane.ts";
+import { noticeText, type Notice } from "./notices.ts";
 import { createPoller, type Poller } from "./poller.ts";
 import { INITIAL_STATUS } from "./status.ts";
 import {
   ALL_COMMAND,
   COMPONENTS,
+  FOCUS_COMMAND,
   COMPONENT_NAMES,
   OVERRIDES_STORE_KEY,
   defaultsFromOptions,
@@ -36,6 +38,9 @@ import {
 const statusAtom = atom({ plugin: "mission-controller", key: "status" } as const, INITIAL_STATUS, { shape: "status-5" });
 /** `null` until `session.start` has read the person's overrides, so nothing is drawn before then. */
 const visibilityAtom = atom({ plugin: "mission-controller", key: "visibility" } as const, null, { shape: "visibility-3" });
+
+/** A task waiting on the person stays up longer than the engine's default four seconds. */
+const NEEDS_YOU_TOAST_MS = 8000;
 
 /** The session's own wiring. Module variables start over on a hot reload, and `session.start` runs again. */
 let defaults: Visibility = defaultsFromOptions({});
@@ -108,11 +113,17 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     publish: async (status) => {
       await update($, statusAtom, () => status);
     },
+    notify: (notices) => toastNotices($, notices),
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
     log: (line) => $.ui.log(line, { to: "debug" }),
   });
   poller.noteActivity(now);
+}
+
+/** One toast per kind of change, the one that wants the person first showing first. */
+function toastNotices($: EngineInterface, notices: readonly Notice[]): void {
+  for (const notice of notices) $.ui.toast(noticeText(notice), notice.kind === "needsYou" ? { timeoutMs: NEEDS_YOU_TOAST_MS } : undefined);
 }
 
 /**
@@ -136,7 +147,7 @@ export function register(on: On, options: PluginOptions): void {
     poller = null;
     stopInbox();
     await Promise.all(
-      [ALL_COMMAND, ...COMPONENT_NAMES.map((name) => ({ name: COMPONENTS[name].command, description: COMPONENTS[name].description }))]
+      [ALL_COMMAND, FOCUS_COMMAND, ...COMPONENT_NAMES.map((name) => ({ name: COMPONENTS[name].command, description: COMPONENTS[name].description }))]
         .map((command) => $.command.register(command)),
     );
     // A `-p` run or the SDK draws nothing, so it never polls.
@@ -178,6 +189,19 @@ export function register(on: On, options: PluginOptions): void {
     }
   });
 
+  // Puts the keyboard on the inbox pane, opening it first when it is hidden. Bind it to a key with
+  // Claude Code's own keybindings; the mod engine delivers no chords to a mod.
+  on("command.run", { command: FOCUS_COMMAND.name }, async ($) => {
+    if (!inboxAvailable()) return { text: "The Mission Control inbox needs an interactive session.", exitCode: 1 };
+    if (!(await currentVisibility($)).inbox) {
+      const overrides: VisibilityOverrides = { ...(await readOverrides($)), inbox: true };
+      const outcome = await saved(applyOverrides($, overrides, true), "");
+      if (outcome.exitCode) return outcome;
+    }
+    await focusInbox($);
+    return { text: "Mission Control inbox focused. Esc returns to the prompt." };
+  });
+
   for (const name of COMPONENT_NAMES) {
     on("command.run", { command: COMPONENTS[name].command }, async ($) => {
       if (name === "inbox" && !inboxAvailable()) return { text: "The Mission Control inbox needs an interactive session.", exitCode: 1 };
@@ -198,7 +222,6 @@ export function register(on: On, options: PluginOptions): void {
       Box: els.Box,
       Text: els.Text,
       Link: "Link" in els ? els.Link : undefined,
-      Client: "Client" in els ? els.Client : undefined,
     });
   });
 

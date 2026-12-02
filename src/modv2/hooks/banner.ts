@@ -1,22 +1,23 @@
-import type { BoxProps, ClientProps, Color, ElementConstructor, LinkProps, RenderElement, TextProps } from "claude-code";
+import type { BoxProps, Color, ElementConstructor, LinkProps, RenderElement, TextProps } from "claude-code";
 import { TASK_KIND_INFO } from "@shared/task.ts";
-import { COUNTED_KINDS, type CountedKind, type DaemonHealth, type ForemanState, type KindCounts, type MissionStatus } from "./status.ts";
+import { type CountedKind, type DaemonHealth, type ForemanState, type KindCounts, type MissionStatus } from "./status.ts";
 
 /**
  * The banner above the prompt, three rows in a bordered card:
  *
  *   ╭──────────────────────────────────────────────────────────────────────────────╮
- *   │ ▀▀ Mission Control                       3 running · 1 needs you · 2 backlog │
- *   │    ■ ship 2   ■ scout 2   ■ plan 0   ■ bugfix 0   ■ document 0   ◆ resident 2 │
- *   │ ●  Healthy      Daemon running at http://127.0.0.1:7317  ·  ● Foreman running  │
+ *   │ ▀▀ Mission Control                                    3 running · 1 needs you │
+ *   │    ■ ship 2   ■ scout 2   ■ plan 0   ■ bugfix 0   ■ backlog 2   ◆ residents 2 │
+ *   │ ●  Daemon http://127.0.0.1:7317  ·  ● Foreman                                  │
  *   ╰──────────────────────────────────────────────────────────────────────────────╯
  *
- * Who it is with the totals beside it, the open work by kind, then the machinery beneath it. Each
- * kind's square is its dashboard accent (`TASK_KIND_INFO`), so a kind reads the same color in both;
- * a resident's purple diamond is the one exception.
+ * Who it is with the two counts that want a glance beside it, the open work by kind (the backlog
+ * among them), then the machinery beneath it. Each kind's square is its dashboard accent
+ * (`TASK_KIND_INFO`), so a kind reads the same color in both; the backlog's gray square and the
+ * residents' purple diamond are the exceptions.
  * The logo is the dashboard's mark (src/web/public/favicon.svg) in two half-block cells: each `▀`
  * draws its top tile in its color and its bottom tile in its background. It is the brand, so it
- * never changes; the daemon's health has its own dot, word and border.
+ * never changes; the daemon's health has its own dot and border.
  *
  * The border is the theme's quiet gray while all is well and turns amber or red when it is not.
  *
@@ -44,7 +45,7 @@ export const COMPACT_DAEMON_BELOW = 90;
 export const ROWS_CARD = 5;
 
 export type BannerHealth = Exclude<DaemonHealth, "off">;
-export type StatGroup = "running" | "needsYou" | "backlog";
+export type StatGroup = "running" | "needsYou";
 export type Frame = "card" | "bare";
 
 export interface Stat {
@@ -57,13 +58,15 @@ export interface Stat {
 /** The totals beside the title. */
 export interface Totals {
   stats: readonly Stat[];
-  allClear: boolean;
   /** Squares in place of words, when the words do not fit beside the title. */
   compact: boolean;
 }
 
+/** What the second row counts: the open tasks of each kind, and the backlog, which is not a kind. */
+export type RowKind = CountedKind | "backlog";
+
 export interface KindStat {
-  kind: CountedKind;
+  kind: RowKind;
   label: string;
   count: number;
   /** The glyph before the name, and its color. */
@@ -94,7 +97,6 @@ export interface BannerModel {
   totals: Totals | null;
   work: WorkRow;
   health: BannerHealth;
-  healthWord: string;
   healthColor: string;
   daemon: DaemonLine;
   /** Absent while the daemon is not healthy, or from a daemon too old to say. */
@@ -110,16 +112,6 @@ export const HEALTH_COLOR: Record<BannerHealth, string> = {
   connecting: BRAND.gray,
 };
 
-const HEALTH_WORD: Record<BannerHealth, string> = {
-  healthy: "Healthy",
-  degraded: "Degraded",
-  unreachable: "Unreachable",
-  connecting: "Connecting",
-};
-
-/** The words line up across states: every word is padded to the longest. */
-const WORD_WIDTH = Math.max(...Object.values(HEALTH_WORD).map((w) => w.length));
-
 const BORDER: Record<BannerHealth, Color> = {
   healthy: "inactive",
   connecting: "inactive",
@@ -128,7 +120,7 @@ const BORDER: Record<BannerHealth, Color> = {
 };
 
 const FOREMAN: Record<ForemanState, ForemanBadge> = {
-  running: { word: "Foreman running", color: BRAND.green },
+  running: { word: "Foreman", color: BRAND.green },
   stopped: { word: "Foreman stopped", color: BRAND.red },
   off: { word: "Foreman off", color: BRAND.gray },
 };
@@ -136,24 +128,34 @@ const FOREMAN: Record<ForemanState, ForemanBadge> = {
 const STAT_STYLE: Record<StatGroup, { label: string; color: string }> = {
   running: { label: "running", color: BRAND.blue },
   needsYou: { label: "needs you", color: BRAND.amber },
-  backlog: { label: "backlog", color: BRAND.gray },
 };
 
 const stat = (group: StatGroup, count: number): Stat => ({ group, count, ...STAT_STYLE[group] });
 
-/** Kinds drawn even at zero, so the row keeps its shape; any other counted kind appears only while it has work. */
-const ALWAYS_SHOWN_KINDS: ReadonlySet<CountedKind> = new Set<CountedKind>(["ship", "scout", "plan", "bugfix", "document", "resident"]);
+/** The second row, left to right. The backlog takes the place `document` held, which now shows only while it has work. */
+const ROW_ORDER: readonly RowKind[] = ["ship", "scout", "plan", "bugfix", "backlog", "document", "resident", "pipeline"];
+
+/** Entries drawn even at zero, so the row keeps its shape; any other appears only while it has work. */
+const ALWAYS_SHOWN: ReadonlySet<RowKind> = new Set<RowKind>(["ship", "scout", "plan", "bugfix", "backlog", "resident"]);
+
+interface RowLook {
+  label: string;
+  mark: string;
+  color: string;
+}
 
 /**
  * Each kind is a square in its dashboard accent, except a resident: a standing loop rather than a
- * one-off task, marked apart with a purple diamond.
+ * one-off task, marked apart with a purple diamond and counted in the plural, since the loops run
+ * side by side.
  */
-const KIND_MARK_OVERRIDES: Partial<Record<CountedKind, { mark: string; color: string }>> = {
-  resident: { mark: "◆", color: BRAND.purple },
+const ROW_LOOK_OVERRIDES: Partial<Record<RowKind, RowLook>> = {
+  backlog: { label: "backlog", mark: "■", color: BRAND.gray },
+  resident: { label: "residents", mark: "◆", color: BRAND.purple },
 };
 
-const kindLook = (kind: CountedKind): { mark: string; color: string } =>
-  KIND_MARK_OVERRIDES[kind] ?? { mark: "■", color: TASK_KIND_INFO[kind].accent };
+const rowLook = (kind: RowKind): RowLook =>
+  ROW_LOOK_OVERRIDES[kind] ?? { label: TASK_KIND_INFO[kind as CountedKind].label, mark: "■", color: TASK_KIND_INFO[kind as CountedKind].accent };
 
 const TITLE = "Mission Control";
 /** The logo's two cells, and the dot under them: rows 2 and 3 start under the title. */
@@ -171,27 +173,23 @@ const FRAME_COLUMNS: Record<Frame, number> = { card: 4, bare: 2 };
 const widthOf = (entries: readonly string[], gap: number): number =>
   entries.reduce((n, e) => n + e.length, 0) + gap * Math.max(0, entries.length - 1);
 
-/** The totals' text as drawn in full, measured to choose between full and compact. */
-function fullTotalsText(stats: readonly Stat[], allClear: boolean): string[] {
-  const entries = stats.map((s) => `${s.count} ${s.label}`);
-  return allClear ? ["all clear", ...entries] : entries;
-}
-
+/**
+ * Both counts are always drawn, even at zero, so the row neither jumps nor reads as a verdict:
+ * "0 needs you" says it all.
+ */
 function totalsOf(status: MissionStatus, room: number): Totals | null {
   const counts = status.health === "healthy" ? status.counts : null;
   if (!counts) return null;
-  const allClear = counts.running === 0 && counts.needsYou === 0;
-  const stats = allClear
-    ? [stat("backlog", counts.backlog)]
-    : [stat("running", counts.running), stat("needsYou", counts.needsYou), stat("backlog", counts.backlog)];
-  const compact = widthOf(fullTotalsText(stats, allClear), TOTALS_SEPARATOR.full.length) > room;
-  return { stats, allClear, compact };
+  const stats = [stat("running", counts.running), stat("needsYou", counts.needsYou)];
+  const compact = widthOf(stats.map((s) => `${s.count} ${s.label}`), TOTALS_SEPARATOR.full.length) > room;
+  return { stats, compact };
 }
 
-function kindStats(kinds: KindCounts): KindStat[] {
-  return COUNTED_KINDS
-    .filter((kind) => ALWAYS_SHOWN_KINDS.has(kind) || kinds[kind] > 0)
-    .map((kind) => ({ kind, count: kinds[kind], label: TASK_KIND_INFO[kind].label, ...kindLook(kind) }));
+function kindStats(kinds: KindCounts, backlog: number): KindStat[] {
+  const countOf = (kind: RowKind): number => (kind === "backlog" ? backlog : kinds[kind]);
+  return ROW_ORDER
+    .filter((kind) => ALWAYS_SHOWN.has(kind) || countOf(kind) > 0)
+    .map((kind) => ({ kind, count: countOf(kind), ...rowLook(kind) }));
 }
 
 /** Row 2's words while it has no kinds to draw. */
@@ -206,7 +204,7 @@ function workRow(status: MissionStatus, room: number): WorkRow {
   if (status.health !== "healthy") return { show: "unavailable", text: status.health === "connecting" ? NO_KINDS_TEXT.connecting : NO_KINDS_TEXT.unhealthy };
   const { kinds } = status;
   if (!kinds) return { show: "unavailable", text: NO_KINDS_TEXT.olderDaemon };
-  const stats = kindStats(kinds);
+  const stats = kindStats(kinds, status.counts?.backlog ?? 0);
   const full = stats.map((k) => `${k.mark} ${k.label} ${k.count}`);
   return { show: "kinds", kinds: stats, compact: widthOf(full, KINDS_GAP.full) > room };
 }
@@ -218,9 +216,9 @@ function daemonLine(status: MissionStatus, compact: boolean): DaemonLine {
     compact ? { before: "", url, isLink, after: after === "" ? "" : ` · ${after}` } : { before, url, isLink, after: after === "" ? "" : ` ${after}` };
   switch (status.health) {
     case "healthy":
-      return line("Daemon running at ", true, "");
+      return line("Daemon ", true, "");
     case "degraded":
-      return status.degradedBy === "token" ? line("Daemon at ", true, compact ? "token refused" : "refused the token") : line("Daemon at ", true, compact ? "errors" : "is answering with errors");
+      return status.degradedBy === "token" ? line("Daemon ", true, compact ? "token refused" : "refused the token") : line("Daemon ", true, compact ? "errors" : "is answering with errors");
     case "unreachable":
       // Nothing answers there, so the address is not offered as a link.
       return compact ? { before: "", url, isLink: false, after: " · retrying" } : { before: "No daemon at ", url, isLink: false, after: " · retrying" };
@@ -241,7 +239,6 @@ export function bannerModel(status: MissionStatus, columns: number, maxRows: num
     totals: totalsOf(status, inner - (LOGO.length + 1 + TITLE.length + TITLE_GAP)),
     work: workRow(status, inner - (GUTTER + 1)),
     health,
-    healthWord: HEALTH_WORD[health],
     healthColor: HEALTH_COLOR[health],
     daemon: daemonLine(status, columns < COMPACT_DAEMON_BELOW),
     foreman: health === "healthy" && status.foreman ? FOREMAN[status.foreman] : null,
@@ -255,11 +252,12 @@ export interface BannerElements {
   Text: ElementConstructor<TextProps>;
   /** Absent on a surface without links: the daemon's address is then plain text. */
   Link?: ElementConstructor<LinkProps>;
-  /** Absent on a surface without surface modules: the daemon dot is then drawn still. */
-  Client?: ElementConstructor<ClientProps>;
 }
 
-/** The still glyph for a surface that cannot run the animated dot. */
+/**
+ * The dot before the daemon, still like Foreman's: its color says how the daemon is, and a ring
+ * says it has not answered yet.
+ */
 export const STILL_DOT: Record<BannerHealth, string> = {
   healthy: "●",
   degraded: "●",
@@ -268,16 +266,11 @@ export const STILL_DOT: Record<BannerHealth, string> = {
 };
 
 function daemonDot(els: BannerElements, health: BannerHealth): RenderElement {
-  if (els.Client) {
-    // The engine reads `module` off this source as a literal, relative to the bundled hooks module.
-    return els.Client({ key: "daemon-dot", module: "./daemon-dot.js", props: { health } });
-  }
   return els.Text({ color: HEALTH_COLOR[health], children: STILL_DOT[health] });
 }
 
 function totalsCells(els: BannerElements, totals: Totals): RenderElement[] {
   const parts: RenderElement[] = [];
-  if (totals.allClear) parts.push(els.Text({ dimColor: true, children: "all clear" }));
   for (const s of totals.stats) {
     if (parts.length > 0) parts.push(els.Text({ dimColor: true, children: totals.compact ? TOTALS_SEPARATOR.compact : TOTALS_SEPARATOR.full }));
     parts.push(
@@ -315,7 +308,6 @@ function daemonRow(model: BannerModel, els: BannerElements): RenderElement[] {
   const { before, url, isLink, after } = model.daemon;
   const address = isLink && els.Link ? els.Link({ href: url, label: url }) : els.Text({ dimColor: true, children: url });
   const parts: RenderElement[] = [
-    els.Text({ bold: true, color: model.healthColor, children: model.healthWord.padEnd(WORD_WIDTH) }),
     els.Box({
       key: "daemon-line",
       flexDirection: "row",

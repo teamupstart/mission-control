@@ -80,6 +80,19 @@ async function seat($: EngineInterface, following: boolean): Promise<void> {
   if (!opened.isPlaced) $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
 }
 
+/** Gives the keyboard to the docked pane, which a pane open already is not retitled or moved by. Following keeps its full seat. */
+export async function focusInbox($: EngineInterface): Promise<void> {
+  const following = controller?.following() ?? false;
+  const opened = await $.ui.open({
+    id: INBOX_PANE_ID,
+    title: PANE_TITLE,
+    columns: DOCK_COLUMNS,
+    focus: true,
+    ...(following ? { placement: "full" as const, closeOnEscape: true as const } : {}),
+  });
+  if (!opened.isPlaced) $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
+}
+
 function logFailure($: EngineInterface, what: string): (error: unknown) => void {
   return (error) => $.ui.log(`mission-controller inbox: ${what} failed: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" });
 }

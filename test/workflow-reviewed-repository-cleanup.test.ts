@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout } from "node:timers/promises";
+import { setImmediate, setTimeout } from "node:timers/promises";
+import { inflateSync } from "node:zlib";
 import { deferred } from "./helpers/deferred.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -47,6 +48,38 @@ test("the registered workflow reset releases its final snapshot and byte charge 
   await until(() => !existsSync(path) && service.status().bytes === baseline);
   assert.equal(service.artifacts().some(row => row.digest === snapshot.digest), false);
   assert.equal(readFileSync(join(source.repo, "submitted.txt"), "utf8"), "submitted\n");
+});
+
+test("the registered workflow reset keeps the digest readable and charged until its last reader lease settles", async t => {
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const store = seed("reset-reader", source.repo);
+  const service = WorkflowRepositoryArtifactService.forRoot(store);
+  const registry = new Registry();
+  new WorkflowManager(registry, store);
+  const baseline = service.status().bytes;
+  const submission = "submission-reset-reader";
+  await capture(store, submission, source);
+  const snapshot = service.activeSnapshot(submission)!;
+  const request = { ...snapshot, attemptId: "reset-reader", workloadId: "reset-reader" };
+  service.setActiveRequestLookup(() => request);
+  const lease = await service.materialize(request, t.signal);
+  try {
+    assert.equal(registry.workflowResetBlocker("note-reset-reader"), null);
+    registry.clearWorkflowState("note-reset-reader");
+    await setImmediate(); // Let reset's scheduled cleanup observe the live reader.
+    assert.equal(store.getRun("run-reset-reader"), null);
+    assert.equal(store.hasActiveRepositoryClaim(submission), false);
+    const oid = execFileSync("git", ["-C", source.repo, "rev-parse", "HEAD:submitted.txt"], { encoding: "utf8" }).trim();
+    const blob = readFileSync(join(home, "workflow-repositories", "digests", snapshot.digest, oid));
+    assert.equal(blob.toString(), "blob 10\0submitted\n");
+    assert.deepEqual(inflateSync(readFileSync(join(lease.objectDirectory, "objects", oid.slice(0, 2), oid.slice(2)))), blob);
+    assert.equal(service.status().bytes, baseline + snapshot.artifact.byteCount);
+  } finally {
+    await lease.release();
+    service.setActiveRequestLookup(undefined);
+  }
+  await until(() => !existsSync(join(home, "workflow-repositories", "digests", snapshot.digest)) && service.status().bytes === baseline);
 });
 
 test("Inspector pass promptly releases this run, and re-run and rebind readers see their current checkout", async t => {

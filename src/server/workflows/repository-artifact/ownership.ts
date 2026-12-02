@@ -69,7 +69,7 @@ const removal = z.object({
   byte_count: z.int().nonnegative(),
   rollback_nonce: z.uuid().nullable(),
   rollback_entry: z.enum(["previous", "artifact"]),
-  rollback_phase: z.enum(["reserved", "ready", "synced"]),
+  rollback_phase: z.enum(["reserved", "ready", "synced", "adopted"]),
 });
 export type DigestRemoval = z.infer<typeof removal>;
 type DirectoryIdentity = { dev: bigint; ino: bigint };
@@ -243,7 +243,11 @@ export class RepositoryOwnership {
         db.prepare(`INSERT INTO workflow_repository_digest_removals(id,digest,device,inode,byte_count,superseded,cleanup_error,cleanup_attempted_at)
           SELECT ?,a.digest,m.published_device,m.published_inode,json_extract(a.metadata_json,'$.byteCount'),1,'deletion_failed',?
           FROM workflow_repository_artifacts a LEFT JOIN workflow_repository_manifest_objects m ON m.digest=a.digest
-          WHERE a.digest=? AND (
+          WHERE a.digest=? AND NOT EXISTS (
+            SELECT 1 FROM workflow_repository_digest_removals abandoned
+            WHERE abandoned.digest=a.digest AND abandoned.device=m.published_device AND abandoned.inode=m.published_inode
+              AND abandoned.rollback_entry='artifact' AND abandoned.rollback_phase='reserved' AND abandoned.rollback_nonce IS NOT NULL
+          ) AND (
             (m.published_inode IS NULL AND ?) OR
             (m.published_inode IS NOT NULL AND (m.published_device IS NOT ? OR m.published_inode IS NOT ?)
               AND (m.published_device IS NOT ? OR m.published_inode IS NOT ?)))`)
@@ -251,7 +255,20 @@ export class RepositoryOwnership {
             String(published.dev), String(published.ino), prior.rollback?.dev.toString() ?? null, prior.rollback?.ino.toString() ?? null);
       }
       this.recordManifestObjects(digest, manifest, published);
+      this.adoptAbandonedPublication(digest, published);
     });
+  }
+  /** Transfer a reservation to the verified publication in the claim transaction.
+   * Keep the allocation marker so its pending slot is still protected on replay. */
+  adoptAbandonedPublication(digest: string, published: DirectoryIdentity) {
+    return this.store.transact(db => db.prepare(`UPDATE workflow_repository_digest_removals
+      SET rollback_phase='adopted', byte_count=0, cleanup_error=NULL, cleanup_attempted_at=NULL
+      WHERE digest=? AND device=? AND inode=? AND rollback_entry='artifact' AND rollback_nonce IS NOT NULL
+        AND rollback_phase='reserved' AND transit_guard IS NULL AND directory_removed=0 AND EXISTS (
+          SELECT 1 FROM workflow_repository_manifest_objects m JOIN workflow_repository_artifacts a ON a.digest=m.digest
+          WHERE m.digest=workflow_repository_digest_removals.digest AND m.published_device=workflow_repository_digest_removals.device
+            AND m.published_inode=workflow_repository_digest_removals.inode)`)
+      .run(digest, String(published.dev), String(published.ino)).changes > 0);
   }
   private recordManifestObjects(digest: string, manifest: Manifest, published?: DirectoryIdentity) {
     const hashes = manifest.objects.map(o => [o.id, o.sha256]);
@@ -367,8 +384,10 @@ export class RepositoryOwnership {
   finishRemoval(ticket: DigestRemoval) {
     return this.store.transact(db => {
       const row = db.prepare(`DELETE FROM workflow_repository_digest_removals
-        WHERE id=? AND transit_guard IS NULL AND directory_removed=1
-          AND (rollback_nonce IS NULL OR rollback_phase='synced') RETURNING superseded`).get(ticket.id);
+        WHERE id=? AND transit_guard IS NULL AND (
+          (directory_removed=1 AND (rollback_nonce IS NULL OR rollback_phase='synced'))
+          OR (rollback_entry='artifact' AND rollback_phase='adopted' AND byte_count=0)
+        ) RETURNING superseded`).get(ticket.id);
       if (!row) return false;
       if (row.superseded) this.forgetUnusedManifest(ticket.digest);
       else if (!this.cleanup(ticket.digest)) unavailable();
@@ -443,7 +462,7 @@ export class RepositoryOwnership {
         .prepare(
           `SELECT
       (SELECT count(*) FROM workflow_repository_snapshot_claims WHERE state='active') AS active,
-      count(*) FILTER(WHERE state='cleanup_pending') + (SELECT count(*) FROM workflow_repository_digest_removals WHERE superseded=1) AS cleanup,
+      count(*) FILTER(WHERE state='cleanup_pending') + (SELECT count(*) FROM workflow_repository_digest_removals WHERE superseded=1 AND rollback_phase!='adopted') AS cleanup,
       coalesce(sum(json_extract(metadata_json,'$.byteCount')),0) +
       (SELECT coalesce(sum(byte_count),0) FROM workflow_repository_digest_removals WHERE superseded=1) AS bytes
       FROM workflow_repository_artifacts`,

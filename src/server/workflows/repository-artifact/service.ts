@@ -414,8 +414,13 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       const manifest = await verifyDirectory(source, digest, AbortSignal.timeout(600_000));
       const files = await this.inspectRemovalFiles(source, digest, identity, manifest);
       if (files.length !== manifest.objects.length + 1) unavailable();
-      ticket = this.storage.reservePublished(pending, files.reduce((sum, file) => sum + file.bytes, 0),
-        () => this.ownership.reserveRollback(id, owner.nonce, digest, identity, files, "artifact"));
+      ticket = this.ownership.reserveRollback(id, owner.nonce, digest, identity, files, "artifact");
+    } else if (published) {
+      // An earlier daemon may have committed a claim before it transferred this
+      // reservation. Match the publication record to the directory still on disk.
+      const current = lstatSync(published, { bigint: true, throwIfNoEntry: false });
+      if (current?.isDirectory() && current.dev.toString() === ticket.device && current.ino.toString() === ticket.inode
+        && this.ownership.adoptAbandonedPublication(digest, current)) return this.ownership.removalById(id) ?? unavailable();
     }
     const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
     const allocation = openSync(pending, flags);
@@ -426,8 +431,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         const parent = openSync(root ?? unavailable(), flags);
         try {
           const source = DetachedDigestDirectory.open(parent, digest, ticket) ?? unavailable();
-          try { recovered = source.moveTo(allocation, "artifact"); }
-          finally { source.close(); }
+          try {
+            recovered = this.storage.reservePublished(pending, ticket.byte_count, () => source.moveTo(allocation, "artifact"));
+          } finally { source.close(); }
         } finally { closeSync(parent); }
       }
       try {

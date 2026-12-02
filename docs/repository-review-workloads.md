@@ -122,8 +122,9 @@ charge, including across restart.
 If publication stopped before the first claim committed, recovery records the
 published directory and its verified files before moving it into a vacant pending
 slot. The same identity checks protect those files through disposal. Recovery
-accounts for surviving candidates and leases before making that move. If the digest does not fit, it stays published
-until cleanup frees enough space for the move.
+records the full byte charge even when the temporary allowance defers that move.
+If another claim adopts the same published directory, its verified device and inode
+transfer the charge to that claim. A distinct copy keeps a separate charge.
 After restart, capture and materialization wait for reconciliation. It measures the
 payload left in each owned candidate or lease that cleanup could not remove. If it
 cannot measure that payload, new writes wait for a successful measurement or cleanup.

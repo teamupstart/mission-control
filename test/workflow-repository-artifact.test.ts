@@ -879,7 +879,7 @@ test("repair fills missing files from the sealed candidate within the temporary 
   await f.service.reconcile();
 });
 
-test("restart reserves published rollback bytes and retries the next digest after pending cleanup", async (t) => {
+test("restart charges both abandoned publications while pending capacity defers the second move", async (t) => {
   const f = fixture(t, "sha1", new RepositoryArtifactStorage(100_000, 100_000));
   const output = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     import { writeFileSync } from "node:fs";
@@ -903,7 +903,8 @@ test("restart reserves published rollback bytes and retries the next digest afte
     const payload = join(pending, "artifact"), published = join(root, "digests", candidate.digest);
     writeFileSync(join(pending, "promotion"), candidate.digest);
     renameSync(payload, published);
-    return { payload, published };
+    const bytes = readdirSync(published).reduce((sum, name) => sum + lstatSync(join(published, name)).size, 0);
+    return { payload, published, digest: candidate.digest, bytes };
   });
   const restore = interceptRemovalIO(t, {
     async unlinkEntryAt() { throw Object.assign(new Error("busy"), { code: "EBUSY" }); },
@@ -911,7 +912,9 @@ test("restart reserves published rollback bytes and retries the next digest afte
   try {
     for (let i = 0; i < 2; i++) {
       await f.service.reconcile();
-      assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM workflow_repository_digest_removals WHERE rollback_entry='artifact'").get()?.n, 1);
+      const charges = f.db.prepare("SELECT digest,byte_count FROM workflow_repository_digest_removals WHERE rollback_entry='artifact'").all();
+      assert.deepEqual(new Map(charges.map(row => [row.digest, row.byte_count])), new Map(paths.map(p => [p.digest, p.bytes])));
+      assert.equal(f.service.status().bytes, paths.reduce((sum, p) => sum + p.bytes, 0));
       assert.equal(paths.filter(p => existsSync(p.published)).length, 1);
     }
     await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
@@ -920,6 +923,8 @@ test("restart reserves published rollback bytes and retries the next digest afte
   await f.service.reconcile();
   assert.equal((await f.service.reconcile()).orphans, 0);
   assert.ok(paths.every(p => !existsSync(p.payload) && !existsSync(p.published)));
+  assert.equal(f.service.status().bytes, 0);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
   await f.service.discard(await f.prepare());
 });
 
@@ -4538,6 +4543,89 @@ for (const boundary of ["published directory", "published leaf", "pending slot"]
     assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
     assert.equal(f.service.status().bytes, 0);
     assert.equal(readFileSync(boundary === "published leaf" ? saved : join(saved, "manifest.json"), "utf8"), "unrelated evidence");
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  });
+}
+
+for (const [title, replacement, legacyHolder] of [
+  ["adopting an abandoned published inode transfers its charge to the new holder", false, false],
+  ["adopting a distinct verified copy retains both generation charges", true, false],
+  ["adopting a distinct copy of a legacy double-charged publication preserves exactly two charges", true, true],
+] as const) {
+  test(title, async t => {
+    const f = fixture(t);
+    f.write("file", "submitted");
+    const candidate = interruptedCapture(f);
+    const pending = join(realpathSync(f.root), "pending", candidate.id);
+    const payload = join(pending, "artifact");
+    const digests = join(f.root, "digests");
+    mkdirSync(digests);
+    const published = join(digests, candidate.digest);
+    writeFileSync(join(pending, "promotion"), candidate.digest);
+    renameSync(payload, published);
+    const io = nativePlanFiles();
+    const restore = interceptRemovalIO(t, { renamePlanEntry(...args) {
+      if (args[1] === candidate.digest && args[2] === "artifact") {
+        mkdirSync(payload);
+        writeFileSync(join(payload, "foreign"), "keep");
+      }
+      return io.renamePlanEntry(...args);
+    } });
+    await f.service.reconcile();
+    restore();
+    const charge = f.service.status().bytes;
+    assert.ok(charge > 0);
+    let previousHolder;
+    if (legacyHolder) {
+      previousHolder = await f.service.promote(await f.prepare(), f.submission());
+      f.activate(previousHolder);
+      f.db.prepare("UPDATE workflow_repository_digest_removals SET rollback_phase='reserved', byte_count=? WHERE id=?")
+        .run(charge, candidate.id);
+    }
+    const original = join(f.root, "displaced");
+    if (replacement) {
+      renameSync(published, original);
+      cpSync(original, published, { recursive: true });
+    }
+    const holder = await f.service.promote(await f.prepare(), f.submission());
+    f.activate(holder);
+    assert.equal(holder.digest, candidate.digest);
+    assert.equal(f.service.status().bytes, replacement ? 2 * charge : charge);
+    if (previousHolder) {
+      assert.ok(await f.service.verify(previousHolder, signal));
+      await f.service.release(previousHolder.submissionId);
+    }
+    assert.equal(readFileSync(join(payload, "foreign"), "utf8"), "keep");
+    assert.ok(await f.service.verify(holder, signal));
+    if (!replacement) {
+      // Reopen the state left by earlier writers that committed the holder
+      // without transferring its abandoned reservation.
+      f.db.prepare("UPDATE workflow_repository_digest_removals SET rollback_phase='reserved', byte_count=? WHERE id=?")
+        .run(charge, candidate.id);
+      assert.equal(f.service.status().bytes, 2 * charge);
+      execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+        import assert from "node:assert/strict";
+        import { WorkflowStore } from "./src/server/workflows/store.ts";
+        import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+        const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), process.argv[1]);
+        await service.reconcile();
+        assert.equal(service.status().bytes, Number(process.argv[2]));
+      `, f.root, String(charge)]);
+    }
+    await f.service.reconcile();
+    assert.equal(f.service.status().bytes, replacement ? 2 * charge : charge);
+    assert.equal(readFileSync(join(payload, "foreign"), "utf8"), "keep");
+    const saved = join(f.root, "protected-evidence");
+    renameSync(payload, saved);
+    if (replacement) renameSync(original, payload);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.ok(!existsSync(pending));
+    assert.ok(await f.service.verify(holder, signal));
+    assert.equal(f.service.status().bytes, charge);
+    await f.service.release(holder.submissionId);
+    await t.waitFor(() => assert.equal(f.service.status().bytes, 0));
+    assert.ok(!existsSync(published));
+    assert.equal(readFileSync(join(saved, "foreign"), "utf8"), "keep");
     assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
   });
 }

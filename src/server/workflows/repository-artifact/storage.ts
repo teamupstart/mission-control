@@ -51,14 +51,14 @@ export class RepositoryArtifactStorage {
 
   /** An in-process candidate may still carry its original charge. A recovered
    * empty candidate needs a new reservation before the published bytes return. */
-  reservePublished<T>(pending: string, bytes: number, reserve: () => T): T {
+  reservePublished<T>(pending: string, bytes: number, move: () => T): T {
     const account = this.accounts.get(pending) ?? { required: 0, total: 0, displaced: 0 };
     const extra = Math.max(0, bytes - (account.total - account.displaced));
     if (extra) this.checkTemporary(extra);
     this.temporaryBytes += extra;
     account.total += extra;
     this.accounts.set(pending, account);
-    try { return reserve(); }
+    try { return move(); }
     catch (error) {
       this.temporaryBytes -= extra;
       account.total -= extra;
@@ -78,9 +78,13 @@ export class RepositoryArtifactStorage {
 
   async restoreAbandoned(path: string, kind: "pending" | "leases", rollback?: DigestRemoval | null) {
     const reserved = this.reserveUnmeasured(path);
-    const pendingBytes = async (entry: "previous" | "artifact") => Math.max(
-      rollback?.rollback_entry === entry ? rollback.byte_count : 0, await payloadBytes(join(path, entry), 1),
-    );
+    // A reserved first publication may still be in the digest namespace. Its
+    // durable charge is independent of the temporary allowance for the move.
+    const pendingBytes = async (entry: "previous" | "artifact") => {
+      const measured = await payloadBytes(join(path, entry), 1);
+      if (rollback?.rollback_entry !== entry || (entry === "artifact" && rollback.rollback_phase === "reserved")) return measured;
+      return Math.max(rollback.byte_count, measured);
+    };
     const displaced = kind === "pending" ? await pendingBytes("previous") : 0;
     const total = kind === "pending" ? displaced + await pendingBytes("artifact")
       : await payloadBytes(join(path, "objects"), 2) + await payloadBytes(join(path, "shallow"), 0);

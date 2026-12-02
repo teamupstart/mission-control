@@ -47,6 +47,7 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchReviewerSchema", reviewer, { ...reviewer, state: "done" }],
   ["HomeDispatchSubagentCountsSchema", { running: 0, finished: 0 }, { running: 1 }],
   ["HomeDispatchInboxItemSchema", item, { ...item, state: "asleep" }],
+  ["HomeDispatchForemanSchema", { enabled: true, running: false }, { enabled: true }],
   ["HomeDispatchInboxSchema", { items: [item], needsYou: [], counts, slots: { used: 0, ceiling: 2 }, dashboardOnly: 0 }, { items: [] }],
   ["HomeDispatchGlobalSchema", { running: 3, waiting: 1, blocked: 0, queued: 0, ready: 0, slots: { used: 4, ceiling: 20 } }, { running: 3 }],
   ["HomeDispatchInboxQuerySchema", { repo: "*", session: "s1" }, { repo: 1 }],

@@ -220,6 +220,14 @@ export const HomeDispatchInboxItemSchema = z.object({
 });
 export type HomeDispatchInboxItem = z.infer<typeof HomeDispatchInboxItemSchema>;
 
+/**
+ * Foreman, the daemon's autopilot worker: switched on (`enabled`), and led by a live worker now
+ * (`running`). Enabled but not running is the case worth seeing: autopilot is meant to be on and
+ * nothing is doing it.
+ */
+export const HomeDispatchForemanSchema = z.object({ enabled: z.boolean(), running: z.boolean() });
+export type HomeDispatchForeman = z.infer<typeof HomeDispatchForemanSchema>;
+
 export const HomeDispatchInboxSchema = z.object({
   items: z.array(HomeDispatchInboxItemSchema),
   needsYou: z.array(Text),
@@ -229,6 +237,8 @@ export const HomeDispatchInboxSchema = z.object({
   global: HomeDispatchGlobalSchema.optional(),
   /** The person's own settings the mod follows, sent with the inbox it already polls. Optional so an older daemon's answer still parses. */
   prefs: z.object({ idleBandHidden: z.boolean() }).optional(),
+  /** Foreman's presence, sent with the inbox the mod already polls. Optional so an older daemon's answer still parses. */
+  foreman: HomeDispatchForemanSchema.optional(),
 });
 export type HomeDispatchInbox = z.infer<typeof HomeDispatchInboxSchema>;
 

@@ -18,7 +18,7 @@ import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
 import type { ReviewItem, Session, Task } from "@shared/types.ts";
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import { getForemanConfig } from "../foreman/config.ts";
+import { foremanPresence, getForemanConfig } from "../foreman/config.ts";
 import { getUiConfig } from "../ui-config.ts";
 import { activeAgentCount } from "../foreman/backlog-machine.ts";
 import { pendingFor, reviewBelongsTo, taskOwningSession } from "./approval.ts";
@@ -485,5 +485,5 @@ export const inboxHandler: HomeDispatchHandler = (deps): Handler => async (c) =>
   const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
   if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
   const inbox = buildInbox(deps, outcome.resolved);
-  return c.json({ ...inbox, global: globalOf(inbox), prefs: { idleBandHidden: getUiConfig().idleBandHidden } });
+  return c.json({ ...inbox, global: globalOf(inbox), prefs: { idleBandHidden: getUiConfig().idleBandHidden }, foreman: foremanPresence() });
 };

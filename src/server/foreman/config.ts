@@ -316,6 +316,15 @@ function leaderAlive(now: number): boolean {
 }
 
 /**
+ * Whether Foreman is switched on and whether a worker leads it now: the two facts a glance needs,
+ * without the notes, planner and model resolution the rest of `foremanStatus` reads. The home
+ * dispatch inbox carries it, and every Claude Code session polls that every few seconds.
+ */
+export function foremanPresence(now = Date.now()): { enabled: boolean; running: boolean } {
+  return { enabled: getForemanConfig().enabled, running: leaderAlive(now) };
+}
+
+/**
  * Accept a health projection only from the live leader. A standby may run the same code,
  * but it owns no scheduler state and must never overwrite what the active worker reports.
  */

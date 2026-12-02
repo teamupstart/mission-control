@@ -27,6 +27,7 @@ import {
 import { saveSourceSync } from "./task-sources/sync-store.ts";
 import { blockerDependencies } from "./task-sources/relations.ts";
 import { inTransaction } from "./db.ts";
+import { TaskKillReceipts } from "./task-kill-receipts.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import { terminalHomeNames, terminalResourceIds } from "@shared/pane.ts";
 import { observeTaskCreated } from "./telemetry/experience.ts";
@@ -124,6 +125,7 @@ import {
   type RecordedPullRequestLookup,
 } from "./worktrees/orphaned-task-checkout.ts";
 import type { CheckoutPreservation } from "./archives/manager.ts";
+import { exactTaskSlots, killedTaskAttempt, taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { WorktreeManager } from "./worktrees/manager.ts";
 import { LegacyTreehouseService } from "./worktrees/legacy-treehouse.ts";
 import {
@@ -145,12 +147,15 @@ import {
   completeTaskWithSessionClosure,
   getTask as getDurableTask,
   getTaskSessionClosure,
+  getTaskWorktreeRetention,
+  taskOwesWorktreeReturn,
   holdTaskWorktreeRetention,
   listTaskSessionClosures,
   openDb,
   pendingTerminalSubmissions,
   recordTaskSessionClosureAttempt,
   settleTaskWithRetentionAdoption,
+  applyTaskSettlementInTransaction,
   taskSessionClosureForSession,
   historicalTaskWorkEpisodeBindingsForTask,
   primaryRepoPrForTask,
@@ -181,7 +186,7 @@ import {
   type ReadReturnActivity,
   type ReturnBlockerOptions,
 } from "./git/worktree-return-safety.ts";
-import { collectNativeLocalWork, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
+import { collectNativeLocalWork, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled, terminalQuarantineCleanupEnabled } from "./worktrees/native-lease-return.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
 import {
@@ -1493,6 +1498,7 @@ export class TaskManager {
         // `agentWentAway` keeps its own `mergedPrFor` check as the belt for any caller
         // that does not.
         this.reconcileMergedTasks();
+        this.taskKills.departed(e.id);
         this.reconcileTasksBoundTo(e.id);
         // Recheck promptly after registry removal. Forced retirement still owes runtime
         // cleanup until discovery or the SDK supervisor confirms that it stopped.
@@ -1516,6 +1522,7 @@ export class TaskManager {
       // The other end of a merged task's life, for an agent that is still here. See
       // `settleIfEpisodeFinished`.
       if (e.type === "session_upsert") {
+        this.taskKills.sessionChanged(e.session);
         const sessionPaths = this.sessionCheckoutPaths(e.session);
         if (e.session.runtime === "sdk") sessionPaths.push(...(getSdkSession(e.session.id)?.extraDirs ?? []));
         const episodeTask = taskWorkEpisodeForSession(e.session.id)?.taskId;
@@ -1544,6 +1551,8 @@ export class TaskManager {
     // it never had resources of ours - was skipped by it on every restart, forever.
     this.subscriptions.push(registry.onSessionsObserved(() => {
       this.completedInitialSessionSweep = true;
+      this.taskKills.recoverAfterDiscovery((sessionId, taskId) =>
+        !registry.getSession(sessionId) && this.supervisor?.taskLiveness(taskId) !== true);
       for (const session of this.registry.sessionList()) this.settleIfEpisodeFinished(session);
       this.reconcileMergedTasks();
       this.reconcileTasksWithNoLiveSession(sessionlessAtStartup);
@@ -7080,10 +7089,73 @@ export class TaskManager {
       (task.homeName !== null && terminalHomeNames(session).has(task.homeName));
   }
 
+  readonly taskKills = new TaskKillReceipts(() => this.registry.emitWorktreesChanged());
+
+  /** Scan slot history too: a released task can already have left the board. */
+  async destroyTerminalQuarantines(): Promise<void> {
+    if (!terminalQuarantineCleanupEnabled()) return;
+    for (const slot of this.worktrees.store.slots()) {
+      if (slot.state !== "quarantined") continue;
+      const active = slot.activeLeaseId !== null;
+      const leaseId = active ? slot.activeLeaseId : slot.lastReleasedLeaseId;
+      const kind = active ? slot.activeOwnerKind : slot.lastReleasedOwnerKind;
+      const key = active ? slot.activeOwnerKey : slot.lastReleasedOwnerKey;
+      const owner = key && taskOwner(key);
+      if (kind !== "task" || !leaseId || !key || !owner || key !== taskOwnerKey(owner.taskId, owner.position)) continue;
+      const original = getDurableTask(owner.taskId);
+      if (!original) continue;
+      const settled = (task: Task) => (task.status === "done" && task.completedAt !== null) ||
+        ((task.status === "failed" || task.status === "cancelled") && task.sessionId === null &&
+          this.worktrees.store.slot(slot.id)?.killedTaskAttempt ===
+          killedTaskAttempt(task.id, task.dispatchedAt, leaseId));
+      if (!settled(original)) continue;
+      const generation = taskResourceGeneration(original);
+      const current = () => {
+        const task = getDurableTask(owner.taskId);
+        if (!terminalQuarantineCleanupEnabled() || !task || !settled(task) || taskOwesWorktreeReturn(task) ||
+            task.status !== original.status || task.completedAt !== original.completedAt ||
+            taskResourceGeneration(task) !== generation) return false;
+        const db = openDb();
+        const [match] = exactTaskSlots(db, task, slot.id);
+        if (!match || match.leaseId !== leaseId || match.position !== owner.position || match.path !== slot.path) return false;
+        const ledger = getTaskWorktreeRetention(task.id);
+        if (ledger && (ledger.generation !== generation || ledger.cleanupState !== "observing" || ledger.claimToken)) return false;
+        const episode = taskWorkEpisodeForTask(task.id);
+        if (db.prepare(`SELECT 1 FROM workflow_runs r JOIN workflow_bindings b ON b.id = r.binding_id
+            WHERE (b.session_id IN (?, ?) OR b.session_cwd = ? OR b.note_key = ?)
+              AND r.status NOT IN ('completed','failed','cancelled') LIMIT 1`)
+          .get(task.sessionId, episode?.sessionId ?? null, slot.path, episode?.agentSessionId ?? null)) return false;
+        return !this.backgroundWorktreeUseBlocker(task, [canonicalWorktreePath(slot.path)]);
+      };
+      await this.withCleanupReservation(owner.taskId, undefined, async () => {
+        using reservation = reserveWorktreeCleanup([slot.path]);
+        if (!reservation || !current() || await this.backgroundWorktreeOccupancyBlocker(original, slot.path)) return;
+        if (!(await this.settleArchivesBeforeTeardown(owner.taskId)).ok || !current()) return;
+        // Commit the task's handoff with the prune intent. After a crash, reconciliation
+        // can finish the removal without leaving a task pointing at a vanished checkout.
+        await this.worktrees.removeTerminalTaskSlot({
+          slotId: slot.id, expectedVersion: slot.version, leaseId, ownerKey: key,
+          handoff: {
+            current,
+            releaseInTransaction: (db) => {
+              const task = getDurableTask(owner.taskId)!;
+              if (!taskRepoRefs(task).some(ref => ref.worktreeLeaseId === leaseId && ref.worktreePath === slot.path)) return;
+              const now = Date.now();
+              const settled = { ...task, ...releasedTaskResources(task, [slot.path]), updatedAt: now };
+              const result = applyTaskSettlementInTransaction(db, { settled, expectedStatus: original.status,
+                expectedGeneration: generation, now });
+              if (!result.applied) throw new Error("terminal task changed before prune intent");
+              return () => this.registry.publishPersistedTask(settled, result.displaced);
+            },
+          },
+        });
+      });
+    }
+  }
+
   /** Account for all tracked users and durable reservations before observing a departure. */
-  backgroundWorktreeUseBlocker(task: Task): string | null {
+  backgroundWorktreeUseBlocker(task: Task, paths = this.cleanupPaths(task)): string | null {
     if (!this.registry.sessionsObserved()) return "session discovery has not completed";
-    const paths = this.cleanupPaths(task);
     if (getTaskSessionClosure(task.id)) return "task session closure is still pending";
     if (task.sessionId && this.supervisor?.handleFor(task.sessionId)) return "task session runtime is still present";
     if (task.hibernation || this.completing.has(task.id) || this.pipelineRecoveries.has(task.id) ||
@@ -7339,7 +7411,7 @@ export class TaskManager {
       if (orphaned !== undefined) return orphaned;
     } else if (ref.provider === "mission") {
       if (!ref.worktreeLeaseId || this.worktrees?.lookupLease({
-        leaseId: ref.worktreeLeaseId, path, owner: { kind: "task", key: `${task.id}:${ref.position}` },
+        leaseId: ref.worktreeLeaseId, path, owner: { kind: "task", key: taskOwnerKey(task.id, ref.position) },
       }).state !== "active") return "native task lease could not be verified";
     } else if (ref.provider === "treehouse") {
       const identity = await this.legacyWorktrees.ownership({

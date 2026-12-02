@@ -11,6 +11,7 @@ import { delimiter, join } from "node:path";
 import test from "node:test";
 
 import {
+  prepareRun,
   refreshProcessPathFromLoginShell,
   resolveBinPath,
   run,
@@ -154,6 +155,23 @@ test("run resolves and launches a bare command from the explicit child PATH", as
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a prepared command uses the ordinary resolution path and reports its child before start yields", async () => {
+  const bin = process.execPath;
+  const args = ["-p", "process.execPath"];
+  let pid: number | undefined;
+  const start = await prepareRun(bin, args, { onSpawn: child => { pid = child; } });
+  assert.ok(start);
+  assert.equal(pid, undefined);
+  const pending = start();
+  assert.ok(pid, "spawn happened in the caller's turn");
+  const prepared = await pending;
+  const ordinary = await run(bin, args);
+  assert.equal(prepared.childPid, pid);
+  assert.equal(prepared.code, 0);
+  assert.equal(ordinary.code, 0);
+  assert.equal(prepared.stdout, ordinary.stdout);
 });
 
 test("relative command paths resolve absolutely and execute from the requested cwd", async () => {

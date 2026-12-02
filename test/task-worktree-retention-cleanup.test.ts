@@ -21,6 +21,8 @@ const {
   recoverAbandonedTaskWorktreeCleanups,
   taskAutomaticCleanupSummaries,
   settleTaskWithRetentionAdoption,
+  applyTaskSettlementInTransaction,
+  openDb,
   listTasks,
   getTask,
 } = await import("../src/server/db.ts");
@@ -982,6 +984,33 @@ test("an ordinary row still treats a moved generation as a replacement", () => {
   assert.equal(external.outcome, "replaced");
   assert.equal(external.row?.lastChangedAt, NOW + DAY);
   assert.equal(external.row?.cleanupDueAt, NOW + DAY + RETENTION_WINDOW_MS);
+});
+
+test("a prune settlement and retention adoption roll back with their caller's transaction", () => {
+  const registry = new Registry();
+  const task = baseTask({ id: uid("prune-rollback"), status: "done", dispatchedAt: 1,
+    provider: "mission", worktreePath: "/pool/prune-rollback", worktreeLeaseId: "old-lease" });
+  registry.upsertTask(task);
+  const generation = taskResourceGeneration(task);
+  const ledger = recordTaskWorktreeObservation({ taskId: task.id, generation, fingerprint: "observed",
+    now: NOW, retentionMs: RETENTION_WINDOW_MS }).row;
+  assert.ok(ledger);
+  const input = { settled: { ...task, provider: null, worktreePath: null, worktreeLeaseId: null },
+    expectedStatus: task.status, expectedGeneration: generation, now: NOW + 1 };
+  const db = openDb();
+  assert.throws(() => applyTaskSettlementInTransaction(db, input), /requires the active daemon transaction/);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    assert.throws(() => settleTaskWithRetentionAdoption(input), /transaction/i);
+    const result = applyTaskSettlementInTransaction(db, input);
+    assert.ok(result.applied && result.adopted);
+    assert.equal(getTask(task.id)?.worktreeLeaseId, null);
+    assert.equal(getTaskWorktreeRetention(task.id)?.generation, taskResourceGeneration(input.settled));
+  } finally {
+    db.exec("ROLLBACK");
+  }
+  assert.equal(getTask(task.id)?.worktreeLeaseId, task.worktreeLeaseId);
+  assert.deepEqual(getTaskWorktreeRetention(task.id), ledger);
 });
 
 test("a settlement whose task moved under it writes neither half", () => {

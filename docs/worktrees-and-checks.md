@@ -1150,3 +1150,29 @@ a submit-again remedy. Missing/invalid YAML and exhausted allowance skip with
 warnings before any availability probe. Complete normalized findings have their own 4 MiB /
 1,000-finding bound within the shared 64 MiB run quota; raw stdout/stderr keep their independent
 2 MiB cap. A semantic overflow or unavailable findings artifact blocks even on exit zero.
+
+### Quarantined slots from terminal tasks
+
+The **Destroy quarantined terminal task slots** preview discards local work in a
+registered native slot once its exact task lease is quarantined and the completed
+or explicitly killed task has left. Kill requires both a successful stop acknowledgement
+and verified departure of the same session and task attempt. An acknowledgement survives
+a daemon restart. Kill records the leases present when the stop begins. A release
+during the stop remains eligible when its lease, owner, and dispatch still match.
+Each repository is checked independently, so a new owner of one slot keeps it
+while eligible sibling slots can be removed. If cleanup cannot read the leases, record the acknowledgement,
+or verify proof at departure, the stop and task settlement proceed. The slot stays
+quarantined while proof is missing.
+A restored session or a newer dispatch invalidates the acknowledgement.
+Cancellation alone and unexplained session exits hold the slot. A released slot
+requires the same dispatch at the original task claim, release, and terminal
+settlement, even when the task still names the lease. That release history can also identify a killed task's slot
+after the task clears its checkout reference. With the preview enabled, Complete
+warns about loss of local work even after that reference has cleared. Cleanup compares the physical Git
+registration with the identity recorded at lease grant. A replacement checkout
+at the same path stays in place. Older leases without that record stay quarantined.
+After the last Git preflight, the daemon rechecks checkout use before committing
+the handoff and starting removal.
+The next dispatch can provision fresh capacity. Session discovery, process occupancy, workflow
+ownership, task archives and cleanup reservations must all permit removal.
+Report-only mode holds the slot. This preview does not change retention deadlines.

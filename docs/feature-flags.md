@@ -253,6 +253,7 @@ authority require an operator. Each new feature flag declares its session policy
 | --- | --- | --- | --- |
 | `seven-day-worktree-cleanup` | preview | Seven-day task worktree retention. Off uses the configured window | [Worktrees and checks](worktrees-and-checks.md#task-worktree-retention) |
 | `orphaned-worktree-reclaim` | preview | Automatic retention of disposable task checkouts Git no longer recognizes, after archiving their local-only files, and of tasks whose terminal home is proved absent. Off holds both classes as before | [Worktrees and checks](worktrees-and-checks.md#orphaned-task-checkouts) |
+| `terminal-task-quarantine-cleanup` | preview | Discard quarantined native pool slots after verified task completion or Kill and checkout departure | [Worktrees and checks](worktrees-and-checks.md#quarantined-slots-from-terminal-tasks) |
 | `native-lease-auto-return` | preview | Return of a finished task's native pool slots before the retention window when clean and published, and after it with local files archived first. Off holds them for the window and refuses warm slots as before | [Worktrees and checks](worktrees-and-checks.md#pool-slots-of-finished-tasks) |
 | `background-reasoning-effort` | preview | Per-call effort settings for background jobs, Foreman and GitHub Inspector. Turning it off suspends the saved overrides for new calls | [Models](models.md#reasoning-effort-for-background-work) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |

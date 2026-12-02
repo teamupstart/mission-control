@@ -5,7 +5,7 @@ import { resetWorktreeToCommit } from "../git/ensemble-snapshot.ts";
 import { freshRemoteDefaultSha } from "../git/remote-default.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { isConductorScratchPath } from "../pipelines/conductor/scratch.ts";
-import { describeCommandFailure, run, type RunResult } from "../util/exec.ts";
+import { describeCommandFailure, prepareRun, run, type RunResult } from "../util/exec.ts";
 import {
   bothAttempts,
   OBSERVATION_RETRY_DELAY_MS,
@@ -54,6 +54,8 @@ export interface WorktreeInspection {
   detached: boolean;
 }
 
+export type PreparedWorktreeRemoval = () => Promise<GitResult<void>>;
+
 export interface WorktreeGit {
   list(identity: WorktreeRepositoryIdentity): Promise<GitResult<WorktreeRegistration[]>>;
   inspect(path: string): Promise<GitResult<WorktreeInspection>>;
@@ -62,6 +64,8 @@ export interface WorktreeGit {
   observedDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   fetchDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   mergedInto(path: string, targetSha: string, commitSha?: string): Promise<GitResult<boolean>>;
+  prepareTerminalRemoval(identity: WorktreeRepositoryIdentity, path: string, dirty: boolean,
+    registrationCurrent: () => boolean): Promise<GitResult<PreparedWorktreeRemoval>>;
   remove(identity: WorktreeRepositoryIdentity, path: string, force: boolean): Promise<GitResult<void>>;
 }
 
@@ -146,13 +150,19 @@ async function headFile(path: string): Promise<string | null> {
 /** Production Git operations for the native allocator. */
 export class NativeWorktreeGit implements WorktreeGit {
   private readonly execute: typeof run;
+  private readonly prepare?: typeof prepareRun;
   private readonly pause: (ms: number) => Promise<void>;
 
   /**
    * Every command is recorded while it runs, so occupancy never counts our own Git. `pause`
    * is the wait before an observation read's one retry, injected so a test need not wait.
    */
-  constructor(execute: typeof run = run, pause: (ms: number) => Promise<void> = pauseFor) {
+  constructor(executor: typeof run | { run: typeof run; prepare: typeof prepareRun } = { run, prepare: prepareRun },
+    pause: (ms: number) => Promise<void> = pauseFor) {
+    // A run-only adapter supports ordinary operations. Terminal removal requires an
+    // explicit prepare/start contract from the same executor.
+    const execute = typeof executor === "function" ? executor : executor.run;
+    this.prepare = typeof executor === "function" ? undefined : executor.prepare;
     this.execute = (bin, args, opts = {}) =>
       trackOwnWorktreeProcess((onSpawn) => execute(bin, args, { ...opts, onSpawn }));
     this.pause = pause;
@@ -521,6 +531,31 @@ export class NativeWorktreeGit implements WorktreeGit {
     return failure("git merge-base --is-ancestor", result);
   }
 
+  /** Complete every asynchronous Git preflight before the manager checks for users and
+   * commits the handoff. The returned operation starts one Git command without yielding. */
+  async prepareTerminalRemoval(identity: WorktreeRepositoryIdentity, path: string, dirty: boolean,
+    registrationCurrent: () => boolean): Promise<GitResult<PreparedWorktreeRemoval>> {
+    let force = dirty;
+    if (!dirty) {
+      const status = await this.status(path);
+      if (!status.ok) return status;
+      if (status.value.dirty) {
+        return { ok: false, reason: "checkout changed during removal preflight", outcomeUnknown: false };
+      }
+      // The terminal policy authorizes discarding these files. Remove scratch with the
+      // checkout in one command, so no asynchronous git clean separates the guards and removal.
+      force = status.value.scratch.length > 0;
+    }
+    if (!this.prepare) return { ok: false, reason: "Git executor cannot prepare removal", outcomeUnknown: false };
+    const start = await this.prepare("git", this.removeArgs(identity, path, force),
+      { timeoutMs: 60_000, env: isolatedGitEnvironment() });
+    if (!start) return { ok: false, reason: "git executable is unavailable", outcomeUnknown: false };
+    return { ok: true, value: async () => {
+      if (!registrationCurrent()) return { ok: false, reason: "checkout registration changed", outcomeUnknown: false };
+      return this.removalResult(await trackOwnWorktreeProcess(start));
+    } };
+  }
+
   async remove(
     identity: WorktreeRepositoryIdentity,
     path: string,
@@ -543,11 +578,14 @@ export class NativeWorktreeGit implements WorktreeGit {
         if (commandFailed(cleaned)) return failure("git clean scratch", cleaned);
       }
     }
-    // Keep Git's final dirty check: newly arrived work must still prevent safe removal.
-    const args = ["-C", identity.mainCheckoutRoot, "worktree", "remove"];
-    if (force) args.push("--force");
-    args.push(path);
-    const result = await this.execute("git", args, { timeoutMs: 60_000 });
+    return this.removalResult(await this.execute("git", this.removeArgs(identity, path, force), { timeoutMs: 60_000 }));
+  }
+
+  private removeArgs(identity: WorktreeRepositoryIdentity, path: string, force: boolean): string[] {
+    return ["-C", identity.mainCheckoutRoot, "worktree", "remove", ...(force ? ["--force"] : []), path];
+  }
+
+  private removalResult(result: RunResult): GitResult<void> {
     if (commandFailed(result)) return failure("git worktree remove", result);
     return { ok: true, value: undefined };
   }

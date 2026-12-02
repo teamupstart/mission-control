@@ -31,6 +31,10 @@ export function nativeLeaseAutoReturnMode(): NativeLeaseReturnMode {
   return featureEnabled(NATIVE_LEASE_AUTO_RETURN_FLAG_ID) ? "enforce" : "off";
 }
 
+export function terminalQuarantineCleanupEnabled(): boolean {
+  return !worktreeCleanupReportOnly() && featureEnabled("terminal-task-quarantine-cleanup");
+}
+
 /** Whether this build may return a finished task's pool slots early, or archive and return them late. */
 export function nativeLeaseAutoReturnEnabled(): boolean {
   return nativeLeaseAutoReturnMode() === "enforce";

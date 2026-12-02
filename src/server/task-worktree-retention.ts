@@ -4,7 +4,7 @@ import { SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID } from "@shared/feature-flag-registr
 import { featureEnabled } from "./feature-flags/index.ts";
 import { checkoutDiagnosticClass, orphanedWorktreeReclaimMode, worktreeCleanupReportOnly } from "./worktrees/orphaned-task-checkout.ts";
 import { getWorktreesConfig } from "./worktrees/config.ts";
-import { holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled, nativeLeaseAutoReturnMode } from "./worktrees/native-lease-return.ts";
+import { holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled, nativeLeaseAutoReturnMode, terminalQuarantineCleanupEnabled } from "./worktrees/native-lease-return.ts";
 import { RETENTION_DAY_MS, TASK_RETENTION_DEFAULT_DAYS, RETENTION_OBSERVE_INTERVAL_MS, worktreeRetentionCutoff } from "@shared/worktree-retention.ts";
 import {
   claimTaskWorktreeCleanup,
@@ -13,6 +13,7 @@ import {
   deleteTaskWorktreeRetention,
   getTask,
   getTaskWorktreeRetention,
+  taskOwesWorktreeReturn,
   holdTaskWorktreeRetention,
   listTaskWorktreeRetention,
   listOrphanedTaskWorktreeRetentionIds,
@@ -248,6 +249,7 @@ export const defaultRetentionCleanupDeps: Omit<RetentionCleanupDeps, "reclaim" |
  * by asking the class that owns the lifecycle to do it.
  */
 export interface RetentionObserverDeps {
+  destroyTerminalQuarantines?: () => Promise<void>;
   /** The in-memory task set. The registry's map, which startup reconciliation has filled. */
   listTasks: () => Task[];
   /** Authoritative re-read immediately before a write. SQLite, not the map. */
@@ -304,7 +306,7 @@ export function createDaemonRetentionObserver(
   registry: Pick<Registry, "listTasks" | "refreshTaskAutomaticCleanup">,
   tasks: Pick<TaskManager, "backgroundWorktreeUseBlocker" | "backgroundWorktreeOccupancyBlocker" |
     "backgroundWorktreeReportOnly" | "backgroundWorktreeActivity" | "enqueueRetentionCleanup" |
-    "backgroundNativeEarlyReturnBlocker">,
+    "backgroundNativeEarlyReturnBlocker"> & Partial<Pick<TaskManager, "destroyTerminalQuarantines">>,
   now = Date.now,
 ): TaskWorktreeRetentionObserver {
   const retentionMs = () => backgroundWorktreeCleanupMode() === "configured"
@@ -312,6 +314,7 @@ export function createDaemonRetentionObserver(
   const reportOnlyBlocker = (task: Task, path: string) => tasks.backgroundWorktreeReportOnly(task, path);
   return new TaskWorktreeRetentionObserver({
     ...defaultRetentionObserverDeps,
+    destroyTerminalQuarantines: tasks.destroyTerminalQuarantines?.bind(tasks),
     // Orphan-aware only while `orphaned-worktree-reclaim` is evaluated; otherwise exactly the
     // default Git probe. The same probe re-reads the checkouts inside TaskManager's guards.
     probe: (task) => tasks.backgroundWorktreeActivity(task),
@@ -422,10 +425,11 @@ export class TaskWorktreeRetentionObserver {
    * departure proof and the same guarded reclaim as the full one; it only runs sooner. Calls
    * inside the delay coalesce into one pass, which queues behind any pass already in flight.
    */
-  nudge(taskIds: Iterable<string>): void {
+  nudge(taskIds: Iterable<string>, scanQuarantines = false): void {
     if (!this.started || this.stopped) return;
     for (const id of taskIds) this.nudged.add(id);
-    if (this.nudged.size === 0 || this.cancelNudge) return;
+    this.scanQuarantines ||= scanQuarantines;
+    if ((!this.nudged.size && !this.scanQuarantines) || this.cancelNudge) return;
     this.cancelNudge = this.deps.schedule(() => {
       this.cancelNudge = null;
       this.serialized(() => this.runNudged())
@@ -433,12 +437,16 @@ export class TaskWorktreeRetentionObserver {
     }, RETENTION_NUDGE_DELAY_MS);
   }
 
-  /** Takes whatever was nudged by the time it actually runs, so queued nudges coalesce. */
+  private scanQuarantines = false;
+
   private async runNudged(): Promise<void> {
     const ids = new Set(this.nudged);
     this.nudged.clear();
-    if (this.stopped || ids.size === 0) return;
-    await this.runPass(ids);
+    const scan = this.scanQuarantines;
+    this.scanQuarantines = false;
+    if (this.stopped) return;
+    if (ids.size) await this.runPass(ids);
+    if (scan && !this.stopped) await this.deps.destroyTerminalQuarantines?.();
   }
 
   /**
@@ -503,6 +511,7 @@ export class TaskWorktreeRetentionObserver {
       worker,
     );
     await Promise.all(workers);
+    if (!only && !this.stopped) await this.deps.destroyTerminalQuarantines?.();
     return { observed: candidates.length, pruned, outcomes, cleanups };
   }
 
@@ -872,6 +881,17 @@ export function subscribeNativeLeaseReturns(
   // nudges; without this each observation could ask for the next.
   const seen = new Map<string, string>();
   return registry.subscribe((event) => {
+    if ((event.type === "feature_flags" || event.type === "worktrees_changed" || event.type === "session_remove" ||
+        event.type === "workflow_run_upsert" || (event.type === "task_upsert" &&
+        (event.task.status === "done" || event.task.status === "cancelled"))) &&
+        terminalQuarantineCleanupEnabled()) {
+      // Let retention adopt any outstanding completion before the slot scan. Released
+      // slots still need a scan even when there is no resource-holding task on the board.
+      const candidates = event.type === "task_upsert" ? [event.task] : registry.listTasks();
+      observer.nudge(candidates.filter((task) => task.status === "done" &&
+        taskRepoRefs(task).some((ref) => ref.provider === "mission") && taskOwesWorktreeReturn(task))
+        .map((task) => task.id), true);
+    }
     if (event.type === "task_upsert") {
       const task = event.task;
       if (!nativeOnly(task)) {

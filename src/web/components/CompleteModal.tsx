@@ -1,3 +1,4 @@
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { useState } from "react";
 import { taskHasWorktrees } from "@shared/task-repos.ts";
 import type { Session, Task } from "@shared/types.ts";
@@ -50,6 +51,7 @@ export function CompleteModal({
   onCompleted?: () => void;
   onClose: () => void;
 }): React.JSX.Element {
+  const quarantineCleanup = useFeatureFlag("terminal-task-quarantine-cleanup");
   const task = session.task;
   const taskDetails = tasks.find((candidate) => candidate.id === task?.id);
   const tourPreview = tourOutcome !== undefined;
@@ -234,9 +236,12 @@ export function CompleteModal({
             <>
               <p className="complete-task">
                 Marks <strong>{task.title}</strong> done, then closes this session.
+                {quarantineCleanup && " After verified departure, eligible quarantined pool slots and their local work are removed."}
                 {taskDetails && taskHasWorktrees(taskDetails) && (
                   <>
-                    {" "}Task-owned worktrees and their local changes stay in place. The retention
+                    {" "}{quarantineCleanup
+                      ? "Other task-owned worktrees follow retention."
+                      : "Task-owned worktrees and their local changes stay in place."} The retention
                     window starts when the last tracked session using the worktrees leaves.
                     Automatic cleanup requires clean worktrees with commits published to origin.
                   </>

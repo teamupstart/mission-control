@@ -61,7 +61,7 @@ mctl status --line   # Mission Control  3 running · 1 waiting · 4/20 slots
 
 The v2 mod (`src/modv2`) draws an inbox pane beside the chat. `/mission-control-inbox` shows or hides it, and `/mission-control on|off|reset` includes it with the banner. It starts hidden, because a pane nobody asked for takes columns from the chat. Its `inbox` setting opens it at start-up, and closing it yourself counts as hiding it. After a restart it always opens on the list.
 
-The pane has three tabs, in this order, on keys 1 to 3:
+The pane has four tabs, in this order, on keys 1 to 4:
 
 - **Running** lists the active sessions only: running work whose session Mission Control still holds. Each card shows four lines:
   1. The task name, truncated to fit.
@@ -75,6 +75,7 @@ The pane has three tabs, in this order, on keys 1 to 3:
   - ░ waiting
   - ▒ carried from an earlier round
   - ╳ failed
+- **Backlog** lists tasks that have not started, each as a card of three lines: the task name, the task type and agent (or model), and whether autopilot will start it. `autopilot on` tasks come first, in queue order, with their place as `autopilot on · #2`. `autopilot off` tasks follow, most recently changed first. A task you stopped on purpose also reads `autopilot off`, because it resumes only when you say so. A backlog task has no session yet, so its card cannot be followed; open Mission Control to change it.
 - **Needs you** shows how long each item has waited, what it waits on, and the question.
 - **Residents** shows each resident's loop state, model, context used and next wake.
 

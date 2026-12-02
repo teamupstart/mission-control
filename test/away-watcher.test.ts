@@ -9,6 +9,7 @@ import type { EnsembleSummary } from "../src/shared/ensemble.ts";
 import type { UnpushedCommits } from "../src/shared/unpushed.ts";
 import type { ReportItem } from "../src/shared/reports.ts";
 import { mkReport } from "./helpers/report-fixture.ts";
+import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // The away watcher's buffer lifecycle: when a window opens, what lands in it, and
@@ -23,6 +24,7 @@ process.env.MISSION_AWAY_POLL_MS = "5000";
 const { openDb } = await import("../src/server/db.ts");
 const { setAwayConfig } = await import("../src/server/away/config.ts");
 const { startAwayWatcher } = await import("../src/server/away/watcher.ts");
+const { createUnpushedObserver } = await import("../src/server/away/unpushed-observer.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { digestLines, rollupLine } = await import("../src/shared/away-buffer.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
@@ -176,6 +178,79 @@ function workflowRun(over: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary
 }
 
 const MIN = 60_000;
+
+test("return folds a pending task completion into the open digest", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const registry = new Registry();
+  const task = mkTask({ status: "running" });
+  registry.upsertTask(task);
+  setAwayConfig({ away: true }, 1000);
+  const watcher = startAwayWatcher(registry);
+  t.after(() => watcher.stop());
+
+  t.mock.timers.tick(10_000);
+  registry.upsertTask({ ...task, status: "done" });
+  setAwayConfig({ away: false });
+  watcher.flush();
+
+  assert.deepEqual(watcher.takePending()?.events.map(({ key }) => key), [`done:${task.id}`]);
+  assert.equal(watcher.buffer(), null);
+});
+
+test("a working hook with the same activity clears a stall on the fast cadence", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const registry = new Registry();
+  registry.applyDiscovery([{
+    syntheticId: "working", agent: "claude", name: "working", nameSource: "process",
+    cwd: "/repo", pid: 1, tty: null, gitBranch: null, gitRoot: null, repoRoot: null, startedAt: 0,
+    terminals: [mkMuxHandle({ paneId: "%1" })],
+  }]);
+  const recordActivity = () => registry.applyHook({
+    agent: "claude", event: "PreToolUse", toolName: "Bash", sessionId: "agent-1",
+    cwd: "/repo", transcriptPath: null, env: { tmuxPane: "%1" },
+  });
+  recordActivity();
+  t.mock.timers.setTime(11 * MIN);
+  const watcher = startAwayWatcher(registry);
+  t.after(() => watcher.stop());
+  assert.equal(watcher.stalls()[0]?.kind, "silent-working");
+
+  const before = registry.getSession("working");
+  recordActivity();
+  assert.equal(registry.getSession("working")?.activity, before?.activity);
+  assert.equal(registry.getSession("working")?.state, "working");
+  assert.equal(registry.getSession("working")?.lastActivity, Date.now());
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(watcher.stalls(), []);
+});
+
+test("changed Git observations refresh a parked stall without a registry event", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 30 * MIN });
+  const registry = new Registry();
+  t.mock.method(registry, "sessionList", () => [mkSession({ id: "session", state: "idle" })]);
+  registry.upsertWorkflowRun(workflowRun({ status: "waiting_for_new_head" }));
+  let observation: UnpushedCommits = { state: "ahead", commits: 2, branch: "work", upstream: "origin/work" };
+  const observer = createUnpushedObserver({ checkoutFor: () => "/repo", read: async () => observation });
+  const reads = t.mock.method(registry, "awayScopeView");
+  const watcher = startAwayWatcher(registry, undefined, { unpushedObserver: observer });
+  t.after(() => watcher.stop());
+  assert.doesNotMatch(watcher.stalls()[0]?.reason ?? "", /not pushed/);
+  await Promise.resolve();
+  t.mock.timers.tick(5_000);
+  assert.match(watcher.stalls()[0]?.reason ?? "", /2 commits that are not pushed/);
+
+  observation = { state: "pushed", branch: "work", upstream: "origin/work" };
+  t.mock.timers.tick(MIN);
+  await Promise.resolve();
+  t.mock.timers.tick(5_000);
+  assert.doesNotMatch(watcher.stalls()[0]?.reason ?? "", /not pushed/);
+
+  t.mock.timers.tick(MIN);
+  await Promise.resolve();
+  const count = reads.mock.callCount();
+  t.mock.timers.tick(5_000);
+  assert.equal(reads.mock.callCount(), count, "same observation schedules no follow-up");
+});
 
 test("the watcher's pass and digest close never build the dashboard snapshot", (t) => {
   const registry = new Registry();

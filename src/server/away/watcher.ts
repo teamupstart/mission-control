@@ -201,7 +201,7 @@ export function startAwayWatcher(
   };
 
   /** One pass: re-run the stall rules, reconcile the window, fold what changed. */
-  const pass = (): void => {
+  const pass = (closing = false): void => {
     try {
       const cfg = getAwayConfig();
       const t = now();
@@ -261,13 +261,13 @@ export function startAwayWatcher(
       // dropping it, because the digest that renders it is necessarily read after you
       // are no longer away.
       let opened = false;
-      if (cfg.away && cfg.awaySince != null) {
+      if (!closing && cfg.away && cfg.awaySince != null) {
         if (buffer === null || bufferedSince !== cfg.awaySince) {
           buffer = emptyBuffer(cfg.awaySince);
           bufferedSince = cfg.awaySince;
           opened = true;
         }
-      } else {
+      } else if (!closing) {
         closeWindow();
       }
 
@@ -323,11 +323,16 @@ export function startAwayWatcher(
     if (!stopped) clockTimer = unref(setTimeout(tick, STALL_CLOCK_MS));
   };
 
+  const scheduleChange = (): void => {
+    if (!stopped && changeTimer === null) changeTimer = unref(setTimeout(tick, AWAY_POLL_MS));
+  };
   const unsubscribe = registry.subscribe((event) => {
-    if (stopped || changeTimer !== null) return;
     if (AWAY_INPUT_EVENTS.has(event.type) || (event.type === "settings_config_changed" && event.domain === "away")) {
-      changeTimer = unref(setTimeout(tick, AWAY_POLL_MS));
+      scheduleChange();
     }
+  });
+  const unsubscribeUnpushed = deps.unpushedObserver?.subscribeToChanges?.((runId) => {
+    if (stalls.some((stall) => stall.workflowRunId === runId)) scheduleChange();
   });
   tick();
 
@@ -335,6 +340,7 @@ export function startAwayWatcher(
     stop: () => {
       stopped = true;
       unsubscribe();
+      unsubscribeUnpushed?.();
       clearTimers();
     },
     stalls: () => stalls,
@@ -353,7 +359,16 @@ export function startAwayWatcher(
       }
       return displayedBuffer(p);
     },
-    flush: closeWindow,
+    flush: () => {
+      // The setting has already flipped. Fold queued transitions into the open window
+      // before closing it so changes from its final batch reach the digest.
+      if (buffer && changeTimer !== null) {
+        clearTimeout(changeTimer);
+        changeTimer = null;
+        pass(true);
+      }
+      closeWindow();
+    },
     tick,
   };
 }

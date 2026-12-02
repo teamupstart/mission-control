@@ -1,6 +1,6 @@
 import { readUnpushedCommits } from "../git/unpushed.ts";
 import type { UnpushedByRun } from "@shared/stall.ts";
-import type { UnpushedCommits } from "@shared/unpushed.ts";
+import { unpushedClause, type UnpushedCommits } from "@shared/unpushed.ts";
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
 
 // The daemon's standing answer to "does this parked run's checkout hold commits nobody has
@@ -54,6 +54,8 @@ export interface UnpushedObserver {
   observe: (runs: readonly WorkflowRunSummary[]) => void;
   /** What is known right now. Missing keys read as "no claim", never as "nothing unpushed". */
   snapshot: () => UnpushedByRun;
+  /** Wake a consumer when a completed Git read changes what it can say about a run. */
+  subscribeToChanges?: (listener: (runId: string) => void) => () => void;
 }
 
 interface Entry {
@@ -76,6 +78,7 @@ export function createUnpushedObserver(deps: UnpushedObserverDeps): UnpushedObse
   const ttlMs = deps.ttlMs ?? UNPUSHED_TTL_MS;
 
   const entries = new Map<string, Entry>();
+  const listeners = new Set<(runId: string) => void>();
   /** Runs with a read in flight, so another pass cannot stack reads on a slow checkout. */
   const inFlight = new Set<string>();
   /**
@@ -106,25 +109,30 @@ export function createUnpushedObserver(deps: UnpushedObserverDeps): UnpushedObse
     // it cannot - a throw from the seam itself, which a test injects and a real deps bug
     // would produce. An unhandled rejection would take the daemon down.
     void (async () => {
+      let obs: UnpushedCommits | undefined;
       try {
-        const obs = await read(deps.checkoutFor(run));
-        // Still the same run, still parked, still the same park. Anything else and this
-        // answer is about a question that has since been settled - by the very push the
-        // Inspector was waiting for, in the case that matters.
-        if (wanted.has(id) && (generation.get(id) ?? 0) === startedAt) {
-          entries.set(id, { obs, readAt: now() });
-        }
+        obs = await read(deps.checkoutFor(run));
       } catch {
-        // Claim nothing. Leaving the previous entry in place would let a stale `ahead` outlive
-        // the checkout it described, and writing an `unknown` would be a claim we did not make.
-        entries.delete(id);
+        // Claim nothing if the read failed.
       } finally {
         inFlight.delete(id);
+      }
+      // Discard results from before a move out of this parked episode.
+      if (!wanted.has(id) || (generation.get(id) ?? 0) !== startedAt) return;
+      const before = unpushedClause(entries.get(id)?.obs);
+      if (obs) entries.set(id, { obs, readAt: now() });
+      else entries.delete(id);
+      if (before !== unpushedClause(obs)) {
+        for (const listener of listeners) listener(id);
       }
     })();
   };
 
   return {
+    subscribeToChanges(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     observe(runs) {
       const live = new Set<string>();
       for (const run of runs) {

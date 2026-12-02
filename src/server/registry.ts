@@ -1518,6 +1518,10 @@ export class Registry extends EventEmitter {
     return [...this.reviews.values()];
   }
 
+  private ensembleList(): EnsembleSummary[] {
+    return [...this.ensembles.values()];
+  }
+
   /** In-memory inputs to Away's stall detection and alert diff. */
   awayScopeView() {
     return {
@@ -1527,7 +1531,7 @@ export class Registry extends EventEmitter {
       reports: this.reportsToRead(),
       reportMutes: this.listReportMutes(),
       workflowRunSummaries: this.workflowRunSummaries(),
-      ensembleSummaries: [...this.ensembles.values()],
+      ensembleSummaries: this.ensembleList(),
       residentProfiles: this.listResidentProfiles(),
       residentRuns: this.listResidentRuns(),
       pipelineRuns: this.listPipelineRuns(),
@@ -1577,14 +1581,24 @@ export class Registry extends EventEmitter {
     const voiceUi = featureEnabled(VOICE_FLAG) ? storedVoiceUi() : undefined;
     return {
       sessionTransfers: sessionTransferPage(),
-      ...this.awayScopeView(),
+      sessions: this.sessionList(),
       restoringSessions: [...this.restoringSessions.values()],
+      reviews: this.reviewList(),
+      reports: this.reportsToRead(),
+      reportMutes: this.listReportMutes(),
+      tasks: this.taskListForReads(),
       personas: [...this.personas.values()],
       sessionActions: [...this.sessionActions.values()],
       workflowCommands: [...this.workflowCommands.values()],
       workflowSummaries: [...this.workflowSummaries.values()],
+      workflowRunSummaries: this.workflowRunSummaries(),
       workflowBindingSummaries: [...this.workflowBindings.values()],
+      ensembleSummaries: this.ensembleList(),
       schedules: [...this.schedules.values()],
+      residentProfiles: this.listResidentProfiles(),
+      residentRuns: this.listResidentRuns(),
+      pipelineRuns: this.listPipelineRuns(),
+      pipelineCommissions: this.listPipelineCommissions(),
       // Seeded from SQLite at boot, like pipeline runs, so the first frame has the live queue.
       fileCommentThreads: [...this.fileCommentThreads.values()],
       fileCommentReviews: [...this.fileCommentReviews.values()],

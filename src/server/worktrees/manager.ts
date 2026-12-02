@@ -76,6 +76,8 @@ const SHA = /^[0-9a-f]{40}$/;
 const MAX_OWNER_BYTES = 512;
 const MAX_ERROR_BYTES = 2048;
 const DEFAULT_SWEEP_MS = 300_000;
+// Cover automatic retries and short bursts of parallel checks with the same residue.
+const CHECK_CONTAMINATION_WINDOW_MS = 5 * 60_000;
 const MIN_SWEEP_MS = 30_000;
 const MAX_SWEEP_MS = 604_800_000;
 const STOPPING_REASON = "the daemon is stopping, so no dependency claim can start";
@@ -246,6 +248,7 @@ export interface WorktreeManagerDeps {
    * unless a test pins its own fixture bytes.
    */
   shippedDependencyGo?: readonly ShippedNodePackageGo[];
+  inspectCheckInputs?: typeof inspectPooledCheckInputs;
 }
 
 const DEFAULT_DEPS: WorktreeManagerDeps = {
@@ -524,6 +527,10 @@ export class WorktreeManager {
    * `ls-tree` instead of reading the whole tree again.
    */
   private readonly defaultFingerprints = new Map<string, { key: string; fingerprint: string | null }>();
+  /** Retry suppression is daemon-local; the actual quarantines remain in the store. */
+  private readonly recentCheckContamination = new Map<string, {
+    slotId: string; ordinal: number; path: string; version: number; expiresAt: number;
+  }>();
   private readonly changeBatch = new AsyncLocalStorage<{ pending: boolean }>();
   /**
    * The `warm` owners whose operation is running in this daemon right now. In memory by
@@ -645,7 +652,7 @@ export class WorktreeManager {
     category: WorktreeQuarantineCategory,
     reason: string,
     error: string | null = null,
-  ): void {
+  ): boolean {
     try {
       const quarantined = this.store.quarantine(
         slot.id,
@@ -661,10 +668,61 @@ export class WorktreeManager {
       if (quarantined) {
         this.logSlot(slot, "quarantined", reason, error);
         this.publish();
+        return true;
       }
     } catch (quarantineError) {
       console.error(`[worktrees] could not quarantine slot ${slot.id}:`, quarantineError);
     }
+    return false;
+  }
+
+  private rejectContaminatedCheck(
+    slot: WorktreeSlotRow,
+    leaseId: string,
+    finding: Extract<Awaited<ReturnType<typeof inspectPooledCheckInputs>>, { category: "state" }>,
+  ): string {
+    const { fingerprint, reason, summary } = finding;
+    const now = this.deps.now();
+    const key = `${slot.poolId}:${fingerprint}`;
+    for (const [seen, finding] of this.recentCheckContamination) {
+      if (finding.expiresAt <= now) this.recentCheckContamination.delete(seen);
+    }
+    // This lookup and the quarantine CAS run synchronously in the single allocator, so
+    // concurrent check scans cannot both quarantine a slot for the same finding.
+    const prior = this.recentCheckContamination.get(key);
+    if (!prior) {
+      const quarantinedReason = reason + " Slot quarantined. Inspect and preserve the artifacts before recovering or destroying the slot.";
+      if (this.quarantine(slot, "state", quarantinedReason)) {
+        this.recentCheckContamination.set(key, {
+          slotId: slot.id, ordinal: slot.ordinal, path: slot.path, version: slot.version + 1,
+          expiresAt: now + CHECK_CONTAMINATION_WINDOW_MS,
+        });
+        return quarantinedReason;
+      }
+      return this.cancelUnusedReservation(slot, leaseId, reason + " The slot's quarantine could not be confirmed.");
+    }
+
+    const earlier = this.store.slot(prior.slotId);
+    const recovery = earlier?.state === "quarantined" && earlier.version === prior.version
+      ? " Inspect that slot as well and use Recover once it is safe."
+      : " The earlier quarantine has cleared.";
+    const duplicate = `Pool contamination in ${slot.path} matches the finding that quarantined slot ${prior.ordinal} (${prior.path}). `
+      + "Check command did not run. Inspect and preserve the artifacts in this checkout, then clear the residue before retrying."
+      + recovery + ` Found ${summary}.`;
+    return this.cancelUnusedReservation(slot, leaseId, duplicate);
+  }
+
+  private cancelUnusedReservation(slot: WorktreeSlotRow, leaseId: string, reason: string): string {
+    try {
+      if (this.store.cancelReservation(slot.id, slot.version, leaseId, this.deps.now())) {
+        this.logSlot(slot, "reservation_cancelled", reason);
+        this.publish();
+        return reason;
+      }
+    } catch (error) {
+      console.error(`[worktrees] could not cancel unused reservation for slot ${slot.id}:`, error);
+    }
+    return reason + " The slot's reservation could not be confirmed cancelled.";
   }
 
   private logSlot(slot: WorktreeSlotRow, event: string, reason: string, detail: string | null = null): void {
@@ -1084,12 +1142,21 @@ export class WorktreeManager {
           const entered = await this.enteredSinceReservation(reservation, "reset");
           if (entered) return { outcome: "outcomeUnknown", reason: entered };
           if (input.owner.kind === "check") {
-            const inputs = await inspectPooledCheckInputs(reservation.path, this.deps.shippedDependencyGo);
+            const inspectInputs = this.deps.inspectCheckInputs ?? inspectPooledCheckInputs;
+            const inputs = await inspectInputs(reservation.path, this.deps.shippedDependencyGo, { poolId: reservation.poolId });
             if (!inputs.ok) {
-              this.quarantine(reservation, inputs.category, inputs.reason);
-              // A reserved slot is accounted for in quarantine, never silently handed back
-              // or replaced by a cold fallback in this same check attempt.
-              return { outcome: "outcomeUnknown", reason: inputs.reason };
+              if (inputs.category === "state") {
+                const reason = this.rejectContaminatedCheck(reservation, leaseId, inputs);
+                return { outcome: "outcomeUnknown", reason };
+              }
+              if (inputs.category === "capacity") {
+                const reason = this.cancelUnusedReservation(reservation, leaseId, inputs.reason);
+                return { outcome: "outcomeUnknown", reason };
+              }
+              const reason = this.quarantine(reservation, "observation", inputs.reason)
+                ? inputs.reason
+                : this.cancelUnusedReservation(reservation, leaseId, inputs.reason + " The slot's quarantine could not be confirmed.");
+              return { outcome: "outcomeUnknown", reason };
             }
             // The scan can take seconds. Do not reset using the earlier occupancy proof.
             const enteredAfterScan = await this.enteredSinceReservation(reservation, "reset");

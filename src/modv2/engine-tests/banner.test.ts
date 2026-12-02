@@ -122,12 +122,12 @@ test("a refused token is degraded", async ($, on) => {
   await ui.unmount();
 });
 
-test("the card fits a five-row band, and the banner is drawn bare in a shorter one", async ($, on) => {
+test("the card fits a seven-row band, and the banner is drawn bare in a shorter one", async ($, on) => {
   const clock = world(on, healthyDaemon);
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
 
-  for (const maxRows of [5, 4, 3]) {
+  for (const maxRows of [7, 6, 3]) {
     const ui = await $.ui.mount(banner("terminal", maxRows));
     expect(await ui.find({ type: "Text", text: /^Daemon $/ })).toBeDefined();
     await ui.unmount();

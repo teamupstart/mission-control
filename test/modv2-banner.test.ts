@@ -188,7 +188,7 @@ test("each count row turns compact only when its full words would not fit beside
   assert.equal(bannerModel(healthy(2, 1, 2), row1 - 2, ROWS_CARD - 1)!.totals?.compact, false);
 });
 
-test("the card needs five rows, and the banner is drawn bare with fewer", () => {
+test("the card needs seven rows, three of them spacing and border, and the banner is drawn bare with fewer", () => {
   assert.equal(bannerModel(healthy(1, 1, 1), WIDE, ROWS_CARD)!.frame, "card");
   assert.equal(bannerModel(healthy(1, 1, 1), WIDE, ROWS_CARD - 1)!.frame, "bare");
 });
@@ -212,6 +212,13 @@ function find(node: unknown, type: string): Node[] {
   const list = Array.isArray(children) ? children : children === undefined ? [] : [children];
   return [...here, ...list.flatMap((c) => find(c, type))];
 }
+
+test("a blank row separates the card's rows, and a bare banner keeps them touching", () => {
+  const card = bannerTree(bannerModel(healthy(1, 1, 1), WIDE, ROWS_CARD)!, fakeElements(true)) as unknown as Node;
+  assert.equal(card.props.gap, 1);
+  const bare = bannerTree(bannerModel(healthy(1, 1, 1), WIDE, ROWS_CARD - 1)!, fakeElements(true)) as unknown as Node;
+  assert.equal(bare.props.gap, undefined);
+});
 
 test("three rows in a rounded border, with no shadow", () => {
   const tree = bannerTree(bannerModel(healthy(1, 1, 1), WIDE, TALL)!, fakeElements(true)) as unknown as Node;

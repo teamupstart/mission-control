@@ -3,11 +3,13 @@ import { TASK_KIND_INFO } from "@shared/task.ts";
 import { type CountedKind, type DaemonHealth, type ForemanState, type KindCounts, type MissionStatus } from "./status.ts";
 
 /**
- * The banner above the prompt, three rows in a bordered card:
+ * The banner above the prompt, three rows in a bordered card, a blank row between each pair:
  *
  *   ╭──────────────────────────────────────────────────────────────────────────────╮
  *   │ ▀▀ Mission Control                                    3 running · 1 needs you │
+ *   │                                                                                │
  *   │ ■ ship 2   ■ scout 2   ■ plan 0   ■ bugfix 0   ■ backlog 2   ◆ residents 2    │
+ *   │                                                                                │
  *   │ ●  Daemon http://127.0.0.1:7317  ·  ● Foreman                                  │
  *   ╰──────────────────────────────────────────────────────────────────────────────╯
  *
@@ -41,8 +43,11 @@ export const LOGO = [
 
 /** Below this many columns the daemon line keeps the address and drops the sentence around it. */
 export const COMPACT_DAEMON_BELOW = 90;
-/** Rows the bordered card takes; with fewer the banner is drawn bare. */
-export const ROWS_CARD = 5;
+/**
+ * Rows the bordered card takes: its three rows, a blank row between each pair, and the border.
+ * With fewer the banner is drawn bare, its rows touching, so it still fits a short terminal.
+ */
+export const ROWS_CARD = 7;
 
 export type BannerHealth = Exclude<DaemonHealth, "off">;
 export type StatGroup = "running" | "needsYou";
@@ -363,6 +368,7 @@ export function bannerTree(model: BannerModel, els: BannerElements): RenderEleme
     borderStyle: "round",
     borderColor: model.borderColor,
     paddingX: 1,
+    gap: 1,
     children: rows(model, els),
   });
 }

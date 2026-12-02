@@ -46,7 +46,11 @@ const {
   normalizeSessionActionName,
   normalizeWorkflowName,
 } = await import("../src/shared/workflow.ts");
-const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+const { getWorkflowRetentionForSweep, patchWorkflowPolicy, setWorkflowPolicy } =
+  await import("../src/server/workflows/config.ts");
+const { runWorkflowRetention } = await import("../src/server/workflows/retention.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { WORKFLOW_HISTORY_RETENTION_FLAG } = await import("../src/shared/feature-flag-registry.ts");
 const { captureSettingsCatalogs, settingsCatalogCounts } =
   await import("../src/server/settings-backups/catalogs.ts");
 const {
@@ -504,6 +508,56 @@ test("v1 staging is deterministic, applies schema defaults, and generic merge pr
     { selected: "old", generation: 42 },
   );
 });
+
+for (const savedDays of [undefined, 30, 75]) {
+  const preference = savedDays === undefined ? "an implicit history duration" : `an explicit ${savedDays}-day history duration`;
+  test(`settings backup and restore preserve ${preference} across policy switches`, async t => {
+    seedBaseline();
+    const setAgeBased = (enabled: boolean) =>
+      applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_HISTORY_RETENTION_FLAG, enabled });
+    setAgeBased(false);
+    t.after(() => { setAgeBased(true); });
+    const retention = {
+      maxCompletedRuns: 100, rawEvidenceDays: 365,
+      ...(savedDays !== undefined && { completedRunDays: savedDays }),
+    };
+    setWorkflowPolicy({ skipPassedJudges: false, retention });
+    const backup = snapshot();
+    const payload = backup.domains.find(row => row.domain === "workflow-policy")!.payload;
+    assert.deepEqual((payload as { retention: unknown }).retention, retention);
+    const root = join(home, `restore-history-${savedDays ?? "implicit"}`);
+    new SettingsBackupStore(root).write(backup);
+    patchWorkflowPolicy({ skipPassedJudges: true });
+    setAgeBased(true);
+    const restore = service(root);
+    assert.equal((await restore.restore(backup.id, backup.digest)).status, "restored");
+    assert.equal(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.skipPassedJudges, false);
+    assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.retention, retention);
+    const policy = getWorkflowRetentionForSweep();
+    assert.ok(policy);
+    assert.equal(policy.mode, "legacy");
+    assert.equal(policy.limits.completedRunDays, savedDays ?? 180);
+    // A sweep already holding the restored policy still uses its legacy mode and limits.
+    setAgeBased(true);
+    assert.deepEqual(getWorkflowRetentionForSweep(), {
+      mode: "age-only", limits: { ...policy.limits, completedRunDays: savedDays ?? 30 },
+    });
+
+    // The 60-day-old run is outside the newest 100, so only its age protects it.
+    const now = Date.now();
+    const insert = db.prepare(`INSERT INTO workflow_runs (
+      id, binding_id, workflow_version_id, status, current_phase, max_repair_rounds,
+      trigger_source, trigger_key, started_at, updated_at, completed_at
+    ) VALUES (?, 'binding', 'version-one', 'completed', 'complete', 3, 'manual', ?, 1, ?, ?)`);
+    for (let i = 0; i <= policy.limits.maxCompletedRuns; i++) {
+      const at = i === 0 ? now - 60 * 86_400_000 : now;
+      insert.run(`run-${i}`, `trigger-${i}`, at, at);
+    }
+    const result = runWorkflowRetention(workflowStore, policy, now);
+    assert.equal(result.failedRunCount, 0);
+    assert.deepEqual(result.deletedRunIds, savedDays === 30 ? ["run-0"] : []);
+  });
+}
 
 test("preview is digest-bound and redacted, and preflight conflicts create no safety snapshot", async () => {
   seedBaseline();

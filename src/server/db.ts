@@ -371,7 +371,10 @@ let db: DatabaseSync | undefined;
 // 82: retain native request-to-final ancestry while scanning and stage replies with or without a receipt.
 // 83: retain the digest of a plain final proposed before a Codex turn received another input.
 // 84: maintain history aggregates and index workflow resumption and repository probe reads.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 84;
+// 85: retain first-run evidence eligibility on the binding after run history expires.
+// 86: keep manual request identities and external artifact pins after workflow history expires.
+// 87: remember superseding Local Inspector owners after their workflow history expires.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 87;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1499,6 +1502,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       session_repo_root   TEXT,
       repo_root           TEXT NOT NULL DEFAULT '',
       trigger_mode        TEXT NOT NULL,
+      has_run             INTEGER NOT NULL DEFAULT 0,
       delivery_mode       TEXT NOT NULL,
       state               TEXT NOT NULL,
       max_repair_rounds   INTEGER NOT NULL,
@@ -1594,6 +1598,15 @@ function createSchemaObjects(d: DatabaseSync): void {
     -- database. It lives beside its ALTER, which is the house rule for exactly this reason.
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_submissions_trigger
       ON workflow_submissions(trigger_key);
+
+    -- Retained on history expiry, released when the owning binding is reset.
+    CREATE TABLE IF NOT EXISTS workflow_expired_submission_receipts (
+      trigger_key TEXT PRIMARY KEY NOT NULL,
+      binding_id TEXT NOT NULL REFERENCES workflow_bindings(id) ON DELETE CASCADE,
+      expected_head_sha TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_expired_receipts_binding
+      ON workflow_expired_submission_receipts(binding_id);
 
     CREATE TABLE IF NOT EXISTS workflow_repository_workloads (
       id TEXT PRIMARY KEY REFERENCES workflow_llm_calls(id) ON DELETE CASCADE,
@@ -2580,6 +2593,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       stack_state        TEXT,           -- JSON StackObservation: the last lifecycle observation
       stack_await_replacement_at INTEGER, -- the operator chose Wait for a replacement
       local_review_head_sha TEXT,        -- head matched to a passed Local Inspector review
+      expired_review_run_id TEXT,
+      expired_review_started_at INTEGER,
       adopted_at       INTEGER NOT NULL,
       updated_at       INTEGER NOT NULL
     );
@@ -4336,6 +4351,15 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_bindings", "session_name", "TEXT NOT NULL DEFAULT ''");
   addColumn(d, "workflow_bindings", "session_cwd", "TEXT");
   addColumn(d, "workflow_bindings", "session_repo_root", "TEXT");
+  addColumn(d, "workflow_bindings", "has_run", "INTEGER NOT NULL DEFAULT 0");
+  if (databaseSchemaVersion(d) < 85) {
+    d.exec(`UPDATE workflow_bindings SET has_run = 1 WHERE has_run = 0 AND EXISTS (
+      SELECT 1 FROM workflow_runs r WHERE r.binding_id = workflow_bindings.id)`);
+  }
+  // Both manual submissions and Foreman claims insert the run in a transaction.
+  // The marker commits with that insert and survives retention on this binding.
+  d.exec(`CREATE TRIGGER IF NOT EXISTS workflow_binding_mark_run AFTER INSERT ON workflow_runs
+    BEGIN UPDATE workflow_bindings SET has_run = 1 WHERE id = NEW.binding_id AND has_run = 0; END`);
 
   // ---- The binding's repository dimension ---------------------------------------------
   //
@@ -5443,6 +5467,8 @@ function migrate(d: DatabaseSync): void {
   // with no default: a row written before it was never matched, so it reads as reviewed (or
   // not) on GitHub exactly as before.
   addColumn(d, "inspector_prs", "local_review_head_sha", "TEXT");
+  addColumn(d, "inspector_prs", "expired_review_run_id", "TEXT");
+  addColumn(d, "inspector_prs", "expired_review_started_at", "INTEGER");
   // One row per (pull request, prompt kind, condition tip): the claim taken BEFORE a catch-up
   // or restack prompt is typed, exactly as CodeRabbit's receipts are. `outcome` is
   // `uncertain` from the claim until delivery is confirmed (`delivered`); a confirmed
@@ -18541,13 +18567,13 @@ export function loadOpenInspectorPrs(): InspectorPr[] {
 }
 
 /** Session-scoped adoption hint for a workflow reviewing a secondary checkout. */
-export function newestOpenInspectorPrUrl(sessionId: string, repoRoot: string): string | null {
+export function newestOpenInspectorPr(sessionId: string, repoRoot: string): InspectorPr | null {
   const row = openDb().prepare(`
-    SELECT url FROM inspector_prs
+    SELECT * FROM inspector_prs
     WHERE state = 'open' AND session_id = ? AND repo_root = ?
     ORDER BY adopted_at DESC, rowid ASC LIMIT 1
-  `).get(sessionId, repoRoot);
-  return row ? String(row.url) : null;
+  `).get(sessionId, repoRoot) as unknown as InspectorPrRow | undefined;
+  return row ? rowToInspectorPr(row) : null;
 }
 
 /**

@@ -9,6 +9,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
 [Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) as previews.
+[Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) is on by default.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
 Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`; their features
 are always on.

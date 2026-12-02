@@ -567,6 +567,7 @@ export type PrMatch = {
 };
 
 export type PrObservation = {
+  state: PrState;
   observedAt: number;
   checks: PrChecks | null;
   url: string;
@@ -6528,6 +6529,7 @@ export class Registry extends EventEmitter {
       const checkDetails = match?.checkDetails ?? null;
       if (match && acceptedEpisode) {
         this.prObservations.set(id, {
+          state: match.state,
           observedAt: at, checks,
           url: match.url,
           branch: match.branch,

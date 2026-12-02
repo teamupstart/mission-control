@@ -153,6 +153,7 @@ function render(over: Partial<WorkflowSettingsState> = {}): string {
 const ANSWERED = {
   config: {
     ...DEFAULT_WORKFLOW_CONFIG,
+    retentionMode: "legacy" as const,
     liveEnabled: false,
     checksEnabled: false,
     repoAllowlist: ["/src/mission-control"],

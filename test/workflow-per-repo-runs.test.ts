@@ -7,6 +7,7 @@ import type { WorkflowBinding, WorkflowContextSnapshot, WorkflowInspectorGateSta
 import { WorkflowInspectorGateStateSchema } from "../src/shared/protocol.ts";
 import { mkTask, mkMuxHandle } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+import { PNG_IMAGE } from "./helpers/llm-image-fixtures.ts";
 
 // One workflow run is one repository.
 //
@@ -27,6 +28,7 @@ process.env.HARNESS_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
 const { openDb, adoptInspectorPr } = await import("../src/server/db.ts");
+const { saveImageUpload } = await import("../src/server/uploads.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
@@ -87,6 +89,7 @@ function snapshot(cwd: string, headSha: string): WorkflowContextSnapshot {
 }
 
 interface SeedOptions {
+  acceptsImages?: boolean;
   /** Attached repos on the task. Empty means a single-repo task. */
   extras?: TaskRepoEntry[];
   /**
@@ -129,6 +132,10 @@ function seed(over: SeedOptions = {}) {
   const graph = {
     nodes: [
       { id: "session", kind: "session", position: { x: 0, y: 0 } },
+      ...(over.acceptsImages ? [{ id: "review", kind: "persona", position: { x: 100, y: 0 },
+        persona: { sourcePersonaId: "review", sourceRevision: 1, name: "Review", description: "",
+          guidanceMarkdown: "Review the evidence.", runner: "claude", model: "fake" },
+      }] : []),
       { id: "end", kind: "end", outcome: "Complete", position: { x: 200, y: 0 } },
     ],
     edges: [],
@@ -538,6 +545,103 @@ test("submitting to an attached repo's own binding reviews that repo and nothing
   await f.manager.stop();
   assert.deepEqual(reviewedRepos(f), [SECOND_ROOT]);
 });
+
+test("an expired manual request cannot recreate its review and can still review a newly changed sibling", async () => {
+  const second = tempDir("second-checkout-");
+  const third = tempDir("third-checkout-");
+  const f = seed({ acceptsImages: true, extras: [entry({ worktreePath: second }), entry({ repoRoot: "/third", worktreePath: third })] });
+  f.registry.recordWorktreeHeads(new Map([
+    [f.primaryCwd, PRIMARY_BASE], [second, MOVED], [third, SECOND_BASE],
+  ]));
+  const request = { requestId: "expired-retry" };
+  const first = await f.manager.submit(f.anchor.id, request);
+  assert.ok(first.ok);
+  const run = first.value.run;
+  const now = Date.now();
+  f.store.setRunState(run.id, "completed", "complete", null, now);
+  assert.deepEqual(f.store.runRetention({
+    mode: "age-only", completedRunsBefore: now, rawEvidenceBefore: 0, maxCompletedRuns: 1000, now,
+  }).deletedRunIds, [run.id]);
+
+  const reopened = new WorkflowManager(f.registry, new WorkflowStore(db));
+  const { uploadId } = saveImageUpload(PNG_IMAGE, "sibling-proof.png");
+  const image = { kind: "upload" as const, repositoryScope: "repo-03" as const, clientItemId: "proof", caption: "Third checkout", uploadId };
+  const withUpload = { ...request, evidence: [image] };
+  try {
+    const before = reopened.stagedEvidence(f.anchor.id);
+    for (const bindingId of [run.bindingId, f.anchor.id]) {
+      const retry = reopened.enqueueSubmit(bindingId, withUpload);
+      assert.ok(!retry.ok);
+      assert.equal(retry.reason, "conflict");
+      assert.match(retry.message, /history has expired/);
+      assert.deepEqual(reopened.stagedEvidence(f.anchor.id), before);
+    }
+    assert.deepEqual(reviewedRepos(f), []);
+  } finally { await reopened.stop(); }
+  f.registry.recordWorktreeHeads(new Map([[third, MOVED]]));
+  const accepted = await f.manager.submit(f.anchor.id, withUpload);
+  assert.ok(accepted.ok);
+  assert.equal(f.store.listSubmissionImages(accepted.value.submission.id).length, 1);
+  assert.deepEqual(reviewedRepos(f), ["/third"]);
+  const tray = f.manager.stagedEvidence(f.anchor.id);
+  const busy = f.manager.enqueueSubmit(f.anchor.id, { ...request, evidence: [{ ...image, clientItemId: "unused" }] });
+  assert.ok(!busy.ok);
+  assert.equal(busy.reason, "run_active");
+  assert.deepEqual(f.manager.stagedEvidence(f.anchor.id), tray);
+  assert.ok((await f.manager.submit(run.bindingId, { requestId: "new-review" })).ok);
+  await f.manager.stop();
+  assert.deepEqual(reviewedRepos(f), [SECOND_ROOT, "/third"]);
+});
+
+for (const leadSource of ["primary", "sibling", "detached sibling"] as const) {
+  test(`replaying an expired ${leadSource} review resumes retained sibling captures in their original submissions`, async () => {
+    const primaryChanged = leadSource === "primary";
+    const f = seed({ extraRoots: [SECOND_ROOT, "/third"] });
+    f.registry.recordWorktreeHeads(new Map([
+      [f.primaryCwd, primaryChanged ? MOVED : PRIMARY_BASE], [f.secondCwd, MOVED], [f.extraCwd(1), MOVED],
+    ]));
+    const request = { requestId: "retry-interrupted-siblings" };
+    const first = await f.manager.submit(f.anchor.id, request);
+    assert.ok(first.ok);
+    await f.manager.stop();
+    const lead = first.value.run;
+    assert.equal(lead.bindingId === f.anchor.id, primaryChanged);
+    const now = Date.now();
+    const siblings = f.store.listRuns().filter(run => run.id !== lead.id)
+      .map(run => f.store.latestSubmission(run.id)!);
+    assert.equal(siblings.length, primaryChanged ? 2 : 1);
+    for (const sibling of siblings) {
+      db.prepare("UPDATE workflow_submissions SET status = 'failed' WHERE id = ?").run(sibling.id);
+      f.store.setRunState(sibling.runId, "blocked", "capture_interrupted", { error: "interrupted" }, now);
+    }
+    f.store.setRunState(lead.id, "completed", "complete", null, now);
+    assert.deepEqual(f.store.runRetention({
+      mode: "age-only", completedRunsBefore: now, rawEvidenceBefore: 0, maxCompletedRuns: 1000, now,
+    }).deletedRunIds, [lead.id]);
+
+    if (leadSource === "detached sibling") {
+      const task = f.registry.getTask(f.taskId)!;
+      f.registry.upsertTask({ ...task, extraRepos: task.extraRepos.filter(repo => repo.repoRoot !== SECOND_ROOT) });
+      assert.deepEqual(f.registry.getTask(f.taskId)?.extraRepos.map(repo => repo.repoRoot), ["/third"]);
+    }
+    f.captures.length = 0;
+    const replay = f.manager.enqueueSubmit(f.anchor.id, request);
+    assert.ok(replay.ok);
+    assert.ok(siblings.some(sibling => sibling.id === replay.value.submission.id));
+    await f.manager.stop();
+    const retainedRepos = primaryChanged ? [SECOND_ROOT, "/third"].sort() : ["/third"];
+    assert.deepEqual(f.captures.map(binding => binding.repoRoot).sort(), retainedRepos);
+    for (const sibling of siblings) {
+      assert.deepEqual(f.store.listSubmissions(sibling.runId).map(sub => sub.id), [sibling.id]);
+      assert.equal(f.store.listEvents(sibling.runId).filter(event => event.kind === "capture_resumed").length, 1);
+    }
+    const repeat = f.manager.enqueueSubmit(f.anchor.id, request);
+    assert.ok(!repeat.ok);
+    assert.equal(repeat.reason, primaryChanged ? "conflict" : "run_active");
+    assert.deepEqual(reviewedRepos(f), retainedRepos);
+    assert.equal(f.store.getRun(lead.id), null);
+  });
+}
 
 test("a retry that finds a NEW repo changed still captures it, idempotent lead or not", async () => {
   // The lead's idempotency is the LEAD's answer and says nothing about its siblings, which are

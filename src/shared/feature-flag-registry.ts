@@ -26,7 +26,18 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
+export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+
 export const FEATURE_FLAGS = [
+  {
+    id: WORKFLOW_HISTORY_RETENTION_FLAG,
+    label: "Workflow history retention",
+    description: "Expire finished history by age and automatically cancel stale blocked runs.",
+    // Existing installations migrate automatically on recovery, using their saved duration when present.
+    stage: "default-on",
+    sessionSetting: "Enabling this policy authorizes unattended cancellation and deletion of workflow history.",
+    keywords: ["history", "workflow", "retention", "cleanup", "blocked"],
+  },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,
     label: "Inspector review recovery",

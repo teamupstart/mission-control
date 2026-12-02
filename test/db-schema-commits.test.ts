@@ -53,6 +53,27 @@ test("a fresh database gains its whole schema without committing once per table"
   );
 });
 
+test("schema 86 upgrades an existing Inspector adoption without inventing an expired review", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`
+      ALTER TABLE inspector_prs DROP COLUMN expired_review_run_id;
+      ALTER TABLE inspector_prs DROP COLUMN expired_review_started_at;
+      PRAGMA user_version = 86;
+      INSERT INTO inspector_prs (key, url, owner, repo, number, source, state, local_review_head_sha, adopted_at, updated_at)
+        VALUES ('o/r#1', 'https://github.com/o/r/pull/1', 'o', 'r', 1, 'hook', 'open', 'reviewed-head', 1, 1);
+    `);
+    upgradeDatabaseToCurrentSchema(d);
+    const pr = d.prepare("SELECT * FROM inspector_prs WHERE key = 'o/r#1'").get();
+    assert.equal(pr?.local_review_head_sha, "reviewed-head");
+    assert.equal(pr?.expired_review_run_id, null);
+    assert.equal(pr?.expired_review_started_at, null);
+  } finally {
+    d.close();
+  }
+});
+
 test("a CREATE that fails leaves no part of the schema behind and reports SQLite's error", () => {
   const { d } = freshDatabase();
   // Near the end of the schema, after a hundred other tables: `CREATE TABLE IF NOT EXISTS`

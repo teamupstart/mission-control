@@ -1,3 +1,6 @@
+import { AppServerClient } from "./app-server/client.ts";
+import { codexAppServerEnv, spawnAppServer } from "./sdk-deps.ts";
+import { requireCodexInputTools } from "./input-config.ts";
 import { existsSync } from "node:fs";
 import { codexHookPath } from "../../config.ts";
 import {
@@ -34,8 +37,10 @@ export function codexHookOverride(
   event: (typeof CODEX_HOOK_EVENTS)[number],
   bridge: string,
   node = process.execPath,
+  routeInput = false,
 ): string {
-  const command = [node, bridge, event].map(shellWord).join(" ");
+  const command = [node, bridge, event, ...(routeInput ? ["--mission-input-guidance"] : [])]
+    .map(shellWord).join(" ");
   return `hooks.${event}=[{hooks=[{type="command",command=${JSON.stringify(command)}}]}]`;
 }
 
@@ -69,23 +74,63 @@ export async function prepareCodexLaunch(
   require: MissionMcpRequirement | null = null,
   cwd?: string,
   stateHome?: string,
+  probe?: { executable: string; read: typeof readCodexTerminalConfig },
 ): Promise<CodexLaunchPreparation> {
   const safe = auto ? ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"] : [];
   const descriptor = require ? await missionMcpDescriptor(cwd, stateHome) : null;
   const mcp = descriptor ? codexMissionMcpArgs(descriptor) : [];
-  const hooks = codexLaunchHooks();
+  const routeInput = Boolean(descriptor && probe && cwd && stateHome);
+  const hooks = codexLaunchHooks(routeInput);
+  if (descriptor && probe && cwd && stateHome) {
+    if (!hooks.instrumented) {
+      throw new Error("The Mission Control Codex hook is missing. Reinstall Mission Control or rebuild the Codex hook before dispatching.");
+    }
+    const config = await probe.read(probe.executable, mcp, cwd, stateHome).catch((error: unknown) => {
+      throw new Error(`Could not check Codex's effective operator input tools: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    requireCodexInputTools(config, descriptor.serverName, { auto });
+  }
   return { args: [...safe, ...mcp, ...hooks.args], instrumented: hooks.instrumented, missionMcp: descriptor !== null };
 }
 
+/** Read the launch's effective configuration without starting a thread or spending tokens. */
+export async function readCodexTerminalConfig(
+  executable: string,
+  args: readonly string[],
+  cwd: string,
+  stateHome: string,
+): Promise<unknown> {
+  const client = new AppServerClient(
+    spawnAppServer(executable, args, cwd, codexAppServerEnv(process.env, cwd, stateHome)),
+    { request: () => {}, notification: () => {} },
+  );
+  const pumping = client.pump().catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Codex configuration probe timed out")), 15_000);
+    });
+    await Promise.race([timeout, client.request("initialize", {
+      clientInfo: { name: "mission_control_dispatch", version: "1" },
+      capabilities: { experimentalApi: true },
+    })]);
+    return await Promise.race([timeout, client.request("config/read", { cwd, includeLayers: true })]);
+  } finally {
+    clearTimeout(timer);
+    await client.close();
+    await pumping;
+  }
+}
+
 /** Hooks are shared with resumes; dispatch permission flags are not. */
-export function codexLaunchHooks(): Pick<CodexLaunchPreparation, "args" | "instrumented"> {
+export function codexLaunchHooks(routeInput = false): Pick<CodexLaunchPreparation, "args" | "instrumented"> {
   const bridge = codexHookPath();
   if (!existsSync(bridge)) {
     return { args: [], instrumented: false };
   }
   const overrides = CODEX_HOOK_EVENTS.flatMap((event) => [
     "-c",
-    codexHookOverride(event, bridge),
+    codexHookOverride(event, bridge, process.execPath, routeInput && event === "SessionStart"),
   ]);
   return {
     args: [...overrides, "--dangerously-bypass-hook-trust"],

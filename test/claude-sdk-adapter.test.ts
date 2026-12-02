@@ -278,10 +278,11 @@ test("every Claude SDK launch asks decisions through request_input: allow, disal
   const launched = fakeDeps();
   await claudeSdkSpec(launched.deps).launch(launchOpts({ standingInstructions: "Never run E2E locally." }));
   const options = (await launched.started).options;
-  assert.deepEqual(options.allowedTools, ["mcp__mission-control__request_input"], "calling it raises no permission card");
+  assert.deepEqual(options.allowedTools, ["mcp__mission-control__request_input", "mcp__mission-control__request_plan_decisions"], "calling it raises no permission card");
   assert.deepEqual(options.disallowedTools, ["AskUserQuestion"], "the built-in is removed");
   const append = String(options.systemPrompt?.append);
   assert.ok(append.startsWith(askChannelPrompt), "the redirect leads the append");
+  assert.match(append, /use `mcp__mission-control__request_plan_decisions`/);
   assert.ok(append.includes(DECISION_CONTEXT_RULE), "and says a decision carries its context and tradeoffs");
   assert.ok(append.endsWith("\n\nNever run E2E locally."), "and the operator's own words still follow");
 });
@@ -311,7 +312,7 @@ test("a task's SDK session asks through request_input, never the built-in AskUse
   );
   const options = (await withMcp.started).options;
   assert.deepEqual(options.disallowedTools, ["AskUserQuestion"]);
-  assert.deepEqual(options.allowedTools, ["mcp__mission-control__request_input"]);
+  assert.deepEqual(options.allowedTools, ["mcp__mission-control__request_input", "mcp__mission-control__request_plan_decisions"]);
   assert.deepEqual(options.systemPrompt, {
     type: "preset",
     preset: "claude_code",

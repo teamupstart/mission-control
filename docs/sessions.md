@@ -3484,51 +3484,45 @@ file a new, unlinked form.
 
 ### The ask channel
 
-Claude sessions the dashboard dispatches for a task do not use Claude's built-in
-`AskUserQuestion`, on either runtime. It is disallowed at launch, `request_input` is
-pre-approved, and the agent is told to ask every decision there instead - with the decision as
-`question`, the background in `context`, a tradeoff on each option and its recommended pick -
-so every decision a task asks arrives as the same `request_input` review, in the review queue
-with **Chat about it** and with what you need to make it, rather than as a menu drawn on a
-terminal nobody is watching or a driver-only form with no room for context. On the terminal
-runtime that is four argv flags; on the **Agent SDK runtime** the same three pieces ride on
-the query options on every launch (`sdkAskChannel` in `src/server/ask-channel-prompt.ts`):
-`allowedTools` pre-approves `request_input`, `disallowedTools` removes the built-in, and the
-redirect leads the one `systemPrompt.append`, ahead of any standing instructions. A Claude
-launch on either runtime that cannot be given the Mission Control MCP server is refused, and
-lands in **Did not start** with a message saying so (usually the MCP bundle is not built -
-run `npm run build`), rather than started with the built-in or with no way to ask at all; see
-[Session runtimes](#session-runtimes-terminal-or-the-agent-sdk). Restoring an SDK session after
-a restart applies the same check, but a refused restore costs a conversation, so only a bundle
-verified not to publish `request_input` fails the session. A bundle that is not built yet, or a
-handshake that did not complete, leaves it `suspended` for the next restore instead - for at
-most three restores in a row. A deferral that has not cleared by then is refused the ordinary
-way: the card appears, says why it could not be resumed, and its task settles. A resume that
-goes through starts the count over. The answer
-lands in the session's conversation as the same gold entry.
+Every newly dispatched session, including residents, receives guidance to use
+`request_input` for questions, clarifications and decisions that need your answer. The
+guidance points agents to `request_plan_decisions` for selectable plan decisions and plan
+approval. Both tools send requests to the attention inbox. The guidance asks agents to
+include context, tradeoffs and a recommendation when offering options.
 
-A Codex Agent SDK launch that successfully registers the bundled Mission MCP server also
-appends one developer instruction: whenever it needs a decision, a clarification or a choice
-from the operator, call `request_input` - with `options` for discrete choices, `context` for
-the background and a tradeoff on each option - and wait for the response instead of
-presenting the choices only as prose and ending the turn. Mission Control reads Codex's
-effective configured developer instruction first and preserves it ahead of this appendix. A
-Codex launch without the MCP server is refused, like a Claude one.
+Claude pre-approves both tools and disallows its built-in `AskUserQuestion`. On the
+terminal runtime, `--mcp-config` registers the server, `--allowed-tools` pre-approves the
+tools, `--disallowed-tools` removes the built-in, and `--append-system-prompt` carries the
+guidance. The Agent SDK applies the same policy in its query options and places the guidance
+before any standing instructions in `systemPrompt.append`.
 
-If that effective instruction cannot be read safely, the developer instruction is left as the
-operator configured it, and the decision instruction is sent in turn one instead. It comes
-after everything else turn one carries - the intent, or the standing instructions when those
-fell back to turn one too - so a turn one that opens with a skill invocation such as
-`$engineer` keeps it first. On a resume that sends nothing else, it is turn one by itself.
-Either way the session is still told to ask its decisions through `request_input`.
+Codex Agent SDK appends the guidance after the operator's effective configured developer
+instructions. If the configuration can be read but the developer instruction field is invalid,
+the guidance follows the launch prompt, so a skill invocation such as `$engineer` keeps its first
+position. A failed effective-config read refuses a fresh Codex launch and defers an SDK restore.
+Codex terminal uses a startup hook to add the Plan Mode routing rule separately from the
+configured developer instructions. Codex loads those instructions from their original location.
+If folder trust disables a project config that could disable the hook, change the Mission
+Control MCP server, or change permissions the inbox tools rely on, terminal dispatch asks you
+to resolve the project configuration before launch.
+Codex refuses a launch if its MCP filters exclude either input tool. Terminal Codex also
+requires both tools to run without a native approval prompt. With Auto mode on dispatch off,
+Codex's configured Full Access and Never approval policy satisfy this check. To approve just
+these tools, set `approval_mode = "approve"` for `request_input` and `request_plan_decisions`.
+Settings > Setup can also approve the Mission Control server's tools.
+Pi delivers the guidance through the system prompt and calls the tools through its extension.
+In both runtimes, guidance and pinned standing instructions follow the native system prompt
+and `APPEND_SYSTEM.md`. Terminal dispatch passes the absolute Setup extension path. Pi dispatch
+checks that the extension is healthy before provisioning a worktree on either runtime.
 
-For the terminal runtime, four flags go on together or not at all
-(`src/server/ask-channel.ts`): `--mcp-config`
-supplies the tool, `--allowed-tools` pre-approves it so calling it doesn't itself raise a
-permission prompt, `--disallowed-tools` removes the built-in, and `--append-system-prompt`
-carries the redirect that tells the agent where to go instead, inline.
+Claude and Codex launches that cannot register the Mission Control MCP server are refused.
+Claude and Codex dispatch verify that the MCP bundle publishes both input tools. On Agent SDK
+restore, the input-tool check fails the session if the bundle is verified to be missing either
+tool. When this check cannot get a conclusive handshake, it leaves the session suspended for
+the next restore, up to three consecutive deferrals. A successful restore resets the count.
+Managed Pipeline restores check their reporting tools first and can fail before reaching this check.
 
-If **anything** prevents the full set - the MCP bundle is missing (`npm run build` never
+For Claude terminal launches, if **anything** prevents the full set - the MCP bundle is missing (`npm run build` never
 ran), or the state directory cannot be written - then **none** of them are passed and the
 dispatch is refused, naming the condition it hit. The flags are still all or nothing: an
 agent with the built-in removed and nowhere to ask is worse than one with a menu. But a

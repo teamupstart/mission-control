@@ -1,3 +1,5 @@
+import { ResumeDeferred } from "../src/server/harness/restore-deferred.ts";
+import { operatorInputGuidance } from "../src/server/ask-channel-prompt.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
@@ -313,11 +315,14 @@ test("a launch initializes, starts a thread, binds it, and delivers turn one", a
   await drained;
 });
 
-test("a launch preserves developer instructions and routes discrete choices through Mission Control", async (t) => {
+test("a Codex SDK launch with an explicit input allowlist preserves developer instructions and both routing rules", async (t) => {
   const server = new FakeServer(
     defaultReplies({
       "config/read": {
-        config: { developer_instructions: "Keep this operator instruction." },
+        config: {
+          developer_instructions: "Keep this operator instruction.",
+          mcp_servers: { "mission-control": { enabled_tools: ["request_input", "request_plan_decisions"] } },
+        },
         origins: {},
       },
     }),
@@ -338,8 +343,38 @@ test("a launch preserves developer instructions and routes discrete choices thro
   const start = server.calls("thread/start")[0]?.params as Record<string, unknown>;
   assert.equal(
     String(start.developerInstructions),
-    "Keep this operator instruction.\n\nWhenever you need a decision, a clarification or a choice from the operator, call the Mission Control request_input MCP tool. Pass discrete choices through the tool's options field. Its result either carries the operator's answer, or says the question is filed and the answer will arrive later as a message; then keep working on what does not depend on it, and if nothing else remains, say what is waiting on the answer and end your turn. Never end a turn by asking for a numbered or prose reply when the MCP tool is available. A decision must carry what the operator needs to make it without reconstructing your context: keep `question` to the decision itself, put the background in `context` (what is being decided, why it came up, and what you found), give each option a `detail` that states its tradeoff, and mark the option you would pick as `recommended`. Write context as markdown. If you are waiting on someone or something other than the operator, call the Mission Control report_blocker MCP tool instead; for a decision the operator can make, call request_input. Ask your question where its owner will see it first (for example Commonroom), then report the blocker with a link to that question, and end your turn.",
+    `Keep this operator instruction.\n\n${operatorInputGuidance()}`,
   );
+  assert.match(String(start.developerInstructions), /use Mission Control's `request_input` MCP tool/);
+  assert.match(String(start.developerInstructions), /approval of a plan, use `request_plan_decisions`/);
+});
+
+test("Codex SDK refuses launch and restore when the effective filter excludes a required input tool", async () => {
+  const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
+  for (const resume of [null, "thread-1"]) {
+    const server = new FakeServer(defaultReplies({
+      "config/read": { config: { mcp_servers: { "mission-control": { enabled_tools: ["request_input"] } } } },
+    }));
+    await assert.rejects(launch(server, { mcp, resume }), /enabled_tools excludes request_plan_decisions/);
+    assert.equal(server.calls("thread/start").length + server.calls("thread/resume").length, 0);
+  }
+});
+
+test("Codex SDK refuses a fresh launch and defers restore when config/read rejects", async () => {
+  const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
+  for (const resume of [null, "thread-1"]) {
+    // A missing scripted response method returns a JSON-RPC error.
+    const server = new FakeServer(defaultReplies({ "config/read": undefined }));
+    await assert.rejects(launch(server, { mcp, resume }), (error: Error) => {
+      assert.match(error.message, /Could not check Codex's effective operator input tools/);
+      assert.equal(error instanceof ResumeDeferred, !!resume);
+      return true;
+    });
+    assert.equal(server.calls("config/read").length, 1);
+    assert.equal(server.calls("thread/start").length, 0);
+    assert.equal(server.calls("thread/resume").length, 0);
+    assert.equal(server.closed, true);
+  }
 });
 
 test("standing instructions reach developerInstructions WITHOUT the MCP gate", async (t) => {
@@ -423,7 +458,7 @@ test("an unusable config/read still tells the session to ask its decisions throu
   // not (a turn one can open with a skill invocation that must stay its first token), and by
   // itself on a resume that has nothing else to send.
   const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
-  const ROUTING = /^Whenever you need a decision, a clarification or a choice from the operator, call the Mission Control request_input MCP tool\.[\s\S]*states its tradeoff[\s\S]*end your turn\.$/;
+  const routing = operatorInputGuidance();
   const cases = [
     {
       name: "with standing instructions",
@@ -440,9 +475,7 @@ test("an unusable config/read still tells the session to ask its decisions throu
   ];
   for (const { name, over, rest } of cases) {
     const server = new FakeServer(defaultReplies({
-      "config/read": () => {
-        throw new Error("config/read is not supported by this build");
-      },
+      "config/read": { config: { developer_instructions: 42 } },
     }));
     const { handle, drained } = await launch(server, { mcp, ...over });
     t.after(async () => {
@@ -455,10 +488,10 @@ test("an unusable config/read still tells the session to ask its decisions throu
     assert.equal(turns.length, 1, `${name}: exactly one turn one`);
     const text = String((turns[0]?.params as { input: { text?: string }[] })?.input[0]?.text);
     if (rest === null) {
-      assert.match(text, ROUTING, `${name}: the routing is turn one by itself`);
+      assert.equal(text, routing, `${name}: the routing is turn one by itself`);
     } else {
       assert.ok(text.startsWith(rest + "\n\n"), `${name}: turn one is first, exactly as it would have been`);
-      assert.match(text.slice(rest.length + 2), ROUTING, `${name}: the routing follows it`);
+      assert.equal(text.slice(rest.length + 2), routing, `${name}: the routing follows it`);
     }
   }
 });
@@ -479,9 +512,7 @@ test("a resumed thread with a live turn takes its fallback as a steer, never a t
   };
   const server = new FakeServer(defaultReplies({
     "thread/resume": resumed,
-    "config/read": () => {
-      throw new Error("config/read is not supported by this build");
-    },
+    "config/read": { config: { developer_instructions: 42 } },
   }));
   const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
   const { handle, drained } = await launch(server, { mcp, prompt: "", resume: THREAD.id });
@@ -494,7 +525,7 @@ test("a resumed thread with a live turn takes its fallback as a steer, never a t
   assert.equal(steers.length, 1, "the fallback was delivered, once");
   const steer = steers[0]!.params as { expectedTurnId: string; input: { text?: string }[] };
   assert.equal(steer.expectedTurnId, "turn-live", "into the turn that is actually running");
-  assert.match(String(steer.input[0]?.text), /^Whenever you need a decision, a clarification or a choice from the operator/);
+  assert.equal(steer.input[0]?.text, operatorInputGuidance());
 });
 
 test("a RESUMED thread whose config/read is unusable is sent the block as prose", async (t) => {

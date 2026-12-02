@@ -1,3 +1,4 @@
+import { operatorInputGuidance } from "../src/server/ask-channel-prompt.ts";
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn as spawnChild, spawnSync, type ChildProcess } from "node:child_process";
@@ -24,6 +25,8 @@ const home = tempDir("mission-dispatch-shaping-");
 process.env.HARNESS_HOME = home;
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_CODEX_BIN = "/bin/echo";
+process.env.MISSION_CODEX_HOOK = join(home, "codex-hook.mjs");
+writeFileSync(process.env.MISSION_CODEX_HOOK, "// Launch fixture.\n");
 process.env.MISSION_PI_BIN = "/bin/echo";
 // Run from inside a Mission Control worker, the suite inherits that worker's own work unit,
 // and a launch "without" one would then still export it to the budget being measured.
@@ -178,8 +181,10 @@ async function terminalDispatch(options: DispatchOptions): Promise<Run> {
   let stateHome = "";
   let extraEnv: Record<string, string> = {};
   const dispatcher = new Dispatcher(registry, async () => {}, {
+    piExtensionInstalled: () => true,
     resolveRuntime: () => "terminal",
     missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    readCodexTerminalConfig: async () => ({ config: { mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, layers: [] }),
     verifyMissionMcpTools: async () => ({ ok: true }),
     ...(options.shapeTask ? { shapeTask: options.shapeTask } : {}),
     ...(options.argMax ? { argMax: options.argMax } : {}),
@@ -272,12 +277,13 @@ test("with the flag off, and with no shaper, turn one and argv are byte-identica
     const off = await terminalDispatch({ agent, repo, taskId: `off-${agent}`, intent, shapeTask: probe.shapeTask });
     assertRunning(off.task);
     assert.equal(probe.calls.length, 0, `${agent}: nothing is called with the flag off`);
-    assert.equal(off.prompt, await unshapedExpectation(off.task, intent), `${agent}: turn one is what it was`);
+    const guidance = agent === "codex" ? `\n\n${operatorInputGuidance()}` : "";
+    assert.equal(off.prompt, (await unshapedExpectation(off.task, intent)) + guidance);
     setFlag(true);
     // The real engine with no shaper configured: no section, no record.
     const none = await terminalDispatch({ agent, repo, taskId: `none-${agent}`, intent });
     assertRunning(none.task);
-    assert.equal(none.prompt, await unshapedExpectation(none.task, intent));
+    assert.equal(none.prompt, (await unshapedExpectation(none.task, intent)) + guidance);
     // Normalized for what every launch mints afresh: Pi's session id, the disposable state
     // home and the per-worktree credential path.
     const argvOf = (run: Run) => run.argv.map((arg) => (arg === run.argv[run.argv.indexOf("--session-id") + 1] ? "<id>" : arg)
@@ -368,7 +374,9 @@ test("Claude, Codex and Pi each receive their own turn one followed by the secti
   for (const agent of ["claude", "codex", "pi"] as const) {
     const terminal = await terminalDispatch({ agent, repo, taskId: `text-${agent}-terminal`, intent, shapeTask: standIn(SECTION).shapeTask });
     assertRunning(terminal.task);
-    assert.equal(terminal.prompt, `${await unshapedExpectation(terminal.task, intent)}\n\n${SECTION}`, `${agent} · terminal`);
+    const baseline = (await unshapedExpectation(terminal.task, intent)) +
+      (agent === "codex" ? `\n\n${operatorInputGuidance()}` : "");
+    assert.equal(terminal.prompt, `${baseline}\n\n${SECTION}`, `${agent} · terminal`);
     const sdk = await sdkDispatch({ agent, repo, taskId: `text-${agent}-sdk`, intent, shapeTask: standIn(SECTION).shapeTask });
     assertRunning(sdk.task);
     assert.equal(sdk.start!.prompt, `${await unshapedExpectation(sdk.task, intent)}\n\n${SECTION}`, `${agent} · sdk`);
@@ -426,7 +434,7 @@ test("a shaping step that never settles is cut off at its deadline and the task 
   });
   assertRunning(run.task);
   assert.ok(Date.now() - started < 8000, "the backstop, not the stand-in, ended the step");
-  assert.equal(run.prompt, await unshapedExpectation(run.task, intent));
+  assert.equal(run.prompt, `${await unshapedExpectation(run.task, intent)}\n\n${operatorInputGuidance()}`);
   const record = currentShaping(run.task);
   assert.equal(record?.state, "degraded");
   assert.equal(record?.shapers[0]?.outcome, "timed_out");

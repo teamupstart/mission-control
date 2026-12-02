@@ -471,12 +471,11 @@ export async function createRuntime(
               !resolvesToExtension(resolvedPath, extensionPath)),
           }),
         } : missionExtension ? { additionalExtensionPaths: [missionExtension] } : {}),
-        // The operator's standing instructions, through the option `--append-system-prompt`
-        // itself routes into (`main.ts` hands the flag straight to this field). Passed on
-        // EVERY runtime creation rather than only the first, so the rules survive a clear:
-        // `newSession` rebuilds services through this same factory.
+        // Compose after Pi's loader selects the global or trusted project APPEND_SYSTEM.md.
+        // A direct appendSystemPrompt option would replace that native appendix. newSession
+        // rebuilds services through this factory, so it uses the same composition.
         ...(options.appendSystemPrompt.length > 0
-          ? { appendSystemPrompt: [...options.appendSystemPrompt] }
+          ? { appendSystemPromptOverride: (base) => [...base, ...options.appendSystemPrompt] }
           : {}),
       },
     });

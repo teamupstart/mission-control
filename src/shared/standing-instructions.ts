@@ -92,7 +92,7 @@ export const STANDING_INSTRUCTIONS_MECHANISMS = [
   "claude-sdk-system-prompt-append",
   /** Codex app-server `thread/start` `developerInstructions`. */
   "codex-developer-instructions",
-  /** `pi --append-system-prompt <value>`, repeatable once per contributor (Pi 0.85.1). */
+  /** Pi system prompt appendix, delivered by the terminal extension or the SDK resource loader. */
   "pi-append-system-prompt",
 ] as const;
 export type StandingInstructionsMechanism = (typeof STANDING_INSTRUCTIONS_MECHANISMS)[number];

@@ -256,12 +256,14 @@ test("turning off Plan forms by voice in Settings preserves manual answers while
   await expect(foot).toHaveText("Say Steve, mark read, Steve, open report, Steve, publish as scout or Steve, mute reports. Steve, … sends a reply.");
   await reportCard.scrollIntoViewIfNeeded();
   await expect(reportCard).toBeInViewport({ ratio: 1 });
-  const lines = await foot.locator("span").evaluate(el => {
+  // The split pane is narrower than the old stacked card, so the full hint may wrap between
+  // phrases on some fonts, but never inside one: each spoken phrase reads on a single line.
+  const phraseLines = await foot.locator("q").evaluateAll(els => els.map(el => {
     const range = document.createRange();
     range.selectNodeContents(el);
     return new Set(Array.from(range.getClientRects(), rect => Math.round(rect.top))).size;
-  });
-  expect(lines).toBe(1);
+  }));
+  expect(phraseLines).toEqual([1, 1, 1, 1, 1]);
   await captureCard(reportCard, "open-report-complete-hint");
   await say(daemon, "Steve, mark read");
   await expect(reportCard).toBeHidden();

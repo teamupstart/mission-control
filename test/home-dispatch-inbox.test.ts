@@ -402,6 +402,24 @@ test("a run that started before a task took over the session is not attached to 
   assert.equal(after.state, "running");
 });
 
+test("kindCounts split the counts by kind, and count a resident with no request though it is not an item", async () => {
+  const h = await homeIn("kind-counts");
+  const before = await inboxFor(h);
+  addTask({ id: "kinds-idle-res", status: "running", kind: "resident", repoRoot: h.repo, sessionId: liveSession("w-kinds-idle") }, null);
+  registry.upsertResidentRun({ id: "run-kinds-idle", profileId: "p", taskId: "kinds-idle-res", loopState: "working", iteration: 1 } as never);
+  addTask({ id: "kinds-ship", status: "backlog", kind: "ship", enabled: false, repoRoot: h.repo }, null);
+
+  const inbox = await inboxFor(h);
+  assert.ok(inbox.kindCounts && before.kindCounts);
+  assert.equal(inbox.items.some((i) => i.taskId === "kinds-idle-res"), false, "an idle resident is not listed");
+  assert.equal(inbox.kindCounts.resident.running, before.kindCounts.resident.running + 1, "but it is counted");
+  assert.equal(inbox.kindCounts.ship.shelved, before.kindCounts.ship.shelved + 1);
+  for (const st of INBOX_STATES) {
+    const byKind: number = Object.values(inbox.kindCounts).reduce((n, states) => n + states[st], 0);
+    assert.equal(byKind, inbox.counts[st], `the kinds add up to the ${st} count`);
+  }
+});
+
 test("a resident's pending request is an item with origin resident, visible by repository or with none", async () => {
   const h = await homeIn("resident");
   const other = await homeIn("resident-other");

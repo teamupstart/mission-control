@@ -232,6 +232,12 @@ export const HomeDispatchInboxSchema = z.object({
   items: z.array(HomeDispatchInboxItemSchema),
   needsYou: z.array(Text),
   counts: z.record(InboxStateSchema, Count),
+  /**
+   * `counts` split by task kind: each kind's tasks in each state, counted as `counts` is, before the
+   * items are filtered, so a resident with no request open is counted though it is not an item.
+   * Optional so an older daemon's answer still parses.
+   */
+  kindCounts: z.record(z.enum(TASK_KINDS), z.record(InboxStateSchema, Count)).optional(),
   slots: z.object({ used: Count, ceiling: Count }),
   dashboardOnly: Count,
   global: HomeDispatchGlobalSchema.optional(),

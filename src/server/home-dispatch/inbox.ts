@@ -15,7 +15,7 @@ import { canMessage } from "@shared/pane.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
-import type { ReviewItem, Session, Task } from "@shared/types.ts";
+import { TASK_KINDS, type ReviewItem, type Session, type Task, type TaskKind } from "@shared/types.ts";
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { foremanPresence, getForemanConfig } from "../foreman/config.ts";
@@ -368,7 +368,13 @@ export function buildInbox(
   const runs = runsBySession(deps);
   const positions = queuePositions(tasks);
   const items: HomeDispatchInboxItem[] = [];
-  const counts = Object.fromEntries(INBOX_STATES.map((st) => [st, 0])) as Record<InboxState, number>;
+  const noStates = () => Object.fromEntries(INBOX_STATES.map((st) => [st, 0])) as Record<InboxState, number>;
+  const counts = noStates();
+  const kindCounts = Object.fromEntries(TASK_KINDS.map((k) => [k, noStates()])) as Record<TaskKind, Record<InboxState, number>>;
+  const count = (kind: TaskKind, state: InboxState): void => {
+    counts[state] += 1;
+    kindCounts[kind][state] += 1;
+  };
 
   for (const task of tasks) {
     const origin = origins.get(task.id) ?? NO_ORIGIN;
@@ -377,7 +383,7 @@ export function buildInbox(
     // One count per task, whatever the task is shown as: a task with several pending requests is one
     // waiting task, and a resident without a request is still a running task. The `global` block
     // reads these same counts.
-    if (state !== null) counts[state] += 1;
+    if (state !== null) count(task.kind, state);
     // A resident run is in the inbox only while it has a request; the Residents tab lists the rest.
     if (resident && !pending) continue;
     if (state === null) continue;
@@ -429,13 +435,13 @@ export function buildInbox(
   // A question no task owns (taken over, ambiguous or taskless) is one waiting item that needs the
   // person, so it is counted too, and `needsYou` and the counts agree.
   const unattributed = unattributedItems(deps, resolved, origins);
-  for (const item of unattributed) counts[item.state] += 1;
+  for (const item of unattributed) count(item.kind, item.state);
   items.push(...unattributed);
 
   const needsYou = needsYouOrder(items);
   const byId = new Map(items.map((i) => [i.taskId, i]));
   const dashboardOnly = needsYou.filter((id) => byId.get(id)?.pending?.dashboardOnly).length;
-  return { items, needsYou, counts, slots: slotsOf(deps), dashboardOnly };
+  return { items, needsYou, counts, kindCounts, slots: slotsOf(deps), dashboardOnly };
 }
 
 /**

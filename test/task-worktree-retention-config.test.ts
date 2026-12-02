@@ -48,7 +48,7 @@ test("version 32 upgrade captures recovery before adding the policy and preserve
 });
 
 test("config defaults, validates writes, clamps damaged stored values, and preserves unrelated patches", () => {
-  assert.equal(getWorktreesConfig().taskRetentionDays, 30);
+  assert.equal(getWorktreesConfig().taskRetentionDays, 7);
   for (const value of [0, 6, 91, 14.5, null, "14"]) {
     assert.equal(WorktreesConfigPatchSchema.safeParse({ taskRetentionDays: value }).success, false);
   }
@@ -58,7 +58,7 @@ test("config defaults, validates writes, clamps damaged stored values, and prese
   }
   setWorktreesConfig({ maxSlots: 8 });
   assert.equal(getWorktreesConfig().taskRetentionDays, 90);
-  for (const [stored, expected] of [[0, 7], [100, 90], [14.9, 14], [null, 30], ["bad", 30]]) {
+  for (const [stored, expected] of [[0, 7], [100, 90], [14.9, 14], [null, 7], ["bad", 7]]) {
     db.openDb().prepare("UPDATE app_config SET value = ? WHERE key = ?").run(JSON.stringify({ taskRetentionDays: stored }), APP_CONFIG_ENTRIES.worktrees.key);
     assert.equal(getWorktreesConfig().taskRetentionDays, expected);
   }

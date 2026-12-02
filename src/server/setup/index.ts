@@ -26,6 +26,7 @@ import {
   SETUP_FLAG_INPUTS,
   setupReadingFlags,
   TERMINAL_PAIR_INFO,
+  type ActiveSetupDependencyId,
   type SetupChecksView,
   type SetupDependencyId,
   type SetupRowView,
@@ -524,7 +525,7 @@ async function codeRabbitAuthStatus(deps: SetupDeps): Promise<SetupStatus | Setu
   }
 }
 
-export const SETUP_PROBES: Record<SetupDependencyId, SetupProbe> = {
+export const SETUP_PROBES: Record<ActiveSetupDependencyId, SetupProbe> = {
   "claude-mcp-trust": async (deps) => deps.mcpTrust?.("claude") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "codex-mcp-trust": async (deps) => deps.mcpTrust?.("codex") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "coderabbit-cli": codeRabbitStatus,
@@ -550,8 +551,6 @@ export const SETUP_PROBES: Record<SetupDependencyId, SetupProbe> = {
   "acli-cli": (deps) => present(acliBin(), deps, "acli"),
   "acli-auth": acliAuthStatus,
   "coderabbit-auth": codeRabbitAuthStatus,
-  // Retired and never probed (`RETIRED_SETUP_DEPENDENCY_IDS`); the Record is exhaustive.
-  "voice-previews": async () => ({ state: "unknown", why: "Retired.", evidence: null }),
   "voice-model": async (deps) => voiceModelSetupStatus((deps.voiceModel ?? (() => voiceModelManager.state()))()),
   "voice-microphone": async (deps) => {
     const reading = (deps.voiceMicrophone ?? (() => voiceStateStore.microphoneReading()))();
@@ -572,7 +571,7 @@ function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function runProbe(id: SetupDependencyId, deps: SetupDeps): Promise<SetupProbeResult> {
+async function runProbe(id: ActiveSetupDependencyId, deps: SetupDeps): Promise<SetupProbeResult> {
   try {
     return setupProbeResult(await SETUP_PROBES[id](deps));
   } catch (error) {

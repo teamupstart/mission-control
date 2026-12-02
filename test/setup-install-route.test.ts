@@ -14,7 +14,7 @@ const { QueueManager } = await import("../src/server/queue.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { HOOK_INSTALL_REMEDY, SETUP_DEPENDENCY_INFO } = await import("../src/shared/setup-catalog.ts");
 const { setupInstallerShell } = await import("../src/server/setup/install.ts");
-type SetupDependencyId = import("../src/shared/setup-catalog.ts").SetupDependencyId;
+type ActiveSetupDependencyId = import("../src/shared/setup-catalog.ts").ActiveSetupDependencyId;
 type SetupRemedy = import("../src/shared/setup-catalog.ts").SetupRemedy;
 type SetupInstallRouteDeps = import("../src/server/setup/install.ts").SetupInstallRouteDeps;
 type TerminalBackendId = import("../src/shared/terminal.ts").TerminalBackendId;
@@ -28,7 +28,7 @@ interface LaunchCall extends TerminalLaunchSpec {
   backend: TerminalBackendId;
 }
 
-function catalogWith(id: SetupDependencyId, remedy: SetupRemedy) {
+function catalogWith(id: ActiveSetupDependencyId, remedy: SetupRemedy) {
   return {
     ...SETUP_DEPENDENCY_INFO,
     [id]: { ...SETUP_DEPENDENCY_INFO[id], remedy },
@@ -177,6 +177,11 @@ test("the route refuses inert remedies before launch", async () => {
   const skillResponse = await post(skill, { id: "codex-cli", backend: "cmux" });
   assert.equal(skillResponse.status, 409);
   assert.match(await skillResponse.text(), /must run inside a session/);
+
+  // A retired id is still a valid append-only name, but it has no catalog entry and nothing to run.
+  const retired = await post(skill, { id: "voice-previews", backend: "cmux" });
+  assert.equal(retired.status, 404);
+  assert.match(await retired.text(), /retired and has nothing to run/);
 
   // A service starts inside the daemon. `POST /api/setup/service` owns it, and this route
   // must not open a window that would have nothing to show.

@@ -1,11 +1,16 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { test, expect } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { argvValue, recordsIn } from "../fixtures/records.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
+import { requestInputReview } from "../../src/shared/request-input.ts";
 import type { Task } from "../../src/shared/types.ts";
 
 async function request<T>(daemon: DaemonHandle, path: string, body?: unknown, method = "POST"): Promise<T> {
@@ -526,6 +531,69 @@ test("a finished task's outcome reads from the left of its pill, whole", async (
   await capture(page, "outcome-pill");
 });
 
+/**
+ * The resident's pacing request, through `schedule_next_iteration` on the exact Mission Control
+ * MCP server its launch was handed (`--mcp-config`, as the fake `claude` recorded it), started
+ * from its own workspace so the call is signed as that session.
+ */
+async function scheduleNextIteration(daemon: DaemonHandle, session: { id: string; cwd: string }, delaySeconds: number): Promise<void> {
+  type Launch = { argv: string[]; cwd: string };
+  const find = () => recordsIn<Launch>(join(daemon.recordDir, "claude"))
+    .findLast((record) => record.cwd === session.cwd && argvValue(record.argv, "--mcp-config") !== undefined);
+  await expect.poll(() => find() !== undefined, { message: "the resident launched the fake claude" }).toBe(true);
+  const raw = argvValue(find()!.argv, "--mcp-config")!;
+  const config = JSON.parse(raw.trimStart().startsWith("{") ? raw : readFileSync(raw, "utf8")) as {
+    mcpServers: Record<string, { command: string; args: string[]; env?: Record<string, string> }>;
+  };
+  const descriptor = config.mcpServers["mission-control"]!;
+  const client = new Client({ name: "e2e-resident-pacing", version: "1" });
+  try {
+    await client.connect(new StdioClientTransport({
+      command: descriptor.command,
+      args: descriptor.args,
+      cwd: session.cwd,
+      env: { ...(process.env as Record<string, string>), ...descriptor.env, MISSION_PORT: new URL(daemon.baseURL).port },
+      stderr: "pipe",
+    }));
+    const result = await client.callTool({ name: "schedule_next_iteration", arguments: {
+      callId: "resident-review-before", delaySeconds, reason: "Review cadence" } });
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+  } finally {
+    await client.close();
+  }
+}
+
+/**
+ * A question that waits in its call: posted on the MCP review channel without `asyncCapable`,
+ * the way an MCP child from an older build asks. `request_input` from the current child is
+ * filed instead, and a filed question never holds a resident (`waitingOnOpenQuestion` exempts
+ * it); only a review the agent waits inside, which `pendingReviews` counts, holds its loop.
+ * While `attached`, the spec long-polls the answer as that child does, so the agent is inside
+ * its call; a daemon restart drops the poll, as it drops the child's.
+ */
+async function askInCall(daemon: DaemonHandle, session: { id: string; cwd: string }, attached: boolean): Promise<void> {
+  const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
+  const res = await fetch(`${daemon.baseURL}/mcp/reviews`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-harness-token": token },
+    body: JSON.stringify({
+      env: {}, sessionId: session.id, cwd: session.cwd, snoozable: true,
+      ...requestInputReview({ question: "Continue resident triage?", options: [{ label: "Continue" }, { label: "Defer" }] }),
+    }),
+  });
+  expect(res.status, await res.clone().text()).toBe(200);
+  const created = await res.json() as { id: string; wait: string };
+  expect(created.wait).toBe("call");
+  if (!attached) return;
+  void (async () => {
+    for (;;) {
+      const waited = await fetch(`${daemon.baseURL}/mcp/reviews/${created.id}/wait`, { headers: { "x-harness-token": token } })
+        .then(async (r) => r.ok ? await r.json() as { status: string } : null, () => null);
+      if (!waited || waited.status !== "pending") return;
+    }
+  })();
+}
+
 for (const detached of [false, true]) for (const resolution of ["answer", "dismiss"] as const) test(`resident review ${resolution} ${detached ? "after restart" : "attached"} releases its hold and wakes again`, async ({ dashboard: page, daemon }) => {
   const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name: "Review watcher" }, instructions: { markdown: "Triage the fixture inbox." }, execution: { model: "claude-fable-5" },
@@ -533,12 +601,14 @@ for (const detached of [false, true]) for (const resolution of ["answer", "dismi
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: null,
     requestId: `review-${resolution}` });
+  await expect.poll(() => live(daemon)?.loop_state, { timeout: 60_000 }).toBe("waiting");
   await surface(page, daemon, profile, "band");
-  const composer = page.locator(".console-detail").getByPlaceholder(/^Reply to this session/);
-  await composer.fill("E2E_RESIDENT_REVIEW");
-  await composer.press("Enter");
+  const [session] = await request<Array<{ id: string; cwd: string }>>(daemon, "/api/sessions", undefined, "GET");
+  // The question holds the loop first, so the 2s pacing that follows cannot wake it meanwhile.
+  await askInCall(daemon, session!, !detached);
   await expect.poll(async () => (await request<Array<{ pendingReviews: number }>>(daemon, "/api/sessions", undefined, "GET"))[0]?.pendingReviews,
     { timeout: 60_000 }).toBe(1);
+  await scheduleNextIteration(daemon, session!, 2);
   if (detached) {
     await daemon.crash();
     await daemon.restart();

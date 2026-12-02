@@ -171,6 +171,45 @@ Do not skip the default-on release: it gives operators a way to disable a proble
 feature becomes permanent. Removing a flag makes the feature unconditional by deleting its
 gates, not by resolving an unknown id as on.
 
+### Recorded exception: 23 previews retired without a default-on release
+
+In December 2026 the operator retired 23 previews straight from `preview`, without a
+default-on release, and confirmed the full removal when asked to choose between it and a
+default-on release:
+
+- Session settings through MCP (`session-settings-mcp`)
+- Agent environment (`agent-environment`)
+- Change pinned plan revision (`pinned-plan-change`)
+- Resident active hours (`resident-active-hours`)
+- Automatic PR branch updates (`automatic-pr-branch-update`)
+- Hibernate tasks (`task-hibernation`)
+- Session control requests (`session-control-requests`)
+- Fold the drawer's Profiles (`resident-profiles-fold`)
+- Ask without stopping (`async-input`)
+- Counts on Idle rail sections (`idle-rail-section-counts`)
+- File plan decisions (`filed-plan-decisions`)
+- MCP call attribution (`work-unit-id`)
+- Awaiting background work (`session-awaiting`)
+- Reports and inbox upgrades (`inbox`)
+- Unified split inbox (`inbox-split`)
+- Stalled section in Idle (`idle-stalled`)
+- Recurring missions through MCP (`mcp-schedules`)
+- macOS Terminal (`macos-terminal`)
+- Background reasoning effort (`background-reasoning-effort`)
+- Markdown questions (`markdown-questions`)
+- Seven-day worktree cleanup (`seven-day-worktree-cleanup`)
+- Reclaim orphaned task worktrees (`orphaned-worktree-reclaim`)
+- Return worktree pool slots automatically (`native-lease-auto-return`)
+
+Their ids are in `RETIRED_FEATURE_FLAG_IDS`, so none of them can be switched off from Settings.
+Two brakes remain outside this registry:
+
+- `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates the two worktree reclaim classes
+  with read-only evidence and returns nothing.
+- Settings > Trust still gates session settings through MCP.
+
+This exception does not change the rule for any other flag.
+
 A session reaches settings through MCP only after the operator turns on **Allow sessions to
 access Mission Control settings** in **Settings > Trust** in the desktop app. Trust starts off
 when there is no saved choice.

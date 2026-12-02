@@ -1,5 +1,7 @@
 import {
+  isActiveSetupDependencyId,
   SETUP_DEPENDENCY_INFO,
+  type ActiveSetupDependencyId,
   type SetupDependencyId,
   type SetupDependencyInfo,
 } from "@shared/setup-catalog.ts";
@@ -132,7 +134,7 @@ export interface SetupInstallResult {
 }
 
 export interface SetupInstallExecutionDeps {
-  catalog: Readonly<Record<SetupDependencyId, SetupDependencyInfo>>;
+  catalog: Readonly<Record<ActiveSetupDependencyId, SetupDependencyInfo>>;
   homeDir: string;
   listRepoRoots(): Promise<string[]>;
   listProviderInstallers(
@@ -188,6 +190,10 @@ export async function executeSetupInstall(
   body: SetupTerminalInstallerLaunchBody,
   deps: SetupInstallExecutionDeps,
 ): Promise<SetupInstallResponse> {
+  // The request names any append-only id; a retired one has no catalog entry and nothing to run.
+  if (!isActiveSetupDependencyId(body.id)) {
+    return refused(body.id, body.id, "This setup row is retired and has nothing to run.", 404);
+  }
   const info = deps.catalog[body.id];
   // A dependency Setup does not list has no remedy to run either.
   if (!setupDependencyAvailable(body.id, deps.conductorIntegration?.() ?? conductorIntegrationEnabled())) {

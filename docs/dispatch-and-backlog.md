@@ -1118,9 +1118,11 @@ an owned worktree has no task checkout to collect.
 That reprieve is not indefinite. A terminal task's checkouts are removed automatically once the
 [retention window](configuration.md#task-worktree-retention), **7 days** by default, passes
 **without a Git-visible change** in any of them - see
-[task worktree retention](worktrees-and-checks.md#task-worktree-retention). Uncommitted,
-untracked and unpushed work is deleted at that boundary, and any change to a tree resets the
-clock for the whole task. **Clean up** works exactly as before throughout the window, and when
+[task worktree retention](worktrees-and-checks.md#task-worktree-retention). Local files and
+unpublished commits hold an ordinary checkout rather than being deleted. A native pool slot's
+local work and an orphaned checkout's local-only files are archived before the return, and a
+slot's unpublished commits stay on their branch. Any change to a tree resets the clock for the
+whole task. **Clean up** works exactly as before throughout the window, and when
 the automatic cleanup succeeds the row's cleanup control simply disappears from every open
 dashboard. If a due cleanup cannot finish - a provider refuses, a process still holds the
 tree, a checkout cannot be read - the resources stay recorded, the row says the cleanup is

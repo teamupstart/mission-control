@@ -18712,8 +18712,8 @@ select.ensemble-judge-persona {
   .resident-loop .resident-loop-limits {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  /* Active hours is a preview section: it takes its full-width band under the loop only while
-     its flag draws it, so a profile without it keeps the original grid and no empty row. */
+  /* Active hours takes a full-width band under the loop. Keyed on the section being drawn, so a
+     grid without it keeps the original areas and no empty row. */
   .resident-cards:has(> .resident-editor-card-schedule) {
     grid-template-areas:
       "identity board"

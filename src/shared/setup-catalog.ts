@@ -50,10 +50,25 @@ export const SETUP_DEPENDENCY_IDS = [
 export type SetupDependencyId = (typeof SETUP_DEPENDENCY_IDS)[number];
 
 /**
- * Ids kept in `SETUP_DEPENDENCY_IDS` only because it is append-only. Setup never probes or
- * lists them (`setupDependencyAvailable`), so a stored reference to one names nothing.
+ * Ids kept in `SETUP_DEPENDENCY_IDS` only because it is append-only. They have no catalog entry
+ * and no probe: Setup knows only `ACTIVE_SETUP_DEPENDENCY_IDS`, so a stored reference to one
+ * (an acknowledged banner row) names nothing. Retiring a dependency is appending its id here and
+ * deleting its `SETUP_DEPENDENCY_INFO` entry and its probe; the types then refuse a stale use.
  */
-export const RETIRED_SETUP_DEPENDENCY_IDS: ReadonlySet<SetupDependencyId> = new Set(["voice-previews"]);
+export const RETIRED_SETUP_DEPENDENCY_IDS = ["voice-previews"] as const satisfies readonly SetupDependencyId[];
+
+export type RetiredSetupDependencyId = (typeof RETIRED_SETUP_DEPENDENCY_IDS)[number];
+
+/** A dependency this build still reports. Every catalog record is keyed by these alone. */
+export type ActiveSetupDependencyId = Exclude<SetupDependencyId, RetiredSetupDependencyId>;
+
+export function isActiveSetupDependencyId(id: SetupDependencyId): id is ActiveSetupDependencyId {
+  return !(RETIRED_SETUP_DEPENDENCY_IDS as readonly SetupDependencyId[]).includes(id);
+}
+
+/** `SETUP_DEPENDENCY_IDS` without the retired ids, in the same order. */
+export const ACTIVE_SETUP_DEPENDENCY_IDS: readonly ActiveSetupDependencyId[] =
+  SETUP_DEPENDENCY_IDS.filter(isActiveSetupDependencyId);
 
 /** The order the Setup panel teaches the machine in. */
 export const SETUP_FAMILY_IDS = [
@@ -341,7 +356,7 @@ export const CMUX_SOCKET_CONTROL_REMEDY: SetupRemedy = {
 };
 
 export interface SetupDependencyInfo {
-  id: SetupDependencyId;
+  id: ActiveSetupDependencyId;
   label: string;
   family: SetupFamilyId;
   requirement: SetupRequirement;
@@ -355,11 +370,11 @@ export interface SetupDependencyInfo {
    * install would otherwise render wherever the end of its family happens to be, several rows
    * away from the install it follows. Must name a row in the same family.
    */
-  after?: SetupDependencyId;
+  after?: ActiveSetupDependencyId;
 }
 
-/** Every dependency's pure metadata, exhaustively keyed by its append-only id. */
-export const SETUP_DEPENDENCY_INFO: Record<SetupDependencyId, SetupDependencyInfo> = {
+/** Every reported dependency's pure metadata, exhaustively keyed by its active id. */
+export const SETUP_DEPENDENCY_INFO: Record<ActiveSetupDependencyId, SetupDependencyInfo> = {
   "claude-cli": {
     id: "claude-cli",
     label: "Claude Code",
@@ -627,16 +642,6 @@ export const SETUP_DEPENDENCY_INFO: Record<SetupDependencyId, SetupDependencyInf
       note: "Sign the CodeRabbit CLI in through your browser, then press Re-check.",
     },
   },
-  // Retired (`RETIRED_SETUP_DEPENDENCY_IDS`): the previews voice needed are no longer flags.
-  // Kept only because the id tuple is append-only; it is never probed or listed.
-  "voice-previews": {
-    id: "voice-previews",
-    label: "Voice previews",
-    family: "voice",
-    requirement: "optional",
-    enables: "Retired. Voice no longer depends on any preview feature.",
-    remedy: { kind: "link", url: "#/settings/voice", label: "Open Voice settings" },
-  },
   "voice-model": {
     id: "voice-model",
     label: "Voice speech model",
@@ -710,9 +715,9 @@ export function setupReadingFlags(flagOn: (flag: FeatureFlagId) => boolean): str
  * The order rows render in: id order, except that a row naming `after` moves to directly
  * beneath that row. Persisted ids stay where they are; only the panel's reading order moves.
  */
-export const SETUP_DEPENDENCY_DISPLAY_ORDER: readonly SetupDependencyId[] = (() => {
-  const order: SetupDependencyId[] = SETUP_DEPENDENCY_IDS.filter((id) => !SETUP_DEPENDENCY_INFO[id].after);
-  for (const id of SETUP_DEPENDENCY_IDS) {
+export const SETUP_DEPENDENCY_DISPLAY_ORDER: readonly ActiveSetupDependencyId[] = (() => {
+  const order: ActiveSetupDependencyId[] = ACTIVE_SETUP_DEPENDENCY_IDS.filter((id) => !SETUP_DEPENDENCY_INFO[id].after);
+  for (const id of ACTIVE_SETUP_DEPENDENCY_IDS) {
     const anchor = SETUP_DEPENDENCY_INFO[id].after;
     if (!anchor) continue;
     let at = order.indexOf(anchor);

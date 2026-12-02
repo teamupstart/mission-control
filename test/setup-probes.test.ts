@@ -10,12 +10,11 @@ import {
   CMUX_SOCKET_CONTROL_REMEDY,
   CODERABBIT_CHECK_REMEDY,
   HERDR_SERVER_REMEDY,
-  RETIRED_SETUP_DEPENDENCY_IDS,
-  SETUP_DEPENDENCY_IDS,
+  ACTIVE_SETUP_DEPENDENCY_IDS,
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
   setupReadingFlags,
-  type SetupDependencyId,
+  type ActiveSetupDependencyId,
 } from "../src/shared/setup-catalog.ts";
 import { SETUP_PROBES, setupChecksView, setupProbeResult } from "../src/server/setup/index.ts";
 import { VOICE_MODEL_STATE_NONE, type VoiceModelState } from "../src/shared/voice.ts";
@@ -94,18 +93,17 @@ function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
 }
 
 /** One probe, normalized: a probe may answer with a status or with a status and a remedy. */
-async function probed(id: SetupDependencyId, overrides: Partial<SetupDeps> = {}) {
+async function probed(id: ActiveSetupDependencyId, overrides: Partial<SetupDeps> = {}) {
   return setupProbeResult(await SETUP_PROBES[id](deps(overrides)));
 }
 
 /** The status alone, which is what every probe but Herdr's has to say. */
-async function probe(id: SetupDependencyId, overrides: Partial<SetupDeps> = {}) {
+async function probe(id: ActiveSetupDependencyId, overrides: Partial<SetupDeps> = {}) {
   return (await probed(id, overrides)).status;
 }
 
 test("every dependency probe can report satisfied evidence", async () => {
-  for (const id of SETUP_DEPENDENCY_IDS) {
-    if (RETIRED_SETUP_DEPENDENCY_IDS.has(id)) continue;
+  for (const id of ACTIVE_SETUP_DEPENDENCY_IDS) {
     const status = await probe(id);
     assert.equal(status.state, "satisfied", id);
     assert.ok("evidence" in status && status.evidence.length > 0, id);
@@ -439,7 +437,7 @@ test("one thrown probe becomes its own unknown row", async () => {
   const view = await setupChecksView(deps({
     conductorProbe: async () => { throw new Error("broken probe"); },
   }));
-  assert.equal(view.rows.length, SETUP_DEPENDENCY_IDS.length - RETIRED_SETUP_DEPENDENCY_IDS.size + 2);
+  assert.equal(view.rows.length, ACTIVE_SETUP_DEPENDENCY_IDS.length + 2);
   const row = view.rows.find((candidate) => candidate.rowId.source === "dependency" && candidate.rowId.id === "ai-conductor");
   assert.equal(row?.status.state, "unknown");
   assert.match(row?.status.state === "unknown" ? row.status.why : "", /broken probe/);
@@ -460,8 +458,7 @@ test("dependency rows project their catalog requirement without adding a second 
   const view = await setupChecksView(deps());
   const familyIndexes = view.rows.map((row) => SETUP_FAMILY_IDS.indexOf(row.family));
   assert.deepEqual(familyIndexes, [...familyIndexes].sort((a, b) => a - b), "rendered rows remain family-grouped even though stable ids append");
-  for (const id of SETUP_DEPENDENCY_IDS) {
-    if (RETIRED_SETUP_DEPENDENCY_IDS.has(id)) continue;
+  for (const id of ACTIVE_SETUP_DEPENDENCY_IDS) {
     const row = view.rows.find((candidate) => candidate.rowId.source === "dependency" && candidate.rowId.id === id);
     assert.equal(row?.requirement, SETUP_DEPENDENCY_INFO[id].requirement, id);
   }

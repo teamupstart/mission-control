@@ -75,7 +75,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   let dashboardUrl: string | null = null;
   let notice: InboxSnapshot["notice"] = null;
   let readAt = 0;
-  /** Sessions first: the tab a person opens the pane for. */
+  /** Running first: the tab a person opens the pane for. */
   let tab: InboxTab = "sessions";
   let registered = false;
   let failures = 0;

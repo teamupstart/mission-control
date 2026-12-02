@@ -5,7 +5,7 @@ import { inbox, item, resident } from "./helpers/modv2-inbox-fixtures.ts";
 
 const ids = (rows: readonly { taskId: string }[]): string[] => rows.map((row) => row.taskId);
 
-test("Needs you keeps the daemon's order and its blocked runs, and those items leave Sessions", () => {
+test("Needs you keeps the daemon's order and its blocked runs, and those items leave Running", () => {
   const sections = groupInbox(
     inbox(
       [item({ taskId: "a", state: "running" }), item({ taskId: "b", state: "blocked" }), item({ taskId: "c", state: "waiting" })],
@@ -17,7 +17,7 @@ test("Needs you keeps the daemon's order and its blocked runs, and those items l
   assert.deepEqual(ids(sections.sessions), ["a"]);
 });
 
-test("Sessions are only running work in a live session, most recently changed first", () => {
+test("Running sessions are only running work in a live session, most recently changed first", () => {
   const sections = groupInbox(
     inbox([
       item({ taskId: "old", changedAt: 1 }),
@@ -58,7 +58,7 @@ test("An id in needsYou with no item is skipped, not drawn as a blank row", () =
 test("A followed session is found among every item, with whether it needs the person", () => {
   const sections = groupInbox(inbox([item({ taskId: "a" }), item({ taskId: "b", state: "waiting" }), item({ taskId: "c", state: "ready", runtime: null })], ["b"]), []);
   assert.equal(followedItem(sections, "b")?.needsYou, true);
-  assert.equal(followedItem(sections, "c")?.needsYou, false, "a session that left Sessions is still found");
+  assert.equal(followedItem(sections, "c")?.needsYou, false, "a session that left Running is still found");
   assert.equal(followedItem(sections, "gone"), null);
   assert.equal(followedItem(null, "a"), null);
 });

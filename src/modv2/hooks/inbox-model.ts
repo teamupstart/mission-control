@@ -13,7 +13,7 @@ export interface InboxSections {
   needsYou: HomeDispatchInboxItem[];
   sessions: HomeDispatchInboxItem[];
   residents: HomeDispatchResident[];
-  /** Every item the inbox listed, for looking one up by task (a followed session that left Sessions). */
+  /** Every item the inbox listed, for looking one up by task (a followed session that left Running). */
   items: HomeDispatchInboxItem[];
 }
 
@@ -31,7 +31,7 @@ export function isActiveSession(item: Pick<HomeDispatchInboxItem, "state" | "run
 }
 
 /**
- * Splits the daemon's inbox and residents into Needs you, Sessions and Residents. Each item appears
+ * Splits the daemon's inbox and residents into Needs you, Running and Residents. Each item appears
  * in at most one section.
  *
  * - **Needs you** is the daemon's own `needsYou` list, in the daemon's order. It is not re-derived
@@ -39,7 +39,7 @@ export function isActiveSession(item: Pick<HomeDispatchInboxItem, "state" | "run
  *   person, and that rule lives in one place (`needsYouOrder` in the daemon). A question on a task
  *   whose session is gone is still owed an answer, so it stays. The banner's count is deliberately
  *   narrower (`waiting` only), so the two numbers can differ.
- * - **Sessions** are the remaining non-resident active sessions (`isActiveSession`), most recently
+ * - **Running** sessions are the remaining non-resident active sessions (`isActiveSession`), most recently
  *   changed first. Backlog, finished, failed and orphaned tasks are left out.
  * - **Residents** are the resident runs still looping and not already in Needs you, in the daemon's
  *   order (oldest launch first, as the dashboard's drawer and its keyboard shortcuts number them).

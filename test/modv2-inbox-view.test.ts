@@ -57,14 +57,14 @@ function chat(overrides: Partial<ChatSnapshot> & Pick<ChatSnapshot, "taskId" | "
   return { messages: [], canMessage: true, ended: false, error: null, sending: false, draft: "", ...overrides };
 }
 
-test("Tabs read Sessions, Needs you, Residents, each with its count, on hotkeys 1 to 3", () => {
+test("Tabs read Running, Needs you, Residents, each with its count, on hotkeys 1 to 3", () => {
   const tabs = inboxNodes(snapshot(), 48, actions).flatMap((node) => (node.kind === "button" && node.button.group === "tab" ? [node.button] : []));
-  assert.deepEqual(tabs.map((tab) => spansText(tab.spans ?? [])), ["Sessions 1", "Needs you 1", "Residents 1"]);
+  assert.deepEqual(tabs.map((tab) => spansText(tab.spans ?? [])), ["Running 1", "Needs you 1", "Residents 1"]);
   assert.deepEqual(tabs.map((tab) => tab.hotkey), ["1", "2", "3"]);
-  assert.equal(tabs[0]?.open, true, "Sessions is selected first");
+  assert.equal(tabs[0]?.open, true, "Running is selected first");
 });
 
-test("The Sessions tab draws each active session as a card, and pressing its heading follows it", () => {
+test("The Running tab draws each active session as a card, and pressing its heading follows it", () => {
   const nodes = inboxNodes(snapshot(), 48, actions);
   const lines = read(nodes);
   const at = lines.indexOf("[● fix-auth-bug]");
@@ -90,7 +90,7 @@ test("The Needs you and Residents tabs draw their own cards", () => {
 });
 
 test("An empty tab says so, and a daemon that is down says so above the last list it had", () => {
-  assert.ok(read(inboxNodes(snapshot({ sections: groupInbox(inbox([]), []) }), 48, actions)).includes("No active sessions."));
+  assert.ok(read(inboxNodes(snapshot({ sections: groupInbox(inbox([]), []) }), 48, actions)).includes("No running sessions."));
   const lines = read(inboxNodes(snapshot({ health: "down" }), 48, actions));
   assert.ok(lines.includes("Mission Control isn't running. Retrying…"));
   assert.ok(lines.includes("[● fix-auth-bug]"));
@@ -117,7 +117,7 @@ test("Following a session leads with Back, its card as the header, then its turn
   assert.equal(lines[1], "● fix-auth-bug", "the header card is not a button");
   assert.deepEqual(lines.filter((line) => line.startsWith("{")), ["{prompt:Claude Code}", "{reply:Claude Code}", "{tool:Claude Code}"]);
   assert.equal(lines.at(-1), "<Message fix-auth-bug>");
-  assert.ok(!lines.some((line) => line.startsWith("[Sessions")), "the tabs give way to the followed session");
+  assert.ok(!lines.some((line) => line.startsWith("[Running")), "the tabs give way to the followed session");
 });
 
 test("Following a session that needs you points to Mission Control and offers no answer controls", () => {

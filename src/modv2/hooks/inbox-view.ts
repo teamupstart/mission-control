@@ -88,13 +88,13 @@ function noticeNodes(snapshot: InboxSnapshot): InboxNode[] {
 // ── The tabbed list ─────────────────────────────────────────────────────────
 
 const TAB_LABEL: Readonly<Record<InboxTab, string>> = {
-  sessions: "Sessions",
+  sessions: "Running",
   "needs-you": "Needs you",
   residents: "Residents",
 };
 
 const TAB_EMPTY: Readonly<Record<InboxTab, string>> = {
-  sessions: "No active sessions.",
+  sessions: "No running sessions.",
   "needs-you": "Nothing needs you.",
   residents: "No residents running.",
 };

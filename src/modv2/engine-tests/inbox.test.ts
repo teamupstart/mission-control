@@ -98,7 +98,7 @@ function world(on: On, asked: string[], opened: unknown[]) {
   return clock;
 }
 
-test("the inbox opens on Sessions as cards, switches tabs, and follows a session full screen", async ($, on) => {
+test("the inbox opens on Running as cards, switches tabs, and follows a session full screen", async ($, on) => {
   const asked: string[] = [];
   const opened: { placement?: string; closeOnEscape?: boolean }[] = [];
   const clock = world(on, asked, opened);
@@ -111,7 +111,7 @@ test("the inbox opens on Sessions as cards, switches tabs, and follows a session
 
   for (const surface of ["terminal", "desktop"] as const) {
     const ui = await $.ui.mount(pane(surface));
-    // Sessions first: the active session's card, and no resident until its tab is chosen.
+    // Running first: the active session's card, and no resident until its tab is chosen.
     expect(await ui.find({ type: "Text", text: /fix-auth-bug/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /Opus 4\.8 · 12m/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /Review/ })).toBeDefined();

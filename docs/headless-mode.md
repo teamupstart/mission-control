@@ -63,7 +63,7 @@ The v2 mod (`src/modv2`) draws an inbox pane beside the chat. `/mission-control-
 
 The pane has three tabs, in this order, on keys 1 to 3:
 
-- **Sessions** lists the active sessions only: running work whose session Mission Control still holds. Each card shows four lines:
+- **Running** lists the active sessions only: running work whose session Mission Control still holds. Each card shows four lines:
   1. The task name, truncated to fit.
   2. Task type, model and how long it has run.
   3. The workflow, a segmented bar with one segment per stage, and the stage it is on, as `Review 2/3`.

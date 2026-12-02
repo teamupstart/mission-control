@@ -600,6 +600,10 @@ test("upgrading retained submissions restores the same compact repository probe"
   const store = new WorkflowStore(legacy);
   assert.deepEqual(store.submissionForRepositoryProbe(latest.id), expected);
   assert.equal(store.submissionForRepositoryProbe("invalid")?.probeEvidence, null);
+  for (const invalid of ["{", JSON.stringify({ ...expected.probeEvidence, publication: { version: 1, localArtifacts: [null] } })]) {
+    legacy.prepare("UPDATE workflow_submissions SET repository_probe_json=? WHERE id=?").run(invalid, latest.id);
+    assert.equal(store.submissionForRepositoryProbe(latest.id)?.probeEvidence, null);
+  }
 });
 
 test("retained raw report changes resume a repair even when Git identity is unchanged", async () => {

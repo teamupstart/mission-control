@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
+import { RepositoryProbeEvidenceSchema, WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
 import type { WorkflowContextSnapshot } from "@shared/workflow.ts";
 
 type Evidence = WorkflowContextSnapshot["evidence"];
@@ -8,6 +8,17 @@ export type RepositoryProbeEvidence = Pick<Evidence,
   workingTreeStatusDigest: string;
   publication?: Pick<NonNullable<Evidence["publication"]>, "version" | "localArtifacts">;
 };
+
+export function readRepositoryProbeEvidence(raw: unknown): RepositoryProbeEvidence | null {
+  if (typeof raw !== "string") return null;
+  try {
+    const parsed = RepositoryProbeEvidenceSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
 
 export function workingTreeStatusDigest(status: readonly string[]): string {
   return createHash("sha256").update(JSON.stringify(status)).digest("hex");

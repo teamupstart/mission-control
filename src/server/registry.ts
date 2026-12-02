@@ -1509,7 +1509,7 @@ export class Registry extends EventEmitter {
     return [...this.sessions.values()].map(sessionShapingForReads);
   }
 
-  snapshot(now = Date.now()): {
+  snapshot(now = Date.now(), fleetCost = this.fleetCostNow(now)): {
     sessionTransfers: SessionTransferPage;
     sessions: Session[];
     restoringSessions: RestoringSession[];
@@ -1549,7 +1549,6 @@ export class Registry extends EventEmitter {
     latestSettingsRestore: SettingsRestoredEvent | null;
   } {
     const voiceUi = featureEnabled(VOICE_FLAG) ? storedVoiceUi() : undefined;
-    const fleetCost = this.fleetCostNow(now);
     return {
       sessionTransfers: sessionTransferPage(),
       sessions: this.sessionList(),
@@ -7400,8 +7399,18 @@ export class Registry extends EventEmitter {
     for (;;) {
       this.refreshFleetFigures(now, false);
       const followUp = this.fleetRefreshQueued;
-      if (this.fleetRead) await this.fleetRead.done;
-      if (followUp && this.fleetRead) await this.fleetRead.done;
+      try {
+        if (this.fleetRead) await this.fleetRead.done;
+        if (followUp && this.fleetRead) await this.fleetRead.done;
+      } catch {
+        // Keep sessions and Settings available. Publish the next successful
+        // refresh even when it matches the last value sent to older clients.
+        this.lastFleetCost = null;
+        this.lastFleetCostAt = 0;
+        const snapshot = this.snapshot(Date.now(), null);
+        onCaptured?.();
+        return snapshot;
+      }
       // A worker can span local midnight. Use the same reporting time for the
       // day check, the fleet strip and the Line in the first frame.
       now = Date.now();

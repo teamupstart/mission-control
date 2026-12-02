@@ -1,4 +1,4 @@
-import { repositoryProbeEvidence, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
+import { repositoryProbeEvidence, readRepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { PREPARATION_GATE_SQL, RESUMPTION_INDEX } from "./resumption-query.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, INSPECTOR_SEVERITIES } from "@shared/inspector-review.ts";
 import type { ReviewComparison } from "./review-comparison.ts";
@@ -5159,9 +5159,19 @@ export class WorkflowStore {
     };
   }
 
+  private resolvePinnedVersion<T>(id: string, columns: "*" | "resumption_policy",
+    stored: (row: Record<string, unknown>) => T, builtin: (version: WorkflowVersion) => T): T | null {
+    const row = this.db.prepare(`SELECT ${columns} FROM workflow_versions WHERE id = ?`).get(id);
+    if (row) {
+      try { return stored(row); } catch (error) { diagnose(error); return null; }
+    }
+    const version = this.builtinWorkflowVersion(id);
+    return version ? builtin(version) : null;
+  }
+
   resumptionPolicy(versionId: string): WorkflowResumptionPolicy | null {
-    const row = this.db.prepare("SELECT resumption_policy FROM workflow_versions WHERE id = ?").get(versionId);
-    return row ? readResumptionPolicy(row.resumption_policy as string | null) : this.builtinWorkflowVersion(versionId)?.resumptionPolicy ?? null;
+    return this.resolvePinnedVersion(versionId, "resumption_policy",
+      row => readResumptionPolicy(row.resumption_policy as string | null), version => version.resumptionPolicy);
   }
 
   /**
@@ -5172,9 +5182,7 @@ export class WorkflowStore {
    * built-in from the library listing.
    */
   getWorkflowVersionById(id: string): WorkflowVersion | null {
-    const row = this.db.prepare(`SELECT * FROM workflow_versions WHERE id = ?`).get(id);
-    if (!row) return this.builtinWorkflowVersion(id);
-    try { return parseWorkflowVersionRow(row); } catch (error) { diagnose(error); return null; }
+    return this.resolvePinnedVersion(id, "*", parseWorkflowVersionRow, version => version);
   }
 
   listBindings(includeArchived = false, sessionId?: string): WorkflowBinding[] {
@@ -7619,7 +7627,7 @@ export class WorkflowStore {
     const row = this.db.prepare(`SELECT id, round, evidence_fingerprint, repository_probe_json
       FROM workflow_submissions INDEXED BY idx_workflow_submission_probe WHERE id=?`).get(id);
     return row ? { id: String(row.id), round: Number(row.round), evidenceFingerprint: String(row.evidence_fingerprint),
-      probeEvidence: JSON.parse(String(row.repository_probe_json)) as RepositoryProbeEvidence | null } : null;
+      probeEvidence: readRepositoryProbeEvidence(row.repository_probe_json) } : null;
   }
 
   latestSubmissionIdentity(runId: string): Pick<WorkflowSubmission, "id" | "round"> | null {

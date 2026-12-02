@@ -7451,7 +7451,7 @@ export const CodeRabbitConfigSnapshotSchema = z.object({
   source: z.enum([".coderabbit.yaml", ".coderabbit.config.ts"]), committed: z.boolean().optional(), digest: z.string().length(64).nullable(), enabled: z.boolean(),
   state: z.enum(["enabled", "disabled", "missing", "invalid", "unreadable"]), diagnostic: z.string().max(1000),
 });
-const WorkflowContextSnapshotInputSchema = z.object({
+const WorkflowContextSnapshotFields = z.object({
   primaryGoal: z.object({
     rawPrompt: z.string().max(16_000),
     openingAsk: z.string().nullable().optional(),
@@ -7579,7 +7579,18 @@ const WorkflowContextSnapshotInputSchema = z.object({
     error: z.string().max(8_000).nullable(),
     reusedFromSubmissionId: z.string().min(1).max(200).nullable().optional(),
   }),
-}).and(WorkflowSteeringContextSchema);
+});
+const WorkflowContextSnapshotInputSchema = WorkflowContextSnapshotFields.and(WorkflowSteeringContextSchema);
+
+const capturedEvidence = WorkflowContextSnapshotFields.shape.evidence.shape;
+export const RepositoryProbeEvidenceSchema = z.object({
+  headSha: capturedEvidence.headSha,
+  diffFingerprint: capturedEvidence.diffFingerprint,
+  contentTreeOid: capturedEvidence.contentTreeOid,
+  stagedImageGeneration: capturedEvidence.stagedImageGeneration,
+  workingTreeStatusDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  publication: capturedEvidence.publication.unwrap().pick({ version: true, localArtifacts: true }).optional(),
+});
 
 export const WorkflowContextSnapshotSchema = WorkflowContextSnapshotInputSchema.transform((value) => {
   const legacyMappings = value.canonicalCriteria.flatMap((criterion) =>

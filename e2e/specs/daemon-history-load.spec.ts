@@ -62,3 +62,22 @@ test("Settings renders and the connected dashboard receives the packaged fleet w
     await page.screenshot({ path: dir + "settings-fleet.png", animations: "disabled" });
   }
 });
+
+test("Settings stays usable when the initial dashboard snapshot has no fleet totals", async ({ daemon, page }) => {
+  await page.goto(daemon.baseURL);
+  const snapshot = await page.evaluate(() => new Promise<Record<string, unknown>>((resolve, reject) => {
+    const source = new EventSource("/events");
+    source.onmessage = event => {
+      source.close();
+      resolve(JSON.parse(event.data));
+    };
+    source.onerror = () => { source.close(); reject(new Error("Missing dashboard snapshot")); };
+  }));
+  expect(snapshot.type).toBe("snapshot");
+  await page.route("**/events", route => route.fulfill({ contentType: "text/event-stream",
+    body: `data: ${JSON.stringify({ ...snapshot, fleetCost: null })}\n\n` }));
+  await page.reload();
+  await page.getByRole("button", { name: /^Settings(?:$| -)/ }).click();
+  await page.getByRole("tab", { name: /Telemetry/ }).click();
+  await expect(page.getByText("Collect telemetry on this machine")).toBeVisible();
+});

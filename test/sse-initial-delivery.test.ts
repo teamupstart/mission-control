@@ -188,8 +188,8 @@ test("a snapshot sent while the index config cannot be read names the unknown in
 });
 
 for (const [fault, title] of [
-  ["sqlite", "a failed fleet worker sends no fresh snapshot and the next dashboard connection retries"],
-  ["exit", "a fleet worker exiting before posting totals rejects with its exit code and the next dashboard receives fresh totals"],
+  ["sqlite", "a failed fleet query leaves the dashboard available and discovery fills in spend"],
+  ["exit", "an early worker exit leaves the dashboard available and discovery fills in spend"],
 ] as const) test(title, { timeout: 10_000 }, async t => {
   const { openDb } = await import("../src/server/db.ts");
   const db = openDb();
@@ -206,11 +206,6 @@ for (const [fault, title] of [
   const pending = () => Number(db.prepare("SELECT COUNT(*) AS n FROM fleet_attribution_pending").get()!.n);
   assert.equal(pending(), 2);
   const frames: ServerEvent[] = [];
-  const connect = () => streamRegistryEvents(registry, {
-    get aborted() { return frames.length > 0; },
-    onAbort() {},
-    async writeSSE(frame) { frames.push(parse(frame.data)); },
-  });
   const location = t.mock.method(db, "location");
   if (fault === "sqlite") location.mock.mockImplementationOnce(() => ":memory:");
   // Use a real thread that exits normally without posting totals or throwing.
@@ -219,34 +214,31 @@ for (const [fault, title] of [
   }) : null;
   if (earlyExit) syncBuiltinESMExports();
   const logged = t.mock.method(console, "error", () => {});
-  // Rewind any housekeeping slices that run during worker startup so the
-  // second connection must also read on a worker. Both see the same commits.
-  db.exec("SAVEPOINT housekeeping");
-  try {
-    registry.applyAutomationUsage();
-    await assert.rejects(connect(), fault === "exit"
-      ? { message: "Fleet ledger reader exited before returning totals (code 23)" }
-      : /no such table/);
-    assert.equal(frames.length, 0);
-    assert.equal(registry.listenerCount("event"), 0);
-    assert.match(String(logged.mock.calls[0]?.arguments[0]), /ledger read failed/);
-  } finally {
-    if (earlyExit) {
-      earlyExit.mock.restore();
-      syncBuiltinESMExports();
-    }
-    db.exec("ROLLBACK TO housekeeping; RELEASE housekeeping");
-  }
-  assert.equal(pending(), 2);
-  await connect();
-  assert.equal(location.mock.callCount(), 2);
-  assert.equal(frames.length, 1);
-  const snapshot = frames[0];
-  assert.ok(snapshot?.type === "snapshot");
-  assert.equal(snapshot.fleetCost?.tokensToday, 256);
-  assert.equal(snapshot.fleetCost.estimatedCostToday, 64);
-  assert.equal(snapshot.fleetCost.estimatedBurnPerHour, 64);
-  assert.deepEqual(snapshot.fleetCost.automation.roles, [{ role: "review", runs: 2, tokens: 2, costUsd: 4 }]);
+  registry.upsertRestoringSession(row);
+  registry.applyAutomationUsage();
+  await streamRegistryEvents(registry, {
+    get aborted() { return frames.some(frame => frame.type === "cost_fleet"); },
+    onAbort() {},
+    async writeSSE(message) {
+      const frame = parse(message.data);
+      frames.push(frame);
+      if (frame.type !== "snapshot") return;
+      assert.equal(frame.fleetCost, null);
+      assert.ok(frame.settingsStatus);
+      assert.ok(frame.restoringSessions.some(session => session.id === row.id));
+      assert.match(String(logged.mock.calls[0]?.arguments[1]), fault === "exit" ? /code 23/ : /no such table/);
+      earlyExit?.mock.restore();
+      if (earlyExit) syncBuiltinESMExports();
+      registry.applyDiscovery([]);
+    },
+  });
+  assert.equal(frames.filter(frame => frame.type === "snapshot").length, 1);
+  const update = frames.find(frame => frame.type === "cost_fleet")!;
+  assert.equal(update.fleet.tokensToday, 256);
+  assert.equal(update.fleet.estimatedCostToday, 64);
+  assert.equal(update.fleet.estimatedBurnPerHour, 64);
+  assert.deepEqual(update.fleet.automation.roles, [{ role: "review", runs: 2, tokens: 2, costUsd: 4 }]);
+
 });
 
 for (const [scenario, title] of [

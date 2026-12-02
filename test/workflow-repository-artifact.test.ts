@@ -3592,19 +3592,14 @@ test("digest deletion keeps cleanup ownership until the parent sync succeeds on 
   // A failed republish can leave its renamed candidate at the published path
   // while the prior deletion is still charged. Roll back only that candidate.
   const candidate = await f.prepare();
-  const fsSync = (await import("node:fs")).default;
-  const rename = fsSync.renameSync;
-  const interrupted = t.mock.method(fsSync, "renameSync", (...args: Parameters<typeof rename>) => {
-    rename(...args);
-    if (String(args[1]) === join(realpathSync(parent), snapshot.digest)) throw new Error("Interrupted after publication");
-  });
-  syncBuiltinESMExports();
+  const io = nativePlanFiles();
+  const resume = interceptRemovalIO(t, { renamePlanEntry(...args) {
+    io.renamePlanEntry(...args);
+    if (args[1] === "artifact" && args[2] === snapshot.digest) throw new Error("Interrupted after publication");
+  } });
   try {
     await assert.rejects(f.service.promote(candidate, f.submission()), { code: "artifact_unavailable" });
-  } finally {
-    interrupted.mock.restore();
-    syncBuiltinESMExports();
-  }
+  } finally { resume(); }
   assert.ok(existsSync(path));
   await f.service.discard(candidate);
   assert.equal(existsSync(path), false);

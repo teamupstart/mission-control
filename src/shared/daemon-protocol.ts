@@ -1,6 +1,9 @@
 /** An idle /events stream sends a named ping at this interval. */
 export const EVENT_STREAM_HEARTBEAT_MS = 15_000;
 
+/** Named SSE frame and /events query selector for the desktop tray. */
+export const REPORT_COUNTS_EVENT = "report_counts";
+
 /**
  * Capabilities that let independently updated clients prove the daemon speaks the wire
  * contract they are about to use. Keep values append-only: an older client may inspect a
@@ -19,6 +22,7 @@ export const DAEMON_PROTOCOL_CAPABILITIES = {
   homeDispatch: "home-dispatch-v1",
   /** The pane's Workflows and Residents tabs and chat. Listed with `homeDispatch`, so only while `headless-mode` is on. */
   homeDispatchPaneExtras: "home-dispatch-pane-extras-v1",
+  trayReportCounts: "tray-report-counts-v1",
 } as const;
 
 export type DaemonProtocolCapability =

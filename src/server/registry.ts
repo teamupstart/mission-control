@@ -202,6 +202,7 @@ import type { LineSummary } from "@shared/line.ts";
 import { SEVEN_DAY_MS } from "@shared/cost.ts";
 import { refreshFleetLedger, type FleetLedgerFigures } from "./fleet-ledger-reader.ts";
 import { foldLineSummary, lineSummaryEqual } from "./line-summary.ts";
+import { reportCounts } from "./report.ts";
 import { getBacklogPlan } from "./backlog.ts";
 import { getTaskSourcesConfig } from "./task-sources/config.ts";
 import { taskSourceStatuses } from "./task-sources/sweeper.ts";
@@ -1507,6 +1508,32 @@ export class Registry extends EventEmitter {
    */
   sessionList(): Session[] {
     return [...this.sessions.values()].map(sessionShapingForReads);
+  }
+
+  reportCountsNow() {
+    return reportCounts({
+      sessions: [...this.sessions.values()],
+      tasks: this.listTasks(),
+      pipelineCommissions: this.listPipelineCommissions(),
+      pipelineRuns: this.listPipelineRuns(),
+    });
+  }
+
+  /** Invalidate the in-memory inputs to reportCountsNow. */
+  onReportCountsInvalidated(invalidate: () => void): () => void {
+    return this.subscribe(event => {
+      switch (event.type) {
+        case "session_upsert":
+        case "session_remove":
+        case "task_upsert":
+        case "task_remove":
+        case "pipeline_commission_upsert":
+        case "pipeline_commission_remove":
+        case "pipeline_upsert":
+        case "pipeline_remove":
+          invalidate();
+      }
+    });
   }
 
   /** Tasks projected for reads with only the current session's shaping record. */

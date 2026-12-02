@@ -36,7 +36,7 @@ test("the registry lists every spec 7.13 command once, each with its owner", () 
 });
 
 // P14 replaced `setup` and `doctor`; their behavior is pinned in home-dispatch-setup-doctor.test.ts.
-const REPLACED = new Set(["setup", "doctor"]);
+const REPLACED = new Set(["setup", "doctor", "status"]);
 for (const command of COMMANDS.filter((c) => !REPLACED.has(c.name))) {
   test(`mctl ${command.name} is a stub that says not implemented and exits 1`, async () => {
     const { io, out, err } = capture();

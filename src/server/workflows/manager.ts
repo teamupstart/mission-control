@@ -12,7 +12,7 @@ import { isActiveTask } from "@shared/task-status.ts";
 import { isImplementationTaskKind } from "@shared/task.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { checkBlockedReason, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
+import { checkBlockedReason, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
 import type { WorkflowRepositoryArtifactCandidate } from "./repository-artifact/service.ts";
 import type { WorkflowRawCaptureRead, RawWorkflowContext } from "./context.ts";
 import { previousEvidenceSubmission, submissionCoverageSelection } from "./coverage-selection.ts";
@@ -253,7 +253,7 @@ import {
   loadInspectorComments,
   loadAdoptedInspectorPrsSince,
   loadInspectorInspection,
-  loadOpenInspectorPrs,
+  newestOpenInspectorPrUrl,
   primaryRepoPrForTask,
   taskReposFor,
 } from "../db.ts";
@@ -614,8 +614,9 @@ const UNDELIVERED_DELIVERY_STATES = ["prepared", "sending", "uncertain"] as cons
  */
 const UNCHANGED_EVIDENCE_NUDGE_LIMIT = 2;
 
+/** One terminal set, shared with the store's recovery query (`recoverableWaitingSubmissions`). */
 function runIsTerminal(run: Pick<WorkflowRun, "status">): boolean {
-  return ["completed", "cancelled", "failed"].includes(run.status);
+  return (WORKFLOW_RUN_TERMINAL_STATUSES as readonly string[]).includes(run.status);
 }
 
 /**
@@ -874,6 +875,7 @@ export class WorkflowManager {
   readonly engine: WorkflowEngine;
   private unsubscribe: (() => void) | null = null;
   private discoveryUnsubscribe: (() => void) | null = null;
+  private inspectorConfigUnsubscribe: (() => void) | null = null;
   private inspectionUnsubscribe: (() => void) | null = null;
   private readonly transferWaiters = new Set<() => void>();
   private readonly captureLocks = new Map<string, Promise<void>>();
@@ -1068,6 +1070,10 @@ export class WorkflowManager {
 
   start(): void {
     if (!this.inspectionUnsubscribe) {
+      this.inspectorConfigUnsubscribe = this.registry.onInspectorConfigChanged(rows => {
+        this.scheduleInspectorConfigChange(rows);
+        this.scheduleSessionActionProofCheck();
+      });
       this.inspectionUnsubscribe = this.registry.onInspectionUpdated((event) => {
         this.scheduleInspectionUpdate(event);
         // The gate is not the only thing that waits on a pull request any more. A
@@ -1123,8 +1129,8 @@ export class WorkflowManager {
         // that the turn was picked up - recorded below, which reads waiting attempts alone.
         this.recheckLostSessionActions(event.session.id);
         this.noteSessionActionActivity(event.session);
-        for (const binding of this.store.listBindings()) {
-          if (binding.sessionId !== event.session.id || binding.state !== "active") continue;
+        for (const binding of this.store.listBindings(false, event.session.id)) {
+          if (binding.state !== "active") continue;
           if (binding.noteKey === noteKeyFor(event.session)) continue;
           // A hibernated task's binding waits for its own conversation: a woken driver that
           // reported another one is refused and put back to sleep (`HibernationManager`), and
@@ -1183,6 +1189,8 @@ export class WorkflowManager {
     this.unsubscribe = null;
     this.discoveryUnsubscribe?.();
     this.discoveryUnsubscribe = null;
+    this.inspectorConfigUnsubscribe?.();
+    this.inspectorConfigUnsubscribe = null;
     this.inspectionUnsubscribe?.();
     this.inspectionUnsubscribe = null;
     if (this.retentionTimer) clearInterval(this.retentionTimer);
@@ -1299,12 +1307,12 @@ export class WorkflowManager {
    * while this moment pins its current immutable version.
    */
   private bindDispatchedTaskWorkflow(task: Task): void {
-    if (transferForTask(task.id) || taskWorkflowTransferred(task)) return;
     if (
       !task.workflowId
       || !task.sessionId
       || !isActiveTask(task.status)
     ) return;
+    if (transferForTask(task.id) || taskWorkflowTransferred(task)) return;
     const session = this.registry.getSession(task.sessionId);
     if (!session || session.state === "exited" || !session.agentSessionId) return;
     const detail = this.get(task.workflowId);
@@ -3392,13 +3400,7 @@ export class WorkflowManager {
       return session?.state !== "exited" ? session?.prUrl ?? null : null;
     }
     if (!binding.sessionId || !binding.sessionRepoRoot) return null;
-    let newest: { url: string; adoptedAt: number } | null = null;
-    for (const pr of loadOpenInspectorPrs()) {
-      if (pr.sessionId !== binding.sessionId) continue;
-      if (pr.repoRoot !== binding.sessionRepoRoot) continue;
-      if (!newest || pr.adoptedAt > newest.adoptedAt) newest = { url: pr.url, adoptedAt: pr.adoptedAt };
-    }
-    return newest?.url ?? null;
+    return newestOpenInspectorPrUrl(binding.sessionId, binding.sessionRepoRoot);
   }
 
   /**
@@ -4485,12 +4487,7 @@ export class WorkflowManager {
    * of them again harmless.
    */
   afterWorkOwedSessions(): Array<{ sessionId: string; submittedAt: number }> {
-    const sessions = new Map<string, number>();
-    for (const submission of this.store.listSubmissionsByState("running")) {
-      const sessionId = this.sessionForSubmission(submission.id);
-      if (sessionId) sessions.set(sessionId, Math.max(sessions.get(sessionId) ?? 0, submission.createdAt));
-    }
-    return [...sessions].map(([sessionId, submittedAt]) => ({ sessionId, submittedAt }));
+    return this.store.afterWorkOwedSessions();
   }
 
   /** The live session a submission's run is bound to, or null. */
@@ -5381,11 +5378,35 @@ export class WorkflowManager {
     }
   }
 
+  private scheduleInspectorConfigChange(rows: ReadonlyMap<string, InspectionUpdated["ledger"]>): void {
+    const now = Date.now();
+    const openBySession = new Map<string, InspectionUpdated["ledger"][]>();
+    for (const row of rows.values()) {
+      if (row.state !== "open" || !row.sessionId) continue;
+      const group = openBySession.get(row.sessionId);
+      if (group) group.push(row);
+      else openBySession.set(row.sessionId, [row]);
+    }
+    for (const { id, bindingId, state } of this.store.inspectorGateCandidates()) {
+      let ledger = state.prKey ? rows.get(state.prKey) : undefined;
+      if (!state.prKey) {
+        const binding = this.store.getBinding(bindingId);
+        if (!binding?.sessionId) continue;
+        ledger = openBySession.get(binding.sessionId)?.find(row => this.matchesUnpinnedGate(binding, state, row));
+        if (!ledger) {
+          const url = this.gateCandidateUrl(binding, this.registry.getSession(binding.sessionId));
+          const candidate = url && parsePrUrl(url);
+          if (candidate) ledger = rows.get(candidate.key);
+        }
+      }
+      if (ledger) this.scheduleGateEvaluation(id, { ledger, prKey: ledger.key,
+        observedHeadSha: null, observedState: null, observedAt: now });
+    }
+  }
+
   private scheduleInspectionUpdate(event: InspectionUpdated): void {
-    for (const run of this.store.listRuns()) {
-      if (runIsTerminal(run)) continue;
-      const state = this.gateState(run);
-      if (!state) continue;
+    for (const run of this.store.inspectorGateCandidates(event.prKey)) {
+      const state = run.state;
       if (state.prKey === event.prKey) {
         this.scheduleGateEvaluation(run.id, event);
         continue;
@@ -5405,8 +5426,7 @@ export class WorkflowManager {
   }
 
   private scheduleGatesForSession(sessionId: string): void {
-    for (const binding of this.store.listBindings()) {
-      if (binding.sessionId !== sessionId) continue;
+    for (const binding of this.store.listBindings(false, sessionId)) {
       const run = this.store.activeRunForBinding(binding.id);
       if (run && this.gateState(run)) {
         const delivery = this.store.recoverableInspectorFeedback(run);
@@ -6672,7 +6692,7 @@ export class WorkflowManager {
     const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : null;
     const eligible = this.automaticEvidencePreparation(binding, latest) && !this.captureLocks.has(binding.noteKey)
       && session && settledIdle(session, now, this.options.resumptionSettleMs ?? WORKFLOW_RESUMPTION_SETTLE_MS)
-      && reportBucket(session, this.registry.snapshot().sessions) !== "needs-you"
+      && reportBucket(session, this.registry.sessionList()) !== "needs-you"
       // An outstanding request_input question, snoozed or not, holds evidence preparation too.
       && !this.registry.completionHeldByQuestion(session)
       && !hasBlocker(session)
@@ -6783,13 +6803,15 @@ export class WorkflowManager {
       ) continue;
       this.scheduleAutomaticPr(run.id, submission.id);
     }
-    const waitingSubmissions = this.store.listSubmissionsByState("waiting_for_session")
+    // Only the newest snapshot of a live run. A superseded round or a finished run's round
+    // keeps its waiting status as history, and delivering its packet now would be stale.
+    const waitingSubmissions = this.store.recoverableWaitingSubmissions("waiting_for_session")
       .filter((submission) => inScope(this.store.getRun(submission.runId)));
     const submissionRecovery = new Set(waitingSubmissions.map((submission) => submission.id));
     for (const submission of waitingSubmissions) {
       this.scheduleWaitingDelivery(submission.id);
     }
-    for (const submission of this.store.listSubmissionsByState("waiting_for_evidence_readiness")) {
+    for (const submission of this.store.recoverableWaitingSubmissions("waiting_for_evidence_readiness")) {
       if (!inScope(this.store.getRun(submission.runId))) continue;
       this.scheduleEvidenceReadinessDelivery(submission.id);
     }
@@ -7282,7 +7304,7 @@ export class WorkflowManager {
     if (this.sessionActionSweepRunning) return;
     this.sessionActionSweepRunning = true;
     try {
-      const sessions = this.registry.snapshot().sessions;
+      const sessions = this.registry.sessionList();
       for (const attempt of this.store.listWaitingActionAttempts()) {
         try {
           await this.observeSessionAction(attempt.id, sessions, now);
@@ -7461,7 +7483,7 @@ export class WorkflowManager {
       || !currentSession || currentSession.lastActivity !== session.lastActivity
       || currentSession.state !== session.state || noteKeyFor(currentSession) !== anchor.noteKey) return;
     // Discovery dialogs and pending reviews can change without lifecycle activity.
-    if (reportBucket(currentSession, this.registry.snapshot().sessions) === "needs-you") {
+    if (reportBucket(currentSession, this.registry.sessionList()) === "needs-you") {
       this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
       return;
     }
@@ -7519,7 +7541,7 @@ export class WorkflowManager {
     for (const attempt of this.store.listWaitingActionAttempts()) {
       if (!attempt.sessionAction) continue;
       if (!completionWatchesPullRequests(attempt.sessionAction.completion.kind)) continue;
-      const sessions = this.registry.snapshot().sessions;
+      const sessions = this.registry.sessionList();
       this.trackBackgroundTask(
         this.observeSessionAction(attempt.id, sessions, now).catch((error) => {
           workflowLog("error", {
@@ -9674,7 +9696,7 @@ export class WorkflowManager {
     if (this.resumptionRunning) return;
     this.resumptionRunning = true;
     try {
-      const sessions = this.registry.snapshot().sessions;
+      const sessions = this.registry.sessionList();
       const runs = this.store.listRuns();
       const listed = new Set(runs.map((run) => run.id));
       for (const runId of this.resumptionFailures.keys()) {
@@ -10258,7 +10280,7 @@ export class WorkflowManager {
     // on you". A session parked on a permission prompt reads as idle and is the last thing
     // that should be handed another round of work.
     if (reportBucket(session, sessions) === "needs-you") return held("session_needs_you");
-    // `async-input`'s completion hold: an outstanding request_input question, snoozed or not,
+    // The completion hold: an outstanding request_input question, snoozed or not,
     // is still the operator's to answer, so the run does not resume around it. Reported as the
     // same reason, because to the operator it is the same fact: the session is waiting on them.
     if (this.registry.completionHeldByQuestion(session)) return held("session_needs_you");
@@ -10506,7 +10528,7 @@ export class WorkflowManager {
     const probe = await this.probeRepository(scheduledBinding, scheduledSubmission).catch(() => null);
     if (!probe) return;
 
-    const eligible = this.resumableRun(runId, this.registry.snapshot().sessions, now);
+    const eligible = this.resumableRun(runId, this.registry.sessionList(), now);
     if (eligible.withheld !== undefined) return;
     const { run, binding, latest: submission } = eligible;
     const version = this.store.getWorkflowVersionById(run.workflowVersionId);

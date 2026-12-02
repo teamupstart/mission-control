@@ -70,6 +70,7 @@ test("a stalled card report cannot block a newer report after the question close
     await expect(page.getByRole("button", { name: "Submit now" })).toHaveCount(0);
   } finally {
     release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
   }
 });
 
@@ -272,9 +273,15 @@ test("a reply cannot reach the old question while a new focus is calibrating", a
     const focused = (id: string, calibrating: boolean) => page.waitForResponse(r => r.url().endsWith("/api/voice/open-cards") && r.ok() &&
       Boolean(r.request().headers()["x-voice-calibrating"]) === calibrating &&
       r.request().postDataJSON().cards.some((c: { id: string; focused: boolean }) => c.focused && c.id === id));
+    // The pane draws one question at a time: its row in the list selects it.
+    const row = (title: string) => inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("option").filter({ hasText: title });
     const firstReport = focused(first, false);
     await questionCard(first).focus();
     await firstReport;
+    const secondDrawn = page.waitForResponse(r => r.url().endsWith("/api/voice/open-cards") && r.ok() &&
+      r.request().postDataJSON().cards.some((c: { id: string }) => c.id === second));
+    await row("Second benchmark?").click();
+    await secondDrawn;
     hold = true;
     const secondReport = focused(second, true);
     await questionCard(second).focus();
@@ -285,12 +292,13 @@ test("a reply cannot reach the old question while a new focus is calibrating", a
     const reply = say(daemon, "reply, tomorrow", { id: "reply-during-probe" });
     await expect.poll(async () => (await (await page.request.get(daemon.baseURL + "/api/voice/heard")).json()).entries
       .some((entry: { id: string }) => entry.id === "reply-during-probe"), { intervals: [10] }).toBe(true);
-    await expect(card(first)).toBeEmpty();
     await expect(card(second)).toBeEmpty();
     release.resolve();
     await reply;
-    await expect(card(first)).toBeEmpty();
     await expect(card(second)).toHaveValue("tomorrow");
+    // The old question, drawn again, never received the reply.
+    await row("First benchmark?").click();
+    await expect(card(first)).toBeEmpty();
   } finally {
     release.resolve();
   }
@@ -337,6 +345,12 @@ for (const [name, phrase, slowClock] of [["reply", "reply, tomorrow", false], ["
       r.request().postDataJSON().cards.some((c: { id: string; focused: boolean }) => c.focused && c.id === first));
     await questionCard(first).focus();
     await firstReport;
+    // The pane draws one question at a time: select the second one's row before focusing it.
+    const row = (title: string) => inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("option").filter({ hasText: title });
+    const secondDrawn = page.waitForResponse(r => r.url().endsWith("/api/voice/open-cards") && r.ok() &&
+      r.request().postDataJSON().cards.some((c: { id: string }) => c.id === second));
+    await row("Second benchmark?").click();
+    await secondDrawn;
     const held = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     // The latest daemon time the dashboard can have observed the second card's focus. The
@@ -362,7 +376,7 @@ for (const [name, phrase, slowClock] of [["reply", "reply, tomorrow", false], ["
       const reply = say(daemon, phrase, { id: "before-focus-delivery" });
       await expect.poll(async () => (await (await page.request.get(daemon.baseURL + "/api/voice/heard")).json()).entries
         .some((entry: { id: string }) => entry.id === "before-focus-delivery"), { intervals: [10] }).toBe(true);
-      await expect(field(first)).toBeEmpty();
+      await expect(field(second)).toBeEmpty();
       await expect(inbox.getByRole("button", { name: "Submit now" })).toHaveCount(0);
       release.resolve();
       await reply;
@@ -371,6 +385,9 @@ for (const [name, phrase, slowClock] of [["reply", "reply, tomorrow", false], ["
       await inbox.getByRole("button", { name: "Submit now" }).click();
       await expect.poll(async () => (await (await page.request.get(daemon.baseURL + "/api/reviews/" + second)).json()).response).toBe("tomorrow");
       expect((await (await page.request.get(daemon.baseURL + "/api/reviews/" + first)).json()).status).toBe("pending");
+      // The pane moves on to the old question, which never received the reply.
+      await expect(row("First benchmark?")).toHaveAttribute("aria-selected", "true");
+      await expect(field(first)).toBeEmpty();
     } finally {
       release.resolve();
     }
@@ -418,6 +435,9 @@ test("a previously background dashboard receives a reply before the focus handof
   const inbox = (page: Page) => page.getByRole("dialog", { name: "Attention inbox" });
   const questionCard = (page: Page, id: string) => inbox(page).locator('[data-voice-question="' + id + '"]');
   const field = (page: Page, id: string) => questionCard(page, id).getByRole("textbox");
+  // The pane draws one question at a time: its row in the list selects it.
+  const select = (page: Page, title: string) =>
+    inbox(page).getByRole("listbox", { name: "Inbox items" }).getByRole("option").filter({ hasText: title }).click();
   // Set the OS focus reported by each test page independently of Playwright's
   // own tab activation. The production listeners still read the real card DOM.
   const focus = (page: Page, active: boolean) => page.evaluate(active => {
@@ -430,6 +450,7 @@ test("a previously background dashboard receives a reply before the focus handof
       await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
       await expectContentClearsBorder(inbox(page));
     }
+    await select(second, "Which cache?");
     await questionCard(second, newQuestion).focus();
     const background = second.waitForResponse(r => r.url().endsWith("/api/voice/open-cards") && r.ok() && !r.request().postDataJSON().focused);
     await focus(second, false);
@@ -437,6 +458,7 @@ test("a previously background dashboard receives a reply before the focus handof
     const foreground = first.waitForResponse(r => r.url().endsWith("/api/voice/open-cards") && r.ok() && r.request().postDataJSON().focused &&
       r.request().postDataJSON().cards.some((c: { id: string; focused: boolean }) => c.id === oldQuestion && c.focused));
     await focus(first, true);
+    await select(first, "Which database?");
     await questionCard(first, oldQuestion).focus();
     await foreground;
     for (const page of [first, second]) {
@@ -482,14 +504,19 @@ test("a focused multi-decision form blocks replies to its single-decision neighb
   await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
   const inbox = page.getByRole("dialog", { name: "Attention inbox" });
   await expectContentClearsBorder(inbox);
+  // The pane draws one question at a time: select the form's row, leaving its neighbor listed.
+  const row = (name: string) => inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("option").filter({ hasText: name });
+  await row(title).click();
   const manual = inbox.locator(".review").filter({ hasText: title });
   await manual.getByRole("radio").first().focus();
   const heard = await say(daemon, "reply, tomorrow");
   expect(heard.ok).toBe(true);
   expect((await heard.json()).accepted).toBe(true);
-  await expect(inbox.locator('[data-voice-question="' + neighbor + '"]').getByRole("textbox")).toBeEmpty();
   await expect(inbox.getByRole("button", { name: "Submit now" })).toHaveCount(0);
   expect((await (await page.request.get(daemon.baseURL + "/api/reviews/" + neighbor)).json()).status).toBe("pending");
+  // Drawn again, the neighbor never received the reply.
+  await row("When should the build start?").click();
+  await expect(inbox.locator('[data-voice-question="' + neighbor + '"]').getByRole("textbox")).toBeEmpty();
 });
 
 test("choosing a question in an older picker keeps the newer dictated answer", async ({ dashboard: page, daemon }) => {

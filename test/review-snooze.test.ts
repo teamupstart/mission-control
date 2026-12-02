@@ -252,7 +252,8 @@ test("dismissing a snoozed question tells the agent so, and to keep what it chos
 
   const turns = f.registry.getSession(f.id)?.pendingTurns ?? [];
   assert.equal(turns.length, 1);
-  assert.match(turns[0]!.text, /^The operator has now dismissed the question you were told to carry on without/);
+  // The marker line names the review; the message the agent reads follows it.
+  assert.match(turns[0]!.text, /^\[mission-control:answer review=[^\]]+\]\n\nThe operator has now dismissed the question you were told to carry on without/);
   assert.match(turns[0]!.text, /Keep what you chose meanwhile\./);
   assert.match(turns[0]!.text, /Input request dismissed without a response\./);
   assert.doesNotMatch(turns[0]!.text, /Reconcile/);
@@ -307,7 +308,7 @@ test("a snooze made after the agent's wait ended sends its instruction as a mess
 
   assert.deepEqual(f.turns().map((t) => t.id), [`review-continuation:snooze:${review.id}`]);
   const instruction = f.turns()[0]!.text;
-  assert.match(instruction, /^Your earlier request_input question "Which linter should this repo use\?"/);
+  assert.match(instruction, /^\[mission-control:remind-later review=[^\]]+\]\n\nYour earlier request_input question "Which linter should this repo use\?"/);
   assert.match(instruction, /ended before the operator chose/);
   assert.match(instruction, /Do not do any work that depends on this answer/);
   assert.match(instruction, /Do not ask this question again yourself/);

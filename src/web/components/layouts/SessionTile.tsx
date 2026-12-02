@@ -189,7 +189,7 @@ export function SessionTile({
   resident?: ResidentSessionMark | null;
   residentLoopFeedback?: ResidentLoopFeedbackBinding;
   /**
-   * The idle stall this card sits under Idle's Stalled rule for (`idle-stalled`), or null. The
+   * The idle stall this card sits under Idle's Stalled rule for, or null. The
    * view passes it only for a card it draws in that section, so the tag, the fact sheet and the
    * section rule cannot disagree about one card.
    */
@@ -687,7 +687,7 @@ export function SessionTile({
           </span>
         )}
         {session.pendingReviews > 0 && <span className="tile-flag tf-review">review</span>}
-        {/* Message-mode questions (`async-input`): listed while the agent keeps working, in the
+        {/* Message-mode questions: listed while the agent keeps working, in the
             working blue rather than amber. Once the agent stops on them the tile's tone turns
             amber through `stateDisplay`, and the flag stays to say what it is waiting on. */}
         {openQuestionCount(session) > 0 && (

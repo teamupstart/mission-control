@@ -27,21 +27,28 @@ async function storedReport(daemon: DaemonHandle, id: string): Promise<ReportIte
   return (await (await fetch(daemon.baseURL + "/api/reports/" + id)).json()).report;
 }
 
+/**
+ * Select the report's row, which draws its card in the pane and opens it, then focus its title so
+ * the daemon hears of the card with focus on it.
+ */
 async function openReportCard(page: Page, report: ReportItem) {
   const dialog = page.getByRole("dialog", { name: "Attention inbox" });
   if (!await dialog.isVisible()) await page.locator("button.pulse-seg", { hasText: "to read" }).click();
   await expectContentClearsBorder(dialog);
-  const card = dialog.getByRole("article", { name: "Report: " + report.title });
+  const card = dialog.getByRole("region", { name: "Selected item" }).getByRole("article", { name: "Report: " + report.title });
+  const title = card.getByRole("button", { name: report.title });
   // The footer can render before the daemon has accepted the new voice target.
   const observed = page.waitForResponse(response => response.ok() && response.url().endsWith("/api/voice/open-cards") &&
     !response.request().headers()[VOICE_CALIBRATING_HEADER] &&
-    (response.request().postDataJSON() as OpenCardsReport).cards.some(c => c.kind === "report" && c.id === report.id));
-  await card.getByRole("button", { name: report.title }).click();
+    (response.request().postDataJSON() as OpenCardsReport).cards.some(c => c.kind === "report" && c.id === report.id && c.focused));
+  await dialog.getByRole("listbox", { name: "Inbox items" }).getByRole("option").filter({ hasText: report.title }).click();
+  await expect(title).toHaveAttribute("aria-expanded", "true");
+  await title.focus();
   await observed;
   return card;
 }
 
-test("Steve's Nudge runs from Report focus, Open report runs from Stuck focus, and Mark read still cancels", async ({ dashboard: page, daemon }) => {
+test("Steve's Open report and Mark read run from his Report's focus, Mark read still cancels, and his Stuck card's Nudge runs once it is read", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await setupCards(page, daemon, 2);
   const steve = await runningAgent(page, daemon, "Steve");
@@ -50,30 +57,14 @@ test("Steve's Nudge runs from Report focus, Open report runs from Stuck focus, a
   await serveStallPoll(page, () => [{ sessionId: steve.id, kind: "silent-working", fingerprint: "silent-1", reason: "Working but silent for 12m", forMs: 720000,
     facts: { kind: "silent-working", activity: "Running npm test", quietSince: 0 } }]);
   const dialog = page.getByRole("dialog", { name: "Attention inbox" });
-  const row = dialog.locator(".inbox-stuck");
-  const focusReported = (id: string) => page.waitForResponse(response => {
-    if (!response.ok() || !response.url().endsWith("/api/voice/open-cards")) return false;
-    const { cards, focused } = response.request().postDataJSON() as OpenCardsReport;
-    return focused && cards.some(c => c.id === report.id) && cards.some(c => c.id === steve.id)
-      && cards.some(c => c.id === id && c.focused);
-  });
-  const reportFocused = focusReported(report.id);
+  // The pane draws the selected row alone, so the report and the Stuck card take turns in it.
+  const row = dialog.getByRole("region", { name: "Selected item" }).locator(".inbox-stuck");
   const card = await openReportCard(page, report);
-  await reportFocused;
+  await expect(dialog.getByRole("listbox", { name: "Inbox items" }).getByRole("group", { name: "Stuck" }).getByRole("option")).toHaveCount(1);
+  await expect(row).toHaveCount(0);
   await expect(card.locator(".vh-foot q")).toHaveText(["Steve, mark read", "Steve, open report", "Steve, publish as scout", "Steve, mute reports", "Steve, …"]);
   await expect(card.locator(".vh-foot")).toHaveCSS("border-top-style", "dashed");
   await captureCard(card, "report-voice-foot");
-  await say(daemon, "Steve, nudge");
-  await expect(row.getByRole("status")).toHaveText("Nudge sent.");
-  await captureCard(dialog, "cross-card-nudge");
-  await expect.poll(async () => {
-    const response = await page.request.get(daemon.baseURL + "/api/sessions/" + encodeURIComponent(steve.id) + "/transcript");
-    return (await response.json()).messages.some((m: { text: string; role: string }) => m.role === "user" && m.text.includes(INBOX_MESSAGES.nudge));
-  }).toBe(true);
-  expect((await storedReport(daemon, report.id)).readAt).toBeNull();
-  const stuckFocused = focusReported(steve.id);
-  await row.getByRole("button", { name: "Nudge", exact: true }).focus();
-  await stuckFocused;
   const openReportId = crypto.randomUUID();
   const response = await say(daemon, "Steve, open report", { id: openReportId });
   expect(response.ok, `Open report utterance returned HTTP ${response.status}`).toBe(true);
@@ -102,7 +93,16 @@ test("Steve's Nudge runs from Report focus, Open report runs from Stuck focus, a
   await say(daemon, "Steve, mark read");
   expect((await markRead).status()).toBe(200);
   expect((await storedReport(daemon, report.id)).readBy).toBe("mark-read");
+  // The read report leaves, and the pane moves on to Steve's Stuck card.
+  await expect(card).toHaveCount(0);
   await expect(row.locator(".vh-foot")).toContainText("Steve, nudge");
+  await say(daemon, "Steve, nudge");
+  await expect(row.getByRole("status")).toHaveText("Nudge sent.");
+  await captureCard(dialog, "stuck-card-nudge");
+  await expect.poll(async () => {
+    const response = await page.request.get(daemon.baseURL + "/api/sessions/" + encodeURIComponent(steve.id) + "/transcript");
+    return (await response.json()).messages.some((m: { text: string; role: string }) => m.role === "user" && m.text.includes(INBOX_MESSAGES.nudge));
+  }).toBe(true);
   // The busy fake agent also offers Stop alongside Nudge, as in the approved foot line.
   expect((await page.request.post(daemon.baseURL + "/api/sessions/" + encodeURIComponent(steve.id) + "/send", {
     data: { text: "hold the current turn open for queued review setup", submit: true },
@@ -115,7 +115,7 @@ test("Steve's Nudge runs from Report focus, Open report runs from Stuck focus, a
   await expect(row.getByRole("status")).toHaveText("Message sent.");
 });
 
-test("named plan fills and submit use the visible plan while Steve's Report has focus", async ({ dashboard: page, daemon }) => {
+test("named plan fills and submit use the visible plan while Steve's Report waits in the list", async ({ dashboard: page, daemon }) => {
   await page.setViewportSize({ width: 1600, height: 1800 });
   await setupCards(page, daemon, 1);
   const steve = await runningAgent(page, daemon, "Steve");
@@ -123,22 +123,23 @@ test("named plan fills and submit use the visible plan while Steve's Report has 
   const report = await postReport(daemon, steve, "Review notes");
   const dialog = page.getByRole("dialog", { name: "Attention inbox" });
   const form = dialog.locator(".review-plan-decisions");
-  await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
-  await expect(form).toBeVisible();
-  const focused = page.waitForResponse(r => {
+  const drawn = page.waitForResponse(r => {
     if (!r.ok() || !r.url().endsWith("/api/voice/open-cards")) return false;
     const { cards } = r.request().postDataJSON() as OpenCardsReport;
-    return cards.some(c => c.id === planId) && cards.some(c => c.id === report.id && c.focused);
+    return cards.some(c => c.id === planId);
   });
-  const card = await openReportCard(page, report);
-  await card.getByRole("button", { name: report.title }).focus();
-  await expect(card.getByRole("button", { name: report.title })).toBeFocused();
-  await focused;
+  await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
+  await expect(form).toBeVisible();
+  // The pane draws the plan; Steve's report is listed beside it, not drawn.
+  const reportRow = dialog.getByRole("listbox", { name: "Inbox items" }).getByRole("option").filter({ hasText: report.title });
+  await expect(reportRow).toHaveAttribute("aria-selected", "false");
+  await expect(dialog.getByRole("article", { name: "Report: " + report.title })).toHaveCount(0);
+  await drawn;
   await say(daemon, "Steve, first one B, second one A, third one A");
   await expect(form.locator(".pd-ord.is-voice")).toHaveCount(3);
-  await expect(card.getByRole("button", { name: report.title })).toBeFocused();
+  await expect(reportRow).toHaveAttribute("aria-selected", "false");
   await expect(form.locator(".pd-ord").first()).toBeInViewport();
-  await captureCard(dialog, "named-plan-from-report-focus");
+  await captureCard(dialog, "named-plan-beside-listed-report");
   await say(daemon, "Steve, first one A");
   await say(daemon, "Steve, submit");
   await expect.poll(async () => {
@@ -255,12 +256,14 @@ test("turning off Plan forms by voice in Settings preserves manual answers while
   await expect(foot).toHaveText("Say Steve, mark read, Steve, open report, Steve, publish as scout or Steve, mute reports. Steve, … sends a reply.");
   await reportCard.scrollIntoViewIfNeeded();
   await expect(reportCard).toBeInViewport({ ratio: 1 });
-  const lines = await foot.locator("span").evaluate(el => {
+  // The split pane is narrower than the old stacked card, so the full hint may wrap between
+  // phrases on some fonts, but never inside one: each spoken phrase reads on a single line.
+  const phraseLines = await foot.locator("q").evaluateAll(els => els.map(el => {
     const range = document.createRange();
     range.selectNodeContents(el);
     return new Set(Array.from(range.getClientRects(), rect => Math.round(rect.top))).size;
-  });
-  expect(lines).toBe(1);
+  }));
+  expect(phraseLines).toEqual([1, 1, 1, 1, 1]);
   await captureCard(reportCard, "open-report-complete-hint");
   await say(daemon, "Steve, mark read");
   await expect(reportCard).toBeHidden();

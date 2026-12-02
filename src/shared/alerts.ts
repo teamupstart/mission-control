@@ -58,7 +58,7 @@ export type AlertKind =
   | "ensemble"
   | "pipeline"
   /**
-   * An agent posted a report and has since stopped or kept working (`inbox` flag). Raised once,
+   * An agent posted a report and has since stopped or kept working. Raised once,
    * on the report's announce stamp, never on the post itself: the post happens mid-turn, so only
    * the stamp knows whether to say "back" or "posted a report".
    */
@@ -66,7 +66,7 @@ export type AlertKind =
 export type AlertSeverity = "attention" | "info";
 
 /**
- * Which "What notifies you" switch an alert answers to (`inbox` flag). Only these four kinds of
+ * Which "What notifies you" switch an alert answers to. Only these four kinds of
  * item have a switch; an alert without a class is delivered exactly as `deliverable` decides.
  */
 export type AlertNotifyClass = "blocking-question" | "filed-question" | "report" | "stuck";
@@ -88,7 +88,7 @@ const SWITCH_FOR: Record<AlertNotifyClass, keyof NotifySwitches> = {
 
 export interface Alert {
   /** Session transition titles retained by Away until the digest is displayed. */
-  sessionTitles?: { spoken: string; fallback: string; withoutInbox: string };
+  sessionTitles?: { spoken: string; fallback: string };
   /** Stable per (kind, subject) so a repeat replaces its toast via the Notification tag. */
   id: string;
   kind: AlertKind;
@@ -150,10 +150,9 @@ export interface AlertScope {
   pipelineCommissions?: PipelineCommission[];
   pipelineRuns?: PipelineRun[];
   /**
-   * The live resident runs, present only while the `inbox` flag is on. Its presence is what
-   * makes an alert title name its agent by `agentDisplayName`; absent, titles read exactly as
-   * they always have. Both callers pass it from the same flag, so a toast and an Away digest
-   * line name one agent alike.
+   * The live resident runs. Its presence is what makes an alert title name its agent by
+   * `agentDisplayName`; absent, a title names the task or session. Both callers pass it, so a
+   * toast and an Away digest line name one agent alike.
    */
   names?: readonly ResidentNameSource[];
   /**
@@ -163,10 +162,9 @@ export interface AlertScope {
    */
   spokenNames?: boolean;
   /**
-   * Agent reports waiting to be read, present only while the `inbox` flag is on. Absent means
-   * not read, exactly as for `stalls`: a scope without it raises no report alert, and the first
-   * scope that has it announces only a report posted after the previous scope's `takenAt`, so
-   * turning the flag on announces nothing already waiting.
+   * Agent reports waiting to be read. Absent means not read, exactly as for `stalls`: a scope
+   * without it raises no report alert, and the first scope that has it announces only a report
+   * posted after the previous scope's `takenAt`, so nothing already waiting is announced.
    */
   reports?: readonly ReportItem[];
   /**
@@ -199,10 +197,9 @@ export function bufferable(a: Alert): boolean {
 
 /**
  * Whether the dashboard raises a notification for an alert: `deliverable`, refined by the
- * `inbox` flag's "What notifies you" switches and by Away mode.
+ * "What notifies you" switches and by Away mode.
  *
- * `notify` is null while the flag is off, and this is then exactly `deliverable`. With it on, an
- * alert carrying a notify class obeys its switch; a report alert is also held while away, where
+ * `notify` null makes this exactly `deliverable`. Otherwise an alert carrying a notify class obeys its switch; a report alert is also held while away, where
  * the return digest summarises it instead (the daemon buffers every alert whatever is delivered
  * here). Every alert without a class is delivered exactly as `deliverable` decides, so a stuck
  * session still breaks through Away mode unless its own switch is off. `muted` holds the author
@@ -236,10 +233,10 @@ const REPORT_STAMP_IN_FLIGHT_MS = 5_000;
  *
  * While the flag was already on (`prev.reports` present), a report it did not hold was posted and
  * stamped between the two reads, so its stamp landing since that read - allowing for an event
- * still in flight - makes it news. When the previous scope carried no reports at all, the flag
- * has just been turned on and the window is being handed every report already waiting, however
- * recently stamped. A report cannot be posted while the flag is off, so only one CREATED since
- * that read, with no allowance, is new; everything else was already waiting.
+ * still in flight - makes it news. When the previous scope carried no reports at all, the window
+ * is being handed every report already waiting for the first time, however recently stamped, so
+ * only one CREATED since that read, with no allowance, is new; everything else was already
+ * waiting.
  */
 function unheldReportIsNews(report: ReportItem, prev: AlertScope): boolean {
   if (prev.takenAt === undefined) return false;
@@ -248,8 +245,8 @@ function unheldReportIsNews(report: ReportItem, prev: AlertScope): boolean {
 }
 
 /**
- * Whether a report alert is held until this window knows it is not away (`inbox` flag on, the
- * reports switch on): while Away mode is unknown (`away` null, as during a page load) or reads as
+ * Whether a report alert is held until this window knows it is not away (the reports switch
+ * on): while Away mode is unknown (`away` null, as during a page load) or reads as
  * on. A window's Away state comes from polling, so "on" can be stale - the window may already
  * have been closed from another tab or device - and a report alert is raised once, so dropping it
  * would lose it for good. Every other alert is never held.
@@ -298,13 +295,12 @@ export function reportAlert(report: ReportItem, spokenNames?: boolean): Alert {
 function sessionAlertTitle(
   session: Session | undefined, names: readonly ResidentNameSource[] | undefined, voice: boolean | undefined, suffix: string,
 ): Pick<Alert, "title" | "sessionTitles"> {
-  const withoutInbox = (session?.task?.title || session?.name || "a session") + suffix;
-  if (!session || !names) return { title: withoutInbox };
+  if (!session || !names) return { title: (session?.task?.title || session?.name || "a session") + suffix };
   const fallback = agentDisplayName(sessionDisplayNameInput(session, names)).name + suffix;
   const spoken = agentNameLabel(agentDisplayName(sessionDisplayNameInput(session, names, true))) + suffix;
   return {
     title: voice ? spoken : fallback,
-    ...(spoken !== fallback || withoutInbox !== fallback ? { sessionTitles: { spoken, fallback, withoutInbox } } : {}),
+    ...(spoken !== fallback ? { sessionTitles: { spoken, fallback } } : {}),
   };
 }
 
@@ -373,7 +369,7 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
   const prevSessions = new Map(prev.sessions.map((s) => [s.id, s]));
   // Newest pending review per session, split the way the two counts are: a review its agent has
   // stopped on (inside the call, or a filed plan form), and a message-mode question
-  // (`async-input`) its agent kept working past (`agentKeepsWorking`).
+  // its agent kept working past (`agentKeepsWorking`).
   const latestReviews = new Map<string, ReviewItem>();
   const latestQuestions = new Map<string, ReviewItem>();
   for (const review of next.reviews ?? []) {

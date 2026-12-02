@@ -2,8 +2,8 @@
  * One step of `mctl setup` and `mctl doctor` (spec 7.14). Each step file exports `id`,
  * `implemented` and `run`; the ordered list is in `index.ts`.
  */
-export const SETUP_STEP_IDS = ["daemon", "flag", "mod", "agents", "codex", "doctor"] as const;
-export type SetupStepId = (typeof SETUP_STEP_IDS)[number];
+export { SETUP_STEP_IDS, type SetupStepId } from "../../shared/headless-setup.ts";
+import type { SetupStepId } from "../../shared/headless-setup.ts";
 
 /** What a step is run with. `live` is `mctl doctor --live`, the only run that spends tokens. */
 export interface SetupStepOptions {

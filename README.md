@@ -64,7 +64,7 @@ drives the work, Mission Control watches that too.
 Codex SDK sessions show background child agents from their native thread-tree frames, including
 children still running after the parent finishes. See [harness behavior](docs/harnesses-and-terminals.md#codex-sdk-background-sub-agents).
 
-The [asynchronous input preview](docs/sessions.md#asking-without-stopping) lets agents keep
+[Asking without stopping](docs/sessions.md#asking-without-stopping) lets agents keep
 working while questions wait in your inbox. Answers carry their original context, and consecutive
 queued answers can arrive together. Agents can list and withdraw questions within a ten-question limit.
 
@@ -241,11 +241,11 @@ Read more in [Skills and settings](docs/skills-and-settings.md) and
 
 ## Change settings from a session
 
-With **Session settings through MCP** enabled and desktop consent granted in **Settings > Trust**,
-ask a registered session to switch Mission Control to Daylight. The same `mission_settings` tool
-finds and edits installation preferences through their Settings owners. Trust grants, credentials
-and actions that require confirmation stay with the operator. Turn off access in Trust to
-revoke it for running sessions. [Skills and settings](docs/skills-and-settings.md#let-a-session-change-the-theme)
+With desktop consent granted in **Settings > Trust**, ask a registered session to switch
+Mission Control to Daylight. The same `mission_settings` tool finds and edits installation
+preferences through their Settings owners. Trust grants, credentials and actions that require
+confirmation stay with the operator. Turn off access in Trust to revoke it for running sessions.
+[Skills and settings](docs/skills-and-settings.md#let-a-session-change-the-theme)
 
 ## Mission Control skills
 
@@ -287,7 +287,7 @@ SDK launches receive a private `MISSION_SCOUT_SESSION_LOCATOR` from the daemon; 
 internal launch secret, not a setting to configure. Public session IDs cannot select report
 credentials. See [Configuration](docs/configuration.md) for the launch boundary.
 
-Enable the [Agent environment preview](docs/configuration.md#agent-environment) to pass named login-shell variables to new agent sessions. Configure the names in Settings > Harnesses.
+Use [Agent environment](docs/configuration.md#agent-environment) to pass named login-shell variables to new agent sessions. Configure the names in Settings > Harnesses.
 
 ## Backlog and sources
 
@@ -615,10 +615,9 @@ attribution information. Third-party dependencies remain subject to their own li
 including the `@anthropic-ai/claude-agent-sdk` dependency and
 [Anthropic's applicable commercial terms](https://code.claude.com/docs/en/legal-and-compliance).
 
-### Automatic PR branch updates (preview)
+### Automatic PR branch updates
 
-Settings > Feature flags > **Automatic PR branch updates** lets Mission Control update
-otherwise ready PR branches when GitHub requires them to catch up with their target. The
-PR link follows update progress, fresh checks and reviews, and offers conflict recovery.
-This works for manual merging and grants no permission to merge. See
-[Inspector and shipping](docs/inspector-and-shipping.md#automatic-pr-branch-updates-preview).
+Mission Control updates otherwise ready PR branches when GitHub requires them to catch up
+with their target. The PR link follows update progress, fresh checks and reviews, and offers
+conflict recovery. This works for manual merging and grants no permission to merge. See
+[Inspector and shipping](docs/inspector-and-shipping.md#automatic-pr-branch-updates).

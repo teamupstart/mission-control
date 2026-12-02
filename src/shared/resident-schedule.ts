@@ -194,23 +194,22 @@ export function residentNextActiveAt(schedule: ResidentScheduleSection, at: numb
  *
  * A wake due at `nextWakeAt` (or overdue, so due `now`) inside the active hours is sent as
  * usual. One that falls outside them waits for the next window, and that opening is this
- * answer. `enabled` is the resolved feature gate: off, nothing is ever held.
+ * answer.
  */
 export function residentSleepingUntil(
   schedule: ResidentScheduleSection | undefined,
   nextWakeAt: number | null,
   now: number,
-  enabled = true,
 ): number | null {
-  if (!enabled || !schedule?.enabled || nextWakeAt === null) return null;
+  if (!schedule?.enabled || nextWakeAt === null) return null;
   const due = Math.max(nextWakeAt, now);
   const next = residentNextActiveAt(schedule, due);
   return next !== null && next > due ? next : null;
 }
 
 /** Whether a scheduled loop wake may be sent at `at`. Run now and human turns never ask. */
-export function residentAwakeAt(schedule: ResidentScheduleSection | undefined, at: number, enabled = true): boolean {
-  if (!enabled || !schedule?.enabled) return true;
+export function residentAwakeAt(schedule: ResidentScheduleSection | undefined, at: number): boolean {
+  if (!schedule?.enabled) return true;
   return residentActiveWindowAt(schedule, at) !== null;
 }
 

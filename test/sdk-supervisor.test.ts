@@ -1,3 +1,4 @@
+import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
@@ -46,7 +47,7 @@ const { reportBucket } = await import("../src/shared/session.ts");
 const { stateDisplay } = await import("../src/web/lib/format.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 
-type Handle = import("../src/server/harness/types.ts").SdkSessionHandle;
+type Handle = import("../src/server/harness/types.ts").LaunchedSdkSession;
 type SdkEvent = import("../src/server/harness/types.ts").SdkEvent;
 type SdkTurn = import("../src/server/harness/types.ts").SdkTurn;
 type LaunchOptions = import("../src/server/harness/types.ts").SdkLaunchOptions;
@@ -139,6 +140,7 @@ function fakeHandle(): FakeHandle {
     }
   };
   const handle = {
+    acceptedPromptFingerprint: null,
     push,
     end,
     sent,
@@ -1909,8 +1911,11 @@ test("restore preserves a managed Pipeline task's launch-scoped MCP identity", a
     const supervisor = new SdkSupervisor(registry, { ...MISSION_TEST_MCP_DEPS,
       missionMcpDescriptor: async () => descriptor,
       verifyMissionMcpTools: async (tools, scoped) => {
-        // Every Claude or Codex resume first confirms the decision tool (`request_input`).
-        if (tools.length === 1 && tools[0] === "request_input") return { ok: true };
+        // The operator input check is separate from the Pipeline reporting check.
+        if (tools.includes("request_input")) {
+          assert.deepEqual(tools, ["request_input", "request_plan_decisions"]);
+          return { ok: true };
+        }
         assert.deepEqual(tools, ["adopt_pipeline_run", "report_pipeline_workspace"]);
         callerCredential = pipelineCredentialFromDescriptor(scoped);
         assert.match(callerCredential, /^[A-Za-z0-9_-]{43}$/);
@@ -2055,25 +2060,23 @@ async function restoreDecisionRow(
 
 const MISSION_DESCRIPTOR = { serverName: "mission-control", command: "/usr/bin/node", args: ["/m.mjs"], env: {} };
 
-test("restore FAILS a session only when its bundle is verified not to publish request_input", async (t) => {
-  // A verdict: the bundle answered the handshake without the tool, which only a rebuild
-  // changes. Starting the session would leave it able to ask its decisions only outside
-  // request_input, so it is refused, failed and evicted with the reason.
-  const { id, registry, logged } = await restoreDecisionRow(t, "missing-tool", {
-    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
-    verifyMissionMcpTools: async (tools: readonly string[]) => {
-      assert.deepEqual(tools, ["request_input"], "the resume asks for exactly the decision tool");
-      return { ok: false as const, cause: "missing-tools" as const, reason: "the built bundle does not publish request_input" };
-    },
+for (const [published, missing] of [
+  ["request_input", "request_plan_decisions"],
+  ["request_plan_decisions", "request_input"],
+] as const) {
+  test(`SDK restore fails when the bundle publishes only ${published} and misses ${missing}`, async (t) => {
+    const path = writeMcpFixture(join(home, `restore-only-${published}.mjs`), [published]);
+    const { id, registry, logged } = await restoreDecisionRow(t, missing, {
+      missionMcpDescriptor: async () => ({ ...MISSION_DESCRIPTOR, command: process.execPath, args: [path] }),
+    });
+    assert.equal(getSdkSession(id)?.status, "failed");
+    assert.equal(registry.getSession(id)?.state, "exited");
+    const refusal = logged.find((line) => line.includes(`could not resume ${id}`));
+    assert.match(refusal ?? "", new RegExp(`does not publish ${missing}`));
   });
-  assert.equal(getSdkSession(id)?.status, "failed");
-  assert.equal(registry.getSession(id)?.state, "exited");
-  const refusal = logged.find((line) => line.includes(`could not resume ${id}`));
-  assert.ok(refusal, "the refusal is reported");
-  assert.match(refusal!, /asks its decisions through Mission Control's request_input tool, but the built bundle does not publish request_input/);
-});
+}
 
-test("restore DEFERS a session whose request_input could not be confirmed, keeping it for the next restore", async (t) => {
+test("SDK restore defers when the operator input tools cannot be confirmed", async (t) => {
   // Not a verdict on the session, so not terminal: a bundle mid-rebuild, a handshake that
   // timed out under a loaded boot, or no server resolved yet. Failing the row would lose a
   // conversation a later restore could resume, so it stays live (`suspended`), unregistered,
@@ -2115,6 +2118,33 @@ test("restore DEFERS a session whose request_input could not be confirmed, keepi
     assert.ok(deferred, `${mode}: the deferral is reported`);
     assert.match(deferred!, reason, mode);
   }
+});
+
+test("Codex restore preserves the saved session when effective configuration cannot be read", async (t) => {
+  const { ScriptedServer } = await import("./helpers/resident-sdk-fakes.ts");
+  const { codexSdkSpec } = await import("../src/server/harness/codex/sdk.ts");
+  const server = new ScriptedServer({ initialize: () => ({}) });
+  const driver = codexSdkSpec({ connect: async () => server });
+  const previous = HARNESSES.codex.sdk;
+  HARNESSES.codex.sdk = driver;
+  t.after(() => { HARNESSES.codex.sdk = previous; });
+
+  const id = "sdk:codex-config-deferred";
+  upsertSdkSession({
+    id, agent: "codex", agentSessionId: "codex-config-deferred", cwd: "/repo/config-deferred",
+    taskId: null, model: null, effort: null, permissionMode: null, status: "running", turnInProgress: false,
+  });
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, {
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpTools: async () => ({ ok: true }),
+  });
+  await supervisor.restore();
+  assert.equal(server.calls("config/read").length, 1);
+  assert.equal(server.calls("thread/resume").length, 0);
+  assert.equal(getSdkSession(id)?.status, "suspended");
+  assert.deepEqual({ ...openDb().prepare("SELECT resume_deferrals FROM sdk_sessions WHERE id = ?").get(id) }, { resume_deferrals: 1 });
+  assert.equal(registry.getSession(id), undefined);
 });
 
 test("a deferral that never clears is refused visibly after a bounded number of restores", async (t) => {

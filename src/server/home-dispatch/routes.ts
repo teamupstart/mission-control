@@ -42,9 +42,9 @@ export function registerHomeDispatchRoutes(
   app.post("/dispatch/drafts/:id", updateDraftHandler(deps));
   app.post("/dispatch/drafts/:id/confirm", confirmDraftHandler(deps));
   app.get("/dispatch/readiness", readinessHandler(deps));
-  app.get("/dispatch/residents", listResidentsHandler(deps));
-  app.post("/dispatch/residents/:runId/:action", residentActionHandler(deps));
-  app.get("/dispatch/tasks/:taskId/transcript", transcriptHandler(deps));
-  app.get("/dispatch/tasks/:taskId/transcript/stream", transcriptStreamHandler(deps));
-  app.post("/dispatch/tasks/:taskId/send", sendHandler(deps));
+  app.get("/dispatch/residents", listResidentsHandler(deps, app));
+  app.post("/dispatch/residents/:runId/:action", residentActionHandler(deps, app));
+  app.get("/dispatch/tasks/:taskId/transcript", transcriptHandler(deps, app));
+  app.get("/dispatch/tasks/:taskId/transcript/stream", transcriptStreamHandler(deps, app));
+  app.post("/dispatch/tasks/:taskId/send", sendHandler(deps, app));
 }

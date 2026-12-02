@@ -1,11 +1,10 @@
 import { useState } from "react";
 import { canPause, pauseAge, pauseFlagLabel, pauseFreezes, pausedAt, pendingPauseLabel, type SessionPauseMode } from "@shared/pause.ts";
-import { HIBERNATE_OPEN_RUN_REFUSAL, hibernateRefusal, TASK_HIBERNATION_FLAG } from "@shared/hibernation.ts";
+import { HIBERNATE_OPEN_RUN_REFUSAL, hibernateRefusal } from "@shared/hibernation.ts";
 import type { Session } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
 import { isPrioritySession, sessionCount, useFleetPause, type FleetPauseView } from "../lib/fleet-pause.ts";
 import { useHeldSessions } from "../lib/held.ts";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { useNow } from "../useNow.ts";
 import { SessionToolbarMenu } from "./SessionToolbarMenu.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -134,13 +133,10 @@ function lowerFirst(text: string): string {
 function PauseMenuRows({ session, close }: { session: Session; close: () => void }): React.JSX.Element {
   const fleet = useFleetPause();
   const { busy, error, run } = usePauseActions(session);
-  const hibernates = useFeatureFlag(TASK_HIBERNATION_FLAG);
   // An open workflow run is a join the session does not carry, so it is read from App's fold;
   // the route refuses the same thing in the same words.
   const held = useHeldSessions();
-  const hibernateBlock = hibernates
-    ? hibernateRefusal(session) ?? (held.has(session.id) ? HIBERNATE_OPEN_RUN_REFUSAL : null)
-    : null;
+  const hibernateBlock = hibernateRefusal(session) ?? (held.has(session.id) ? HIBERNATE_OPEN_RUN_REFUSAL : null);
   const at = standing(session, fleet);
   const others = fleet.pausable - (session.pause ? 0 : 1);
   const freezes = pauseFreezes(session);
@@ -201,7 +197,7 @@ function PauseMenuRows({ session, close }: { session: Session; close: () => void
         )}
       {/* Last: the deepest stop, and the only one that ends the process. Never offered to the
           priority session, whose priority would otherwise outlive it. */}
-      {hibernates && at !== "priority" &&
+      {at !== "priority" &&
         row(
           "hibernate",
           "moon",
@@ -212,8 +208,8 @@ function PauseMenuRows({ session, close }: { session: Session; close: () => void
           hibernateBlock,
         )}
       <p className="session-toolbar-note session-toolbar-foot">
-        A paused session keeps its place and resumes exactly where it stopped.
-        {hibernates && " A hibernated one frees its memory and survives a restart."}
+        A paused session keeps its place and resumes exactly where it stopped. A hibernated one
+        frees its memory and survives a restart.
       </p>
       {error && <p className="session-toolbar-error" role="alert">{error}</p>}
     </>

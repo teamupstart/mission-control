@@ -554,7 +554,7 @@ no resume state, new top-bar control, or chapter beyond this one guided sequence
    and explains that Workflows run reusable review and follow-up steps after an agent finishes.
 8. **Dispatch the task** spotlights the real **Dispatch now** button without dimming the rest
    of the form. The operator clicks that button to schedule one fixed read-only Ship task on
-   Codex pinned to `gpt-6-sol`. This is a real model call and can spend model tokens. On an
+   Codex pinned to its shipped balanced default, `gpt-6.2-sol`. This is a real model call and can spend model tokens. On an
    empty fleet, the temporary Chat conversation is a separate real model call using Codex's
    configured default model. Each temporary daemon route accepts only a repository; it owns
    the prompt, kind, and no-Workflow posture. Only the Ship route grants the required
@@ -1214,15 +1214,13 @@ available:
   backlog drag: dropping a card
   hands work over by resetting the agent, and a held agent's next turn belongs to its run - so
   during a drag the card lights up only over agents that are genuinely free.
-- **Counts on Idle rail sections (preview).** Open an Idle session from the board to see
+- **Counts on Idle rail sections.** Open an Idle session from the board to see
   the session total in the sidebar header. Each status heading shows its own count and
   expands or collapses its rows. The first section and the open session's section start
   expanded. Collapsing a section keeps the conversation open and skips its hidden rows
-  in fleet keyboard navigation. Enable **Counts on Idle rail sections** under
-  **Settings > Feature flags**.
-- **The idle column groups agents awaiting a background process.** While the **Awaiting
-  background work** preview is on, a session that
-  [declared a wait](sessions.md#sessions-awaiting-a-background-process-preview) on its own CI, build,
+  in fleet keyboard navigation.
+- **The idle column groups agents awaiting a background process.** A session that
+  [declared a wait](sessions.md#sessions-awaiting-a-background-process) on its own CI, build,
   monitor or wakeup sorts under an **awaiting background work** rule at the top of Idle, soonest
   due first, after pinned residents and before free and held agents. The section keeps that
   order with **Group by repository** on: its cards are not framed by repository or by run. The
@@ -1235,8 +1233,7 @@ available:
   deadline passes the card reads **Overdue** in amber and leaves the section for plain Idle; it
   never moves to **needs you**. The **Console** rail draws the same rule and a short track beside
   the row's state.
-- **The idle column has a Stalled section (preview).** While the **Stalled section in Idle**
-  preview (`idle-stalled`) is on, a session the daemon's
+- **The idle column has a Stalled section.** A session the daemon's
   [stuck rules](attention-and-alerts.md#stuck-sessions) flag as **Idle with work open** or
   **Workflow run parked** sorts under a **stalled** rule between the free agents and the held
   ones, longest stalled first, and is no longer a row in the inbox. Free stays first because it is
@@ -1263,7 +1260,7 @@ available:
   row. The section is not framed by repository or by run. The Console
   rail marks the row **stalled** and shows the first fact beneath the session name. Selecting that row or
   opening the Board card shows the full fact sheet and actions in the session detail. **Silent while working** and **Foreman escalation unanswered** stay inbox
-  rows, because neither describes a quiet idle session. With the preview off, nothing changes.
+  rows, because neither describes a quiet idle session.
 - **Residents glow and lead their column.** A [resident](residents.md#finding-a-resident)'s card
   has an outline and soft glow in its profile's color and a short label chip, and, when its
   profile pins it, it sorts first in its column ahead of free and held sessions. The Console rail

@@ -14,6 +14,29 @@ async function capture(page: Page, name: string) {
 }
 
 for (const style of ["capsule", "card"] as const) {
+  test(`${style} retains words after a same-onset wordless final`, async ({ dashboard: page, daemon }) => {
+    await enableVoice(daemon);
+    await openVoiceTab(page, "On screen", daemon.baseURL);
+    await page.getByLabel("Transcript style").selectOption(style);
+    const overlay = page.getByRole("complementary", { name: "Live voice transcript" });
+    const status = page.getByRole("status", { name: "Voice feedback" });
+    const listener = await beListener(daemon);
+    try {
+      const partial = { phase: "words" as const, onset: 1, text: "hello" };
+      expect(await transcriptSample(daemon, partial)).toBe(true);
+      await expect(overlay.locator("span")).toHaveText("hello");
+      expect(await transcriptSample(daemon, { ...partial, text: "...", final: true })).toBe(true);
+      // Wait for a subsequent state update to reach the renderer before inspecting the words.
+      expect(await transcriptSample(daemon, { phase: "ready" })).toBe(true);
+      await expect(status).toHaveText("Microphone ready");
+      await expect(overlay).toHaveClass(new RegExp("vt-" + style));
+      await expect(overlay.locator("span")).toHaveText("hello");
+      await capture(page, style + "-wordless-final");
+      await expect(overlay).toHaveCount(0, { timeout: 6500 });
+      await expect(page.getByRole("button", { name: "Voice: listening. Mute" })).toBeVisible();
+    } finally { listener.stop(); }
+  });
+
   test(`${style} expires while listening and returns for fresh words`, async ({ dashboard: page, daemon }) => {
     await enableVoice(daemon);
     await openVoiceTab(page, "On screen", daemon.baseURL);

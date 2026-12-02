@@ -33,6 +33,11 @@ export interface FlowSession {
    * set for each call (every blank is a first one).
    */
   reminded?: Set<string>;
+  /**
+   * The drafts the launcher left waiting for a typed description, so the Confirm dialog of the later
+   * `/mission-dispatch` stays as silent as the launcher was. Lives and dies with the session.
+   */
+  launcherDrafts?: Set<string>;
 }
 
 export type Outcome<T> =

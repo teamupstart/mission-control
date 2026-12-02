@@ -69,7 +69,7 @@ test("the resident editor lays its sections out as a card grid with a live board
   // Every section is still its own labelled card, in the grid's reading order.
   const titles = [
     "Identity", "Persona", "Board presence", "Instructions", "Harness, model and effort",
-    "Workspace", "Loop and guardrails", "MCP servers", "Authority",
+    "Workspace", "Loop and guardrails", "Active hours", "MCP servers", "Authority",
   ];
   for (const title of titles) await expect(card(editor, title)).toBeVisible();
   await expect(editor.locator(".resident-cards > section h4")).toHaveText(titles);
@@ -82,6 +82,7 @@ test("the resident editor lays its sections out as a card grid with a live board
     const instructions = await box(card(editor, "Instructions"));
     const execution = await box(card(editor, "Harness, model and effort"));
     const loop = await box(card(editor, "Loop and guardrails"));
+    const schedule = await box(card(editor, "Active hours"));
     const mcp = await box(card(editor, "MCP servers"));
     const authority = await box(card(editor, "Authority"));
     expect(board.x).toBeGreaterThan(identity.x + identity.width);
@@ -94,8 +95,12 @@ test("the resident editor lays its sections out as a card grid with a live board
     expect(Math.abs(loop.x - identity.x)).toBeLessThan(2);
     expect(Math.abs(loop.x + loop.width - (board.x + board.width))).toBeLessThan(2);
     expect(loop.y).toBeGreaterThan(Math.max(instructions.y + instructions.height, execution.y));
+    // Active hours takes its own full-width band between the loop and MCP servers.
+    expect(Math.abs(schedule.x - loop.x)).toBeLessThan(2);
+    expect(Math.abs(schedule.width - loop.width)).toBeLessThan(2);
+    expect(schedule.y).toBeGreaterThan(loop.y + loop.height - 1);
     expect(authority.x).toBeGreaterThan(mcp.x + mcp.width);
-    expect(mcp.y).toBeGreaterThan(loop.y + loop.height - 1);
+    expect(mcp.y).toBeGreaterThan(schedule.y + schedule.height - 1);
   }).toPass();
 
   // The board card preview follows the draft: name, harness, label, color and pin.

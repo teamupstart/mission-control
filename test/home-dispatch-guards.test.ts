@@ -97,10 +97,18 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/shaping/sign-in/callback, which answer 404 with task-shaping off.
   // GET /api/ui/config's default body gains `callSignCardStyle: "subtitle"` (no new route).
   // Inspector review recovery adds GET and POST /api/inspector/review-allowance.
+  // GET /api/ui/config's default body gains `idleBandHidden: false` (no new route).
+  // Headless setup adds GET /api/headless/setup and POST /api/headless/setup/{shim,step,run}, which answer 404 with `headless-mode` off.
+  // Spoken replies gates GET /api/voice/speakers and PUT /api/voice/speakers/mute.
+  // Retiring 23 preview flags opened every route they gated: the report, report guidance and
+  // mute routes, POST /mcp/awaiting, the session control request routes, GET and PUT
+  // /api/agent-environment, POST /api/sessions/:id/hibernate and the Stuck row's
+  // POST /api/sessions/:id/inbox-message no longer answer 403 or 404 with a preview off.
+  // The signed spoken_reply tool adds the preview-gated POST /mcp/spoken-reply route.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 505);
+  assert.equal(others.length, 512);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "446697b8df6b7435b0fde6d7b5e0f3ac7f91d22317933940c4f738c974457476");
+    "377fcc3a6eeac2841cbe7b2ebefbfb8a0c177ceae05a8955b799cf28d6ab7da2");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -106,6 +106,25 @@ test("the shipped No-Mistakes Review gates on intent and test coverage before de
     });
   }
 
+  // Version 24 freezes no provider or model, so each reviewer resolves through its Persona
+  // default and the app-wide provider when it runs.
+  await dashboard.getByRole("button", { name: /Version 24/ }).click();
+  const inherited = dashboard.locator(".workflow-version-detail");
+  await expect(inherited).toBeVisible();
+  const inheritedReviewer = inherited.locator("details.workflow-version-persona").first();
+  await inheritedReviewer.locator("summary").click();
+  await expect(inheritedReviewer.getByText("Persona default · App provider · Provider default")).toBeVisible();
+  await expect(inheritedReviewer.getByText("No workflow override · this node runs the Persona default above")).toBeVisible();
+  await expect(inherited.getByText("codex · gpt-6-sol")).toHaveCount(0);
+  if (process.env.MC_E2E_EVIDENCE) {
+    mkdirSync(EVIDENCE, { recursive: true });
+    await dashboard.mouse.move(0, 0);
+    await inheritedReviewer.screenshot({
+      path: `${EVIDENCE}version-24-inherited-routing.png`,
+      animations: "disabled",
+    });
+  }
+
   await dashboard.getByRole("button", { name: /Version 20/ }).click();
   const latest = dashboard.locator(".workflow-version-detail");
   await expect(latest).toBeVisible();

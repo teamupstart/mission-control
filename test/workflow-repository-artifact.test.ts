@@ -24,12 +24,13 @@ import { deflateSync } from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { REPOSITORY_HISTORY_POLICY_V1 } from "../src/shared/repository-access.ts";
 import { openDb } from "../src/server/db.ts";
 import { WorkflowStore } from "../src/server/workflows/store.ts";
 import { WorkflowRepositoryArtifactService } from "../src/server/workflows/repository-artifact/service.ts";
 import { sampleCheckoutBoundary, seal } from "../src/server/workflows/repository-artifact/seal.ts";
 import { RepositoryArtifactStorage } from "../src/server/workflows/repository-artifact/storage.ts";
-import { descriptor, manifestSchema, MAX_CAPTURE_OBJECT_BYTES, RepositoryCaptureChanged } from "../src/server/workflows/repository-artifact/format.ts";
+import { descriptor, manifestSchema, MAX_CAPTURE_OBJECT_BYTES, RepositoryCaptureChanged, verifyDirectory } from "../src/server/workflows/repository-artifact/format.ts";
 import type { RepositoryMaterializationRequest } from "../src/server/workflows/persona-workload/contracts.ts";
 import { createRepositoryReader } from "../src/server/workflows/persona-workload/reader.ts";
 import { captureStableWorkflowContext } from "../src/server/workflows/context.ts";
@@ -114,6 +115,7 @@ function interruptedCapture(f: ReturnType<typeof fixture>, submissionId?: string
 
 test("portable layered capture reads and diffs after source deletion, omits sensitive history and executes no filters", async (t) => {
   const f = fixture(t);
+  f.write("guide.md", "unchanged standard\n");
   f.write("a", "history\n");
   f.write(".env", "SECRET-committed");
   f.write("removed", "gone");
@@ -178,7 +180,7 @@ test("portable layered capture reads and diffs after source deletion, omits sens
   const lease = await f.service.materialize(request, signal);
   assert.deepEqual(
     lease.descriptor.retainedRevisions.map((r) => r.id),
-    [head, base],
+    [head],
   );
   const reader = createRepositoryReader({
     view: lease.descriptor,
@@ -199,18 +201,22 @@ test("portable layered capture reads and diffs after source deletion, omits sens
     }
   });
   assert.equal((await reader.query("read", { path: ".env" })).code, "denied_path");
-  for (const [pair, expected] of [
-    ["base_head", "commit"],
-    ["head_index", "index"],
-    ["index_worktree", "working"],
+  for (const [pair, removed, added] of [
+    ["base_head", "history", "commit"],
+    ["head_index", "commit", "index"],
+    ["index_worktree", "index", "working"],
+    ["base_worktree", "history", "working"],
   ]) {
     const result = await reader.query("git_diff", { pair, paths: ["a"] });
     assert.equal(result.status, "ok");
-    assert.ok(JSON.stringify(result.items).includes(expected!));
+    assert.deepEqual(result.items.map(item => [item.path, item.text]),
+      [["a", `--- a/a\n+++ b/a\n@@ -1,1 +1,1 @@\n-${removed}\n+${added}\n`]], pair);
   }
-  assert.equal((await reader.query("git_log", {})).itemCount, 2);
-  for (const revision of [head, base])
-    assert.equal((await reader.query("git_show", { revision, patch: true })).status, "ok");
+  const log = await reader.query("git_log", {});
+  assert.equal(log.itemCount, 1);
+  assert.equal(log.historyTruncated, true);
+  assert.equal((await reader.query("git_show", { revision: head, patch: true })).code, "history_boundary");
+  assert.equal((await reader.query("git_show", { revision: base })).code, "revision_out_of_range");
   assert.equal(
     (await reader.query("git_blame", { revision: head, path: "a", startLine: 1, endLineExclusive: 2 }))
       .itemCount,
@@ -244,12 +250,23 @@ test("portable layered capture reads and diffs after source deletion, omits sens
     await client.connect(transport);
     for (const [path, expected] of [
       ["a", "working"],
+      ["guide.md", "unchanged standard"],
       [".env", "denied_path"],
     ] as const) {
       const reply = await client.callTool({ name: "read", arguments: { path } });
       const content = reply.content as Array<{ text: string }>;
       const result = JSON.parse(content[0]!.text);
       assert.equal(result.code ?? result.items[0].text, expected);
+    }
+    for (const [name, args, expected] of [
+      ["glob", { glob: "*.md" }, "guide.md"],
+      ["search", { query: "unchanged standard", caseSensitive: true }, "guide.md"],
+      ["git_diff", { pair: "base_worktree", paths: ["a"] }, "working"],
+    ] as const) {
+      const reply = await client.callTool({ name, arguments: args });
+      const result = JSON.parse((reply.content as Array<{ text: string }>)[0]!.text);
+      assert.equal(result.status, "ok");
+      assert.ok(JSON.stringify(result.items).includes(expected), name);
     }
   } finally {
     await client.close();
@@ -1784,6 +1801,57 @@ test("a discard filesystem failure preserves retry, exhaustion and the original 
   assert.deepEqual(warnings.mock.calls.map(c => c.arguments[0]), Array(4).fill("[workflow] event=repository_pending_cleanup error=EBUSY"));
 });
 
+test("a sensitive alias found only in omitted history refuses capture before publication", async t => {
+  const f = fixture(t);
+  f.git("commit", "--allow-empty", "-qm", "base");
+  const base = f.git("rev-parse", "HEAD");
+  f.write(".env", "private fixture bytes");
+  f.git("add", ".env");
+  f.git("commit", "-qm", "sensitive parent");
+  f.git("mv", ".env", "public.txt");
+  f.git("commit", "-qm", "rename");
+  for (const anchor of [base, f.git("rev-parse", "HEAD")]) {
+    await assert.rejects(f.prepare(anchor), { code: "artifact_unavailable" });
+    assert.deepEqual(readdirSync(join(f.root, "pending")), []);
+    assert.deepEqual(f.service.artifacts(), []);
+  }
+  // The prior sensitive path alone cannot veto an unrelated submission.
+  f.write("public.txt", "unrelated contents");
+  f.git("commit", "-qam", "replace alias");
+  const clean = await f.prepare(base);
+  const directory = join(f.root, "pending", clean.id, "artifact");
+  assert.equal(existsSync(join(directory, f.git("rev-parse", "HEAD~2:.env"))), false);
+  await f.service.discard(clean);
+});
+
+test("unborn HEAD reopens the submitted index and worktree with an empty history boundary", async t => {
+  const f = fixture(t);
+  f.write("file", "staged");
+  f.git("add", "file");
+  f.write("file", "working");
+  f.write("extra", "untracked");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(snapshot);
+  rmSync(f.checkout, { recursive: true });
+  const request = f.request(snapshot);
+  const lease = await f.service.materialize(request, signal);
+  const view = lease.descriptor;
+  assert.equal(view.head, null);
+  assert.equal(view.retainedCommitCount, 0);
+  assert.deepEqual(view.retainedRevisions, []);
+  assert.deepEqual(view.frontier, []);
+  const reader = createRepositoryReader({ view, objectDirectory: lease.objectDirectory, gitBinary: "git",
+    workloadId: request.workloadId, attemptId: request.attemptId, signal, budgets: {}, audit: async () => {} });
+  for (const [path, layer, expected] of [["file", "index", "staged"], ["file", "worktree", "working"],
+    ["extra", "worktree", "untracked"]]) {
+    assert.deepEqual((await reader.query("read", { path, layer })).items.map(item => item.text), [expected]);
+  }
+  assert.equal((await reader.query("git_log", {})).code, "revision_out_of_range");
+  await lease.release();
+  await f.service.release(snapshot.submissionId);
+  await f.service.reconcile();
+});
+
 test("ambiguous allowed and sensitive object aliases, missing selected objects, and cancellation produce no claim", async (t) => {
   const f = fixture(t);
   f.write(".env", "same");
@@ -1796,7 +1864,8 @@ test("ambiguous allowed and sensitive object aliases, missing selected objects, 
   f.write("elsewhere", "new");
   f.git("commit", "-qam", "next");
   rmSync(join(f.checkout, ".git/objects", historical.slice(0, 2), historical.slice(2)));
-  await assert.rejects(f.prepare());
+  await f.service.discard(await f.prepare());
+  await assert.rejects(f.prepare(f.git("rev-parse", "HEAD^")));
   await assert.rejects(f.service.prepare({ checkout: f.checkout, sourceBase: null }, AbortSignal.abort()));
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);
   assert.deepEqual(f.service.artifacts(), []);
@@ -1919,8 +1988,7 @@ test("raw path identity and gitlinks survive a round trip without following the 
   await f.service.reconcile();
 });
 
-// Build immutable fixture history directly. Thousands of individual git invocations would
-// make the production limit prohibitively expensive to exercise on every CI shard.
+// Build specific commit graphs and trees, including entries a checkout cannot represent.
 function objects(checkout: string) {
   function write(type: string, body: Buffer) {
     const bytes = Buffer.concat([Buffer.from(`${type} ${body.length}\0`), body]);
@@ -1950,6 +2018,309 @@ function objects(checkout: string) {
     },
   };
 }
+
+// The submitted tree exposes the same blob that the omitted tree names .env.
+function aliasBoundaryFixture(t: TestContext) {
+  const f = fixture(t);
+  f.write(".env", "matching fixture payload");
+  f.git("add", ".env");
+  f.git("commit", "-qm", "denied path");
+  const deniedCommit = f.git("rev-parse", "HEAD");
+  const deniedTree = f.git("write-tree");
+  f.git("mv", ".env", "p");
+  const submittedTree = f.git("write-tree");
+  return { f, deniedCommit, deniedTree, submittedTree };
+}
+
+async function expectAliasCaptureRefused(f: ReturnType<typeof fixture>, sourceBase: string | null = null) {
+  const submission = f.submission();
+  await assert.rejects(async () => f.service.promote(await f.prepare(sourceBase), submission), { code: "artifact_unavailable" });
+  assert.deepEqual(readdirSync(join(f.root, "pending")), []);
+  const published = join(f.root, "digests");
+  assert.deepEqual(existsSync(published) ? readdirSync(published) : [], []);
+  assert.equal(f.db.prepare("SELECT 1 FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(submission), undefined);
+}
+
+test("a historical denied blob present only in the pinned base refuses capture without publication or claim", async t => {
+  const f = fixture(t);
+  f.write("public.txt", "matching fixture payload");
+  f.git("add", "public.txt");
+  f.git("commit", "-qm", "allowed base path");
+  const base = f.git("rev-parse", "HEAD");
+  const blob = f.git("rev-parse", base + ":public.txt");
+  f.git("mv", "public.txt", ".env");
+  f.git("commit", "-qm", "historical denied path");
+  assert.equal(f.git("rev-parse", "HEAD:.env"), blob);
+  f.git("rm", ".env");
+  f.write("public.txt", "submitted contents");
+  f.git("add", "public.txt");
+  f.git("commit", "-qm", "replace payload");
+
+  const head = f.git("rev-parse", "HEAD");
+  assert.notEqual(head, base);
+  assert.ok(!f.git("ls-tree", "-r", head).includes(blob));
+  assert.ok(!f.git("ls-files", "--stage").includes(blob));
+  assert.deepEqual(readdirSync(f.checkout).filter(name => name !== ".git"), ["public.txt"]);
+  assert.notEqual(f.git("hash-object", "--no-filters", "public.txt"), blob);
+  await f.service.discard(await f.prepare(head));
+  await expectAliasCaptureRefused(f, base);
+});
+
+for (const layer of ["index", "worktree"] as const) {
+  test(`a historical denied blob present only in the ${layer} refuses capture without publication or claim`, async t => {
+    const f = fixture(t);
+    f.write("public.txt", "base contents");
+    f.git("add", "public.txt");
+    f.git("commit", "-qm", "base");
+    const base = f.git("rev-parse", "HEAD");
+    const payload = "private fixture contents";
+    f.write(".env", payload);
+    f.git("add", ".env");
+    f.git("commit", "-qm", "historical denied path");
+    const deniedBlob = f.git("rev-parse", "HEAD:.env");
+    f.git("rm", ".env");
+    f.write("public.txt", "head contents");
+    f.git("commit", "-qam", "submitted head");
+    for (const anchor of [base, "HEAD"])
+      assert.ok(!f.git("ls-tree", "-r", anchor).includes(deniedBlob));
+    await f.service.discard(await f.prepare(base));
+
+    f.write("public.txt", payload);
+    if (layer === "index") {
+      f.git("add", "public.txt");
+      f.write("public.txt", "working contents");
+    }
+    assert.equal(f.git("rev-parse", ":public.txt") === deniedBlob, layer === "index");
+    assert.equal(f.git("hash-object", "--no-filters", "public.txt") === deniedBlob, layer === "worktree");
+    await expectAliasCaptureRefused(f, base);
+  });
+}
+
+test("a missing parent refuses a sole nonempty blob but permits sealing and reading a sole empty blob", async t => {
+  const f = fixture(t);
+  const { commit } = objects(f.checkout);
+  const missingParent = "1".repeat(40);
+  assert.throws(() => f.git("cat-file", "-e", missingParent));
+
+  function submitFile(contents: string) {
+    f.write("file", contents);
+    f.git("add", "file");
+    const tree = f.git("write-tree");
+    f.git("update-ref", "HEAD", commit(tree, [missingParent], "submitted"));
+    assert.equal(f.git("rev-parse", "--is-shallow-repository"), "false");
+  }
+
+  submitFile("nonempty");
+  await expectAliasCaptureRefused(f);
+  submitFile("");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(snapshot);
+  const request = f.request(snapshot);
+  const lease = await f.service.materialize(request, signal);
+  const reader = createRepositoryReader({ view: lease.descriptor, objectDirectory: lease.objectDirectory,
+    workloadId: request.workloadId, attemptId: request.attemptId, gitBinary: "git", signal, budgets: {}, audit: async () => {} });
+  const read = await reader.query("read", { path: "file", unit: "byte" });
+  assert.equal(read.status, "ok");
+  assert.deepEqual(read.items, []);
+  await lease.release();
+  await f.service.release(snapshot.submissionId);
+  await f.service.reconcile();
+});
+
+test("shallow HEAD seals despite a readable parent alias and records that parent at its frontier", async t => {
+  const { f, deniedCommit } = aliasBoundaryFixture(t);
+  f.git("commit", "-qm", "submitted rename");
+  const head = f.git("rev-parse", "HEAD");
+  await expectAliasCaptureRefused(f);
+
+  writeFileSync(join(f.checkout, ".git", "shallow"), head + "\n");
+  assert.equal(f.git("show", deniedCommit + ":.env"), "matching fixture payload");
+  assert.equal(f.git("rev-parse", deniedCommit + ":.env"), f.git("rev-parse", "HEAD:p"));
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(snapshot);
+  const lease = await f.service.materialize(f.request(snapshot), signal);
+  assert.deepEqual(lease.descriptor.frontier, [{ revision: head, omittedParents: [deniedCommit] }]);
+  assert.deepEqual(lease.descriptor.retainedRevisions.map(r => r.id), [head]);
+  await lease.release();
+  await f.service.release(snapshot.submissionId);
+  await f.service.reconcile();
+});
+
+test("ancestor alias scan at a shallow merge refuses a queued match before the omitted parent and seals past it", async t => {
+  const { f, deniedCommit, submittedTree } = aliasBoundaryFixture(t);
+  const { commit } = objects(f.checkout);
+  const omitted = commit(submittedTree, [], "omitted parent");
+  const shallow = commit(submittedTree, [omitted], "shallow branch");
+  writeFileSync(join(f.checkout, ".git", "shallow"), shallow + "\n");
+
+  // After the merge, breadth-first order is shallow, deniedCommit, omitted.
+  f.git("update-ref", "HEAD", commit(submittedTree, [shallow, deniedCommit], "merge"));
+  await expectAliasCaptureRefused(f);
+
+  // One clean commit on the other branch puts the same match just past omitted.
+  const clean = commit(submittedTree, [deniedCommit], "other branch");
+  f.git("update-ref", "HEAD", commit(submittedTree, [shallow, clean], "merge"));
+  const candidate = await f.prepare();
+  await f.service.discard(candidate);
+});
+
+test("ancestor alias scan reaches a denied alias through a 100-parent merge and stops at 101 parents", async t => {
+  const { f, submittedTree, deniedCommit } = aliasBoundaryFixture(t);
+  const { commit } = objects(f.checkout);
+  const parents = Array.from({ length: 99 }, (_, i) => commit(submittedTree, [], `clean parent ${i}`));
+  parents.push(deniedCommit);
+  function setMergeAncestor(mergeParents: string[]) {
+    const merge = commit(submittedTree, mergeParents, "intervening merge");
+    f.git("update-ref", "HEAD", commit(submittedTree, [merge], "submitted head"));
+  }
+
+  setMergeAncestor(parents);
+  await expectAliasCaptureRefused(f);
+  setMergeAncestor([...parents, commit(submittedTree, [], "one additional clean parent")]);
+  await f.service.discard(await f.prepare());
+});
+
+test("ancestor alias scan refuses a match at commit 2048 and seals with the same match at commit 2049", async t => {
+  const { f, deniedCommit, submittedTree } = aliasBoundaryFixture(t);
+  const { commit } = objects(f.checkout);
+  let head = deniedCommit;
+  for (let count = 2; count <= 2048; count++) head = commit(submittedTree, [head], "public");
+  f.git("update-ref", "HEAD", head);
+  await expectAliasCaptureRefused(f);
+  f.git("update-ref", "HEAD", commit(submittedTree, [head], "one more"));
+  await f.service.discard(await f.prepare());
+});
+
+function writePaddedCommit(input: string, tree: string, parents: string[], size: number) {
+  const header = [`tree ${tree}`, ...parents.map(id => "parent " + id),
+    "author Fixture <a@test> 123 +0000", "committer Fixture <a@test> 123 +0000", "", ""].join("\n");
+  writeFileSync(input, header);
+  const chunk = Buffer.alloc(1024 ** 2, "x");
+  for (let left = size - Buffer.byteLength(header); left > 0; left -= chunk.length)
+    appendFileSync(input, chunk.subarray(0, left));
+}
+
+test("ancestor alias scan inspects an exact-fit commit and seals when it is one byte over budget", async t => {
+  const f = fixture(t);
+  f.write("-private", "matching fixture payload");
+  f.git("add", "--", "-private");
+  f.git("commit", "-qm", "denied leading dash at repository root");
+  const deniedCommit = f.git("rev-parse", "HEAD");
+  mkdirSync(join(f.checkout, "docs"));
+  f.git("mv", "--", "-private", "docs/-private");
+  const submittedTree = f.git("write-tree");
+  // HEAD packages the ancestor's root tree at docs/, where docs/-private is allowed.
+  // At the historical root, that same tree costs zero bytes but -private is denied.
+  assert.equal(f.git("rev-parse", submittedTree + ":docs"), f.git("rev-parse", deniedCommit + "^{tree}"));
+  const { commit } = objects(f.checkout);
+  const deniedCommitBytes = Number(f.git("cat-file", "-s", deniedCommit));
+  const budget = 64 * 1024 ** 2;
+  const input = join(dirname(f.checkout), "padded-commit");
+  writePaddedCommit(input, submittedTree, [deniedCommit], budget - deniedCommitBytes);
+  for (const extraByte of [false, true]) {
+    if (extraByte) appendFileSync(input, "\n");
+    const padded = f.git("hash-object", "-w", "-t", "commit", input);
+    assert.equal(Number(f.git("cat-file", "-s", padded)) + deniedCommitBytes, budget + Number(extraByte));
+    f.git("update-ref", "HEAD", commit(submittedTree, [padded], "submitted"));
+    if (extraByte) await f.service.discard(await f.prepare());
+    else await expectAliasCaptureRefused(f);
+  }
+});
+
+test("ancestor alias scan refuses a tree ending at 64 MiB of metadata and seals one byte beyond", async t => {
+  const { f, deniedTree, submittedTree } = aliasBoundaryFixture(t);
+  const { commit } = objects(f.checkout);
+  const treeBytes = Number(f.git("cat-file", "-s", deniedTree));
+  const input = join(dirname(f.checkout), "padded-commit");
+  writePaddedCommit(input, deniedTree, [], 64 * 1024 ** 2 - treeBytes);
+
+  for (const extraByte of [false, true]) {
+    if (extraByte) appendFileSync(input, "\n");
+    const ancestor = f.git("hash-object", "-w", "-t", "commit", input);
+    assert.equal(Number(f.git("cat-file", "-s", ancestor)) + treeBytes, 64 * 1024 ** 2 + Number(extraByte));
+    f.git("update-ref", "HEAD", commit(submittedTree, [ancestor], "public"));
+    if (extraByte) await f.service.discard(await f.prepare());
+    else await expectAliasCaptureRefused(f);
+  }
+});
+
+for (const dimension of ["entries", "pathBytes"] as const) {
+  test(`ancestor alias scan refuses the last cumulative ${dimension} match and seals one unit beyond`, async t => {
+    const { f, deniedCommit, submittedTree } = aliasBoundaryFixture(t);
+    const { write, commit } = objects(f.checkout);
+    const id = f.git("rev-parse", ":p");
+    const intermediateTree = write("tree", Buffer.concat([Buffer.from("100644 old\0"), Buffer.from(id, "hex")]));
+    const parent = commit(intermediateTree, [deniedCommit], "old path");
+    f.git("update-ref", "HEAD", commit(submittedTree, [parent], "public"));
+    // Each individual tree fits both budgets. Across the two historical roots,
+    // "old" costs three bytes and ".env" costs four, at one entry apiece.
+    for (const beyond of [false, true]) {
+      const limits = { entries: 2, pathBytes: 7 };
+      if (beyond) limits[dimension]--;
+      const pending = join(f.root, beyond ? "beyond" : "at-limit");
+      mkdirSync(pending, { recursive: true });
+      const capture = () => seal({ checkout: f.checkout, sourceBase: null }, pending, signal, limits);
+      const manifest = join(pending, "artifact", "manifest.json");
+      if (beyond) {
+        await capture();
+        assert.ok(existsSync(manifest));
+      } else {
+        await assert.rejects(capture(), { code: "artifact_unavailable" });
+        assert.equal(existsSync(manifest), false);
+        assert.equal(existsSync(join(f.root, "digests")), false);
+      }
+    }
+  });
+}
+
+for (const dimension of ["entries", "pathBytes"] as const) {
+  test(`ancestor alias scan charges a same-path cached subtree to each revision's ${dimension} limit`, async t => {
+    const f = fixture(t);
+    f.write(".env", "alias");
+    f.git("add", ".env");
+    f.git("commit", "-qm", "historical denied path");
+    mkdirSync(join(f.checkout, "d"));
+    f.git("mv", ".env", "d/a");
+    f.write("d/b", "other");
+    f.write("x", "extra");
+    f.git("add", ".");
+    f.git("commit", "-qm", "four entries across eight path bytes");
+    f.git("rm", "x");
+    f.git("commit", "-qm", "submitted subtree");
+    assert.equal(f.git("rev-parse", "HEAD:d"), f.git("rev-parse", "HEAD^:d"));
+
+    // HEAD prechecks d/a and d/b. Its parent contains d, d/a, d/b and x.
+    // Only x and .env consume the cumulative budget (two entries, five bytes).
+    for (const overLimit of [false, true]) {
+      const limits = { entries: 4, pathBytes: 8 };
+      if (overLimit) limits[dimension]--;
+      const pending = join(f.root, overLimit ? "over-limit" : "at-limit");
+      mkdirSync(pending, { recursive: true });
+      const capture = () => seal({ checkout: f.checkout, sourceBase: null }, pending, signal, limits);
+      const manifest = join(pending, "artifact", "manifest.json");
+      if (overLimit) {
+        await capture();
+        assert.ok(existsSync(manifest));
+      } else {
+        await assert.rejects(capture(), { code: "artifact_unavailable" });
+        assert.equal(existsSync(manifest), false);
+        assert.equal(existsSync(join(f.root, "digests")), false);
+      }
+    }
+  });
+}
+
+test("ancestor alias scan checks a cached submitted subtree again under a denied prefix", async t => {
+  const f = fixture(t);
+  mkdirSync(join(f.checkout, ".ssh"));
+  f.write(".ssh/config", "matching fixture payload");
+  f.git("add", ".ssh");
+  f.git("commit", "-qm", "denied prefix");
+  f.git("mv", ".ssh", "public");
+  f.git("commit", "-qm", "allowed prefix");
+  assert.equal(f.git("rev-parse", "HEAD:public"), f.git("rev-parse", "HEAD^:.ssh"));
+  await expectAliasCaptureRefused(f);
+});
 
 test("object reads refuse linked loose files, fanout directories, pack files, indexes and alternates", async (t) => {
   const f = fixture(t);
@@ -2029,7 +2400,7 @@ test("abbreviated bases require one distinct object across loose and packed stor
   }
 });
 
-test("a depth-two clone seals its declared frontier, rejects a missing undeclared parent and reads after deletion", async (t) => {
+test("a depth-two clone checks shallow metadata stability and reads HEAD after deletion", async (t) => {
   const f = fixture(t);
   const revisions: string[] = [];
   for (const content of ["old", "boundary", "tip"]) {
@@ -2056,17 +2427,17 @@ test("a depth-two clone seals its declared frontier, rejects a missing undeclare
   rmSync(f.checkout, { recursive: true });
   const request = f.request(snapshot);
   const lease = await f.service.materialize(request, signal);
-  assert.deepEqual(lease.descriptor.retainedRevisions.map(rev => rev.id), [tip, boundary]);
-  assert.deepEqual(lease.descriptor.frontier, [{ revision: boundary, omittedParents: [old] }]);
-  assert.equal(readFileSync(join(lease.objectDirectory, "shallow"), "utf8"), boundary + "\n");
+  assert.deepEqual(lease.descriptor.retainedRevisions.map(rev => rev.id), [tip]);
+  assert.deepEqual(lease.descriptor.frontier, [{ revision: tip, omittedParents: [boundary] }]);
+  assert.equal(readFileSync(join(lease.objectDirectory, "shallow"), "utf8"), tip + "\n");
   const reader = createRepositoryReader({
     view: lease.descriptor, objectDirectory: lease.objectDirectory, gitBinary: "git",
     workloadId: request.workloadId, attemptId: request.attemptId, signal, budgets: {}, audit: async () => {},
   });
-  assert.equal((await reader.query("git_log", {})).itemCount, 2);
+  assert.equal((await reader.query("git_log", {})).itemCount, 1);
   assert.equal((await reader.query("git_show", { revision: old })).code, "revision_out_of_range");
-  assert.equal((await reader.query("git_show", { revision: boundary, patch: true })).code, "history_boundary");
-  const blame = await reader.query("git_blame", { revision: boundary, path: "a", startLine: 1, endLineExclusive: 2 });
+  assert.equal((await reader.query("git_show", { revision: tip, patch: true })).code, "history_boundary");
+  const blame = await reader.query("git_blame", { revision: tip, path: "a", startLine: 1, endLineExclusive: 2 });
   assert.equal(blame.status, "ok");
   assert.equal(blame.historyTruncated, true);
   await lease.release();
@@ -2074,30 +2445,7 @@ test("a depth-two clone seals its declared frontier, rejects a missing undeclare
   await f.service.reconcile();
 });
 
-test("a shallow merge preserves the breadth-first prefix when another branch has deeper history", async (t) => {
-  const f = fixture(t);
-  const tree = f.git("write-tree");
-  const { commit } = objects(f.checkout);
-  const omitted = commit(tree, [], "parent beyond shallow boundary");
-  const boundary = commit(tree, [omitted], "shallow boundary");
-  const deeper = commit(tree, [], "available parent");
-  const other = commit(tree, [deeper], "other branch");
-  const tip = commit(tree, [boundary, other], "merge");
-  f.git("update-ref", "HEAD", tip);
-  writeFileSync(join(f.checkout, ".git", "shallow"), boundary + "\n");
-  const snapshot = await f.service.promote(await f.prepare(), f.submission());
-  f.activate(snapshot);
-  const lease = await f.service.materialize(f.request(snapshot), signal);
-  assert.deepEqual(lease.descriptor.retainedRevisions.map(rev => rev.id), [tip, boundary, other]);
-  assert.deepEqual(lease.descriptor.frontier, [
-    { revision: boundary, omittedParents: [omitted] }, { revision: other, omittedParents: [deeper] },
-  ]);
-  await lease.release();
-  await f.service.release(snapshot.submissionId);
-  await f.service.reconcile();
-});
-
-test("wide merges preserve the largest representable breadth-first prefix and diff-only base", async (t) => {
+test("wide merges retain HEAD parent IDs and a diff-only base", async (t) => {
   const f = fixture(t);
   const { write, commit } = objects(f.checkout);
   const tree = write("tree", Buffer.alloc(0));
@@ -2120,100 +2468,75 @@ test("wide merges preserve the largest representable breadth-first prefix and di
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);
 });
 
-test("history sealing releases commit and tree payloads during a zero-blob history walk", (t) => {
+test("a sealed v1 artifact reopens with its retained parent and historical file after source deletion", async t => {
   const f = fixture(t);
-  const { write, commit } = objects(f.checkout);
-  const revisions: string[] = [], trees: string[] = [];
-  for (let i = 0; i < 24; i++) {
-    // Distinct trees of gitlinks add no blob bytes to the history budget.
-    const entries = Array.from({ length: 96 }, (_, j) => Buffer.concat([
-      Buffer.from(`160000 module-${String(j).padStart(3, "0")}\0`), Buffer.alloc(20, i + 1),
-    ]));
-    const tree = write("tree", Buffer.concat(entries));
-    trees.push(tree);
-    revisions.push(commit(tree, revisions.slice(-1), "m".repeat(16 * 1024)));
-  }
-  f.git("update-ref", "HEAD", revisions.at(-1)!);
-  const pending = join(f.root, "probe");
-  mkdirSync(pending, { recursive: true });
-  const probeCommit = revisions[1]!;
-  const result = execFileSync(process.execPath, ["--expose-gc", "--import", "./test/setup-state.mjs",
-    "--import", "tsx", "test/helpers/repository-history-buffers.mjs", f.checkout, pending, probeCommit,
-    f.git("cat-file", "-s", probeCommit), f.git("cat-file", "-s", trees[1]!)], { encoding: "utf8" });
-  const sample = JSON.parse(result.trim());
-  for (const kind of ["commits", "trees"]) {
-    t.diagnostic(`${kind}: ${sample[kind].live} of ${sample[kind].allocated} payload buffers live at the traversal checkpoint`);
-    assert.ok(sample[kind].allocated >= 20, `expected the probe to see earlier ${kind}`);
-    assert.ok(sample[kind].live <= 3, `earlier ${kind} still occupy ${sample[kind].live} buffers`);
-  }
-  const artifact = join(pending, "artifact");
-  const manifest = JSON.parse(readFileSync(join(artifact, "manifest.json"), "utf8"));
-  assert.equal(manifest.view.retainedBlobBytes, 0);
-  assert.deepEqual(manifest.view.retainedRevisions.map((r: { id: string }) => r.id), [...revisions].reverse());
-  for (const id of [...revisions, ...trees])
-    assert.equal(createHash("sha1").update(readFileSync(join(artifact, id))).digest("hex"), id);
+  f.write("file", "original\n");
+  f.git("add", ".");
+  f.git("commit", "-qm", "parent");
+  const parent = f.git("rev-parse", "HEAD");
+  const tree = f.git("rev-parse", "HEAD^{tree}");
+  f.write("file", "submitted\n");
+  f.git("commit", "-qam", "head");
+
+  // Selecting the parent as base packages every object needed for this two-revision
+  // fixture. Compose the historical writer's manifest with HEAD as comparison base.
+  const pending = await f.prepare(parent);
+  const root = join(f.root, "legacy");
+  cpSync(join(f.root, "pending", pending.id, "artifact"), root, { recursive: true });
+  await f.service.discard(pending);
+  const path = join(root, "manifest.json");
+  const legacy = manifestSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+  legacy.view.base = legacy.view.head;
+  legacy.view.historyPolicy = REPOSITORY_HISTORY_POLICY_V1;
+  legacy.view.retainedRevisions.push({ id: parent, parents: [], tree });
+  legacy.view.retainedCommitCount = 2;
+  legacy.view.retainedBlobBytes = Buffer.byteLength("original\n");
+  legacy.view.frontier = [];
+  const json = JSON.stringify(legacy);
+  rmSync(path);
+  writeFileSync(path, json, { mode: 0o400 });
+  const digest = createHash("sha256").update(json).digest("hex");
+  rmSync(f.checkout, { recursive: true });
+  const objectDirectory = join(f.root, "legacy-lease");
+  mkdirSync(objectDirectory);
+  const manifest = await verifyDirectory(root, digest, signal, {
+    lease: { root: objectDirectory, storage: new RepositoryArtifactStorage() },
+  });
+  const view = descriptor(manifest, digest, "legacy");
+  const reader = createRepositoryReader({ view, objectDirectory, gitBinary: "git", workloadId: "legacy",
+    attemptId: "retry", signal, budgets: {}, audit: async () => {} });
+  assert.equal((await reader.query("git_log", {})).itemCount, 2);
+  const patch = await reader.query("git_show", { revision: parent, patch: true });
+  assert.equal(patch.status, "ok");
+  assert.ok(patch.items.some(item => item.text?.includes("original")));
 });
 
-test("2,048-commit breadth-first merge prefix survives source deletion with shallow blame and diff-only base", async (t) => {
+test("compact capture omits historical commits, trees, paths and payloads between its anchors", async t => {
   const f = fixture(t);
-  f.write("a", "first\n");
+  f.write("unchanged", "still readable");
   f.git("add", ".");
   f.git("commit", "-qm", "base");
-  const base = f.git("rev-parse", "HEAD"),
-    tree = f.git("rev-parse", "HEAD^{tree}");
-  const { commit } = objects(f.checkout);
-  const left = [base],
-    right = [base];
-  for (let i = 0; i < 1025; i++) {
-    left.push(commit(tree, [left.at(-1)!], "left " + i));
-    right.push(commit(tree, [right.at(-1)!], "right " + i));
-  }
-  const head = commit(tree, [left.at(-1)!, right.at(-1)!], "merge");
-  f.git("update-ref", "HEAD", head);
-  const expected = [head];
-  for (let i = 1025; i > 0 && expected.length < 2048; i--) expected.push(left[i]!, right[i]!);
-  const candidate = await f.prepare(base);
-  const second = await f.prepare(base);
-  assert.equal(second.digest, candidate.digest);
-  await f.service.discard(second);
-  const s = await f.service.promote(candidate, f.submission());
-  f.activate(s);
-  rmSync(f.checkout, { recursive: true });
-  const r = f.request(s),
-    lease = await f.service.materialize(r, signal);
-  const view = lease.descriptor;
-  assert.deepEqual(
-    view.retainedRevisions.map((rec) => rec.id),
-    expected.slice(0, 2048),
-  );
-  assert.equal(view.retainedBlobBytes, 0);
-  assert.equal(view.frontier.length, 2);
-  const reader = createRepositoryReader({
-    view,
-    objectDirectory: lease.objectDirectory,
-    gitBinary: "git",
-    workloadId: r.workloadId,
-    attemptId: r.attemptId,
-    signal,
-    budgets: {},
-    audit: async () => {},
-  });
-  const frontier = view.frontier[0]!.revision;
-  assert.equal(
-    (await reader.query("git_show", { revision: frontier, patch: true })).code,
-    "history_boundary",
-  );
-  assert.equal((await reader.query("git_show", { revision: frontier })).status, "ok");
-  assert.equal(
-    (await reader.query("git_blame", { revision: frontier, path: "a", startLine: 1, endLineExclusive: 2 }))
-      .historyTruncated,
-    true,
-  );
-  for (const revision of [base, ...view.frontier.flatMap((v) => v.omittedParents)])
-    assert.equal((await reader.query("git_log", { revision })).code, "revision_out_of_range");
-  assert.equal((await reader.query("git_diff", { pair: "base_head" })).status, "ok");
-  await lease.release();
-  await f.service.release(s.submissionId);
+  const base = f.git("rev-parse", "HEAD");
+  f.write("historical", Buffer.alloc(1024 * 1024, 65));
+  f.git("add", ".");
+  f.git("commit", "-qm", "intermediate");
+  const omitted = ["HEAD", "HEAD^{tree}", "HEAD:historical"].map(rev => f.git("rev-parse", rev));
+  f.git("rm", "historical");
+  f.git("commit", "-qm", "tip");
+  const snapshot = await f.service.promote(await f.prepare(base), f.submission());
+  const artifact = join(f.root, "digests", snapshot.digest);
+  const manifest = manifestSchema.parse(JSON.parse(readFileSync(join(artifact, "manifest.json"), "utf8")));
+  assert.deepEqual(manifest.view.historyPolicy, { version: 2, traversal: "head_only" });
+  assert.equal(manifest.view.retainedBlobBytes, 0);
+  assert.deepEqual(manifest.view.frontier, [{ revision: f.git("rev-parse", "HEAD"), omittedParents: [omitted[0]] }]);
+  assert.deepEqual(manifest.objects.filter(obj => obj.type === "commit").map(obj => obj.id).sort(),
+    [base, f.git("rev-parse", "HEAD")].sort());
+  assert.deepEqual(manifest.paths.map(p => Buffer.from(p.bytes, "hex").toString()), ["unchanged"]);
+  for (const id of omitted) assert.equal(existsSync(join(artifact, id)), false);
+  const bytes = readdirSync(artifact).reduce((sum, name) => sum + lstatSync(join(artifact, name)).size, 0);
+  assert.ok(bytes < 8192);
+  t.diagnostic(`Published ${bytes} logical bytes with a 1 MiB intermediate file and zero historical blob bytes`);
+  await f.service.release(snapshot.submissionId);
   await f.service.reconcile();
 });
 
@@ -2267,11 +2590,11 @@ for (const limit of [{ entries: 4, pathBytes: 100 }, { entries: 100, pathBytes: 
     f.git("update-ref", "HEAD", head);
     const pending = join(f.root, "walk");
     mkdirSync(pending, { recursive: true });
-    await seal({ checkout: f.checkout, sourceBase: null }, pending, signal, limit);
+    await seal({ checkout: f.checkout, sourceBase: accepted }, pending, signal, limit);
     const artifact = join(pending, "artifact");
     const manifest = manifestSchema.parse(JSON.parse(readFileSync(join(artifact, "manifest.json"), "utf8")));
-    assert.deepEqual(manifest.view.retainedRevisions.map(r => r.id), [head, accepted]);
-    assert.deepEqual(manifest.view.frontier, [{ revision: accepted, omittedParents: [excluded] }]);
+    assert.deepEqual(manifest.view.retainedRevisions.map(r => r.id), [head]);
+    assert.deepEqual(manifest.view.frontier, [{ revision: head, omittedParents: [accepted] }]);
     assert.deepEqual(manifest.paths.map(p => Buffer.from(p.bytes, "hex").toString()), ["aa/f", "bb/f"]);
     assert.equal(existsSync(join(artifact, excluded)), false);
     const required = join(f.root, "required");
@@ -2279,135 +2602,6 @@ for (const limit of [{ entries: 4, pathBytes: 100 }, { entries: 100, pathBytes: 
     await assert.rejects(seal({ checkout: f.checkout, sourceBase: excluded }, required, signal, limit),
       { code: "tree_expansion_limit" });
     assert.equal(existsSync(join(required, "artifact", "manifest.json")), false);
-  });
-}
-
-for (const limit of [{ entries: 5, pathBytes: 100 }, { entries: 100, pathBytes: 33 }]) {
-  test(`cached subtrees count toward each revision's ${limit.entries === 5 ? "entry" : "path-byte"} limit`, async (t) => {
-    const f = fixture(t);
-    const { write, commit } = objects(f.checkout);
-    const blob = write("blob", Buffer.from("data"));
-    const file = (name: string) => Buffer.concat([Buffer.from("100644 " + name + "\0"), Buffer.from(blob, "hex")]);
-    const shared = write("tree", Buffer.concat([file("a"), file("b")]));
-    const directory = (name: string, id: string) => Buffer.concat([Buffer.from("40000 " + name + "\0"), Buffer.from(id, "hex")]);
-    const tree = (...entries: Buffer[]) => write("tree", Buffer.concat(entries));
-    const dir = directory("dir", shared);
-    const pkg = directory("pkg", tree(dir, file("x")));
-    const oldestTree = tree(pkg, file("y"));
-    const omitted = commit(oldestTree, [], "above limit");
-    const accepted = commit(tree(pkg), [omitted], "exact limit");
-    const head = commit(tree(directory("pkg", tree(dir))), [accepted], "shared directory");
-    f.git("update-ref", "HEAD", head);
-    const pending = join(f.root, "walk");
-    mkdirSync(pending, { recursive: true });
-    await seal({ checkout: f.checkout, sourceBase: null }, pending, signal, limit);
-    const artifact = join(pending, "artifact");
-    const manifest = manifestSchema.parse(JSON.parse(readFileSync(join(artifact, "manifest.json"), "utf8")));
-    assert.deepEqual(manifest.view.retainedRevisions.map(r => r.id), [head, accepted]);
-    assert.deepEqual(manifest.view.frontier, [{ revision: accepted, omittedParents: [omitted] }]);
-    assert.deepEqual(manifest.paths.map(p => Buffer.from(p.bytes, "hex").toString()), ["pkg/dir/a", "pkg/dir/b", "pkg/x"]);
-    for (const id of [omitted, oldestTree]) assert.equal(existsSync(join(artifact, id)), false);
-  });
-}
-
-test("tree expansion bounds cumulative historical paths while allowing edits to an already retained path", async (t) => {
-  const f = fixture(t);
-  const { write, commit } = objects(f.checkout);
-  const revisions: string[] = [];
-  for (const [i, name] of ["more", "past", "file", "file", "file"].entries()) {
-    const blob = write("blob", Buffer.from(String(i)));
-    const tree = write("tree", Buffer.concat([Buffer.from("100644 " + name + "\0"), Buffer.from(blob, "hex")]));
-    revisions.push(commit(tree, revisions.slice(-1), name));
-  }
-  f.git("update-ref", "HEAD", revisions.at(-1)!);
-  const pending = join(f.root, "walk");
-  mkdirSync(pending, { recursive: true });
-  await seal({ checkout: f.checkout, sourceBase: null }, pending, signal, { entries: 1, pathBytes: 4 });
-  const manifest = manifestSchema.parse(JSON.parse(readFileSync(join(pending, "artifact", "manifest.json"), "utf8")));
-  assert.deepEqual(manifest.view.retainedRevisions.map(r => r.id), revisions.slice(1).reverse());
-  assert.deepEqual(manifest.view.frontier, [{ revision: revisions[1], omittedParents: [revisions[0]] }]);
-  assert.deepEqual(manifest.paths.map(p => Buffer.from(p.bytes, "hex").toString()), ["file", "past"]);
-});
-
-for (const overflow of ["commit", "tree"]) {
-  test(`64 MiB history metadata budget counts shared trees once and stops before an overflowing ${overflow}`, async (t) => {
-    const f = fixture(t);
-    const { write, commit } = objects(f.checkout);
-    const empty = write("tree", Buffer.alloc(0));
-    const leafBytes = Buffer.concat(Array.from({ length: 16 }, (_, i) =>
-      Buffer.concat([Buffer.from("160000 module-" + i.toString(16) + "\0"), Buffer.alloc(20, i + 1)])));
-    const leaf = write("tree", leafBytes);
-    const treeBytes = Buffer.concat(["a", "b"].map(path =>
-      Buffer.concat([Buffer.from("40000 " + path + "\0"), Buffer.from(leaf, "hex")])));
-    const tree = write("tree", treeBytes);
-    const omittedTree = write("tree", Buffer.concat([Buffer.from("40000 different\0"), Buffer.from(leaf, "hex")]));
-    const omitted = commit(omittedTree, [], "omitted by metadata budget");
-    const placeholder = commit(tree, [omitted], "small");
-    const spare = overflow === "tree" ? Number(f.git("cat-file", "-s", omitted)) : 0;
-    const paddedBytes = (64 << 20) - treeBytes.length - leafBytes.length - Number(f.git("cat-file", "-s", placeholder)) - spare;
-    // Write a valid commit message in chunks to exercise the real ceiling.
-    f.write("padded", `tree ${tree}\nparent ${omitted}\nauthor A <a@test> 123 +0000\ncommitter A <a@test> 123 +0000\n\n`);
-    const paddedPath = join(f.checkout, "padded");
-    const chunk = Buffer.alloc(1 << 20, 0x61);
-    for (let pos = lstatSync(paddedPath).size; pos < paddedBytes; pos += chunk.length)
-      appendFileSync(paddedPath, chunk.subarray(0, paddedBytes - pos));
-    const padded = f.git("hash-object", "-w", "-t", "commit", "padded");
-    rmSync(join(f.checkout, "padded"));
-    const small = commit(tree, [padded], "small");
-    const head = commit(empty, [small], "head");
-    f.git("update-ref", "HEAD", head);
-    const candidate = await f.prepare();
-    const artifact = join(f.root, "pending", candidate.id, "artifact");
-    const manifest = manifestSchema.parse(JSON.parse(readFileSync(join(artifact, "manifest.json"), "utf8")));
-    assert.equal(manifest.view.retainedBlobBytes, 0);
-    assert.deepEqual(manifest.view.retainedRevisions.map(r => r.id), [head, small, padded]);
-    assert.deepEqual(manifest.view.frontier, [{ revision: padded, omittedParents: [omitted] }]);
-    assert.equal(existsSync(join(artifact, omitted)), false);
-    assert.equal(existsSync(join(artifact, omittedTree)), false);
-    const additional = manifest.objects.filter(e => [small, padded, tree, leaf].includes(e.id));
-    assert.equal(additional.reduce((bytes, entry) => bytes + entry.size, 0), (64 << 20) - spare);
-    await f.service.discard(candidate);
-  });
-}
-
-for (const limit of ["64 MiB per object", "512 MiB total"]) {
-  test(`history blob limit of ${limit} stops before a large first parent and leaves the later small parent outside`, async (t) => {
-    const f = fixture(t);
-    f.write("a", "tip\n");
-    f.git("add", ".");
-    f.git("commit", "-qm", "base");
-    const base = f.git("rev-parse", "HEAD"),
-      tree = f.git("rev-parse", "HEAD^{tree}");
-    const blobs: string[] = [];
-    const sizes = limit === "64 MiB per object" ? [MAX_CAPTURE_OBJECT_BYTES + 1]
-      : [...Array<number>(8).fill(MAX_CAPTURE_OBJECT_BYTES), 1];
-    for (const [i, size] of sizes.entries()) {
-      f.write("large", String(i));
-      truncateSync(join(f.checkout, "large"), size);
-      blobs.push(f.git("hash-object", "-w", "--no-filters", "large"));
-    }
-    rmSync(join(f.checkout, "large"));
-    const { commit, write } = objects(f.checkout);
-    const bigTree = write("tree", Buffer.concat(blobs.map((id, i) =>
-      Buffer.concat([Buffer.from("100644 large" + i + "\0"), Buffer.from(id, "hex")]))));
-    const expensive = commit(bigTree, [base], "too large"),
-      cheap = commit(tree, [base], "small");
-    const head = commit(tree, [expensive, cheap], "merge");
-    f.git("update-ref", "HEAD", head);
-    const c = await f.prepare(base);
-    const s = await f.service.promote(c, f.submission());
-    f.activate(s);
-    const lease = await f.service.materialize(f.request(s), signal);
-    assert.deepEqual(lease.descriptor.frontier, [{ revision: head, omittedParents: [expensive, cheap] }]);
-    assert.deepEqual(
-      lease.descriptor.retainedRevisions.map((r) => r.id),
-      [head],
-    );
-    for (const id of [...blobs, bigTree, expensive, cheap])
-      assert.equal(existsSync(join(f.root, "digests", s.digest, id)), false);
-    await lease.release();
-    await f.service.release(s.submissionId);
-    await f.service.reconcile();
   });
 }
 

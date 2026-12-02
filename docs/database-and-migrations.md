@@ -54,13 +54,12 @@ for reaches a terminal status, and prunes a key no session has held for the goal
 `last_held_at` records when a live session was last seen holding the key, so that window counts
 observed absence and a restart does not reset it.
 
-`session_awaitings` (schema 44) holds one [declared wait on a background process](sessions.md#sessions-awaiting-a-background-process-preview)
+`session_awaitings` (schema 44) holds one [declared wait on a background process](sessions.md#sessions-awaiting-a-background-process)
 per note key, with the bound `task_id` recorded for the terminal-task clear. It is created in
 `migrate()`, so an older database gains an empty table on its next open. The Registry loads it at
 construction, moves a row on every note-key rotation as it moves a blocker, and deletes a row on
 the session's next turn, when the session is removed after it exits, after three minutes with no
-live session holding its key, on a clear, when its task reaches a terminal status, and when the
-`session-awaiting` preview is off. A blocker replacing a wait deletes the wait's row in the same
+live session holding its key, on a clear, and when its task reaches a terminal status. A blocker replacing a wait deletes the wait's row in the same
 transaction that writes the blocker.
 `settled_at` records when the declaring turn was seen to end, which is what tells the wake from
 the rest of that turn: a reading that leaves the session's turn for idle, or, for a wait declared
@@ -80,7 +79,7 @@ yet, so a restart before that prompt arrives can still decide whose turn it was.
 `redeclared_in_turn` marks that the session declared its wait again during that turn: the turn
 is still decided, so a delivery that started it is used up, but it no longer ends the wait.
 `session_id` is the last session seen holding the wait, so a clear with no live holder (a prune
-after a restart, the preview switched off) still files its `session_awaiting_cleared` row under a
+after a restart) still files its `session_awaiting_cleared` row under a
 session.
 `judged_turn_at` is the transcript time of the latest turn start the wait has already judged,
 so a transcript turn marker is compared in the transcript's own time rather than against when a

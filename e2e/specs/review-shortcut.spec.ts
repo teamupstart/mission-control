@@ -212,12 +212,6 @@ test("e from a conversation opens the standard inbox with only an unread report"
   const conversation = dashboard.locator(".cdetail");
   await expect(conversation).toContainText(session.name);
 
-  const enabled = await fetch(`${daemon.baseURL}/api/feature-flags`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "inbox", enabled: true }),
-  });
-  expect(enabled.ok).toBe(true);
   const title = "Transcript cache benchmark results";
   const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
   const posted = await fetch(`${daemon.baseURL}/mcp/reports`, {
@@ -234,7 +228,8 @@ test("e from a conversation opens the standard inbox with only an unread report"
   await dashboard.keyboard.press("e");
   const inbox = dashboard.getByRole("dialog", { name: "Attention inbox" });
   await expect(inbox.getByText("Nothing to answer")).toBeVisible();
-  await expect(inbox.getByRole("button", { name: title })).toHaveAttribute("aria-expanded", "false");
+  // The report is the only row, so it is selected and its pane opens it.
+  await expect(inbox.getByRole("button", { name: title })).toHaveAttribute("aria-expanded", "true");
   await expect(inbox.getByRole("button", { name: "Close (esc)" })).toBeFocused();
   await expectContentClearsBorder(inbox);
   await capture(inbox, "report-only-inbox");
@@ -337,12 +332,14 @@ for (const layout of ["board", "console"] as const) {
     await expect(toAnswer).toBeVisible();
 
     // Keep the fixture's original ordering so the shortcut has to reach past a different question.
+    // Every question is its own row; the pane draws only the selected one.
     const inbox = dashboard.getByRole("dialog", { name: "Attention inbox" });
-    const headings = inbox.locator(".inbox-entry").getByRole("heading", { level: 3 });
+    const rows = inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("option");
+    const rowOrder = questionOrder.map((title) => new RegExp(title.replace(/[.*+?^$()|[\]\\]/g, "\\$&")));
     const question = inbox.getByRole("heading", { name: currentQuestion });
     await toAnswer.click();
-    await expect(headings).toHaveText(questionOrder);
-    await expect(question).not.toBeInViewport();
+    await expect(rows).toHaveText(rowOrder);
+    await expect(question).toHaveCount(0);
     await dashboard.keyboard.press("Escape");
     await expect(inbox).toBeHidden();
 
@@ -358,9 +355,9 @@ for (const layout of ["board", "console"] as const) {
     await expect(inbox).toBeVisible();
     await expectContentClearsBorder(inbox);
     await expect(question).toBeFocused();
-    await expect(inbox.getByRole("heading", { name: laterQuestion })).not.toBeFocused();
+    await expect(inbox.getByRole("heading", { name: laterQuestion })).toHaveCount(0);
     await expect(question).toBeInViewport();
-    await expect(headings).toHaveText(questionOrder);
+    await expect(rows).toHaveText(rowOrder);
     await capture(inbox, `${layout}-conversation-first-question`);
     await dashboard.keyboard.press("Escape");
     await expect(inbox).toBeHidden();

@@ -169,8 +169,8 @@ test("every id the picker can offer passes the schema that guards the command li
 
 test("the shipped Codex fallback offers Astra first", () => {
   assert.deepEqual(MODEL_CATALOG.codex[0], {
-    id: "gpt-6-astra",
-    label: "GPT-6 Astra",
+    id: "gpt-6.2-astra",
+    label: "GPT-6.2 Astra",
     hint: "most capable, hardest end-to-end work",
     provider: null,
     contextWindow: null,

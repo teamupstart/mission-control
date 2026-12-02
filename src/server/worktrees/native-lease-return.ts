@@ -1,9 +1,7 @@
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
-import { NATIVE_LEASE_AUTO_RETURN_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { taskRepoRefs } from "@shared/task-repos.ts";
 import type { Task } from "@shared/types.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
 import {
   answered,
   hashFile,
@@ -20,15 +18,14 @@ import {
 // thing, uncommitted and untracked work, so that is the only thing a return from a slot that
 // still holds local work has to preserve first. This module reads it; `TaskManager` archives it.
 
-export type NativeLeaseReturnMode = "off" | "report-only" | "enforce";
+export type NativeLeaseReturnMode = "report-only" | "enforce";
 
 /**
- * Report-only wins over the flag, as it does for orphaned-checkout reclaim: that mode promises
+ * Report-only disables both halves, as it does orphaned-checkout reclaim: that mode promises
  * to archive, fetch and reset nothing, so it cannot also be the mode that does all three.
  */
 export function nativeLeaseAutoReturnMode(): NativeLeaseReturnMode {
-  if (worktreeCleanupReportOnly()) return "report-only";
-  return featureEnabled(NATIVE_LEASE_AUTO_RETURN_FLAG_ID) ? "enforce" : "off";
+  return worktreeCleanupReportOnly() ? "report-only" : "enforce";
 }
 
 /** Whether this build may return a finished task's pool slots early, or archive and return them late. */

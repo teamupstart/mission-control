@@ -22,7 +22,6 @@ const { buildApp } = await import("../src/server/routes.ts");
 const { ReportManager } = await import("../src/server/reports.ts");
 const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
-const flags = await import("../src/server/feature-flags/index.ts");
 
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
 type TaskManager = import("../src/server/tasks.ts").TaskManager;
@@ -32,7 +31,6 @@ type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
 after(() => rmSync(home, { recursive: true, force: true }));
 
 const LOOPBACK = { host: "127.0.0.1:7317", "content-type": "application/json" };
-flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
 
 let serial = 0;
 
@@ -160,20 +158,6 @@ test("only the operator replies, and a reply needs words", async () => {
   const garbled = await f.replyRaw(report.id, "{not json");
   assert.equal(garbled.status, 400);
   assert.equal(garbled.body.error, "the request body is not valid JSON");
-  assert.equal(f.reports.get(report.id)!.readAt, null);
-});
-
-test("with the inbox flag off the reply route refuses", async () => {
-  const f = setup();
-  const report = await post(f, "Flag report");
-  flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false });
-  try {
-    const refused = await f.reply(report.id, "hello");
-    assert.equal(refused.status, 404);
-    assert.equal(refused.body.feature, "inbox");
-  } finally {
-    flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
-  }
   assert.equal(f.reports.get(report.id)!.readAt, null);
 });
 

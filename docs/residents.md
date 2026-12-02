@@ -19,14 +19,14 @@ Open **Residents** from the ⌘K palette, with **Shift+A**, from **Manage reside
 
 | Section | What it decides | Default |
 |---|---|---|
-| Identity | The name (unique among live profiles), an optional description, and, with the **Voice addressing** preview on, an optional [reference name](voice.md#reference-names) | required |
+| Identity | The name (unique among live profiles), an optional description, and, with the **Voice addressing** preview on, an optional [reference name](voice.md#reference-names) and, with **Spoken inbox announcements** also on, the speaker voice | required |
 | Persona | The Library Persona whose guidance becomes the resident's standing role | none |
 | Board presence | The marker color, its label, and **Pin to top of column** | first color, label from the name, pinned |
 | Instructions | Markdown added after the Persona's guidance; without a Persona, the whole role | empty |
 | Harness, model and effort | Claude Code or Codex; the model and effort the harness offers | Claude Code, harness defaults |
 | Workspace | The repository Dispatch pre-fills, and any repositories **+ Add another repo** attaches beside it | none |
 | Loop and guardrails | Loop prompt, cadence, requested-delay bounds, rolling caps and compaction | 5 minutes; 1 to 60 minute requests; 200 iterations and $20 per 24 hours; compact at 70% |
-| Active hours (preview) | The days and hours the loop may wake the resident; see [Active hours](#active-hours) | off: always awake |
+| Active hours | The days and hours the loop may wake the resident; see [Active hours](#active-hours) | off: always awake |
 | MCP servers | A pinned set or [all native sources](#all-native-sources), plus any selected [custom servers](#custom-mcp-servers) | all native sources, no custom servers selected |
 | Authority | **Control other sessions**: whether a desktop Launch click gives the run [session control](#session-control) | off |
 
@@ -59,6 +59,16 @@ lists it at once, and with the inbox naming rule on, cards name the resident by 
 preview off, a saved reference name is kept but names nothing. Its field
 checks the name as you type, with the same warnings and meter as a session's call sign, and never
 blocks a save. Cleared, it is saved blank, which means none.
+
+The **speaker voice** (with the **Voice addressing** and **Spoken inbox announcements** previews
+on) is the voice the resident uses for direct answers and inbox announcements. Choose from the
+ten built-in Mission Control voices F1 to F5 and M1 to M5. A change applies at the next launch.
+A running resident keeps the voice it launched with. A profile with no choice shows **Assigned**
+and uses a voice drawn once at random for that profile. The **Mute** box beside the voice picker
+immediately silences both direct answers and inbox announcements across all runs of the resident.
+Messages are still delivered and inbox items are still filed while muted. For eligibility, see
+[Direct spoken answers](voice.md#direct-spoken-answers-preview) and
+[Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview).
 
 Pi is not offered: the first release supports Claude Code and Codex, and a profile can only be
 saved for a harness with an Agent SDK driver.
@@ -325,12 +335,10 @@ and count.
 - **Footer.** **Profiles** lists every live profile with **Launch** or **Launch…**, with the
   same launch behavior the dock has (see below). The dock and the drawer share one launch
   state, so closing either while a launch is starting never starts a second resident.
-  With the **Fold the drawer's Profiles** preview on (`resident-profiles-fold`, in
-  **Settings > Feature flags**), a chevron beside the **Profiles** heading folds the list to its
-  heading, so the live residents above get the room, and opens it again. It works from the
-  keyboard with <kbd>Enter</kbd> or <kbd>Space</kbd>. The fold lasts while the drawer closes and
-  reopens, and a page reload opens the list again. With the preview off the heading has no
-  chevron and the list always shows, even if it was folded when the preview was switched off.
+  A chevron beside the **Profiles** heading folds the list to its heading, so the live residents
+  above get the room, and opens it again. It works from the keyboard with <kbd>Enter</kbd> or
+  <kbd>Space</kbd>. The fold lasts while the drawer closes and reopens, and a page reload opens
+  the list again.
 - **Pin.** Open, the drawer lasts until it is closed or the page reloads: a refresh or a
   restart closes it. **Pin** keeps it open through those too, and changes nothing on screen.
   The pin is stored per machine. **Unpin** leaves the drawer open until the next reload, and
@@ -448,8 +456,8 @@ messages, and never clears a blocker without evidence that its `resumeWhen` cond
 
 ### Sessions awaiting a background process
 
-While the **Awaiting background work** preview is on, sessions can declare that they are
-[idle on purpose](sessions.md#sessions-awaiting-a-background-process-preview) while a background process
+Sessions can declare that they are
+[idle on purpose](sessions.md#sessions-awaiting-a-background-process) while a background process
 they started finishes. `read_sessions` adds an `awaiting` summary (`id`, `what`, `wakeSource`,
 `expectedBy`, `referenceUrl`, `startedAt` and `overdue`) to every row of its list and accepts
 `awaiting: true` to list only sessions with a declared wait, overdue ones included; reading one
@@ -530,8 +538,8 @@ answering a review. Legacy automatic `needs-you` pauses recover on observation u
 cadence because their old pacing intent was already discarded. Pausing does not interrupt an
 already running turn.
 
-With the `async-input` preview flag on ([Ask without stopping](sessions.md#asking-without-stopping)),
-a resident's `request_input` questions are filed and do not hold its wakes: it keeps iterating on
+With [Ask without stopping](sessions.md#asking-without-stopping), a resident's `request_input`
+questions are filed and do not hold its wakes: it keeps iterating on
 its cadence while they wait in the attention inbox, and Resume is not refused for them. A question
 still waiting inside a call, a plan or diff review, and a permission dialog hold wakes exactly as
 above. An answer arrives as a message, which counts as human input and preserves pending pacing.
@@ -575,9 +583,7 @@ for that conversation.
 
 ### Active hours
 
-**Active hours** is a preview: turn on **Resident active hours** in
-[Settings > Feature flags](feature-flags.md) to see its card, which sits under **Loop and
-guardrails**. Check **Sleep outside active hours**, pick the days (Monday to Friday to start
+The **Active hours** card sits under **Loop and guardrails**. Check **Sleep outside active hours**, pick the days (Monday to Friday to start
 with, **Weekdays** and **Every day** as shortcuts), the time it **Wakes at** and **Sleeps at**,
 and a time zone. Turning active hours on picks this browser's zone, shown and changeable, so the
 clock that governs the windows is always named. A profile saved without a zone, through the API,
@@ -601,20 +607,18 @@ already due inside the next window. While the window is still open, a resident w
 falls after it closes reads as **waiting**, with the time the held wake goes out. Asleep is not paused: nothing
 durable changes, it needs no Resume, and the iteration and spend windows are untouched. Your own
 messages, **Run now** and the launch's opening turn are never held. A resident launched with
-active hours while the preview is on is told them in its standing instructions, so it knows a
-wake it requests outside them waits; launched with the preview off, it is told nothing about
-them, because its loop does not enforce them.
+active hours is told them in its standing instructions, so it knows a wake it requests outside
+them waits.
 
 On a daylight-saving night that skips the chosen start time, the window opens when the clock
 jumps past it, never before: a 02:30 start on a spring-forward night opens at 03:00. A start
 time the clocks repeat in autumn opens at its first occurrence.
 
 Like every profile setting, a running resident keeps the hours its launch pinned; **Restart on
-new profile** adopts edited ones. Turning the preview off sends any held wake that is already
-due at once and makes every resident ignore its hours; the saved schedules are kept and apply
-again when the preview is turned back on. A draft whose active hours cannot be saved, such as
-one with no day chosen, keeps the card on screen even after the preview is turned off, so the
-problem stays reachable and the draft can still be fixed and saved.
+new profile** adopts edited ones. A draft whose active hours cannot be saved, such as one with no
+day chosen, keeps the card on screen with the reason under the editor, and **Save** stays disabled
+until a day is chosen or active hours are turned off, so the problem stays reachable and the draft
+can still be fixed and saved.
 
 ### Compaction and guardrails
 
@@ -876,6 +880,19 @@ below apply to them and to Mission Control's server:
   needs a login; sign in to it with `/mcp` in Claude Code and launch again. Claude Code remembers
   that verdict by server name for a while, so a later launch can be refused the same way until
   you sign in.
+  A Claude Code process that cannot sign in to Claude, such as one whose login has expired, never
+  reports its servers, so the login is checked before the servers are. Before each start,
+  including a resume and the relaunch after a lost login, Mission Control runs
+  `claude auth status` under the run's environment. While it confirms the servers, it also reads
+  the run's own output for an authentication failure. Before a start is refused over a server,
+  it waits up to 10 seconds for the process to report how its start went, so a login failure
+  that arrives after the server list still counts. Either one refuses the start with the
+  authentication error instead of an MCP server. An expired or missing claude.ai login found by
+  `claude auth status` says to run `claude auth login`, or `claude setup-token` with
+  `CLAUDE_CODE_OAUTH_TOKEN` for unattended runs. A failure the run reported itself, which an
+  API key or cloud provider credential can also cause, says to check the run's credential with
+  `claude auth status` and fix whichever it uses. A status that cannot be read does not refuse
+  the start.
   When a remote server reached through the launcher does not connect, Claude Code's MCP log for
   the run's workspace has the launcher's reason, with the transport's error code. A code such as `SELF_SIGNED_CERT_IN_CHAIN`
   says the server presented a certificate chain the launcher does not trust; the common cause is
@@ -930,8 +947,8 @@ How each harness is held to exactly this set, and what was measured, is in
 
 A resident run has no [work unit](work-units.md), so its launch carries no `WORK_UNIT_ID` and its
 MCP calls are never tagged with one. The pinned catalog still recognizes the reference the
-[config guide](work-units.md#mcp-servers-the-worker-calls) recommends, with the `work-unit-id`
-preview on or off, because an MCP config is usually shared and must not break a resident:
+[config guide](work-units.md#mcp-servers-the-worker-calls) recommends, because an MCP config is
+usually shared and must not break a resident:
 
 - **Claude Code.** A header named `x-work-unit-id` (any case) whose whole value is
   `${WORK_UNIT_ID}` or `${WORK_UNIT_ID:-...}` is dropped before expansion: not stored, not a

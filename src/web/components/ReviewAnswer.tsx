@@ -27,7 +27,7 @@ import { answeredDecisions, reviewAnswerVerb } from "../lib/reviews.ts";
  * focusable thing is the "What the agent received" disclosure on a delivered answer, which
  * opens a record rather than acting on one.
  *
- * `delivery` says how the answer reached its agent when that was a message (`async-input`):
+ * `delivery` says how the answer reached its agent when that was a message:
  * on its way while still in the outbox, or delivered at the turn this card is drawn at.
  */
 export function ReviewAnswerCard({

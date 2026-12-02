@@ -21,6 +21,8 @@ const {
   recoverAbandonedTaskWorktreeCleanups,
   taskAutomaticCleanupSummaries,
   settleTaskWithRetentionAdoption,
+  applyTaskSettlementInTransaction,
+  openDb,
   listTasks,
   getTask,
 } = await import("../src/server/db.ts");
@@ -173,7 +175,7 @@ async function ageToDue(w: ReturnType<typeof world>): Promise<void> {
   w.state.now = NOW + RETENTION_WINDOW_MS;
 }
 
-test("a quiet terminal task is reclaimed exactly at the 30-day boundary, not before", async () => {
+test("a quiet terminal task is reclaimed exactly at the retention boundary, not before", async () => {
   const id = uid("due");
   const w = world({
     tasks: [baseTask({ id, status: "done", worktreePath: "/pool/a", provider: "treehouse", dispatchedAt: 1 })],
@@ -182,13 +184,13 @@ test("a quiet terminal task is reclaimed exactly at the 30-day boundary, not bef
   await w.observer.runPass();
   assert.equal(getTaskWorktreeRetention(id)?.cleanupDueAt, NOW + RETENTION_WINDOW_MS);
 
-  // Day 29: still quiet, still not due, still standing.
-  w.state.now = NOW + 29 * DAY;
+  // A day short of the window: still quiet, still not due, still standing.
+  w.state.now = NOW + RETENTION_WINDOW_MS - DAY;
   await w.observer.runPass();
   assert.deepEqual(w.state.teardowns, [], "a tree inside its window is never touched");
   assert.equal(w.registry.getTask(id)?.worktreePath, "/pool/a");
 
-  // Day 30, to the millisecond.
+  // The window's end, to the millisecond.
   w.state.now = NOW + RETENTION_WINDOW_MS;
   const pass = await w.observer.runPass();
   assert.deepEqual(w.state.teardowns, [id]);
@@ -221,7 +223,7 @@ test("every terminal status is eligible and no live status ever is", async () =>
   assert.equal(getTaskWorktreeRetention(live.running), null, "a live task has no clock at all");
 });
 
-test("a change on day 29 buys a full new 30 days rather than a reprieve", async () => {
+test("a change on the window's last day buys a full new window rather than a reprieve", async () => {
   const id = uid("reset");
   const w = world({
     tasks: [baseTask({ id, status: "failed", worktreePath: "/pool/edit", dispatchedAt: 1 })],
@@ -229,13 +231,14 @@ test("a change on day 29 buys a full new 30 days rather than a reprieve", async 
   await w.ready();
   await w.observer.runPass();
 
-  // Somebody commits in the checkout on day 29.
-  w.state.now = NOW + 29 * DAY;
+  // Somebody commits in the checkout a day before the deadline.
+  const changedAt = NOW + RETENTION_WINDOW_MS - DAY;
+  w.state.now = changedAt;
   w.state.fingerprints.set(id, "fp-after-a-local-commit");
   await w.observer.runPass();
   const row = getTaskWorktreeRetention(id)!;
-  assert.equal(row.lastChangedAt, NOW + 29 * DAY);
-  assert.equal(row.cleanupDueAt, NOW + 29 * DAY + RETENTION_WINDOW_MS);
+  assert.equal(row.lastChangedAt, changedAt);
+  assert.equal(row.cleanupDueAt, changedAt + RETENTION_WINDOW_MS);
 
   // The ORIGINAL deadline arrives and means nothing now.
   w.state.now = NOW + RETENTION_WINDOW_MS;
@@ -243,7 +246,7 @@ test("a change on day 29 buys a full new 30 days rather than a reprieve", async 
   assert.deepEqual(w.state.teardowns, []);
 
   // And the new one still expires - unpushed local work is not a permanent exemption.
-  w.state.now = NOW + 29 * DAY + RETENTION_WINDOW_MS;
+  w.state.now = changedAt + RETENTION_WINDOW_MS;
   await w.observer.runPass();
   assert.deepEqual(w.state.teardowns, [id]);
 });
@@ -353,7 +356,7 @@ test("a partial multi-repository release clears what came back and retries the r
   assert.equal(
     row.cleanupDueAt,
     NOW + RETENTION_WINDOW_MS,
-    "the survivor was already 30 days quiet and does not earn another month",
+    "the survivor was already a full window quiet and does not earn another",
   );
   assert.equal(
     row.generation,
@@ -633,7 +636,7 @@ test("a row is never deleted while the task still records a checkout", () => {
     now: NOW + RETENTION_WINDOW_MS,
   });
   assert.equal(claimed.claimed, true);
-  // Deleting here would hand the surviving tree a brand new 30 days - the one failure mode
+  // Deleting here would hand the surviving tree a brand new window - the one failure mode
   // where a cleanup bug makes the product forget instead of making it retry.
   assert.equal(completeTaskWorktreeCleanup(id, "tok").kind, "still-held");
   assert.ok(getTaskWorktreeRetention(id));
@@ -792,7 +795,7 @@ test("restart settlement adopts the ledger generation without moving the deadlin
 
   // The restart proves the session gone and settles the task. Its session binding is cleared,
   // which MOVES the resource generation - and without adoption the next observation would call
-  // that a replacement and hand a checkout 29 days into its window a brand new 30.
+  // that a replacement and hand a checkout nearly through its window a brand new one.
   new TaskManager(
     registry,
     undefined,
@@ -887,8 +890,8 @@ test("a shrunken generation on a retrying row is adopted, not called a replaceme
   // The backstop for the one case the claim cannot cover: a cleanup that failed AND left the
   // remaining trees unreadable, so nothing trustworthy could be adopted under the claim. The
   // next successful observation finds a generation that moved on a row already in `retry`.
-  // Calling that an external replacement would hand a survivor that was already 30 days quiet
-  // a brand new 30 - which is how a repeatedly-failing cleanup would become a permanent one.
+  // Calling that an external replacement would hand a survivor that was already a full window
+  // quiet a brand new one - which is how a repeatedly-failing cleanup would become a permanent one.
   const id = uid("retry-adopt");
   const registry = new Registry();
   for (const stale of registry.listTasks()) registry.removeTask(stale.id);
@@ -982,6 +985,33 @@ test("an ordinary row still treats a moved generation as a replacement", () => {
   assert.equal(external.outcome, "replaced");
   assert.equal(external.row?.lastChangedAt, NOW + DAY);
   assert.equal(external.row?.cleanupDueAt, NOW + DAY + RETENTION_WINDOW_MS);
+});
+
+test("a prune settlement and retention adoption roll back with their caller's transaction", () => {
+  const registry = new Registry();
+  const task = baseTask({ id: uid("prune-rollback"), status: "done", dispatchedAt: 1,
+    provider: "mission", worktreePath: "/pool/prune-rollback", worktreeLeaseId: "old-lease" });
+  registry.upsertTask(task);
+  const generation = taskResourceGeneration(task);
+  const ledger = recordTaskWorktreeObservation({ taskId: task.id, generation, fingerprint: "observed",
+    now: NOW, retentionMs: RETENTION_WINDOW_MS }).row;
+  assert.ok(ledger);
+  const input = { settled: { ...task, provider: null, worktreePath: null, worktreeLeaseId: null },
+    expectedStatus: task.status, expectedGeneration: generation, now: NOW + 1 };
+  const db = openDb();
+  assert.throws(() => applyTaskSettlementInTransaction(db, input), /requires the active daemon transaction/);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    assert.throws(() => settleTaskWithRetentionAdoption(input), /transaction/i);
+    const result = applyTaskSettlementInTransaction(db, input);
+    assert.ok(result.applied && result.adopted);
+    assert.equal(getTask(task.id)?.worktreeLeaseId, null);
+    assert.equal(getTaskWorktreeRetention(task.id)?.generation, taskResourceGeneration(input.settled));
+  } finally {
+    db.exec("ROLLBACK");
+  }
+  assert.equal(getTask(task.id)?.worktreeLeaseId, task.worktreeLeaseId);
+  assert.deepEqual(getTaskWorktreeRetention(task.id), ledger);
 });
 
 test("a settlement whose task moved under it writes neither half", () => {

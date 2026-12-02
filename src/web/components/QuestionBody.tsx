@@ -1,8 +1,5 @@
 import { useCallback } from "react";
-import { MARKDOWN_QUESTIONS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { matchCheckoutPaths } from "../lib/workspaceLinks.ts";
-import { CheckoutPathText } from "./CheckoutPathText.tsx";
 import { Markdown, type WorkspaceLinkHandler } from "./Markdown.tsx";
 
 /**
@@ -22,13 +19,11 @@ export function questionLinkPath(href: string, paths: ReadonlySet<string>): stri
 /**
  * The body of an `input` review: the agent's question past the heading, then its context.
  *
- * With the `markdown-questions` preview on it renders through the shared `Markdown` component,
- * so the bullets, headings and code an agent writes arrive as lists, headings and code rather
- * than one block of text. Single newlines stay line breaks (`breaks`), so a plain-text body
- * reads exactly as it did. Checkout paths still open Files, claimed by `questionLinkPath`.
- *
- * With the preview off it is the plain paragraph it always was. Either way the caller's class
- * owns the box, so a surface keeps its own type size and spacing.
+ * It renders through the shared `Markdown` component, so the bullets, headings and code an agent
+ * writes arrive as lists, headings and code rather than one block of text. Single newlines stay
+ * line breaks (`breaks`), so a plain-text body reads as written. Checkout paths still open Files,
+ * claimed by `questionLinkPath`. The caller's class owns the box, so a surface keeps its own type
+ * size and spacing.
  */
 export function QuestionBody({
   text,
@@ -41,7 +36,6 @@ export function QuestionBody({
   paths?: ReadonlySet<string> | null;
   onOpenPath?: (path: string) => void;
 }): React.JSX.Element {
-  const markdown = useFeatureFlag(MARKDOWN_QUESTIONS_FLAG_ID);
   // Stable across renders for `Markdown`'s memo, which compares the handler by identity.
   const onLink = useCallback<WorkspaceLinkHandler>((href, probe) => {
     const path = paths && onOpenPath ? questionLinkPath(href, paths) : null;
@@ -50,13 +44,6 @@ export function QuestionBody({
     return true;
   }, [onOpenPath, paths]);
 
-  if (!markdown) {
-    return (
-      <p className={className}>
-        <CheckoutPathText text={text} paths={paths} onOpen={onOpenPath} />
-      </p>
-    );
-  }
   const linked = Boolean(paths && onOpenPath);
   return (
     <div className={`${className} markdown question-markdown`}>

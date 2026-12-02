@@ -58,7 +58,7 @@ test("repository access is opt-in and survives reload for custom and built-in re
     await expect(grant).toHaveValue("read");
     const disclosure = dashboard.getByText("What the reviewer can read");
     await disclosure.click();
-    await expect(dashboard.getByText(/History includes up to 2,048 commits/)).toBeVisible();
+    await expect(dashboard.getByText(/New snapshots expose only HEAD to history queries/)).toBeVisible();
     if (reviewer.builtin) await expect(dashboard.getByText(/This local override applies/)).toBeVisible();
     await captureState(dashboard, reviewer.builtin ? "builtin" : "custom", grant);
     await grant.selectOption("none");
@@ -168,15 +168,8 @@ for (const { title, provider, marker } of scenarios) {
     execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture"], { cwd });
     let guidance = marker as string;
     if (marker === "E2E_HISTORY_LIMIT") {
-      // Fast-import makes a 2,049-commit linear fixture without a process per commit.
       const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-      const previous = git("rev-parse", "HEAD");
-      const branch = "refs/heads/fixture-retained-history";
-      const commits = Array.from({ length: 2048 }, (_, i) =>
-        `commit ${branch}\nmark :${i + 1}\ncommitter Fixture <fixture@example.invalid> ${1700000000 + i} +0000\ndata 1\nx\nfrom ${i ? ":" + i : previous}\n\n`);
-      execFileSync("git", ["fast-import", "--quiet"], { cwd, input: commits.join("") + "done\n" });
-      git("update-ref", "HEAD", git("rev-parse", branch), previous);
-      guidance += " FRONTIER=" + git("rev-parse", "HEAD~2047") + " OMITTED=" + previous;
+      guidance += " FRONTIER=" + git("rev-parse", "HEAD") + " OMITTED=" + git("rev-parse", "HEAD^");
     }
     writeFileSync(file, "staged line\n");
     execFileSync("git", ["add", "submitted.txt"], { cwd });
@@ -208,7 +201,7 @@ for (const { title, provider, marker } of scenarios) {
     const { run } = await post(`/api/workflow-bindings/${binding.id}/submit`, { requestId: "review-checkout" });
     const detail = async () => (await dashboard.request.get(daemon.baseURL + "/api/workflow-runs/" + run.id)).json();
     // HTTP 202 reserves a submission. The captured event marks the sealed checkout.
-    await expect.poll(async () => (await detail()).events.some((e: { kind: string }) => e.kind === "submission_captured"), { timeout: marker === "E2E_HISTORY_LIMIT" ? 85_000 : 20_000 }).toBe(true);
+    await expect.poll(async () => (await detail()).events.some((e: { kind: string }) => e.kind === "submission_captured"), { timeout: 20_000 }).toBe(true);
     writeFileSync(file, "later checkout\n");
     if (marker === "E2E_LOCAL_CLEANUP_RESTART" || marker === "E2E_LOCAL_CLEANUP_RESTART_MISMATCH") {
       await expect.poll(() => existsSync(join(daemon.home, "repository-provider-started")), { timeout: 40_000 }).toBe(true);
@@ -350,14 +343,15 @@ for (const { title, provider, marker } of scenarios) {
     }
     expect(Object.keys(finished.repositoryReview.citations)).toHaveLength(3);
     if (marker === "E2E_HISTORY_LIMIT") {
-      expect(finished.repositoryReview.snapshot.retainedCommits).toBe(2048);
+      expect(finished.repositoryReview.snapshot.retainedCommits).toBe(1);
       expect(finished.repositoryReview.snapshot.bounded).toBe(true);
       await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
       const history = dashboard.getByRole("region", { name: "Repository queries" });
-      await expect(history.getByText(/2048 retained commits · retained history boundary/)).toBeVisible();
+      await expect(history.getByText(/1 retained commit · retained history boundary/)).toBeVisible();
       await expect(history.getByText(/git_show · history_boundary/)).toBeVisible();
       await expect(history.getByText(/git_show · revision_out_of_range/)).toBeVisible();
       await expect(history).not.toContainText(guidance.split("OMITTED=")[1]!);
+      await captureState(dashboard, "history-boundary", history);
       return;
     }
     if (marker === "E2E_REVIEW_CORRECTION") {

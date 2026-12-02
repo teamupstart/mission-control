@@ -223,8 +223,7 @@ test("the reach block states every harness and runtime pair with its mechanism",
   assert.equal(by("codex · terminal").prose.channel, "prompt text");
   assert.equal(by("codex · terminal").prose.detail, "composed above turn one");
   assert.equal(by("pi · terminal").prose.channel, "system prompt");
-  // The managed runtime reaches the SAME channel by the same name - `--append-system-prompt`
-  // is the CLI spelling of the resource-loader option the driver passes directly.
+  assert.equal(by("pi · terminal").prose.detail, "prompt appendix");
   assert.equal(by("pi · sdk").prose.channel, "system prompt");
 });
 

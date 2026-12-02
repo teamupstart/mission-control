@@ -7,6 +7,7 @@ import { CaptureGrants } from "./capture-grants.ts";
 import { voiceProcessBirth } from "./process-birth.ts";
 import { watchCaptureProcess } from "./capture-process.ts";
 import { SpeechHolds } from "./speech-holds.ts";
+import { announcementClaims, type AnnouncementClaims } from "./announcement-claims.ts";
 import { randomInt, randomUUID } from "node:crypto";
 import type { FeatureFlagId } from "@shared/feature-flags.ts";
 import { VOICE_SPEECH_NEURAL_VOICES, type VoiceMicrophoneReading } from "@shared/voice-models.ts";
@@ -21,7 +22,6 @@ import {
   VOICE_LISTENER_PROTOCOL_MAJOR,
   VOICE_LISTENER_PROTOCOL_VERSION,
   VoiceListenerIdSchema,
-  VOICE_REQUIRED_FLAGS,
   VOICE_SHELL_REPORT_LAPSE_MS,
   VOICE_MAX_HOLD_MS,
   voiceMode,
@@ -56,6 +56,8 @@ export interface VoiceStateDeps {
   speechDirectory?: string;
   wallNow?(): number;
   speechBackend?: { neural(): VoiceSpeechCatalog["neural"]; model(): VoiceModelState; synthesizer: VoiceSynthesizer };
+  /** The at-most-once owner for announcements; without it none is admitted. */
+  announcementClaims?: AnnouncementClaims;
   enabled(id: FeatureFlagId): boolean;
   config(): VoiceConfig;
   saveHotkey?(chord: string): void;
@@ -167,9 +169,15 @@ export class VoiceStateStore {
       directory: this.speechDirectory,
       now: this.deps.now, wallNow: this.deps.wallNow, setTimer: this.deps.setTimer, clearTimer: this.deps.clearTimer,
       synthesizer: this.deps.speechBackend?.synthesizer,
-      target: purpose => {
+      claims: this.deps.announcementClaims,
+      // Holding the talk key defers an announcement; release (the next publish) starts it.
+      holdAnnouncements: () => this.state().mode === "push-to-talk",
+      target: (purpose, voice) => {
         const state = this.state();
         const instance = this.liveHello()?.speechInstance;
+        if (purpose === "announcement") {
+          return instance && voice?.engine === "neural" && this.speakerUnavailable(voice.id, state) === null ? { instance, voice } : null;
+        }
         if (!instance || !state.speech.voice || (purpose === "ask" && !askAloudPossible(this.deps.config(), state))) return null;
         return { instance, voice: state.speech.voice };
       },
@@ -178,6 +186,31 @@ export class VoiceStateStore {
   }
 
   constructor(private readonly deps: VoiceStateDeps) {}
+
+  /**
+   * Why a session or resident's built-in voice cannot speak now, or null when it can. A speaker
+   * never falls back to the global choice or a system voice: it stays silent until its own voice
+   * is ready. A detected call or a manual mute silences it whatever auto-mute says.
+   */
+  speakerUnavailable(voiceId: string, state = this.state(), queueDuringTalk = false): string | null {
+    if (state.mode === "off") return "Voice is off.";
+    if (!this.deps.config().speech.playback) return SPEECH_PLAYBACK_OFF.reason;
+    const failure = this.manager?.listenerFailure;
+    if (failure) return failure.reason;
+    if (state.mode === "muted") return "Voice is muted.";
+    if (this.callActive()) return "A call is in progress.";
+    if (!queueDuringTalk && state.mode === "push-to-talk") return "You are holding the talk key.";
+    const listener = this.liveHello();
+    const blocked = speechListenerBlock(listener?.hello ?? null, !!listener?.speechInstance && this.speech.announced.has(listener.speechInstance), false);
+    if (blocked) return blocked.reason;
+    if (state.speech.model.status !== "ready") return "Mission Control voices are not downloaded.";
+    if (!state.speech.catalog.neural.some(voice => voice.id === voiceId)) return "This voice is unavailable.";
+    return null;
+  }
+
+  private callActive(): boolean {
+    return !!this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS;
+  }
 
   hostNowUs(): number { return (this.deps.hostNowUs ?? voiceHostTimeUs)(); }
 
@@ -410,7 +443,6 @@ export class VoiceStateStore {
     const failure = manager.listenerFailure;
     const reasons = voiceUnavailableReasons({
       listenerFailure: !!failure,
-      requiredFlagsOn: VOICE_REQUIRED_FLAGS.every((id) => this.deps.enabled(id)),
       hello,
       shellMicrophone: report?.microphone ?? null,
     });
@@ -671,6 +703,9 @@ export class VoiceStateStore {
         this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS)) {
       this.manager?.stopAll("ask");
     }
+    // A detected call silences announcements even with call auto-mute off.
+    if (enabled && this.callActive()) this.manager?.stopAll("announcement");
+    this.manager?.revalidate();
     const state = this.state();
     if (this.lastDirective) {
       const directive = this.directive(state);
@@ -684,6 +719,9 @@ export class VoiceStateStore {
       catch (error) { console.warn("[voice] state listener failed:", error); }
     }
     this.arm(state);
+    // After every listener has this state: a deferred line starts once the talk key is released,
+    // and the frames it causes follow, never precede, the one that released it.
+    this.manager?.resume();
     return state;
   }
 
@@ -764,6 +802,7 @@ export const voiceStateStore = new VoiceStateStore({
   config: getVoiceConfig,
   saveHotkey: hotkey => { setVoiceConfig({ hotkey }); },
   model: () => voiceModelManager.state(),
+  announcementClaims,
   speechBackend: {
     model: () => speechModelManager.state(),
     neural: () => VOICE_SPEECH_NEURAL_VOICES.map(({ id, name, detail }) => ({ id, name, detail })),

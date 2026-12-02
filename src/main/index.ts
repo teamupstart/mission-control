@@ -18,7 +18,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { stateDir, PORT } from "@shared/harness-runtime.mjs";
+import { stateDir, PORT, BASE_URL } from "@shared/harness-runtime.mjs";
+import { stageBundledModAtStart } from "./headless-mod-stage.ts";
 import { startDaemon } from "./daemon.ts";
 import type { DaemonController } from "./daemon.ts";
 import {
@@ -426,6 +427,7 @@ app.whenReady().then(async () => {
         // it keeps its db + token.
         logPath: join(stateDir(), "daemon.log"),
         requireFresh: requireFreshDaemon,
+        ...(runningBundle ? { app: { executable: process.execPath, appRoot } } : {}),
       }),
     async () =>
       startForeman({
@@ -501,6 +503,8 @@ app.whenReady().then(async () => {
 
   // Retain startup failure handling and process ownership; the window owns health polling.
   await backgroundStart.ready;
+  // Headless mode: publish the bundled mod once the daemon can say whether the flag is on.
+  void stageBundledModAtStart({ appRoot, stateDir: stateDir(), baseUrl: BASE_URL, log: logMain });
 }).catch((error: unknown) => {
   console.error(error);
   if (migratedStartup) {

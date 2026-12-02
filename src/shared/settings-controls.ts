@@ -1,6 +1,6 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
 import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
-import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import type { FeatureFlagDefinition, FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
 // page can be told to do.
 //
@@ -440,6 +440,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   },
   ...KEYBOARD_CONTROLS,
   {
+    id: "headless-idle-band",
+    label: "Hide the idle Mission Control row",
+    description:
+      "Under Dispatch: hide the row above the Claude Code prompt that shows what is in flight while nothing needs you.",
+    category: "dispatch",
+    anchor: "dispatch/idle-band",
+    keywords: ["headless", "band", "claude code", "prompt", "statusline", "status line", "idle", "running", "slots", "mctl"],
+    kind: "jump",
+    backup: backupDomains("ui"),
+  },
+  {
     id: "guided-dispatch",
     label: "Guided dispatch",
     description:
@@ -592,7 +603,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-roster",
     label: "Who you can address",
-    description: "Every resident and every session with a call sign, the name to say to each, whether it is running, and any name warning.",
+    description: "Every resident and every running session with a call sign, the name to say to each, whether it is running, and any name warning.",
     category: "voice",
     anchor: "voice/roster",
     keywords: ["roster", "call sign", "reference name", "spoken name", "address", "who", "agents", "names"],
@@ -712,10 +723,11 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-spoken-replies",
     label: "Spoken replies",
-    description: "Turn spoken replies on or off, choose a voice and play a sample of an ask.",
+    description: "Choose when sessions and residents answer aloud and which inbox items they announce. Turn playback on or off, choose a voice, and hear a sample question.",
     category: "voice",
     anchor: "voice/spoken-replies",
-    keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M"],
+    keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M",
+      "direct answers", "answer aloud", "addressed spoken messages", "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice"],
     kind: "jump",
     backup: backupDomains("voice"),
   },
@@ -1466,8 +1478,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
  * category gate, live, never frozen at module load.
  */
 export function settingsControls(flags: FeatureFlagsConfig): readonly SettingsControl[] {
-  return ALL_SETTINGS_CONTROLS.filter((control) => settingsCategoryAvailable(control.category, flags) &&
-    (control.id !== "agent-environment-names" || resolveFeatureFlag("agent-environment", flags)));
+  return ALL_SETTINGS_CONTROLS.filter((control) => settingsCategoryAvailable(control.category, flags));
 }
 
 /**

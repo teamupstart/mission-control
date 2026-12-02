@@ -142,7 +142,7 @@ test("only a person's answer applies the proposal, and exactly the changes they 
     // Asked as a request_input question: the same card, title and option ids the tool produces.
     assert.equal(review.kind, "input");
     assert.match(review.title, /^Which of these changes to Queue watcher \d+'s standing/);
-    assert.match(review.body, /Replace:\n    every hour\nWith:\n    every 30 minutes/);
+    assert.match(review.body, /Replace:\n```\nevery hour\n```\nWith:\n```\nevery 30 minutes\n```/);
     assert.equal(review.decisions?.[0]?.id, "q");
     assert.equal(review.decisions?.[0]?.multiSelect, true);
     assert.equal(review.decisions?.[0]?.allowOther, true);

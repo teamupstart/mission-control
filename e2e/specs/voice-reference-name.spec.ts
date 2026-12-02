@@ -43,7 +43,7 @@ const setFlag = (daemon: DaemonHandle, id: string, enabled: boolean) =>
 const referenceNameOf = (scope: Locator) => scope.getByRole("textbox", { name: "Reference name", exact: true });
 
 test("Bug Fix Inspector ships with Bugfix as its reference name", async ({ dashboard: page, daemon }) => {
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice", "bug-fix-inspector"]) {
+  for (const id of ["voice", "bug-fix-inspector"]) {
     await setFlag(daemon, id, true);
   }
   await page.goto(`${daemon.baseURL}/#/residents/builtin%3Abug-fix-inspector`);
@@ -74,7 +74,7 @@ test("a reference name set on a resident's profile is checked as it is typed, su
   await expect(identity.getByLabel("Name", { exact: true })).toHaveValue("Release Captain");
   await expect(referenceNameOf(identity)).toHaveCount(0);
 
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice"]) await setFlag(daemon, id, true);
+  await setFlag(daemon, "voice", true);
   const field = referenceNameOf(identity);
   await expect(field).toBeVisible();
   await expect(field).toHaveAttribute("placeholder", "Said instead of Release Captain");
@@ -145,7 +145,7 @@ test("a reference name set on a resident's profile is checked as it is typed, su
 test("a warned reference name is saved as typed, and the roster lists it with its warning", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1500, height: 1100 });
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice"]) await setFlag(daemon, id, true);
+  await setFlag(daemon, "voice", true);
   const captain = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name: "Release Captain", description: "Cuts the weekly release" },
     persona: { personaId: PERSONA_ID },
@@ -183,7 +183,7 @@ test("a warned reference name is saved as typed, and the roster lists it with it
 });
 
 test("saving with voice off preserves the stored reference name after a hidden edit", async ({ dashboard: page, daemon }) => {
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice"]) await setFlag(daemon, id, true);
+  await setFlag(daemon, "voice", true);
   const captain = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name: "Release Captain", referenceName: "Marlowe" },
     persona: { personaId: PERSONA_ID },
@@ -326,7 +326,7 @@ test("Reports settings quotes a migrated muted resident reference name", async (
   const inbox = page.getByRole("dialog", { name: "Attention inbox" });
   await expectContentClearsBorder(inbox);
   const card = inbox.getByRole("article", { name: "Report: Reviewed" });
-  await card.getByRole("button", { name: "Reviewed", exact: true }).click();
+  // The only row is selected, and the pane opens a selected report on its own.
   await expect(card.getByRole("button", { name: "Reviewed", exact: true })).toHaveAttribute("aria-expanded", "true");
   await expect(card.locator(".agent-report-meta strong")).toHaveText('"Sage"');
   await expect(card.locator(".vh-foot")).toHaveText('Say "Sage", mark read or "Sage", mute reports.');

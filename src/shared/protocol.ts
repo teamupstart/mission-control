@@ -480,7 +480,7 @@ export const TRANSCRIPT_DEFAULT_TAIL_TURNS = 48;
 const PromptOriginSchema = z.enum(["human", "foreman", "workflow"]).default("human");
 
 /**
- * A Stuck row's fixed message (`inbox` flag): Nudge, Continue or Tell it to push. The text is
+ * A Stuck row's fixed message: Nudge, Continue or Tell it to push. The text is
  * the daemon's, chosen by kind, so a caller can never send other words under the
  * daemon-written turn prefix.
  */
@@ -491,6 +491,10 @@ export type InboxMessageInput = z.infer<typeof InboxMessageSchema>;
 
 /** A message the user sends into a session from the dashboard. */
 export const SendTextSchema = z.object({
+  /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
+  answerAloud: z.boolean().optional(),
+  /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
+  answerCommand: z.boolean().optional(),
   text: z.string().min(1),
   /** Whether to submit (press Enter) after typing. Default true. */
   submit: z.boolean().optional().default(true),
@@ -714,8 +718,8 @@ export const CreateReviewSchema = z
      */
     snoozable: z.boolean().optional(),
     /**
-     * The MCP child can return a receipt instead of long-polling (`async-input`, and for a plan
-     * form `filed-plan-decisions` too). The daemon decides how the ask waits and answers
+     * The MCP child can return a receipt instead of long-polling, for a question and for a plan
+     * form. The daemon decides how the ask waits and answers
      * `wait: "message"` or `wait: "call"`; a child from an older build never sends this and is
      * always told `call`.
      */
@@ -1207,7 +1211,7 @@ export const McpClearBlockerSchema = z.object({
   resolution: blockerLine(SESSION_BLOCKER_LIMITS.resolution).optional(),
 });
 
-// ---- agent reports (`inbox` flag) ----
+// ---- agent reports ----
 
 /**
  * What an agent sends with `post_report`. The MCP tool validates the same fields first, so the
@@ -3684,8 +3688,6 @@ export const WORKTREES_CONFIG_LIMITS = {
   maxClaimFingerprintPathBytes: 1024,
   defaultClaimTimeoutMinutes: 10,
   maxClaimTimeoutMinutes: 240,
-  maxClaimSeedPaths: 64,
-  maxClaimSeedExcludes: 64,
 } as const;
 
 const WorktreeSetupArgvSchema = z
@@ -3745,50 +3747,15 @@ const WorktreeClaimFingerprintPathSchema = z
   );
 
 /**
- * One seed path: a repository-relative glob matched level by level in a sibling slot, so each
- * segment is a literal name or a one-level pattern. `**` is refused, because matching it would
- * mean walking every installed dependency tree to find the paths to clone.
+ * A claim once carried `seed`, the paths a cold slot cloned copy-on-write from an idle sibling.
+ * Seeding was removed, so a stored or backed-up claim that still names one is read without it
+ * rather than refused by the strict schema below.
  */
-const WorktreeClaimSeedPathSchema = z
-  .string()
-  .min(1)
-  .max(WORKTREES_CONFIG_LIMITS.maxClaimFingerprintPathBytes)
-  .refine(
-    repositoryRelativeGlob,
-    "a seed path is a repository-relative glob, with no leading slash, empty, . or .. segment, or backslash",
-  )
-  .refine(
-    (glob) => glob.split("/").every((segment) => !segment.includes("**")),
-    "a seed path cannot use **; name each directory level, with * for one level",
-  )
-  // In any letter case: on a case-insensitive disk `.Git` is the worktree's own `.git`, and a
-  // seed must never replace a checkout's Git administrative pointer.
-  .refine(
-    (glob) => glob.split("/").every((segment) => segment.toLowerCase() !== ".git"),
-    "a seed path cannot name .git",
-  );
-
-/** A path removed from a seed's clone before it is placed. `**` is allowed here. */
-const WorktreeClaimSeedExcludeSchema = z
-  .string()
-  .min(1)
-  .max(WORKTREES_CONFIG_LIMITS.maxClaimFingerprintPathBytes)
-  .refine(
-    repositoryRelativeGlob,
-    "a seed exclusion is a repository-relative glob, with no leading slash, empty, . or .. segment, or backslash",
-  );
-
-/**
- * Which ignored dependency trees a cold slot clones copy-on-write from an idle sibling before
- * its steps run, and what to leave out of the clone.
- */
-const WorktreeClaimSeedSchema = z
-  .object({
-    paths: z.array(WorktreeClaimSeedPathSchema).min(1).max(WORKTREES_CONFIG_LIMITS.maxClaimSeedPaths),
-    exclude: z.array(WorktreeClaimSeedExcludeSchema).max(WORKTREES_CONFIG_LIMITS.maxClaimSeedExcludes).default([]),
-  })
-  .strict();
-export type WorktreeClaimSeed = z.infer<typeof WorktreeClaimSeedSchema>;
+function dropRetiredClaimSeed(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !("seed" in raw)) return raw;
+  const { seed: _retired, ...rest } = raw as Record<string, unknown>;
+  return rest;
+}
 
 const WorktreeClaimStepSchema = z
   .object({
@@ -3808,7 +3775,7 @@ const WorktreeClaimStepSchema = z
  * setup, and before the final proof. Stored beside `setupArgv`, so settings backups capture it
  * with the rest of the repository override.
  */
-export const WorktreeClaimSchema = z
+export const WorktreeClaimSchema = z.preprocess(dropRetiredClaimSeed, z
   .object({
     steps: z.array(WorktreeClaimStepSchema).min(1).max(WORKTREES_CONFIG_LIMITS.maxClaimSteps),
     /** Covers the whole claim, every step together. */
@@ -3823,13 +3790,8 @@ export const WorktreeClaimSchema = z
       .array(WorktreeClaimFingerprintPathSchema)
       .max(WORKTREES_CONFIG_LIMITS.maxClaimFingerprintPaths)
       .default([]),
-    /**
-     * Seeding. Not a fingerprint input: what a seed copies changes how a cold slot gets its
-     * dependencies, never which dependencies a commit needs.
-     */
-    seed: WorktreeClaimSeedSchema.optional(),
   })
-  .strict();
+  .strict());
 export type WorktreeClaim = z.infer<typeof WorktreeClaimSchema>;
 
 const WorktreeRepositoryConfigSchema = z
@@ -4688,6 +4650,12 @@ export const UI_CONFIG_DEFAULTS = {
   lineDensity: "condensed",
   /** The Line is drawn. `true` is Display > Top bar > The Line > Disabled. */
   lineHidden: false,
+  /**
+   * Headless mode's band above the Claude Code prompt shows `Mission Control  3 running · 4/20 slots`
+   * while nothing needs the person. `true` hides that idle row for someone who already puts the count
+   * in their own statusline (`mctl status --line`). The Needs you row is never hidden by it.
+   */
+  idleBandHidden: false,
   /** Today's look. A skin is opt-in; nothing an install already shows changes on upgrade. */
   skin: DEFAULT_SKIN,
   taskKindHeader: "badge",
@@ -4699,9 +4667,8 @@ export const UI_CONFIG_DEFAULTS = {
   residentCardNameStyles: [] as readonly ResidentCardNameStyle[],
   keybindings: {},
   /**
-   * `notify` and `reportsInInbox` are the `inbox` flag's "What notifies you" switches. Every one
-   * defaults on, which is exactly what each kind of item did before the switches existed, and
-   * none is read while the flag is off.
+   * `notify` and `reportsInInbox` are the "What notifies you" switches. Every one defaults on,
+   * which is exactly what each kind of item did before the switches existed.
    */
   alerts: {
     notifications: false,
@@ -4851,6 +4818,8 @@ export const UiConfigSchema = z.object({
    * on again.
    */
   lineHidden: z.boolean().default(UI_CONFIG_DEFAULTS.lineHidden),
+  /** Hides headless mode's idle band row; see `UI_CONFIG_DEFAULTS.idleBandHidden`. */
+  idleBandHidden: z.boolean().default(UI_CONFIG_DEFAULTS.idleBandHidden),
   /**
    * The skin. `.catch` rather than `.default`, so an id written by a build that shipped a skin
    * this one does not (a downgrade) reads as Default instead of failing the whole `ui` record.
@@ -4897,7 +4866,7 @@ export const UiConfigSchema = z.object({
       notifications: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.notifications),
       sound: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.sound),
       /**
-       * Which kinds of item raise a notification (`inbox` flag). A switch only stops the
+       * Which kinds of item raise a notification. A switch only stops the
        * notification; the item is still in the inbox. A record stored before these keys existed
        * parses to every switch on, which is what it already did, so no migration is owed.
        */
@@ -6260,6 +6229,10 @@ export const CONVERSATION_TEXT_MAX_LENGTH = 100_000;
  * multi-line intent or a bulleted gap list at all.
  */
 export const InjectPromptSchema = z.object({
+  /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
+  answerAloud: z.boolean().optional(),
+  /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
+  answerCommand: z.boolean().optional(),
   codeRabbit: z.object({ prKey: z.string().min(1).max(512), observationId: z.string().guid() }).optional(),
   /**
    * A Stacked pull requests prompt or broken-stack action, by identity only (see

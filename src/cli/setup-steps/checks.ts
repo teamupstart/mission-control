@@ -8,6 +8,7 @@ import allowedCalls from "../../mod/allowed-calls.json" with { type: "json" };
 import { findClaude, type ClaudeCli } from "../claude-cli.ts";
 import { readModVersion } from "../../server/mod-stage.ts";
 import type { SetupDeps } from "./context.ts";
+import { checkForemanLaunchAgent, checkModsCanLoad } from "./mods-checks.ts";
 import type { DoctorCheck } from "./types.ts";
 
 /**
@@ -49,6 +50,8 @@ export interface InstalledMod {
   scope: string;
   enabled: boolean;
   errors: string[];
+  /** Where Claude Code unpacked the plugin, when the listing says. */
+  installPath: string | null;
 }
 
 /** The mod as `claude plugin list --json` shows it, `null` when absent, or an error string. */
@@ -70,7 +73,7 @@ export async function readInstalledMod(claude: ClaudeCli, deps: SetupDeps): Prom
   let first: InstalledMod | null = null;
   for (const row of rows) {
     if (typeof row !== "object" || row === null) continue;
-    const entry = row as { id?: unknown; name?: unknown; version?: unknown; scope?: unknown; enabled?: unknown; errors?: unknown };
+    const entry = row as { id?: unknown; name?: unknown; version?: unknown; scope?: unknown; enabled?: unknown; errors?: unknown; installPath?: unknown };
     if ((entry.id ?? entry.name) !== MOD_PLUGIN_ID) continue;
     // Readiness is never inferred from a missing field: an entry without its scope or enabled state
     // says nothing about either, so it is reported rather than treated as installed.
@@ -80,7 +83,7 @@ export async function readInstalledMod(claude: ClaudeCli, deps: SetupDeps): Prom
     if (entry.errors !== undefined && (!Array.isArray(entry.errors) || !entry.errors.every((error: unknown) => typeof error === "string"))) {
       return { error: "`claude plugin list --json` lists " + MOD_PLUGIN_ID + " with invalid load errors" };
     }
-    const mod = { version: entry.version, scope: entry.scope, enabled: entry.enabled, errors: (entry.errors ?? []) as string[] };
+    const mod = { version: entry.version, scope: entry.scope, enabled: entry.enabled, errors: (entry.errors ?? []) as string[], installPath: typeof entry.installPath === "string" && entry.installPath ? entry.installPath : null };
     if (mod.scope === "user") return { mod };
     first ??= mod;
   }
@@ -183,9 +186,9 @@ export function checkFlag(health: unknown): DoctorCheck {
 }
 
 /** `mod-enabled` and `mod-current`, from one listing and the staged `plugin.json`. */
-export async function checkInstalled(claude: ClaudeCli, deps: SetupDeps): Promise<DoctorCheck[]> {
+export async function checkInstalled(claude: ClaudeCli, deps: SetupDeps, listing?: Promise<Awaited<ReturnType<typeof readInstalledMod>>>): Promise<DoctorCheck[]> {
   // Inside `mctl setup` the mod step has just read this listing after installing; reuse it.
-  const listed = deps.runCache?.installed ?? (await readInstalledMod(claude, deps));
+  const listed = (await listing) ?? deps.runCache?.installed ?? (await readInstalledMod(claude, deps));
   // Replacing an installed build is uninstall then install (a plain install does not replace it), so
   // the by-hand fix for a stale mod starts with the uninstall that `mctl setup` itself runs.
   const bin = claudeCommand(claude);
@@ -285,12 +288,21 @@ export async function checkModCallsAt(claude: ClaudeCli | null, deps: SetupDeps,
 export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
   const { check, claude } = await checkClaude(deps);
   const health = await fetchHealth(deps);
-  const checks: DoctorCheck[] = [check, checkDaemon(health, deps), checkFlag(health.body)];
-  if (claude) checks.push(...(await checkInstalled(claude, deps)));
+  // mods-can-load and mod-enabled need the same installed-mod listing, so it is read once per run.
+  // Inside `mctl setup` the mod step's own reading is already in runCache and is used instead.
+  // A listing that cannot run (the spawn fails or times out) is an error answer both checks report, never a thrown read.
+  const listing = claude
+    ? deps.runCache?.installed
+      ? Promise.resolve(deps.runCache.installed)
+      : readInstalledMod(claude, deps).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
+    : null;
+  const checks: DoctorCheck[] = [check, checkDaemon(health, deps), checkFlag(health.body), ...(await checkModsCanLoad(claude, deps, listing))];
+  if (claude) checks.push(...(await checkInstalled(claude, deps, listing!)));
   else {
     checks.push({ name: "mod-enabled", status: "fail", message: "cannot be checked without claude", fix: "Fix the claude check first." });
     checks.push({ name: "mod-current", status: "fail", message: "cannot be checked without claude", fix: "Fix the claude check first." });
   }
   checks.push(await checkModCalls(claude, deps));
+  checks.push(checkForemanLaunchAgent(deps));
   return checks;
 }

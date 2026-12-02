@@ -144,7 +144,7 @@ function world(t: TestContext, options: WorldOptions = {}) {
     },
     // The slice of the allocator `TaskManager` reads: construction subscribes to claim changes,
     // and the safety check asks whether the recorded lease is still the slot's active one.
-    { lookupLease: () => ({ state: "active" }), onClaimChange: () => () => {}, stopTaskClaims: () => {} } as never,
+    { store: { slots: () => [] }, lookupLease: () => ({ state: "active" }), onClaimChange: () => () => {}, stopTaskClaims: () => {} } as never,
   );
   registry.applyDiscovery([]);
   registry.upsertTask(mkTask({
@@ -461,7 +461,7 @@ function nudgeWorld(enabled: boolean) {
         return () => listeners.splice(0);
       },
     },
-    { nudge: (ids: Iterable<string>) => { nudged.push([...ids]); } },
+    { nudge: (ids, quarantineScope) => { if (quarantineScope === undefined) nudged.push([...ids]); } },
     () => enabled,
   );
   const emit = (event: unknown) => listeners.forEach((listener) => listener(event));
@@ -495,8 +495,7 @@ test("a departing session nudges every finished task that holds only pool slots"
   assert.deepEqual(w.nudged, [["nudge-native"]]);
 });
 
-test("the quarantine preview schedules task updates without rescheduling its own summary", t => {
-  setFlag(t, "terminal-task-quarantine-cleanup", true);
+test("quarantine cleanup schedules task updates without rescheduling its own summary", t => {
   const registry = new Registry();
   const scopes: Array<string | null | undefined> = [];
   t.after(subscribeNativeLeaseReturns(registry, { nudge: (_, scope) => scopes.push(scope) }, () => false));
@@ -511,7 +510,7 @@ test("the quarantine preview schedules task updates without rescheduling its own
   assert.deepEqual(scopes, [task.id, task.id]);
 });
 
-test("with the flag off the subscription is silent", () => {
+test("with native auto-return off the subscription skips targeted returns", () => {
   const w = nudgeWorld(false);
   w.emit({ type: "task_upsert", task: w.native });
   w.emit({ type: "session_remove", id: "gone" });

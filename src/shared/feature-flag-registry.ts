@@ -410,15 +410,7 @@ export const FEATURE_FLAGS = [
     sessionSetting: "Controls whether unattended return can reset a pool slot that still holds local work once its task has finished.",
     keywords: ["worktrees", "pool", "slots", "lease", "return", "cleanup", "retention", "disk space"],
   },
-  {
-    id: "terminal-task-quarantine-cleanup",
-    label: "Destroy quarantined terminal task slots",
-    description: "Remove quarantined pool slots after a completed or explicitly killed task leaves. Local work in the slot is discarded.",
-    stage: "preview",
-    sessionSetting: "Controls unattended destruction of quarantined native task checkouts.",
-    keywords: ["worktrees", "pool", "slots", "quarantine", "cleanup"],
-  },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 
 /** Append-only. Never reuse an id: an old stored choice could gate an unrelated feature. */
-export const RETIRED_FEATURE_FLAG_IDS = ["codex-resident-native-mcp", "local-inspector", "headless-pane-extras"] as const;
+export const RETIRED_FEATURE_FLAG_IDS = ["codex-resident-native-mcp", "local-inspector", "headless-pane-extras", "terminal-task-quarantine-cleanup"] as const;

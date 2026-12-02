@@ -808,10 +808,6 @@ for (const scenario of [
     const { Registry } = await import("../src/server/registry.ts");
     const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
     const { mkTask } = await import("./helpers/session-fixture.ts");
-    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-    const flag = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "terminal-task-quarantine-cleanup", enabled });
-    assert.equal(flag(true).ok, true);
-    t.after(() => { flag(false); });
     const registry = new Registry();
     const repository = repo("terminal-quarantine-");
     const id = `terminal-${scenario}`;
@@ -1076,17 +1072,13 @@ for (const scenario of [
 for (const blocker of [
   "different lease id", "new lease generation at prune", "conflicting durable owner", "different pool root", "missing registration", "replacement registration at prune",
   "tracked session at prune", "claimed retention at prune", "workflow resumed at prune",
-  "known occupant", "unknown occupancy at the final check", "disabled preview", "preview disabled during final occupancy", "failed task handoff",
+  "known occupant", "unknown occupancy at the final check", "report-only during final occupancy", "failed task handoff",
 ] as const) {
   test(`terminal task quarantine holds on ${blocker}`, async (t) => {
     const { Registry } = await import("../src/server/registry.ts");
     const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
     const { mkTask } = await import("./helpers/session-fixture.ts");
-    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
     const { getTask, upsertTask } = await import("../src/server/db.ts");
-    const flag = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "terminal-task-quarantine-cleanup", enabled });
-    assert.equal(flag(true).ok, true);
-    t.after(() => { flag(false); });
     const registry = new Registry();
     const repository = repo("terminal-quarantine-blocker-");
     const git = new NativeWorktreeGit();
@@ -1118,7 +1110,14 @@ for (const blocker of [
           claimTaskWorktreeCleanup({ taskId: id, generation: taskResourceGeneration(task), fingerprint: "quiet",
             token: "concurrent-cleanup", now: Date.now(), early: true });
         }
-        if (blocker === "preview disabled during final occupancy") assert.equal(flag(false).ok, true);
+        if (blocker === "report-only during final occupancy") {
+          const previous = process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+          process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
+          t.after(() => {
+            if (previous === undefined) delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+            else process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = previous;
+          });
+        }
         if (blocker === "unknown occupancy at the final check") {
           return new Map(paths.map((path) => [path, { status: "unknown" as const, reason: "final process read failed" }]));
         }
@@ -1160,7 +1159,6 @@ for (const blocker of [
       assert.equal(observation.row?.cleanupState, "observing");
     }
     if (blocker === "workflow resumed at prune") seedCheckoutWorkflow(id, lease.path, "completed");
-    if (blocker === "disabled preview") assert.equal(flag(false).ok, true);
     const removal = t.mock.method(manager, "removeTerminalTaskSlot");
     checking = true;
     await tasks.destroyTerminalQuarantines();
@@ -1183,7 +1181,7 @@ for (const blocker of [
       return;
     }
     assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "uncommitted");
-    if (blocker === "preview disabled during final occupancy" || blocker === "known occupant") assert.equal(reads, 2);
+    if (blocker === "report-only during final occupancy" || blocker === "known occupant") assert.equal(reads, 2);
     if (blocker === "unknown occupancy at the final check") {
       assert.equal(reads, 2);
       assert.deepEqual(await removal.mock.calls[0]?.result, { outcome: "refused", reason: "final process read failed" });
@@ -1223,15 +1221,11 @@ for (const blocker of [
   });
 }
 
-async function quarantinedTaskLease(t: TestContext, id: string, status: "failed" | "done" | "running",
+async function quarantinedTaskLease(id: string, status: "failed" | "done" | "running",
   completedAt: number | null, deps: Partial<WorktreeManagerDeps> = {}, dispatchedAt: number | null = 2) {
   const { Registry } = await import("../src/server/registry.ts");
   const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
   const { mkTask } = await import("./helpers/session-fixture.ts");
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const flag = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "terminal-task-quarantine-cleanup", enabled });
-  assert.equal(flag(true).ok, true);
-  t.after(() => { flag(false); });
   const registry = new Registry();
   const { manager } = harness(1, deps);
   const tasks = new TaskManager(registry, undefined, undefined, undefined, undefined, {
@@ -1312,7 +1306,7 @@ async function pendingTerminalKill(t: TestContext, fixture: Awaited<ReturnType<t
 
 for (const replacement of [false, true]) {
   test(`terminal task quarantine: ${replacement ? "a replacement invalidates" : "routine terminal discovery preserves"} a pending Kill`, async t => {
-    const f = await pendingTerminalKill(t, await quarantinedTaskLease(t, "observed-" + replacement, "running", null));
+    const f = await pendingTerminalKill(t, await quarantinedTaskLease("observed-" + replacement, "running", null));
     f.observe("updated pane title", replacement ? 2 : 1);
     await f.accept();
     f.evict();
@@ -1325,7 +1319,7 @@ for (const replacement of [false, true]) {
 for (const rediscovered of [false, true]) {
   test(`terminal task quarantine: forced retirement waits for ${rediscovered ? "a rediscovered runtime to invalidate Kill" : "confirmed runtime departure"}`, async t => {
     const { openTaskSessionClosure } = await import("../src/server/db.ts");
-    const f = await pendingTerminalKill(t, await quarantinedTaskLease(t, "retired-" + rediscovered, "running", null));
+    const f = await pendingTerminalKill(t, await quarantinedTaskLease("retired-" + rediscovered, "running", null));
     await f.accept();
     openTaskSessionClosure(f.task.id, f.sessionId, Date.now(), Date.now() + 240_000);
     assert.ok(f.registry.retireConcludedMissionSession(f.task.id, f.sessionId));
@@ -1342,8 +1336,8 @@ for (const rediscovered of [false, true]) {
   });
 }
 
-test("terminal task quarantine removes a clean checkout with an initialized submodule", async t => {
-  const f = await quarantinedTaskLease(t, "initialized-submodule", "done", Date.now());
+test("terminal task quarantine removes a clean checkout with an initialized submodule", async () => {
+  const f = await quarantinedTaskLease("initialized-submodule", "done", Date.now());
   const sub = repo("submodule-source-");
   rmSync(join(f.lease.path, "local.txt"));
   gitIn(f.lease.path, "-c", "protocol.file.allow=always", "submodule", "add", sub.clone, "dep");
@@ -1355,8 +1349,8 @@ test("terminal task quarantine removes a clean checkout with an initialized subm
   assert.equal(existsSync(f.lease.path), false);
 });
 
-test("terminal task quarantine frees an eligible slot after its remote is removed", async t => {
-  const f = await quarantinedTaskLease(t, "missing-remote", "done", Date.now());
+test("terminal task quarantine frees an eligible slot after its remote is removed", async () => {
+  const f = await quarantinedTaskLease("missing-remote", "done", Date.now());
   gitIn(f.task.repoRoot, "remote", "remove", "origin");
   await f.tasks.destroyTerminalQuarantines();
   assert.equal(f.manager.store.slot(f.lease.slotId), null);
@@ -1366,7 +1360,7 @@ test("terminal task quarantine frees an eligible slot after its remote is remove
 for (const race of ["redispatch", "eviction"] as const) {
   test(`terminal task quarantine: ${race} while Kill is awaiting acknowledgement`, async (t) => {
     const { registry, manager, tasks, lease, task, request, original, accept, evict } =
-      await pendingTerminalKill(t, await quarantinedTaskLease(t, `pending-kill-${race}`, "running", null));
+      await pendingTerminalKill(t, await quarantinedTaskLease(`pending-kill-${race}`, "running", null));
     const newer = { ...original, dispatchedAt: 3 };
     if (race === "redispatch") registry.upsertTask(newer);
     else {
@@ -1402,7 +1396,7 @@ for (const race of ["redispatch", "eviction"] as const) {
 
 for (const timing of ["before acknowledgement", "after acknowledgement"] as const) {
   test(`terminal task quarantine: verified Kill follows an exact release ${timing}`, async (t) => {
-    const fixture = await quarantinedTaskLease(t, `release-${timing}`, "running", null);
+    const fixture = await quarantinedTaskLease(`release-${timing}`, "running", null);
     const { manager, tasks, lease, task, request, release, accept, evict } = await pendingTerminalKill(t, fixture);
     if (timing === "after acknowledgement") await accept();
     const released = await release();
@@ -1423,7 +1417,7 @@ for (const timing of ["before acknowledgement", "after acknowledgement"] as cons
 
 test("terminal task quarantine: acknowledged Kill cannot transfer to a later release with an identical task generation", async t => {
   const { registry, manager, tasks, lease, task, original, request, release, accept, evict } =
-    await pendingTerminalKill(t, await quarantinedTaskLease(t, "replacement-during-stop", "running", null), true);
+    await pendingTerminalKill(t, await quarantinedTaskLease("replacement-during-stop", "running", null), true);
   await accept();
   const replacement = acquired(await manager.acquire({ ...request, owner: lease.owner }));
   assert.equal(replacement.slotId, lease.slotId);
@@ -1441,7 +1435,7 @@ test("terminal task quarantine: acknowledged Kill cannot transfer to a later rel
 });
 
 test("terminal task quarantine: verified Kill frees the unchanged sibling and preserves the re-granted checkout", async t => {
-  const fixture = await quarantinedTaskLease(t, "sibling-at-kill", "running", null);
+  const fixture = await quarantinedTaskLease("sibling-at-kill", "running", null);
   const { manager, tasks, task, lease } = fixture;
   const secondary = repo("sibling-secondary-");
   const request = { repositoryPath: secondary.clone, baseSha: secondary.sha };
@@ -1468,9 +1462,9 @@ test("terminal task quarantine: verified Kill frees the unchanged sibling and pr
   assert.equal(readFileSync(join(next.path, "keep.txt"), "utf8"), "new owner's work");
 });
 
-test("terminal task quarantine: receipt recovery cannot infer uncaptured leases from a task resource hash", async t => {
+test("terminal task quarantine: receipt recovery cannot infer uncaptured leases from a task resource hash", async () => {
   const { TaskKillReceipts } = await import("../src/server/task-kill-receipts.ts");
-  const { registry, manager, lease, task } = await quarantinedTaskLease(t, "uncaptured-lease", "running", null);
+  const { registry, manager, lease, task } = await quarantinedTaskLease("uncaptured-lease", "running", null);
   const sessionId = "uncaptured-session";
   const running = { ...task, sessionId };
   registry.upsertTask(running);
@@ -1485,7 +1479,7 @@ test("terminal task quarantine: receipt recovery cannot infer uncaptured leases 
 });
 
 test("terminal task quarantine: receipt deletion failure still invalidates restored ownership", async t => {
-  const f = await pendingTerminalKill(t, await quarantinedTaskLease(t, "cannot-delete-receipt", "running", null));
+  const f = await pendingTerminalKill(t, await quarantinedTaskLease("cannot-delete-receipt", "running", null));
   await f.accept();
   db.exec(`CREATE TEMP TRIGGER refuse_receipt_delete BEFORE DELETE ON task_kill_receipts
     BEGIN SELECT RAISE(ABORT, 'receipt delete failed'); END`);
@@ -1506,7 +1500,7 @@ for (const stage of ["lease lookup", "receipt write", "proof promotion"] as cons
     const { setTelemetryConfig } = await import("../src/server/telemetry/config.ts");
     assert.ok(setTelemetryConfig({ enabled: true }).ok);
     t.after(() => { setTelemetryConfig({ enabled: false }); });
-    const fixture = await quarantinedTaskLease(t, `kill-error-${stage}`, "running", null);
+    const fixture = await quarantinedTaskLease(`kill-error-${stage}`, "running", null);
     const diagnostic = t.mock.method(console, "warn", () => {});
     if (stage === "lease lookup") {
       // SQLite refuses the receipt's pool lookup until the runtime has received Kill.
@@ -1546,7 +1540,7 @@ for (const stage of ["lease lookup", "receipt write", "proof promotion"] as cons
 }
 
 for (const arrival of ["tracked session", "process"] as const) {
-  test(`terminal task quarantine preserves the checkout when a ${arrival} arrives during clean removal preflight`, async (t) => {
+  test(`terminal task quarantine preserves the checkout when a ${arrival} arrives during clean removal preflight`, async () => {
     const statusStarted = deferred();
     const resumeStatus = deferred();
     let occupied = false;
@@ -1565,7 +1559,7 @@ for (const arrival of ["tracked session", "process"] as const) {
         return start && (onSpawn => { removeCommands++; return start(onSpawn); });
       },
     });
-    const { registry, manager, tasks, lease, task } = await quarantinedTaskLease(t, `clean-${arrival}`, "done", Date.now(), {
+    const { registry, manager, tasks, lease, task } = await quarantinedTaskLease(`clean-${arrival}`, "done", Date.now(), {
       git, occupancy: async paths => new Map(paths.map(cwd => [cwd, { status: "known", occupants: occupied ?
         [{ pid: 42, ppid: 1, startRaw: "fixture", startMs: 1, command: "editor", cwd, knownOwner: null }] : [] }])),
     });
@@ -1590,7 +1584,7 @@ for (const arrival of ["tracked session", "process"] as const) {
   });
 }
 
-test("terminal task quarantine rechecks ownership after the injected executor prepares Git removal", async t => {
+test("terminal task quarantine rechecks ownership after the injected executor prepares Git removal", async () => {
   const preparing = deferred();
   const resume = deferred();
   let started = false;
@@ -1606,7 +1600,7 @@ test("terminal task quarantine rechecks ownership after the injected executor pr
       return onSpawn => { started = true; return start(onSpawn); };
     },
   });
-  const { tasks, manager, registry, lease, task } = await quarantinedTaskLease(t, "executor-prepare", "done", Date.now(), { git });
+  const { tasks, manager, registry, lease, task } = await quarantinedTaskLease("executor-prepare", "done", Date.now(), { git });
   const pending = tasks.destroyTerminalQuarantines();
   try {
     await Promise.race([preparing.promise, pending.then(() => assert.fail("removal skipped preparation"))]);
@@ -1623,7 +1617,7 @@ test("terminal task quarantine rechecks ownership after the injected executor pr
 });
 
 for (const scratch of [false, true]) {
-  test(`terminal task quarantine removes a ${scratch ? "scratch-only" : "clean"} checkout in one Git command after preflight`, async t => {
+  test(`terminal task quarantine removes a ${scratch ? "scratch-only" : "clean"} checkout in one Git command after preflight`, async () => {
     const mutations: string[][] = [];
     const git = new NativeWorktreeGit({
       run: (bin, args, options) => {
@@ -1635,7 +1629,7 @@ for (const scratch of [false, true]) {
         return start && (onSpawn => { mutations.push(args); return start(onSpawn); });
       },
     });
-    const { manager, tasks, lease } = await quarantinedTaskLease(t, `prepared-${scratch}`, "done", Date.now(), { git });
+    const { manager, tasks, lease } = await quarantinedTaskLease(`prepared-${scratch}`, "done", Date.now(), { git });
     rmSync(join(lease.path, "local.txt"));
     if (scratch) {
       mkdirSync(join(lease.path, ".pipeline"));
@@ -1651,8 +1645,8 @@ for (const scratch of [false, true]) {
   });
 }
 
-test("terminal task quarantine holds a replacement registered before the first scan of a legacy lease", async (t) => {
-  const { manager, tasks, lease, task, request } = await quarantinedTaskLease(t, "legacy-registration", "done", Date.now());
+test("terminal task quarantine holds a replacement registered before the first scan of a legacy lease", async () => {
+  const { manager, tasks, lease, task, request } = await quarantinedTaskLease("legacy-registration", "done", Date.now());
   db.prepare("UPDATE worktree_slots SET terminal_registration = NULL WHERE id = ?").run(lease.slotId);
   gitIn(task.repoRoot, "worktree", "remove", "--force", lease.path);
   gitIn(task.repoRoot, "worktree", "add", "--detach", lease.path, request.baseSha);
@@ -1669,8 +1663,8 @@ test("terminal task quarantine holds a replacement registered before the first s
   assert.equal(readFileSync(join(lease.path, "replacement.txt"), "utf8"), "replacement local work");
 });
 
-test("terminal task quarantine waits for a done task's completion timestamp", async (t) => {
-  const { registry, manager, tasks, lease, task } = await quarantinedTaskLease(t, "missing-timestamp", "done", null);
+test("terminal task quarantine waits for a done task's completion timestamp", async () => {
+  const { registry, manager, tasks, lease, task } = await quarantinedTaskLease("missing-timestamp", "done", null);
   await tasks.destroyTerminalQuarantines();
   const held = manager.store.slot(lease.slotId);
   assert.equal(held?.state, "quarantined");
@@ -1688,7 +1682,7 @@ test("terminal task quarantine waits for a done task's completion timestamp", as
   assert.equal(existsSync(lease.path), false);
 });
 
-test("terminal task quarantine records the operator recovery when Git unregisters a surviving checkout", async t => {
+test("terminal task quarantine records the operator recovery when Git unregisters a surviving checkout", async () => {
   const git = new NativeWorktreeGit({ run, prepare: async (...args) => {
     const start = await prepareRun(...args);
     return start && (() => {
@@ -1698,7 +1692,7 @@ test("terminal task quarantine records the operator recovery when Git unregister
       return Promise.resolve({ code: 1, stderr: "directory remained", stdout: "", outcomeUnknown: false, overflowed: false });
     });
   } });
-  const f = await quarantinedTaskLease(t, "partial-git-removal", "done", Date.now(), { git });
+  const f = await quarantinedTaskLease("partial-git-removal", "done", Date.now(), { git });
   await f.tasks.destroyTerminalQuarantines();
   assert.equal(f.tasks.getDurable(f.task.id)?.worktreeLeaseId, null);
   assert.equal(f.manager.store.slot(f.lease.slotId)?.state, "pruning");
@@ -1710,8 +1704,8 @@ test("terminal task quarantine records the operator recovery when Git unregister
   assert.equal(readFileSync(join(f.lease.path, "local.txt"), "utf8"), "uncommitted");
 });
 
-test("terminal task quarantine preserves a sibling deadline until its own files change", async t => {
-  const f = await quarantinedTaskLease(t, "sibling-deadline", "done", Date.now());
+test("terminal task quarantine preserves a sibling deadline until its own files change", async () => {
+  const f = await quarantinedTaskLease("sibling-deadline", "done", Date.now());
   const other = repo("retained-sibling-");
   const lease = acquired(await f.manager.acquire({ repositoryPath: other.clone, baseSha: other.sha,
     owner: { kind: "task", key: f.task.id + ":1" } }));
@@ -1740,7 +1734,7 @@ test("terminal task quarantine preserves a sibling deadline until its own files 
   assert.ok(edited.row!.cleanupDueAt > unchanged.row!.cleanupDueAt);
 });
 
-test("terminal task quarantine recovers capacity after Git removal fails following the committed handoff", async (t) => {
+test("terminal task quarantine recovers capacity after Git removal fails following the committed handoff", async () => {
   let failRemove = true;
   let failures = 0;
   const git = new NativeWorktreeGit({ run, prepare: async (...args) => {
@@ -1751,7 +1745,7 @@ test("terminal task quarantine recovers capacity after Git removal fails followi
       return Promise.resolve({ code: 1, stderr: "fixture Git removal failure", stdout: "", outcomeUnknown: false, overflowed: false });
     });
   } });
-  const { registry, manager, tasks, lease, task, request } = await quarantinedTaskLease(t, "prune-retry", "done", Date.now(), { git });
+  const { registry, manager, tasks, lease, task, request } = await quarantinedTaskLease("prune-retry", "done", Date.now(), { git });
   await tasks.destroyTerminalQuarantines();
   assert.equal(failures, 1);
   const pending = manager.store.slot(lease.slotId);
@@ -1778,9 +1772,9 @@ test("terminal task quarantine recovers capacity after Git removal fails followi
 });
 
 for (const claim of ["redispatch before release", "missing dispatch at claim"] as const) {
-  test(`terminal task quarantine: ${claim} cannot authorize the released lease`, async t => {
+  test(`terminal task quarantine: ${claim} cannot authorize the released lease`, async () => {
     const { releasedTaskResources } = await import("../src/server/dispatcher.ts");
-    const { manager, registry, tasks, lease, task } = await quarantinedTaskLease(t, claim, "running", null,
+    const { manager, registry, tasks, lease, task } = await quarantinedTaskLease(claim, "running", null,
       {}, claim === "missing dispatch at claim" ? null : 2);
     const newer = { ...task, dispatchedAt: 3 };
     registry.upsertTask(newer);
@@ -1800,9 +1794,9 @@ for (const claim of ["redispatch before release", "missing dispatch at claim"] a
   });
 }
 
-test("terminal task quarantine holds a failed task's exact lease when Kill proof belongs to an earlier dispatch", async (t) => {
+test("terminal task quarantine holds a failed task's exact lease when Kill proof belongs to an earlier dispatch", async () => {
   const id = "stale-kill";
-  const { manager, tasks, lease, task } = await quarantinedTaskLease(t, id, "failed", Date.now());
+  const { manager, tasks, lease, task } = await quarantinedTaskLease(id, "failed", Date.now());
   const setProof = db.prepare("UPDATE worktree_slots SET killed_task_attempt = ? WHERE id = ?");
   const staleProof = JSON.stringify([id, 1, lease.leaseId]);
   setProof.run(staleProof, lease.slotId);
@@ -1828,12 +1822,8 @@ test("terminal task quarantine: released checkout is removed by the worktrees_ch
   const { Registry } = await import("../src/server/registry.ts");
   const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
   const { mkTask } = await import("./helpers/session-fixture.ts");
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { TaskWorktreeRetentionObserver, subscribeNativeLeaseReturns, defaultRetentionObserverDeps,
     RETENTION_NUDGE_DELAY_MS } = await import("../src/server/task-worktree-retention.ts");
-  const flag = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "terminal-task-quarantine-cleanup", enabled });
-  assert.equal(flag(true).ok, true);
-  t.after(() => { flag(false); });
   const registry = new Registry();
   const { manager } = harness(1, { publishChanged: () => registry.emitWorktreesChanged() });
   const tasks = new TaskManager(registry, undefined, undefined, undefined, undefined, {
@@ -1877,16 +1867,12 @@ test("terminal task quarantine: released checkout is removed by the worktrees_ch
   assert.equal(existsSync(lease.path), false);
 });
 
-test("terminal task quarantine removes an exact released secondary slot and preserves the primary checkout", async (t) => {
+test("terminal task quarantine removes an exact released secondary slot and preserves the primary checkout", async () => {
   const { Registry } = await import("../src/server/registry.ts");
   const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
   const { mkTask } = await import("./helpers/session-fixture.ts");
   const { releasedTaskResources } = await import("../src/server/dispatcher.ts");
   const { getTask } = await import("../src/server/db.ts");
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const flag = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "terminal-task-quarantine-cleanup", enabled });
-  assert.equal(flag(true).ok, true);
-  t.after(() => { flag(false); });
   const registry = new Registry();
   const { manager } = harness(1);
   const tasks = new TaskManager(registry, undefined, undefined, undefined, undefined, {
@@ -1926,15 +1912,11 @@ test("terminal task quarantine removes an exact released secondary slot and pres
   assert.equal(durable.extraRepos[0]?.worktreeLeaseId, null);
 });
 
-test("terminal task quarantine removes the exact released dispatch after an orphaned checkout regains registration", async (t) => {
+test("terminal task quarantine removes the exact released dispatch after an orphaned checkout regains registration", async () => {
   const { Registry } = await import("../src/server/registry.ts");
   const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
   const { mkTask } = await import("./helpers/session-fixture.ts");
   const { releasedTaskResources } = await import("../src/server/dispatcher.ts");
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const flag = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "terminal-task-quarantine-cleanup", enabled });
-  assert.equal(flag(true).ok, true);
-  t.after(() => { flag(false); });
   const registry = new Registry();
   const { manager } = harness(1);
   const tasks = new TaskManager(registry, undefined, undefined, undefined, undefined, {

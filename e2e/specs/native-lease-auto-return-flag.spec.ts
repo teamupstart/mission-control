@@ -51,19 +51,3 @@ test("the pool-slot auto-return row toggles live and the retention diagnostics f
   await expect(toggle(page)).toBeVisible();
   await expect(page.getByRole("button", { name: /^Seven-day worktree cleanup:/ })).toHaveCount(0);
 });
-
-test("quarantined terminal task cleanup is a separate preview with a local-work warning", async ({ dashboard: page, daemon }) => {
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await page.getByRole("textbox", { name: "Filter feature flags" }).fill("quarantine");
-  const toggle = page.getByRole("button", { name: /^Destroy quarantined terminal task slots:/ });
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  await expect(page.getByText("Remove quarantined pool slots after a completed or explicitly killed task leaves. Local work in the slot is discarded.", { exact: true })).toBeVisible();
-  await toggle.click();
-  await page.reload();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  if (process.env.MC_E2E_EVIDENCE) {
-    await page.getByRole("textbox", { name: "Filter feature flags" }).fill("quarantine");
-    mkdirSync(artifactsDir("terminal-quarantine"), { recursive: true });
-    await page.screenshot({ path: `${artifactsDir("terminal-quarantine")}preview.png` });
-  }
-});

@@ -4,7 +4,7 @@ import { SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID } from "@shared/feature-flag-registr
 import { featureEnabled } from "./feature-flags/index.ts";
 import { checkoutDiagnosticClass, orphanedWorktreeReclaimMode, worktreeCleanupReportOnly } from "./worktrees/orphaned-task-checkout.ts";
 import { getWorktreesConfig } from "./worktrees/config.ts";
-import { holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled, nativeLeaseAutoReturnMode, terminalQuarantineCleanupEnabled } from "./worktrees/native-lease-return.ts";
+import { holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled, nativeLeaseAutoReturnMode } from "./worktrees/native-lease-return.ts";
 import { RETENTION_DAY_MS, TASK_RETENTION_DEFAULT_DAYS, RETENTION_OBSERVE_INTERVAL_MS, worktreeRetentionCutoff } from "@shared/worktree-retention.ts";
 import {
   claimTaskWorktreeCleanup,
@@ -445,7 +445,7 @@ export class TaskWorktreeRetentionObserver {
     const scopes = new Set(this.quarantineScopes);
     this.quarantineScopes.clear();
     if (this.stopped) return;
-    const scan = scopes.size > 0 && terminalQuarantineCleanupEnabled();
+    const scan = scopes.size > 0 && !worktreeCleanupReportOnly();
     if (scan) {
       const candidates = scopes.has(null) ? this.deps.listTasks() : Array.from(scopes, id => id && this.deps.reloadTask(id));
       for (const task of candidates) {
@@ -878,10 +878,8 @@ interface DueCleanup {
 }
 
 /**
- * Nudge the observer whenever a finished task could have just stopped using its pool slots: a
- * task reached a terminal state, or a session left. Only tasks that hold nothing but native
- * pool slots are named, and only while `native-lease-auto-return` is on, so with the flag off
- * this does nothing at all. Returns the unsubscribe.
+ * Schedule quarantine scans when checkout ownership or use changes. The separate
+ * native-lease-auto-return flag also schedules early returns for native-only tasks.
  */
 export function subscribeNativeLeaseReturns(
   registry: Pick<Registry, "listTasks" | "subscribe">,
@@ -895,10 +893,10 @@ export function subscribeNativeLeaseReturns(
   const seen = new Map<string, string>();
   return registry.subscribe((event) => {
     if (event.type === "task_upsert" && event.source === "automatic_cleanup_summary") return;
-    if ((event.type === "feature_flags" || event.type === "worktrees_changed" || event.type === "session_remove" ||
+    if ((event.type === "worktrees_changed" || event.type === "session_remove" ||
         event.type === "workflow_run_upsert" || (event.type === "task_upsert" &&
         (event.task.status === "done" || event.task.status === "cancelled"))) &&
-        terminalQuarantineCleanupEnabled()) {
+        !worktreeCleanupReportOnly()) {
       // Let retention adopt any outstanding completion before the slot scan. Released
       // slots still need a scan even when there is no resource-holding task on the board.
       observer.nudge([], event.type === "task_upsert" ? event.task.id : null);

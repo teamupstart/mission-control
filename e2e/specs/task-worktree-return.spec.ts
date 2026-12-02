@@ -66,8 +66,8 @@ test("Complete closes the session and retains both owned worktrees and their loc
   for (const path of paths) writeFileSync(join(path, "remaining-local-work.md"), "Keep this work through completion.\n");
   await dashboard.locator(".console-detail").getByRole("button", { name: /^complete$/i }).click();
   const complete = dashboard.getByRole("dialog", { name: "Complete task and close session" });
-  await expect(complete).not.toContainText("eligible quarantined pool slots");
-  await expect(complete).toContainText("Task-owned worktrees and their local changes stay in place.");
+  await expect(complete).toContainText("eligible quarantined pool slots");
+  await expect(complete).toContainText("Other task-owned worktrees follow retention.");
   await expect(complete).toContainText("The retention window starts when the last tracked session using the worktrees leaves.");
   await expect(complete).toContainText("Automatic cleanup requires clean worktrees with commits published to origin.");
   await expectContentClearsBorder(complete);
@@ -124,8 +124,8 @@ test("Kill retains ignored local work and leaves manual cleanup available", asyn
   await dashboard.locator(".console-detail").getByRole("button", { name: /^kill$/i }).click();
   const kill = dashboard.getByRole("dialog", { name: "Kill session" });
   await expectContentClearsBorder(kill);
-  await expect(kill).not.toContainText("eligible quarantined pool slots");
-  await capture(dashboard, "kill-quarantine-preview-off");
+  await expect(kill).toContainText("eligible quarantined pool slots");
+  await capture(dashboard, "kill-retained-checkout");
   await kill.getByRole("button", { name: "Kill", exact: true }).click();
   await expect(kill).toBeHidden();
   await expect(dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: first.title })).toHaveCount(0);
@@ -156,10 +156,6 @@ test("Shipping explains that owned completion always closes its session", async 
 for (const action of ["Complete", "Kill"] as const) {
   test(`${action} removes an eligible quarantined task checkout after departure`, async ({ dashboard, daemon }) => {
     test.setTimeout(180_000);
-    const response = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-      data: { kind: "flag", id: "terminal-task-quarantine-cleanup", enabled: true },
-    });
-    expect(response.ok()).toBe(true);
     const task = await dispatch(dashboard, daemon, `Quarantine a native slot before ${action}`);
     const path = task.worktreePath!;
     withDaemonDb(daemon, (db) => {
@@ -183,10 +179,6 @@ for (const action of ["Complete", "Kill"] as const) {
 
 test("Complete warns before removing a quarantined checkout identified only by release history", async ({ dashboard, daemon }) => {
   test.setTimeout(180_000);
-  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "terminal-task-quarantine-cleanup", enabled: true },
-  });
-  expect(flag.ok()).toBe(true);
   const task = await dispatch(dashboard, daemon, "Complete a task whose quarantined checkout was released");
   const path = task.worktreePath!;
   // Load the real dashboard and daemon from the same post-release state. No live

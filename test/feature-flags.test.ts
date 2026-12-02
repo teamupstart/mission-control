@@ -141,7 +141,7 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
   });
   // Session control requests ships off until the operator opts in.
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === "session-control-requests")?.stage, "preview");
-  assert.deepEqual(registry.RETIRED_FEATURE_FLAG_IDS, ["codex-resident-native-mcp", "local-inspector", "headless-pane-extras"]);
+  assert.deepEqual(registry.RETIRED_FEATURE_FLAG_IDS, ["codex-resident-native-mcp", "local-inspector", "headless-pane-extras", "terminal-task-quarantine-cleanup"]);
   const flags: readonly FeatureFlagDefinition[] = registry.FEATURE_FLAGS;
   const ids = flags.map((flag) => flag.id);
   assert.ok(ids.includes("task-shaping"), "the task shaping preview is declared");

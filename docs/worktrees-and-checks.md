@@ -1153,9 +1153,9 @@ warnings before any availability probe. Complete normalized findings have their 
 
 ### Quarantined slots from terminal tasks
 
-The **Destroy quarantined terminal task slots** preview discards local work in a
-registered native slot once its exact task lease is quarantined and the completed
-or explicitly killed task has left. Kill requires both a successful stop acknowledgement
+The daemon automatically removes a quarantined native pool slot, including its
+checkout and local work, once it verifies that the completed or explicitly killed
+task held the exact lease and has left the checkout. Kill requires both a successful stop acknowledgement
 and verified departure of the same session and task attempt. An acknowledgement survives
 a daemon restart. Kill records the leases present when the stop begins. A release
 during the stop remains eligible when its lease, owner, and dispatch still match.
@@ -1169,7 +1169,7 @@ restored session, replacement process, or newer dispatch invalidates the acknowl
 Cancellation alone and unexplained session exits hold the slot. A released slot
 requires the same dispatch at the original task claim, release, and terminal
 settlement, even when the task still names the lease. That release history can also identify a killed task's slot
-after the task clears its checkout reference. With the preview enabled, Complete
+after the task clears its checkout reference. Complete
 warns about loss of local work even after that reference has cleared. Cleanup compares the physical Git
 registration with the identity recorded at lease grant. A mismatch at the final
 check holds the checkout. Older leases without that record stay quarantined.
@@ -1178,8 +1178,8 @@ Git preflight, the daemon rechecks checkout use before committing
 the handoff and starting removal. Git resolves the checkout path in the removal
 process. If an external process replaces the checkout after the daemon starts Git
 and before Git resolves the path, Git can delete the replacement and its local
-files. The preview accepts this race.
+files.
 A partial prune carries the observed fingerprint of the remaining checkouts forward so their deadline survives. A later edit starts the usual new retention window. The completion handoff remains task-wide until retention verifies departure. If Git unregisters a checkout but leaves files behind, Reconcile records the partial removal and points the operator to explicit Destroy.
 The next dispatch can provision fresh capacity. Session discovery, process occupancy, workflow
 ownership, task archives and cleanup reservations must all permit removal.
-Report-only mode holds the slot. This preview does not change retention deadlines.
+Report-only mode holds the slot. Existing retention deadlines still apply to other checkouts.

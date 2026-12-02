@@ -119,6 +119,7 @@ import {
   orphanedCheckoutEvidence,
   orphanedCheckoutFingerprint,
   orphanedWorktreeReclaimMode,
+  worktreeCleanupReportOnly,
   proveOrphanedContent,
   removeOrphanedTaskCheckout,
   type LocalOnlyFile,
@@ -187,7 +188,7 @@ import {
   type ReadReturnActivity,
   type ReturnBlockerOptions,
 } from "./git/worktree-return-safety.ts";
-import { collectNativeLocalWork, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled, terminalQuarantineCleanupEnabled } from "./worktrees/native-lease-return.ts";
+import { collectNativeLocalWork, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
 import {
@@ -7097,7 +7098,7 @@ export class TaskManager {
 
   /** Scan slot history too: a released task can already have left the board. */
   async destroyTerminalQuarantines(): Promise<void> {
-    if (!terminalQuarantineCleanupEnabled()) return;
+    if (worktreeCleanupReportOnly()) return;
     for (const slot of this.worktrees.store.slots()) {
       if (slot.state !== "quarantined") continue;
       const active = slot.activeLeaseId !== null;
@@ -7116,7 +7117,7 @@ export class TaskManager {
       const generation = taskResourceGeneration(original);
       const current = () => {
         const task = getDurableTask(owner.taskId);
-        if (!terminalQuarantineCleanupEnabled() || !task || !settled(task) || taskOwesWorktreeReturn(task) ||
+        if (worktreeCleanupReportOnly() || !task || !settled(task) || taskOwesWorktreeReturn(task) ||
             task.status !== original.status || task.completedAt !== original.completedAt ||
             taskResourceGeneration(task) !== generation) return false;
         const db = openDb();

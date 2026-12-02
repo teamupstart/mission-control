@@ -574,6 +574,37 @@ test("detectStalls matches each parked run to the session it is bound to", () =>
   );
 });
 
+test("the indexed fleet pass matches the individual rules using the full run list", () => {
+  const sessions = [
+    mkSession({ id: "working" }),
+    mkSession({ id: "unfinished", state: "idle", task: mkTask({ status: "running" }) }),
+    mkSession({ id: "parked", state: "idle" }),
+    mkSession({ id: "owned", state: "idle", note: mkNote() }),
+    mkSession({ id: "escalated", note: mkNote() }),
+    mkSession({ id: "quiet", state: "idle" }),
+  ];
+  const runs = [
+    mkRun({ id: "orphan", sessionId: null }),
+    mkRun({ id: "parked-first", sessionId: "parked", status: "waiting_for_new_head" }),
+    mkRun({ id: "owned-parked", sessionId: "owned" }),
+    mkRun({ id: "parked-second", sessionId: "parked" }),
+    mkRun({ id: "owned-active", sessionId: "owned", status: "running" }),
+  ];
+  const unpushed: UnpushedByRun = new Map([
+    ["parked-first", { state: "ahead", commits: 2, branch: "fix", upstream: "origin/fix" }],
+  ]);
+  const at = 30 * MIN;
+  const expected = sessions.flatMap((session) => {
+    const stall = detectStall(session, sessions, runs, unpushed, at);
+    return stall ? [stall] : [];
+  });
+  assert.deepEqual(expected.map(({ kind }) => kind), [
+    "silent-working", "unfinished-work", "workflow-parked", "escalated",
+  ]);
+  assert.equal(expected.find(({ kind }) => kind === "workflow-parked")?.workflowRunId, "parked-first");
+  assert.deepEqual(detectStalls(sessions, runs, unpushed, at), expected);
+});
+
 test("an empty run list is the pre-workflow behaviour exactly", () => {
   // Every existing caller that has no runs to give must keep getting the answers it got.
   const s = mkSession({ state: "idle", lastActivity: 0, task: mkTask({ status: "running" }) });

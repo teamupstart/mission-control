@@ -12,11 +12,11 @@ import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { ReviewItem, Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: with the `async-input` preview flag on, an agent files a question and keeps
- * working. Wherever the question appears, the operator must be able to see whether its agent is
- * still working past it or has stopped on it, and what it is doing meanwhile: on the question
- * card, in the inbox's order, on the state badge, in the conversation (including how the question
- * ended, a merge closure among them), on Remind me later, and in the Residents drawer.
+ * What is at stake: an agent files a question and keeps working. Wherever the question appears,
+ * the operator must be able to see whether its agent is still working past it or has stopped on
+ * it, and what it is doing meanwhile: on the question card, in the inbox's order, on the state
+ * badge, in the conversation (including how the question ended, a merge closure among them), on
+ * Remind me later, and in the Residents drawer.
  *
  * Real daemon, real routes, real SSE and the real built dashboard. Questions are posted on the
  * exact channel the MCP `request_input` tool uses, with the `asyncCapable` marker it sends, and
@@ -47,12 +47,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
-}
-
-async function enableAsyncInput(daemon: DaemonHandle): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id: "async-input", enabled: true }, "PUT");
-  expect(config.overrides["async-input"]).toBe(true);
 }
 
 function linterQuestion(question: string): Record<string, unknown> {
@@ -127,9 +121,21 @@ async function openSession(page: Page, session: Session): Promise<Locator> {
   return detail;
 }
 
-/** The inbox row of one session's questions. */
+/** The inbox row of one session's questions, as the pane draws it once that row is selected. */
 const inboxRow = (inbox: Locator, session: Session): Locator =>
   inbox.locator("section.inbox-reviews").filter({ has: inbox.page().locator(".inbox-head strong", { hasText: session.name }) });
+
+/** The inbox list's rows, in the order the list draws them. */
+const listRows = (inbox: Locator): Locator =>
+  inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("option");
+
+/** Select one session's row in the list, so the pane draws its card. */
+async function selectRow(inbox: Locator, session: Session): Promise<Locator> {
+  const row = listRows(inbox).filter({ hasText: session.name });
+  await row.click();
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  return inboxRow(inbox, session);
+}
 
 const LINTER = "Which linter should this repo use?";
 const PARSER = "Should the parser keep its old name?";
@@ -137,7 +143,6 @@ const MEANWHILE = "proceeding with eslint; the config is one file";
 
 test("a question says whether its agent is still working or has stopped, on the card, the badge, the inbox order and the conversation", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  await enableAsyncInput(daemon);
   // One agent holds its turn open (working when it asks); the other has finished its turn.
   const busy = await dispatch(daemon, "Add a linter to CI", `${HELD_TURN} add a linter to CI`, "working");
   const stuck = await dispatch(daemon, "Rename the parser", "rename the parser", "idle");
@@ -151,25 +156,28 @@ test("a question says whether its agent is still working or has stopped, on the 
 
   // The inbox: the stopped session leads, and each card says which state its agent is in.
   let inbox = await openInbox(page);
-  const rows = inbox.locator("section.inbox-reviews .inbox-head strong");
-  await expect(rows).toHaveText([stuck.name, busy.name]);
-  const busyCard = inboxRow(inbox, busy);
+  const rows = listRows(inbox);
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText(stuck.name);
+  await expect(rows.nth(1)).toContainText(busy.name);
+  const stuckCard = inboxRow(inbox, stuck);
+  await expect(stuckCard.locator(".review-wait")).toContainText("Stopped, waiting on this answer");
+  await capture(inbox, "01-inbox-stopped-first", page);
+  // Every action's words follow the same status as the card: the working agent keeps working, and
+  // the stopped one has stopped.
+  await expect(stuckCard.getByRole("button", { name: `Dismiss ${stuck.name} from the inbox` }))
+    .toHaveAccessibleDescription(/The agent has stopped on them and the questions stay open/);
+  await expect(stuckCard.getByRole("button", { name: /Remind me later/ }))
+    .toHaveAccessibleDescription(/The agent has stopped on it and hears nothing unless you choose a provisional option or Hold/);
+  // The row's own Dismiss says the agent keeps working rather than that it keeps waiting.
+  const busyCard = await selectRow(inbox, busy);
   await expect(busyCard.locator(".review-wait")).toContainText("Still working");
   await expect(busyCard.locator(".review-wait")).toContainText(`Meanwhile ${MEANWHILE}`);
   await expect(busyCard.locator(".review-wait")).toContainText(/asked (just now|\d+s ago)/);
-  await expect(inboxRow(inbox, stuck).locator(".review-wait")).toContainText("Stopped, waiting on this answer");
-  await capture(inbox, "01-inbox-stopped-first", page);
-  // The row's own Dismiss says the agent keeps working rather than that it keeps waiting.
-  // Every action's words follow the same status as the card: the working agent keeps working, and
-  // the stopped one has stopped.
   await expect(busyCard.getByRole("button", { name: `Dismiss ${busy.name} from the inbox` }))
     .toHaveAccessibleDescription(/The agent keeps working and the questions stay open/);
   await expect(busyCard.getByRole("button", { name: /Remind me later/ }))
     .toHaveAccessibleDescription(/The agent keeps working, and this question comes back to you later/);
-  await expect(inboxRow(inbox, stuck).getByRole("button", { name: `Dismiss ${stuck.name} from the inbox` }))
-    .toHaveAccessibleDescription(/The agent has stopped on them and the questions stay open/);
-  await expect(inboxRow(inbox, stuck).getByRole("button", { name: /Remind me later/ }))
-    .toHaveAccessibleDescription(/The agent has stopped on it and hears nothing unless you choose a provisional option or Hold/);
   await closeOverlay(page, inbox);
 
   // The badge of the working session: its questions, in the working tone, opening them.
@@ -206,6 +214,7 @@ test("a question says whether its agent is still working or has stopped, on the 
   await expect(asked.locator(".review-asked-status")).toHaveText("Stopped, waiting on this answer");
   await capture(asked, "04b-conversation-asked-stopped", page);
   inbox = await openInbox(page);
+  await selectRow(inbox, busy);
   await expect(inboxRow(inbox, busy).locator(".review-wait")).toContainText("Stopped, waiting on this answer");
   await expect(inboxRow(inbox, busy).locator(".review-wait")).not.toContainText(MEANWHILE);
   await capture(inbox, "05-inbox-both-stopped", page);
@@ -225,7 +234,6 @@ test("a question says whether its agent is still working or has stopped, on the 
 
 test("the Sitrep offers Review for a session stopped on a filed question, and a Board tile names a working session's open question without turning amber", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  await enableAsyncInput(daemon);
   const busy = await dispatch(daemon, "Add a linter to CI", `${HELD_TURN} add a linter to CI`, "working");
   const stuck = await dispatch(daemon, "Rename the parser", "rename the parser", "idle");
   expect((await ask(daemon, busy.cwd!, { ...linterQuestion(LINTER), meanwhile: MEANWHILE })).wait).toBe("message");
@@ -274,13 +282,12 @@ test("the Sitrep offers Review for a session stopped on a filed question, and a 
 
 test("Remind me later starts on Keep doing what it said for an agent that never waited, and sends it nothing", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
-  await enableAsyncInput(daemon);
   const session = await dispatch(daemon, "Add a linter to CI", "add a linter to CI", "idle");
   const filed = await ask(daemon, session.cwd!, { ...linterQuestion(LINTER), meanwhile: MEANWHILE });
   expect(filed.wait).toBe("message");
 
   const inbox = await openInbox(page);
-  const card = inboxRow(inbox, session);
+  const card = await selectRow(inbox, session);
   // This agent finished its turn, so it has stopped on the question: nothing claims it keeps working.
   await expect(card.locator(".review-wait")).toContainText("Stopped, waiting on this answer");
   await expect(card.getByRole("button", { name: /Remind me later/ }))
@@ -324,7 +331,6 @@ test("Remind me later starts on Keep doing what it said for an agent that never 
 
 test("a merge's closure is recorded in the conversation for a filed question and for a snoozed call-mode question, and survives a reload", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  await enableAsyncInput(daemon);
   await api(daemon, "/api/shipping/config", { closeSessionAfterMerge: false }, "PUT");
   const session = await dispatch(daemon, "Ship the linter", "add a linter to CI", "idle");
 
@@ -386,20 +392,6 @@ test("a merge's closure is recorded in the conversation for a filed question and
   await expect(reloaded.getByRole("note", { name: `Asked: ${LINTER}` })).toContainText("Closed unanswered: pull request merged");
   await expect(reloaded.getByRole("note", { name: `Closed: ${PARSER}` })).toContainText("Closed unanswered: pull request merged");
   await capture(page, "10-merge-closure-after-reload", page);
-
-  // Flag off: a question that waited inside its call was never in the conversation before this
-  // feature, so its closure leaves with the flag. The filed question stays: it exists only because
-  // the flag was on, and the plan keeps such questions answerable after the flag is turned off.
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id: "async-input", enabled: false }, "PUT");
-  expect(config.overrides["async-input"]).toBe(false);
-  await expect(reloaded.getByRole("note", { name: `Closed: ${PARSER}` })).toHaveCount(0);
-  await expect(reloaded.getByRole("note", { name: `Asked: ${LINTER}` })).toContainText("Closed unanswered: pull request merged");
-  await page.reload();
-  const flagOff = await openSession(page, session);
-  await expect(flagOff.getByRole("note", { name: `Asked: ${LINTER}` })).toBeVisible();
-  await expect(flagOff.getByRole("note", { name: `Closed: ${PARSER}` })).toHaveCount(0);
-  await capture(page, "14-merge-closure-flag-off", page);
 });
 
 // ---- the Residents drawer ----
@@ -414,7 +406,6 @@ function waitingResidents(daemon: DaemonHandle): number {
 
 test("the Residents drawer lists a working resident's question under Needs you without turning it amber", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
-  await enableAsyncInput(daemon);
   const personas = await api<Array<{ id: string; name: string }>>(daemon, "/api/personas");
   const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name: RESIDENT },

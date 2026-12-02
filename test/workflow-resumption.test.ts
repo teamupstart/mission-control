@@ -68,7 +68,6 @@ const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { setForemanConfig } = await import("../src/server/foreman/config.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { buildApp } = await import("../src/server/routes.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 // Browser-safe and imported here on purpose: the notice is only correct if the field the
 // DAEMON puts on the detail is the field the browser reads, and asserting the two halves in
 // different files is how they drift.
@@ -751,7 +750,7 @@ test("Inspector observations and Away polls leave blocked runs' frozen intents u
   db.exec(`INSERT INTO inspector_prs(key,url,owner,repo,number,source,state,adopted_at,updated_at)
     VALUES ('obs/test#2','https://github.com/obs/test/pull/2','obs','test',2,'hook','open',1,1)`);
   const reads = t.mock.method(db, "prepare");
-  const metadata = t.mock.method(h.store, "listOpenRunMetadata");
+  const metadata = t.mock.method(h.store, "inspectorGateCandidates");
   h.registry.inspectionUpdated("obs/test#2", null, "OPEN");
   assert.equal(metadata.mock.callCount(), 1);
   const first = h.manager.repeatOffenderSignals();
@@ -824,7 +823,6 @@ test("an outstanding request_input question holds the next round, snoozed or not
   const h = await personaFeedbackRun("asked-persona", "v-asked-persona", "auto");
   h.head.sha = "head-2";
   reportIdle(h, "asked-persona", h.agentSessionId, h.paneId);
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true }).ok, true);
   try {
     const reviews = new ReviewManager(h.registry);
     // A call-mode question the operator snoozed: it turns nothing amber, so only the completion
@@ -842,7 +840,6 @@ test("an outstanding request_input question holds the next round, snoozed or not
     await h.manager.sweepResumptions(SETTLED());
     assert.equal(h.store.listSubmissions(h.runId).length, 2, "answering the question did not release the round");
   } finally {
-    applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: false });
     await h.manager.stop();
   }
 });

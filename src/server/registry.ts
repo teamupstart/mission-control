@@ -4,7 +4,6 @@ import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
-import { INBOX_FLAG } from "@shared/inbox.ts";
 import type { VoiceRouter } from "./voice/router.ts";
 import type { VoiceCard } from "@shared/voice-routing.ts";
 import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
@@ -12,7 +11,7 @@ import type { SpokenName } from "@shared/voice-names.ts";
 import { voiceStateStore } from "./voice/state.ts";
 import { storedVoiceUi, voiceIndicatorVersion } from "./ui-config.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
-import { agentKeepsWorking, ASYNC_INPUT_FLAG, questionHoldsCompletion } from "@shared/async-input.ts";
+import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
 import { canonicalJson, type ShapingConfigView, type ShapingSignInView } from "@shared/shaping.ts";
 import { getShapingConfig } from "./shaping/index.ts";
 import { daemonShapingView } from "./shaping/revisions.ts";
@@ -288,6 +287,8 @@ import {
   rebindPendingSessionWorkEpisodeWithDependencies,
   replaceSessionWorkEpisode,
   replaceSessionWorkEpisodeWithDependencies,
+  bindInitialSdkOperatorRequests,
+  bindOperatorDispatchIdentity,
   sessionWorkEpisodeFor,
   taskWorkEpisodeForSession,
   taskWorkEpisodeForTask,
@@ -352,6 +353,7 @@ import {
   storedTaskWorkUnitId,
   inTransaction,
   upsertUsageCell,
+  loadInspectorInspection,
   loadInspectorInspections,
   hasHumanResolvedReview,
   markWorkEpisodeMerged,
@@ -1282,6 +1284,7 @@ export class Registry extends EventEmitter {
   private discoveredIdentity = new Map<string, { agentSessionId: string | null; transcriptPath: string | null }>();
   /** Whether a discovery sweep has ever completed - see `sessionsObserved`. */
   private sweptSessions = false;
+  private lastDiscoveredIds: ReadonlySet<string> | undefined;
   /** Latest completed discovery input, also used when a task refreshes its session. */
   private terminalInventory: readonly TerminalEnumeration[] = [];
   /** Positive launch observations newer than the cached inventory, scoped to exact resources. */
@@ -1552,8 +1555,8 @@ export class Registry extends EventEmitter {
       sessions: this.sessionList(),
       restoringSessions: [...this.restoringSessions.values()],
       reviews: [...this.reviews.values()],
-      // Behind its flag, like the routes: with it off no window is handed a report.
-      ...(featureEnabled(INBOX_FLAG) ? { reports: [...this.reports.values()], reportMutes: [...this.reportMutes] } : {}),
+      reports: [...this.reports.values()],
+      reportMutes: [...this.reportMutes],
       // Memory keeps an earlier launch's record so a later publish can carry it forward; what
       // leaves the daemon carries only the record of the session the task is on now.
       tasks: [...this.tasks.values()].map(taskShapingForReads),
@@ -1919,11 +1922,20 @@ export class Registry extends EventEmitter {
 
   /** Shared binding for private click authorization and the resulting transient grant. */
   sessionControlIdentity(id: string): string | null {
+    return this.boundIdentity(id, false);
+  }
+
+  /** A restored SDK process may verify the same native conversation and work episode. */
+  operatorReplyIdentity(id: string): string | null {
+    return this.boundIdentity(id, true);
+  }
+
+  private boundIdentity(id: string, forReply: boolean): string | null {
     const session = this.sessions.get(id);
     if (!session || session.state === "exited" || session.state === "stopping" || this.sessionResetInProgress(id)) return null;
     const episode = this.workEpisodeForSession(id);
     if (!episode || episode.awaitingAgentRebind) return null;
-    return JSON.stringify([session.pid, session.agentSessionId, session.cwd, episode.episodeId, this.taskForSession(id, session.cwd)?.id ?? null]);
+    return JSON.stringify([forReply && session.runtime === "sdk" ? null : session.pid, session.agentSessionId, session.cwd, episode.episodeId, this.taskForSession(id, session.cwd)?.id ?? null]);
   }
 
   /** The ask `SessionControlRequests` is drawing for one session, or null. */
@@ -1968,6 +1980,10 @@ export class Registry extends EventEmitter {
     return true;
   }
 
+  sessionIds(): IterableIterator<string> {
+    return this.sessions.keys();
+  }
+
   getSession(id: string): Session | undefined {
     return this.sessions.get(id);
   }
@@ -1997,7 +2013,7 @@ export class Registry extends EventEmitter {
       throw error;
     }
     const current = this.sessions.get(sessionId);
-    if (current) this.beginEviction(current);
+    if (current) this.beginEviction(current, "retired");
     return true;
   }
 
@@ -2030,7 +2046,7 @@ export class Registry extends EventEmitter {
     if (!session) return false;
     retireTaskSessionClosure(taskId, sessionId, Date.now());
     if (!this.retiredMissionTargets.has(sessionId)) this.retiredMissionTargets.set(sessionId, session);
-    this.beginEviction(session);
+    this.beginEviction(session, "retired");
     return owed.retiredAt === null;
   }
 
@@ -2247,6 +2263,13 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "restoring_session_remove", id });
   }
 
+  /** Completed process observations include retired terminals that have lost their dashboard card. */
+  onDiscoveryCompleted(fn: (seen: ReadonlySet<string>) => void): () => void {
+    this.on("discovery_completed", fn);
+    if (this.lastDiscoveredIds) fn(this.lastDiscoveredIds);
+    return () => this.off("discovery_completed", fn);
+  }
+
   onSessionsObserved(fn: () => void): () => void {
     if (this.sweptSessions) {
       fn();
@@ -2416,7 +2439,7 @@ export class Registry extends EventEmitter {
     observedState: InspectionUpdated["observedState"],
     observedAt = Date.now(),
   ): void {
-    const ledger = loadInspectorInspections().find((row) => row.key === prKey);
+    const ledger = loadInspectorInspection(prKey);
     if (!ledger) return;
     this.inspections.set(prKey, ledger);
     this.emit("inspection_updated", {
@@ -2428,18 +2451,15 @@ export class Registry extends EventEmitter {
     } satisfies InspectionUpdated);
   }
 
-  /** Wake adopted gates after settings change without pretending GitHub was observed. */
-  inspectorConfigChanged(now = Date.now()): void {
-    for (const row of loadInspectorInspections()) {
-      this.inspections.set(row.key, row);
-      this.emit("inspection_updated", {
-        prKey: row.key,
-        observedHeadSha: null,
-        observedState: null,
-        observedAt: now,
-        ledger: row,
-      } satisfies InspectionUpdated);
-    }
+  onInspectorConfigChanged(fn: (rows: ReadonlyMap<string, InspectorInspection>) => void): () => void {
+    this.on("inspector_config_changed", fn);
+    return () => this.off("inspector_config_changed", fn);
+  }
+
+  /** The refreshed ledger is one settings invalidation, irrespective of its history size. */
+  inspectorConfigChanged(): void {
+    this.refreshInspections();
+    this.emit("inspector_config_changed", this.inspections);
   }
 
   /**
@@ -3098,7 +3118,7 @@ export class Registry extends EventEmitter {
         const previous = this.retiredMissionTargets.get(d.syntheticId) ?? this.sessions.get(d.syntheticId);
         this.retiredMissionTargets.set(d.syntheticId, this.mergeDiscovered(previous, d, now, discovered));
         const live = this.sessions.get(d.syntheticId);
-        if (live) this.beginEviction(live);
+        if (live) this.beginEviction(live, "retired");
         continue;
       }
       this.retiredMissionTargets.delete(d.syntheticId);
@@ -3109,7 +3129,7 @@ export class Registry extends EventEmitter {
       }
       const prev = this.sessions.get(d.syntheticId);
       const next = this.mergeDiscovered(prev, d, now, discovered);
-      this.sessions.set(d.syntheticId, next);
+      this.storeSessionBinding(next);
       // Passive reads can observe a whole turn between sweeps: idle stays idle,
       // but its lifecycle timestamp moved. Delivery subscribers need that edge
       // just as they need applyHook's timestamp-only updates.
@@ -3145,7 +3165,7 @@ export class Registry extends EventEmitter {
     for (const [id, s] of this.sessions) {
       if (s.runtime !== "terminal") continue;
       if (seen.has(id) || this.exitTimers.has(id)) continue;
-      this.beginEviction(s);
+      this.beginEviction(s, "runtime_departed");
     }
 
     // Hints LAST, once the map is whole. `mergeDiscovered` resolved each session's
@@ -3171,6 +3191,8 @@ export class Registry extends EventEmitter {
     // the fold reads two config blobs and the ledger, and a throw here would otherwise take
     // down the discovery sweep that keeps the whole dashboard current.
     if (now - this.lastLineSummaryAt >= LINE_IDLE_INTERVAL_MS) this.scheduleLineRecompute();
+    this.lastDiscoveredIds = seen;
+    this.emit("discovery_completed", seen);
     if (firstSweep) this.emit("sessions_observed");
   }
 
@@ -3654,7 +3676,7 @@ export class Registry extends EventEmitter {
     // steering evidence exists ONLY as a review row.
     this.seedRetroFromReviews(s.id);
     this.resolveInspectionSummaries(s);
-    this.sessions.set(s.id, s);
+    this.storeSessionBinding(s);
     this.emitSession(s);
     // A newly live key is the mirror of `remove`'s reason for doing this: a queue looks
     // orphaned exactly while no live session holds its key, so registering one can
@@ -3837,7 +3859,7 @@ export class Registry extends EventEmitter {
         // The same exited-then-linger-then-`session_remove` sequence a vanished pane gets.
         // `reason` and `resumable` are the supervisor's to act on (a resumable exit is what
         // a restart relaunches from); the card only ever needed to know it is over.
-        this.beginEviction(s);
+        this.beginEviction(s, "runtime_departed");
         return;
     }
   }
@@ -3960,7 +3982,7 @@ export class Registry extends EventEmitter {
     next.steerReceipts = this.steerReceiptsFor(next);
     next.orphanedQueue = this.orphanedQueueFor(next);
     this.resolveInspectionSummaries(next);
-    this.sessions.set(next.id, next);
+    this.storeSessionBinding(next, evt.cleared);
     logEvent(next.id, now, "SdkBound", { agentSessionId });
     this.emitSession(next);
   }
@@ -4316,7 +4338,7 @@ export class Registry extends EventEmitter {
       // produced the PR, rather than up to a poll tick later.
       this.resolveInspectionSummaries(next);
       this.rememberAgentSession(next, target.agentSessionId);
-      this.sessions.set(next.id, next);
+      this.storeSessionBinding(next);
       logEvent(next.id, ts, evt.event, fromSubagent ? { activity, state, agentId: evt.agentId } : { activity, state });
       // A prompt hook names the turn it starts: a waiting session's wait reads it during the emit
       // (whose turn is starting) and after it (a turn whose prompt arrives late).
@@ -4510,7 +4532,7 @@ export class Registry extends EventEmitter {
     next.orphanedQueue = this.orphanedQueueFor(next);
     this.rememberAgentSession(next, s.agentSessionId);
     this.ensureWorkEpisode(next);
-    this.sessions.set(sessionId, next);
+    this.storeSessionBinding(next);
     this.emitSession(next);
     return next;
   }
@@ -6948,8 +6970,19 @@ export class Registry extends EventEmitter {
       next.workCycle = workCycleForBoundSession(next.id, noteKeyFor(next)) ?? undefined;
     }
     this.rememberAgentSession(next, s.agentSessionId);
-    this.sessions.set(next.id, next);
+    this.storeSessionBinding(next);
     this.emitSession(next);
+  }
+
+  /** Resolve deliveries accepted before this session published its first native conversation. */
+  private storeSessionBinding(next: Session, cleared = false): void {
+    const previous = this.sessions.get(next.id);
+    this.sessions.set(next.id, next);
+    if (cleared || previous?.agentSessionId || !next.agentSessionId) return;
+    const identity = this.operatorReplyIdentity(next.id);
+    if (!identity) return;
+    if (next.runtime === "sdk") bindInitialSdkOperatorRequests(next.id, identity);
+    if (next.task) bindOperatorDispatchIdentity(next.task.id, next.id, identity);
   }
 
   /**
@@ -7049,7 +7082,7 @@ export class Registry extends EventEmitter {
       next.workCycle = workCycleForBoundSession(next.id, key) ?? undefined;
     }
     this.rememberAgentSession(next, s.agentSessionId);
-    this.sessions.set(s.id, next);
+    this.storeSessionBinding(next);
     if (!sessionEqual(s, next)) this.emitSession(next);
   }
 
@@ -7712,14 +7745,14 @@ export class Registry extends EventEmitter {
    * Idempotent by way of the timer: a session already on its way out keeps its original
    * deadline instead of having it pushed back by a repeat signal.
    */
-  private beginEviction(s: Session): void {
+  private beginEviction(s: Session, reason: "runtime_departed" | "retired"): void {
     if (this.exitTimers.has(s.id)) return;
     if (s.state !== "exited") {
       const exited: Session = { ...s, state: "exited" };
       this.sessions.set(s.id, exited);
       this.emitSession(exited);
     }
-    const t = unref(setTimeout(() => this.remove(s.id), EXIT_LINGER_MS));
+    const t = unref(setTimeout(() => this.remove(s.id, reason), EXIT_LINGER_MS));
     this.exitTimers.set(s.id, t);
     // AFTER the timer is armed, so the `exitTimers` guard above has already made this
     // once-per-eviction, and BEFORE `remove` can run, so a listener still finds the row it
@@ -7746,7 +7779,7 @@ export class Registry extends EventEmitter {
     });
   }
 
-  private remove(id: string): void {
+  private remove(id: string, reason: "runtime_departed" | "retired"): void {
     this.exitTimers.delete(id);
     this.prObservations.delete(id);
     // Per-repo observations are keyed `(session, repo)`, so one session leaves several. The
@@ -7777,7 +7810,7 @@ export class Registry extends EventEmitter {
     if (!this.sessions.delete(id)) return;
     this.sessionControlGrants.delete(id);
     this.sessionControlRequests.delete(id);
-    this.emitEvent({ type: "session_remove", id });
+    this.emitEvent({ type: "session_remove", id, reason });
     // Eviction is the INSTANT a queue becomes orphaned - `orphanedQueueFor` derives
     // liveness from this very map - so no sibling's hint is right until this runs.
     // Waiting for the next sweep to notice isn't enough on its own either: the card
@@ -7958,7 +7991,7 @@ export class Registry extends EventEmitter {
   /**
    * Pending reviews this session's agent has stopped on: one it waits on inside a tool call, or a
    * filed plan form (`isFiledGate`), which is a gate though its call returned. A message-mode
-   * question (`async-input`) is counted by `countOpenQuestions` instead, so every reader of
+   * question is counted by `countOpenQuestions` instead, so every reader of
    * `pendingReviews` keeps the meaning it has always had: an agent stopped on the operator. That
    * is what turns a filed plan form's session amber and counts it in "to answer" from filing.
    */
@@ -7984,14 +8017,11 @@ export class Registry extends EventEmitter {
    * Read from the reviews themselves, not from the bucket, because a snoozed question turns
    * nothing amber and must hold completion all the same. Not conditional on session state: the
    * gates already refuse a working session, so in practice this decides the outcome once the
-   * session has stopped. A resident has no completion to hold. The flag is read per check, so
-   * turning it off returns call-mode questions to today's behavior while message-mode questions
-   * keep the hold until they settle (`questionHoldsCompletion`).
+   * session has stopped. A resident has no completion to hold (`questionHoldsCompletion`).
    */
   completionHeldByQuestion(session: Pick<Session, "id" | "task">): boolean {
     if (session.task?.kind === "resident") return false;
-    const flagOn = featureEnabled(ASYNC_INPUT_FLAG);
-    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review, flagOn));
+    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review));
   }
 
   /** Make the whole committed batch visible before synchronous listeners can answer any member. */
@@ -8033,14 +8063,14 @@ export class Registry extends EventEmitter {
   }
 
   /**
-   * Adopt `ReportManager`'s current state of one report and tell every window, while the `inbox`
-   * flag is on. A read or replaced report leaves the cache; its event still goes out, so a
-   * window drops it from the inbox.
+   * Adopt `ReportManager`'s current state of one report and tell every window. A read or
+   * replaced report leaves the cache; its event still goes out, so a window drops it from the
+   * inbox.
    */
   upsertReport(report: ReportItem): void {
     if (reportToRead(report)) this.reports.set(report.id, report);
     else this.reports.delete(report.id);
-    if (featureEnabled(INBOX_FLAG)) this.emitEvent({ type: "report_upsert", report });
+    this.emitEvent({ type: "report_upsert", report });
   }
 
   /** Every report waiting to be read, as the snapshot carries them. */
@@ -8048,10 +8078,10 @@ export class Registry extends EventEmitter {
     return [...this.reports.values()];
   }
 
-  /** Replace the muted authors and tell every window, behind the `inbox` flag like reports. */
+  /** Replace the muted authors and tell every window. */
   setReportMutes(mutes: readonly ReportMute[]): void {
     this.reportMutes = [...mutes];
-    if (featureEnabled(INBOX_FLAG)) this.emitEvent({ type: "report_mutes", mutes: [...mutes] });
+    this.emitEvent({ type: "report_mutes", mutes: [...mutes] });
   }
 
   /** The muted report authors, as the snapshot carries them. */
@@ -8548,7 +8578,7 @@ export class Registry extends EventEmitter {
     if (JSON.stringify(summary) === JSON.stringify(current.automaticCleanup)) return;
     const next = { ...current, automaticCleanup: summary };
     this.tasks.set(taskId, next);
-    this.emitEvent({ type: "task_upsert", task: next });
+    this.emitEvent({ type: "task_upsert", task: next, source: "automatic_cleanup_summary" });
   }
 
   /**
@@ -10240,7 +10270,7 @@ export class Registry extends EventEmitter {
         error: `This session's task is already ${task.status}, so there is nothing for it to wait on.`,
       };
     }
-    // A message-mode question (`async-input`) does not refuse: its agent kept working past it,
+    // A message-mode question does not refuse: its agent kept working past it,
     // so a blocker on someone else is a separate wait the operator should still see.
     const asking = this.pendingReviews(s.id).some((r) => r.kind === "input" && r.waitMode !== "message");
     if (asking) {
@@ -10663,20 +10693,6 @@ export class Registry extends EventEmitter {
   }
 
   /**
-   * End every declared wait, for the preview flag being switched off: the hold must not outlive
-   * the feature that explains it on the card. Returns how many ended.
-   */
-  clearAllAwaitings(actor: string, now = Date.now()): number {
-    let n = 0;
-    for (const key of this.awaitings.keys()) {
-      const holder = [...this.sessions.values()].find((s) => noteKeyFor(s) === key);
-      const logged = holder?.id ?? this.awaitings.get(key)?.sessionId ?? key;
-      if (this.tryClearAwaitingKey(key, logged, actor, undefined, now)) n++;
-    }
-    return n;
-  }
-
-  /**
    * Watch the session that declared a wait, on every emit, for the turn that ends it.
    *
    * Which turn that is, and whether a turn is the session's own wake or one of Mission Control's
@@ -10987,7 +11003,7 @@ export class Registry extends EventEmitter {
     // revision and leave the human's own echo to be swallowed as the daemon's. Checked first,
     // the packet spends its own owed echo and the human entry waits for its real one.
     //
-    // A review message (`async-input`) owes its echo on its durable delivery row as well, so a
+    // A review message owes its echo on its durable delivery row as well, so a
     // restart between the delivery and its echo cannot capture the daemon's text as the Goal.
     // Both debts describe the same one delivery, so one arrival spends both: evaluated without
     // short-circuiting, or the in-memory claim would leave the durable one to swallow the
@@ -12330,7 +12346,7 @@ export class Registry extends EventEmitter {
       return false;
     }
     // Refused, not consumed: an outstanding request_input question, snoozed or not, keeps the
-    // generation for after it is answered (`async-input`'s completion hold).
+    // generation for after it is answered (the completion hold).
     if (this.completionHeldByQuestion(session)) return false;
     if (listQueueItems(input.logicalKey).length > 0) return false;
     if (!sessionIntentMatches(this.getGoal(id), input.expectedIntent)) return false;

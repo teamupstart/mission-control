@@ -6,7 +6,7 @@ import {
 } from "./environment-checks.ts";
 import type { PipelineProviderId } from "./pipeline.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
-import { VOICE_FLAG, VOICE_REQUIRED_FLAGS } from "./voice.ts";
+import { VOICE_FLAG } from "./voice.ts";
 
 // External tooling Mission Control can explain, split from the daemon probes for the same
 // reason `ENVIRONMENT_CHECK_INFO` is split from `server/environment`: the dashboard needs
@@ -48,6 +48,27 @@ export const SETUP_DEPENDENCY_IDS = [
 ] as const;
 
 export type SetupDependencyId = (typeof SETUP_DEPENDENCY_IDS)[number];
+
+/**
+ * Ids kept in `SETUP_DEPENDENCY_IDS` only because it is append-only. They have no catalog entry
+ * and no probe: Setup knows only `ACTIVE_SETUP_DEPENDENCY_IDS`, so a stored reference to one
+ * (an acknowledged banner row) names nothing. Retiring a dependency is appending its id here and
+ * deleting its `SETUP_DEPENDENCY_INFO` entry and its probe; the types then refuse a stale use.
+ */
+export const RETIRED_SETUP_DEPENDENCY_IDS = ["voice-previews"] as const satisfies readonly SetupDependencyId[];
+
+export type RetiredSetupDependencyId = (typeof RETIRED_SETUP_DEPENDENCY_IDS)[number];
+
+/** A dependency this build still reports. Every catalog record is keyed by these alone. */
+export type ActiveSetupDependencyId = Exclude<SetupDependencyId, RetiredSetupDependencyId>;
+
+export function isActiveSetupDependencyId(id: SetupDependencyId): id is ActiveSetupDependencyId {
+  return !(RETIRED_SETUP_DEPENDENCY_IDS as readonly SetupDependencyId[]).includes(id);
+}
+
+/** `SETUP_DEPENDENCY_IDS` without the retired ids, in the same order. */
+export const ACTIVE_SETUP_DEPENDENCY_IDS: readonly ActiveSetupDependencyId[] =
+  SETUP_DEPENDENCY_IDS.filter(isActiveSetupDependencyId);
 
 /** The order the Setup panel teaches the machine in. */
 export const SETUP_FAMILY_IDS = [
@@ -260,10 +281,6 @@ export type SetupRemedy =
   // shell owns the installer. `fallback` is copy-only text for a dashboard opened outside
   // the desktop app, whose operator may be running Mission Control from a checkout instead.
   | { kind: "integrations"; note: string; fallback: { argv: readonly string[]; note: string } }
-  // Turn preview feature flags on, through the same `PUT /api/feature-flags` the Feature flags
-  // panel uses. It names flags and nothing else: the browser could switch any of them anyway,
-  // and the daemon's flag route refuses an id it does not know.
-  | { kind: "feature-flags"; flags: readonly FeatureFlagId[]; label: string; note: string }
   // Download the speech model through `POST /api/voice/model/download`. It names nothing: the
   // daemon's manifest says what is fetched and what it must hash to, and the panel draws the
   // download's progress from the live voice state rather than from this snapshot.
@@ -339,7 +356,7 @@ export const CMUX_SOCKET_CONTROL_REMEDY: SetupRemedy = {
 };
 
 export interface SetupDependencyInfo {
-  id: SetupDependencyId;
+  id: ActiveSetupDependencyId;
   label: string;
   family: SetupFamilyId;
   requirement: SetupRequirement;
@@ -353,11 +370,11 @@ export interface SetupDependencyInfo {
    * install would otherwise render wherever the end of its family happens to be, several rows
    * away from the install it follows. Must name a row in the same family.
    */
-  after?: SetupDependencyId;
+  after?: ActiveSetupDependencyId;
 }
 
-/** Every dependency's pure metadata, exhaustively keyed by its append-only id. */
-export const SETUP_DEPENDENCY_INFO: Record<SetupDependencyId, SetupDependencyInfo> = {
+/** Every reported dependency's pure metadata, exhaustively keyed by its active id. */
+export const SETUP_DEPENDENCY_INFO: Record<ActiveSetupDependencyId, SetupDependencyInfo> = {
   "claude-cli": {
     id: "claude-cli",
     label: "Claude Code",
@@ -625,21 +642,6 @@ export const SETUP_DEPENDENCY_INFO: Record<SetupDependencyId, SetupDependencyInf
       note: "Sign the CodeRabbit CLI in through your browser, then press Re-check.",
     },
   },
-  // Voice reads as unavailable while any flag it depends on is off, because a flag cannot
-  // require another. The probe names which are off and offers to turn exactly those on.
-  "voice-previews": {
-    id: "voice-previews",
-    label: "Voice previews",
-    family: "voice",
-    requirement: "optional",
-    enables: "Voice needs Ask without stopping, Reports and inbox upgrades and File plan decisions. Until all three are on, it does not listen.",
-    remedy: {
-      kind: "feature-flags",
-      flags: VOICE_REQUIRED_FLAGS,
-      label: "Turn on the previews voice needs",
-      note: "Turn on Ask without stopping, Reports and inbox upgrades and File plan decisions in Settings > Feature flags.",
-    },
-  },
   "voice-model": {
     id: "voice-model",
     label: "Voice speech model",
@@ -665,7 +667,6 @@ export const SETUP_DEPENDENCY_INFO: Record<SetupDependencyId, SetupDependencyInf
       label: "Check again",
       note: "macOS asks for the microphone when voice first listens. If it was denied, allow Mission Control in System Settings > Privacy & Security > Microphone, then check again.",
     },
-    after: "voice-previews",
   },
   [MACOS_TERMINAL_ID]: {
     id: MACOS_TERMINAL_ID,
@@ -682,14 +683,12 @@ export const SETUP_DEPENDENCY_INFO: Record<SetupDependencyId, SetupDependencyInf
 };
 
 /**
- * Every preview flag a Setup reading depends on: a family that follows one, and the flags a
- * `feature-flags` remedy turns on, whose probe reads them. A dashboard re-reads Setup when any
- * of these changes, so a row never reports a flag as it was before the switch.
+ * Every preview flag a Setup reading depends on: a family that follows one. A dashboard re-reads
+ * Setup when any of these changes, so a row never reports a flag as it was before the switch.
  */
-export const SETUP_FLAG_INPUTS: readonly FeatureFlagId[] = [...new Set<FeatureFlagId>([
-  ...Object.values(SETUP_FAMILY_INFO).flatMap((family) => (family.flag ? [family.flag] : [])),
-  ...Object.values(SETUP_DEPENDENCY_INFO).flatMap((info) => (info.remedy.kind === "feature-flags" ? info.remedy.flags : [])),
-])];
+export const SETUP_FLAG_INPUTS: readonly FeatureFlagId[] = [...new Set<FeatureFlagId>(
+  Object.values(SETUP_FAMILY_INFO).flatMap((family) => (family.flag ? [family.flag] : [])),
+)];
 
 /**
  * The resolved state of `SETUP_FLAG_INPUTS` as one string, one character per flag.
@@ -716,9 +715,9 @@ export function setupReadingFlags(flagOn: (flag: FeatureFlagId) => boolean): str
  * The order rows render in: id order, except that a row naming `after` moves to directly
  * beneath that row. Persisted ids stay where they are; only the panel's reading order moves.
  */
-export const SETUP_DEPENDENCY_DISPLAY_ORDER: readonly SetupDependencyId[] = (() => {
-  const order: SetupDependencyId[] = SETUP_DEPENDENCY_IDS.filter((id) => !SETUP_DEPENDENCY_INFO[id].after);
-  for (const id of SETUP_DEPENDENCY_IDS) {
+export const SETUP_DEPENDENCY_DISPLAY_ORDER: readonly ActiveSetupDependencyId[] = (() => {
+  const order: ActiveSetupDependencyId[] = ACTIVE_SETUP_DEPENDENCY_IDS.filter((id) => !SETUP_DEPENDENCY_INFO[id].after);
+  for (const id of ACTIVE_SETUP_DEPENDENCY_IDS) {
     const anchor = SETUP_DEPENDENCY_INFO[id].after;
     if (!anchor) continue;
     let at = order.indexOf(anchor);

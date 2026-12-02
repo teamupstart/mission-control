@@ -38,11 +38,9 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   return await response.json() as T;
 }
 
-/** Voice and the three previews it needs, through the Feature flags route the panel uses. */
+/** Voice, through the Feature flags route the panel uses. */
 async function turnVoiceOn(daemon: DaemonHandle): Promise<void> {
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice"]) {
-    await api(daemon, "/api/feature-flags", { kind: "flag", id, enabled: true }, "PUT");
-  }
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: true }, "PUT");
 }
 
 async function openDispatch(page: Page, daemon: DaemonHandle, intent: string): Promise<Locator> {
@@ -310,7 +308,6 @@ test("a resident's question in the split inbox is named by its profile name in i
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1280, height: 1000 });
   await turnVoiceOn(daemon);
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "inbox-split", enabled: true }, "PUT");
   const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name: "Dependency Steward", referenceName: "Scout" },
     persona: { personaId: "builtin:code-risk-reviewer" },
@@ -370,7 +367,6 @@ test("the split inbox names a question's agent by its title with the quoted call
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1280, height: 1000 });
   await turnVoiceOn(daemon);
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "inbox-split", enabled: true }, "PUT");
   // Long enough to be cut short in the list, which must never cut the call sign.
   const title = "Split the inbox question card header so the title and the call sign both show";
   const task = await api<Task>(daemon, "/api/tasks", {

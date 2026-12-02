@@ -117,6 +117,14 @@ export const REPOSITORY_HISTORY_POLICY_V1 =
     overflow: "stop_before_overflow",
     timestampCutoff: null,
   });
+// New artifacts expose HEAD history metadata and keep a distinct base for comparisons.
+const SubmissionHistoryPolicySchema = z.strictObject({
+  version: z.literal(2),
+  traversal: z.literal("head_only"),
+});
+export const SUBMISSION_HISTORY_POLICY = SubmissionHistoryPolicySchema.parse({
+  version: 2, traversal: "head_only",
+});
 export const RepositoryBudgetsSchema = z.strictObject({
   callBytes: z.number().int().min(4096).max(1048576).default(1048576),
   callItems: z.number().int().min(1).max(1000).default(100),
@@ -185,7 +193,7 @@ export const RepositoryViewFieldsSchema = z
     indexTree: oid,
     worktreeTree: oid,
     worktreeDiffTree: oid.optional(),
-    historyPolicy: RepositoryHistoryPolicyV1Schema,
+    historyPolicy: z.discriminatedUnion("version", [RepositoryHistoryPolicyV1Schema, SubmissionHistoryPolicySchema]),
     retainedRevisions: z
       .array(
         z.strictObject({ id: oid, parents: z.array(oid).max(MAX_REPOSITORY_REVISION_PARENTS), tree: oid }),
@@ -214,6 +222,7 @@ export const RepositoryViewDescriptorSchema = RepositoryViewFieldsSchema.extend(
 }).superRefine((v, ctx) => {
     const ids = new Set(v.retainedRevisions.map((r) => r.id));
     if (
+      (v.historyPolicy.version === 2 && (ids.size > 1 || v.retainedBlobBytes !== 0)) ||
       ids.size !== v.retainedRevisions.length ||
       ids.size !== v.retainedCommitCount ||
       (v.head !== null && v.retainedRevisions[0]?.id !== v.head)

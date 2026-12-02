@@ -77,7 +77,7 @@ phases: `span.work_unit_id = "wu_..."` in Tempo, `@work_unit_id:wu_...` in Datad
   This one is the documented exception, so it matches across the local, operator and product
   lanes and the value the agent sends on its own MCP calls.
 - **Which value.** The work unit the session's agent was started with, read from the
-  [launch record](#the-launch-record), never the preview flag.
+  [launch record](#the-launch-record).
 - **Never a metric label.** No instrument gains a series per piece of work.
 
 Which spans carry it, which value a launch attempt or a late task outcome carries, when it is
@@ -86,9 +86,8 @@ absent, and the limits on late outcomes are owned by
 
 ## The launch environment
 
-Behind the **MCP call attribution** preview (`work-unit-id`, Settings > Feature flags; its label
-and description do not name the work unit), an agent Mission
-Control starts for a task that has a work unit gets the id in its environment as `WORK_UNIT_ID`.
+An agent Mission Control starts for a task that has a work unit gets the id in its environment
+as `WORK_UNIT_ID`.
 MCP config that references the variable then sends it as the `x-work-unit-id` header on the
 agent's own MCP calls (see [MCP servers the worker calls](#mcp-servers-the-worker-calls)).
 Mission Control writes no header into any MCP config.
@@ -108,19 +107,17 @@ Mission Control writes no header into any MCP config.
   command get none. So does the terminal Pipeline host: it is Conductor's own CLI, and the agents
   its engine starts are discovered rather than launched by Mission Control, so no launch record
   could follow them.
-- **One decision per launch.** `launchWorkUnitId(task)` in `src/server/work-unit.ts` is the only
-  place server code reads the flag. It is called once, where a launch begins, and returns the
-  task's id when the preview is on and the id is well formed, and null otherwise. That one value
-  goes to the agent's environment, the launch record and the shaping run, so a switch
-  while a launch is in flight cannot give its parts different answers. An older task is given
-  its id before that point, so its first dispatch carries it.
+- **One decision per launch.** `launchWorkUnitId(task)` in `src/server/work-unit.ts` is called
+  once, where a launch begins, and returns the task's id when the id is well formed, and null
+  otherwise. That one value goes to the agent's environment, the launch record and the shaping
+  run, so a launch's parts can never disagree. An older task is given its id before that point,
+  so its first dispatch carries it.
 
 ### The launch record
 
 Mission Control records, per session, the work unit its agent was started with
 (`session_launch_work_units`, keyed by the session's note key). Everything else it emits for a
-session follows that record, never the flag, so an agent's spans and its MCP calls cannot
-disagree.
+session follows that record, so an agent's spans and its MCP calls cannot disagree.
 
 - **When it changes.** It is installed in the step that puts a launched session in the
   registry, before that session's first event is published. An embedded launch or restore
@@ -153,9 +150,6 @@ disagree.
   has the same one, and null otherwise: what the session emits for a task in hand. The registry
   projects the record onto `Session.launchWorkUnitId` and the emitted id onto
   `Session.task.workUnitId`.
-- **A switch of the preview** takes effect at each agent's next start: a dispatch, a restore, a
-  resume or a transfer, each of which decides again. Until then an agent started with the
-  variable keeps it and keeps emitting it, and one started without it gains nothing.
 - **Sessions running before this existed** have no record and emit nothing until their next
   start.
 
@@ -166,13 +160,12 @@ is fixed, and its MCP calls would carry the first. `TaskManager.assign` refuses 
 was started for other work, so its MCP calls would be attributed to that work"), and the backlog's
 own selection does not offer it that task. An agent started for the task's own work unit takes
 it; one started with none takes any task, which then emits nothing until the agent's next start.
-The guard reads the record, not the flag, so it also holds after the preview is switched off.
 See [One agent, one task at a time](dispatch-and-backlog.md#one-agent-one-task-at-a-time---but-not-one-task-per-agent).
 
 ### Not shown in the dashboard
 
 The work unit is tracked, never displayed. The session detail shows no work unit row and the
-dashboard names the id nowhere, with the preview on or off. The id still travels where it is
+dashboard names the id nowhere. The id still travels where it is
 read: the agent's environment, the MCP headers and metadata, exported telemetry, and the task
 and launch records the API returns (`Task.workUnitId`, `Session.launchWorkUnitId`). The reuse
 refusal on the board explains itself without the term.
@@ -256,11 +249,9 @@ Control makes is found by the same query as the worker's own calls.
 
 - **Which value.** For a new agent, the launch's one decision: `launchWorkUnitId(task)`, made
   where the dispatch begins. The shapers are handed that value and the agent is started with it,
-  so a switch of the preview while shapers run cannot make them differ. For a task handed to an
-  agent that is already running, `sessionWorkUnitId(session, task)`: the agent's launch record,
-  while the task has the same id. The preview at the moment of the handover does not matter.
-  Shaping never reads the flag itself.
-- **When there is none.** The preview was off at the launch's decision, the task has no id, the
+  so they cannot differ. For a task handed to an agent that is already running,
+  `sessionWorkUnitId(session, task)`: the agent's launch record, while the task has the same id.
+- **When there is none.** The task has no id, the
   task is handed to an agent that is already running and was started without the variable, or
   the run is a dry run from Settings, which has no task. Then no call carries one.
 - **Only the launch's own value.** A configured header or variable named `x-work-unit-id` or

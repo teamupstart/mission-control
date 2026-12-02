@@ -105,7 +105,7 @@ export function RailRow({
   /** The resident this session is, or null. The same mark and gate the Board card reads. */
   resident?: ResidentSessionMark | null;
   /**
-   * The idle stall this row sits under the Stalled rule for (`idle-stalled`), or null. The rail
+   * The idle stall this row sits under the Stalled rule for, or null. The rail
    * shows the first fact below the name. The session detail carries the full sheet and fixes.
    */
   stall?: Stall | null;

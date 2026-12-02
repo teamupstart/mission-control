@@ -802,14 +802,14 @@ test("a required tool is pre-approved beside the ask tool, on one registration",
   assert.equal(args.filter((a) => a === "--mcp-config").length, 1, "one registration, always");
   assert.equal(
     flag(args, "--allowed-tools"),
-    `${ASK_TOOL},${missionMcpToolName("report_status")}`,
+    [ASK_TOOL, missionMcpToolName("request_plan_decisions"), missionMcpToolName("report_status")].join(","),
     "ask tool first, required tools after, each once",
   );
 });
 
-test("a dispatch that requires nothing pre-approves exactly what it always did", async () => {
+test("a dispatch with no task-specific requirements pre-approves both operator input tools", async () => {
   const args = await askChannelArgs("claude");
-  assert.equal(flag(args, "--allowed-tools"), ASK_TOOL);
+  assert.equal(flag(args, "--allowed-tools"), `${ASK_TOOL},${missionMcpToolName("request_plan_decisions")}`);
 });
 
 test("chat launches pre-approve task creation and dispatch on the shared MCP registration", async () => {
@@ -817,7 +817,7 @@ test("chat launches pre-approve task creation and dispatch on the shared MCP reg
   const args = await askChannelArgs("claude", requirement);
   assert.equal(args.filter((arg) => arg === "--mcp-config").length, 1);
   assert.equal(flag(args, "--allowed-tools"),
-    [ASK_TOOL, missionMcpToolName("create_task"), missionMcpToolName("dispatch_task")].join(","));
+    [ASK_TOOL, missionMcpToolName("request_plan_decisions"), missionMcpToolName("create_task"), missionMcpToolName("dispatch_task")].join(","));
 });
 
 test("a harness with no MCP client is not handed one", async () => {

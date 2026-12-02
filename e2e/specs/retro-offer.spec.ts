@@ -529,9 +529,10 @@ test("a session nobody corrected is never offered a retro, however clean its rev
 /**
  * The OTHER way a human steers a session, and the one no transcript can carry.
  *
- * A dispatched task asks through `request_input`, so answering it resolves the tool call the
- * agent is blocked on and lands in the JSONL as a pure `tool_result` - which every harness
- * parser drops as machine noise. The observed failure was a finished session
+ * A dispatched task asks through `request_input`, which files the question, and the answer
+ * reaches the agent as Mission Control's own message rather than as anything the operator
+ * typed. The observed failure predates filing - the answer then landed in the JSONL as a pure
+ * `tool_result`, which every harness parser drops as machine noise - and was a finished session
  * ("Add keybinding for To review button") whose operator answered two dashboard questions,
  * whose pull request the Inspector reviewed clean, and whose card offered no retro at all.
  *
@@ -564,7 +565,8 @@ test.describe("steered by answering, not by typing a correction", () => {
     await expect(composer).toBeEnabled();
     await composer.fill(ASK_TURN);
     await composer.press("Enter");
-    await detail.getByRole("button", { name: "to review" }).click({ timeout: 30_000 });
+    // The question is filed: the agent ends its turn on it and the badge says it waits.
+    await detail.getByRole("button", { name: /waiting on your answer/ }).click({ timeout: 30_000 });
     const form = dashboard.locator(".review-modal");
     await expect(form).toContainText("Which linter?");
     // Deliberately not the first option: a spec that picks the default passes just as well

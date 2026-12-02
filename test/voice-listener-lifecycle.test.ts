@@ -16,7 +16,7 @@ import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { setVoiceConfig } from "../src/server/voice/config.ts";
 import { serveDesktopVoice } from "../src/server/voice/desktop-endpoint.ts";
 import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
-import { VOICE_LISTENER_PROTOCOL_VERSION, VOICE_REQUIRED_FLAGS, voiceStateOff } from "../src/shared/voice.ts";
+import { VOICE_LISTENER_PROTOCOL_VERSION, voiceStateOff } from "../src/shared/voice.ts";
 import { tempDir } from "./temp-root.mjs";
 
 async function until(condition: () => boolean, description: string, timeoutMs = 5000) {
@@ -443,7 +443,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
 
   it("a reconnecting desktop supervisor reclaims its live lease only for its own replacement helper", async t => {
     ensureToken();
-    for (const id of [...VOICE_REQUIRED_FLAGS, "voice"] as const) applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
     setVoiceConfig({ backend: "fluidaudio", muted: false });
     const app = new Hono();
     const starts: { id: string | undefined; status: number }[] = [];

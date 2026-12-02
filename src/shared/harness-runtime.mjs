@@ -200,6 +200,9 @@ export const SCOUT_SESSION_LOCATOR_ENV = "MISSION_SCOUT_SESSION_LOCATOR";
 /** Daemon-issued identity that binds a launch-scoped MCP process to its SDK session. */
 export const MISSION_SESSION_ID_ENV = "MISSION_SESSION_ID";
 
+/** Launch-pinned Pi terminal instructions. An empty value still marks a dispatch. */
+export const MISSION_PI_DISPATCH_INSTRUCTIONS_ENV = "MISSION_PI_DISPATCH_INSTRUCTIONS";
+
 /** Native conversation identity reported by an in-process terminal extension. */
 export const MISSION_AGENT_SESSION_ID_ENV = "MISSION_AGENT_SESSION_ID";
 

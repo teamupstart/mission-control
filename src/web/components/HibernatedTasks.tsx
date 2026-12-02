@@ -15,8 +15,7 @@ import { Tooltip } from "./Tooltip.tsx";
  * the board's columns are about running agents. It sits ABOVE the queued work so a blocked
  * task the operator parked is the first thing the column shows, not the last.
  *
- * Every hibernated task is drawn whether or not the preview flag is on: switching a preview off
- * must not hide a conversation somebody hibernated, or leave them no way to resume it.
+ * Every hibernated task is drawn, so a conversation somebody hibernated always has a way back.
  */
 export function HibernatedSection({ tasks }: { tasks: Task[] }): React.JSX.Element | null {
   if (tasks.length === 0) return null;

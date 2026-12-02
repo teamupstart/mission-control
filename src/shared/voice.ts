@@ -9,8 +9,6 @@
 
 import { SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, type VoiceSpeechState } from "./voice-speech.ts";
 import { z } from "zod";
-import { ASYNC_INPUT_FLAG, FILED_PLAN_DECISIONS_FLAG } from "./async-input.ts";
-import { INBOX_FLAG } from "./inbox.ts";
 import type { SpokenName } from "./voice-names.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
@@ -39,14 +37,6 @@ export const VOICE_PREFIX_RECOVERY_FLAG = "voice-prefix-recovery" as const;
  * most of the false previews gone, for no measured median latency to the first correct preview.
  */
 export const VOICE_FIRST_PREVIEW_VOICED_MS = 300;
-
-/**
- * The flags voice depends on. A flag cannot require another, so voice reads as unavailable
- * with the reason `flags` while any of these is off, and the Setup panel's `voice-previews`
- * row offers to turn them on.
- */
-export const VOICE_REQUIRED_FLAGS = [ASYNC_INPUT_FLAG, INBOX_FLAG, FILED_PLAN_DECISIONS_FLAG] as const;
-export type VoiceRequiredFlag = (typeof VOICE_REQUIRED_FLAGS)[number];
 
 // ---- contract A: the config ----
 
@@ -92,10 +82,29 @@ const CancelWindowSchema = z.object({
   seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max).default(4),
 }).prefault({});
 
-const SpokenRepliesSchema = z.object({
-  inboxQuestions: z.boolean().default(true),
-  reports: z.boolean().default(true),
-  privateAnnouncements: z.boolean().default(false),
+/** Which operator messages may receive a spoken answer. */
+export const DIRECT_ANSWER_SCOPES = ["explicit", "addressed"] as const;
+export type DirectAnswerScope = (typeof DIRECT_ANSWER_SCOPES)[number];
+
+/** Within addressed spoken messages: genuine questions only, or anything inviting a reply. */
+export const DIRECT_ANSWER_INTENTS = ["questions", "invitations"] as const;
+export type DirectAnswerIntent = (typeof DIRECT_ANSWER_INTENTS)[number];
+
+const spokenReplyFields = {
+  directAnswers: z.boolean(),
+  scope: z.enum(DIRECT_ANSWER_SCOPES),
+  intent: z.enum(DIRECT_ANSWER_INTENTS),
+  inboxQuestions: z.boolean(),
+  reports: z.boolean(),
+  privateAnnouncements: z.boolean(),
+};
+const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
+  directAnswers: spokenReplyFields.directAnswers.default(true),
+  scope: spokenReplyFields.scope.default("addressed"),
+  intent: spokenReplyFields.intent.default("questions"),
+  inboxQuestions: spokenReplyFields.inboxQuestions.default(true),
+  reports: spokenReplyFields.reports.default(true),
+  privateAnnouncements: spokenReplyFields.privateAnnouncements.default(false),
 }).prefault({});
 
 const TranscriptStyle = z.enum(["card", "capsule"]);
@@ -181,7 +190,7 @@ export const VoiceConfigPatchSchema = z.object({
     seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max),
   }).partial().strict(),
   speech: z.object({ voice: SpeechVoiceSchema.nullable(), playback: z.boolean() }).partial().strict(),
-  spokenReplies: z.object({ inboxQuestions: z.boolean(), reports: z.boolean(), privateAnnouncements: z.boolean() }).partial().strict(),
+  spokenReplies: z.strictObject(spokenReplyFields).partial(),
   whenUnsure: z.enum(VOICE_WHEN_UNSURE),
   planFormsByVoice: z.boolean(),
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars),
@@ -326,12 +335,11 @@ export type VoiceListenerDirective = z.infer<typeof VoiceListenerDirectiveSchema
 /**
  * Why voice is unavailable, in the order they are reported.
  *
- * - `flags`: a required flag is off;
  * - `listener`: no hello in the last `VOICE_HELLO_LAPSE_MS`;
  * - `model`: the listener's hello says no model is loaded;
  * - `microphone`: a hello or a shell report says access is denied.
  */
-export const VOICE_UNAVAILABLE_REASONS = ["flags", "listener", "model", "microphone", "shortcut"] as const;
+export const VOICE_UNAVAILABLE_REASONS = ["listener", "model", "microphone", "shortcut"] as const;
 export type VoiceUnavailableReason = (typeof VOICE_UNAVAILABLE_REASONS)[number];
 
 /** What the shell, or the daemon for `listener`, can say is or is not available. */
@@ -503,8 +511,6 @@ export function voiceMode(inputs: VoiceModeInputs): VoiceMode {
 
 /** What `voiceUnavailableReasons` decides from: only what is live, lapsed readings already dropped. */
 export interface VoiceReasonInputs {
-  /** Whether each required flag is on. */
-  requiredFlagsOn: boolean;
   /** An unresolved playback failure makes even a live listener unavailable. */
   listenerFailure?: boolean;
   /** The latest accepted hello, if it has not lapsed. */
@@ -516,7 +522,6 @@ export interface VoiceReasonInputs {
 /** Every reason that holds, in `VOICE_UNAVAILABLE_REASONS` order. */
 export function voiceUnavailableReasons(inputs: VoiceReasonInputs): VoiceUnavailableReason[] {
   const reasons: VoiceUnavailableReason[] = [];
-  if (!inputs.requiredFlagsOn) reasons.push("flags");
   if (!inputs.hello || inputs.listenerFailure) reasons.push("listener");
   if (inputs.hello && !inputs.hello.modelLoaded) reasons.push("model");
   if (inputs.hello?.microphone === "denied" || inputs.shellMicrophone === "denied") reasons.push("microphone");
@@ -525,7 +530,6 @@ export function voiceUnavailableReasons(inputs: VoiceReasonInputs): VoiceUnavail
 
 /** One sentence per reason, for the mode line and any other place that says why. */
 export const VOICE_REASON_TEXT: Record<VoiceUnavailableReason, string> = {
-  flags: "a preview it needs is off",
   listener: "no listener is running",
   model: "no speech model is loaded",
   microphone: "microphone access is denied",

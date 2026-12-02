@@ -3,6 +3,7 @@ import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
 import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
@@ -449,6 +450,19 @@ export const openSetupInstaller = (body: SetupInstallerLaunchBody) =>
 /** Ask the daemon to start one local background service a Setup row offered to start. */
 export const startSetupService = (body: SetupServiceStartBody) =>
   post<SetupServiceStartResult>("/api/setup/service", body);
+
+// ---- Headless mode setup (Settings > Feature flags > Headless mode > mctl setup) ----
+/** The daemon's readiness rows, or null when the read failed or the flag is off. */
+/** `fresh` asks the daemon to forget its short-lived answers first, for a read that follows the person's own action. */
+export const fetchHeadlessSetup = (fresh = false) => fetchJson<HeadlessSetupRead>(HEADLESS_SETUP_ROUTES.readiness + (fresh ? "?fresh=1" : ""));
+/** Write the `mctl` command shim. */
+export const installHeadlessShim = () => post(HEADLESS_SETUP_ROUTES.installShim, {});
+/** Run one `mctl setup` step. A failed step answers `ok: false` with its line's message. */
+export const runHeadlessSetupStep = (id: SetupStepId) =>
+  post<ActionResult & { line?: HeadlessSetupLine }>(HEADLESS_SETUP_ROUTES.runStep, { id });
+/** Run every `mctl setup` step, in order. */
+export const runHeadlessSetup = () =>
+  post<ActionResult & { failed?: number; lines?: HeadlessSetupLine[] }>(HEADLESS_SETUP_ROUTES.runAll, {});
 /**
  * The operator's dashboard preferences, plus whether one was ever saved. `configured` is
  * what gates the one-time adoption of pre-rename `localStorage`; see `lib/uiConfig.ts`.
@@ -2054,9 +2068,9 @@ export const api = {
       `/api/sessions/${encodeURIComponent(id)}/file/open`,
       { path, target },
     ),
-  sendText: (id: string, text: string, submit = true) =>
-    post(`/api/sessions/${encodeURIComponent(id)}/send`, { text, submit }),
-  /** Queue a Stuck row's fixed Nudge, Continue or push message (`inbox` flag). */
+  sendText: (id: string, text: string, submit = true, answerAloud?: boolean, answerCommand?: boolean) =>
+    post(`/api/sessions/${encodeURIComponent(id)}/send`, { text, submit, answerAloud, answerCommand }),
+  /** Queue a Stuck row's fixed Nudge, Continue or push message. */
   sendInboxMessage: (id: string, kind: InboxMessageKind) =>
     post(`/api/sessions/${encodeURIComponent(id)}/inbox-message`, { kind }),
   /**
@@ -2844,8 +2858,8 @@ export const api = {
   reattachQueue: (id: string, noteKey: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/queue/reattach`, { noteKey }),
   /** Deliver a whole multi-line prompt as one bracketed-paste submission. */
-  injectPrompt: (id: string, text: string, buffer = true) =>
-    post(`/api/sessions/${encodeURIComponent(id)}/inject`, { text, buffer }),
+  injectPrompt: (id: string, text: string, buffer = true, answerAloud?: boolean, answerCommand?: boolean) =>
+    post(`/api/sessions/${encodeURIComponent(id)}/inject`, { text, buffer, answerAloud, answerCommand }),
 
   // ---- Archives ----
 

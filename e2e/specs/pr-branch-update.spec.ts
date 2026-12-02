@@ -118,13 +118,6 @@ test("manual-merge PR updates once, follows the new checks/review, and offers co
   const script = () => writeGhPullRequests(daemon.home, [pr]);
   script();
   await expect(header.locator(".pr-chip")).toHaveAttribute("href", PR_URL);
-  expect(writes()).toHaveLength(0); // preview disabled; shipping/Inspector also remain at defaults
-  const flag = async (enabled: boolean) => {
-    const r = await fetch(`${daemon.baseURL}/api/feature-flags`, { method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ kind: "flag", id: "automatic-pr-branch-update", enabled }) });
-    expect(r.ok).toBe(true);
-  };
-  await flag(true);
   await expect(header.getByText("Updating branch", { exact: true })).toBeVisible();
   await expect.poll(() => writes().length).toBe(1);
   expect(writes()[0]!.argv).toContain(`expected_head_sha=${pr.headRefOid}`);
@@ -180,8 +173,6 @@ test("manual-merge PR updates once, follows the new checks/review, and offers co
   await expect(header.getByText("Branch update conflicts", { exact: true })).toBeVisible();
   expect(writes()).toHaveLength(2);
   expect(calls().some(c => c.argv[0] === "pr" && c.argv[1] === "merge")).toBe(false);
-  await flag(false);
-  await expect(header.locator(".pr-branch-update")).toHaveCount(0);
 });
 
 
@@ -214,11 +205,6 @@ test("an attached repository PR gets its own guarded update and progress beside 
   const attachedRow = repos.locator(":scope > span").filter({ has: page.getByRole("link", { name: /second-repo.*#1546/ }) });
   const primaryRow = repos.locator(":scope > span").filter({ has: page.getByRole("link", { name: /demo-repo.*#1545/ }) });
   await expect(attachedLink).toHaveAttribute("href", attachedUrl);
-  const flag = await fetch(`${daemon.baseURL}/api/feature-flags`, {
-    method: "PUT", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "automatic-pr-branch-update", enabled: true }),
-  });
-  expect(flag.ok).toBe(true);
   await expect(attachedRow.getByText("Updating branch", { exact: true })).toBeVisible();
   await expect(primaryRow.locator(".pr-branch-update")).toHaveCount(0);
   await expect(page.locator("header.detail-head .pr-chip")).toHaveAttribute("href", PR_URL);
@@ -271,11 +257,6 @@ type BranchUpdateTestWindow = Window & { branchUpdateTestStream: EventSource };
 
 for (const oldStatus of [200, 409]) test(`a late ${oldStatus} recovery response cannot change the replacement attached PR`, async ({ dashboard: page, daemon }) => {
   const dispatched = await dispatch(page, daemon, daemon.secondRepo);
-  const flag = await fetch(`${daemon.baseURL}/api/feature-flags`, {
-    method: "PUT", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "automatic-pr-branch-update", enabled: true }),
-  });
-  expect(flag.ok).toBe(true);
   await page.addInitScript(() => {
     const NativeEventSource = window.EventSource;
     window.EventSource = class extends NativeEventSource {

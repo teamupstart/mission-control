@@ -103,14 +103,14 @@ test("the rail lists every family always, and the pane renders only the selected
   assert.equal(familyForAnchor("setup/family-voice", []), "voice");
   // A row read while the flag was on does not keep the family drawn once it is off: the live
   // flag outranks a cached snapshot, so no repair button outlives the feature.
-  const VOICE_PREVIEWS = row({ rowId: { source: "dependency", id: "voice-previews" }, family: "voice", requirement: "optional" });
-  assert.deepEqual(visibleSetupFamilyIds([VOICE_PREVIEWS], undefined, flagOff).includes("voice"), false);
-  const stale = render([CLAUDE, CMUX, GH_CLI, VOICE_PREVIEWS], "setup/family-voice");
+  const VOICE_MODEL = row({ rowId: { source: "dependency", id: "voice-model" }, family: "voice", requirement: "optional" });
+  assert.deepEqual(visibleSetupFamilyIds([VOICE_MODEL], undefined, flagOff).includes("voice"), false);
+  const stale = render([CLAUDE, CMUX, GH_CLI, VOICE_MODEL], "setup/family-voice");
   assert.doesNotMatch(stale, /id="setup-family-voice"/);
-  assert.doesNotMatch(stale, /data-anchor="setup\/dependency-voice-previews"/);
+  assert.doesNotMatch(stale, /data-anchor="setup\/dependency-voice-model"/);
   assert.match(stale, /1 of 3 checks ready/, "the verdict does not count the hidden row");
-  const live = render([CLAUDE, CMUX, GH_CLI, VOICE_PREVIEWS], "setup/family-voice", { enableAll: false, overrides: { voice: true } });
-  assert.match(live, /data-anchor="setup\/dependency-voice-previews"/);
+  const live = render([CLAUDE, CMUX, GH_CLI, VOICE_MODEL], "setup/family-voice", { enableAll: false, overrides: { voice: true } });
+  assert.match(live, /data-anchor="setup\/dependency-voice-model"/);
   assert.match(live, /2 of 4 checks ready/, "with the flag on it is counted again");
   // A family emptied by a hidden integration is not drawn at all, rather than drawn empty.
   if (!CONDUCTOR_INTEGRATION_ENABLED) {

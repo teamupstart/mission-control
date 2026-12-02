@@ -20,7 +20,6 @@ process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ReportManager, reportDocumentDir } = await import("../src/server/reports.ts");
-const flags = await import("../src/server/feature-flags/index.ts");
 
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
 type TaskManager = import("../src/server/tasks.ts").TaskManager;
@@ -29,7 +28,6 @@ type QueueManager = import("../src/server/queue.ts").QueueManager;
 after(() => rmSync(home, { recursive: true, force: true }));
 
 const LOOPBACK = { host: "127.0.0.1:7317" };
-flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
 
 const registry = new Registry();
 const reports = new ReportManager(registry, { stateDir: home });
@@ -105,15 +103,4 @@ test("a stored copy that is there but cannot be opened is a 500 naming the error
     chmodSync(stored, 0o600);
   }
   assert.equal((await read(report.id)).status, 200, "readable again once the permission is restored");
-});
-
-test("with the inbox flag off the document route refuses", async () => {
-  writeFileSync(join(checkout, "off.html"), "<p>off</p>");
-  const report = await reports.post(session, { title: "Off", body: "b", file: "off.html" });
-  flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false });
-  try {
-    assert.equal((await read(report.id)).status, 404);
-  } finally {
-    flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
-  }
 });

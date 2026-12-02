@@ -90,12 +90,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   return await response.json() as T;
 }
 
-async function setInbox(daemon: DaemonHandle, enabled: boolean): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id: "inbox", enabled }, "PUT");
-  expect(config.overrides.inbox).toBe(enabled);
-}
-
 /** What the MCP child reads as it starts: the guidance in force, with the machine token. */
 async function toolGuidance(daemon: DaemonHandle): Promise<string> {
   const res = await fetch(`${daemon.baseURL}/mcp/reports/guidance`, { headers: { "x-harness-token": token(daemon) } });
@@ -157,11 +151,10 @@ async function agent(daemon: DaemonHandle, title: string): Promise<Session> {
   return session;
 }
 
-/** Notifications on and the flag on; the page reloaded so the toast stub is in place. */
+/** Notifications on; the page reloaded so the toast stub is in place. */
 async function ready(page: Page, daemon: DaemonHandle): Promise<void> {
   await captureToasts(page);
   await api(daemon, "/api/ui/config", { alerts: { notifications: true, sound: false } }, "PUT");
-  await setInbox(daemon, true);
   await page.reload();
   await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible({ timeout: 30_000 });
 }
@@ -169,6 +162,9 @@ async function ready(page: Page, daemon: DaemonHandle): Promise<void> {
 const inboxOf = (page: Page) => page.getByRole("dialog", { name: "Attention inbox" });
 const toRead = (page: Page) => page.locator("button.pulse-seg", { hasText: "to read" });
 const band = (inbox: Locator) => inbox.getByRole("region", { name: "Opened from a notification" });
+/** The inbox list's section of report rows. */
+const reportRows = (inbox: Locator) =>
+  inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("group", { name: "Reports", exact: true });
 
 async function openInbox(page: Page): Promise<Locator> {
   const inbox = inboxOf(page);
@@ -193,7 +189,6 @@ async function openSettingsReports(page: Page, daemon: DaemonHandle): Promise<Lo
 }
 
 test("report guidance saved in Settings is what the next session's tool is given, and Reset puts the default back", async ({ dashboard: page, daemon }) => {
-  await setInbox(daemon, true);
   const panel = await openSettingsReports(page, daemon);
   const box = panel.getByRole("textbox", { name: "Report guidance" });
   await expect(box).toHaveValue(DEFAULT_REPORT_GUIDANCE);
@@ -234,7 +229,7 @@ test("mute from the card: the row and to read go, a later report stays silent an
 
   const inbox = await openInbox(page);
   const row = inbox.getByRole("region", { name: `Reports from ${name}` });
-  await row.getByRole("button", { name: "Deploy flake narrowed down" }).click();
+  await expect(row.getByRole("button", { name: "Deploy flake narrowed down" })).toHaveAttribute("aria-expanded", "true");
   const mute = row.getByRole("button", { name: `Mute ${name}'s reports` });
   await expect(mute).toBeVisible();
   await capture(inbox, "02-mute-on-card", page);
@@ -242,7 +237,7 @@ test("mute from the card: the row and to read go, a later report stays silent an
 
   // Hidden, not read: the row and the figure go, and the report is still unread.
   await expect(row).toHaveCount(0);
-  await expect(inbox.getByRole("heading", { name: "Reports", exact: true })).toHaveCount(0);
+  await expect(reportRows(inbox)).toHaveCount(0);
   await expect(toRead(page)).toHaveCount(0);
   expect((await report(daemon, first.id)).readAt).toBeNull();
   await closeInbox(page);
@@ -266,9 +261,8 @@ test("mute from the card: the row and to read go, a later report stays silent an
   await page.goto(`${daemon.baseURL}/#/`);
   await expect(toRead(page).locator(".pulse-n")).toHaveText("2", { timeout: 30_000 });
   const back = await openInbox(page);
-  const returned = back.getByRole("region", { name: `Reports from ${name}` });
-  await expect(returned.getByRole("button", { name: "Deploy flake narrowed down" })).toBeVisible();
-  await expect(returned.getByRole("button", { name: "Deploy flake fixed" })).toBeVisible();
+  await expect(reportRows(back).getByRole("option", { name: "Deploy flake narrowed down" })).toBeVisible();
+  await expect(reportRows(back).getByRole("option", { name: "Deploy flake fixed" })).toBeVisible();
 });
 
 test("a notification raised before the mute still opens its report, on its own, without Mute, and changes no figure", async ({ dashboard: page, daemon }) => {
@@ -288,7 +282,8 @@ test("a notification raised before the mute still opens its report, on its own, 
   // Mute the loud agent from its card.
   const inbox = await openInbox(page);
   const row = inbox.getByRole("region", { name: `Reports from ${loudName}` });
-  await row.getByRole("button", { name: "Parser plan ready" }).click();
+  await reportRows(inbox).getByRole("option", { name: "Parser plan ready" }).click();
+  await expect(row.getByRole("button", { name: "Parser plan ready" })).toHaveAttribute("aria-expanded", "true");
   await row.getByRole("button", { name: `Mute ${loudName}'s reports` }).click();
   await expect(row).toHaveCount(0);
   await expect(toRead(page).locator(".pulse-n")).toHaveText("1");
@@ -307,7 +302,7 @@ test("a notification raised before the mute still opens its report, on its own, 
   await expect(pinned.getByText("Unmute in Settings > Reports.", { exact: false })).toBeVisible();
   // No Reports row for the muted agent, the other agent still listed, and the click changed no figure.
   await expect(opened.getByRole("region", { name: `Reports from ${loudName}` })).toHaveCount(0);
-  await expect(opened.getByRole("region", { name: `Reports from ${quietName}` })).toBeVisible();
+  await expect(reportRows(opened).getByRole("option", { name: "Lockfile audit done" })).toBeVisible();
   await expect(opened.locator(".modal-head")).toContainText("1 to read");
   await expect(toRead(page).locator(".pulse-n")).toHaveText("1");
   expect((await report(daemon, earlier.id)).readAt).toBeNull();
@@ -326,14 +321,14 @@ test("Mark all read with reports from two agents clears the section and the figu
   await capture(page.locator("header.topbar"), "05a-top-bar-before", page);
 
   const inbox = await openInbox(page);
-  await expect(inbox.getByRole("region", { name: "Reports from Profile the importer" })).toBeVisible();
-  await expect(inbox.getByRole("region", { name: "Reports from Tidy the changelog" })).toBeVisible();
+  await expect(reportRows(inbox).getByRole("option", { name: "Importer profile" })).toBeVisible();
+  await expect(reportRows(inbox).getByRole("option", { name: "Changelog tidy plan" })).toBeVisible();
   const markAll = inbox.getByRole("button", { name: "Mark all read" });
   await expect(markAll).toHaveCount(1);
   await capture(inbox, "05-mark-all-read", page);
   await markAll.click();
 
-  await expect(inbox.getByRole("heading", { name: "Reports", exact: true })).toHaveCount(0);
+  await expect(reportRows(inbox)).toHaveCount(0);
   await expect(inbox.getByRole("region", { name: /^Reports from / })).toHaveCount(0);
   await expect(inbox.locator(".modal-head")).not.toContainText("to read");
   await expect(toRead(page)).toHaveCount(0);
@@ -370,12 +365,12 @@ test("Mark all read clears a Reports section of 1,001 reports with one click, in
 
   const inbox = await openInbox(page);
   const row = inbox.getByRole("region", { name: `Reports from ${name}` });
-  await expect(row).toContainText("1001 to read");
+  await expect(inbox.locator(".modal-head")).toContainText("1001 to read");
   await capture(page, "07-mark-all-read-1001-before", page);
   await inbox.getByRole("button", { name: "Mark all read" }).click();
 
   await expect(row).toHaveCount(0, { timeout: 60_000 });
-  await expect(inbox.getByRole("heading", { name: "Reports", exact: true })).toHaveCount(0);
+  await expect(reportRows(inbox)).toHaveCount(0);
   await expect(inbox.getByRole("alert")).toHaveCount(0);
   await expect(toRead(page)).toHaveCount(0);
   await capture(page, "07-mark-all-read-1001-cleared", page);
@@ -412,11 +407,10 @@ test("a refused Mark all read says why in the Reports section and leaves every r
   // The reason, under the Reports heading.
   await expect(inbox.getByRole("alert")).toHaveText(refusal);
   expect(refused).toBe(1);
-  // Nothing left: the row, its two reports, the section's figure and the top bar's all stay.
-  await expect(inbox.getByRole("heading", { name: "Reports", exact: true })).toBeVisible();
-  await expect(row).toContainText("2 to read");
-  await expect(row.getByRole("button", { name: "Nightly failure one" })).toBeVisible();
-  await expect(row.getByRole("button", { name: "Nightly failure two" })).toBeVisible();
+  // Nothing left: the section, its two reports and both figures all stay.
+  await expect(reportRows(inbox)).toBeVisible();
+  await expect(reportRows(inbox).getByRole("option", { name: "Nightly failure one" })).toBeVisible();
+  await expect(reportRows(inbox).getByRole("option", { name: "Nightly failure two" })).toBeVisible();
   await expect(inbox.locator(".modal-head")).toContainText("2 to read");
   await expect(toRead(page).locator(".pulse-n")).toHaveText("2");
   for (const id of [first.id, second.id]) expect((await report(daemon, id)).readAt).toBeNull();
@@ -432,7 +426,6 @@ test("a refused Mark all read says why in the Reports section and leaves every r
 });
 
 test("report guidance that cannot be read says so, and a refused save says why and is never shown as saved", async ({ dashboard: page, daemon }) => {
-  await setInbox(daemon, true);
   // The read fails: the panel says so and offers no editor to save from.
   await page.route("**/api/reports/guidance", async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
@@ -494,7 +487,7 @@ test("a refused Mute says why on the card and leaves the report listed; a refuse
   });
   const inbox = await openInbox(page);
   const row = inbox.getByRole("region", { name: `Reports from ${name}` });
-  await row.getByRole("button", { name: "Release branch is green" }).click();
+  await expect(row.getByRole("button", { name: "Release branch is green" })).toHaveAttribute("aria-expanded", "true");
   await row.getByRole("button", { name: `Mute ${name}'s reports` }).click();
   await expect(row.getByRole("alert")).toHaveText(muteRefusal);
   // Nothing was muted: the row, its report, its Mute control and both figures stay.
@@ -598,9 +591,10 @@ test("a Mark all read refusal goes with the reports it was for: cleared another 
 
   // The operator clears both another way: Mark read on each card, which reaches the real daemon.
   for (const title of ["Flaky suite audit one", "Flaky suite audit two"]) {
-    await row.getByRole("button", { name: title }).click();
+    await reportRows(inbox).getByRole("option", { name: title }).click();
+    await expect(row.getByRole("button", { name: title })).toHaveAttribute("aria-expanded", "true");
     await row.getByRole("button", { name: "Mark read", exact: true }).click();
-    await expect(row.getByRole("button", { name: title })).toHaveCount(0);
+    await expect(reportRows(inbox).getByRole("option", { name: title })).toHaveCount(0);
   }
   await expect(row).toHaveCount(0);
   await expect(inbox.getByRole("alert")).toHaveCount(0);
@@ -608,8 +602,7 @@ test("a Mark all read refusal goes with the reports it was for: cleared another 
 
   // A new report brings the section back, without the refusal nobody made for it.
   await post(daemon, auditor, { title: "Flaky suite audit three", body: "Fixed the leaking timer." });
-  await expect(row.getByRole("button", { name: "Flaky suite audit three" })).toBeVisible({ timeout: 30_000 });
-  await expect(inbox.getByRole("heading", { name: "Reports", exact: true })).toBeVisible();
+  await expect(reportRows(inbox).getByRole("option", { name: "Flaky suite audit three" })).toBeVisible({ timeout: 30_000 });
   await expect(inbox.getByRole("alert")).toHaveCount(0);
   await expect(inbox.getByText(refusal)).toHaveCount(0);
 });

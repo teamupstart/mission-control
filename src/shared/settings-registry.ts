@@ -236,8 +236,6 @@ export const SETTINGS_CATEGORIES = [
     group: "sessions",
     scope: "machine",
     keywords: ["report", "post_report", "guidance", "mute", "unmute", "muted", "noisy", "chatty", "inbox", "agent reports"],
-    // Drawn only while this preview flag is on - see `settingsCategoryAvailable`.
-    flag: "inbox",
   },
   {
     id: "voice",

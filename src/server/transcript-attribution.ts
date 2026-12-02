@@ -1,3 +1,4 @@
+import { operatorRequestDisclosure, writtenReplyDisclosure } from "./voice/direct-answer-records.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { SpokenTranscriptChanged, SpokenTranscriptUnavailable, spokenLedger, withSpokenReadProofs, type SpokenPageAnchor } from "./delivery-ledgers.ts";
 import { residentWakePresentation } from "./residents/loop-store.ts";
@@ -40,7 +41,7 @@ export function attributeTranscript(
   // identical words from two controllers keep naming each. Callers without the conversation
   // get the live label only.
   const delegated = delegatedTurnSources(conversation, messages);
-  // Review messages (`async-input`) are answered the same way, from the daemon's own recorded
+  // Review messages are answered the same way, from the daemon's own recorded
   // deliveries. A turn is Mission Control's, and drawn as answer cards, only when a delivery is
   // bound to it; a pasted marker, or a copy of a delivered message, stays the operator's.
   const spoken = includeSpoken ? spokenLedger.bound(conversation, messages).rows : undefined;
@@ -108,15 +109,27 @@ export function attributeTranscript(
 export async function attributeTranscriptPage(sessionId: string | undefined, messages: TranscriptMessage[], launch: LaunchTurnMarker | null,
   onLaunchTurnIdentified: (id: string) => void, conversation: DelegatedConversation | null, anchor: SpokenPageAnchor
 ): Promise<{ messages: TranscriptMessage[]; spokenDeferred?: true }> {
-  const project = (source: DelegatedConversation | null) => attributeTranscript(sessionId, messages, launch, onLaunchTurnIdentified, source);
-  if (!featureEnabled("voice")) return { messages: project(conversation) };
+  let pending = false;
+  const annotated = sessionId ? messages.map(message => {
+    const request = operatorRequestDisclosure(sessionId, message);
+    if (request === "pending") pending = true;
+    else if (request) return { ...message, verifiedRequestId: request.requestId };
+    const receipt = writtenReplyDisclosure(sessionId, message);
+    if (receipt === "pending") pending = true;
+    else if (receipt) return { ...message, verifiedReplyReceipt: receipt };
+    return message;
+  }) : messages;
+  const project = (source: DelegatedConversation | null) => attributeTranscript(sessionId, annotated, launch, onLaunchTurnIdentified, source);
   try {
-    return { messages: await withSpokenReadProofs(conversation, messages, project, anchor) };
+    const projected = featureEnabled("voice")
+      ? await withSpokenReadProofs(conversation, messages, project, anchor)
+      : project(conversation);
+    return { messages: projected, spokenDeferred: pending ? true : undefined };
   } catch (error) {
     if (!(error instanceof SpokenTranscriptChanged || error instanceof SpokenTranscriptUnavailable)) throw error;
     // The parser already supplied this frame. Keep its native turns and other proven senders
     // available while the dashboard retries the optional spoken disclosure.
     const source = conversation && { ...conversation, preparedSpokenFallbacks: new Set<string>() };
-    return { messages: attributeTranscript(sessionId, messages, launch, onLaunchTurnIdentified, source, false), spokenDeferred: true };
+    return { messages: attributeTranscript(sessionId, annotated, launch, onLaunchTurnIdentified, source, false), spokenDeferred: true };
   }
 }

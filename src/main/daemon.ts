@@ -94,11 +94,19 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DaemonContr
     );
   }
 
+  // Electron requires string values and these launch-specific settings must not be inherited.
+  const env = executableChildEnv(process.env, ["MISSION_VOICE_DESKTOP_VERIFIER", "MISSION_APP_EXECUTABLE", "MISSION_APP_ROOT"]);
+  env.MISSION_WEB_DIR = opts.webDir;
+  if (opts.voiceVerifier) env.MISSION_VOICE_DESKTOP_VERIFIER = "1";
+  if (opts.app) {
+    env.MISSION_APP_EXECUTABLE = opts.app.executable;
+    env.MISSION_APP_ROOT = opts.app.appRoot;
+  }
   const controller = superviseUtilityProcess({
     entry: opts.serverEntry,
     serviceName: "mission-control-daemon",
     logPath: opts.logPath,
-    env: executableChildEnv({ ...process.env, MISSION_VOICE_DESKTOP_VERIFIER: opts.voiceVerifier ? "1" : undefined, MISSION_WEB_DIR: opts.webDir, MISSION_APP_EXECUTABLE: opts.app?.executable, MISSION_APP_ROOT: opts.app?.appRoot }),
+    env,
     // A Report click is armed in the shell over IPC and consumed here over the private
     // utility-process port. A loopback caller has access to neither side of that handoff.
     onSpawn: (child) => {

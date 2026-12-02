@@ -535,7 +535,7 @@ that attribute returns the session spans of a plan and all its phases.
   events. The catalog lint requires it on any span-bearing event with a session or task ref, so
   a new one cannot be added without it.
 - **Which value.** The work unit the session's agent was started with, from the session's launch
-  record - never the preview flag and never the task, so a span never names an id the agent's
+  record - never the task, so a span never names an id the agent's
   own MCP calls do not carry. It is there from the session's first event, before its task is
   bound. A span that reports a launch attempt (`mission.dispatch`, `mission.session.restore`)
   carries that attempt's decision whether or not an agent started. A pull request fact carries
@@ -562,13 +562,12 @@ that attribute returns the session spans of a plan and all its phases.
     later opt-in cannot replay activity from before it. The 30 days match the late pull request
     horizon, and outlive Phase 2's own record of an ended session, which is pruned after 7.
 - **When it is absent.** A session with no launch record: one Mission Control did not launch
-  (discovered in a pane), a resident's session (it has no work unit), and a session whose agent
-  was started with the **MCP call attribution** preview (`work-unit-id`) off. Absence follows the record, not the
+  (discovered in a pane), and a resident's session (it has no work unit). Absence follows the
+  record, not the
   session's reported origin: a runtime transfer target is reported as `discovered` and still
   carries its record's id. Also absent: a span with no session or task, and a task outcome past
   the two limits above. Such payloads are exactly what
-  they were before this attribute existed. A switch of the preview takes effect at each agent's
-  next start, as the agent's environment does.
+  they were before this attribute existed.
 - **Never a metric dimension.** It is on `FORBIDDEN_METRIC_DIMENSIONS`: one series per piece of
   work would grow without bound. Metric cardinality does not change.
 

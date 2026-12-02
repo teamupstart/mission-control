@@ -38,22 +38,25 @@ export interface SpeakerSummary {
   muted: boolean;
   /** Why this voice cannot be heard right now, or null when it can. Identity is kept either way. */
   unavailable: string | null;
+  /** Availability at queue admission, which can defer playback until push-to-talk ends. */
+  directAnswerUnavailable?: string | null;
+  directAnswersOff?: boolean;
 }
 
 export const SpeakerMuteRequestSchema = z.object({ sourceKey: SpeakerSourceKeySchema, muted: z.boolean() }).strict();
 
 // ---- events ----
 
-/** The categories an operator switches independently. Later phases add direct answers and work events. */
+/** The inbox announcement categories an operator switches independently. */
 export const ANNOUNCEMENT_CATEGORIES = ["inbox-question", "report"] as const;
 export type AnnouncementCategory = (typeof ANNOUNCEMENT_CATEGORIES)[number];
 
 /**
  * Durable logical event keys. One key is heard at most once. A question is keyed by the review
  * that asks for a decision (a revision that asks again is a new review); a report by the root of
- * its replacement chain. Later producers use the reserved start and final shapes: start and
- * final are separate slots per recipient and originating request, and the final slot is shared
- * by a direct answer and a completion acknowledgment so they never both speak.
+ * its replacement chain. A direct answer claims the final slot for its recipient and originating
+ * request. A completion acknowledgment shares that slot, so only one can speak. A start
+ * acknowledgment has a separate slot for the same recipient and request.
  */
 export const announcementKey = {
   question: (reviewId: string) => `question:${reviewId}`,
@@ -76,7 +79,7 @@ export function spokenWords(text: string): number {
 }
 
 export function spokenSentences(text: string): number {
-  return text.split(/[.!?]+(?=\s|$)/u).filter(part => part.trim() !== "").length;
+  return text.split(/[.!?]+["'”’»)\]}]*(?=\s|$)/u).filter(part => part.trim() !== "").length;
 }
 
 /** The whole rendered line within budget, or null. A line is never cropped mid-claim. */
@@ -112,12 +115,12 @@ const TOPIC_WORDS = 14;
  * code, link (with or without its scheme), path, email or street address, credential-like word or label, sensitive identifier label, or a long
  * run of digits that reads as an account, card, phone or ID number.
  */
-export function speechSafeTopic(raw: string | null | undefined): string | null {
+export function speechSafeTopic(raw: string | null | undefined, maxWords = TOPIC_WORDS): string | null {
   if (!raw) return null;
   const topic = raw.replace(/\s+/gu, " ").trim().replace(/[\s.!?:;,]+$/u, "");
   if (!topic || !PLAIN_TOPIC.test(topic) || TOKEN_LIKE.test(topic) || CREDENTIAL_LABEL.test(topic) ||
     SENSITIVE_LABEL.test(topic) || IDENTIFIER_DIGITS.test(topic) || DOMAIN.test(topic) ||
-    ADDRESS_LABEL.test(topic) || STREET.test(topic) || spokenWords(topic) > TOPIC_WORDS) return null;
+    ADDRESS_LABEL.test(topic) || STREET.test(topic) || spokenWords(topic) > maxWords) return null;
   return topic;
 }
 

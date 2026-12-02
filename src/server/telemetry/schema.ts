@@ -318,6 +318,20 @@ export function createTelemetryTables(d: DatabaseSync): void {
  * created here, after the column exists, never in the CREATE above.
  */
 export function migrateTelemetry(d: DatabaseSync): void {
+  d.exec("SAVEPOINT telemetry_schema");
+  try {
+    migrateTelemetryColumns(d);
+    installTelemetryByteTotal(d);
+    installDeliveryTotals(d);
+    installJournalBacklog(d);
+    d.exec("RELEASE telemetry_schema");
+  } catch (error) {
+    d.exec("ROLLBACK TO telemetry_schema; RELEASE telemetry_schema");
+    throw error;
+  }
+}
+
+function migrateTelemetryColumns(d: DatabaseSync): void {
   addTelemetryColumn(d, "telemetry_series", "exported_value", "REAL");
   addTelemetryColumn(d, "telemetry_series", "exported_histogram_json", "TEXT");
   addTelemetryColumn(d, "telemetry_series", "exported_end", "INTEGER");
@@ -353,9 +367,6 @@ export function migrateTelemetry(d: DatabaseSync): void {
   addTelemetryColumn(d, "telemetry_series", "deferred_at", "INTEGER");
   d.exec(`CREATE INDEX IF NOT EXISTS idx_telemetry_series_live
     ON telemetry_series(profile, policy_epoch, last_activity)`);
-  installTelemetryByteTotal(d);
-  installDeliveryTotals(d);
-  installJournalBacklog(d);
 }
 
 // A delivery can outlive its payload. Keep counting that delivery while removing
@@ -370,48 +381,41 @@ function installDeliveryTotals(d: DatabaseSync): void {
         deliveries=deliveries+excluded.deliveries, bytes=bytes+excluded.bytes;`;
   const copyBatch = `UPDATE telemetry_delivery SET (batch_bytes,batch_created_at) =
     (SELECT bytes,created_at FROM telemetry_batches WHERE id=NEW.batch_id) WHERE batch_id=NEW.batch_id;`;
-  d.exec("BEGIN IMMEDIATE");
-  try {
-    d.exec(`
-      ALTER TABLE telemetry_delivery ADD COLUMN batch_bytes INTEGER;
-      ALTER TABLE telemetry_delivery ADD COLUMN batch_created_at INTEGER;
-      UPDATE telemetry_delivery SET (batch_bytes,batch_created_at) =
-        (SELECT bytes,created_at FROM telemetry_batches WHERE id=telemetry_delivery.batch_id);
-      CREATE INDEX telemetry_delivery_oldest ON telemetry_delivery(profile,batch_created_at)
-        WHERE state IN ${UNDELIVERED_STATES_SQL} AND batch_created_at IS NOT NULL;
-      CREATE TABLE telemetry_delivery_totals (
-        profile TEXT NOT NULL, state TEXT NOT NULL, deliveries INTEGER NOT NULL, bytes INTEGER NOT NULL,
-        PRIMARY KEY(profile,state)
-      ) WITHOUT ROWID;
-      INSERT INTO telemetry_delivery_totals
-        SELECT profile,state,COUNT(*),SUM(COALESCE(batch_bytes,0)) FROM telemetry_delivery GROUP BY profile,state;
+  d.exec(`
+    ALTER TABLE telemetry_delivery ADD COLUMN batch_bytes INTEGER;
+    ALTER TABLE telemetry_delivery ADD COLUMN batch_created_at INTEGER;
+    UPDATE telemetry_delivery SET (batch_bytes,batch_created_at) =
+      (SELECT bytes,created_at FROM telemetry_batches WHERE id=telemetry_delivery.batch_id);
+    CREATE INDEX telemetry_delivery_oldest ON telemetry_delivery(profile,batch_created_at)
+      WHERE state IN ${UNDELIVERED_STATES_SQL} AND batch_created_at IS NOT NULL;
+    CREATE TABLE telemetry_delivery_totals (
+      profile TEXT NOT NULL, state TEXT NOT NULL, deliveries INTEGER NOT NULL, bytes INTEGER NOT NULL,
+      PRIMARY KEY(profile,state)
+    ) WITHOUT ROWID;
+    INSERT INTO telemetry_delivery_totals
+      SELECT profile,state,COUNT(*),SUM(COALESCE(batch_bytes,0)) FROM telemetry_delivery GROUP BY profile,state;
 
-      CREATE TRIGGER telemetry_delivery_total_insert AFTER INSERT ON telemetry_delivery BEGIN
-        ${add("NEW", 1)} ${copyBatch} END;
-      CREATE TRIGGER telemetry_delivery_total_delete AFTER DELETE ON telemetry_delivery BEGIN
-        ${add("OLD", -1)} END;
-      CREATE TRIGGER telemetry_delivery_total_update AFTER UPDATE OF profile,state,batch_bytes ON telemetry_delivery
-        WHEN NEW.profile<>OLD.profile OR NEW.state<>OLD.state OR NEW.batch_bytes IS NOT OLD.batch_bytes
-        BEGIN ${add("OLD", -1)} ${add("NEW", 1)} END;
-      CREATE TRIGGER telemetry_delivery_move AFTER UPDATE OF batch_id ON telemetry_delivery
-        WHEN NEW.batch_id<>OLD.batch_id BEGIN ${copyBatch} END;
+    CREATE TRIGGER telemetry_delivery_total_insert AFTER INSERT ON telemetry_delivery BEGIN
+      ${add("NEW", 1)} ${copyBatch} END;
+    CREATE TRIGGER telemetry_delivery_total_delete AFTER DELETE ON telemetry_delivery BEGIN
+      ${add("OLD", -1)} END;
+    CREATE TRIGGER telemetry_delivery_total_update AFTER UPDATE OF profile,state,batch_bytes ON telemetry_delivery
+      WHEN NEW.profile<>OLD.profile OR NEW.state<>OLD.state OR NEW.batch_bytes IS NOT OLD.batch_bytes
+      BEGIN ${add("OLD", -1)} ${add("NEW", 1)} END;
+    CREATE TRIGGER telemetry_delivery_move AFTER UPDATE OF batch_id ON telemetry_delivery
+      WHEN NEW.batch_id<>OLD.batch_id BEGIN ${copyBatch} END;
 
-      CREATE TRIGGER telemetry_batch_delivery_insert AFTER INSERT ON telemetry_batches BEGIN
-        UPDATE telemetry_delivery SET batch_bytes=NEW.bytes,batch_created_at=NEW.created_at WHERE batch_id=NEW.id;
-      END;
-      CREATE TRIGGER telemetry_batch_delivery_delete AFTER DELETE ON telemetry_batches BEGIN
-        UPDATE telemetry_delivery SET batch_bytes=NULL,batch_created_at=NULL WHERE batch_id=OLD.id;
-      END;
-      CREATE TRIGGER telemetry_batch_delivery_update AFTER UPDATE OF id,bytes,created_at ON telemetry_batches BEGIN
-        UPDATE telemetry_delivery SET batch_bytes=NULL,batch_created_at=NULL WHERE batch_id=OLD.id AND OLD.id<>NEW.id;
-        UPDATE telemetry_delivery SET batch_bytes=NEW.bytes,batch_created_at=NEW.created_at WHERE batch_id=NEW.id;
-      END;
-    `);
-    d.exec("COMMIT");
-  } catch (error) {
-    d.exec("ROLLBACK");
-    throw error;
-  }
+    CREATE TRIGGER telemetry_batch_delivery_insert AFTER INSERT ON telemetry_batches BEGIN
+      UPDATE telemetry_delivery SET batch_bytes=NEW.bytes,batch_created_at=NEW.created_at WHERE batch_id=NEW.id;
+    END;
+    CREATE TRIGGER telemetry_batch_delivery_delete AFTER DELETE ON telemetry_batches BEGIN
+      UPDATE telemetry_delivery SET batch_bytes=NULL,batch_created_at=NULL WHERE batch_id=OLD.id;
+    END;
+    CREATE TRIGGER telemetry_batch_delivery_update AFTER UPDATE OF id,bytes,created_at ON telemetry_batches BEGIN
+      UPDATE telemetry_delivery SET batch_bytes=NULL,batch_created_at=NULL WHERE batch_id=OLD.id AND OLD.id<>NEW.id;
+      UPDATE telemetry_delivery SET batch_bytes=NEW.bytes,batch_created_at=NEW.created_at WHERE batch_id=NEW.id;
+    END;
+  `);
 }
 
 // Each expression is the logical budget charge for one row. The same formula seeds
@@ -432,24 +436,17 @@ function installTelemetryByteTotal(d: DatabaseSync): void {
     resources: p => `LENGTH(${p}attributes_json)`,
     export_hours: p => `LENGTH(${p}profile) + LENGTH(${p}series_digest) + 16`,
   };
-  d.exec("BEGIN IMMEDIATE");
-  try {
-    d.exec("CREATE TABLE telemetry_byte_total (bytes INTEGER NOT NULL)");
-    d.exec("INSERT INTO telemetry_byte_total VALUES (0)");
-    for (const [suffix, charge] of Object.entries(charges)) {
-      const table = `telemetry_${suffix}`;
-      d.exec(`UPDATE telemetry_byte_total SET bytes = bytes + (SELECT COALESCE(SUM(${charge("")}),0) FROM ${table})`);
-      const added = `(${charge("NEW.")})`;
-      const removed = `(${charge("OLD.")})`;
-      for (const [event, delta] of Object.entries({ insert: added, update: `${added} - ${removed}`, delete: `-${removed}` })) {
-        d.exec(`CREATE TRIGGER ${table}_bytes_${event} AFTER ${event} ON ${table}
-          BEGIN UPDATE telemetry_byte_total SET bytes = bytes + ${delta}; END`);
-      }
+  d.exec("CREATE TABLE telemetry_byte_total (bytes INTEGER NOT NULL)");
+  d.exec("INSERT INTO telemetry_byte_total VALUES (0)");
+  for (const [suffix, charge] of Object.entries(charges)) {
+    const table = `telemetry_${suffix}`;
+    d.exec(`UPDATE telemetry_byte_total SET bytes = bytes + (SELECT COALESCE(SUM(${charge("")}),0) FROM ${table})`);
+    const added = `(${charge("NEW.")})`;
+    const removed = `(${charge("OLD.")})`;
+    for (const [event, delta] of Object.entries({ insert: added, update: `${added} - ${removed}`, delete: `-${removed}` })) {
+      d.exec(`CREATE TRIGGER ${table}_bytes_${event} AFTER ${event} ON ${table}
+        BEGIN UPDATE telemetry_byte_total SET bytes = bytes + ${delta}; END`);
     }
-    d.exec("COMMIT");
-  } catch (error) {
-    d.exec("ROLLBACK");
-    throw error;
   }
 }
 

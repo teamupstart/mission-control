@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { durationLabel, followedItem, groupInbox } from "../src/modv2/hooks/inbox-model.ts";
+import { durationLabel, followedItem, groupInbox, tabCount } from "../src/modv2/hooks/inbox-model.ts";
 import { inbox, item, resident } from "./helpers/modv2-inbox-fixtures.ts";
 
 const ids = (rows: readonly { taskId: string }[]): string[] => rows.map((row) => row.taskId);
@@ -35,6 +35,23 @@ test("Running sessions are only running work in a live session, most recently ch
   );
   assert.deepEqual(ids(sections.sessions), ["new", "old"]);
   assert.equal(sections.items.length, 8, "every item stays available for a followed session's header");
+});
+
+test("The backlog lists unstarted tasks, autopilot on first in queue order, then autopilot off newest first", () => {
+  const sections = groupInbox(
+    inbox([
+      item({ taskId: "off-old", state: "shelved", runtime: null, changedAt: 1 }),
+      item({ taskId: "on-second", state: "queued", runtime: null, queuePosition: 2 }),
+      item({ taskId: "off-new", state: "shelved", runtime: null, changedAt: 9 }),
+      item({ taskId: "on-first", state: "queued", runtime: null, queuePosition: 1 }),
+      item({ taskId: "running" }),
+      item({ taskId: "res", state: "queued", runtime: null, resident: { runId: "r1", name: "Librarian" } }),
+    ]),
+    [],
+  );
+  assert.deepEqual(ids(sections.backlog), ["on-first", "on-second", "off-new", "off-old"]);
+  assert.deepEqual(ids(sections.sessions), ["running"], "a backlog task is not a running session");
+  assert.equal(tabCount(sections, "backlog"), 4);
 });
 
 test("A question on a task whose session is gone is still owed an answer", () => {

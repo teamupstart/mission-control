@@ -6,12 +6,14 @@ import type { HomeDispatchInbox, HomeDispatchInboxItem, HomeDispatchResident } f
  */
 
 /** The pane's tabs, in the order they are drawn. */
-export const INBOX_TABS = ["sessions", "needs-you", "residents"] as const;
+export const INBOX_TABS = ["sessions", "backlog", "needs-you", "residents"] as const;
 export type InboxTab = (typeof INBOX_TABS)[number];
 
 export interface InboxSections {
   needsYou: HomeDispatchInboxItem[];
   sessions: HomeDispatchInboxItem[];
+  /** Tasks waiting to start: autopilot on (`queued`) first, then autopilot off (`shelved`). */
+  backlog: HomeDispatchInboxItem[];
   residents: HomeDispatchResident[];
   /** Every item the inbox listed, for looking one up by task (a followed session that left Running). */
   items: HomeDispatchInboxItem[];
@@ -31,7 +33,22 @@ export function isActiveSession(item: Pick<HomeDispatchInboxItem, "state" | "run
 }
 
 /**
- * Splits the daemon's inbox and residents into Needs you, Running and Residents. Each item appears
+ * Whether an item is waiting in the backlog. The daemon derives `queued` from a backlog task Foreman
+ * may start (autopilot on) and `shelved` from one it may not (autopilot off), so the state is the
+ * whole answer. A task the operator stopped on purpose is `shelved` too: parked, and it resumes only
+ * when they say so.
+ */
+export function isBacklog(item: Pick<HomeDispatchInboxItem, "state">): boolean {
+  return item.state === "queued" || item.state === "shelved";
+}
+
+/** Whether Foreman will start a backlog item by itself: autopilot is on exactly when it is `queued`. */
+export function autopilotOn(item: Pick<HomeDispatchInboxItem, "state">): boolean {
+  return item.state === "queued";
+}
+
+/**
+ * Splits the daemon's inbox and residents into Needs you, Running, Backlog and Residents. Each item appears
  * in at most one section.
  *
  * - **Needs you** is the daemon's own `needsYou` list, in the daemon's order. It is not re-derived
@@ -41,6 +58,8 @@ export function isActiveSession(item: Pick<HomeDispatchInboxItem, "state" | "run
  *   narrower (`waiting` only), so the two numbers can differ.
  * - **Running** sessions are the remaining non-resident active sessions (`isActiveSession`), most recently
  *   changed first. Backlog, finished, failed and orphaned tasks are left out.
+ * - **Backlog** is the remaining non-resident tasks that have not started (`isBacklog`): autopilot on
+ *   first, in the queue's order, then autopilot off, most recently changed first.
  * - **Residents** are the resident runs still looping and not already in Needs you, in the daemon's
  *   order (oldest launch first, as the dashboard's drawer and its keyboard shortcuts number them).
  */
@@ -57,16 +76,28 @@ export function groupInbox(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">,
     .filter((item) => !needing.has(item.taskId) && !item.resident && isActiveSession(item))
     .sort((a, b) => b.changedAt - a.changedAt || a.title.localeCompare(b.title));
 
+  const backlog = inbox.items
+    .filter((item) => !needing.has(item.taskId) && !item.resident && isBacklog(item))
+    .sort(
+      (a, b) =>
+        Number(autopilotOn(b)) - Number(autopilotOn(a)) ||
+        (a.queuePosition ?? Infinity) - (b.queuePosition ?? Infinity) ||
+        b.changedAt - a.changedAt ||
+        a.title.localeCompare(b.title),
+    );
+
   const residentsNeeding = new Set(needsYou.flatMap((item) => (item.resident ? [item.resident.runId] : [])));
   const looping = residents.filter((run) => run.loopState !== "ended" && !run.needsYou && !residentsNeeding.has(run.runId));
 
-  return { needsYou, sessions, residents: looping, items: [...inbox.items] };
+  return { needsYou, sessions, backlog, residents: looping, items: [...inbox.items] };
 }
 
 export function tabCount(sections: InboxSections, tab: InboxTab): number {
   switch (tab) {
     case "sessions":
       return sections.sessions.length;
+    case "backlog":
+      return sections.backlog.length;
     case "needs-you":
       return sections.needsYou.length;
     case "residents":

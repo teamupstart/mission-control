@@ -3,7 +3,7 @@ import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { TASK_KIND_INFO } from "@shared/task.ts";
 import { STATE_GLYPH, span, spansText, type PaneRole, type PaneSpan } from "../../mod/pane/roles.ts";
 import { clip, plain } from "../../mod/pane/text.ts";
-import { PENDING_LABEL, dotted, durationLabel } from "./inbox-model.ts";
+import { PENDING_LABEL, autopilotOn, dotted, durationLabel } from "./inbox-model.ts";
 
 /**
  * One inbox row as a bordered card: a heading the person presses to follow it, then a few lines of
@@ -176,6 +176,26 @@ export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number): I
     label: plain(item.title),
     heading: heading(glyphFor(item.state), item.title, columns),
     lines: [[span(clip(facts, columns), "meta")], ...(workflow ? [workflow] : []), ...(rounds ? [rounds] : [])],
+    attention: false,
+    follow: { taskId: item.taskId, title: item.title },
+  };
+}
+
+/**
+ * A task waiting in the backlog: task type and agent, then whether autopilot will start it. The
+ * words carry the meaning on a monochrome terminal; the colour only adds to them. It has no session,
+ * so there is no conversation to follow.
+ */
+export function backlogCard(item: HomeDispatchInboxItem, paneColumns: number): InboxCard {
+  const columns = cardColumns(paneColumns);
+  const on = autopilotOn(item);
+  const facts = dotted([TASK_KIND_INFO[item.kind].label, item.model ? plain(item.model) : AGENT_IDENTITY[item.agent].label, elsewhere(item)]);
+  const autopilot = dotted([on ? "autopilot on" : "autopilot off", on && item.queuePosition !== undefined ? `#${item.queuePosition}` : null]);
+  return {
+    key: `backlog:${item.taskId}`,
+    label: `${plain(item.title)}, ${autopilot}`,
+    heading: heading(glyphFor(item.state), item.title, columns),
+    lines: [[span(clip(facts, columns), "meta")], [span(clip(autopilot, columns), on ? "ready" : "meta")]],
     attention: false,
     follow: { taskId: item.taskId, title: item.title },
   };

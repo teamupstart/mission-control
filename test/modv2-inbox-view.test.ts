@@ -41,6 +41,8 @@ const SECTIONS = groupInbox(
       item({ taskId: "ask", title: "auth-docs", state: "waiting", changedAt: 0, pending: { reviewId: "r", kind: "question", question: "Delete the shim?", allowsText: true, dashboardOnly: false } }),
       item({ taskId: "fix", title: "fix-auth-bug", model: "Opus 4.8", elapsedMs: 5 * 60_000, run: run({ step: 2, of: 3, stages: [{ name: "Checks", tone: "passed" }, { name: "Review", tone: "running" }], stageIndex: 1 }) }),
       item({ taskId: "dead", title: "old-worktree", state: "ready", runtime: null }),
+      item({ taskId: "next", title: "headless-banner", state: "queued", queuePosition: 1, runtime: null }),
+      item({ taskId: "parked", title: "parked-idea", state: "shelved", runtime: null }),
     ],
     ["ask"],
   ),
@@ -57,10 +59,10 @@ function chat(overrides: Partial<ChatSnapshot> & Pick<ChatSnapshot, "taskId" | "
   return { messages: [], canMessage: true, ended: false, error: null, sending: false, draft: "", ...overrides };
 }
 
-test("Tabs read Running, Needs you, Residents, each with its count, on hotkeys 1 to 3", () => {
+test("Tabs read Running, Backlog, Needs you, Residents, each with its count, on hotkeys 1 to 4", () => {
   const tabs = inboxNodes(snapshot(), 48, actions).flatMap((node) => (node.kind === "button" && node.button.group === "tab" ? [node.button] : []));
-  assert.deepEqual(tabs.map((tab) => spansText(tab.spans ?? [])), ["Running 1", "Needs you 1", "Residents 1"]);
-  assert.deepEqual(tabs.map((tab) => tab.hotkey), ["1", "2", "3"]);
+  assert.deepEqual(tabs.map((tab) => spansText(tab.spans ?? [])), ["Running 1", "Backlog 2", "Needs you 1", "Residents 1"]);
+  assert.deepEqual(tabs.map((tab) => tab.hotkey), ["1", "2", "3", "4"]);
   assert.equal(tabs[0]?.open, true, "Running is selected first");
 });
 
@@ -80,6 +82,22 @@ test("The Running tab draws each active session as a card, and pressing its head
   assert.deepEqual(followed.splice(0), ["fix"]);
 });
 
+test("The Backlog tab draws each waiting task as a card with its autopilot state, and a card cannot be followed", () => {
+  const nodes = inboxNodes(snapshot({ tab: "backlog" }), 48, actions);
+  const lines = read(nodes);
+  assert.deepEqual(lines.slice(lines.indexOf("◌ headless-banner")), [
+    "◌ headless-banner",
+    "  ship · Claude Code",
+    "  autopilot on · #1",
+    "◌ parked-idea",
+    "  ship · Claude Code",
+    "  autopilot off",
+    "Open Mission Control ↗ -> http://127.0.0.1:7317/",
+  ]);
+  assert.ok(!lines.some((line) => line.includes("fix-auth-bug")), "running work lives in its own tab");
+  assert.ok(nodes.filter((node) => node.kind === "card").every((node) => node.kind === "card" && node.press === null));
+});
+
 test("The Needs you and Residents tabs draw their own cards", () => {
   const needs = listOn("needs-you");
   assert.ok(needs.includes("[▲ auth-docs]"));
@@ -91,6 +109,7 @@ test("The Needs you and Residents tabs draw their own cards", () => {
 
 test("An empty tab says so, and a daemon that is down says so above the last list it had", () => {
   assert.ok(read(inboxNodes(snapshot({ sections: groupInbox(inbox([]), []) }), 48, actions)).includes("No running sessions."));
+  assert.ok(read(inboxNodes(snapshot({ tab: "backlog", sections: groupInbox(inbox([]), []) }), 48, actions)).includes("Backlog is empty."));
   const lines = read(inboxNodes(snapshot({ health: "down" }), 48, actions));
   assert.ok(lines.includes("Mission Control isn't running. Retrying…"));
   assert.ok(lines.includes("[● fix-auth-bug]"));

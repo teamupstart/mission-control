@@ -2,7 +2,7 @@ import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { span, type PaneSpan } from "../../mod/pane/roles.ts";
 import { clip, plain } from "../../mod/pane/text.ts";
 import type { PaneButton, PaneInput, PaneNode } from "../../mod/pane/types.ts";
-import { needsYouCard, residentCard, sessionCard, waitingOn, type InboxCard } from "./inbox-card.ts";
+import { backlogCard, needsYouCard, residentCard, sessionCard, waitingOn, type InboxCard } from "./inbox-card.ts";
 import { INBOX_TABS, followedItem, tabCount, type InboxSections, type InboxTab } from "./inbox-model.ts";
 import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
 
@@ -89,18 +89,20 @@ function noticeNodes(snapshot: InboxSnapshot): InboxNode[] {
 
 const TAB_LABEL: Readonly<Record<InboxTab, string>> = {
   sessions: "Running",
+  backlog: "Backlog",
   "needs-you": "Needs you",
   residents: "Residents",
 };
 
 const TAB_EMPTY: Readonly<Record<InboxTab, string>> = {
   sessions: "No running sessions.",
+  backlog: "Backlog is empty.",
   "needs-you": "Nothing needs you.",
   residents: "No residents running.",
 };
 
 /**
- * The tab row: each tab's name and count, the selected one bold, on hotkeys 1 to 3. A non-zero Needs
+ * The tab row: each tab's name and count, the selected one bold, on hotkeys 1 to 4. A non-zero Needs
  * you count is drawn as a warning on every tab, so what waits on the person is seen from anywhere.
  */
 function tabNodes(snapshot: InboxSnapshot, sections: InboxSections | null, actions: InboxActions): InboxNode[] {
@@ -125,6 +127,8 @@ function cardsFor(snapshot: InboxSnapshot, sections: InboxSections, columns: num
   switch (snapshot.tab) {
     case "sessions":
       return sections.sessions.slice(0, TAB_CARD_CAP).map((item) => sessionCard(item, columns));
+    case "backlog":
+      return sections.backlog.slice(0, TAB_CARD_CAP).map((item) => backlogCard(item, columns));
     case "needs-you":
       return sections.needsYou.slice(0, TAB_CARD_CAP).map((item) => needsYouCard(item, columns, snapshot.now));
     case "residents":
@@ -139,7 +143,9 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
 
   const cards = cardsFor(snapshot, sections, columns);
   if (cards.length === 0) out.push(text([span(TAB_EMPTY[snapshot.tab], "meta")]));
-  for (const card of cards) out.push({ kind: "card", card, press: () => actions.follow(card.follow) });
+  // A backlog task has no session, so its card is only read: there is no conversation to follow.
+  const followable = snapshot.tab !== "backlog";
+  for (const card of cards) out.push({ kind: "card", card, press: followable ? () => actions.follow(card.follow) : null });
   const more = tabCount(sections, snapshot.tab) - cards.length;
   if (more > 0) out.push(text([span(`… ${more} more in Mission Control`, "meta")]));
   if (snapshot.dashboardUrl) out.push({ kind: "link", href: snapshot.dashboardUrl, label: "Open Mission Control ↗" });

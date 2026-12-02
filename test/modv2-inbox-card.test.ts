@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spansText } from "../src/mod/pane/roles.ts";
 import type { HomeDispatchStage } from "../src/shared/home-dispatch.ts";
-import { cardColumns, needsYouCard, residentCard, roundsLine, sessionCard, stageBar, type InboxCard } from "../src/modv2/hooks/inbox-card.ts";
+import { backlogCard, cardColumns, needsYouCard, residentCard, roundsLine, sessionCard, stageBar, type InboxCard } from "../src/modv2/hooks/inbox-card.ts";
 import { item, resident, run } from "./helpers/modv2-inbox-fixtures.ts";
 
 /** A card as a person reads it: the heading, then each line. */
@@ -13,6 +13,17 @@ const STAGES: HomeDispatchStage[] = [
   { name: "Review", tone: "running" },
   { name: "Ship", tone: "waiting" },
 ];
+
+test("A backlog card says whether autopilot will start it, with its place in the queue", () => {
+  const on = backlogCard(item({ taskId: "next", title: "headless-banner", state: "queued", queuePosition: 2, model: "Opus 4.8", runtime: null }), 60);
+  assert.deepEqual(read(on), ["◌ headless-banner", "ship · Opus 4.8", "autopilot on · #2"]);
+  assert.equal(on.key, "backlog:next");
+  assert.equal(on.lines[1]?.[0]?.role, "ready");
+
+  const off = backlogCard(item({ taskId: "parked", title: "parked-idea", state: "shelved", queuePosition: 3, runtime: null, repoName: "other", inThisRepo: false }), 60);
+  assert.deepEqual(read(off), ["◌ parked-idea", "ship · Claude Code · other", "autopilot off"], "a parked task has no place in the queue");
+  assert.equal(off.lines[1]?.[0]?.role, "meta");
+});
 
 test("A session card reads name, then type · model · elapsed, then its stages, then its repair rounds", () => {
   const card = sessionCard(

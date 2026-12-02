@@ -1171,11 +1171,14 @@ requires the same dispatch at the original task claim, release, and terminal
 settlement, even when the task still names the lease. That release history can also identify a killed task's slot
 after the task clears its checkout reference. With the preview enabled, Complete
 warns about loss of local work even after that reference has cleared. Cleanup compares the physical Git
-registration with the identity recorded at lease grant. A replacement checkout
-at the same path stays in place. Older leases without that record stay quarantined.
+registration with the identity recorded at lease grant. A mismatch at the final
+check holds the checkout. Older leases without that record stay quarantined.
 Terminal cleanup can proceed after the remote default disappears. After the last
 Git preflight, the daemon rechecks checkout use before committing
-the handoff and starting removal.
+the handoff and starting removal. Git resolves the checkout path in the removal
+process. If an external process replaces the checkout after the daemon starts Git
+and before Git resolves the path, Git can delete the replacement and its local
+files. The preview accepts this race.
 A partial prune carries the observed fingerprint of the remaining checkouts forward so their deadline survives. A later edit starts the usual new retention window. The completion handoff remains task-wide until retention verifies departure. If Git unregisters a checkout but leaves files behind, Reconcile records the partial removal and points the operator to explicit Destroy.
 The next dispatch can provision fresh capacity. Session discovery, process occupancy, workflow
 ownership, task archives and cleanup reservations must all permit removal.

@@ -272,6 +272,9 @@ The worker moves the retired snapshot into a reserved private slot and verifies 
 and inode. Only the manifest and object IDs listed by that snapshot's verified manifest
 are eligible for removal. Cleanup checks the SHA-256 of each file through its open
 descriptor. An unexpected file or different contents keep the snapshot charged for retry.
+The file inventory stops at the verified manifest count and fails on the first extra entry.
+A corrupt generation shares the temporary storage allowance with captures and reader leases.
+Its reservation survives restart and is released only after verified removal and directory sync.
 Cleanup records the regular files and their identities, moves them into
 private sibling slots, and verifies each moved file before unlinking any of them.
 A replacement made through an old snapshot directory handle survives. The ticket

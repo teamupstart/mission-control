@@ -21,6 +21,7 @@ async function payloadBytes(path: string, depth: number): Promise<number> {
 export class RepositoryArtifactStorage {
   private readonly accounts = new Map<string, { required: number; total: number; displaced: number }>();
   private temporaryBytes = 0;
+  private quarantinedBytes = 0;
   private writingBytes = 0;
 
   constructor(private readonly requiredLimit = 512 * 1024 ** 2, private readonly temporaryLimit = 2 * 1024 ** 3) {}
@@ -44,8 +45,12 @@ export class RepositoryArtifactStorage {
     };
   }
 
-  private checkTemporary(extra: number) {
-    if (this.temporaryBytes + extra > this.temporaryLimit)
+  setQuarantinedBytes(bytes: number) {
+    this.quarantinedBytes = bytes;
+  }
+
+  checkTemporary(extra: number) {
+    if (this.temporaryBytes + this.quarantinedBytes + extra > this.temporaryLimit)
       throw Object.assign(new Error("Temporary repository artifacts exceed storage limit"), { code: "artifact_storage_limit" });
   }
 

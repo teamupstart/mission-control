@@ -650,7 +650,7 @@ void ReadDirectoryEntries(ReadDirectoryWork* work) {
     if (fd >= 0) close(fd);
   } else {
     while (work->regular_files_only || !work->prefix.empty() || work->entries.size() < static_cast<size_t>(work->limit)) {
-      if (!work->regular_files_only && work->prefix.empty() && std::chrono::steady_clock::now() >= deadline) { work->error = ETIMEDOUT; break; }
+      if (work->prefix.empty() && std::chrono::steady_clock::now() >= deadline) { work->error = ETIMEDOUT; break; }
       errno = 0;
       dirent* entry = readdir(directory);
       if (!entry) { work->error = errno; break; }
@@ -658,6 +658,10 @@ void ReadDirectoryEntries(ReadDirectoryWork* work) {
       if (!work->prefix.empty()) {
         if (!std::strncmp(entry->d_name, work->prefix.c_str(), work->prefix.size())) { work->prefix_found = true; break; }
         continue;
+      }
+      // One extra entry disproves the inventory. Reject before stat or allocation.
+      if (work->regular_files_only && work->entries.size() >= static_cast<size_t>(work->limit)) {
+        work->error = EOVERFLOW; break;
       }
       struct stat info;
       if (fstatat(fd, entry->d_name, &info, AT_SYMLINK_NOFOLLOW) != 0) {
@@ -719,7 +723,7 @@ void ReadDirectoryComplete(napi_env env, napi_status status, void* data) {
     napi_value message, error, code;
     napi_create_string_utf8(env, reason, NAPI_AUTO_LENGTH, &message);
     napi_create_error(env, nullptr, message, &error);
-    napi_create_string_utf8(env, work->error == ETIMEDOUT ? "ETIMEDOUT" : "EDIRECTORY", NAPI_AUTO_LENGTH, &code);
+    napi_create_string_utf8(env, work->error == ETIMEDOUT ? "ETIMEDOUT" : work->error == EOVERFLOW ? "EOVERFLOW" : "EDIRECTORY", NAPI_AUTO_LENGTH, &code);
     napi_set_named_property(env, error, "code", code);
     napi_reject_deferred(env, work->deferred, error);
   } else if (!work->prefix.empty()) {
@@ -803,14 +807,15 @@ napi_value HasEntryWithPrefix(napi_env env, napi_callback_info info) {
 }
 
 // Cleanup needs every name or an error before the first file is removed.
-napi_value ReadRemovalFiles(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value arg;
-  int32_t parent;
-  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
-      napi_get_value_int32(env, arg, &parent) != napi_ok || parent < 0)
-    return ThrowTypeError(env, "readRemovalFiles requires a directory descriptor");
-  return QueueDirectoryListing(env, parent, 0, 0, true);
+napi_value ReadBoundedRemovalFiles(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2];
+  int32_t parent, limit;
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 ||
+      napi_get_value_int32(env, args[0], &parent) != napi_ok || parent < 0 ||
+      napi_get_value_int32(env, args[1], &limit) != napi_ok || limit < 0)
+    return ThrowTypeError(env, "readBoundedRemovalFiles requires a directory descriptor and an inventory limit");
+  return QueueDirectoryListing(env, parent, limit, 60000, true);
 }
 
 // Prevent pathname traversal of the final removal slot while its descriptor
@@ -1173,7 +1178,7 @@ NAPI_MODULE_INIT() {
       {"readPlanDirectoryEntries", nullptr, ReadPlanDirectoryEntries, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"readPlanDirectoryEntriesStrict", nullptr, ReadPlanDirectoryEntriesStrict, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"heldRemovalFileIdentity", nullptr, HeldRemovalFileIdentity, nullptr, nullptr, nullptr, napi_default, nullptr},
-      {"readRemovalFiles", nullptr, ReadRemovalFiles, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"readBoundedRemovalFiles", nullptr, ReadBoundedRemovalFiles, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"hasEntryWithPrefix", nullptr, HasEntryWithPrefix, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"linkMissingEntry", nullptr, LinkMissingEntry, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"stageRemovalFile", nullptr, StageRemovalFile, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -70,7 +70,7 @@ export class DetachedDigestDirectory {
 
   async checkInventory(files: RemovalFile[]) {
     const expected = new Map(files.map(file => [file.name, file.identity]));
-    const current = await this.io.readRemovalFiles(this.fd);
+    const current = await this.io.readBoundedRemovalFiles(this.fd, expected.size);
     if (current.length !== files.length || current.some(file => expected.get(file.name) !== file.identity)) unavailable();
   }
 
@@ -259,9 +259,10 @@ export class DetachedDigestDirectory {
   }
 
   private async removeFiles(ticket: DigestRemoval, ownership: RepositoryOwnership) {
-    const remaining = await this.io.readRemovalFiles(this.fd);
-    if (!remaining.every(file => publishedFilename(file.name))) unavailable();
     let inventory = ownership.removalFiles(ticket.id);
+    const limit = inventory?.files.length ?? ownership.removalFileLimit(ticket.digest) ?? 0;
+    const remaining = await this.io.readBoundedRemovalFiles(this.fd, limit);
+    if (!remaining.every(file => publishedFilename(file.name))) unavailable();
     const prefix = ticket.id + ".file.";
     // Include files already moved to private names by a previous daemon.
     const filesToCheck = inventory?.files ?? remaining;
@@ -289,7 +290,7 @@ export class DetachedDigestDirectory {
       for (const file of files) {
         await this.io.stageRemovalFile(this.fd, file.name, this.parent, prefix + file.name, file.identity);
       }
-      if ((await this.io.readRemovalFiles(this.fd)).length) unavailable();
+      if ((await this.io.readBoundedRemovalFiles(this.fd, 0)).length) unavailable();
     } else if (remaining.length) unavailable();
     // Legacy tickets did not bind the recorded inode to verified content.
     for (const { file, hash } of unverified) {
@@ -314,7 +315,7 @@ export class DetachedDigestDirectory {
     const receipt = DetachedDigestDirectory.lookup(this.parent, name) ?? unavailable();
     try {
       const inode = String(receipt.stat.ino);
-      if (!receipt.matches(ticket.device, ticket.receipt_inode ?? inode) || (await this.io.readRemovalFiles(receipt.fd)).length) unavailable();
+      if (!receipt.matches(ticket.device, ticket.receipt_inode ?? inode) || (await this.io.readBoundedRemovalFiles(receipt.fd, 0)).length) unavailable();
       await syncFd(this.parent);
       ownership.recordRemovalReceipt(ticket.id, inode);
       await this.io.replaceEmptyDirectoryAt(this.parent, this.name, this.fd, name);

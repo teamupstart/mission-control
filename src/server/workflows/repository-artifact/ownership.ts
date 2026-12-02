@@ -280,6 +280,12 @@ export class RepositoryOwnership {
       WHERE excluded.published_inode IS NOT NULL`).run(digest, JSON.stringify(hashes),
         published?.dev.toString() ?? null, published?.ino.toString() ?? null, digest, digest));
   }
+  removalFileLimit(digest: string): number | undefined {
+    const row = this.store.transact(db => db.prepare(`SELECT json_extract(metadata_json,'$.fileCount') AS count
+      FROM workflow_repository_artifacts WHERE digest=? UNION ALL SELECT json_array_length(object_hashes_json)+1
+      FROM workflow_repository_manifest_objects WHERE digest=? LIMIT 1`).get(digest, digest));
+    return row ? z.int().positive().parse(row.count) : undefined;
+  }
   async removalFileHashes(digest: string, files: RemovalFile[], loadManifest: () => Promise<Manifest>) {
     if (!files.length) return [];
     const row = this.store.transact(db => db.prepare("SELECT object_hashes_json FROM workflow_repository_manifest_objects WHERE digest=?").get(digest));
@@ -316,18 +322,21 @@ export class RepositoryOwnership {
       return ticket;
     });
   }
-  reserveCorruptPublication(digest: string, identity: DirectoryIdentity, bytes: number, verifiedManifest: boolean) {
-    return this.store.transact(db => removal.parse(db.prepare(`INSERT INTO workflow_repository_digest_removals
+  quarantineBytes() {
+    return this.store.transact(db => Number(db.prepare(`SELECT coalesce(sum(byte_count),0) AS bytes
+      FROM workflow_repository_digest_removals WHERE quarantined=1`).get()!.bytes));
+  }
+  reserveCorruptPublication(digest: string, identity: DirectoryIdentity, bytes: number, verifiedManifest: boolean,
+    beforeCommit: (bytes: number) => void) {
+    return this.store.transact(db => {
+      const ticket = removal.parse(db.prepare(`INSERT INTO workflow_repository_digest_removals
       (id,digest,device,inode,byte_count,quarantined,cleanup_error)
       SELECT ?,a.digest,?,?,max(?,json_extract(a.metadata_json,'$.byteCount')),1,'deletion_failed'
       FROM workflow_repository_artifacts a LEFT JOIN workflow_repository_manifest_objects m ON m.digest=a.digest
       WHERE a.digest=? AND ((m.published_inode IS NULL AND ?) OR (m.published_device=? AND m.published_inode=?)) RETURNING *`)
-      .get(randomUUID(), String(identity.dev), String(identity.ino), bytes, digest, Number(verifiedManifest), String(identity.dev), String(identity.ino))));
-  }
-  authenticateQuarantine(ticket: DigestRemoval, files: RemovalFile[]) {
-    this.store.transact(db => {
-      if (!db.prepare("UPDATE workflow_repository_digest_removals SET quarantined=0 WHERE id=? AND quarantined=1 AND detached=1").run(ticket.id).changes) unavailable();
-      this.recordRemovalFiles(ticket.id, files, true);
+        .get(randomUUID(), String(identity.dev), String(identity.ino), bytes, digest, Number(verifiedManifest), String(identity.dev), String(identity.ino)));
+      beforeCommit(ticket.byte_count);
+      return ticket;
     });
   }
   reserveRollback(id: string, nonce: string, digest: string, dir: DirectoryIdentity, files: Array<RemovalFile & { bytes: number }>,

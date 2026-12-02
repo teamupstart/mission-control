@@ -148,6 +148,9 @@ test("Inspector pass promptly releases this run, and re-run and rebind readers s
   assert.equal(outcome.localInspector.mergeBase, source.base);
   const summary = store.runDetail("run-review")!.repositoryReview?.snapshot;
   assert.equal(summary?.digest, first.digest);
+  const queries = store.repositoryQueries("run-review", 0, 20)?.items;
+  assert.equal(queries?.length, 1);
+  assert.equal(queries?.[0]?.audit.snapshotDigest, first.digest);
   await service.release("submission-other");
   await service.reconcile();
   assert.ok(existsSync(path));
@@ -155,6 +158,8 @@ test("Inspector pass promptly releases this run, and re-run and rebind readers s
   await lease.release();
   await until(() => !service.artifacts().some(a => a.digest === first.digest));
   assert.deepEqual(store.runDetail("run-review")!.repositoryReview?.snapshot, { ...summary, state: "released" });
+  assert.deepEqual(store.repositoryQueries("run-review", 0, 20)?.items, queries);
+  assert.equal(service.status().bytes, 0);
   assert.equal(existsSync(path), false);
   assert.equal(readFileSync(join(source.repo, "submitted.txt"), "utf8"), "submitted\n");
   writeFileSync(join(source.repo, "submitted.txt"), "new submission\n");

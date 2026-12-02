@@ -72,13 +72,14 @@ function syncDirectory(path: string) {
 }
 
 // Only flat artifact files may be removed or displaced, even in a digest directory we own.
-function publishedFiles(path: string) {
+async function publishedFiles(path: string, limit: number) {
   if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) return null;
-  const files = readdirSync(path);
+  const files: string[] = [];
   let bytes = 0;
-  for (const file of files) {
-    if (!publishedFilename(file)) return null;
-    const stat = lstatSync(join(path, file));
+  for await (const entry of await fs.opendir(path)) {
+    if (files.length >= limit || !publishedFilename(entry.name)) return null;
+    files.push(entry.name);
+    const stat = await fs.lstat(join(path, entry.name));
     if (!stat.isFile()) return null;
     bytes += stat.size;
   }
@@ -317,7 +318,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     try {
       const held = await directory.stat({ bigint: true });
       if (held.dev !== identity.dev || held.ino !== identity.ino || realpathSync(path) !== path) unavailable();
-      const files = await nativePlanFiles().readRemovalFiles(directory.fd);
+      const limit = manifest ? manifest.objects.length + 1 : this.ownership.removalFileLimit(digest)
+        ?? (await DetachedDigestDirectory.loadRemovalManifest(digest, directory.fd)).objects.length + 1;
+      const files = await nativePlanFiles().readBoundedRemovalFiles(directory.fd, limit);
       const expected = await this.ownership.removalFileHashes(digest, files, async () =>
         manifest ?? DetachedDigestDirectory.loadRemovalManifest(digest, directory.fd));
       const inventory = [];
@@ -348,7 +351,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       } finally { await source.close(); }
       // Keep both directories intact. A concurrent writer through a held
       // descriptor cannot turn a changed survivor into pending cleanup data.
-      const complete = await io.readRemovalFiles(directory.fd);
+      const complete = await io.readBoundedRemovalFiles(directory.fd, hashes.size);
       if (complete.length !== hashes.size) unavailable();
       for (const file of complete) {
         signal.throwIfAborted();
@@ -385,7 +388,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       try { survivors = await this.inspectRemovalFiles(dest, digest, existing, manifest); }
       catch (failure) {
         if (!(failure instanceof RepositoryContentMismatch)) throw failure;
-        const layout = publishedFiles(dest) ?? unavailable();
+        const layout = await publishedFiles(dest, manifest.objects.length + 1) ?? unavailable();
         const expected = new Set(["manifest.json", ...manifest.objects.map(object => object.id)]);
         if (layout.files.some(name => !expected.has(name))) unavailable();
         // Historical rows may lack the published inode. In that case only
@@ -404,17 +407,24 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       }
     }
     syncDirectory(existing && !survivors && !suspect ? dest : src);
-    if (recordIntent) {
-      writeFileSync(join(pending, "promotion.tmp"), digest, { mode: 0o600, flush: true });
-      renameSync(join(pending, "promotion.tmp"), join(pending, "promotion"));
-    }
-    // Persist the replayable candidate before changing a published name.
-    this.syncAllocationPath(pending);
+    const persistCandidate = () => {
+      if (recordIntent) {
+        writeFileSync(join(pending, "promotion.tmp"), digest, { mode: 0o600, flush: true });
+        renameSync(join(pending, "promotion.tmp"), join(pending, "promotion"));
+      }
+      this.syncAllocationPath(pending);
+    };
     if (existing && suspect) {
-      // The old claims keep their logical digest. Its suspect directory is
-      // detached without unlinking anything before the verified copy is installed.
-      const ticket = this.ownership.reserveCorruptPublication(digest, existing, suspect.bytes, suspect.verifiedManifest);
+      // Capacity refusal leaves the sealed candidate discardable. Once accepted,
+      // persist its replay intent before committing the reservation and detaching.
+      const ticket = this.ownership.reserveCorruptPublication(digest, existing, suspect.bytes, suspect.verifiedManifest, bytes => {
+        this.storage.checkTemporary(bytes);
+        persistCandidate();
+      });
+      this.storage.setQuarantinedBytes(this.ownership.quarantineBytes());
       await this.detachReservedDirectory(ticket);
+    } else {
+      persistCandidate();
     }
     if (survivors) await this.repairMissingFiles(src, dest, digest, manifest, identity, survivors, signal);
     const publish = () => {
@@ -523,7 +533,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       // An earlier writer could record an intent before discovering foreign entries.
       // The untouched candidate and absence of a displaced directory prove no swap began.
       if (dest && lstatSync(dest, { throwIfNoEntry: false }) && existsSync(join(pending, "artifact")) &&
-          !existsSync(join(pending, "previous")) && !publishedFiles(dest)) {
+          !existsSync(join(pending, "previous")) && !await publishedFiles(dest, this.ownership.removalFileLimit(digest) ?? 0)) {
         this.ownership.unavailable(digest);
         return;
       }
@@ -850,12 +860,12 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
               if (!synced) await parent.sync();
               ticket = this.ownership.confirmDetach(ticket.id);
             }
-            if (ticket.quarantined) {
+            if (ticket.quarantined && !this.ownership.removalFiles(ticket.id)) {
               if (!root || !directory) return unavailable();
               const files = await this.inspectRemovalFiles(join(root, name), ticket.digest, {
                 dev: BigInt(ticket.device!), ino: BigInt(ticket.inode!),
               });
-              this.ownership.authenticateQuarantine(ticket, files);
+              this.ownership.recordRemovalFiles(ticket.id, files, true);
             }
             // Only finalizers share this queue. Publication and readers can proceed.
             await this.finalizeRemoval(parent, ticket, directory);
@@ -863,7 +873,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         }
         await parent.sync();
       } finally { await parent.close(); }
-      return this.ownership.finishRemoval(ticket);
+      const finished = this.ownership.finishRemoval(ticket);
+      if (finished && ticket.quarantined) this.storage.setQuarantinedBytes(this.ownership.quarantineBytes());
+      return finished;
     } catch (error) {
       this.ownership.recordDeletionFailure(ticket.digest, error, ticket);
       return false;
@@ -950,6 +962,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         }
         orphans++;
       };
+      this.storage.setQuarantinedBytes(this.ownership.quarantineBytes());
       if (!this.started) this.ownership.recoverProvisional();
       for (const kind of ["pending", "leases"] as const) {
         const directory = this.namespace(kind, false);

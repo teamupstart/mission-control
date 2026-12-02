@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants, fstatSync, read } from "node:fs";
-import { open, lstat, readdir } from "node:fs/promises";
+import { open, lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { deflate } from "node:zlib";
 import { promisify } from "node:util";
@@ -174,9 +174,9 @@ async function readManifest(root: string, digest: string, signal: AbortSignal, s
   if (!(await lstat(root)).isDirectory()) unavailable();
   const bytes = await ordinaryFile(join(root, "manifest.json"), 0o400, signal, digest, syncFiles);
   const manifest = verifiedManifest(bytes, digest);
-  const files = new Set(await readdir(root));
-  files.delete("manifest.json");
-  for (const entry of manifest.objects) if (!files.delete(entry.id)) unavailable();
+  const files = new Set(["manifest.json", ...manifest.objects.map(object => object.id)]);
+  if (files.size !== manifest.objects.length + 1) unavailable();
+  for await (const entry of await opendir(root)) if (!files.delete(entry.name)) unavailable();
   if (files.size) unavailable();
   return manifest;
 }

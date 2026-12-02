@@ -18,7 +18,10 @@ type Payload = import("../src/server/telemetry/projection.ts").MetricsBatchPaylo
 const NOW = 1_800_000_000_000;
 registerBuiltinTelemetry();
 beforeEach(() => {
-  for (const { name } of openDb().prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'telemetry_%'").all() as Array<{ name: string }>) openDb().exec(`DELETE FROM ${name}`);
+  // Clear the source rows. Their triggers reset the derived totals in the same transaction as each deletion.
+  const tables = openDb().prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'telemetry_%'
+    AND name NOT IN ('telemetry_byte_total','telemetry_delivery_totals')`).all() as Array<{ name: string }>;
+  for (const { name } of tables) openDb().exec(`DELETE FROM ${name}`);
   openDb().exec("DELETE FROM app_config");
   resetUsedBytesCache();
 });

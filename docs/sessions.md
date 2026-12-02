@@ -2251,6 +2251,23 @@ sentence.
 
 ### Cost telemetry
 
+Each session card reads durable totals grouped by cost basis, model and pricing version.
+Ledger inserts, repricing, replacements and retention update those totals in the same
+transaction. The daemon expires old ledger rows in indexed batches and yields between commits.
+The latest retained session timestamp comes from an indexed lookup.
+Fleet reads combine indexed time buckets for the local day and rolling hour. The daily PR
+count and the Line's seven-day shipped count use separate totals keyed by adoption time.
+Fleet buckets accumulate priced rows in whole nanodollars so attribution changes can reverse
+each charge exactly. When automation attribution changes, the write reconciles
+a bounded batch of buckets for each affected session.
+The daemon drains the remaining buckets in batches, yielding to the event loop between batches.
+Each refresh includes pending attribution corrections in both windows, even while reconciliation
+is still in progress. When multiple sessions have outstanding corrections, a read-only worker
+calculates the fleet figures in one SQLite snapshot. Connected dashboards can show cached figures
+until the daemon publishes the refreshed totals. New dashboard connections await that read. If it crosses local
+midnight, the daemon reads the new reporting day before sending fleet totals to new or connected dashboards. Usage commits
+during the read share a follow-up refresh. An upgrade initializes the card and fleet totals from existing rows.
+
 You run a fleet; this values its usage consistently without pretending a subscription has
 a per-request dollar bill. Codex session estimates are automatic, and so are Claude sessions
 Mission Control **runs** - an embedded session's cost is read off the driver's own message

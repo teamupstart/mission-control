@@ -188,7 +188,7 @@ test("the dashboard's event stream carries titled sessions and reviews, in its s
   let listener: ((event: ServerEvent) => void) | null = null;
   const registry = {
     getTask: live.getTask,
-    snapshot: () => ({ sessions: [session], reviews: [pending] }),
+    snapshotForStream: async () => ({ sessions: [session], reviews: [pending] }),
     subscribe: (fn: (event: ServerEvent) => void) => {
       listener = fn;
       return () => {};

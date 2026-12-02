@@ -4635,7 +4635,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     };
     return result.ok ? c.json(body) : c.json(body, result.status as 404 | 409 | 502 | 504);
   });
-  app.get("/api/reviews", (c) => c.json(registry.snapshot().reviews));
+  app.get("/api/reviews", (c) => c.json(registry.reviewList()));
   // One review by id, settled or not: the earlier version of a revised plan form, which leaves
   // the live snapshot at the next restart. The registry copy first, for what it derives.
   app.get("/api/reviews/:id", (c) => {
@@ -8143,7 +8143,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.put("/api/away", async (c) => {
     const parsed = await parseBody(c, AwayConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
-    return c.json(applyAwayPreferences(parsed.data));
+    const next = applyAwayPreferences(parsed.data);
+    registry.emitSettingsConfigChanged("away");
+    return c.json(next);
   });
 
   /** Currently-stalled sessions. Empty when stall detection is off. */

@@ -2,6 +2,7 @@ import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import type { AwaySource } from "../src/server/away/watcher.ts";
 import type { Session, SessionState, Task } from "../src/shared/types.ts";
 import type { WorkflowRunRepeatOffender, WorkflowRunSummary } from "../src/shared/workflow.ts";
 import type { EnsembleSummary } from "../src/shared/ensemble.ts";
@@ -12,15 +13,17 @@ import { tempDir } from "./temp-root.mjs";
 
 // The away watcher's buffer lifecycle: when a window opens, what lands in it, and
 // how it survives the moment of return. Real db for the config (as
-// away-config.test.ts does) and a fake registry, so the poll loop never runs and
-// each pass is driven explicitly.
+// away-config.test.ts does). Timer tests drive the registry subscription and clock.
+// Buffer tests supply a fake registry and drive each pass explicitly.
 
 const home = tempDir("mission-away-watch-");
 process.env.HARNESS_HOME = join(home, "state");
+process.env.MISSION_AWAY_POLL_MS = "5000";
 
 const { openDb } = await import("../src/server/db.ts");
 const { setAwayConfig } = await import("../src/server/away/config.ts");
 const { startAwayWatcher } = await import("../src/server/away/watcher.ts");
+const { Registry } = await import("../src/server/registry.ts");
 const { digestLines, rollupLine } = await import("../src/shared/away-buffer.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 
@@ -81,7 +84,11 @@ function mkSession(over: Partial<Session> = {}): Session {
   };
 }
 
-/** A registry stand-in whose snapshot the test drives. */
+function manualSource(awayScopeView: AwaySource["awayScopeView"]): AwaySource {
+  return { awayScopeView, subscribe: () => () => {} };
+}
+
+/** A registry stand-in whose view the test drives. */
 function fakeRegistry(
   sessions: Session[] = [],
   tasks: Task[] = [],
@@ -90,14 +97,12 @@ function fakeRegistry(
 ) {
   const state = { sessions, tasks, workflowRuns, ensembleSummaries };
   return {
-    src: {
-      snapshot: () => ({
-        sessions: state.sessions,
-        tasks: state.tasks,
-        workflowRunSummaries: state.workflowRuns,
-        ensembleSummaries: state.ensembleSummaries,
-      }),
-    },
+    src: manualSource(() => ({
+      sessions: state.sessions,
+      tasks: state.tasks,
+      workflowRunSummaries: state.workflowRuns,
+      ensembleSummaries: state.ensembleSummaries,
+    })),
     set(
       next: Session[],
       nextTasks: Task[] = state.tasks,
@@ -172,6 +177,65 @@ function workflowRun(over: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary
 
 const MIN = 60_000;
 
+test("the watcher's pass and digest close never build the dashboard snapshot", (t) => {
+  const registry = new Registry();
+  const snapshot = t.mock.method(registry, "snapshot");
+  t.mock.method(registry, "sessionList", () => [mkSession()]);
+  setAwayConfig({ away: true }, 1);
+  const watcher = startAwayWatcher(registry, () => 30 * MIN);
+  t.after(() => watcher.stop());
+
+  assert.equal(watcher.stalls()[0]?.kind, "silent-working");
+  watcher.flush();
+  assert.ok(watcher.takePending());
+  assert.equal(snapshot.mock.callCount(), 0);
+});
+
+test("unrelated events and quiet 5-second intervals do not run a pass, while relevant bursts run once", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const registry = new Registry();
+  const reads = t.mock.method(registry, "sessionList", () => []);
+  const watcher = startAwayWatcher(registry);
+  t.after(() => watcher.stop());
+  assert.equal(reads.mock.callCount(), 1);
+
+  registry.emitUiSkinChanged();
+  t.mock.timers.tick(15_000);
+  assert.equal(reads.mock.callCount(), 1);
+
+  registry.upsertWorkflowRun(workflowRun());
+  t.mock.timers.tick(4_000);
+  registry.removeWorkflowRun("run");
+  t.mock.timers.tick(1_000);
+  assert.equal(reads.mock.callCount(), 2);
+  t.mock.timers.tick(5_000);
+  assert.equal(reads.mock.callCount(), 2);
+
+  registry.upsertWorkflowRun(workflowRun());
+  watcher.stop();
+  t.mock.timers.tick(MIN);
+  registry.removeWorkflowRun("run");
+  t.mock.timers.tick(MIN);
+  assert.equal(reads.mock.callCount(), 2);
+});
+
+test("the minute timer reports a stall when the threshold crosses without an event", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 9 * MIN });
+  const registry = new Registry();
+  const reads = t.mock.method(registry, "sessionList", () => [mkSession({ lastActivity: 0 })]);
+  const watcher = startAwayWatcher(registry);
+  t.after(() => watcher.stop());
+  assert.deepEqual(watcher.stalls(), []);
+
+  t.mock.timers.tick(MIN - 1);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.deepEqual(watcher.stalls(), []);
+  t.mock.timers.tick(1);
+  assert.equal(reads.mock.callCount(), 2);
+  assert.equal(watcher.stalls()[0]?.kind, "silent-working");
+  assert.equal(watcher.stalls()[0]?.forMs, 10 * MIN);
+});
+
 test("not away: no buffer is open", () => {
   const reg = fakeRegistry([mkSession()]);
   const w = startAwayWatcher(reg.src, () => 1000);
@@ -216,10 +280,10 @@ test("a session finishing while away lands in the buffer", () => {
 
 test("a resident's digest line is named by the one naming rule", () => {
   const resident = mkSession({ id: "a", name: "watcher-1", task: { id: "t-resident", title: "Watch lint" } as Session["task"] });
-  const residentRuns = [{ taskId: "t-resident", settings: { identity: { name: "Linter watcher" }, board: { colorId: "teal" } } }];
+  const residentRuns = [{ taskId: "t-resident", profileId: "p-lint", settings: { identity: { name: "Linter watcher" }, board: { colorId: "teal" } } }];
   const title = (): string | undefined => {
     let sessions = [{ ...resident, state: "working" as SessionState }];
-    const src = { snapshot: () => ({ sessions, tasks: [], residentRuns }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+    const src = manualSource(() => ({ sessions, tasks: [], residentRuns }));
     const w = startAwayWatcher(src, () => 1000);
     setAwayConfig({ away: true }, 500);
     w.tick(); // baseline
@@ -244,7 +308,7 @@ test("a call sign or reference name names a digest line only while voice is on",
   const titlesWith = (voice: boolean): (string | undefined)[] => {
     applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: voice });
     let sessions = [named, resident].map((s) => ({ ...s, state: "working" as SessionState }));
-    const src = { snapshot: () => ({ sessions, tasks: [], residentRuns, residentProfiles }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+    const src = manualSource(() => ({ sessions, tasks: [], residentRuns, residentProfiles }));
     const w = startAwayWatcher(src, () => 1000);
     setAwayConfig({ away: true }, 500);
     w.tick(); // baseline
@@ -271,7 +335,7 @@ test("a report is buffered while away and the digest names who posted", () => {
   let clock = 1000;
   const steve = mkReport({ id: "r-1", createdAt: 1500, author: { key: "resident:steve", name: "Steve", residentProfileId: "steve" } });
   let reports: ReportItem[] = [];
-  const src = { snapshot: () => ({ sessions: [], tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+  const src = manualSource(() => ({ sessions: [], tasks: [], reports }));
   const w = startAwayWatcher(src, () => clock);
   setAwayConfig({ away: true }, 500);
   w.tick(); // opens the window
@@ -303,7 +367,7 @@ test("the return digest counts the reports waiting on return, not the announceme
   const named = (id: string, name: string, createdAt: number) =>
     mkReport({ id, createdAt, author: { key: `session:${name}`, name, residentProfileId: null } });
   let reports: ReportItem[] = [];
-  const src = { snapshot: () => ({ sessions: [], tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+  const src = manualSource(() => ({ sessions: [], tasks: [], reports }));
   const counted: string[][] = [];
   const w = startAwayWatcher(src, () => clock, { reportsCountedInDigest: (ids) => { counted.push(ids); } });
   setAwayConfig({ away: true }, 500);
@@ -334,7 +398,7 @@ test("the return digest counts the reports waiting on return, not the announceme
 test("a report stamped while away is reported as counted too, so a window that missed its stamp stays quiet", () => {
   let clock = 1000;
   let reports: ReportItem[] = [];
-  const src = { snapshot: () => ({ sessions: [], tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+  const src = manualSource(() => ({ sessions: [], tasks: [], reports }));
   const counted: string[][] = [];
   let claimed = 0;
   const w = startAwayWatcher(src, () => clock, {
@@ -363,7 +427,7 @@ test("a failed write marking reports counted still closes the window, so the dig
   t.mock.method(console, "error", () => undefined);
   let clock = 1000;
   const reports: ReportItem[] = [];
-  const src = { snapshot: () => ({ sessions: [], tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+  const src = manualSource(() => ({ sessions: [], tasks: [], reports }));
   let calls = 0;
   const w = startAwayWatcher(src, () => clock, {
     reportsCountedInDigest: () => { calls++; throw new Error("database is locked"); },
@@ -388,7 +452,7 @@ test("a failed write marking reports counted still closes the window, so the dig
 test("a report posted at the desk between two unclaimed away windows is not counted in their merged digest", () => {
   let clock = 1000;
   const reports: ReportItem[] = [];
-  const src = { snapshot: () => ({ sessions: [], tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+  const src = manualSource(() => ({ sessions: [], tasks: [], reports }));
   const counted: string[][] = [];
   const w = startAwayWatcher(src, () => clock, { reportsCountedInDigest: (ids) => { counted.push(ids); } });
   // First window [1000, 2000], closed and never claimed.
@@ -961,7 +1025,7 @@ test("a muted author's reports are never buffered, one muted after buffering lea
   const author = (key: string, name: string) => ({ key, name, residentProfileId: null });
   let reports: ReportItem[] = [];
   let reportMutes: { authorKey: string; authorName: string; mutedAt: number }[] = [{ authorKey: "session:loud", authorName: "Loud", mutedAt: 900 }];
-  const src = { snapshot: () => ({ sessions: [], tasks: [], reports, reportMutes }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+  const src = manualSource(() => ({ sessions: [], tasks: [], reports, reportMutes }));
   const counted: string[][] = [];
   const w = startAwayWatcher(src, () => clock, { reportsCountedInDigest: (ids) => { counted.push(ids); } });
   setAwayConfig({ away: true }, 500);

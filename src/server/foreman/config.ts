@@ -400,7 +400,8 @@ function undismissedHealthIssues(issues: readonly ForemanHealthIssue[]): Foreman
 /** Live status: config, lease liveness, and bounded worker diagnostics. */
 export function foremanStatus(registry: Registry, now = Date.now()): ForemanStatus {
   const cfg = getForemanConfig();
-  const { sessions, tasks } = registry.snapshot();
+  const sessions = registry.sessionList();
+  const tasks = registry.taskListForReads();
   const queueDepth = countNeedsYou(sessions);
 
   // Scope counts to currently-live sessions: registry.listNotes() rehydrates

@@ -928,6 +928,61 @@ test("restart charges both abandoned publications while pending capacity defers 
   await f.service.discard(await f.prepare());
 });
 
+test("a stalled rollback candidate unlink leaves publication and readers available and both generations charged", { timeout: 20_000 }, async t => {
+  const f = fixture(t);
+  f.write("file", "retained candidate");
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(holder);
+  const bytes = f.service.status().bytes;
+  const candidate = interruptedCapture(f);
+  const pending = join(realpathSync(f.root), "pending", candidate.id);
+  cpSync(join(pending, "artifact"), join(pending, "previous"), { recursive: true });
+  writeFileSync(join(pending, "promotion"), holder.digest);
+  const other = f.submission();
+  const incoming = await f.prepare();
+  const io = nativePlanFiles(), stalled = deferred(), resume = deferred();
+  t.signal.addEventListener("abort", resume.resolve, { once: true });
+  const restore = interceptRemovalIO(t, { async unlinkEntryAt(parent, name, expected) {
+    if (typeof expected === "string" && f.db.prepare("SELECT rollback_entry FROM workflow_repository_digest_removals WHERE id=?")
+      .get(candidate.id)?.rollback_entry === "artifact") {
+      stalled.resolve();
+      await resume.promise;
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    }
+    return io.unlinkEntryAt(parent, name, expected);
+  } });
+  const recovery = f.service.reconcile();
+  try {
+    await Promise.race([stalled.promise, recovery.then(() => { throw new Error("candidate bypassed the verified remover"); })]);
+    assert.equal(f.service.status().bytes, 2 * bytes);
+    const published = await f.service.promote(incoming, other);
+    f.activate(published);
+    const lease = await f.service.materialize(f.request(published), signal);
+    assert.ok(existsSync(lease.objectDirectory));
+    await lease.release();
+  } finally { resume.resolve(); restore(); }
+  assert.equal((await recovery).orphans, 1);
+  assert.equal(f.service.status().bytes, 2 * bytes);
+  assert.equal(f.db.prepare("SELECT cleanup_error FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id)?.cleanup_error, "deletion_failed");
+  const restoreSync = await interceptDigestSync(t, pending, () => {
+    if (f.db.prepare("SELECT directory_removed FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id)?.directory_removed) {
+      throw Object.assign(new Error("pending parent sync failed"), { code: "EIO" });
+    }
+  });
+  try {
+    assert.equal((await f.service.reconcile()).orphans, 1);
+    assert.equal(existsSync(join(pending, "artifact")), false);
+    assert.equal(f.service.status().bytes, 2 * bytes);
+  } finally { restoreSync(); }
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(f.service.status().bytes, bytes);
+  assert.equal(existsSync(pending), false);
+  assert.ok(await f.service.verify(holder, signal));
+  await f.service.release(other);
+  await f.service.release(holder.submissionId);
+  await f.service.reconcile();
+});
+
 test("recovery charges a previous writer's displaced bytes if cleanup still fails", async (t) => {
   const f = fixture(t, "sha1", new RepositoryArtifactStorage(120_000, 160_000));
   f.write("file", Buffer.alloc(80_000));
@@ -1542,13 +1597,13 @@ test("promotion repairs an owned corrupt digest from verified bytes and preserve
   assert.ok(lstatSync(unknown).isDirectory());
   assert.equal(f.service.activeSnapshot(first.submissionId), null);
   rmSync(unknown, { recursive: true });
-  const refused = await f.prepare();
-  await assert.rejects(f.service.promote(refused, id), { code: "artifact_unavailable" });
-  assert.equal(readFileSync(path, "utf8"), "corrupt");
-  await f.service.discard(refused);
-  // A missing object can be repaired once the foreign file is out of the way.
-  renameSync(path, join(f.root, "preserved-corrupt-file"));
+  const charge = f.service.status().bytes;
   const second = await f.service.promote(await f.prepare(), id);
+  const ticket = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=? AND quarantined=1").get(first.digest)!;
+  assert.equal(ticket.byte_count, charge);
+  const preserved = join(f.root, "digests", ".removing-" + ticket.id, object);
+  assert.equal(readFileSync(preserved, "utf8"), "corrupt");
+  assert.equal(f.service.status().bytes, 2 * charge);
   assert.equal(second.digest, first.digest);
   f.activate(second);
   assert.deepEqual(readFileSync(path), valid);
@@ -1560,6 +1615,52 @@ test("promotion repairs an owned corrupt digest from verified bytes and preserve
   }
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);
   await f.service.reconcile();
+  assert.equal(readFileSync(preserved, "utf8"), "corrupt");
+  assert.equal(f.service.status().bytes, charge);
+  assert.equal(existsSync(digestDir), false);
+});
+
+test("restart after quarantine detaches a corrupt generation republishes the candidate for the existing holder", async t => {
+  const f = fixture(t);
+  f.write("file", "submitted content");
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(holder);
+  const digestRoot = join(f.root, "digests");
+  const name = f.git("hash-object", "file");
+  const blob = join(digestRoot, holder.digest, name);
+  const actual = readFileSync(blob);
+  rmSync(blob);
+  writeFileSync(blob, "foreign contents", { mode: 0o400 });
+  const incoming = f.submission();
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { createRequire } from "node:module";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    const [root, checkout, id, addon] = process.argv.slice(1);
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+    const candidate = await service.prepare({ checkout, sourceBase: null }, new AbortController().signal);
+    const require = createRequire(import.meta.url), io = require(addon);
+    require.cache[addon].exports = Object.create(io, { renamePlanEntry: { value(...args) {
+      if (args[1] === "artifact" && args[2] === candidate.digest) process.exit(0);
+      io.renamePlanEntry(...args);
+    } } });
+    await service.promote(candidate, id);
+    throw new Error("missed the replacement boundary");
+  `, f.root, f.checkout, incoming, nativeAddon]);
+  assert.equal(existsSync(join(digestRoot, holder.digest)), false);
+  const retire = f.db.prepare("SELECT id,byte_count FROM workflow_repository_digest_removals WHERE digest=? AND quarantined=1").get(holder.digest)!;
+  const original = join(digestRoot, ".removing-" + retire.id, name);
+  assert.equal(readFileSync(original, "utf8"), "foreign contents");
+  await f.service.reconcile();
+  assert.equal(f.service.activeSnapshot(incoming), null);
+  assert.deepEqual(readFileSync(blob), actual);
+  const lease = await f.service.materialize(f.request(holder), signal);
+  await lease.release();
+  assert.equal(f.service.status().bytes, f.service.activeSnapshot(holder.submissionId)!.artifact.byteCount + Number(retire.byte_count));
+  await f.service.release(holder.submissionId);
+  await f.service.reconcile();
+  assert.equal(f.service.status().bytes, retire.byte_count);
+  assert.equal(readFileSync(original, "utf8"), "foreign contents");
 });
 
 for (const contents of ["foreign bytes", "identical bytes, new inode"] as const) {
@@ -2652,16 +2753,21 @@ test("unrelated bytes under a manifest object name stay intact and charged", asy
   assert.equal(readFileSync(join(root, name), "utf8"), "other evidence");
   const incoming = f.submission();
   const candidate = await f.prepare();
-  await assert.rejects(f.service.promote(candidate, incoming), { code: "artifact_unavailable" });
-  await f.service.discard(candidate);
-  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
-  assert.equal(f.service.activeSnapshot(incoming), null);
-  assert.equal(readFileSync(join(root, name), "utf8"), "other evidence");
-  assert.equal(f.service.status().bytes, charged);
-  renameSync(join(root, name), join(f.root, "preserved"));
-  renameSync(join(f.root, "original"), join(root, name));
+  const replacement = await f.service.promote(candidate, incoming);
+  f.activate(replacement);
+  const retired = f.db.prepare("SELECT id,byte_count FROM workflow_repository_digest_removals WHERE digest=? AND quarantined=1").get(snapshot.digest)!;
+  const savedName = join(f.root, "digests", ".removing-" + retired.id, name);
+  await f.service.reconcile();
+  assert.equal(readFileSync(savedName, "utf8"), "other evidence");
+  assert.ok(await f.service.verify(replacement, signal));
+  assert.equal(f.service.status().bytes, charged + Number(retired.byte_count));
+  renameSync(savedName, join(f.root, "preserved"));
+  renameSync(join(f.root, "original"), savedName);
   assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(f.service.status().bytes, charged);
   assert.equal(readFileSync(join(f.root, "preserved"), "utf8"), "other evidence");
+  await f.service.release(incoming);
+  await f.service.reconcile();
 });
 
 for (const legacy of [false, true]) {
@@ -4485,6 +4591,44 @@ for (const limit of [{ entries: 4, pathBytes: 100 }, { entries: 100, pathBytes: 
     assert.equal(existsSync(join(required, "artifact", "manifest.json")), false);
   });
 }
+
+test("restart after the abandoned publication moves into pending retires the reserved inode and charge exactly once", async t => {
+  const f = fixture(t);
+  f.write("file", "abandoned");
+  const candidate = interruptedCapture(f);
+  const pending = join(f.root, "pending", candidate.id), payload = join(pending, "artifact");
+  const digests = join(f.root, "digests"), published = join(digests, candidate.digest);
+  const original = lstatSync(payload, { bigint: true });
+  const bytes = readdirSync(payload).reduce((sum, name) => sum + lstatSync(join(payload, name)).size, 0);
+  writeFileSync(join(pending, "promotion"), candidate.digest);
+  mkdirSync(digests);
+  renameSync(payload, published);
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { createRequire } from "node:module";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    const [root, addon, digest] = process.argv.slice(1);
+    const require = createRequire(import.meta.url), io = require(addon);
+    require.cache[addon].exports = Object.create(io, { renamePlanEntry: { value(...args) {
+      io.renamePlanEntry(...args);
+      if (args[1] === digest && args[2] === "artifact") process.exit(0);
+    } } });
+    await WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root).reconcile();
+    throw new Error("missed recovery move");
+  `, f.root, nativeAddon, candidate.digest]);
+  const row = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id)!;
+  assert.equal(row.rollback_phase, "reserved");
+  assert.equal(row.rollback_entry, "artifact");
+  assert.equal(row.inode, String(original.ino));
+  assert.equal(lstatSync(payload, { bigint: true }).ino, original.ino);
+  assert.equal(existsSync(published), false);
+  assert.equal(row.byte_count, bytes);
+  assert.equal(f.service.status().bytes, bytes);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(existsSync(pending), false);
+  assert.equal(f.service.status().bytes, 0);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+});
 
 for (const boundary of ["published directory", "published leaf", "pending slot"] as const) {
   test(`abandoned publication recovery preserves a substituted ${boundary} and its charge through retry`, async t => {

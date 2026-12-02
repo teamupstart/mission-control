@@ -66,6 +66,7 @@ const removal = z.object({
   transit_guard: z.string().nullable(),
   transit_revision: z.int(),
   superseded: z.number().int(),
+  quarantined: z.number().int(),
   byte_count: z.int().nonnegative(),
   rollback_nonce: z.uuid().nullable(),
   rollback_entry: z.enum(["previous", "artifact"]),
@@ -315,6 +316,20 @@ export class RepositoryOwnership {
       return ticket;
     });
   }
+  reserveCorruptPublication(digest: string, identity: DirectoryIdentity, bytes: number, verifiedManifest: boolean) {
+    return this.store.transact(db => removal.parse(db.prepare(`INSERT INTO workflow_repository_digest_removals
+      (id,digest,device,inode,byte_count,quarantined,cleanup_error)
+      SELECT ?,a.digest,?,?,max(?,json_extract(a.metadata_json,'$.byteCount')),1,'deletion_failed'
+      FROM workflow_repository_artifacts a LEFT JOIN workflow_repository_manifest_objects m ON m.digest=a.digest
+      WHERE a.digest=? AND ((m.published_inode IS NULL AND ?) OR (m.published_device=? AND m.published_inode=?)) RETURNING *`)
+      .get(randomUUID(), String(identity.dev), String(identity.ino), bytes, digest, Number(verifiedManifest), String(identity.dev), String(identity.ino))));
+  }
+  authenticateQuarantine(ticket: DigestRemoval, files: RemovalFile[]) {
+    this.store.transact(db => {
+      if (!db.prepare("UPDATE workflow_repository_digest_removals SET quarantined=0 WHERE id=? AND quarantined=1 AND detached=1").run(ticket.id).changes) unavailable();
+      this.recordRemovalFiles(ticket.id, files, true);
+    });
+  }
   reserveRollback(id: string, nonce: string, digest: string, dir: DirectoryIdentity, files: Array<RemovalFile & { bytes: number }>,
     entry: DigestRemoval["rollback_entry"] = "previous") {
     return this.store.transact(db => {
@@ -324,6 +339,15 @@ export class RepositoryOwnership {
         VALUES(?,?,?,?,?,1,1,?,?) RETURNING *`).get(id, digest, String(dir.dev), String(dir.ino), bytes, nonce, entry));
       this.recordRemovalFiles(id, files.map(({ name, identity }) => ({ name, identity })), true);
       return ticket;
+    });
+  }
+  reserveRollbackRemainder(ticket: DigestRemoval, identity: DirectoryIdentity, files: Array<RemovalFile & { bytes: number }>) {
+    return this.store.transact(db => {
+      // Only reuse the private slot once the receipt for the first directory and
+      // both parent syncs are durable. The new inventory gets its own byte charge.
+      if (!db.prepare(`DELETE FROM workflow_repository_digest_removals WHERE id=? AND rollback_entry='previous'
+        AND rollback_phase='synced' AND directory_removed=1 AND transit_guard IS NULL`).run(ticket.id).changes) unavailable();
+      return this.readyRollback(this.reserveRollback(ticket.id, ticket.rollback_nonce ?? unavailable(), ticket.digest, identity, files, "artifact"));
     });
   }
   readyRollback(ticket: DigestRemoval) {

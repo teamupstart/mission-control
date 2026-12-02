@@ -1640,7 +1640,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       detached INTEGER NOT NULL DEFAULT 0, superseded INTEGER NOT NULL DEFAULT 0, cleanup_attempted_at INTEGER, cleanup_error TEXT,
       directory_removed INTEGER NOT NULL DEFAULT 0, receipt_inode TEXT, transit_guard TEXT,
       transit_revision INTEGER NOT NULL DEFAULT 0, rollback_nonce TEXT, rollback_phase TEXT NOT NULL DEFAULT 'reserved',
-      rollback_entry TEXT NOT NULL DEFAULT 'previous'
+      rollback_entry TEXT NOT NULL DEFAULT 'previous', quarantined INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS workflow_repository_removal_files (
       removal_id TEXT PRIMARY KEY REFERENCES workflow_repository_digest_removals(id) ON DELETE CASCADE,
@@ -4127,6 +4127,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_repository_manifest_objects", "published_inode", "TEXT");
   addColumn(d, "workflow_repository_removal_files", "verified", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "workflow_repository_digest_removals", "directory_removed", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_digest_removals", "quarantined", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "workflow_repository_digest_removals", "rollback_nonce", "TEXT");
   addColumn(d, "workflow_repository_digest_removals", "rollback_entry", "TEXT NOT NULL DEFAULT 'previous'");
   addColumn(d, "workflow_repository_digest_removals", "rollback_phase", "TEXT NOT NULL DEFAULT 'reserved'");

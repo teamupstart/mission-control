@@ -33,6 +33,7 @@ import {
   descriptor,
   isArtifactIntegrityFailure,
   RepositoryCaptureChanged,
+  RepositoryContentMismatch,
   publishedFilename,
   digestSchema,
   unavailable,
@@ -86,36 +87,50 @@ function publishedFiles(path: string) {
 
 const cleanupTicket = /^([a-f0-9-]{36})\.(\d+)\.(\d+)\.cleanup$/;
 
-function finishRemoval(parent: string, ticket: string) {
+function removalReceipt(parent: string, ticket: string, nonce?: string) {
   const match = cleanupTicket.exec(ticket) ?? unavailable();
   const id = z.uuid().parse(match[1]);
   const proof = join(parent, ticket);
   const linked = lstatSync(proof, { bigint: true });
   if (!linked.isFile()) unavailable();
   const marker = markerSchema.parse(JSON.parse(readFileSync(proof, "utf8")));
-  if (marker.id !== id || marker.kind !== basename(parent)) unavailable();
+  if (marker.id !== id || marker.kind !== basename(parent) || (nonce && marker.nonce !== nonce)) unavailable();
   const path = join(parent, id);
   const dir = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  let owner;
   if (dir) {
     if (!dir.isDirectory() || String(dir.dev) !== match[2] || String(dir.ino) !== match[3]) unavailable();
-    const owner = join(path, "owner.json");
-    const inside = lstatSync(owner, { bigint: true, throwIfNoEntry: false });
+    const name = join(path, "owner.json");
+    const inside = lstatSync(name, { bigint: true, throwIfNoEntry: false });
     if (inside) {
       if (inside.dev !== linked.dev || inside.ino !== linked.ino) unavailable();
-      syncDirectory(parent);
-      unlinkSync(owner);
+      owner = name;
     }
-    rmdirSync(path);
   }
+  return { path, dir, proof, owner };
+}
+
+function finishRemoval(parent: string, ticket: string) {
+  const { path, dir, proof, owner } = removalReceipt(parent, ticket);
+  if (owner) {
+    syncDirectory(parent);
+    unlinkSync(owner);
+  }
+  if (dir) rmdirSync(path);
   syncDirectory(parent);
   unlinkSync(proof);
   return path;
 }
 
-function removeMarkedDirectory(path: string, protectedEntry?: string) {
+async function syncDirectoryAsync(path: string) {
+  const directory = await fs.open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try { await directory.sync(); } finally { await directory.close(); }
+}
+
+function removeMarkedDirectory(path: string) {
   const owner = join(path, "owner.json");
   const names = readdirSync(path);
-  if (names.includes("previous") || (protectedEntry && names.includes(protectedEntry))) unavailable();
+  if (names.includes("previous")) unavailable();
   for (const name of names) {
     if (name !== "owner.json") rmSync(join(path, name), { recursive: true });
   }
@@ -252,8 +267,8 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     this.forget(id);
     this.removeDirectory(this.marked(kind, id, nonce));
   }
-  private removeDirectory(path: string, protectedEntry?: string) {
-    removeMarkedDirectory(path, protectedEntry);
+  private removeDirectory(path: string) {
+    removeMarkedDirectory(path);
     this.storage.release(path);
   }
   private abandon(marker: Pick<Marker, "kind" | "id" | "nonce">) {
@@ -351,7 +366,8 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const src = join(pending, "artifact");
     const dest = join(this.namespace("digests"), digestSchema.parse(digest));
     const existing = lstatSync(dest, { bigint: true, throwIfNoEntry: false });
-    const identity = existing ?? lstatSync(src, { bigint: true });
+    let identity = existing ?? lstatSync(src, { bigint: true });
+    let suspect: { bytes: number; verifiedManifest: boolean } | undefined;
     const rollback = lstatSync(join(pending, "previous"), { bigint: true, throwIfNoEntry: false });
     if (recordIntent && rollback) unavailable();
     const signal = AbortSignal.timeout(600_000);
@@ -364,19 +380,45 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         throw error;
       this.ownership.unavailable(digest);
       if (rollback) unavailable();
+      const candidateIdentity = lstatSync(src, { bigint: true });
       manifest = await verifyDirectory(src, digest, signal, { syncFiles: true });
-      survivors = await this.inspectRemovalFiles(dest, digest, existing, manifest);
+      try { survivors = await this.inspectRemovalFiles(dest, digest, existing, manifest); }
+      catch (failure) {
+        if (!(failure instanceof RepositoryContentMismatch)) throw failure;
+        const layout = publishedFiles(dest) ?? unavailable();
+        const expected = new Set(["manifest.json", ...manifest.objects.map(object => object.id)]);
+        if (layout.files.some(name => !expected.has(name))) unavailable();
+        // Historical rows may lack the published inode. In that case only
+        // a genuine manifest in this directory can establish its provenance.
+        const dir = await fs.open(dest, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        try {
+          const held = await dir.stat({ bigint: true });
+          if (held.ino !== existing.ino || held.dev !== existing.dev) unavailable();
+          const verifiedManifest = await DetachedDigestDirectory.loadRemovalManifest(digest, dir.fd).then(() => true, error => {
+            if (!isArtifactIntegrityFailure(error)) throw error;
+            return false;
+          });
+          suspect = { bytes: layout.bytes, verifiedManifest };
+        } finally { await dir.close(); }
+        identity = candidateIdentity;
+      }
     }
-    syncDirectory(existing && !survivors ? dest : src);
+    syncDirectory(existing && !survivors && !suspect ? dest : src);
     if (recordIntent) {
       writeFileSync(join(pending, "promotion.tmp"), digest, { mode: 0o600, flush: true });
       renameSync(join(pending, "promotion.tmp"), join(pending, "promotion"));
     }
     // Persist the replayable candidate before changing a published name.
     this.syncAllocationPath(pending);
+    if (existing && suspect) {
+      // The old claims keep their logical digest. Its suspect directory is
+      // detached without unlinking anything before the verified copy is installed.
+      const ticket = this.ownership.reserveCorruptPublication(digest, existing, suspect.bytes, suspect.verifiedManifest);
+      await this.detachReservedDirectory(ticket);
+    }
     if (survivors) await this.repairMissingFiles(src, dest, digest, manifest, identity, survivors, signal);
     const publish = () => {
-      if (!existing) {
+      if (!existing || suspect) {
         const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
         const from = openSync(pending, flags);
         try {
@@ -475,7 +517,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     };
     const retiring = this.ownership.currentRemoval(digest);
     if (retiring) await this.detachReservedDirectory(retiring);
-    if (!retiring && this.ownership.hasArtifact(digest)) {
+    if ((!retiring || retiring.quarantined) && this.ownership.hasArtifact(digest)) {
       const namespace = this.namespace("digests", false);
       const dest = namespace && join(namespace, digest);
       // An earlier writer could record an intent before discovering foreign entries.
@@ -706,37 +748,65 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     return work;
   }
 
+  private async retireRollbackPayload(path: string, ticket: DigestRemoval) {
+    const parent = await fs.open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      const directory = DetachedDigestDirectory.open(parent.fd, ticket.rollback_entry, ticket);
+      try {
+        const inventory = this.ownership.removalFiles(ticket.id) ?? unavailable();
+        if (directory && inventory.phase === "reserved") await directory.checkInventory(inventory.files);
+        await this.finalizeRemoval(parent, ticket, directory);
+      } finally { directory?.close(); }
+      await parent.sync();
+    } finally { await parent.close(); }
+    this.ownership.confirmRollbackSynced(ticket.id);
+  }
+
   private async removeRollback(ticket: DigestRemoval) {
     const nonce = ticket.rollback_nonce ?? unavailable();
     if (ticket.rollback_phase === "reserved") unavailable();
-    if (ticket.rollback_phase === "ready") {
-      const path = this.marked("pending", ticket.id, nonce);
-      const parent = await fs.open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-      try {
-        const directory = DetachedDigestDirectory.open(parent.fd, ticket.rollback_entry, ticket);
-        try {
-          const inventory = this.ownership.removalFiles(ticket.id) ?? unavailable();
-          if (directory && inventory.phase === "reserved") await directory.checkInventory(inventory.files);
-          await this.finalizeRemoval(parent, ticket, directory);
-        } finally { directory?.close(); }
-        await parent.sync();
-      } finally { await parent.close(); }
-      this.ownership.confirmRollbackSynced(ticket.id);
-    }
-    // The pending marker has its own durable unlink receipt. Keep the rollback
-    // charge until both the authenticated generation and its allocation settle.
-    return this.exclusive(async () => {
-      const namespace = this.namespace("pending");
-      const receipt = readdirSync(namespace).find(name => cleanupTicket.exec(name)?.[1] === ticket.id);
-      if (receipt) {
-        const marker = markerSchema.parse(JSON.parse(readFileSync(join(namespace, receipt), "utf8")));
-        if (marker.nonce !== nonce) unavailable();
-        this.storage.release(finishRemoval(namespace, receipt));
-      } else if (lstatSync(join(namespace, ticket.id), { throwIfNoEntry: false })) {
-        this.removeDirectory(this.marked("pending", ticket.id, nonce), ticket.rollback_entry);
+    const namespace = this.namespace("pending");
+    const path = join(namespace, ticket.id);
+    if (ticket.rollback_phase === "ready") await this.retireRollbackPayload(this.marked("pending", ticket.id, nonce), ticket);
+    let receipt = (await fs.readdir(namespace)).find(name => cleanupTicket.exec(name)?.[1] === ticket.id);
+    if (!receipt && lstatSync(path, { throwIfNoEntry: false })) {
+      this.marked("pending", ticket.id, nonce);
+      const candidate = join(path, "artifact");
+      const remaining = lstatSync(candidate, { bigint: true, throwIfNoEntry: false });
+      if (ticket.rollback_entry === "previous" && remaining) {
+        const files = await this.inspectRemovalFiles(candidate, ticket.digest, remaining);
+        ticket = this.ownership.reserveRollbackRemainder(ticket, remaining, files);
+        await this.retireRollbackPayload(path, ticket);
       }
-      syncDirectory(namespace);
-      return this.ownership.finishRemoval(ticket);
+      // Both snapshot payloads go through the verified remover. Only sealing
+      // controls may remain in the allocation when its marker receipt is made.
+      const entries = await fs.readdir(path);
+      if (entries.some(name => !["owner.json", "wrapper", "promotion", "promotion.tmp"].includes(name))) unavailable();
+      for (const entry of entries) {
+        if (entry === "owner.json") continue;
+        if (entry === "wrapper") await fs.rm(join(path, entry), { recursive: true });
+        else await fs.unlink(join(path, entry));
+      }
+      const dir = await fs.lstat(path, { bigint: true });
+      receipt = ticket.id + "." + dir.dev + "." + dir.ino + ".cleanup";
+      await syncDirectoryAsync(path);
+      await fs.link(join(path, "owner.json"), join(namespace, receipt));
+    }
+    if (receipt) {
+      const { owner, dir, proof } = removalReceipt(namespace, receipt, nonce);
+      if (owner) {
+        await syncDirectoryAsync(namespace);
+        await fs.unlink(owner);
+      }
+      if (dir) await fs.rmdir(path);
+      await syncDirectoryAsync(namespace);
+      await fs.unlink(proof);
+    }
+    await syncDirectoryAsync(namespace);
+    return this.exclusive(async () => {
+      const finished = this.ownership.finishRemoval(ticket);
+      if (finished) this.storage.release(path);
+      return finished;
     });
   }
 
@@ -779,6 +849,13 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
               if (!directory) unavailable();
               if (!synced) await parent.sync();
               ticket = this.ownership.confirmDetach(ticket.id);
+            }
+            if (ticket.quarantined) {
+              if (!root || !directory) return unavailable();
+              const files = await this.inspectRemovalFiles(join(root, name), ticket.digest, {
+                dev: BigInt(ticket.device!), ino: BigInt(ticket.inode!),
+              });
+              this.ownership.authenticateQuarantine(ticket, files);
             }
             // Only finalizers share this queue. Publication and readers can proceed.
             await this.finalizeRemoval(parent, ticket, directory);
@@ -900,7 +977,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           }
         }
         for (const id of names) {
-          if (cleanupTicket.test(id) || this.live.has(id) || removing.has(id)) continue;
+          if (cleanupTicket.test(id) || this.live.has(id) || removing.has(id) || (kind === "pending" && this.removals.has(id))) continue;
           if (kind === "leases" && this.ownership.localLease(id)) {
             // Retain the lease and its storage charge until provider cleanup is confirmed.
             if (!await this.accountRetainedLease(directory, id)) orphans++;

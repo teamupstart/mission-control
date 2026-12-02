@@ -63,6 +63,7 @@ test("upgrading a detached removal preserves its charge and leaves physical remo
   db.exec(`ALTER TABLE workflow_repository_digest_removals DROP COLUMN rollback_nonce;
     ALTER TABLE workflow_repository_digest_removals DROP COLUMN rollback_phase;
     ALTER TABLE workflow_repository_digest_removals DROP COLUMN rollback_entry;
+    ALTER TABLE workflow_repository_digest_removals DROP COLUMN quarantined;
     ALTER TABLE workflow_repository_digest_removals DROP COLUMN directory_removed;
     ALTER TABLE workflow_repository_digest_removals DROP COLUMN receipt_inode;
     ALTER TABLE workflow_repository_digest_removals DROP COLUMN transit_revision;
@@ -80,6 +81,7 @@ test("upgrading a detached removal preserves its charge and leaves physical remo
   assert.equal(row.rollback_nonce, null);
   assert.equal(row.rollback_phase, "reserved");
   assert.equal(row.rollback_entry, "previous");
+  assert.equal(row.quarantined, 0);
   assert.equal(row.byte_count, 321);
   assert.equal(row.cleanup_error, "deletion_failed");
 });

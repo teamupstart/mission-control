@@ -4,7 +4,7 @@ import { open, type FileHandle } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { promisify } from "node:util";
 import { nativePlanFiles, type RemovalFile } from "../../plans/native.ts";
-import { publishedFilename, unavailable, verifiedManifestFromFd } from "./format.ts";
+import { publishedFilename, RepositoryContentMismatch, unavailable, verifiedManifestFromFd } from "./format.ts";
 import type { DigestRemoval, RepositoryOwnership } from "./ownership.ts";
 
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
@@ -243,7 +243,8 @@ export class DetachedDigestDirectory {
         actual.update(chunk);
         bytes += chunk.length;
       }
-      if (actual.digest("hex") !== hash || io.heldRemovalFileIdentity(fd) !== file.identity) unavailable();
+      if (io.heldRemovalFileIdentity(fd) !== file.identity) unavailable();
+      if (actual.digest("hex") !== hash) throw new RepositoryContentMismatch();
       if (options.seal) {
         const stat = fstatSync(fd);
         if ((stat.mode & 0o777) !== 0o400) {

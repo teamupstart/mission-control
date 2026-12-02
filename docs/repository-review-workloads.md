@@ -119,6 +119,11 @@ Recovery keeps an earlier writer's rollback directory charged to its pending all
 It journals the verified directory and file identities before the background removal
 worker disposes of them. A substituted file keeps both the allocation and its retry
 charge, including across restart.
+When an expected object contains corrupt bytes, a verified capture of the same
+digest can replace the published directory. Existing readers can open the replacement.
+The suspect directory keeps its own charge until its contents authenticate and removal
+completes. A surviving sealed candidate from an older rollback also goes through
+background file verification and removal before the pending allocation is released.
 If publication stopped before the first claim committed, recovery records the
 published directory and its verified files before moving it into a vacant pending
 slot. The same identity checks protect those files through disposal. Recovery

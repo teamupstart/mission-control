@@ -37,6 +37,7 @@ export class RepositoryArtifactUnavailable extends Error {
   }
 }
 export class RepositoryCaptureChanged extends RepositoryArtifactUnavailable {}
+export class RepositoryContentMismatch extends RepositoryArtifactUnavailable {}
 export const unavailable = (): never => {
   throw new RepositoryArtifactUnavailable();
 };

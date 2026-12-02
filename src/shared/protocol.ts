@@ -491,6 +491,10 @@ export type InboxMessageInput = z.infer<typeof InboxMessageSchema>;
 
 /** A message the user sends into a session from the dashboard. */
 export const SendTextSchema = z.object({
+  /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
+  answerAloud: z.boolean().optional(),
+  /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
+  answerCommand: z.boolean().optional(),
   text: z.string().min(1),
   /** Whether to submit (press Enter) after typing. Default true. */
   submit: z.boolean().optional().default(true),
@@ -6225,6 +6229,10 @@ export const CONVERSATION_TEXT_MAX_LENGTH = 100_000;
  * multi-line intent or a bulleted gap list at all.
  */
 export const InjectPromptSchema = z.object({
+  /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
+  answerAloud: z.boolean().optional(),
+  /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
+  answerCommand: z.boolean().optional(),
   codeRabbit: z.object({ prKey: z.string().min(1).max(512), observationId: z.string().guid() }).optional(),
   /**
    * A Stacked pull requests prompt or broken-stack action, by identity only (see

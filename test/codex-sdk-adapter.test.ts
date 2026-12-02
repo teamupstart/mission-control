@@ -1,5 +1,6 @@
 import { ResumeDeferred } from "../src/server/harness/restore-deferred.ts";
 import { operatorInputGuidance } from "../src/server/ask-channel-prompt.ts";
+import { withRequestLine, parseRequestLine, withoutRequestLine } from "../src/shared/voice-direct-answers.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
@@ -19,7 +20,7 @@ import { defaultCodexSdkDeps, readFrames, spawnAppServer } from "../src/server/h
 import { executableLocator } from "../src/server/executables/locator.ts";
 import { driverDialog } from "../src/server/sdk/dialog.ts";
 import type { AppServerTransport } from "../src/server/harness/codex/app-server/client.ts";
-import type { SdkEvent, SdkSessionHandle } from "../src/server/harness/types.ts";
+import type { SdkEvent, LaunchedSdkSession } from "../src/server/harness/types.ts";
 import { CodexSubagents } from "../src/server/harness/codex/subagents.ts";
 import { CompactionError } from "../src/server/harness/compaction.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -176,7 +177,7 @@ async function launch(
   server: FakeServer,
   opts: Partial<Parameters<ReturnType<typeof codexSdkSpec>["launch"]>[0]> = {},
   connectArgs?: string[][],
-): Promise<{ handle: SdkSessionHandle; events: SdkEvent[]; drained: Promise<void> }> {
+): Promise<{ handle: LaunchedSdkSession; events: SdkEvent[]; drained: Promise<void> }> {
   const spec = codexSdkSpec({ connect: async (args) => { connectArgs?.push([...args]); return server; } });
   const handle = await spec.launch({
     cwd: "/work/repo",
@@ -493,6 +494,53 @@ test("an unusable config/read still tells the session to ask its decisions throu
       assert.ok(text.startsWith(rest + "\n\n"), `${name}: turn one is first, exactly as it would have been`);
       assert.equal(text.slice(rest.length + 2), routing, `${name}: the routing follows it`);
     }
+  }
+});
+
+test("the Codex SDK review fallback leaves the dispatch receipt request at the end of the native prompt", async t => {
+  const { Registry } = await import("../src/server/registry.ts");
+  const { confirmOperatorDispatch, reserveOperatorDispatch } = await import("../src/server/db.ts");
+  const { operatorRequestDisclosure, scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
+  const { sessionMessages } = await import("../src/server/harness/index.ts");
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+  const registry = new Registry();
+  for (const standing of [false, true]) {
+    const words = standing ? "Standing instructions\n\nDo the work" : "Do the work";
+    const taskId = "fallback-task-" + standing;
+    const sessionId = "sdk:" + taskId;
+    const cwd = tempDir(taskId);
+    registry.upsertTask(mkTask({ id: taskId, sessionId, repoRoot: cwd, status: "running" }));
+    const id = reserveOperatorDispatch(taskId);
+    const server = new FakeServer(defaultReplies({ "config/read": () => { throw new Error("unavailable"); } }));
+    const { handle, drained } = await launch(server, {
+      prompt: withRequestLine("Do the work", id, null), standingInstructions: standing ? "Standing instructions" : "",
+      standingInstructionsPrompt: standing ? withRequestLine(words, id, null) : "",
+      mcp: { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} },
+    });
+    t.after(async () => { await handle.stop(); await drained; });
+    const actual = (server.calls("turn/start")[0]!.params as { input: { text: string }[] }).input[0]!.text;
+    const marked = parseRequestLine(actual);
+    assert.equal(marked?.requestId, id);
+    assert.ok(marked.words.startsWith(words + "\n\nWhenever you need a decision"));
+    const { injectionFingerprint } = await import("../src/server/injections.ts");
+    const accepted = await handle.acceptedPromptFingerprint;
+    assert.equal(accepted, injectionFingerprint(actual));
+    const path = join(cwd, "rollout.jsonl");
+    writeFileSync(path, [
+      { type: "session_meta", payload: { id: THREAD.id, cwd } },
+      { type: "event_msg", payload: { type: "user_message", message: actual } },
+    ].map(record => JSON.stringify(record)).join("\n") + "\n");
+    registry.registerSdkSession({ id: sessionId, name: taskId, agent: "codex", cwd, agentSessionId: THREAD.id });
+    registry.applyDriverEvent(sessionId, { kind: "bound", agentSessionId: THREAD.id, transcriptPath: path, pid: null, modelId: null });
+    confirmOperatorDispatch(taskId, id, sessionId, registry.operatorReplyIdentity(sessionId), null, accepted);
+    scanWrittenReplies(registry, () => assert.fail("No reply was staged"));
+    const transcript = sessionMessages(registry.getSession(sessionId)!);
+    assert.ok(transcript);
+    const user = transcript.read.initial(path).messages[0]!;
+    const disclosure = operatorRequestDisclosure(sessionId, user);
+    assert.deepEqual(disclosure, { requestId: id });
+    assert.equal(withoutRequestLine(user.text, disclosure.requestId), marked.words);
+    assert.equal(operatorRequestDisclosure(sessionId, { ...user, id: "later-copy" }), null);
   }
 });
 
@@ -2645,3 +2693,29 @@ for (const removal of ["cap eviction", "ownership pruning"] as const) {
     assert.equal(summary.finishedFolded, 1, "the returning child is not counted as both running and finished");
   });
 }
+
+test("two accepted operator steers have distinct request IDs but share the native final's turn", async () => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, drained } = await launch(server);
+  await settle();
+  server.notify("turn/started", { threadId: THREAD.id, turn: { id: "turn-1" } });
+  await settle();
+  try {
+    assert.equal(await handle.send({ text: "Fix CI", clientMessageId: "work-request" }), "steered");
+    assert.equal(await handle.send({ text: "Did CI pass?", clientMessageId: "question-request" }), "steered");
+    const deliveries = server.calls("turn/steer").map(call => call.params as Record<string, unknown>);
+    assert.deepEqual(deliveries.map(call => [call.expectedTurnId, call.clientUserMessageId]), [
+      ["turn-1", "work-request"], ["turn-1", "question-request"],
+    ]);
+    // The app-server final identifies a thread, turn and assistant item. Neither steer owns
+    // that final on those keys alone. The written receipt is a separate protocol choice.
+    const final = { threadId: THREAD.id, turnId: "turn-1",
+      item: { type: "agentMessage", id: "answer-item", phase: "final_answer", text: "CI passed." } };
+    server.notify("item/completed", final);
+    await settle();
+    assert.equal(deliveries.filter(call => call.threadId === final.threadId && call.expectedTurnId === final.turnId).length, 2);
+  } finally {
+    await handle.stop();
+    await drained;
+  }
+});

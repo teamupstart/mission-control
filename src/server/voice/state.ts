@@ -192,14 +192,14 @@ export class VoiceStateStore {
    * never falls back to the global choice or a system voice: it stays silent until its own voice
    * is ready. A detected call or a manual mute silences it whatever auto-mute says.
    */
-  speakerUnavailable(voiceId: string, state = this.state()): string | null {
+  speakerUnavailable(voiceId: string, state = this.state(), queueDuringTalk = false): string | null {
     if (state.mode === "off") return "Voice is off.";
     if (!this.deps.config().speech.playback) return SPEECH_PLAYBACK_OFF.reason;
     const failure = this.manager?.listenerFailure;
     if (failure) return failure.reason;
     if (state.mode === "muted") return "Voice is muted.";
     if (this.callActive()) return "A call is in progress.";
-    if (state.mode === "push-to-talk") return "You are holding the talk key.";
+    if (!queueDuringTalk && state.mode === "push-to-talk") return "You are holding the talk key.";
     const listener = this.liveHello();
     const blocked = speechListenerBlock(listener?.hello ?? null, !!listener?.speechInstance && this.speech.announced.has(listener.speechInstance), false);
     if (blocked) return blocked.reason;

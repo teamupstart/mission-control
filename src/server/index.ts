@@ -11,6 +11,8 @@ import "./daemon-log-timestamps.ts";
 // roots before any later import can open a connection. See system-trust-startup.ts.
 import "./system-trust-startup.ts";
 import { reconcileTerminalEnvironmentHandoffs, stopTerminalEnvironmentHandoffs } from "./terminal/environment-handoff.ts";
+import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
+import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { BUG_FIX_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -312,6 +314,14 @@ const inboxAnnouncer = new InboxAnnouncer({
   registry, speakers: speakerStore, claims: announcementClaims, speech: () => voiceStateStore.speech,
   enabled: featureEnabled, config: getVoiceConfig, now: Date.now,
 });
+const directAnswerScan = setInterval(() => {
+  try {
+    scanWrittenReplies(registry, (sessionId, requestId) => admitWrittenAnswer(registry, sessionId, requestId));
+  } catch (error) {
+    console.warn("[spoken-replies] Could not check pending written finals", error instanceof Error ? error.name : "error");
+  }
+}, 1000);
+directAnswerScan.unref();
 const reviews = new ReviewManager(registry, { announcements: inboxAnnouncer });
 // Embedded (SDK-runtime) sessions. Constructed HERE, above `TaskManager`, because the
 // dispatcher branches on it and the startup reconciliation below asks it whether an
@@ -1200,6 +1210,7 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
 async function shutdown(): Promise<void> {
   if (shutdownStarted) return;
   shutdownStarted = true;
+  clearInterval(directAnswerScan);
   const shutdownStartedAt = Date.now();
   // Before anything tears a session down, so the departures that follow are attributed to the
   // daemon stopping rather than reported as endings with no known reason.

@@ -18,7 +18,8 @@ export function useSpeaker(of: { session: string } | { resident: string } | null
   speaker: SpeakerSummary | null; error: string | null; reload(): void; setMuted(muted: boolean): Promise<boolean>; busy: boolean;
 } {
   const key = of ? ("session" in of ? `session:${of.session}` : `resident:${of.resident}`) : null;
-  const [speaker, setSpeaker] = useState<SpeakerSummary | null>(null);
+  const [loaded, setSpeaker] = useState<(SpeakerSummary & { key: string }) | null>(null);
+  const speaker = loaded?.key === key ? loaded : null;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [generation, setGeneration] = useState(0);
@@ -33,7 +34,7 @@ export function useSpeaker(of: { session: string } | { resident: string } | null
       if (!live || revision.current !== read) return;
       setBusy(false);
       if (result.ok && result.sourceKey && result.voiceId) {
-        setSpeaker({ sourceKey: result.sourceKey, voiceId: result.voiceId, muted: !!result.muted, unavailable: result.unavailable ?? null });
+        setSpeaker({ key, sourceKey: result.sourceKey, voiceId: result.voiceId, muted: !!result.muted, unavailable: result.unavailable ?? null, directAnswersOff: result.directAnswersOff });
         setError(null);
       } else {
         setSpeaker(null);

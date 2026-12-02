@@ -10107,6 +10107,15 @@ kbd {
   flex-direction: column;
   gap: 6px;
 }
+.compose-answer-aloud {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  margin-block-start: 0.35em;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.compose-answer-aloud:has(:disabled) { opacity: 0.65; }
 .transcript-compose .compose-row {
   display: flex;
   gap: 6px;

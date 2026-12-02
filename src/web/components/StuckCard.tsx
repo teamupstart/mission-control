@@ -100,7 +100,7 @@ export function StuckCard({
   const sendMessage = (text: string) => {
     if (!text.trim()) return;
     const editsAtSend = draftEdits.current;
-    run("message", () => api.sendText(session.id, text.trim(), true), () => {
+    run("message", () => api.sendText(session.id, text.trim(), true, false), () => {
       if (text === draft && draftEdits.current === editsAtSend) setDraft("");
     })();
   };

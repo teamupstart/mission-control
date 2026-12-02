@@ -358,7 +358,13 @@ let db: DatabaseSync | undefined;
 //     and durable acknowledgement and departure evidence for the killed attempt.
 // 76: persist the exact checkout leases observed when a task Kill began.
 // 77: bind each native task lease to its original claiming dispatch.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 77;
+// 78: bind confirmed operator deliveries and native written finals to their originating request.
+// 79: retain launch request identity, composer choice and written-turn scan progress.
+// 80: separate text-derived intent, pin initial SDK delivery binding and retain it through process restore.
+// 81: bind generated operator request markers to the native user records that received them.
+// 82: retain native request-to-final ancestry while scanning and stage replies with or without a receipt.
+// 83: retain the digest of a plain final proposed before a Codex turn received another input.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 83;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2416,6 +2422,23 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_turns_sending
       ON pending_turns(note_key) WHERE state = 'sending';
 
+    CREATE TABLE IF NOT EXISTS operator_request_deliveries (
+      request_id TEXT PRIMARY KEY NOT NULL,
+      session_id TEXT NOT NULL,
+      resident_run_id TEXT,
+      channel TEXT NOT NULL CHECK(channel IN ('voice', 'typed')),
+      delivered_at INTEGER NOT NULL,
+      caller_identity TEXT,
+      answer_policy TEXT,
+      receipt TEXT UNIQUE,
+      reply_kind TEXT,
+      scan_file TEXT,
+      scan_offset INTEGER,
+      staged_at INTEGER,
+      final_record_id TEXT,
+      UNIQUE(caller_identity, final_record_id)
+    ) WITHOUT ROWID;
+
     CREATE TABLE IF NOT EXISTS spoken_outbox_ids (
       turn_id TEXT PRIMARY KEY NOT NULL
     ) WITHOUT ROWID;
@@ -3987,6 +4010,85 @@ function outstandingFileCommentIndexSql(): string {
       ON file_comment_threads(session_id) WHERE status IN (${states});`;
 }
 
+// Frozen for the v79 -> v80 outbox backfill. An old row must recall the same way
+// regardless of which release first opens the database.
+const V80_ANSWER_COMMAND = String.raw`(?:please\s+)?(?:answer|reply|respond)\s+(?:aloud|out\s+loud)(?:,?\s+please)?`;
+const V80_LEADING_COMMAND = new RegExp(String.raw`^${V80_ANSWER_COMMAND}(?:\s*[:,.!;–\u2014-]|\s*$|\s+(?=(?:who|what|when|where|why|how|did|do|does|is|are|can|could|will|would)\b))`, "iu");
+const V80_TRAILING_COMMAND = new RegExp(String.raw`(?:^|[.!?;:]\s+|,\s+)${V80_ANSWER_COMMAND}[\s.!]*$`, "iu");
+
+function explicitAnswerCommandV80(text: string): boolean {
+  const unquoted = text.replace(/(?:```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$))/gu, "\n")
+    .replace(/"[^"]*(?:"|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|(?<![\p{L}\p{N}])'[^'\n]+'(?![\p{L}\p{N}])|`[^`\n]*(?:`|$)/gu, " ");
+  const lines = unquoted.split(/\r?\n/u)
+    .filter(line => !/^(?:\s*>| {4}|\t)/u.test(line))
+    .map(line => line.trim().replace(/\s+/gu, " "))
+    .filter(Boolean);
+  return V80_LEADING_COMMAND.test(lines[0] ?? "") || V80_TRAILING_COMMAND.test(lines.at(-1) ?? "");
+}
+
+/** Upgrade the outbox and its confirmed-delivery ledger together. */
+function migrateOperatorDeliveries(d: DatabaseSync): void {
+  d.exec("BEGIN IMMEDIATE");
+  try {
+    addColumn(d, "tasks", "operator_dispatch_request_id", "TEXT");
+    if (!hasColumn(d, "operator_request_deliveries", "request_seen")) {
+      addColumn(d, "operator_request_deliveries", "request_seen", "INTEGER NOT NULL DEFAULT 0");
+      // Prior cursors started at proposal time. Re-read the originating written request.
+      d.exec("UPDATE operator_request_deliveries SET scan_offset = 0 WHERE final_record_id IS NULL");
+    }
+    // A pre-upgrade delivery has no payload proof. Its transcript remains literal.
+    addColumn(d, "operator_request_deliveries", "request_record_id", "TEXT");
+    addColumn(d, "operator_request_deliveries", "request_fingerprints", "TEXT");
+    addColumn(d, "pending_turns", "operator_fingerprint", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_operator_marker_waiting ON operator_request_deliveries(session_id) WHERE request_fingerprints IS NOT NULL AND request_record_id IS NULL");
+    addColumn(d, "operator_request_deliveries", "native_turn_id", "TEXT");
+    addColumn(d, "operator_request_deliveries", "cancelled_at", "INTEGER");
+    if (!hasColumn(d, "operator_request_deliveries", "native_reply_cursor")) {
+      addColumn(d, "operator_request_deliveries", "native_reply_cursor", "TEXT");
+      // A v81 reader may already have passed the verified user record without retaining its
+      // ancestry. Replay that exact record for unstaged requests. Keep already issued receipts.
+      d.exec(`UPDATE operator_request_deliveries SET scan_offset = 0, request_seen = 0, native_turn_id = NULL
+        WHERE request_record_id IS NOT NULL AND staged_at IS NULL AND cancelled_at IS NULL AND final_record_id IS NULL`);
+      d.exec("DROP INDEX IF EXISTS idx_operator_requests_staged");
+    }
+    d.exec(`CREATE INDEX IF NOT EXISTS idx_operator_requests_staged ON operator_request_deliveries(staged_at)
+      WHERE final_record_id IS NULL AND staged_at IS NOT NULL`);
+    addColumn(d, "pending_turns", "operator_scan_file", "TEXT");
+    addColumn(d, "pending_turns", "operator_scan_offset", "INTEGER");
+    addColumn(d, "operator_request_deliveries", "legacy_final_hash", "TEXT");
+    addColumn(d, "operator_request_deliveries", "proposed_final_hash", "TEXT");
+    addColumn(d, "pending_turns", "operator_initial_identity", "TEXT");
+    addColumn(d, "pending_turns", "answer_command", "INTEGER");
+    addColumn(d, "pending_turns", "answer_choice", "INTEGER");
+    if (databaseSchemaVersion(d) < 80) {
+      // SDK reply bindings keep the native conversation, cwd, episode and task across process restore.
+      d.exec(`UPDATE operator_request_deliveries SET caller_identity = json_set(caller_identity, '$[0]', NULL)
+        WHERE session_id LIKE 'sdk:%' AND final_record_id IS NULL AND json_valid(caller_identity)
+          AND json_array_length(caller_identity) = 5 AND json_type(caller_identity, '$[0]') = 'integer'`);
+      // Version 79 recorded the effective override as a checkbox. For a trailing command
+      // followed by attachment paths it cannot prove a click. Keep the original send's
+      // policy and restore that intent as editable words on recall.
+      const choices = d.prepare("SELECT id, text FROM pending_turns WHERE answer_choice = 1 AND instr(text, char(10) || char(10)) > 0")
+        .all() as Array<{ id: string; text: string }>;
+      const restoreCommand = d.prepare("UPDATE pending_turns SET answer_command = 1, answer_choice = NULL WHERE id = ?");
+      for (const { id, text } of choices) {
+        if (explicitAnswerCommandV80(text)) continue;
+        const split = text.lastIndexOf("\n\n");
+        if (text.slice(split + 2).split("\n").every(line => /^"?\//u.test(line)) && explicitAnswerCommandV80(text.slice(0, split))) {
+          restoreCommand.run(id);
+        }
+      }
+    }
+    addColumn(d, "pending_turns", "answer_policy", "TEXT");
+    addColumn(d, "pending_turns", "operator_session_id", "TEXT");
+    addColumn(d, "pending_turns", "operator_run_id", "TEXT");
+    d.exec("COMMIT");
+  } catch (error) {
+    d.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 /**
  * Schema migrations, run once per open after the CREATE TABLEs. Each must be
  * idempotent - this block runs on every start, not just on an upgrade.
@@ -4107,6 +4209,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "resident_iterations", "reanchor_epoch", "INTEGER");
   addColumn(d, "pending_turns", "delivery_mode", "TEXT NOT NULL DEFAULT 'after-turn'");
   addColumn(d, "pending_turns", "spoken_words", "TEXT");
+  migrateOperatorDeliveries(d);
   addColumn(d, "pending_turns", "composed_at", "INTEGER");
   addColumn(d, "pending_turns", "spoken_handoff_key", "TEXT");
   addColumn(d, "pending_turns", "spoken_handoff_generation", "INTEGER");
@@ -15873,9 +15976,54 @@ export function pruneUsageSources(cutoff: number): number {
   return Number(openDb().prepare(`DELETE FROM usage_sources WHERE updated_at < ?`).run(cutoff).changes);
 }
 
+/** Persist the originating id before a human dispatch crosses any launch boundary. */
+export function reserveOperatorDispatch(taskId: string): string {
+  const id = randomUUID();
+  if (!openDb().prepare("UPDATE tasks SET operator_dispatch_request_id = ? WHERE id = ?").run(id, taskId).changes) {
+    throw new Error("Cannot reserve a request for a missing dispatch");
+  }
+  return id;
+}
+
+export function confirmOperatorDispatch(taskId: string, requestId: string, sessionId: string, identity: string | null, policy: string | null, fingerprint: string | null): void {
+  openDb().prepare(`INSERT INTO operator_request_deliveries
+    (request_id, session_id, channel, delivered_at, caller_identity, answer_policy, request_fingerprints)
+    SELECT operator_dispatch_request_id, ?, 'typed', ?, ?, ?, ? FROM tasks
+    WHERE id = ? AND operator_dispatch_request_id = ? AND session_id = ? ON CONFLICT(request_id) DO NOTHING`)
+    .run(sessionId, Date.now(), identity, policy, fingerprint ? JSON.stringify([fingerprint]) : null, taskId, requestId, sessionId);
+}
+
+// A guarded write reached this fresh SDK session before it acquired a native conversation.
+export const AWAITING_INITIAL_SDK_IDENTITY = "awaiting-initial-sdk-binding";
+
+export function bindInitialSdkOperatorRequests(sessionId: string, identity: string): void {
+  // Binding and acceptance can arrive in either order. The pending row carries the first
+  // binding through a later retirement, including a delayed SQLite settlement retry.
+  const db = openDb();
+  const bind = () => {
+    db.prepare(`UPDATE pending_turns SET operator_initial_identity = ? WHERE operator_session_id = ?
+      AND state = 'sending' AND operator_initial_identity IS NULL AND operator_scan_offset IS NOT NULL`).run(identity, sessionId);
+    db.prepare(`UPDATE operator_request_deliveries SET caller_identity = ? WHERE session_id = ?
+      AND caller_identity = ?`).run(identity, sessionId, AWAITING_INITIAL_SDK_IDENTITY);
+  };
+  if (db.isTransaction) bind();
+  else inTransaction(bind);
+}
+
+/** The embedded driver can bind its native conversation after accepting turn one. */
+export function bindOperatorDispatchIdentity(taskId: string, sessionId: string, identity: string): void {
+  openDb().prepare(`UPDATE operator_request_deliveries SET caller_identity = ?
+    WHERE request_id = (SELECT operator_dispatch_request_id FROM tasks WHERE id = ? AND session_id = ?)
+    AND session_id = ? AND caller_identity IS NULL`).run(identity, taskId, sessionId, sessionId);
+}
+
 // ---- Editable pending conversation turns ----
 
 interface PendingTurnRow {
+  operator_session_id: string | null;
+  answer_choice: number | null;
+  answer_command: number | null;
+  answer_policy: string | null;
   spoken_words: string | null;
   spoken_reservation_id: string | null;
   composed_at: number | null;
@@ -15906,6 +16054,8 @@ function rowToPendingTurn(row: PendingTurnRow): PendingTurn {
     noteKey: row.note_key,
     seq: row.seq,
     ...(row.spoken_words != null && { spokenWords: row.spoken_words }),
+    ...(row.answer_command != null && { answerCommand: !!row.answer_command }),
+    ...(row.answer_choice != null && { answerChoice: !!row.answer_choice }),
     text: row.text,
     state,
     revision: row.revision,
@@ -15936,6 +16086,7 @@ export function listPendingTurns(noteKey: string): PendingTurn[] {
  * `created_at` instead, so it needs nothing written here to survive a restart.
  */
 export function createPendingTurn(input: {
+  operatorTarget?: { sessionId: string; residentTaskId?: string; answerPolicy?: string | null; answerChoice?: boolean; answerCommand?: boolean };
   spokenWords?: string;
   spokenSessionId?: string;
   id: string;
@@ -15949,7 +16100,8 @@ export function createPendingTurn(input: {
     if (input.spokenWords !== undefined) {
       const existing = d.prepare("SELECT * FROM pending_turns WHERE id = ?").get(input.id) as PendingTurnRow | undefined;
       if (existing) {
-        if (existing.note_key !== input.noteKey || existing.spoken_words !== input.spokenWords) {
+        if (existing.note_key !== input.noteKey || existing.spoken_words !== input.spokenWords
+          || (existing.operator_session_id != null && existing.operator_session_id !== input.operatorTarget?.sessionId)) {
           throw new Error("This capture ID already belongs to a different outbox message.");
         }
         d.exec("COMMIT");
@@ -15970,6 +16122,15 @@ export function createPendingTurn(input: {
          (id, note_key, seq, text, state, revision, created_at, updated_at, claimed_at, last_error, delivery_mode, deadline_at, spoken_words)
        VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, NULL, NULL, 'after-turn', NULL, ?)`,
     ).run(input.id, input.noteKey, row.seq, input.text, input.now, input.now, input.spokenWords ?? null);
+    if (input.operatorTarget) {
+      // The outbox owns the operation ID until a confirmed handoff. A recall drops its
+      // recipient binding with the row. Legacy and internally generated rows keep NULL.
+      d.prepare(`UPDATE pending_turns SET answer_policy = ?, answer_command = ?, answer_choice = ?, operator_session_id = ?, operator_run_id = (
+        SELECT r.id FROM resident_runs r JOIN tasks t ON t.id = r.task_id
+        WHERE r.task_id = ? AND t.session_id = ? AND r.ended_at IS NULL
+      ) WHERE id = ?`).run(input.operatorTarget.answerPolicy ?? null, input.operatorTarget.answerCommand == null ? null : Number(input.operatorTarget.answerCommand), input.operatorTarget.answerChoice == null ? null : Number(input.operatorTarget.answerChoice), input.operatorTarget.sessionId, input.operatorTarget.residentTaskId ?? null,
+        input.operatorTarget.sessionId, input.id);
+    }
     if (input.spokenWords !== undefined && input.spokenSessionId !== undefined) {
       // Snapshot only asks that existed when these words were queued. A replay returns above;
       // recalling or delivering the turn removes these links with its outbox row.
@@ -16002,7 +16163,7 @@ export function createPendingTurn(input: {
   }
 }
 
-export type ClaimedPendingTurn = PendingTurn & { spokenClaimId: string | null };
+export type ClaimedPendingTurn = PendingTurn & { spokenClaimId: string | null; operatorSessionId?: string; operatorWords?: string; answerPolicy?: string };
 
 /** Claim the FIFO head or an explicitly selected row, never past an unresolved delivery. */
 export function claimNextPendingTurn(
@@ -16071,6 +16232,8 @@ export function claimNextPendingTurn(
       updatedAt: now,
       claimedAt: now,
       spokenClaimId,
+      ...(row.answer_policy && { answerPolicy: row.answer_policy }),
+      ...(row.operator_session_id && { operatorSessionId: row.operator_session_id }),
       lastError: null,
     };
   } catch (err) {
@@ -16252,9 +16415,20 @@ export function retireDeliveredPendingTurn(id: string, revision: number, deliver
   return retireDeliveredPendingTurnKey(id, revision, deliveredAt, reservationId) !== null;
 }
 
+/** Adoption moves only operator turns still waiting for their first delivery attempt. */
+export function rebindQueuedOperatorTurns(noteKey: string, sourceId: string, successorId: string): void {
+  openDb().prepare(`UPDATE pending_turns SET operator_session_id = ?
+    WHERE note_key = ? AND operator_session_id = ? AND state = 'queued'`).run(successorId, noteKey, sourceId);
+}
+
+export function anchorOperatorRequest(id: string, revision: number, file: string | null, offset: number, fingerprint: string): void {
+  openDb().prepare(`UPDATE pending_turns SET operator_scan_file = ?, operator_scan_offset = ?, operator_fingerprint = ?
+    WHERE id = ? AND revision = ? AND state = 'sending'`).run(file, offset, fingerprint, id, revision);
+}
+
 /** The outbox can move after runtime acceptance. Return the key on the row SQLite actually retired. */
-export function retireDeliveredPendingTurnKey(id: string, revision: number, deliveredAt: number, reservationId: string | null = null): string | null {
-  return settleDeliveredPendingTurn(id, revision, deliveredAt, "sending", reservationId);
+export function retireDeliveredPendingTurnKey(id: string, revision: number, deliveredAt: number, reservationId: string | null = null, receivingSessionId?: string, callerIdentity?: string | null): string | null {
+  return settleDeliveredPendingTurn(id, revision, deliveredAt, "sending", reservationId, receivingSessionId, callerIdentity);
 }
 
 /** Marking an uncertain turn sent confirms the same delivery after a restart. */
@@ -16263,7 +16437,7 @@ export function resolveUncertainPendingTurn(id: string, revision: number, resolv
 }
 
 function settleDeliveredPendingTurn(id: string, revision: number, deliveredAt: number, state: "sending" | "uncertain",
-  reservationId: string | null = null): string | null {
+  reservationId: string | null = null, receivingSessionId?: string, callerIdentity?: string | null): string | null {
   const d = openDb();
   const nested = d.isTransaction;
   d.exec(nested ? "SAVEPOINT retire_delivered_turn" : "BEGIN IMMEDIATE");
@@ -16275,10 +16449,18 @@ function settleDeliveredPendingTurn(id: string, revision: number, deliveredAt: n
                 CASE WHEN EXISTS (SELECT 1 FROM session_spoken_turns s WHERE s.id = pending_turns.spoken_reservation_id
                   AND s.outbox_turn_id = pending_turns.id) THEN spoken_handoff_generation END AS generation,
                 COALESCE(spoken_handoff_at, (SELECT delivered_at FROM session_spoken_turns WHERE id = spoken_reservation_id)) AS handoffAt,
+                operator_fingerprint AS fingerprint, operator_scan_file AS scanFile, operator_scan_offset AS scanOffset, operator_initial_identity AS initialIdentity,
+                answer_policy AS answerPolicy, operator_session_id AS operatorSessionId, operator_run_id AS operatorRunId,
                 spoken_reservation_id AS reservationId`)
       .get(id, state, revision, reservationId) as {
+        fingerprint: string | null; initialIdentity: string | null; scanFile: string | null; scanOffset: number | null; answerPolicy: string | null; operatorSessionId: string | null; operatorRunId: string | null;
         noteKey: string; receivingKey: string; spoken: number; generation: number | null; reservationId: string | null; handoffAt: number | null;
       } | undefined;
+    if (retired?.operatorSessionId && retired.operatorSessionId === receivingSessionId && state === "sending") {
+      d.prepare(`INSERT INTO operator_request_deliveries
+        (request_id, session_id, resident_run_id, channel, delivered_at, caller_identity, answer_policy, scan_file, scan_offset, request_fingerprints) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, retired.operatorSessionId, retired.operatorRunId, retired.spoken ? "voice" : "typed", deliveredAt, callerIdentity === AWAITING_INITIAL_SDK_IDENTITY ? retired.initialIdentity ?? callerIdentity : callerIdentity ?? null, retired.answerPolicy, retired.scanFile, retired.scanOffset, retired.fingerprint ? JSON.stringify([retired.fingerprint]) : null);
+    }
     if (retired && state === "uncertain") discardUnconfirmedSpokenReservation(d, retired.reservationId, deliveredAt, false);
     if (retired?.spoken && retired.generation !== null) {
       if (reservationId !== null) {

@@ -104,10 +104,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // mute routes, POST /mcp/awaiting, the session control request routes, GET and PUT
   // /api/agent-environment, POST /api/sessions/:id/hibernate and the Stuck row's
   // POST /api/sessions/:id/inbox-message no longer answer 403 or 404 with a preview off.
+  // The signed spoken_reply tool adds the preview-gated POST /mcp/spoken-reply route.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 511);
+  assert.equal(others.length, 512);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "485c1652a4c92ac5b2679b8cf24ab4ae148b85d36fe0a17903446709ecfb2f8e");
+    "377fcc3a6eeac2841cbe7b2ebefbfb8a0c177ceae05a8955b799cf28d6ab7da2");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -1,3 +1,6 @@
+import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
+import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environment.ts";
 import { isDeepStrictEqual } from "node:util";
 import { disposableWorktreeCensus } from "./worktrees/disposable-census.ts";
@@ -8,7 +11,7 @@ import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
 import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
-import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
+import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
 import { decideWaitMode } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
@@ -5871,6 +5874,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.body(null, 204);
   });
 
+  app.post("/mcp/spoken-reply", requireFeature(VOICE_SPOKEN_REPLIES_FLAG), async c => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, SpokenReplyInputSchema);
+    if (!parsed.ok) return parsed.res;
+    const caller = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
+    const identity = caller && registry.operatorReplyIdentity(caller);
+    if (!caller || !identity) return c.json({ error: "A live registered caller is required." }, 403);
+    const session = registry.getSession(caller);
+    const proposal = stageWrittenReply(caller, identity, parsed.data, session && sessionMessages(session), session?.agentSessionId);
+    if (proposal && "pending" in proposal) return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
+    if (proposal && "needsWrittenAnswer" in proposal) return c.json({ error: "Call spoken_reply again with writtenAnswer set to the exact full final you will write." }, 409);
+    if (proposal) return c.json(proposal);
+    if (parsed.data.final && session && operatorDeliveryPending(caller, registry.taskForSession(caller, session.cwd)?.id ?? null, parsed.data.requestId)) {
+      return c.json({ error: "This request is awaiting delivery confirmation." }, 425);
+    }
+    return c.json({ error: "No matching delivered request awaiting a final." }, 409);
+  });
+
   // The blocked session's own report: bound to the caller like `/mcp/status` (pane key or
   // Mission session id), never to a body-named target. Refused while the session has a pending
   // `request_input` of its own - it is already waiting on the operator.
@@ -6493,7 +6514,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: refusal.error }, refusal.status);
     }
     if (origin === "human" && parsed.data.submit && pendingTurns) {
-      const result = pendingTurns.submit(session.id, parsed.data.text);
+      const result = pendingTurns.submit(session.id, parsed.data.text, sessionControlCallerRefusal(c) === null, parsed.data.answerAloud, parsed.data.answerCommand);
       if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor(origin, c.req.raw.headers));
       return c.json(result, result.ok ? 200 : 409);
     }
@@ -6821,7 +6842,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     // A stack prompt is never buffered: its claim settles on THIS delivery's outcome.
     if (origin === "human" && parsed.data.buffer && pendingTurns && !parsed.data.stack) {
-      const result = pendingTurns.submit(session.id, parsed.data.text);
+      const result = pendingTurns.submit(session.id, parsed.data.text, sessionControlCallerRefusal(c) === null, parsed.data.answerAloud, parsed.data.answerCommand);
       // Retained for the delivery seam, exactly as /send does: the row reaches the agent later,
       // through `onTurnDelivered`, and without this that `send` is recorded with no actor.
       if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor(origin, c.req.raw.headers));
@@ -9883,6 +9904,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
      * to the registry inside it, so a rolled-back creation removes that entry again.
      */
     alongside?: (task: Task) => void,
+    operatorRequest = false,
   ): Promise<{ ok: true; task: Task } | { ok: false; status: 400 | 404 | 409 | 503; body: Record<string, unknown> }> {
     if (alongside && !data.backlog) {
       throw new Error("createTaskFromDispatch: a write alongside the task row needs a backlog task, so nothing launches before it commits");
@@ -9935,6 +9957,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         MANUAL_DISPATCH_TASK_CREATE,
         creationPolicy,
         workUnit,
+        operatorRequest,
       );
       return {
         ok: true,
@@ -9956,7 +9979,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/tasks", async (c) => {
     const parsed = await parseBody(c, DispatchSchema);
     if (!parsed.ok) return parsed.res;
-    const created = await createTaskFromDispatch(parsed.data);
+    const created = await createTaskFromDispatch(parsed.data, undefined, undefined, sessionControlCallerRefusal(c) === null);
     return created.ok ? c.json(created.task) : c.json(created.body, created.status);
   });
 
@@ -10101,7 +10124,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
       // The operator's own retry of a failed launch: it is neither held as parked nor by a pause.
       // Only the operator's: an agent calling this route is held like any other launch.
-      const r = await tasks.dispatch(task.id, { overrideDisabled: true, overridePauseHold: mayOverridePauseHold(c) });
+      const r = await tasks.dispatch(task.id, {
+        overrideDisabled: true,
+        overridePauseHold: mayOverridePauseHold(c),
+        operatorRequest: sessionControlCallerRefusal(c) === null,
+      });
       return r.ok ? c.json({ ok: true, task: r.task }) : c.json({ error: r.error }, 409);
     }
     const workKey = launchWorkKey(task);
@@ -10139,7 +10166,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     });
     if (!input.success) return c.json({ error: input.error.issues[0]?.message ?? "this task cannot be filed again" }, 400);
     // The same piece of work tried again, so the same work unit.
-    const created = await createTaskFromDispatch(input.data, { inherit: [task.id] });
+    const created = await createTaskFromDispatch(input.data, { inherit: [task.id] }, undefined, sessionControlCallerRefusal(c) === null);
     if (!created.ok) return c.json(created.body, created.status);
     // A report session filed again is still a report session.
     const filed = task.launchReportFor
@@ -10580,9 +10607,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // An agent may not lift the operator's launch hold for itself: the pause is the operator's,
     // unlike `overrideDisabled`, which the MCP tool documents as the agent's to set. Checked at
     // this boundary, not only on the MCP route: the dashboard route is reachable with the token.
-    const operator = caller === "dashboard" && mayOverridePauseHold(c);
-    const options = operator ? parsed.data : { ...parsed.data, overridePauseHold: false };
-    const r = await tasks.dispatch(id, options);
+    const r = await tasks.dispatch(id, {
+      ...parsed.data,
+      overridePauseHold: parsed.data.overridePauseHold && caller === "dashboard" && mayOverridePauseHold(c),
+      operatorRequest: caller === "dashboard" && sessionControlCallerRefusal(c) === null,
+    });
     if (!r.ok) {
       return c.json({ error: r.error }, r.error === "no such task" ? 404 : 409);
     }

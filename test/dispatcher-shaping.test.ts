@@ -1,4 +1,5 @@
 import { operatorInputGuidance } from "../src/server/ask-channel-prompt.ts";
+import { injectionFingerprint } from "../src/server/injections.ts";
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn as spawnChild, spawnSync, type ChildProcess } from "node:child_process";
@@ -156,6 +157,8 @@ interface DispatchOptions {
   shapeTask?: ShapeTask;
   argMax?: () => Promise<number | null>;
   failSpawn?: boolean;
+  operatorRequest?: boolean;
+  seededPrompt?: string;
   workflowName?: (workflowId: string) => string | null;
   /** Turn repository task skills on (the `headless-mode` flag's seam). */
   headlessMode?: boolean;
@@ -217,19 +220,20 @@ async function terminalDispatch(options: DispatchOptions): Promise<Run> {
       return { ok: true, pasted: true, submitVerified: true };
     },
   });
-  await dispatcher.dispatch(options.taskId);
+  await dispatcher.dispatch(options.taskId, { operatorRequest: options.operatorRequest });
   const task = registry.getTask(options.taskId)!;
   const prompt = pasted ?? String(argv[argv.length - 1] ?? "");
   return { registry, argv, stateHome, extraEnv, prompt, sessionId, task };
 }
 
-function fakeSupervisor(registry: InstanceType<typeof Registry>) {
+function fakeSupervisor(registry: InstanceType<typeof Registry>, seededPrompt?: string) {
   const starts: Parameters<SdkSupervisor["start"]>[0][] = [];
   const supervisor = {
     starts,
-    async start(input: Parameters<SdkSupervisor["start"]>[0]): Promise<Session> {
+    async start(input: Parameters<SdkSupervisor["start"]>[0]) {
       starts.push(input);
-      return registry.registerSdkSession({ id: input.sessionId ?? `sdk:${++seq}`, agent: input.agent, name: input.name, cwd: input.cwd });
+      const session = registry.registerSdkSession({ id: input.sessionId ?? `sdk:${++seq}`, agent: input.agent, name: input.name, cwd: input.cwd });
+      return { ...session, acceptedPromptFingerprint: injectionFingerprint(seededPrompt ?? input.prompt) };
     },
     async stop(): Promise<void> {},
     taskLiveness: () => null,
@@ -244,7 +248,7 @@ async function sdkDispatch(options: DispatchOptions) {
   registry.upsertTask(existing
     ? { ...existing, status: "dispatching", sessionId: null, worktreePath: null, branch: null }
     : mkTask({ id: options.taskId, status: "dispatching", repoRoot: options.repo, title: "Shaping", intent: options.intent, agent: options.agent }));
-  const supervisor = fakeSupervisor(registry);
+  const supervisor = fakeSupervisor(registry, options.seededPrompt);
   await new Dispatcher(registry, async () => {}, {
     supervisor,
     missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
@@ -252,7 +256,7 @@ async function sdkDispatch(options: DispatchOptions) {
     piExtensionInstalled: () => true,
     ...(options.shapeTask ? { shapeTask: options.shapeTask } : {}),
     inject: async () => { throw new Error("an embedded dispatch must never type at a pane"); },
-  }).dispatch(options.taskId);
+  }).dispatch(options.taskId, { operatorRequest: options.operatorRequest });
   const task = registry.getTask(options.taskId)!;
   return { registry, start: supervisor.starts[0], task };
 }
@@ -365,6 +369,61 @@ test("the section follows the kind contract in both turn-one variants", async ()
   assert.ok(fallback.includes("Preserve unrelated work."), "the fallback carries the block in turn one");
   assert.ok(fallback.endsWith(`\n\n${SECTION}`), "and the same section after its contract");
   assert.equal(fallback.indexOf(SECTION), fallback.length - SECTION.length);
+});
+
+test("operator dispatch confirms only the fingerprint reported by the seeding driver", async t => {
+  flags.applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
+  t.after(() => flags.applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false }));
+  const seededPrompt = "The prompt the driver acknowledged";
+  const { task } = await sdkDispatch({ agent: "codex", repo: seedRepo("seeded-dispatch"),
+    taskId: "seeded-dispatch", intent: "Inspect the build", operatorRequest: true, seededPrompt });
+  assertRunning(task);
+  const row = openDb().prepare("SELECT request_fingerprints FROM operator_request_deliveries WHERE session_id = ?").get(task.sessionId!);
+  assert.deepEqual(JSON.parse(String(row?.request_fingerprints)), [injectionFingerprint(seededPrompt)]);
+});
+
+test("an accepted operator SDK dispatch acquires identity on the first native binding", async () => {
+  const { registry, task } = await sdkDispatch({ agent: "claude", repo: seedRepo("late-dispatch"),
+    taskId: "late-sdk-dispatch", intent: "Inspect the build", operatorRequest: true });
+  assertRunning(task);
+  const session = task.sessionId!;
+  const row = () => openDb().prepare("SELECT caller_identity FROM operator_request_deliveries WHERE session_id = ?").get(session);
+  assert.equal(row()?.caller_identity, null);
+  registry.applyDriverEvent(session, { kind: "bound", agentSessionId: "first-native", pid: null, transcriptPath: null, modelId: null });
+  const first = registry.operatorReplyIdentity(session);
+  assert.ok(first);
+  assert.equal(row()?.caller_identity, first);
+  registry.applyDriverEvent(session, { kind: "bound", agentSessionId: "replacement-native", pid: null, transcriptPath: null, modelId: null, cleared: true });
+  assert.equal(row()?.caller_identity, first);
+});
+
+test("an operator terminal dispatch binds its reserved request after pane acceptance or Pi argv launch", async t => {
+  const { parseRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+  flags.applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
+  t.after(() => flags.applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false }));
+  const repo = seedRepo("dispatch-requests");
+  const run = (agent: DispatchOptions["agent"], operatorRequest: boolean, failSpawn = false) => terminalDispatch({
+    agent, repo, taskId: `operator-${agent}-${operatorRequest}-${failSpawn}`, intent: "Fix CI", operatorRequest, failSpawn,
+  });
+  for (const agent of ["claude", "codex", "pi"] as const) {
+    const launched = await run(agent, true);
+    assertRunning(launched.task);
+    const id = parseRequestLine(launched.prompt)?.requestId;
+    assert.ok(id);
+    const row = openDb().prepare(`SELECT request_id, session_id, answer_policy, request_fingerprints FROM operator_request_deliveries
+      WHERE request_id = (SELECT operator_dispatch_request_id FROM tasks WHERE id = ?)`).get(launched.task.id);
+    assert.equal(row?.request_id, id);
+    assert.equal(row.session_id, launched.sessionId);
+    assert.equal(row.answer_policy, null);
+    assert.deepEqual(JSON.parse(String(row.request_fingerprints)), [injectionFingerprint(launched.prompt)]);
+  }
+  const refused = await run("claude", true, true);
+  const reserved = openDb().prepare("SELECT operator_dispatch_request_id AS id FROM tasks WHERE id = ?").get(refused.task.id);
+  assert.ok(reserved?.id);
+  assert.equal(openDb().prepare("SELECT 1 FROM operator_request_deliveries WHERE request_id = ?").get(reserved.id), undefined);
+  const automated = await run("claude", false);
+  assertRunning(automated.task);
+  assert.equal(parseRequestLine(automated.prompt), null);
 });
 
 test("Claude, Codex and Pi each receive their own turn one followed by the section, on the terminal and SDK runtimes", async () => {
@@ -920,7 +979,9 @@ test("Pi's launch argument: when ARG_MAX cannot be measured near the limit, the 
   }
 });
 
-test("Pi's launch argument: a terminal whose own environment leaves too little room launches the original prompt, recorded as degraded", async () => {
+test("Pi's launch argument: a terminal whose own environment leaves too little room launches the original prompt, recorded as degraded", async t => {
+  flags.applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
+  t.after(() => flags.applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false }));
   registerLargeShaper();
   const repo = seedRepo("pi-pane-env");
   const dir = join(home, "pi-pane-env");
@@ -979,7 +1040,7 @@ test("Pi's launch argument: a terminal whose own environment leaves too little r
           launchStateHome: stateHome! };
       },
       inject: async () => { throw new Error("Pi's turn one travels in its launch argument"); },
-    }).dispatch("pi-pane-env");
+    }).dispatch("pi-pane-env", { operatorRequest: true });
     const task = registry.getTask("pi-pane-env")!;
     assertRunning(task);
     // The failure this guards against, through the same launch: the shaped exec is refused in
@@ -988,7 +1049,13 @@ test("Pi's launch argument: a terminal whose own environment leaves too little r
     assert.throws(() => execFileSync(launched[0]!, launched.slice(1), { env: pane, stdio: "ignore" }),
       (error: NodeJS.ErrnoException) => error.code === "E2BIG");
     // What ran instead: the original turn one, in the same conversation.
-    assert.equal(readFileSync(out, "utf8"), await unshapedExpectation(task, "short request"));
+    const accepted = readFileSync(out, "utf8");
+    const { parseRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+    const marked = parseRequestLine(accepted);
+    assert.ok(marked);
+    assert.equal(marked.words, await unshapedExpectation(task, "short request"));
+    const row = openDb().prepare("SELECT request_fingerprints FROM operator_request_deliveries WHERE request_id = ?").get(marked.requestId);
+    assert.deepEqual(JSON.parse(String(row?.request_fingerprints)), [injectionFingerprint(accepted)]);
     assert.equal(existsSync(`${launchHome}.turn-one`), false, "the dispatcher consumed the wrapper's answer");
     // And the record says so, rather than claiming context that never arrived.
     const record = currentShaping(task);
@@ -1118,7 +1185,7 @@ function heldSupervisor(registry: InstanceType<typeof Registry>) {
   const atStart = new Promise<void>((resolve) => { reached = resolve; });
   const supervisor = {
     starts,
-    async start(input: Parameters<SdkSupervisor["start"]>[0]): Promise<Session> {
+    async start(input: Parameters<SdkSupervisor["start"]>[0]) {
       starts.push(input);
       reached();
       await released;

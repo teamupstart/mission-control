@@ -91,6 +91,7 @@ export const MISSION_MCP_TOOLS = [
   "list_open_questions",
   "withdraw_question",
   "post_report",
+  "spoken_reply",
   "report_product_issue",
   "report_status",
   "report_blocker",

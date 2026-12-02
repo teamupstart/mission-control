@@ -1,5 +1,7 @@
 import { ResumeDeferred } from "../restore-deferred.ts";
 import { configuredDeveloperInstructions, requireCodexInputTools } from "./input-config.ts";
+import { injectionFingerprint } from "../../injections.ts";
+import { appendBeforeRequestLine } from "@shared/voice-direct-answers.ts";
 import { codexResidentCompactionLimit } from "./compaction.ts";
 import { CompactionCompletion } from "../compaction.ts";
 import type { ThreadCompactStartParams, ThreadCompactStartResponse } from "./app-server/protocol.ts";
@@ -21,6 +23,7 @@ import { EventStream } from "../../sdk/event-stream.ts";
 import type {
   SdkEvent,
   SdkLaunchOptions,
+  LaunchedSdkSession,
   SdkSessionHandle,
   SdkSpec,
   SdkTurn,
@@ -358,6 +361,7 @@ interface LaunchConfig {
  * learns arrives on `events`.
  */
 class CodexSdkSession implements SdkSessionHandle {
+  acceptedPromptFingerprint: string | null = null;
   /**
    * How this launch actually carried the operator's standing instructions, when it is not
    * what was asked for. Set once, during launch, before the handle is returned.
@@ -832,9 +836,10 @@ class CodexSdkSession implements SdkSessionHandle {
     if (active) {
       const params: TurnSteerParams = { threadId, input, expectedTurnId: active };
       await this.client.request<TurnSteerResponse>("turn/steer", params);
-      return;
+    } else {
+      await this.startTurn(threadId, input);
     }
-    await this.startTurn(threadId, input);
+    this.acceptedPromptFingerprint = injectionFingerprint(prompt);
   }
 
   /**
@@ -1527,7 +1532,7 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
   return {
     clientMessageIds: true,
     answersRequests: CODEX_ANSWERS_REQUESTS,
-    async launch(opts: SdkLaunchOptions): Promise<SdkSessionHandle> {
+    async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // Launch-scoped `-c` config, in the SAME grammar a dispatched terminal Codex takes,
       // from the same descriptor: all three MCP keys or none is `mission-mcp.ts`'s rule and
       // it is not restated here. Hooks are deliberately absent - the event stream is a
@@ -1776,9 +1781,7 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
         // Pipeline Engineer's `$engineer ...`) that has to stay its first token. On a resume with
         // nothing else to send it is turn one by itself, for the same reason the standing block is.
         const turnOne = standingFellBackToPrompt ? opts.standingInstructionsPrompt : opts.prompt;
-        const seeded = [turnOne, routingFellBackToPrompt ? MISSION_CONTROL_REVIEW_INSTRUCTION : null]
-          .filter((part): part is string => !!part)
-          .join("\n\n");
+        const seeded = routingFellBackToPrompt ? appendBeforeRequestLine(turnOne ?? "", MISSION_CONTROL_REVIEW_INSTRUCTION) : turnOne;
         if (seeded) await session.seed(seeded);
         if (unexpectedServer) {
           throw new Error(`this resident's Codex session started the MCP server ${unexpectedServer}, which is not in its snapshot`);

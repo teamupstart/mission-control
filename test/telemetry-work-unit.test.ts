@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Session, Task } from "../src/shared/types.ts";
-import type { SdkSessionHandle } from "../src/server/harness/types.ts";
+import type { LaunchedSdkSession } from "../src/server/harness/types.ts";
 import type { TracesBatchPayload } from "../src/server/telemetry/projection.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -158,9 +158,10 @@ function attachedHost(t: { after(fn: () => void): void }): FakeHost {
   return host;
 }
 
-function idleHandle(): SdkSessionHandle {
+function idleHandle(): LaunchedSdkSession {
   let release: (() => void) | null = null;
   return {
+    acceptedPromptFingerprint: null,
     events: {
       [Symbol.asyncIterator]: () => ({
         next: () => new Promise<IteratorResult<never>>((resolve) => {
@@ -179,7 +180,7 @@ function idleHandle(): SdkSessionHandle {
     stop: async () => {
       release?.();
     },
-  } as unknown as SdkSessionHandle;
+  } as unknown as LaunchedSdkSession;
 }
 
 // ---- the projection: one raw value in every lane ----

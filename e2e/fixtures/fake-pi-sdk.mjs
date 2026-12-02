@@ -109,13 +109,15 @@ class FakeSession {
 
   /** One conversation turn, in the record shape `piToMessages` reads back. */
   writeMessage(role, text, extra = {}) {
+    const id = randomUUID();
     this.append({
       type: "message",
-      id: randomUUID(),
-      parentId: null,
+      id,
+      parentId: this.parentMessageId ?? null,
       timestamp: new Date().toISOString(),
       message: { role, content: [{ type: "text", text }], ...extra },
     });
+    this.parentMessageId = id;
   }
 
   async bindExtensions(ui) { this.ui = ui; }
@@ -154,6 +156,7 @@ class FakeSession {
       this.writeMessage("user", text);
       // Delivered into the running turn: the answer arrives with that turn's own reply.
       this.steered = text;
+      if (this.probeBridge && text.includes("spoken adapter probe")) void this.answerProbe(text);
       return Promise.resolve();
     }
     options.preflightResult(true);
@@ -179,6 +182,10 @@ class FakeSession {
     this.emit({ type: "agent_start" });
     this.emit({ type: "turn_start" });
     this.emit({ type: "message_start" });
+    if (text.includes("spoken adapter probe")) {
+      await this.answerProbe(text);
+      return;
+    }
     if (text.includes("PI_QUESTIONS")) {
       const selected = await this.ui.select("Choose a region", ["West", "East"]);
       if (!current()) return;
@@ -224,6 +231,13 @@ class FakeSession {
     setTimeout(() => this.settleWith(text), 5);
   }
 
+  async answerProbe(text) {
+    const { probeFinal } = await import("./spoken-reply-probe.mjs");
+    try { this.probeReply = await probeFinal(text, this.probeBridge.connect); }
+    catch (error) { this.probeReply = "Probe failed: " + error.message; }
+    this.settleWith(text);
+  }
+
   settleWith(text, aborted = false) {
     const errorMessage = !aborted && text.includes("PI_AUTH_SIGNED_OUT")
       ? `No API key found for anthropic. ${"provider detail ".repeat(50)}`
@@ -232,7 +246,8 @@ class FakeSession {
       : undefined;
     const reply = errorMessage ? "" : aborted
       ? this.partialReply ?? ""
-      : `pi answered: ${[text, this.steered].filter(Boolean).join(" + ")}`;
+      : this.probeReply ?? `pi answered: ${[text, this.steered].filter(Boolean).join(" + ")}`;
+    this.probeReply = undefined;
     this.steered = undefined;
     this.partialReply = undefined;
     const usage = {
@@ -320,6 +335,7 @@ class FakeRuntime {
 
   async dispose() {
     this.disposed = true;
+    await this.session.probeBridge?.emit("session_shutdown", { reason: "quit" });
     record("dispose", { sessionId: this.session.sessionId });
   }
 }
@@ -398,6 +414,13 @@ export async function createPiSdk() {
             }
           : {}),
       });
+      if (process.env.MC_E2E_SPOKEN_PI_EXTENSION && options.missionToolCaller) {
+        const { managedMissionExtension } = await import(join(home, "pi-extensions/mission-control.js"));
+        const { piBridge } = await import("./spoken-reply-probe.mjs");
+        session.probeBridge = piBridge(managedMissionExtension(options.missionToolCaller, options.toolEnv), {
+          cwd: session.cwd, sessionManager: { getSessionId: () => session.sessionId, getSessionFile: () => session.sessionFile },
+        });
+      }
       return new FakeRuntime(session, sessionsDir);
     },
   };

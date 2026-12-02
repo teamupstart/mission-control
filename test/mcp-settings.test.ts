@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
@@ -91,6 +92,74 @@ type QueueManager = import("../src/server/queue.ts").QueueManager;
 const find = { operation: "find", query: "theme" } as const;
 const get = { operation: "get", key: "ui.skin" } as const;
 const set = { operation: "set", key: "ui.skin", value: "daylight" } as const;
+
+async function spokenReplyCaller(t: TestContext, handler: typeof handleRequest) {
+  const previous = handleRequest;
+  handleRequest = handler;
+  t.after(() => { handleRequest = previous; });
+  const client = new Client({ name: "spoken-reply-test", version: "1" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({ command: process.execPath,
+    args: ["--import", "tsx", fileURLToPath(new URL("../src/mcp/server.ts", import.meta.url))],
+    env: { ...process.env, MISSION_HOME: home, MISSION_API_TOKEN: "fixture" } as Record<string, string>,
+    stderr: "pipe",
+  }));
+  return (requestId: string) => client.callTool({ name: "spoken_reply", arguments: { requestId, kind: "information", final: true } });
+}
+
+test("one spoken_reply tool call waits for matching delivery confirmation and a foreign refusal is final", async t => {
+  const seen: string[] = [];
+  const receipt = randomUUID();
+  const propose = await spokenReplyCaller(t, async request => {
+    if (!request.url.endsWith("/mcp/spoken-reply")) return Response.json({});
+    const { requestId } = await request.json() as { requestId: string };
+    seen.push(requestId);
+    if (requestId === "foreign") return Response.json({ error: "No matching delivered request." }, { status: 409 });
+    return seen.length < 3 ? Response.json({ error: "Confirming pickup" }, { status: 425 }) : Response.json({ instruction: "append-receipt", receipt });
+  });
+  const accepted = await propose("my-delivery");
+  assert.ok(!accepted.isError);
+  assert.ok(JSON.stringify(accepted.content).includes(receipt));
+  assert.equal((await propose("foreign")).isError, true);
+  assert.deepEqual(seen, ["my-delivery", "my-delivery", "my-delivery", "foreign"]);
+});
+
+test("spoken_reply renders the daemon's ordinary, exact-prose and receipt decisions", async t => {
+  const receipt = randomUUID();
+  const propose = await spokenReplyCaller(t, async request => {
+    if (!request.url.endsWith("/mcp/spoken-reply")) return Response.json({});
+    const { requestId } = await request.json() as { requestId: string };
+    return Response.json({ instruction: requestId, receipt: requestId === "append-receipt" ? receipt : null });
+  });
+  const ordinary = await propose("ordinary");
+  assert.deepEqual(ordinary.content, [{ type: "text", text: "Write your full final answer as usual." }]);
+  const exact = (await propose("exact-prose")).content as { text: string }[];
+  assert.match(exact[0]!.text, /using the exact prose you proposed/);
+  assert.match(exact[0]!.text, /"requestId":"exact-prose".*"afterAdditionalInput":true/);
+  const signed = (await propose("append-receipt")).content as { text: string }[];
+  assert.ok(signed[0]!.text.endsWith("[mission-control:final receipt=" + receipt + "]"));
+  assert.equal((await propose("unknown-instruction")).isError, true);
+});
+
+test("spoken_reply stops retrying without a receipt when delivery stays unconfirmed through its deadline", { timeout: 35_000 }, async t => {
+  const seen: string[] = [];
+  const propose = await spokenReplyCaller(t, async request => {
+    if (!request.url.endsWith("/mcp/spoken-reply")) return Response.json({});
+    seen.push((await request.json() as { requestId: string }).requestId);
+    return Response.json({ error: "Confirming pickup" }, { status: 425 });
+  });
+  const start = performance.now();
+  const result = await propose("unconfirmed");
+  assert.ok(performance.now() - start >= 16_000, "the call waited for its delivery deadline");
+  assert.equal(result.isError, true);
+  assert.match(JSON.stringify(result.content), /abort|timed? ?out/i);
+  assert.doesNotMatch(JSON.stringify(result), /\[mission-control:final receipt=/);
+  assert.ok(seen.length > 1);
+  assert.deepEqual([...new Set(seen)], ["unconfirmed"]);
+  const attempts = seen.length;
+  await delay(1_100); // Observe past the longest retry interval while the MCP client is still connected.
+  assert.equal(seen.length, attempts);
+});
 
 test("registered SDK and terminal callers use one real stdio tool and lose live access immediately", async (t) => {
   const registry = new Registry();
@@ -268,11 +337,11 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       handleRequest = request => new URL(request.url).pathname === "/mcp/settings" ? fixture.fetch(request) : app.fetch(request);
       const small = (await claude.listTools()).tools;
       const names = small.map(tool => tool.name);
-      // Sorted pre-feature tools as shipped at c683881ac, before Phase 1 added the sole tool.
-      const existing = names.filter(name => name !== "mission_settings").sort();
+      // Preserve the original stdio surface alongside the settings and spoken reply operations.
+      const existing = names.filter(name => name !== "mission_settings" && name !== "spoken_reply").sort();
       assert.equal(createHash("sha256").update(existing.join("\n")).digest("hex"),
         "a7b576876d68f5b0844dc22a7055e878be53e6bb47e2cb96b4f8fcea9ebee2b0");
-      assert.equal(names.length, existing.length + 1);
+      assert.equal(names.length, existing.length + 2);
       assert.deepEqual(await call(claude, { operation: "find", query: "synthetic preference" }), {
         ok: true, operation: "find", matches: [{ key: "fixture.synthetic", access: "read-write", label: "Synthetic preference" }],
       });
@@ -405,7 +474,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   });
 
   await t.test("spoken inbox switches are offered with their preview, and only the operator can make titles audible again", async () => {
-    const keys = ["voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements"];
+    const keys = ["voice.spokenReplies.directAnswers", "voice.spokenReplies.scope", "voice.spokenReplies.intent", "voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements"];
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
     for (const key of keys) await call(claude, { ...get, key }, "unknown_key");
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });

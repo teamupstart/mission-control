@@ -191,6 +191,9 @@ export type PendingTurnState = (typeof PENDING_TURN_STATES)[number];
  * handoff may have crossed its runtime boundary but its outcome cannot be proven.
  */
 export interface PendingTurn {
+  /** Explicit composer override, independent of commands in the editable text. */
+  answerChoice?: boolean;
+  answerCommand?: boolean;
   spokenWords?: string;
   id: string;
   /** Stable conversation key (`agentSessionId ?? session.id`), never a transient pane id. */
@@ -224,6 +227,8 @@ export interface PendingTurn {
  * until the conversation log shows it. Held in daemon memory only, never persisted.
  */
 export interface SteeredTurn {
+  /** Operator-authored display text when transport metadata was appended. */
+  operatorWords?: string;
   /** The retired outbox row's id, so the browser keeps the same row across the handoff. */
   id: string;
   text: string;
@@ -4480,6 +4485,14 @@ export interface ToolCall {
 
 /** One normalized turn from a Claude/Codex transcript, for the session detail. */
 export interface TranscriptMessage {
+  /** Receipt echoed by a native, top-level, completed written assistant record. */
+  writtenReplyReceipt?: string;
+  /** Dashboard disclosure, matched to the signed delivery and this exact native record. */
+  verifiedReplyReceipt?: string;
+  /** This native user record received the confirmed delivery bearing this request id. */
+  verifiedRequestId?: string;
+  /** Receipt-shaped text on older Codex prose; its turn completion must independently confirm it. */
+  writtenReplyReceiptCandidate?: string;
   /** Client-supplied user message identity when the runtime stores it separately from its native id. */
   clientMessageId?: string;
   /** Stable id (the record uuid) - used to de-dupe across init/append. */

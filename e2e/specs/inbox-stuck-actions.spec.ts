@@ -129,11 +129,11 @@ test("each Stuck control sends its request and lands its effect, and a failure s
     { kind: "escalated", text: "Approve the migration?" }, "escalated-1")];
   await expect(row()).toContainText("Foreman escalated: Approve the migration?", { timeout: 15_000 });
   await capture(row(), "03-escalated", page);
-  const reply = "Use the additive migration and keep the old column for a release";
+  const reply = "Answer aloud: use the additive migration and keep the old column for a release";
   await row().getByRole("textbox", { name: `Reply to ${task.title}` }).fill(reply);
   await row().getByRole("button", { name: "Reply", exact: true }).click();
   await expect(row().getByRole("status")).toHaveText("Message sent.");
-  expect(sent(`/sessions/${id}/send`).at(-1)?.body).toEqual({ text: reply, submit: true });
+  expect(sent(`/sessions/${id}/send`).at(-1)?.body).toEqual({ text: reply, submit: true, answerAloud: false });
   await expect(row().getByRole("textbox", { name: `Reply to ${task.title}` })).toHaveValue("");
   await expect.poll(() => heard(daemon, id, reply), { timeout: 30_000 }).toBe(true);
   await expect.poll(() => sessionState(daemon, id), { timeout: 30_000 }).toBe("idle");
@@ -153,7 +153,7 @@ test("each Stuck control sends its request and lands its effect, and a failure s
   const nextDraft = "Then drop the old column next release";
   await box.fill(firstReply);
   await row().getByRole("button", { name: "Reply", exact: true }).click();
-  await expect.poll(() => sent(`/sessions/${id}/send`).at(-1)?.body).toEqual({ text: firstReply, submit: true });
+  await expect.poll(() => sent(`/sessions/${id}/send`).at(-1)?.body).toEqual({ text: firstReply, submit: true, answerAloud: false });
   await box.fill(nextDraft);
   const replied = page.waitForResponse("**/api/sessions/*/send");
   releaseSend();
@@ -173,7 +173,7 @@ test("each Stuck control sends its request and lands its effect, and a failure s
   const repeated = "Confirm the column drop";
   await box.fill(repeated);
   await row().getByRole("button", { name: "Reply", exact: true }).click();
-  await expect.poll(() => sent(`/sessions/${id}/send`).at(-1)?.body).toEqual({ text: repeated, submit: true });
+  await expect.poll(() => sent(`/sessions/${id}/send`).at(-1)?.body).toEqual({ text: repeated, submit: true, answerAloud: false });
   // Retyped from empty to the identical words while the send is pending.
   await box.fill("");
   await box.pressSequentially(repeated);

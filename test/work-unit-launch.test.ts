@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import type { Session } from "../src/shared/types.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { ClaudeSdkDeps, ClaudeSdkQuery, ClaudeSdkQueryOptions } from "../src/server/harness/claude/sdk-types.ts";
-import type { SdkLaunchOptions, SdkSessionHandle } from "../src/server/harness/types.ts";
+import type { SdkLaunchOptions, LaunchedSdkSession } from "../src/server/harness/types.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-work-unit-launch-");
@@ -168,9 +168,10 @@ test("Claude's SDK launch and Codex's app-server carry the launch's work unit an
 // ---- the launch record: embedded launches ----
 
 /** A driver that never emits and stops on request. */
-function idleHandle(): SdkSessionHandle {
+function idleHandle(): LaunchedSdkSession {
   let release: (() => void) | null = null;
   return {
+    acceptedPromptFingerprint: null,
     events: {
       [Symbol.asyncIterator]: () => ({
         next: () => new Promise<IteratorResult<never>>((resolve) => {
@@ -189,7 +190,7 @@ function idleHandle(): SdkSessionHandle {
     stop: async () => {
       release?.();
     },
-  } as unknown as SdkSessionHandle;
+  } as unknown as LaunchedSdkSession;
 }
 
 /** The session each session_upsert first published, by id. */

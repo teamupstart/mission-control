@@ -62,7 +62,6 @@ const { HARNESS_CAPABILITIES, resolveSessionRuntime } = await import(
 );
 
 type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
-type Session = import("../src/shared/types.ts").Session;
 type SessionRuntime = import("../src/shared/types.ts").SessionRuntime;
 
 after(() => {
@@ -91,14 +90,15 @@ function fakeSupervisor(registry: InstanceType<typeof Registry>) {
   const supervisor = {
     starts,
     stopped,
-    async start(input: Parameters<SdkSupervisor["start"]>[0]): Promise<Session> {
+    async start(input: Parameters<SdkSupervisor["start"]>[0]) {
       starts.push(input);
-      return registry.registerSdkSession({
+      const session = registry.registerSdkSession({
         id: `sdk:${starts.length}`,
         agent: input.agent,
         name: input.name,
         cwd: input.cwd,
       });
+      return { ...session, acceptedPromptFingerprint: null };
     },
     async stop(id: string): Promise<void> {
       stopped.push(id);

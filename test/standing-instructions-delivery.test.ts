@@ -1033,6 +1033,7 @@ test("a RESUME that falls back to prose corrects the snapshot, so the next assig
 /** The smallest handle `adopt` can pump: a stream that ends, and controls that do nothing. */
 function stubHandle() {
   return {
+    acceptedPromptFingerprint: null,
     events: (async function* () {})(),
     async send() {
       return "started" as const;

@@ -82,10 +82,29 @@ const CancelWindowSchema = z.object({
   seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max).default(4),
 }).prefault({});
 
-const SpokenRepliesSchema = z.object({
-  inboxQuestions: z.boolean().default(true),
-  reports: z.boolean().default(true),
-  privateAnnouncements: z.boolean().default(false),
+/** Which operator messages may receive a spoken answer. */
+export const DIRECT_ANSWER_SCOPES = ["explicit", "addressed"] as const;
+export type DirectAnswerScope = (typeof DIRECT_ANSWER_SCOPES)[number];
+
+/** Within addressed spoken messages: genuine questions only, or anything inviting a reply. */
+export const DIRECT_ANSWER_INTENTS = ["questions", "invitations"] as const;
+export type DirectAnswerIntent = (typeof DIRECT_ANSWER_INTENTS)[number];
+
+const spokenReplyFields = {
+  directAnswers: z.boolean(),
+  scope: z.enum(DIRECT_ANSWER_SCOPES),
+  intent: z.enum(DIRECT_ANSWER_INTENTS),
+  inboxQuestions: z.boolean(),
+  reports: z.boolean(),
+  privateAnnouncements: z.boolean(),
+};
+const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
+  directAnswers: spokenReplyFields.directAnswers.default(true),
+  scope: spokenReplyFields.scope.default("addressed"),
+  intent: spokenReplyFields.intent.default("questions"),
+  inboxQuestions: spokenReplyFields.inboxQuestions.default(true),
+  reports: spokenReplyFields.reports.default(true),
+  privateAnnouncements: spokenReplyFields.privateAnnouncements.default(false),
 }).prefault({});
 
 const TranscriptStyle = z.enum(["card", "capsule"]);
@@ -171,7 +190,7 @@ export const VoiceConfigPatchSchema = z.object({
     seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max),
   }).partial().strict(),
   speech: z.object({ voice: SpeechVoiceSchema.nullable(), playback: z.boolean() }).partial().strict(),
-  spokenReplies: z.object({ inboxQuestions: z.boolean(), reports: z.boolean(), privateAnnouncements: z.boolean() }).partial().strict(),
+  spokenReplies: z.strictObject(spokenReplyFields).partial(),
   whenUnsure: z.enum(VOICE_WHEN_UNSURE),
   planFormsByVoice: z.boolean(),
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars),

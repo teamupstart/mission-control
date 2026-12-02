@@ -258,9 +258,9 @@ export interface TranscriptPage {
  * remainder of the file into memory - so a walk that silently stopped short would archive
  * an incomplete record of what a session was told.
  */
-export interface TranscriptForwardPage {
-  /** Turns in chronological order; empty when this page crossed no complete turn. */
-  messages: TranscriptMessage[];
+export interface TranscriptForwardPage<T = TranscriptMessage> {
+  /** Parsed records in chronological order. */
+  messages: T[];
   /** Byte offset the page began at. Equals the requested anchor, clamped to the file. */
   start: number;
   /**
@@ -284,8 +284,24 @@ export interface TranscriptForwardPage {
   /** A complete native record exceeded the parse budget and its contents were not inspected. */
   skippedRecord?: true;
   /** A cooperative reader stopped at its parse budget. Resume to locate the newline or verified partial EOF. */
-  finishOversizedRecord?(signal?: AbortSignal): Promise<TranscriptForwardPage>;
+  finishOversizedRecord?(signal?: AbortSignal): Promise<TranscriptForwardPage<T>>;
 }
+
+/** Native records that can prove ownership of a written final. Lifecycle and parent links
+ * are retained even when they have no representation in the dashboard. */
+export type NativeReplyRecord = { threadId?: string; turnId?: string } & (
+  | { kind: "start"; turnId: string }
+  | { kind: "end"; turnId: string }
+  | { kind: "abort" }
+  | { kind: "complete"; turnId: string; text: string }
+  | { kind: "link"; id: string; parentId: string | null }
+  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; parentId?: string | null; takenMidTurn?: boolean; final?: boolean; legacyProse?: boolean }
+);
+export type EmitReplyRecord = (record: NativeReplyRecord) => void;
+export type ReplyEvidencePage = Omit<TranscriptForwardPage, "messages" | "finishOversizedRecord"> & {
+  records: NativeReplyRecord[];
+  finishOversizedRecord?(signal: AbortSignal): Promise<ReplyEvidencePage>;
+};
 
 /** A live stream's opening history: turns, where to resume, and where to page back from. */
 export interface TranscriptInitialRead extends TranscriptStreamRead {
@@ -364,6 +380,9 @@ export interface TranscriptMessages {
    * returns a continuation when locating the end of one record would exceed the page budget.
    */
   after(path: string, after: number, wantTurns?: number, requireReadable?: boolean | "cooperative"): TranscriptForwardPage;
+  /** Ordered evidence after the delivery boundary. oversizedThrough resumes an unfinished
+   * oversized line from a verified partial EOF in the same file. */
+  replyEvidenceAfter?(path: string, after: number, wantRecords: number, oversizedThrough?: number): ReplyEvidencePage;
   /** Complete turns from `pos` to the captured EOF (default: current EOF). Throws if unreadable. */
   appended(path: string, pos: number, through?: number): TranscriptStreamRead;
   /**
@@ -739,7 +758,7 @@ export interface SdkSpec {
    */
   // A driver may yield at a startup question before native binding. It must retain the
   // intent, accept answers/stop, and report any subsequent startup failure through exited.
-  launch(opts: SdkLaunchOptions): Promise<SdkSessionHandle>;
+  launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession>;
   /**
    * Whether a session this driver runs can SURFACE the asks a human or Foreman must answer.
    *
@@ -989,6 +1008,14 @@ export interface SdkTurn {
   text: string;
   clientMessageId?: string;
   images?: readonly SdkImage[];
+}
+
+/** The native turn accepted at launch. A driver awaiting a startup answer settles this
+ * after seeding, or with null if startup ends without accepting a turn. */
+export type LaunchedSdkSession = SdkSessionHandle & SdkLaunchReceipt;
+
+export interface SdkLaunchReceipt {
+  readonly acceptedPromptFingerprint: string | null | Promise<string | null>;
 }
 
 /**

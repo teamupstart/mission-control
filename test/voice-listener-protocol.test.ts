@@ -13,7 +13,7 @@ import { voiceStateStore, wireVoiceStateEvents } from "../src/server/voice/state
 import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { ensureToken } from "../src/server/auth.ts";
 import { tokenPath } from "../src/shared/harness-runtime.mjs";
-import { VOICE_CAPTURE_START_HEADER, VOICE_CAPTURE_END_HEADER, VOICE_HELD_REVISION_HEADER, VOICE_REQUIRED_FLAGS, VoiceShellReportSchema } from "../src/shared/voice.ts";
+import { VOICE_CAPTURE_START_HEADER, VOICE_CAPTURE_END_HEADER, VOICE_HELD_REVISION_HEADER, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import { setVoiceConfig } from "../src/server/voice/config.ts";
 import { VoiceNameRegistry, wireVoiceNameEvents } from "../src/server/voice/names.ts";
 import { Registry } from "../src/server/registry.ts";
@@ -22,7 +22,7 @@ import { mkTask } from "./helpers/session-fixture.ts";
 const app = new Hono();
 registerVoiceRoutes(app);
 const router = registerVoiceUtteranceRoutes(app, { deliver: async () => "queued" }, () => {});
-for (const id of [...VOICE_REQUIRED_FLAGS, "voice"] as const) applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
 ensureToken();
 const stop = wireVoiceStateEvents(() => {});
 after(() => { stop(); router.reset(); });

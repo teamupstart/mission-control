@@ -42,7 +42,6 @@ test("the final inventory assigns each searchable Settings control, including ge
   assert.ok(!settingsControls(FEATURE_FLAGS_DEFAULTS).some(control => control.category === "conductor"));
   assert.equal(assignments.get("skin")?.disposition, "Read/write");
   assert.equal(assignments.get("session-settings-access")?.disposition, "Protected");
-  assert.equal(assignments.get("feature-flag-session-settings-mcp")?.disposition, "Protected");
 });
 
 const neverWrite = (): never => assert.fail("inventory reads must never mutate owners");

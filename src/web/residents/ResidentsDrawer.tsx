@@ -24,7 +24,6 @@ import { residentLoopActions, residentLoopSearchFields } from "./loop-presentati
 import { ResidentProfileLaunchList } from "./ResidentProfileLaunchList.tsx";
 import { residentAccentStyle, residentActionName, residentMarksBySession, residentSessionMark, type ResidentSessionMark } from "./marker.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { ResidentLaunches } from "./useResidentLaunches.ts";
 
 /** One live resident as the drawer lists it, in the dock's order. */
@@ -66,7 +65,7 @@ export function residentDrawerEntries(
 
 /**
  * A listed resident whose session has started and needs you: the Board's Needs you tone, or a
- * message-mode question still open (`async-input`). A resident is never amber for its questions
+ * message-mode question still open. A resident is never amber for its questions
  * alone, because it keeps iterating on its cadence, so its card keeps the working or idle tone
  * while the group lists it with its asks.
  */
@@ -121,7 +120,7 @@ export function residentShortcutLabel(n: number): string {
 
 /** Search the card's content even while it is compressed. */
 export function matchesResidentDrawerFilter(
-  entry: ResidentDrawerEntry, query: string, reviews: readonly ReviewItem[], now: number, activeHours: boolean,
+  entry: ResidentDrawerEntry, query: string, reviews: readonly ReviewItem[], now: number,
   actionError: string | null | undefined,
 ): boolean {
   const { mark, run, session, shortcut } = entry;
@@ -132,7 +131,7 @@ export function matchesResidentDrawerFilter(
     mark.pin ? "⤒" : null,
     session ? stateDisplay(session).label : "starting",
     shortcut !== null ? residentShortcutLabel(shortcut) : null,
-    ...residentLoopSearchFields(run, session, now, activeHours),
+    ...residentLoopSearchFields(run, session, now),
   ];
   if (session) {
     fields.push(
@@ -208,10 +207,7 @@ export function ResidentsDrawer(props: ResidentsDrawerProps): React.JSX.Element 
   const { entries, live, pinned, selectedId } = props;
   const { bindings } = useKeybindings();
   const collapsed = useResidentCardsCollapsed();
-  // The Profiles fold is a preview: off, the heading is plain text and the list always shows, so
-  // a fold left closed when the preview is switched off never strands the Launch buttons.
-  const profilesFoldable = useFeatureFlag("resident-profiles-fold");
-  const profilesCollapsed = useResidentProfilesCollapsed() && profilesFoldable;
+  const profilesCollapsed = useResidentProfilesCollapsed();
   const rootRef = useRef<HTMLElement | null>(null);
   // The residents tour spotlights the drawer itself, then its Pin.
   const tourDrawerRef = useTourTargetRef<HTMLElement>("residents:drawer");
@@ -393,20 +389,18 @@ export function ResidentsDrawer(props: ResidentsDrawerProps): React.JSX.Element 
       </div>
       <footer className={`residents-drawer-foot${profilesCollapsed ? " is-collapsed" : ""}`}>
         <h3 className="residents-drawer-sec" id="residents-drawer-profiles">
-          {profilesFoldable ? (
-            <Tooltip label={profilesCollapsed ? "Show the profiles and their Launch buttons" : "Hide the profiles and their Launch buttons"}>
-              <button
-                type="button"
-                className="residents-drawer-sec-toggle"
-                aria-expanded={!profilesCollapsed}
-                aria-controls="residents-drawer-profiles-list"
-                onClick={toggleResidentProfilesCollapsed}
-              >
-                Profiles
-                <RepoGroupCaret />
-              </button>
-            </Tooltip>
-          ) : "Profiles"}
+          <Tooltip label={profilesCollapsed ? "Show the profiles and their Launch buttons" : "Hide the profiles and their Launch buttons"}>
+            <button
+              type="button"
+              className="residents-drawer-sec-toggle"
+              aria-expanded={!profilesCollapsed}
+              aria-controls="residents-drawer-profiles-list"
+              onClick={toggleResidentProfilesCollapsed}
+            >
+              Profiles
+              <RepoGroupCaret />
+            </button>
+          </Tooltip>
         </h3>
         <div id="residents-drawer-profiles-list" className="residents-drawer-profiles" hidden={profilesCollapsed}>
           {props.profiles.length === 0 ? (

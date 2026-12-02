@@ -7,7 +7,7 @@ import { PlanView } from "./PlanView.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
- * An agent report in its session's conversation, where it was posted (`inbox` flag). The session
+ * An agent report in its session's conversation, where it was posted. The session
  * is a report's permanent home: every version of every report has an entry here, read or not,
  * replaced or not, and the entry outlives the report's place in the inbox.
  *

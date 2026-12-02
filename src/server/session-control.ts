@@ -16,8 +16,7 @@ import { logEvent } from "./db.ts";
 import { parseBody } from "./http-body.ts";
 import { SESSION_CONTROL_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { sessionControlAuthorization, type AuthorizeSessionControl } from "./session-control-authorization.ts";
-import { requireFeature } from "./feature-flags/index.ts";
-import { SESSION_CONTROL_REQUESTS_FLAG, SessionControlRequests } from "./session-control-requests.ts";
+import { SessionControlRequests } from "./session-control-requests.ts";
 
 // Bound to the exact in-process Request, not headers or inherited async context.
 // Only the verified control endpoint can populate this map; direct HTTP cannot.
@@ -216,7 +215,7 @@ export function registerSessionControlRoutes(
   //
   // Raising and waiting are the asking session's alone: the machine token plus its signed
   // Registry credential name the caller, never a body id. Neither route can grant anything.
-  app.post("/mcp/session-control/requests", requireFeature(SESSION_CONTROL_REQUESTS_FLAG), async (c) => {
+  app.post("/mcp/session-control/requests", async (c) => {
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, RequestSessionControlSchema);
     if (!parsed.ok) return parsed.res;
@@ -227,7 +226,7 @@ export function registerSessionControlRoutes(
     return c.json(result);
   });
 
-  app.get("/mcp/session-control/requests/:requestId/wait", requireFeature(SESSION_CONTROL_REQUESTS_FLAG), async (c) => {
+  app.get("/mcp/session-control/requests/:requestId/wait", async (c) => {
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const caller = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
     if (!caller) return c.json({ error: "This conversation is no longer the one that asked for session control" }, 403);
@@ -238,7 +237,7 @@ export function registerSessionControlRoutes(
 
   // The operator's Decline. Like a revoke it only removes authority, so it needs no private
   // click; it still refuses every caller that identifies itself as a tool or an agent.
-  app.post("/api/sessions/:id/session-control/requests/:requestId/decline", requireFeature(SESSION_CONTROL_REQUESTS_FLAG), (c) => {
+  app.post("/api/sessions/:id/session-control/requests/:requestId/decline", (c) => {
     const refusal = sessionControlCallerRefusal(c);
     if (refusal) return c.json({ error: refusal }, 403);
     const sessionId = c.req.param("id");

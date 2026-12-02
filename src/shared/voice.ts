@@ -9,8 +9,6 @@
 
 import { SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, type VoiceSpeechState } from "./voice-speech.ts";
 import { z } from "zod";
-import { ASYNC_INPUT_FLAG, FILED_PLAN_DECISIONS_FLAG } from "./async-input.ts";
-import { INBOX_FLAG } from "./inbox.ts";
 import type { SpokenName } from "./voice-names.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
@@ -39,14 +37,6 @@ export const VOICE_PREFIX_RECOVERY_FLAG = "voice-prefix-recovery" as const;
  * most of the false previews gone, for no measured median latency to the first correct preview.
  */
 export const VOICE_FIRST_PREVIEW_VOICED_MS = 300;
-
-/**
- * The flags voice depends on. A flag cannot require another, so voice reads as unavailable
- * with the reason `flags` while any of these is off, and the Setup panel's `voice-previews`
- * row offers to turn them on.
- */
-export const VOICE_REQUIRED_FLAGS = [ASYNC_INPUT_FLAG, INBOX_FLAG, FILED_PLAN_DECISIONS_FLAG] as const;
-export type VoiceRequiredFlag = (typeof VOICE_REQUIRED_FLAGS)[number];
 
 // ---- contract A: the config ----
 
@@ -326,12 +316,11 @@ export type VoiceListenerDirective = z.infer<typeof VoiceListenerDirectiveSchema
 /**
  * Why voice is unavailable, in the order they are reported.
  *
- * - `flags`: a required flag is off;
  * - `listener`: no hello in the last `VOICE_HELLO_LAPSE_MS`;
  * - `model`: the listener's hello says no model is loaded;
  * - `microphone`: a hello or a shell report says access is denied.
  */
-export const VOICE_UNAVAILABLE_REASONS = ["flags", "listener", "model", "microphone", "shortcut"] as const;
+export const VOICE_UNAVAILABLE_REASONS = ["listener", "model", "microphone", "shortcut"] as const;
 export type VoiceUnavailableReason = (typeof VOICE_UNAVAILABLE_REASONS)[number];
 
 /** What the shell, or the daemon for `listener`, can say is or is not available. */
@@ -503,8 +492,6 @@ export function voiceMode(inputs: VoiceModeInputs): VoiceMode {
 
 /** What `voiceUnavailableReasons` decides from: only what is live, lapsed readings already dropped. */
 export interface VoiceReasonInputs {
-  /** Whether each required flag is on. */
-  requiredFlagsOn: boolean;
   /** An unresolved playback failure makes even a live listener unavailable. */
   listenerFailure?: boolean;
   /** The latest accepted hello, if it has not lapsed. */
@@ -516,7 +503,6 @@ export interface VoiceReasonInputs {
 /** Every reason that holds, in `VOICE_UNAVAILABLE_REASONS` order. */
 export function voiceUnavailableReasons(inputs: VoiceReasonInputs): VoiceUnavailableReason[] {
   const reasons: VoiceUnavailableReason[] = [];
-  if (!inputs.requiredFlagsOn) reasons.push("flags");
   if (!inputs.hello || inputs.listenerFailure) reasons.push("listener");
   if (inputs.hello && !inputs.hello.modelLoaded) reasons.push("model");
   if (inputs.hello?.microphone === "denied" || inputs.shellMicrophone === "denied") reasons.push("microphone");
@@ -525,7 +511,6 @@ export function voiceUnavailableReasons(inputs: VoiceReasonInputs): VoiceUnavail
 
 /** One sentence per reason, for the mode line and any other place that says why. */
 export const VOICE_REASON_TEXT: Record<VoiceUnavailableReason, string> = {
-  flags: "a preview it needs is off",
   listener: "no listener is running",
   model: "no speech model is loaded",
   microphone: "microphone access is denied",

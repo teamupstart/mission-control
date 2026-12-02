@@ -243,7 +243,6 @@ const shot = async (page: Page, name: string): Promise<void> => {
 test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven through the real daemon", async ({ page, daemon }) => {
   test.setTimeout(240_000);
   await enable(daemon, "headless-mode");
-  await enable(daemon, "async-input");
 
   const { h, core, ctl, placement } = await stand(page, daemon, daemon.repo);
   await core.start();

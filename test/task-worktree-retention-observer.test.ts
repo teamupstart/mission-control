@@ -309,7 +309,7 @@ test("the deadline survives a restart - a fresh observer resumes the same bounda
   const seeded = getTaskWorktreeRetention("o-restart");
 
   // A completely new observer, as a restarted daemon builds. The ledger, not memory, is the
-  // clock: an unchanged tree observed 20 days later still expires on the original day 30.
+  // clock: an unchanged tree observed 20 days later still keeps its original boundary.
   const second = harness({ tasks: [task] });
   second.state.now = NOW + 20 * DAY;
   await second.observer.runPass();

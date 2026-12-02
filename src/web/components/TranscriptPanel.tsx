@@ -392,7 +392,7 @@ export function TranscriptPanel({
    */
   reviewHistory?: ReviewHistory;
   /**
-   * Every report this session posted, every version (`inbox` flag; empty while it is off), each
+   * Every report this session posted, every version, each
    * drawn where it was posted (`useSessionReports`).
    */
   reports?: ReportItem[];
@@ -400,7 +400,7 @@ export function TranscriptPanel({
   reportControls?: ReportEntryControls;
   /**
    * Open the card that answers this session's open questions, from an Asked entry
-   * (`async-input`). Without it an open Asked entry has no Answer button.
+   *. Without it an open Asked entry has no Answer button.
    */
   onAnswerQuestion?: () => void;
   /**

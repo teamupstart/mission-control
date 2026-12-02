@@ -1,4 +1,3 @@
-import { SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -22,7 +21,6 @@ const { run } = await import("../src/server/util/exec.ts");
 const { worktreeReturnBlocker } = await import("../src/server/git/worktree-return-safety.ts");
 const { reserveWorktreeUse } = await import("../src/server/worktrees/use-reservation.ts");
 const { reserveSessionTransfer, updateSessionTransfer } = await import("../src/server/session-transfers/store.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { getWorktreesConfig, setWorktreesConfig } = await import("../src/server/worktrees/config.ts");
 const { CheckLeaseStore } = await import("../src/server/workflows/check-lease.ts");
 const { setSdkSessionStatus, upsertSdkSession } = await import("../src/server/sdk/store.ts");
@@ -32,7 +30,7 @@ const {
 } = await import("../src/server/db.ts");
 const {
   TaskWorktreeRetentionObserver, defaultRetentionObserverDeps, defaultRetentionCleanupDeps,
-  createDaemonRetentionObserver, taskResourceGeneration, SEVEN_DAY_RETENTION_MS: WEEK, backgroundWorktreeRetentionStatus,
+  createDaemonRetentionObserver, taskResourceGeneration, RETENTION_WINDOW_MS: WEEK, backgroundWorktreeRetentionStatus,
 } = await import("../src/server/task-worktree-retention.ts");
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -584,7 +582,7 @@ function setCleanupPreviewEnv(t: TestContext, setting?: string): void {
   if (setting !== undefined) process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = setting;
 }
 
-for (const change of ["ignored work", "deleted origin branch", "reattachment", "replacement", "flag disabled"] as const) {
+for (const change of ["ignored work", "deleted origin branch", "reattachment", "replacement"] as const) {
   test(`retention preserves the checkout when ${change} appears at the provider boundary`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let mutate: () => void;
@@ -611,20 +609,7 @@ for (const change of ["ignored work", "deleted origin branch", "reattachment", "
       gitIn(w.path, "commit", "-am", "publish task work");
     }
     gitIn(w.path, "push", "origin", w.primary.branch);
-    const setFlag = (enabled: boolean) => applyFeatureFlagIntent({
-      kind: "flag", id: SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID, enabled,
-    });
-    const observer = change === "flag disabled"
-      ? createDaemonRetentionObserver({
-        listTasks: () => [w.registry.getTask(w.task.id)!],
-        refreshTaskAutomaticCleanup: (id) => w.registry.refreshTaskAutomaticCleanup(id),
-      }, w.manager, () => w.state.now)
-      : w.observer;
-    if (change === "flag disabled") {
-      setCleanupPreviewEnv(t);
-      assert.equal(setFlag(true).ok, true);
-      t.after(() => { setFlag(false); });
-    }
+    const observer = w.observer;
     mutate = () => {
       if (change === "ignored work") writeFileSync(join(w.path, "keep-private"), "private data\n");
       if (change === "deleted origin branch") gitIn(w.primary.origin, "update-ref", "-d", `refs/heads/${w.primary.branch}`);
@@ -633,7 +618,6 @@ for (const change of ["ignored work", "deleted origin branch", "reattachment", "
         w.exit(returning.id);
         t.mock.timers.tick(8_000);
       }
-      if (change === "flag disabled") assert.equal(setFlag(false).ok, true);
       if (change === "replacement") {
         w.registry.upsertTask({ ...w.registry.getTask(w.task.id)!, dispatchedAt: w.state.now });
       }
@@ -695,14 +679,12 @@ test("retention leaves a hibernated task intact past its former deadline", async
   assert.ok(existsSync(w.path));
 });
 
-for (const [setting, enabled, mode, localWork, disableBeforeDue] of [
-  ["report-only", true, "report-only"], [undefined, false, "configured"],
-  ["enforce", false, "configured"], [undefined, true, "enforce"],
-  [undefined, true, "enforce", false, true],
-  ["unexpected-preview-value", true, "report-only"],
-  ["report-only", true, "report-only", true],
+for (const [setting, mode, localWork] of [
+  ["report-only", "report-only"], [undefined, "enforce"], ["enforce", "enforce"],
+  ["unexpected-preview-value", "report-only"],
+  ["report-only", "report-only", true],
 ] as const) {
-  test(`daemon preview setting selects ${mode} retention when ${setting ?? "unset"}, flag ${enabled ? "on" : "off"}${localWork ? " with local work" : ""}${disableBeforeDue ? " then switched off before due" : ""}`, async (t) => {
+  test(`daemon preview setting selects ${mode} retention over the stored window when ${setting ?? "unset"}${localWork ? " with local work" : ""}`, async (t) => {
     setCleanupPreviewEnv(t, setting);
     const previousDays = getWorktreesConfig().taskRetentionDays;
     t.after(() => { setWorktreesConfig({ taskRetentionDays: previousDays }); });
@@ -716,23 +698,11 @@ for (const [setting, enabled, mode, localWork, disableBeforeDue] of [
       refreshTaskAutomaticCleanup: (id: string) => w.registry.refreshTaskAutomaticCleanup(id),
     };
     const observer = createDaemonRetentionObserver(registry, w.manager, () => w.state.now);
-    const setFlag = (value: boolean) => applyFeatureFlagIntent({
-      kind: "flag", id: SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID, enabled: value,
-    });
-    t.after(() => { setFlag(false); });
-    if (enabled) assert.equal(setFlag(true).ok, true);
     await observer.runPass();
-    const deadline = w.state.now + (mode === "configured" ? 11 * DAY : WEEK);
-    assert.equal(w.row()?.cleanupDueAt, deadline);
+    const deadline = w.state.now + 11 * DAY;
+    assert.equal(w.row()?.cleanupDueAt, deadline, "the window is the stored retention");
     assert.equal((await backgroundWorktreeRetentionStatus(registry.listTasks(), worktreeSlotPath)).mode, mode);
     w.state.now = deadline;
-    if (disableBeforeDue) {
-      assert.equal(setFlag(false).ok, true);
-      assert.deepEqual((await observer.runPass()).cleanups, {});
-      assert.ok(existsSync(w.path));
-      assert.equal(w.row()?.cleanupDueAt, deadline + 4 * DAY);
-      w.state.now += 4 * DAY;
-    }
     const pass = await observer.runPass();
     if (mode === "report-only") {
       assert.deepEqual(pass.cleanups, {});

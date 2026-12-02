@@ -26,7 +26,6 @@ const { HARNESSES } = await import("../src/server/harness/index.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { HibernationManager } = await import("../src/server/hibernation/manager.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const {
   hibernateRefusal,
   hibernatedTasks,
@@ -50,7 +49,6 @@ after(() => {
 
 beforeEach(() => {
   db.openDb().exec("DELETE FROM sdk_sessions; DELETE FROM tasks;");
-  applyFeatureFlagIntent({ kind: "flag", id: "task-hibernation", enabled: true });
 });
 
 type FakeHandle = Handle & { push: (e: SdkEvent) => void; stopped: boolean; sent: SdkTurn[] };
@@ -323,18 +321,13 @@ test("hibernate stops the agent and keeps the task, its conversation and its blo
   assert.equal(f.registry.pruneBlockers(Date.now() + 365 * 86_400_000), 0, "a hibernated task's blocker is never pruned");
 });
 
-test("hibernate is refused while the preview is off, mid-turn, or when the stop fails", async (t) => {
+test("hibernate is refused mid-turn or when the stop fails", async (t) => {
   const handle = fakeHandle();
   const fake = withFakeDriver(async () => handle);
   t.after(fake.restore);
   const f = fleet();
   t.after(() => f.tasks.stopMissionSessionClosures());
   const { sessionId } = await idleTask(f, handle, "refused", checkout("refused"));
-
-  applyFeatureFlagIntent({ kind: "flag", id: "task-hibernation", enabled: false });
-  const off = await f.hibernation.hibernate(sessionId);
-  assert.deepEqual(off.ok ? null : off.status, 404);
-  applyFeatureFlagIntent({ kind: "flag", id: "task-hibernation", enabled: true });
 
   handle.push({ kind: "state", state: "working", activity: "editing" } as SdkEvent);
   await waitFor(() => f.registry.getSession(sessionId)?.state === "working");
@@ -433,32 +426,6 @@ test("resume reopens the same conversation under the same session id and binds t
   assert.equal(task.hibernation ?? null, null);
   assert.equal(f.registry.getSession(sessionId)?.task?.id, "wake");
   assert.deepEqual(resumed.sent, [], "an idle conversation is reopened without a turn");
-});
-
-test("switching the preview off after Hibernate still lets the task Resume its conversation", async (t) => {
-  const f = fleet();
-  t.after(() => f.tasks.stopMissionSessionClosures());
-  const sessionId = await hibernated(f, t, "flag-off", checkout("flag-off"));
-  applyFeatureFlagIntent({ kind: "flag", id: "task-hibernation", enabled: false });
-
-  // Hibernate is gone with the preview...
-  const refused = await f.hibernation.hibernate(sessionId);
-  assert.deepEqual(refused.ok ? null : refused.status, 404);
-  // ...and Resume, through the route a dashboard calls, is not: nothing is stranded.
-  const resumed = boundTo(fakeHandle(), "conv-flag-off");
-  const fake = withFakeDriver(async () => resumed);
-  t.after(fake.restore);
-  const { Hono } = await import("hono");
-  const { registerHibernationRoutes } = await import("../src/server/hibernation/routes.ts");
-  const app = new Hono();
-  registerHibernationRoutes(app, f.hibernation);
-  const response = await app.request("/api/tasks/flag-off/resume", { method: "POST" });
-  assert.equal(response.status, 200, await response.clone().text());
-  assert.equal(fake.calls.length, 1);
-  assert.equal(fake.calls[0]!.resume, "conv-flag-off", "the same conversation is reopened");
-  const task = f.registry.getTask("flag-off")!;
-  assert.equal(task.status, "running");
-  assert.equal(task.sessionId, sessionId);
 });
 
 test("an Agent SDK Resume binds the task only once its driver reports reopening the saved conversation", async (t) => {

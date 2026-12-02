@@ -3,7 +3,7 @@ import { hasOpenAsks, stoppedAsking, type QuestionAgent } from "./async-question
 
 /**
  * What the chord reads about a session. `openQuestions` and the state fields only matter for a
- * message-mode question (`async-input`), so a caller that predates them may leave them out and
+ * message-mode question, so a caller that predates them may leave them out and
  * reads as a session with none.
  */
 export type ChordSession = Pick<Session, "id" | "pendingReviews">
@@ -54,7 +54,7 @@ export interface ReviewShortcutTarget {
  * is asking - which is grid order, and a pending review tones a session `attention`, so
  * that is the top of the "needs you" group rather than an arbitrary session.
  *
- * A session whose agent is still working past its message-mode questions (`async-input`) is
+ * A session whose agent is still working past its message-mode questions is
  * reached too, but only after every session that has stopped: its questions are open, and the
  * agent is not waiting on them yet.
  *
@@ -111,7 +111,7 @@ export function reviewChordTarget(
   const selected = selectedId ? fleetRows.find((session) => session.id === selectedId) : null;
   if (selected && asksAtAll(selected)) return { kind: "fleet", sessionId: selected.id, refocus: false };
   // Every session that has stopped comes before any still working past its message-mode questions
-  // (`async-input`), the drawer's included: the stopped fleet sessions, then the stopped residents,
+  //, the drawer's included: the stopped fleet sessions, then the stopped residents,
   // then the working fleet sessions, then the residents listed for their open questions alone.
   // With no message-mode question anywhere the last two steps find nothing new, so the order is
   // exactly what it was.

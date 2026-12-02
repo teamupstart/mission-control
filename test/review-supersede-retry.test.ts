@@ -831,10 +831,7 @@ test("a failed withdrawal leaves neither the new card nor the withdrawal", () =>
   assert.deepEqual(loadPendingReviews().filter((r) => r.sessionId === session).map((r) => r.id), [retry.id]);
 });
 
-test("a recognized call-mode retry can replace its question at the async-input limit", async (t) => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
-  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: false }));
+test("a recognized call-mode retry can replace its question at the open-question limit", () => {
   const { session, registry, reviews, ask } = fixture();
   const first = ask(FIRST, FIRST_OPTIONS, T0);
   for (let i = 0; i < 9; i++) ask(`Unrelated question ${i}?`, ["Yes", "No"], T0);

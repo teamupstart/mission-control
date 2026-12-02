@@ -11,14 +11,9 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { api, connect, dispatch } from "../fixtures/session-control.ts";
 
-const FLAG = "session-control-requests";
 const REASON = "Read the Target session and answer its open linter question for you.";
 /** Long enough to overflow the reason's own capped box on the default viewport. */
 const LONG_REASON = [REASON, ...Array.from({ length: 25 }, (_, i) => `Step ${i + 1}: inspect the next blocked session and answer it.`)].join("\n");
-
-async function setFlag(daemon: DaemonHandle, enabled: boolean): Promise<void> {
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: FLAG, enabled }, "PUT");
-}
 
 async function session(daemon: DaemonHandle, id: string): Promise<Session> {
   return (await api(daemon, "/api/sessions") as Session[]).find((s) => s.id === id)!;
@@ -41,13 +36,12 @@ async function openRequestInbox(page: Page, surface: "browser" | "desktop") {
   await shoot(page, `${surface}-conversation-pending`);
   await button.click();
   const inbox = page.getByRole("dialog", { name: "Attention inbox" });
-  await expect(inbox.getByRole("heading", { name: "Session control requests" })).toBeVisible();
+  await expect(inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("group", { name: "Session control requests" })).toBeVisible();
   await expectContentClearsBorder(inbox);
   return inbox.getByRole("region", { name: "Session control request" });
 }
 
-test("a session's ask appears only in the inbox; the browser cannot accept it, Decline answers the agent, and the flag hides it", async ({ dashboard, daemon }) => {
-  await setFlag(daemon, true);
+test("a session's ask appears only in the inbox; the browser cannot accept it, and Decline answers the agent", async ({ dashboard, daemon }) => {
   const asker = await dispatch(daemon, "Asker");
   const client = await connect(daemon, asker);
   try {
@@ -112,17 +106,9 @@ test("a session's ask appears only in the inbox; the browser cannot accept it, D
     expect((await session(daemon, asker.id)).sessionControlRequest!.id).not.toBe(secondAsk.id);
     await expect(card.getByRole("alert")).toHaveCount(0);
     await expect(decline).toBeEnabled();
-
-    // With the preview off, nothing is shown and the agent is told why: switching it off also
-    // withdraws the pending ask and tells its waiting agent.
-    await setFlag(daemon, false);
-    const withdrawn = await third;
-    expect(withdrawn.isError).toBe(true);
-    expect(toolText(withdrawn)).toContain("session control requests were turned off");
-    const refused = await client.callTool({ name: "request_session_control", arguments: { reason: REASON } }, undefined, { timeout: 60_000 });
-    expect(refused.isError).toBe(true);
-    expect(toolText(refused)).toContain("session control requests are turned off");
+    await decline.click();
     await expect(card).toHaveCount(0);
+    expect(toolText(await third)).toContain("Declined");
     expect((await session(daemon, asker.id)).sessionControlRequest ?? null).toBeNull();
   } finally {
     await client.close();
@@ -146,7 +132,6 @@ test("only the operator's own click on Accept in the desktop app grants a sessio
       const response = await fetch(`${daemon.baseURL}/api/health`).catch(() => null);
       return response?.ok ? (await response.json()).pid : null;
     }).toBe(daemonPid);
-    await setFlag(daemon, true);
     await dashboard.goto(`${daemon.baseURL}/#/fleet`);
     const asker = await dispatch(daemon, "Asker");
     const target = await dispatch(daemon, "Target");

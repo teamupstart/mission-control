@@ -54,7 +54,6 @@ import {
 } from "./review-deliveries.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { INBOX_MESSAGES, INBOX_MESSAGE_TURN_PREFIX, type InboxMessageKind } from "@shared/inbox.ts";
-import { ASYNC_INPUT_FLAG } from "@shared/async-input.ts";
 import { isReviewMessageTurn } from "@shared/review-message-envelope.ts";
 import {
   confirmHumanEcho,
@@ -211,7 +210,7 @@ interface ArmedDrain {
 /**
  * Who WROTE a queued row, when it was not the operator. Every row is the operator's words
  * except three the daemon composes: a snoozed question's "carry on" instruction, the answer
- * to a message-mode question (`async-input`), whoever gave it, and a Stuck row's fixed
+ * to a message-mode question, whoever gave it, and a Stuck row's fixed
  * Nudge, Continue or push message (`inbox`). Those are reserved and recorded
  * as `harness` authorship like any other daemon-typed text, so the agent's prompt hook does not
  * take them for the human's Goal and the scout trail does not archive them as something the
@@ -230,7 +229,7 @@ function daemonAuthorOf(turn: PendingTurn): TurnOrigin | null {
 /**
  * How one outbox send was recorded before it was attempted, so a refusal can give it back.
  *
- * A row carrying a review marker (`async-input`) reserves a delivery of its own
+ * A row carrying a review marker reserves a delivery of its own
  * (`review-deliveries.ts`), which is what lets the conversation draw its turn as answer cards
  * and what keeps its prompt-hook echo out of the Goal, across a restart too. It is deliberately
  * NOT also noted as another send: that record would contest the very delivery it describes.
@@ -556,9 +555,6 @@ export class PendingTurnManager {
       noteKey: noteKeyFor(session),
       text,
       now: this.deps.now(),
-      // A call-mode late answer or snooze instruction carries the review marker only while
-      // `async-input` is on; a message-mode question's always does (`queueReviewPendingTurn`).
-      markCallMode: featureEnabled(ASYNC_INPUT_FLAG),
     });
     if (!pendingTurn) {
       return { ok: true, pasted: false, submitVerified: false, delivery: "pending" };

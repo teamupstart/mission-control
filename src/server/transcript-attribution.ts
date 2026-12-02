@@ -40,7 +40,7 @@ export function attributeTranscript(
   // identical words from two controllers keep naming each. Callers without the conversation
   // get the live label only.
   const delegated = delegatedTurnSources(conversation, messages);
-  // Review messages (`async-input`) are answered the same way, from the daemon's own recorded
+  // Review messages are answered the same way, from the daemon's own recorded
   // deliveries. A turn is Mission Control's, and drawn as answer cards, only when a delivery is
   // bound to it; a pasted marker, or a copy of a delivered message, stays the operator's.
   const spoken = includeSpoken ? spokenLedger.bound(conversation, messages).rows : undefined;

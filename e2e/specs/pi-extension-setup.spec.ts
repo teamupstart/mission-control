@@ -140,7 +140,6 @@ test("a dispatched Pi plan asks through the inbox and receives the submitted ans
     expect(response.ok, await response.text()).toBe(true);
   };
   await put("/api/skills/config", { enabled: true, skills: { "html-plans": true, "phased-plan": true } });
-  await put("/api/feature-flags", { kind: "flag", id: "inbox", enabled: true });
   test.skip(spawnSync("tmux", ["-V"], { stdio: "ignore" }).status !== 0, "tmux is required for the real Pi terminal proof");
   const binary = join(daemon.home, "fake-bin", "fake-pi");
   // A catalog probe may already have selected Node to read this path. Keep the wrapper
@@ -201,13 +200,18 @@ await import(${JSON.stringify(pathToFileURL(resolve("e2e/fixtures/fake-pi-plan.m
   await form.screenshot({ path: join(evidence, "pi-inbox-question.png") });
   await form.getByRole("button", { name: "Submit" }).click();
   await expect(form.getByText("Which color should the Pi plan use?")).toHaveCount(0);
+  // The question is filed: the tool call returned its receipt at once, and the submitted answer
+  // reaches Pi later as a message in its conversation, which the next model request carries.
+  type PlanMessage = { role: string; content: unknown };
   await expect.poll(() => {
-    const payload = JSON.parse(readFileSync(join(daemon.home, "pi-plan-payload.json"), "utf8"));
-    expect(payload.messages.find((message: { role: string }) => message.role === "system")?.content)
+    const payload = JSON.parse(readFileSync(join(daemon.home, "pi-plan-payload.json"), "utf8")) as { messages: PlanMessage[] };
+    expect(payload.messages.find((message) => message.role === "system")?.content)
       .toContain("PI-NATIVE-APPEND-SURVIVES-DISPATCH");
-    return payload.messages.findLast((message: { role: string }) => message.role === "tool")?.content;
-  }).toContain("Green");
-  console.log("Dispatched Pi loaded the verified extension from outside its agent directory, filed the question, and received Green after the inbox submission. Zero external model calls.");
+    expect(JSON.stringify(payload.messages.findLast((message) => message.role === "tool")?.content ?? ""))
+      .toContain("Filed, not answered");
+    return JSON.stringify(payload.messages.findLast((message) => message.role === "user")?.content ?? "");
+  }, { timeout: 30_000 }).toMatch(/Mission Control answer to question [\s\S]*Green/);
+  console.log("Dispatched Pi loaded the verified extension from outside its agent directory, filed the question, and received Green as a message after the inbox submission. Zero external model calls.");
   } catch (error) {
     console.log(await tasksNow()); console.log(daemon.readLog());
     const task = (await tasksNow()).find(task => task.agent === "pi" && task.kind === "plan");

@@ -5,7 +5,6 @@ import {
   noteWorktreeUse, onWorktreeUse, reserveWorktreeCleanup, worktreeCleanupReserved, worktreePathsOverlap, worktreeUseReserved,
 } from "./worktrees/use-reservation.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
-import { PINNED_PLAN_CHANGE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { selectPinChangeDependencies } from "./plans/pin-change.ts";
 import { run } from "./util/exec.ts";
 import { getInspectorPr } from "./db.ts";
@@ -1962,7 +1961,7 @@ export class TaskManager {
    * `reopenIfWorkResumed`. Every other route to `done` is a human's and stays put.
    */
   private settleIfEpisodeFinished(s: Session): void {
-    // Deliberately no review hold (`async-input`): a merge is the operator's own conclusion, so
+    // Deliberately no review hold: a merge is the operator's own conclusion, so
     // an outstanding request_input question does not hold this completion. The questions are
     // closed with the reason `merged` as part of it, below, rather than left behind it.
     //
@@ -2053,7 +2052,7 @@ export class TaskManager {
   }
 
   /**
-   * Install how a merge reaches a session's request_input questions (`async-input`): `closure`
+   * Install how a merge reaches a session's request_input questions: `closure`
    * settles every outstanding one with the reason `merged` inside the completion's own
    * transaction; `blockedInCall` says the agent is waiting inside a call the merge must close,
    * since it can never go idle on its own. A setter rather than a constructor argument,
@@ -4638,7 +4637,6 @@ export class TaskManager {
     if (!t) return { ok: false, error: "no such task" };
     let planChangeDependencies: TaskDependency[] | undefined;
     if (patch.planInputChange || patch.previewOnly) {
-      if (!featureEnabled(PINNED_PLAN_CHANGE_FLAG_ID)) return { ok: false, error: "Change pinned plan revision preview is disabled" };
       if (t.status !== "backlog") return { ok: false, error: "task is not in the backlog" };
     }
     if (patch.planInputChange) {
@@ -5450,7 +5448,7 @@ export class TaskManager {
     // dashboard files such a session under "needs you" rather than "idle" and won't
     // offer it as a target; refuse it here too, so the API can't route around a rule
     // the operator can see being applied on screen.
-    // A message-mode question (`async-input`) counts too: its agent is waiting on the answer
+    // A message-mode question counts too: its agent is waiting on the answer
     // just as surely, and reassigning underneath it would lose the work it reconciles.
     if (questionsAwaitingOperator(s) > 0) {
       return {
@@ -7139,26 +7137,26 @@ export class TaskManager {
   /**
    * The one addition orphaned-checkout reclaim makes to terminal homes: a home `homeAlive`
    * cannot identify counts as gone only when its recording backend positively answers that no
-   * server is running and no process of it runs (`homeAbsenceEstablished`). Off with the flag.
+   * server is running and no process of it runs (`homeAbsenceEstablished`).
    */
   private async terminalHomeProvedAbsent(task: Task): Promise<boolean> {
-    if (!task.homeName || orphanedWorktreeReclaimMode() === "off") return false;
+    if (!task.homeName) return false;
     if (this.startupDeps.homeAbsent) return this.startupDeps.homeAbsent(task);
     return homeAbsenceEstablished(task.homeName, configuredTerminalDeps, task.homeBackend ?? null,
       task.terminalResourceId ?? null);
   }
 
   /**
-   * Retention's activity probe. The ordinary fingerprint, except that while orphaned-checkout
-   * reclaim is evaluated, a disposable checkout Git no longer knows is read through its own
-   * read-only fingerprint (content against the recorded base commit) instead of failing.
+   * Retention's activity probe. The ordinary fingerprint, except that a disposable checkout Git
+   * no longer knows is read through its own read-only fingerprint (content against the recorded
+   * base commit) instead of failing.
    */
   backgroundWorktreeActivity(task: Task): Promise<ActivityFingerprint> {
     return taskActivityFingerprint(task, defaultWorktreeActivityDeps, (ref) => this.orphanedActivity(task, ref));
   }
 
   private async orphanedActivity(task: Task, ref: TaskRepoRef): Promise<ActivityFingerprint | null> {
-    if (orphanedWorktreeReclaimMode() === "off" || ref.provider !== "git" || !ref.worktreePath) return null;
+    if (ref.provider !== "git" || !ref.worktreePath) return null;
     return orphanedCheckoutFingerprint(ref, worktreeSlotPath(task.id, ref.position));
   }
 
@@ -7216,7 +7214,6 @@ export class TaskManager {
     readActivity: ReadReturnActivity | undefined,
     final: boolean,
   ): Promise<string | null | undefined> {
-    if (orphanedWorktreeReclaimMode() === "off") return undefined;
     // The scratch fetch of a pull request head never touches the user's repository, so the
     // provider boundary may make it even when the ordinary origin refresh is not repeated.
     // Report-only never reaches the network.
@@ -7239,7 +7236,7 @@ export class TaskManager {
   async backgroundWorktreeReportOnly(task: Task, path: string): Promise<string | null> {
     const ref = taskRepoRefs(task).find((entry) => entry.worktreePath === path);
     const blocked = await this.backgroundWorktreeSafety(task, path, false);
-    if (blocked || !ref || ref.provider !== "git" || orphanedWorktreeReclaimMode() === "off") return blocked;
+    if (blocked || !ref || ref.provider !== "git") return blocked;
     const evidence = await this.orphanEvidence(task, ref, false);
     if (evidence.kind === "absent") return "report only: the checkout is already gone; its record would be released";
     if (evidence.kind !== "orphaned") return null;
@@ -7358,7 +7355,7 @@ export class TaskManager {
   }
 
   /**
-   * What differs about a native pool slot, and only while `native-lease-auto-return` is on.
+   * What differs about a native pool slot, outside report-only mode.
    *
    * Its return keeps ignored files and the previous occupant's branch ref, so neither blocks it.
    * A merged pull request's recorded head counts as published, because squash merging and
@@ -7379,7 +7376,7 @@ export class TaskManager {
 
   /**
    * Null when a finished task's pool slots can go back now, without waiting for the retention
-   * window: the flag is on, nothing but native leases is held, no process or terminal home is
+   * window: not in report-only mode, nothing but native leases is held, no process or terminal home is
    * in them, and every one is clean and published under the ordinary return rules. Anything
    * else is a reason, and the window applies as it always did. Read-only.
    */
@@ -7565,7 +7562,7 @@ export class TaskManager {
         let blocked = lifecycleBlocker(before);
         if (blocked) return { kind: "validation-unknown", detail: blocked };
         // The stale-lease backstop: this claim waited out the whole window, the task holds only
-        // native pool slots, and `native-lease-auto-return` is on. Local work no longer holds
+        // native pool slots, and report-only mode is unset. Local work no longer holds
         // such a slot; it is archived first, below, and the activity guards that already bracket
         // the provider keep proving it unchanged. An early claim never takes this path, and
         // neither does any other provider.

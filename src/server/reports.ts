@@ -4,7 +4,6 @@ import { lstat, open, realpath, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { basename, dirname, join, posix, sep } from "node:path";
 import { agentDisplayName, sessionDisplayNameInput, withCurrentReferenceNames } from "@shared/display-name.ts";
-import { INBOX_FLAG } from "@shared/inbox.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { guardedInboxAnnouncements, type InboxAnnouncements } from "./voice/inbox-port.ts";
 import { launchFailureOutcome } from "@shared/launch-failure.ts";
@@ -401,16 +400,11 @@ export class ReportManager {
         this.watch(report.id, report.sessionId, null, Math.max(0, deadline - this.now()));
       }
     }
-    // The snapshot omits reports while the `inbox` flag is off, and the registry sends no report
-    // event then. Turning the flag on resends what is waiting, so an open window fills its
-    // Reports section and its to read figure without a reload.
-    let wasOn = featureEnabled(INBOX_FLAG);
+    // Turning voice on or off renames every waiting report's author to the name voice gives it.
     let voiceWasOn = featureEnabled(VOICE_FLAG);
     this.stopFlags = onFeatureFlagsChanged(() => {
-      const on = featureEnabled(INBOX_FLAG);
       const voiceOn = featureEnabled(VOICE_FLAG);
-      const resend = on && !wasOn;
-      if (resend || voiceWasOn !== voiceOn) {
+      if (voiceWasOn !== voiceOn) {
         this.registry.setReportMutes(this.listMutes());
         for (const report of this.registry.reportsToRead()) {
           const name = reportAuthorName(report.author, voiceOn);
@@ -419,11 +413,10 @@ export class ReportManager {
             const author = { ...report.author, name };
             if (hasReference) author.referenceNameActive = voiceOn;
             this.registry.upsertReport({ ...report, author });
-          } else if (resend) this.registry.upsertReport(report);
+          }
         }
       }
       voiceWasOn = voiceOn;
-      wasOn = on;
     });
     // A follow-up's report follows its task: cleared once the task has started, however it was
     // started, and back in to read when its launch failed with no session. Watched here, and

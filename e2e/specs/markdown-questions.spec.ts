@@ -8,14 +8,12 @@ import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: with the `markdown-questions` preview on, the context an agent sends with
- * `request_input` reads as the Markdown it was written in - a bulleted list is a list, on the
- * review card, in the attention inbox and in the conversation - and a checkout path inside it
- * still opens Files. With the preview off the body is the plain paragraph it always was.
+ * What is at stake: the context an agent sends with `request_input` reads as the Markdown it was
+ * written in - a bulleted list is a list, on the review card, in the attention inbox and in the
+ * conversation - and a checkout path inside it still opens Files.
  *
  * Real daemon, real routes, real SSE and the real built dashboard. The question is filed on the
- * channel the MCP `request_input` tool uses, the agent is the suite's fake, and the flag is
- * switched through its own route while the page stays open.
+ * channel the MCP `request_input` tool uses, and the agent is the suite's fake.
  */
 
 const EVIDENCE = artifactsDir("markdown-questions");
@@ -40,12 +38,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
-}
-
-async function setFlag(daemon: DaemonHandle, id: string, enabled: boolean): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id, enabled }, "PUT");
-  expect(config.overrides[id]).toBe(enabled);
 }
 
 const QUESTION = "Should the parser keep its old name?";
@@ -120,33 +112,25 @@ async function dispatch(daemon: DaemonHandle): Promise<Session> {
 /** The question's body on a card: the context beneath its heading. */
 const body = (scope: Locator) => scope.locator("section.review .review-content");
 
-test("with the markdown-questions flag on, a bulleted context renders as list items on the review card and in the inbox, and its paths still open Files", async ({ dashboard: page, daemon }) => {
+test("a bulleted context renders as list items on the review card and in the inbox, and its paths still open Files", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   const session = await dispatch(daemon);
   await ask(daemon, session.cwd!);
   await expect(page.locator("button.pulse-seg", { hasText: "to answer" }).locator(".pulse-n")).toHaveText("1");
 
-  // Off: the plain paragraph, with the agent's dashes printed as typed.
+  // The bullets are list items, the heading is a heading.
   let modal = await openReview(page);
-  await expect(body(modal).locator("p.question")).toContainText(`- ${OLD_NAME}`);
-  await expect(body(modal).getByRole("listitem")).toHaveCount(0);
-  await capture(modal, "01-modal-flag-off", page);
-  await closeOverlay(page, modal);
-
-  // On, with the page left open: the bullets are list items, the heading is a heading.
-  await setFlag(daemon, "markdown-questions", true);
-  modal = await openReview(page);
   const items = body(modal).getByRole("list").getByRole("listitem");
   await expect(items).toHaveText([OLD_NAME, RENAME]);
   await expect(body(modal).getByRole("heading", { name: "Found" })).toBeVisible();
   await expect(body(modal).locator("code", { hasText: "npm test" })).toBeVisible();
   await expect(body(modal)).not.toContainText(`- ${OLD_NAME}`);
-  await capture(modal, "02-modal-flag-on", page);
+  await capture(modal, "02-modal", page);
   await closeOverlay(page, modal);
 
   const inbox = await openInbox(page);
   await expect(body(inbox).getByRole("list").getByRole("listitem")).toHaveText([OLD_NAME, RENAME]);
-  await capture(inbox, "03-inbox-flag-on", page);
+  await capture(inbox, "03-inbox", page);
   await closeOverlay(page, inbox);
 
   // A checkout path inside a list item still opens the file in Files.
@@ -158,10 +142,8 @@ test("with the markdown-questions flag on, a bulleted context renders as list it
   ).toHaveAttribute("aria-selected", "true");
 });
 
-test("with the markdown-questions flag on, the conversation's entry for a filed question renders its bulleted context as list items", async ({ dashboard: page, daemon }) => {
+test("the conversation's entry for a filed question renders its bulleted context as list items", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
-  await setFlag(daemon, "async-input", true);
-  await setFlag(daemon, "markdown-questions", true);
   const session = await dispatch(daemon);
   expect((await ask(daemon, session.cwd!, true)).wait, "the question waits as a message").toBe("message");
   await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: session.name }).first().click();
@@ -169,12 +151,7 @@ test("with the markdown-questions flag on, the conversation's entry for a filed 
   const asked = detail.getByRole("note", { name: `Asked: ${QUESTION}` });
   await expect(asked.getByRole("list").getByRole("listitem")).toHaveText([OLD_NAME, RENAME]);
   await expect(asked.getByRole("heading", { name: "Found" })).toBeVisible();
-  await capture(asked, "04-conversation-flag-on", page);
-
-  // Off again, live: the entry is the plain paragraph it was.
-  await setFlag(daemon, "markdown-questions", false);
-  await expect(asked.locator("p.review-asked-question")).toContainText(`- ${OLD_NAME}`);
-  await expect(asked.getByRole("listitem")).toHaveCount(0);
+  await capture(asked, "04-conversation", page);
 });
 
 /*
@@ -184,33 +161,30 @@ test("with the markdown-questions flag on, the conversation's entry for a filed 
  * opened from the conversation's "to review" badge linked them. Opened straight from the title
  * bar on a fresh page, with no session selected first, so nothing else has warmed the listing.
  */
-for (const markdown of [false, true]) {
-  test(`with the markdown-questions flag ${markdown ? "on" : "off"}, a question opened from the inbox links its checkout paths exactly as the session's review modal does`, async ({ dashboard: page, daemon }) => {
-    test.setTimeout(120_000);
-    if (markdown) await setFlag(daemon, "markdown-questions", true);
-    const session = await dispatch(daemon);
-    await ask(daemon, session.cwd!);
-    await page.reload();
-    await expect(page.locator("button.pulse-seg", { hasText: "to answer" }).locator(".pulse-n")).toHaveText("1");
+test("a question opened from the inbox links its checkout paths exactly as the session's review modal does", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  const session = await dispatch(daemon);
+  await ask(daemon, session.cwd!);
+  await page.reload();
+  await expect(page.locator("button.pulse-seg", { hasText: "to answer" }).locator(".pulse-n")).toHaveText("1");
 
-    const inbox = await openInbox(page);
-    const link = body(inbox).getByRole("link", { name: "README.md" });
-    await expect(link).toBeVisible();
-    await capture(inbox, `05-inbox-path-link-flag-${markdown ? "on" : "off"}`, page);
-    await link.click();
-    await expect(inbox).toBeHidden();
-    await expect(
-      page.getByRole("tablist", { name: "Session detail" }).getByRole("tab", { name: /Files$/ }),
-    ).toHaveAttribute("aria-selected", "true");
-    await expect(
-      page.getByRole("listbox", { name: "Session files" }).getByRole("option", { name: "README.md" }),
-    ).toHaveAttribute("aria-selected", "true");
+  const inbox = await openInbox(page);
+  const link = body(inbox).getByRole("link", { name: "README.md" });
+  await expect(link).toBeVisible();
+  await capture(inbox, "05-inbox-path-link", page);
+  await link.click();
+  await expect(inbox).toBeHidden();
+  await expect(
+    page.getByRole("tablist", { name: "Session detail" }).getByRole("tab", { name: /Files$/ }),
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(
+    page.getByRole("listbox", { name: "Session files" }).getByRole("option", { name: "README.md" }),
+  ).toHaveAttribute("aria-selected", "true");
 
-    // The question is still owed, and the modal links the same path.
-    const modal = await openReview(page);
-    await expect(body(modal).getByRole("link", { name: "README.md" })).toBeVisible();
-  });
-}
+  // The question is still owed, and the modal links the same path.
+  const modal = await openReview(page);
+  await expect(body(modal).getByRole("link", { name: "README.md" })).toBeVisible();
+});
 
 /*
  * The inbox opens over any page, so a path clicked in it has to bring the session into view
@@ -250,7 +224,6 @@ test("a path clicked in the inbox over Settings, with a Fleet filter hiding the 
  */
 test("a path link in the open inbox survives an update arriving under it and still opens the file", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
-  await setFlag(daemon, "markdown-questions", true);
   const session = await dispatch(daemon);
   await ask(daemon, session.cwd!);
   await page.reload();
@@ -273,13 +246,15 @@ test("a path link in the open inbox survives an update arriving under it and sti
     (window as unknown as Probe).__questionItemProps = (el as unknown as Record<string, unknown>)[key];
   });
 
-  // An update with the inbox open: a second question from the same session, drawn live.
+  // An update with the inbox open: a second question from the same session, listed live as its
+  // own row while the pane keeps the first.
   const SECOND = "Should the CLI help change as well?";
   await ask(daemon, session.cwd!, false, SECOND);
-  await expect(inbox.locator("section.review")).toHaveCount(2);
-  await expect(inbox).toContainText(SECOND);
+  const rows = inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("option");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.filter({ hasText: SECOND })).toHaveCount(1);
 
-  // The first question's link is the same element it was, and every question links the path.
+  // The first question's link is the same element it was.
   expect(await before!.evaluate((el) => el.isConnected)).toBe(true);
   // And the update did not re-parse the question that did not change.
   expect(await item!.evaluate((el) => {
@@ -287,7 +262,7 @@ test("a path link in the open inbox survives an update arriving under it and sti
     return Boolean(key) && (el as unknown as Record<string, unknown>)[key!] ===
       (window as unknown as Probe).__questionItemProps;
   }), "the update re-rendered the question that did not change").toBe(true);
-  await expect(body(inbox).getByRole("link", { name: "README.md" })).toHaveCount(2);
+  await expect(body(inbox).getByRole("link", { name: "README.md" })).toHaveCount(1);
   await capture(inbox, "06-inbox-link-after-update", page);
   await link.first().click();
   await expect(inbox).toBeHidden();

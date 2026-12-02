@@ -64,7 +64,7 @@ export interface TopbarProps {
    */
   snoozed?: number;
   /**
-   * Agent reports waiting to be read (`inbox` flag). Counted apart from `inbox`, because a
+   * Agent reports waiting to be read. Counted apart from `inbox`, because a
    * report asks to be read rather than answered, and opening the same inbox, whose Reports
    * section lists them. Optional so a caller without the feature draws no segment.
    */

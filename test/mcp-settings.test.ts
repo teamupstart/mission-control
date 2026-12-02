@@ -9,7 +9,6 @@ import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { z } from "zod";
-import { SESSION_SETTINGS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { LOCAL_PLAN_VALIDATION_WORKFLOW_ID, NO_MISTAKES_REVIEW_WORKFLOW_ID, PLAN_VALIDATION_WORKFLOW_ID } from "../src/shared/builtin-workflow.ts";
 import type { SettingsErrorCode, SettingsRequest, SettingsResult, SettingsValue } from "../src/shared/settings-mcp.ts";
 import { settingsFailure } from "../src/shared/settings-mcp.ts";
@@ -64,7 +63,7 @@ const { getShippingConfig, setShippingConfig } = await import("../src/server/shi
 const { getCostConfig, setCostConfig } = await import("../src/server/cost.ts");
 const { launcherPromptSetting, shouldOfferLauncher } = await import("../src/server/home-dispatch/launcher.ts");
 const { getSkillsConfig, setSkillsConfig } = await import("../src/server/skills/config.ts");
-const { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig, onFeatureFlagsChanged, reloadFeatureFlags } = await import("../src/server/feature-flags/index.ts");
+const { applyFeatureFlagIntent, getFeatureFlagsConfig, onFeatureFlagsChanged, reloadFeatureFlags } = await import("../src/server/feature-flags/index.ts");
 const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
 const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
 const { onUiSkinChanged, getUiConfig, setUiConfig } = await import("../src/server/ui-config.ts");
@@ -164,21 +163,18 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   assert.equal((await mcp(get, { "x-harness-token": token, "x-mission-scout-credential": "forged" })).status, 403);
   assert.equal((await mcp({ ...get, sessionId: sdk.id }, { "x-harness-token": token })).status, 403);
   const inactive = await mcp(get, valid);
-  assert.equal(inactive.status, 403, "the preview starts off on a fresh profile");
+  assert.equal(inactive.status, 403, "access starts off on a fresh profile");
   assert.deepEqual(await inactive.json(), settingsFailure("access_disabled"));
   setAppConfig(APP_CONFIG_ENTRIES.ui, { layout: "console" } as never);
   setAppConfig(APP_CONFIG_ENTRIES.featureFlags, { enableAll: true, overrides: {} });
   reloadFeatureFlags();
-  assert.equal(featureEnabled(SESSION_SETTINGS_FLAG_ID), true, "the saved master switch enables the new preview");
   assert.equal(getAppConfig(APP_CONFIG_ENTRIES.sessionSettingsAccess), undefined, "the old profile has no Trust choice");
   for (const request of [find, get, set]) {
     const denied = await mcp(request, valid);
-    assert.equal(denied.status, 403, "the preview master switch cannot grant access on upgrade");
+    assert.equal(denied.status, 403, "the feature flag master switch cannot grant access on upgrade");
     assert.deepEqual(await denied.json(), settingsFailure("access_disabled"));
   }
   assert.deepEqual(await (await app.request("/api/session-settings-access", { headers })).json(), { enabled: false });
-  applyFeatureFlagIntent({ kind: "flag", id: SESSION_SETTINGS_FLAG_ID, enabled: true });
-  assert.equal((await mcp(get, valid)).status, 403, "the individual preview switch also requires desktop consent");
   assert.equal((await setAccess(true, operatorClick(true))).status, 200);
   assert.equal(getAppConfig(APP_CONFIG_ENTRIES.sessionSettingsAccess), true);
   assert.deepEqual(accessChanges, [true]);
@@ -316,7 +312,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   });
 
   await t.test("an individual flag choice matching Enable all survives turning Enable all off", async () => {
-    const id = "idle-rail-section-counts";
+    const id = "resident-card-names";
     const key = `featureFlags.${id}`;
     const before = getFeatureFlagsConfig();
     const read = { ok: true, operation: "get", key, value: true, type: "boolean" };
@@ -341,7 +337,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   });
 
   await t.test("individual flags share live intent and retry behavior while bulk and consent flags stay protected", async () => {
-    const key = "featureFlags.idle-rail-section-counts";
+    const key = "featureFlags.resident-card-names";
     const config = getFeatureFlagsConfig();
     let publishes = 0;
     const stop = onFeatureFlagsChanged(() => publishes++);
@@ -352,15 +348,15 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       await call(claude, { ...set, key, value: false });
       assert.equal(publishes, 1);
       assert.deepEqual(getFeatureFlagsConfig(), {
-        ...config, overrides: { ...config.overrides, "idle-rail-section-counts": false },
+        ...config, overrides: { ...config.overrides, "resident-card-names": false },
       });
-      for (const key of ["featureFlags.enableAll", "featureFlags.overrides", "featureFlags.voice", "featureFlags.inbox",
-        "featureFlags.persona-repository-access", "featureFlags.shaper-sign-in", `featureFlags.${SESSION_SETTINGS_FLAG_ID}`]) {
+      for (const key of ["featureFlags.enableAll", "featureFlags.overrides", "featureFlags.voice",
+        "featureFlags.persona-repository-access", "featureFlags.shaper-sign-in"]) {
         await call(claude, { ...set, key, value: true }, "protected", "Manage this setting in Settings > Feature flags.");
       }
       assert.equal(publishes, 1);
       const dashboard = await app.request("/api/feature-flags", {
-        method: "PUT", headers, body: JSON.stringify({ kind: "flag", id: "idle-rail-section-counts", enabled: true }),
+        method: "PUT", headers, body: JSON.stringify({ kind: "flag", id: "resident-card-names", enabled: true }),
       });
       assert.equal(dashboard.status, 200);
       assert.deepEqual(await call(claude, { ...get, key }), { ok: true, operation: "get", key, value: true, type: "boolean" });
@@ -1159,8 +1155,6 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   await call(claude, { ...set, value: "invalid-private-value" }, "invalid_value");
   await call(claude, { ...set, key: "sessionSettings.access", value: true }, "protected",
     "Manage this setting in Settings > Trust.");
-  await call(claude, { ...set, key: `featureFlags.${SESSION_SETTINGS_FLAG_ID}`, value: true }, "protected",
-    "Manage this setting in Settings > Feature flags.");
   await call(claude, { ...get, value: false }, "invalid_request");
   await call(claude, { ...set, value: "x".repeat(20_000) }, "value_too_large");
 
@@ -1169,9 +1163,6 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   await call(codex, get, "unauthorized");
   assert.equal((await mcp(get, { ...valid, "x-mission-scout-credential": stale })).status, 403);
 
-  applyFeatureFlagIntent({ kind: "flag", id: SESSION_SETTINGS_FLAG_ID, enabled: false });
-  await call(claude, get, "access_disabled");
-  applyFeatureFlagIntent({ kind: "flag", id: SESSION_SETTINGS_FLAG_ID, enabled: true });
   const revoke = operatorClick(false);
   assert.equal((await setAccess(false, revoke)).status, 200);
   assert.equal(getAppConfig(APP_CONFIG_ENTRIES.sessionSettingsAccess), false);
@@ -1188,8 +1179,6 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   for (const request of [find, get, { ...set, value: "paper" }]) await call(claude, request, "access_disabled");
   await assert.rejects(piTool.execute("revoked", get), /access_disabled/);
   assert.equal(getUiConfig().skin, "daylight");
-  applyFeatureFlagIntent({ kind: "flag", id: SESSION_SETTINGS_FLAG_ID, enabled: false });
-  applyFeatureFlagIntent({ kind: "flag", id: SESSION_SETTINGS_FLAG_ID, enabled: true });
   await call(claude, get, "access_disabled");
   assert.equal((await setAccess(true, operatorClick(true))).status, 200);
   assert.equal((await setAccess(true, operatorClick(true))).status, 200);

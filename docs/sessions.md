@@ -908,9 +908,8 @@ want to leave blocked for days stops using memory. The task, its conversation, i
 local changes, and its recorded blocker are all kept. **Resume** starts a new agent process that
 reopens the same conversation in the same worktree, under the same task.
 
-It is a preview: switch on **Hibernate tasks** in Settings → Feature flags. It then appears as
-the last row of the pause menu (the run chip, the card's ⋯ menu and the console's toolbar button
-all open that menu).
+It is the last row of the pause menu (the run chip, the card's ⋯ menu and the console's toolbar
+button all open that menu).
 
 **What can be hibernated.** An idle session of a running task, in a terminal or on the Agent
 SDK, with Claude Code or Codex. A terminal Pi session can be hibernated too. The row is offered but
@@ -1018,9 +1017,6 @@ launch another agent while it may still be running, and the record is kept throu
 failure in between. A launch that never started its agent but whose terminal would not close is
 recorded too: Retry closes that terminal again, and since no agent is in it, reopens the
 conversation either way.
-
-Turning the preview off hides Hibernate. Tasks already hibernated stay in the Backlog and can
-still be resumed, so switching the preview off never strands a conversation.
 
 ### What each agent can do is declared, not assumed
 
@@ -2560,8 +2556,7 @@ forged browser headers.
 
 #### When a session asks for control
 
-With the **Session control requests** preview on (Settings > Feature flags, off by default), a
-session that needs this grant can ask for it with the `request_session_control` tool, giving a
+A session that needs this grant can ask for it with the `request_session_control` tool, giving a
 reason. The ask appears as a **Permission** card in the attention inbox,
 showing the session's name and its reason verbatim, with **Decline** and **Accept**.
 
@@ -2578,7 +2573,7 @@ without a decision. `granted` records your decision when you made it, not curren
 turning control off later, or a reset, ends the grant without changing that answer, and the
 session's `read_sessions` and `control_session` calls then refuse. An ask lasts as long as the conversation that raised it: a reset,
 replacement conversation, different task, the session ending or a daemon restart withdraws the
-card, and so does turning the preview off. A session that already holds the grant is answered
+card. A session that already holds the grant is answered
 at once, and a repeated call rejoins its one pending ask without changing the reason you are
 reading.
 
@@ -2695,7 +2690,7 @@ kind, reason, time since the blocker started (`sinceMs`) and whether it followed
 (`checked`). `session_blocker_reply_flagged` records `sinceMs`. `session_blocker_cleared` records
 how long the blocker stood (`durationMs`) and any one-line `resolution`.
 
-### Sessions awaiting a background process (preview)
+### Sessions awaiting a background process
 
 A session that has handed work to a background process and will resume on its own when it
 reports back declares that with `report_awaiting`: CI checks on a pull request it pushed, a long
@@ -2705,9 +2700,7 @@ it set for itself. The declaration carries `what` it waits for (one line), its `
 done, as an ISO 8601 date-time with a time zone, which must be in the future and no more than 240
 minutes after the daemon receives it), an optional http(s) `referenceUrl` and optional Markdown
 `details`. It is not a blocker kind: nobody is asked to do
-anything. It ships behind the **Awaiting background work** preview (`session-awaiting`) in
-**Settings > Feature flags**; with the preview off the tool answers that it is turned off and
-records nothing.
+anything.
 
 `report_awaiting` is refused while the session has a `request_input` question pending, while it
 stands on a blocker, and once its task has finished. A question for you never hides behind a
@@ -2755,8 +2748,7 @@ controlling session clear it, when the task it was declared for reaches a termin
 (including a reset that cancels it), and when the session is removed after its process exits or
 has not been seen live for three minutes, because the wake source it declared was its own and is
 presumed gone with it. The exited card a missed discovery sweep draws is not that removal: a
-process the next sweep sees again keeps its wait. Switching the preview off ends
-every wait.
+process the next sweep sees again keeps its wait.
 
 While a wait stands and its deadline has not passed, the same idle-triggered automation a
 blocker holds leaves the session alone: prompted completion (without consuming the work-cycle
@@ -2860,9 +2852,9 @@ The MCP tools are:
 
 - `request_plan_decisions(title, plan, decisions, revises?)` - show a plan with selectable
   options (radios / checkboxes) as a **gate** until the human submits their choices or
-  dismisses that decision set without an answer. The call waits for that answer, or, with
-  [filed plan decisions](#filed-plan-decisions) on, returns a receipt at once and the answer
-  arrives later as a message; the agent stops on the form either way. Every decision also has an optional note
+  dismisses that decision set without an answer. The call returns a receipt at once and the
+  answer arrives later as a message ([filed plan decisions](#filed-plan-decisions)), or waits for
+  that answer where a receipt cannot be used; the agent stops on the form either way. Every decision also has an optional note
   box, so the human can pick an option and send instructions with it; a note returns to the
   agent as a `Note:` line under that decision, and never answers a decision on its own. Pass
   an empty `decisions` list to show a plan for approval with no open choices. Any decision
@@ -2937,17 +2929,17 @@ The MCP tools are:
   rules. Running and dispatching tasks must be cancelled with `cancel_task` first. Archive preservation and resource
   cleanup run before the record is removed; a cleanup refusal keeps the record and returns the
   reason. The tool returns `{taskId, deleted: true}` on success and reports a missing task as an error.
-- `request_input(question, context?, options?, meanwhile?)` - ask a question. By default the call
-  **blocks** for an answer or dismissal; with the `async-input` preview flag on, it files the
-  question and returns at once (see [Asking without stopping](#asking-without-stopping)). The human can always type an answer. With `options` the card also shows radios
+- `request_input(question, context?, options?, meanwhile?)` - ask a question. It files the
+  question and returns at once (see [Asking without stopping](#asking-without-stopping)), or
+  **blocks** for an answer or dismissal where a receipt cannot be used. The human can always type an answer. With `options` the card also shows radios
   (or checkboxes with `multiSelect`), and text sent alongside a choice is included as context.
   Use `question` for the decision itself, which becomes the card's heading. The card prints
   `context` (up to 4000 characters) beneath it, preserving line breaks. Include what the human
   needs to decide on their own, including why the decision came up, what the agent found, and the tradeoffs.
   Each option's `detail` states that option's tradeoff, and `recommended` marks the agent's
   pick. The rule also asks the agent to write `context` as Markdown, and says nothing about how
-  to lay it out: that choice stays with each operator and their own agent's instructions. With the
-  [Markdown questions](#markdown-questions-preview) preview on, the card renders it as Markdown.
+  to lay it out: that choice stays with each operator and their own agent's instructions. The
+  card renders it as [Markdown](#markdown-questions).
   The tool description carries this rule for every harness (`src/shared/decision-asks.ts`),
   and the dispatch-scoped Claude and Codex prompts repeat it in the same words. Either shape
   can be dismissed without sending an answer, or [moved to chat](#chat-about-it). An ask its
@@ -3173,20 +3165,14 @@ the first is evidence of your intent.
 Registering it by hand as above covers sessions **you** start. Sessions the dashboard
 dispatches get it automatically - see [The ask channel](#the-ask-channel).
 
-#### Markdown questions (preview)
+#### Markdown questions
 
-With the **Markdown questions** preview flag (`markdown-questions`) on, the part of a
-`request_input` question printed beneath its heading, usually its `context`, renders as Markdown
+The part of a `request_input` question printed beneath its heading, usually its `context`, renders as Markdown
 with the renderer plans use. Bullets become a list, headings and code read as written, and a
 single newline is still a line break, so a plain-text context looks as it always did. A path in
 the session's checkout still opens the file in Files. The same rendering applies wherever that
 text appears: the review card, the attention inbox, and the question's entry in the conversation.
 Raw HTML is shown as text and never rendered.
-
-Turning the flag off brings back the plain paragraph immediately, in every open window. It
-changes no question and no answer. The rule that asks agents to write `context` as Markdown is
-unconditional, so an agent writes the same text either way. With the flag off, that text shows
-as typed.
 
 #### Chat about it
 
@@ -3272,9 +3258,8 @@ operation or a page from another origin. The question stays open.
 
 #### Asking without stopping
 
-**Ask without stopping** is a preview feature behind the `async-input` flag (Settings > Feature
-flags). With it on, `request_input` files the question and returns at once with a receipt instead
-of waiting inside the call:
+With **Ask without stopping**, `request_input` files the question and returns at once with a
+receipt instead of waiting inside the call:
 
 - The receipt says the question is filed and not answered. The agent keeps doing every part of
   its task that does not depend on the answer, proceeds only on choices that are easy to reverse
@@ -3292,9 +3277,9 @@ of waiting inside the call:
   Goal prompt for the session and is not drawn as a turn you typed. Its first line is a marker,
   `[mission-control:answer review=<id>]` (or `reviews=<id>,<id>` when several answers travel
   together), followed by a blank line and the answer text; the agent reads both. A **Remind me
-  later** instruction carries `[mission-control:remind-later review=<id>]`. With the flag on, an
-  answer to a question that waited inside the call and lost it, and a Remind me later instruction
-  sent as a message, carry the line too; with the flag off they are sent exactly as before.
+  later** instruction carries `[mission-control:remind-later review=<id>]`. An answer to a
+  question that waited inside the call and lost it, and a Remind me later instruction sent as a
+  message, carry the line too.
 - In the conversation, the message is drawn as the gold answer entry, once, at the point the agent
   received it, with **Delivered to the agent** and its time, and the agent's reply directly below.
   Until the outbox delivers it, the entry stays where you answered and reads **On its way to the
@@ -3334,9 +3319,8 @@ of waiting inside the call:
   "Your answer stays in the conversation" under [Review channel (MCP)](#review-channel-mcp)), dismissed, **Closed unanswered: pull request merged**, closed unanswered, or **Withdrawn by
   the agent** with its reason. A question that waited in a call and was closed by a merge shows the
   same merge line in a **Closed** entry: in place of its Snoozed entry if it had been snoozed, or
-  at the moment the merge closed it if it never was. These Closed entries show only while the flag
-  is on, because such a question was never in the conversation before this feature. All of these
-  entries come back after a reload.
+  at the moment the merge closed it if it never was. All of these entries come back after a
+  reload.
 
 Each answer restates the full question and context, the agent's `meanwhile` plan, and the elapsed
 time since the ask. It tells the agent to reconcile its work and resume anything interrupted;
@@ -3345,14 +3329,14 @@ conversation coalesce into one message only at the unclaimed answer tail of the 
 passing an intervening message. Claimed deliveries keep their original text, and call-mode
 answers keep their existing delivery behavior.
 
-With the flag on, a session may have at most ten open `request_input` questions in either wait
-mode, including snoozed ones. Existing questions above the limit are retained, but new asks
-cannot grow the set. With the flag off, call-mode asks keep their previous behavior. An exact
+A session may have at most ten open `request_input` questions in either wait mode, including
+snoozed ones. Existing questions above the limit are retained, but new asks cannot grow the set.
+An exact
 duplicate reattaches to the existing question even at the limit: message mode returns its
 receipt, while call mode waits on that question through the existing call path. A new ask beyond
 the limit returns an error with the open titles and tells the agent to work on what it can or
 end its turn.
-With the flag on, `list_open_questions` lists the caller's pending and snoozed `request_input`
+`list_open_questions` lists the caller's pending and snoozed `request_input`
 questions in either wait mode, including id, title, asked time and `meanwhile`.
 `withdraw_question(id, reason)` settles the caller's own open message-mode question as
 `withdrawn`, records the reason, and sends no answer. It releases that question's completion
@@ -3360,17 +3344,14 @@ hold. Questions belonging to other sessions and call-mode questions cannot be wi
 The receipt names the question id and both tools; listing is for housekeeping, not polling.
 
 The daemon decides how each ask waits and says so in its response. A question is filed this way
-only when the flag is on, the ask is `request_input`'s own, the MCP child is new enough to accept
-a receipt, and the session can receive a message. Everything else waits inside the call as
-before: the other review tools (plan decisions unless [filed plan decisions](#filed-plan-decisions)
-is also on, diff review, the confirmations other tools raise),
-an MCP child from an older build, and a session no message can reach, such as a Pipeline engine
-session or a terminal session with no writable pane. The flag is read for every ask, so it takes
-effect without a restart.
+only when the ask is `request_input`'s own, the MCP child is new enough to accept a receipt, and
+the session can receive a message. Everything else waits inside the call: the other review tools
+apart from [plan decisions](#filed-plan-decisions) (diff review, the confirmations other tools
+raise), an MCP child from an older build, and a session no message can reach, such as a
+Pipeline engine session or a terminal session with no writable pane.
 
 Two completion rules apply to **every outstanding `request_input` question** of a session, meaning
-one that is pending or snoozed, whether it waits in a call or was filed. They always apply to a
-filed question, and to a question waiting in a call while the flag is on:
+one that is pending or snoozed, whether it waits in a call or was filed:
 
 - **It holds completion.** Foreman's prompted completion, workflow resumption and automatic
   evidence preparation refuse while the session has one, whatever the session is doing. This
@@ -3381,17 +3362,12 @@ filed question, and to a question waiting in a call while the flag is on:
   is still waiting inside a call, is told the pull request merged before anyone answered.
 
 Operator messages, workflow repair rounds and `report_blocker` are not held by a filed question.
-Turning the flag off sends new asks back to waiting inside the call. Questions already filed stay
-answerable, their answers are still delivered, and both completion rules keep applying to them
-until they are settled; questions waiting in a call return to today's completion behavior.
 
 #### Filed plan decisions
 
-**File plan decisions** is a preview feature behind the `filed-plan-decisions` flag. It takes
-effect only while **Ask without stopping** (`async-input`) is also on; with either flag off,
-`request_plan_decisions` waits inside the call exactly as before. With both on, a current MCP
-child and a session that can receive a message, the form is filed and the tool returns a receipt
-at once, so no call is held open and nothing can time out.
+With a current MCP child and a session that can receive a message, a `request_plan_decisions`
+form is filed and the tool returns a receipt at once, so no call is held open and nothing can
+time out. Otherwise it waits inside the call.
 
 The form is still a gate:
 
@@ -3431,10 +3407,7 @@ filing, exactly as a blocking one is, and the approval, **Approve all future bun
 covers the bundle with nothing else to ask still returns the approval as the tool result; with
 other decisions left, only those are filed, and the receipt says the bundle is already approved.
 
-Operator messages, typed or spoken, still reach an agent behind a filed form. Switching a flag never
-changes a form that already exists: switching either flag off sends new forms back to waiting inside
-the call, while a form already filed stays filed and keeps its hold. It can still be answered, and
-is listed and withdrawn while `async-input` is on. Switching a flag off closes nothing.
+Operator messages, typed or spoken, still reach an agent behind a filed form.
 
 One thing does turn a filed form into a blocking one. If an MCP child from an older build re-asks
 the same form word for word, it cannot read a receipt and waits in its call, so the form becomes a
@@ -3465,8 +3438,8 @@ cards for one plan.
   plan revision with its own binding; the withdrawn earlier form stays an unapproved record. If a
   standing approval covers the revised bundle outright, the recorded approval carries the link
   and an open earlier form is still withdrawn.
-- The new form waits however this ask is decided now: filed with both flags on, or inside the
-  call otherwise. Only the earlier form must be a filed form.
+- The new form waits however this ask is decided now: filed, or inside the call when it cannot
+  be filed. Only the earlier form must be a filed form.
 
 `revises` is refused with its reason, and nothing is filed or withdrawn, when the review it names:
 
@@ -3565,9 +3538,8 @@ leaves whatever **Install integrations** registered machine-wide alone.
 
 ### Agent reports
 
-With the **Reports and inbox upgrades** preview flag (`inbox`) on, an agent tells you it has
-finished something you need to read with the Mission Control MCP tool `post_report`. It takes a
-one-line `title`, a Markdown `body` (up to 4,000 characters), and optionally a checkout-relative
+An agent tells you it has finished something you need to read with the Mission Control MCP tool
+`post_report`. It takes a one-line `title`, a Markdown `body` (up to 4,000 characters), and optionally a checkout-relative
 `.html` or `.md` `file`, an http(s) `url`, and `replaces`, the id of one of its own earlier
 reports. The tool returns at once with a receipt naming the report's id (`r-42`) and telling the
 agent not to wait for a reply. Its description tells the agent when to report: by default, when
@@ -3636,9 +3608,7 @@ your decision is a `request_input` question; that half of the description never 
   report read. `POST /api/reports/:id/publish` is the operator's alone and takes nothing but
   the report id: a request that carries a page or a path is refused. A report with no document
   cannot be published.
-- **Flag off.** The tool is refused with a message saying where to turn the flag on, the reply,
-  follow-up, document and publish routes refuse, and no conversation entry is drawn. A session on an MCP bundle
-  older than this build does not have the tool.
+- **Older MCP bundles.** A session on an MCP bundle older than this build does not have the tool.
 
 ### Scout reports from a session
 

@@ -42,7 +42,6 @@ follow the dashboard's feature and build gates.
 | `auto-mode` | 3 | Protected | Harness config `autoModeOnDispatch` changes the default approval mode |
 | `harness-*` | 2 | Read/write | One per `AGENT_TYPES`. Harness config `defaultModel`, `defaultEffort`, `sessionRuntime`, `terminalBackend` per agent. Provider/model availability and setup link are read-only. |
 | `feature-flags-enable-all` | 3 | Protected | Feature flag master and clear-disabled-overrides intents can re-enable protected features |
-| `feature-flag-session-settings-mcp` | 1 | Protected | Feature flag owner `session-settings-mcp` controls rollout. Manage in Settings > Feature flags. |
 | `feature-flag-*` | 3 | Read/write or protected | Each flag declares its session policy at its registry entry. Ordinary flags use individual intents. Flags that grant authority or affect workstation capture require the operator. |
 | `task-kind-workflow-defaults` | 3 | Read/write | One effective after-work workflow per launchable task kind. Choose the built-in default, None, or an active published workflow. Execution still requires the existing grants. |
 | `task-shaping-shapers` | 3 | Protected configuration | Shaping owner. Order, enablement, choices, name, kind, endpoint or command, arguments and credential references determine what executes on dispatch. |
@@ -154,7 +153,7 @@ follow the dashboard's feature and build gates.
 
 ## Implementation decisions
 
-- The stacked preview ships with explicit desktop Trust consent for new and upgraded installations. This phase preserves both gates and leaves the fixed tool definition untouched.
+- Session access ships with explicit desktop Trust consent for new and upgraded installations, which is its one gate. The fixed tool definition is untouched.
 - Individual flag writes use the same service and event as dashboard writes. The registry marks grants and indirect paths to microphone capture as protected.
 - Retention decreases, report muting and unmuting, live Inspector activation and desktop shortcut reservations retain their operator pathways. Tool reads project only the selected safe leaf.
 - Workflow defaults expose the effective selection. The built-in choice removes that kind’s stored override and reads back the effective workflow.

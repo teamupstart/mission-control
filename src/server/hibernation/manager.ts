@@ -4,7 +4,6 @@ import {
   HIBERNATE_OPEN_RUN_REFUSAL,
   hibernateRefusal,
   hibernationPermissionMode,
-  TASK_HIBERNATION_FLAG,
   type TaskHibernation,
   type TaskHibernationLaunch,
 } from "@shared/hibernation.ts";
@@ -16,7 +15,6 @@ import { kill } from "../actions.ts";
 import { sessionLabel, spawnManagedResume } from "../dispatcher.ts";
 import { listProcesses } from "../discovery/processes.ts";
 import { inTransaction } from "../db.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
 import { prepareTerminalResume, type PreparedResume, type ResumeSource } from "../harness/resume.ts";
 import { resolveDispatchTerminalBackend } from "../harnesses.ts";
 import type { PauseRelease } from "../pause/release.ts";
@@ -188,16 +186,13 @@ export class HibernationManager {
   }
 
   async hibernate(sessionId: string): Promise<HibernationResult> {
-    if (!featureEnabled(TASK_HIBERNATION_FLAG)) {
-      return { ok: false, status: 404, error: "Hibernate is a preview feature that is switched off" };
-    }
     const session = this.registry.getSession(sessionId);
     if (!session) return { ok: false, status: 404, error: "no such session" };
     const refusal = hibernateRefusal(session);
     if (refusal) return { ok: false, status: 409, error: refusal };
     // A snoozed question is in neither session count, so the shared check cannot see it.
     // Hibernating would evict the session and orphan the question, so its answer would never
-    // reach the resumed conversation. Same scope as the completion hold (`async-input`).
+    // reach the resumed conversation. Same scope as the completion hold.
     if (this.registry.completionHeldByQuestion(session)) {
       return { ok: false, status: 409, error: "It has a question waiting for you. Answer it first." };
     }

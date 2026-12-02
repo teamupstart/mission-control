@@ -214,14 +214,10 @@ test("a session finishing while away lands in the buffer", () => {
   w.stop();
 });
 
-test("with the inbox flag on, a resident's digest line is named by the one naming rule", (t) => {
-  // Restore the flag on every path, so a failed assertion here cannot leave resident naming on
-  // for the tests after it.
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
+test("a resident's digest line is named by the one naming rule", () => {
   const resident = mkSession({ id: "a", name: "watcher-1", task: { id: "t-resident", title: "Watch lint" } as Session["task"] });
   const residentRuns = [{ taskId: "t-resident", settings: { identity: { name: "Linter watcher" }, board: { colorId: "teal" } } }];
-  const titleWith = (enabled: boolean): string | undefined => {
-    applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled });
+  const title = (): string | undefined => {
     let sessions = [{ ...resident, state: "working" as SessionState }];
     const src = { snapshot: () => ({ sessions, tasks: [], residentRuns }) } as unknown as Parameters<typeof startAwayWatcher>[0];
     const w = startAwayWatcher(src, () => 1000);
@@ -234,13 +230,11 @@ test("with the inbox flag on, a resident's digest line is named by the one namin
     setAwayConfig({ away: false }, 2000);
     return title;
   };
-  assert.equal(titleWith(false), "Watch lint went idle");
-  assert.equal(titleWith(true), "Linter watcher went idle");
+  assert.equal(title(), "Linter watcher went idle");
 });
 
-test("a call sign or reference name names a digest line only while voice is on as well as inbox", (t) => {
+test("a call sign or reference name names a digest line only while voice is on", (t) => {
   t.after(() => {
-    applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false });
     applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false });
   });
   const named = mkSession({ id: "a", name: "parser-1", task: { id: "t-alice", title: "Fix the parser", callSign: "Alice" } as Session["task"] });
@@ -248,7 +242,6 @@ test("a call sign or reference name names a digest line only while voice is on a
   const residentRuns = [{ taskId: "t-resident", profileId: "p-lint", settings: { identity: { name: "Linter watcher" }, board: { colorId: "teal" } } }];
   const residentProfiles = [{ id: "p-lint", settings: { identity: { name: "Linter watcher", referenceName: "Sage" } } }];
   const titlesWith = (voice: boolean): (string | undefined)[] => {
-    applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
     applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: voice });
     let sessions = [named, resident].map((s) => ({ ...s, state: "working" as SessionState }));
     const src = { snapshot: () => ({ sessions, tasks: [], residentRuns, residentProfiles }) } as unknown as Parameters<typeof startAwayWatcher>[0];
@@ -274,9 +267,7 @@ test("a call sign or reference name names a digest line only while voice is on a
   assert.deepEqual(titlesWith(true), ['"Sage" went idle', "Alice went idle"]);
 });
 
-test("with the inbox flag on, a report is buffered while away and the digest names who posted", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
+test("a report is buffered while away and the digest names who posted", () => {
   let clock = 1000;
   const steve = mkReport({ id: "r-1", createdAt: 1500, author: { key: "resident:steve", name: "Steve", residentProfileId: "steve" } });
   let reports: ReportItem[] = [];
@@ -307,9 +298,7 @@ test("with the inbox flag on, a report is buffered while away and the digest nam
   setAwayConfig({ away: false }, 5000);
 });
 
-test("the return digest counts the reports waiting on return, not the announcements buffered", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
+test("the return digest counts the reports waiting on return, not the announcements buffered", () => {
   let clock = 1000;
   const named = (id: string, name: string, createdAt: number) =>
     mkReport({ id, createdAt, author: { key: `session:${name}`, name, residentProfileId: null } });
@@ -342,9 +331,7 @@ test("the return digest counts the reports waiting on return, not the announceme
   w.stop();
 });
 
-test("a report stamped while away is reported as counted too, so a window that missed its stamp stays quiet", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
+test("a report stamped while away is reported as counted too, so a window that missed its stamp stays quiet", () => {
   let clock = 1000;
   let reports: ReportItem[] = [];
   const src = { snapshot: () => ({ sessions: [], tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
@@ -372,39 +359,7 @@ test("a report stamped while away is reported as counted too, so a window that m
   w.stop();
 });
 
-test("turning the inbox flag off while away takes buffered reports out of the digest and keeps everything else", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
-  let clock = 1000;
-  let reports: ReportItem[] = [];
-  let sessions = [mkSession({ id: "a", name: "auth", state: "working" as SessionState })];
-  const src = { snapshot: () => ({ sessions, tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
-  const counted: string[][] = [];
-  const w = startAwayWatcher(src, () => clock, { reportsCountedInDigest: (ids) => { counted.push(ids); } });
-  setAwayConfig({ away: true }, 500);
-  w.tick();
-  reports = [mkReport({ id: "r-8", createdAt: 1500, announcedAs: "back", announcedAt: 1600, author: { key: "session:x", name: "Yara", residentProfileId: null } })];
-  sessions = [{ ...sessions[0]!, state: "idle" as SessionState }];
-  clock = 2000;
-  w.tick();
-  assert.equal(rollupLine(w.buffer()!), "1 report waiting: Yara · 1 finished");
-  // The flag goes off before you return.
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false });
-  clock = 3000;
-  w.tick();
-  assert.equal(rollupLine(w.buffer()!), "1 finished", "the open window's preview stops counting it");
-  setAwayConfig({ away: false }, 3500);
-  w.flush();
-  const digest = w.takePending()!;
-  assert.equal(rollupLine(digest), "1 finished");
-  assert.ok(!digestLines(digest).some((line) => line.includes("Yara")));
-  assert.deepEqual(counted, [], "nothing is marked counted while the flag is off");
-  w.stop();
-});
-
 test("a failed write marking reports counted still closes the window, so the digest is not merged twice", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
   t.mock.method(console, "error", () => undefined);
   let clock = 1000;
   const reports: ReportItem[] = [];
@@ -430,9 +385,7 @@ test("a failed write marking reports counted still closes the window, so the dig
   w.stop();
 });
 
-test("a report posted at the desk between two unclaimed away windows is not counted in their merged digest", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
+test("a report posted at the desk between two unclaimed away windows is not counted in their merged digest", () => {
   let clock = 1000;
   const reports: ReportItem[] = [];
   const src = { snapshot: () => ({ sessions: [], tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
@@ -1003,9 +956,7 @@ test("the daemon's repeat-offender channel reaches the buffer", () => {
   w.stop();
 });
 
-test("a muted author's reports are never buffered, one muted after buffering leaves, and the digest neither counts nor marks them", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
+test("a muted author's reports are never buffered, one muted after buffering leaves, and the digest neither counts nor marks them", () => {
   let clock = 1000;
   const author = (key: string, name: string) => ({ key, name, residentProfileId: null });
   let reports: ReportItem[] = [];

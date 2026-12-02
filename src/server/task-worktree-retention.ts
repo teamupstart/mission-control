@@ -1,7 +1,5 @@
 import type { Registry } from "./registry.ts";
 import type { TaskManager } from "./tasks.ts";
-import { SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { featureEnabled } from "./feature-flags/index.ts";
 import { checkoutDiagnosticClass, orphanedWorktreeReclaimMode, worktreeCleanupReportOnly } from "./worktrees/orphaned-task-checkout.ts";
 import { getWorktreesConfig } from "./worktrees/config.ts";
 import { holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled, nativeLeaseAutoReturnMode } from "./worktrees/native-lease-return.ts";
@@ -73,11 +71,8 @@ import type { Task } from "@shared/types.ts";
 
 export { isRetentionCandidate, taskResourceGeneration };
 
-export const SEVEN_DAY_RETENTION_MS = 7 * RETENTION_DAY_MS;
-
-export function backgroundWorktreeCleanupMode() {
-  if (worktreeCleanupReportOnly()) return "report-only";
-  return featureEnabled(SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID) ? "enforce" : "configured";
+export function backgroundWorktreeCleanupMode(): "report-only" | "enforce" {
+  return worktreeCleanupReportOnly() ? "report-only" : "enforce";
 }
 
 /**
@@ -307,13 +302,12 @@ export function createDaemonRetentionObserver(
     "backgroundNativeEarlyReturnBlocker">,
   now = Date.now,
 ): TaskWorktreeRetentionObserver {
-  const retentionMs = () => backgroundWorktreeCleanupMode() === "configured"
-    ? defaultRetentionObserverDeps.retentionMs() : SEVEN_DAY_RETENTION_MS;
+  const { retentionMs } = defaultRetentionObserverDeps;
   const reportOnlyBlocker = (task: Task, path: string) => tasks.backgroundWorktreeReportOnly(task, path);
   return new TaskWorktreeRetentionObserver({
     ...defaultRetentionObserverDeps,
-    // Orphan-aware only while `orphaned-worktree-reclaim` is evaluated; otherwise exactly the
-    // default Git probe. The same probe re-reads the checkouts inside TaskManager's guards.
+    // Orphan-aware: the default Git probe, plus the orphaned-checkout class. The same probe
+    // re-reads the checkouts inside TaskManager's guards.
     probe: (task) => tasks.backgroundWorktreeActivity(task),
     listTasks: () => registry.listTasks(),
     now,
@@ -858,8 +852,8 @@ interface DueCleanup {
 /**
  * Nudge the observer whenever a finished task could have just stopped using its pool slots: a
  * task reached a terminal state, or a session left. Only tasks that hold nothing but native
- * pool slots are named, and only while `native-lease-auto-return` is on, so with the flag off
- * this does nothing at all. Returns the unsubscribe.
+ * pool slots are named, and never in report-only mode, which returns nothing. Returns the
+ * unsubscribe.
  */
 export function subscribeNativeLeaseReturns(
   registry: Pick<Registry, "listTasks" | "subscribe">,

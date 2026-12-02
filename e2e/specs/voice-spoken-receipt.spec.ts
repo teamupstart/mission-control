@@ -1,7 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Session, Task } from "../../src/shared/types.ts";
-import { VOICE_REQUIRED_FLAGS } from "../../src/shared/voice.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { handOver, hasTmux, paneSession, PANE_AGENT_DAEMON, startPaneAgent } from "../fixtures/pane-agent.ts";
@@ -18,9 +17,7 @@ test("a terminal conversation restores late spoken receipts and rechecks rewritt
   const pane = startPaneAgent(daemon, { turns: true, prefix: "mc-spoken-receipt" });
   try {
     const id = await paneSession(daemon, pane);
-    for (const flag of [...VOICE_REQUIRED_FLAGS, "voice"]) {
-      expect((await request.put(daemon.baseURL + "/api/feature-flags", { data: { kind: "flag", id: flag, enabled: true } })).ok()).toBe(true);
-    }
+    expect((await request.put(daemon.baseURL + "/api/feature-flags", { data: { kind: "flag", id: "voice", enabled: true } })).ok()).toBe(true);
     expect((await request.put(daemon.baseURL + "/api/voice/config", { data: { muted: false, cancelWindow: { enabled: false } } })).ok()).toBe(true);
     const created = await request.post(daemon.baseURL + "/api/tasks", { data: {
       repoRoot: daemon.repo, title: "Check the terminal receipt", intent: "Inspect a build", callSign: "Steve",

@@ -8,7 +8,7 @@ import { RevisionTag } from "./ReviewRevision.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
- * A message-mode question (`async-input`) in the conversation, where its agent filed it.
+ * A message-mode question in the conversation, where its agent filed it.
  *
  * The agent's turn does not stop at the question, so without this entry the log would show the
  * agent carrying on past a question it never appears to have asked, and the answer, when it

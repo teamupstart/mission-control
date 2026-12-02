@@ -149,8 +149,14 @@ test("a session parked on a permission prompt is counted AND answerable", async 
   }).toPass({ timeout: 45_000 });
   // The heading borrows the segment's words, not the other segment's.
   await expect(inbox.getByText(`${beforeOwed + 1} to answer`)).toBeVisible();
-  const row = inbox.locator(".inbox-blocked").filter({ hasText: "Check the Linter Config" });
-  await expect(inbox.getByRole("heading", { name: "Waiting on you" })).toBeVisible();
+  // Listed as a row that opens elsewhere, selected, and drawn in the pane with its way to the session.
+  const listed = inbox.getByRole("listbox", { name: "Inbox items" })
+    .getByRole("group", { name: "Opens elsewhere" })
+    .getByRole("option")
+    .filter({ hasText: "Claude needs your permission to use Bash" });
+  await expect(listed).toContainText("Waiting on you");
+  await expect(listed).toHaveAttribute("aria-selected", "true");
+  const row = inbox.getByRole("region", { name: "Selected item" }).locator(".inbox-blocked").filter({ hasText: "Check the Linter Config" });
   await expect(row).toBeVisible();
   await expect(
     row.getByText("Waiting on you: Claude needs your permission to use Bash"),

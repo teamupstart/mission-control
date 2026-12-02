@@ -424,15 +424,13 @@ export async function startDecisionServer(): Promise<DecisionServer> {
   };
 }
 
-/** Enable the same prerequisite previews as Settings > Setup. */
+/** Turn the voice preview on, as Settings > Feature flags would. */
 export async function enableVoice(daemon: VoiceDaemon): Promise<void> {
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice"]) {
-    const response = await fetch(daemon.baseURL + "/api/feature-flags", {
-      method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ kind: "flag", id, enabled: true }),
-    });
-    if (!response.ok) throw new Error(`Could not enable ${id}: ${response.status}`);
-  }
+  const response = await fetch(daemon.baseURL + "/api/feature-flags", {
+    method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "voice", enabled: true }),
+  });
+  if (!response.ok) throw new Error(`Could not enable voice: ${response.status}`);
 }
 
 /** A supervised player that follows the same long poll as a real listener. */

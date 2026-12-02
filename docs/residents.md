@@ -61,12 +61,13 @@ checks the name as you type, with the same warnings and meter as a session's cal
 blocks a save. Cleared, it is saved blank, which means none.
 
 The **speaker voice** (with the **Voice addressing** and **Spoken inbox announcements** previews
-on) is the Mission Control voice the resident announces inbox items in: one of the ten built-in
-voices F1 to F5 and M1 to M5. It is a launch setting, so a change applies at the next launch and a
-running resident keeps the voice it launched with. A profile with no choice shows **Assigned**: a
-voice drawn once at random for the profile and kept, which a run pinned to that revision also
-uses. The editor's **Mute** box beside it is not a profile edit: it applies at once to every
-launch of the resident and never changes what is delivered or filed. See
+on) is the voice the resident uses for direct answers and inbox announcements. Choose from the
+ten built-in Mission Control voices F1 to F5 and M1 to M5. A change applies at the next launch.
+A running resident keeps the voice it launched with. A profile with no choice shows **Assigned**
+and uses a voice drawn once at random for that profile. The **Mute** box beside the voice picker
+immediately silences both direct answers and inbox announcements across all runs of the resident.
+Messages are still delivered and inbox items are still filed while muted. For eligibility, see
+[Direct spoken answers](voice.md#direct-spoken-answers-preview) and
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview).
 
 Pi is not offered: the first release supports Claude Code and Codex, and a profile can only be

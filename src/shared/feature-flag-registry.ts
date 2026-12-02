@@ -130,11 +130,9 @@ export const FEATURE_FLAGS = [
     id: VOICE_SPOKEN_REPLIES_FLAG,
     label: "Spoken inbox announcements",
     description:
-      "Give each session and resident its own Mission Control voice, and hear a short line when one files a question " +
-      "or posts a report to the inbox. Needs Voice addressing and Speak replies aloud. Choose what is announced, " +
-      "keep titles private, and mute a session or resident in Settings > Voice > Spoken replies.",
+      "Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.",
     stage: "preview",
-    sessionSetting: "Controls whether sessions and residents announce inbox items aloud on this workstation.",
+    sessionSetting: "Controls whether sessions and residents can speak direct answers and announce inbox items on this workstation.",
     keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];

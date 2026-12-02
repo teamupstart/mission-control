@@ -12,6 +12,8 @@ import {
   followSpokenConversationKey, prepareSpokenTranscript, reserveSpokenHandoff,
   SPOKEN_TRANSCRIPT_CHANGED, SpokenTranscriptChanged, SpokenTranscriptUnavailable, type PreparedSpokenTranscript,
 } from "./delivery-ledgers.ts";
+import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_TURN_PREFIX, openQuestionsNote, spokenMessageText } from "@shared/voice-delivery.ts";
 import { isAgentAsk } from "@shared/async-input.ts";
 import type { ReviewContinuationKind } from "./reviews.ts";
@@ -29,6 +31,8 @@ import {
   deleteClaimedPendingTurn,
   failSpokenPreparation,
   retireDeliveredPendingTurnKey,
+  anchorOperatorRequest,
+  AWAITING_INITIAL_SDK_IDENTITY,
   dropQueuedAfterWorkTurn,
   dropQueuedPendingTurns,
   markPendingTurnUncertain,
@@ -69,6 +73,7 @@ import {
   withdrawPersonDelivery,
   type HumanEchoTicket,
   type PersonDelivery,
+  injectionFingerprint,
 } from "./injections.ts";
 import { unref } from "./util/timers.ts";
 
@@ -172,6 +177,7 @@ interface PickupCandidate {
   boundaryAt: number;
   generation: number;
   spokenReservationId: string | null;
+  callerIdentity: string | null;
   injectionSucceeded: boolean;
   pickupObserved: boolean;
   pickupObservedAt: number | null;
@@ -445,12 +451,12 @@ export class PendingTurnManager {
   }
 
   /** Queue one message in the operator's words. */
-  submit(sessionId: string, text: string): PendingTurnSubmitResult {
-    return this.queueMessage(sessionId, text, "");
+  submit(sessionId: string, text: string, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean): PendingTurnSubmitResult {
+    return this.queueMessage(sessionId, text, "", undefined, undefined, operatorRequest, answerAloud, answerCommand);
   }
 
   submitSpoken(sessionId: string, words: string, utteranceId: string, onQueued?: (turnId: string) => void): PendingTurnSubmitResult {
-    return this.queueMessage(sessionId, words, VOICE_TURN_PREFIX, utteranceId, onQueued);
+    return this.queueMessage(sessionId, words, VOICE_TURN_PREFIX, utteranceId, onQueued, true);
   }
 
   /**
@@ -465,7 +471,7 @@ export class PendingTurnManager {
 
   /** The one queueing path both kinds of message share; `idPrefix` is the authorship mark. */
   private queueMessage(sessionId: string, text: string, idPrefix: string, utteranceId?: string,
-    onQueued?: (turnId: string) => void): PendingTurnSubmitResult {
+    onQueued?: (turnId: string) => void, operatorRequest = false, answerAloud?: boolean, answerCommand?: boolean): PendingTurnSubmitResult {
     if (!this.started) {
       return {
         ok: false,
@@ -491,6 +497,8 @@ export class PendingTurnManager {
       return { ok: false, pasted: false, submitVerified: false, error: "message is empty" };
     }
     const pendingTurn = createPendingTurn({
+      ...(operatorRequest && { operatorTarget: { sessionId, residentTaskId: session.task?.id, answerChoice: answerAloud, answerCommand,
+        answerPolicy: operatorAnswerPolicy(text, utteranceId === undefined ? "typed" : "voice", answerAloud ?? answerCommand) } }),
       id: `${idPrefix}${utteranceId ?? this.deps.id()}`,
       ...(utteranceId !== undefined && { spokenWords: text, spokenSessionId: session.id }),
       noteKey: noteKeyFor(session),
@@ -1096,15 +1104,21 @@ export class PendingTurnManager {
         unseenReports: this.deps.unseenReports(session),
       }));
       if (!turn) return;
+      if (turn.operatorSessionId === session.id && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG)) {
+        turn = { ...turn, operatorWords: turn.spokenWords ?? turn.text, text: markOperatorRequest(turn.text, turn.id, turn.answerPolicy) };
+      }
       this.registry.refreshPendingTurns(key);
-      if (next.action === "interrupt") {
-        try {
-          await this.interruptAndWait(session, turn);
-        } catch (err) {
-          releasePendingTurn(turn.id, turn.revision, errorMessage(err), this.deps.now());
-          this.registry.refreshPendingTurns(key);
-          return;
+      try {
+        if (next.action === "interrupt") await this.interruptAndWait(session, turn);
+        if (turn.operatorWords !== undefined) {
+          const transcript = this.deps.messagesFor(session);
+          const snapshot = transcript?.read.snapshot?.(transcript.path);
+          anchorOperatorRequest(turn.id, turn.revision, snapshot?.fileId ?? null, snapshot?.size ?? 0, injectionFingerprint(turn.text));
         }
+      } catch (err) {
+        releasePendingTurn(turn.id, turn.revision, errorMessage(err), this.deps.now());
+        this.registry.refreshPendingTurns(key);
+        return;
       }
       let prepared: PreparedSpokenTranscript | undefined;
       if (turn.spokenWords !== undefined) {
@@ -1278,6 +1292,12 @@ export class PendingTurnManager {
     }
   }
 
+  private operatorCallerIdentity(session: Session, turn: ClaimedPendingTurn): string | null {
+    if (turn.operatorSessionId !== session.id || turn.operatorWords === undefined) return null;
+    if (session.runtime === "sdk" && !session.agentSessionId) return AWAITING_INITIAL_SDK_IDENTITY;
+    return this.registry.operatorReplyIdentity(session.id);
+  }
+
   private async deliverSdk(session: Session, turn: ClaimedPendingTurn, steer: boolean, prepared?: PreparedSpokenTranscript): Promise<void> {
     // Whose words these are, said BEFORE the send, because the prompt hook can report them back
     // while the send is still in flight (see `reserveInjection`). First of all, so one refused
@@ -1312,7 +1332,12 @@ export class PendingTurnManager {
     let spokenRefusal: string | null = null;
     try {
       const send = steer ? this.sdk.send.bind(this.sdk) : this.sdk.sendWhenIdle.bind(this.sdk);
+      let callerIdentity: string | null = null;
       const input: SdkTurn = { text: turn.text };
+      // Spoken handoffs reserve their own native message identity at the guarded write.
+      if (turn.operatorSessionId === session.id && turn.spokenWords === undefined && sdkFor(session.agent)?.clientMessageIds) {
+        input.clientMessageId = turn.id;
+      }
       const accepted = await send(session.id, input, () => {
         const blocker = this.acceptanceBlocker(handoff, steer);
         if (!blocker) {
@@ -1320,6 +1345,7 @@ export class PendingTurnManager {
           generation = current.workCycle?.generation ?? 0;
           spokenRefusal = handoffSpokenTurn(outboxSend, current, turn, generation, this.deps.now(), prepared, input);
           if (spokenRefusal) return spokenRefusal;
+          callerIdentity = this.operatorCallerIdentity(current, turn);
           handoff.acceptanceBoundaryCrossed = true;
           // Registered at the acceptance guard, which runs inside the supervisor's serialized
           // boundary immediately before the driver is handed the turn. Earlier, the row could
@@ -1333,7 +1359,7 @@ export class PendingTurnManager {
           if (!author && !reviewMessage) humanEcho ??= expectHumanEcho(session.id, turn.text, {
             noteKey: turn.noteKey,
             cycle: this.registry.getSession(session.id)?.workCycle,
-            spokenWords: turn.spokenWords,
+            spokenWords: turn.operatorWords ?? turn.spokenWords,
             now: this.deps.now(),
           });
         }
@@ -1381,7 +1407,7 @@ export class PendingTurnManager {
         try {
           // A daemon-written row is nobody's ask, so it never becomes a Goal revision.
           if (!author && !reviewMessage && !echo.captured
-            && this.registry.captureAcceptedPrompt(session.id, turn.spokenWords ?? turn.text, turn.noteKey)
+            && this.registry.captureAcceptedPrompt(session.id, turn.operatorWords ?? turn.spokenWords ?? turn.text, turn.noteKey)
             && humanEcho) {
             markHumanEchoCaptured(humanEcho, { now: this.deps.now() });
           }
@@ -1401,7 +1427,7 @@ export class PendingTurnManager {
         }
         const reservationId = outboxSend.kind === "spoken" ? outboxSend.reservationId : null;
         const publish = () => this.journalDelivered(session.id, turn, generation);
-        const retirement = this.retireDelivered(turn, reservationId, turn.spokenWords !== undefined ? publish : undefined);
+        const retirement = this.retireDelivered(session.id, turn, reservationId, callerIdentity, turn.spokenWords !== undefined ? publish : undefined);
         if (retirement === "stale" && reservationId !== null) return;
         // Accepted into the running turn is not read: the agent takes it at its next step
         // and only then writes it to the transcript the log is drawn from. Keep it on
@@ -1411,6 +1437,7 @@ export class PendingTurnManager {
           this.registry.recordSteeredTurn(turn.noteKey, {
             id: turn.id,
             text: turn.text,
+            operatorWords: turn.operatorWords,
             acceptedAt: this.deps.now(),
           });
           this.watchSteerReceipt(turn.noteKey, receiptFrom);
@@ -1496,9 +1523,9 @@ export class PendingTurnManager {
         boundaryCrossed = true;
         // The write is next: a review message's echo belongs to the cycle as it stands now.
         if (outboxSend.kind === "review") stampReviewDeliveryHandoff(outboxSend.noteKey, outboxSend.id, current.workCycle);
-        if (turn.spokenWords !== undefined) {
+        if (turn.operatorWords !== undefined || turn.spokenWords !== undefined) {
           spokenEcho = expectHumanEcho(session.id, turn.text, {
-            noteKey: turn.noteKey, cycle: current.workCycle, spokenWords: turn.spokenWords, now: this.deps.now(),
+            noteKey: turn.noteKey, cycle: current.workCycle, spokenWords: turn.operatorWords ?? turn.spokenWords, now: this.deps.now(),
           });
         }
         this.pickup.set(turn.noteKey, {
@@ -1506,6 +1533,7 @@ export class PendingTurnManager {
           turn,
           boundaryAt: this.deps.now(),
           generation,
+          callerIdentity: this.operatorCallerIdentity(current, turn),
           spokenReservationId: outboxSend.kind === "spoken" ? outboxSend.reservationId : null,
           injectionSucceeded: false,
           pickupObserved: false,
@@ -1833,7 +1861,7 @@ export class PendingTurnManager {
     });
     this.pickup.delete(turn.noteKey);
     const publish = () => this.journalDelivered(sessionId, turn, candidate.generation);
-    this.retireDelivered(turn, candidate.spokenReservationId, turn.spokenWords !== undefined ? publish : undefined);
+    this.retireDelivered(sessionId, turn, candidate.spokenReservationId, candidate.callerIdentity, turn.spokenWords !== undefined ? publish : undefined);
     if (turn.spokenWords === undefined) publish();
     this.registry.refreshPendingTurns(turn.noteKey);
   }
@@ -1881,16 +1909,16 @@ export class PendingTurnManager {
    * operator, never resending it. Marking that sent settles the prompt row too
    * (`resolveUncertainPendingTurn`).
    */
-  private retireDelivered(turn: PendingTurn, reservationId: string | null, onCommit?: () => void,
-    failures = 0): "committed" | "retrying" | "stale" {
+  private retireDelivered(sessionId: string, turn: PendingTurn, reservationId: string | null, callerIdentity: string | null,
+    onCommit?: () => void, failures = 0): "committed" | "retrying" | "stale" {
     const retryKey = reservationId ?? turn.id;
     let retiredKey: string | null;
     try {
-      retiredKey = this.deps.retireDelivered(turn.id, turn.revision, this.deps.now(), reservationId);
+      retiredKey = this.deps.retireDelivered(turn.id, turn.revision, this.deps.now(), reservationId, sessionId, callerIdentity);
     } catch (error) {
       console.warn(`[pending-turns] could not retire delivered turn ${turn.id}; trying again:`, error);
       if (this.stopped) return "stale";
-      this.retrySettlement(retryKey, failures, () => this.retireDelivered(turn, reservationId, onCommit, failures + 1));
+      this.retrySettlement(retryKey, failures, () => this.retireDelivered(sessionId, turn, reservationId, callerIdentity, onCommit, failures + 1));
       return "retrying";
     }
     if (retiredKey === null) return "stale";
@@ -1922,7 +1950,7 @@ export class PendingTurnManager {
    * reason stated once on `prompt-journal.ts`, and the emit runs listeners that the
    * Registry's own contract already forbids from throwing.
    */
-  private journalDelivered(sessionId: string, turn: PendingTurn, generation: number): void {
+  private journalDelivered(sessionId: string, turn: PendingTurn & { operatorWords?: string }, generation: number): void {
     const now = this.deps.now();
     // No try/catch: `journalScoutPrompt` cannot throw, and the reason is stated once on
     // `prompt-journal.ts` rather than re-argued at each of its callers. A local guard here
@@ -1932,7 +1960,7 @@ export class PendingTurnManager {
     // origin through the injection observer; only the operator's words are journaled as human.
     const author = daemonAuthorOf(turn);
     if (author) recordInjection(sessionId, turn.text, author);
-    else journalScoutPrompt(this.registry, sessionId, turn.spokenWords ?? turn.text, "human", turn.id, now);
+    else journalScoutPrompt(this.registry, sessionId, turn.operatorWords ?? turn.spokenWords ?? turn.text, "human", turn.id, now);
     this.registry.turnDelivered({
       sessionId, turnId: turn.id, deliveredAt: now,
       ...(turn.spokenWords !== undefined && { spoken: { generation } }),

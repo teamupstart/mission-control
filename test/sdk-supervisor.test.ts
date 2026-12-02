@@ -47,7 +47,7 @@ const { reportBucket } = await import("../src/shared/session.ts");
 const { stateDisplay } = await import("../src/web/lib/format.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 
-type Handle = import("../src/server/harness/types.ts").SdkSessionHandle;
+type Handle = import("../src/server/harness/types.ts").LaunchedSdkSession;
 type SdkEvent = import("../src/server/harness/types.ts").SdkEvent;
 type SdkTurn = import("../src/server/harness/types.ts").SdkTurn;
 type LaunchOptions = import("../src/server/harness/types.ts").SdkLaunchOptions;
@@ -140,6 +140,7 @@ function fakeHandle(): FakeHandle {
     }
   };
   const handle = {
+    acceptedPromptFingerprint: null,
     push,
     end,
     sent,

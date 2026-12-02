@@ -3501,6 +3501,7 @@ export class TaskManager {
     manualDispatch?: symbol,
     creationPolicy?: TaskCreationPolicy,
     workUnit?: TaskWorkUnitSource,
+    operatorRequest = false,
   ): Task {
     const creator = taskKindCreator(input.kind);
     const refusal = taskKindBacklogRefusal(input.kind);
@@ -3757,11 +3758,11 @@ export class TaskManager {
     this.registry.upsertTask(task);
     observeTaskCreated(task.id, internal?.schedule !== undefined);
     if (explicitTitle) {
-      if (task.status === "dispatching") void this.dispatcher.dispatch(task.id);
+      if (task.status === "dispatching") void this.dispatcher.dispatch(task.id, operatorRequest ? { operatorRequest } : undefined);
     } else {
       // Registered synchronously, before this returns, so no caller can observe the task
       // without also observing that its title is still in flight.
-      const settled = this.autoTitleThenDispatch(task.id, input.intent, task.status === "backlog")
+      const settled = this.autoTitleThenDispatch(task.id, input.intent, task.status === "backlog", operatorRequest)
         .catch((err) => console.error("[title] titling failed:", err))
         .finally(() => this.titling.delete(task.id));
       this.titling.set(task.id, settled);
@@ -3935,10 +3936,10 @@ export class TaskManager {
    * before the model is asked, so a missing, logged-out or hanging provider costs a rougher
    * name and nothing else.
    */
-  private async autoTitleThenDispatch(id: string, intent: string, backlog: boolean): Promise<void> {
+  private async autoTitleThenDispatch(id: string, intent: string, backlog: boolean, operatorRequest: boolean): Promise<void> {
     // Launch first. A backlog item is not launching at all, so it simply waits for its title.
     if (!backlog && this.registry.getTask(id)?.status === "dispatching") {
-      void this.dispatcher.dispatch(id);
+      void this.dispatcher.dispatch(id, operatorRequest ? { operatorRequest } : undefined);
     }
     const title = await summariseTaskTitle(intent);
     // Re-read rather than closing over the created task: the operator can cancel or remove a

@@ -1,3 +1,4 @@
+import { getVoiceConfig } from "./config.ts";
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { ResidentProfile } from "@shared/residents.ts";
@@ -32,8 +33,14 @@ export function registerSpeakerRoutes(
   speakers: SpeakerStore = speakerStore,
 ): void {
   const gate = requireFeature(VOICE_SPOKEN_REPLIES_FLAG);
-  const summary = (sourceKey: string, voiceId: string): SpeakerSummary =>
-    ({ sourceKey, voiceId, muted: speakers.muted(sourceKey), unavailable: store.speakerUnavailable(voiceId) });
+  const summary = (sourceKey: string, voiceId: string): SpeakerSummary => {
+    const state = store.state();
+    const unavailable = store.speakerUnavailable(voiceId, state);
+    const directAnswerUnavailable = store.speakerUnavailable(voiceId, state, true);
+    return { sourceKey, voiceId, muted: speakers.muted(sourceKey), unavailable,
+      ...(directAnswerUnavailable !== unavailable && { directAnswerUnavailable }),
+      ...(!getVoiceConfig().spokenReplies.directAnswers && { directAnswersOff: true }) };
+  };
   const known = (sourceKey: string): boolean => {
     const [kind, id] = [sourceKey.slice(0, sourceKey.indexOf(":")), sourceKey.slice(sourceKey.indexOf(":") + 1)];
     return kind === "resident" ? registry.listResidentProfiles().some(profile => profile.id === id) : registry.getSession(id) !== undefined;

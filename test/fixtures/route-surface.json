@@ -452,6 +452,7 @@
   "POST /mcp/session-control/read": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/session-control/requests": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/settings": "401 {\"error\":\"unauthorized\",\"hint\":\"Call from a live session registered in Mission Control.\",\"ok\":false}",
+  "POST /mcp/spoken-reply": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice-spoken-replies\"}",
   "POST /mcp/status": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/tasks": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/tasks/:id/dispatch": "401 {\"error\":\"unauthorized\"}",

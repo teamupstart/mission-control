@@ -28,7 +28,7 @@ import type {
   ThinkingLevel,
 } from "@shared/types.ts";
 import type { Registry, SdkSessionRegistration } from "../registry.ts";
-import type { ResidentMcpLaunch, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
+import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
 import { sdkFor } from "../harness/index.ts";
 import {
   missionMcpDescriptor,
@@ -564,7 +564,7 @@ export class SdkSupervisor {
     gitBranch?: string | null;
     gitRoot?: string | null;
     repoRoot?: string | null;
-  }): Promise<Session> {
+  }): Promise<Session & SdkLaunchReceipt> {
     const extraDirs = (input.extraDirs ?? []).map((path) => canonicalWorktreePath(resolve(input.cwd, path)));
     using reservation = reserveWorktreeUse([input.cwd, ...extraDirs]);
     if (!reservation) throw new Error("automatic cleanup currently owns this checkout");
@@ -586,7 +586,7 @@ export class SdkSupervisor {
       releaseOwnership();
       this.startOwnership.delete(ownership);
     };
-    let handle: SdkSessionHandle;
+    let handle: LaunchedSdkSession;
     let namedEnvironment: NamedAgentEnvironment | undefined;
     try {
       const residentStateDir = await residentStateForTask(input.taskId);
@@ -695,7 +695,7 @@ export class SdkSupervisor {
           input.standingInstructions.repoTaskSkills ?? null,
         );
       }
-      return started;
+      return { ...started, acceptedPromptFingerprint: handle.acceptedPromptFingerprint };
     } finally {
       releaseStartOwnership();
     }

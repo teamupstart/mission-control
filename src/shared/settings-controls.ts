@@ -723,11 +723,11 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-spoken-replies",
     label: "Spoken replies",
-    description: "Turn spoken replies on or off, choose a voice, play a sample of an ask, and choose which inbox items sessions and residents announce aloud.",
+    description: "Choose when sessions and residents answer aloud and which inbox items they announce. Turn playback on or off, choose a voice, and hear a sample question.",
     category: "voice",
     anchor: "voice/spoken-replies",
     keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M",
-      "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice"],
+      "direct answers", "answer aloud", "addressed spoken messages", "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice"],
     kind: "jump",
     backup: backupDomains("voice"),
   },

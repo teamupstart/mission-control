@@ -1202,6 +1202,79 @@ test("recall removes only the newest queued row and returns its exact text", () 
   clearPendingTurns(f.key);
 });
 
+test("recall and resend recalculate an edited command and retain only the separate checkbox choice", async t => {
+  const { openDb } = await import("../src/server/db.ts");
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const f = sdkFixture("edit-aloud", async () => "started");
+  t.after(() => f.manager.stop());
+  for (const choice of [undefined, true, false]) {
+    working(f.registry, f.id);
+    const queued = f.manager.submit(f.id, "Answer aloud: fix CI.", true, choice).pendingTurn!;
+    const recalled = f.manager.recall(f.id, queued.id, queued.revision)!;
+    assert.equal(recalled.answerChoice, choice);
+    const edited = f.manager.submit(f.id, "Fix CI.", true, recalled.answerChoice).pendingTurn!;
+    idle(f.registry, f.id);
+    const delivery = () => openDb().prepare("SELECT answer_policy FROM operator_request_deliveries WHERE request_id = ?").get(edited.id);
+    await until(() => !!delivery(), "edited message accepted");
+    assert.equal(delivery()!.answer_policy, choice ? "explicit" : null);
+    assert.equal(openDb().prepare("SELECT 1 FROM operator_request_deliveries WHERE request_id = ?").get(queued.id), undefined);
+  }
+});
+
+for (const bindFirst of [false, true]) {
+  test(`a pre-binding SDK send keeps its receipt through PID restore (binding ${bindFirst ? "before" : "after"} confirmation)`, async t => {
+    const { closeDb, openDb } = await import("../src/server/db.ts");
+    const { stageWrittenReply, scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false }));
+    const registry = new Registry();
+    const id = "sdk:pre-bind-" + bindFirst;
+    const native = "conversation-" + bindFirst;
+    const path = join(home, native + ".jsonl");
+    const registration = { id, agent: "claude" as const, name: native, cwd: home };
+    registry.registerSdkSession(registration);
+    let accept!: (value: "started") => void;
+    const accepted = new Promise<"started">(resolve => { accept = resolve; });
+    const manager = new PendingTurnManager(registry, { ...unexpectedActiveSdkDelivery, sendWhenIdle: async (_id, turn, guard) => {
+      assert.equal(guard?.(), null);
+      writeFileSync(path, JSON.stringify({ uuid: "delivery", type: "user", message: { role: "user", content: turn.text } }) + "\n");
+      return accepted;
+    } }, { idleSettleMs: 0 });
+    manager.start();
+    t.after(() => manager.stop());
+    idle(registry, id);
+    const request = manager.submit(id, "Did CI pass?", true).pendingTurn!;
+    await until(() => listPendingTurns(id)[0]?.state === "sending", "guarded SDK send");
+    const bind = (r: typeof registry, pid: number) => r.applyDriverEvent(id, { kind: "bound", agentSessionId: native, transcriptPath: path, modelId: null, pid });
+    if (bindFirst) bind(registry, 1100);
+    accept("started");
+    await until(() => !!openDb().prepare("SELECT 1 FROM operator_request_deliveries WHERE request_id = ?").get(request.id), "outbox acceptance");
+    if (!bindFirst) bind(registry, 1100);
+    const identity = registry.operatorReplyIdentity(id)!;
+    assert.ok(identity);
+    const live = registry.sessionControlIdentity(id);
+    const input = { requestId: request.id, kind: "information" as const, final: true };
+    const receipt = stageWrittenReply(id, identity, input)?.receipt;
+    assert.ok(receipt, "either binding order authorizes the delivered request");
+    manager.stop();
+    closeDb();
+    const restored = new Registry();
+    restored.registerSdkSession({ ...registration, agentSessionId: native });
+    bind(restored, 2100);
+    assert.notEqual(restored.sessionControlIdentity(id), live, "the restored worker must authenticate again");
+    assert.equal(restored.operatorReplyIdentity(id), identity);
+    const text = "CI passed.\n\n[mission-control:final receipt=" + receipt + "]";
+    appendFileSync(path, JSON.stringify({ uuid: native + "-final", type: "assistant", message: { role: "assistant", content: text, stop_reason: "end_turn" } }) + "\n");
+    const finals: string[] = [];
+    scanWrittenReplies(restored, (_, verified) => finals.push(verified));
+    scanWrittenReplies(restored, (_, verified) => finals.push(verified));
+    assert.deepEqual(finals, [request.id]);
+  });
+}
+
 test("a late SDK binding carries and clears the claimed synthetic-key row", async () => {
   const registry = new Registry();
   const id = "sdk:late-binding";
@@ -3852,3 +3925,150 @@ test("marking an uncertain after-work turn sent settles its prompt row delivered
   assert.equal(db.getTaskSkillPrompt(taskId, "s-uncertain")?.state, "delivered");
   assert.equal(db.getTaskSkillPrompt(taskId, "s-uncertain")?.deliveredAt, 40);
 });
+
+for (const agent of ["claude", "codex", "pi"] as const) {
+  for (const runtime of ["terminal", "sdk"] as const) {
+    test(`attribution probe: ${agent} ${runtime} joins reversed written finals to guarded deliveries`, async t => {
+      const { scanWrittenReplies, stageWrittenReply, operatorRequestDisclosure } = await import("../src/server/voice/direct-answer-records.ts");
+      const { sessionMessages } = await import("../src/server/harness/index.ts");
+      const { parseRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+      const registry = new Registry();
+      const name = `probe-${agent}-${runtime}`;
+      const native = name + "-conversation";
+      const path = join(home, name + ".jsonl");
+      const append = (record: unknown) => appendFileSync(path, JSON.stringify(record) + "\n");
+      const header = agent === "codex" ? { type: "session_meta", payload: { id: native, cwd: home } }
+        : { type: "session", id: native, cwd: home };
+      append(header);
+      const id = runtime + ":" + name;
+      const hook = (event: "Stop" | "UserPromptSubmit") => registry.applyHook({
+        agent, event, sessionId: native, cwd: home, transcriptPath: path, env: { tmuxPane: "%" + name },
+      });
+      if (runtime === "sdk") {
+        registry.registerSdkSession({ id, agent, name, cwd: home, agentSessionId: native });
+        registry.applyDriverEvent(id, { kind: "bound", agentSessionId: native, transcriptPath: path, modelId: null, pid: null });
+        idle(registry, id);
+      } else {
+        registry.applyDiscovery([{ ...discovered(name), agent, cwd: home }]);
+        hook("Stop");
+      }
+      const delivered: string[] = [];
+      const receive = (text: string) => {
+        const request = parseRequestLine(text);
+        assert.ok(request);
+        delivered.push(request.requestId);
+        append(agent === "codex" ? { type: "event_msg", payload: { type: "user_message", message: text } }
+          : agent === "pi" ? { type: "message", id: request.requestId, message: { role: "user", content: text } }
+            : { type: "user", uuid: request.requestId, message: { role: "user", content: text } });
+      };
+      const manager = new PendingTurnManager(registry, {
+        ...unexpectedActiveSdkDelivery,
+        sendWhenIdle: async (_id, turn, guard) => {
+          assert.equal(guard?.(), null);
+          receive(turn.text);
+          return "started";
+        },
+      }, { idleSettleMs: 0, inject: async (_s, text, _opts, guard) => {
+        assert.equal(guard?.(), null);
+        receive(text);
+        return { ok: true, pasted: true, submitVerified: true };
+      } });
+      applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+      t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false }));
+      applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
+      t.after(() => { manager.stop(); applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false }); });
+      manager.start();
+      const identity = registry.operatorReplyIdentity(id);
+      assert.ok(identity);
+      const receipts: string[] = [];
+      if (agent === "codex") append({ type: "event_msg", payload: { type: "task_started", turn_id: "old" } });
+      for (const [i, words] of ["Fix CI", "Did CI pass?"].entries()) {
+        const turn = i === 0 ? manager.submit(id, words, true) : manager.submitSpoken(id, words, name + "-question");
+        assert.ok(turn.pendingTurn);
+        const requestId = turn.pendingTurn.id;
+        await until(() => delivered.includes(requestId), "runtime accepted " + words);
+        if (runtime === "terminal") { hook("UserPromptSubmit"); hook("Stop"); }
+        await until(() => !listPendingTurns(native).some(row => row.id === requestId), "confirmed handoff");
+        const input = { requestId, kind: i ? "information" as const : "work" as const, final: true };
+        const transcript = sessionMessages(registry.getSession(id)!);
+        assert.ok(transcript);
+        scanWrittenReplies(registry, () => assert.fail("no reply has been staged yet"));
+        const user = transcript.read.initial(path).messages.find(m => m.role === "user" && parseRequestLine(m.text)?.requestId === requestId)!;
+        assert.deepEqual(operatorRequestDisclosure(id, user), { requestId });
+        assert.equal(operatorRequestDisclosure(id, { ...user, id: "copied-user-record" }), null);
+        assert.equal(operatorRequestDisclosure(id, { ...user, text: "Quoted from the terminal: " + user.text }), null);
+        assert.equal(stageWrittenReply(id, "another episode", input, transcript), null);
+        const receipt: string | null | undefined = stageWrittenReply(id, identity, input, transcript)?.receipt;
+        assert.ok(receipt);
+        assert.equal(stageWrittenReply(id, identity, input, transcript)?.receipt, receipt);
+        receipts.push(receipt);
+      }
+      const observed: string[] = [];
+      const scan = () => scanWrittenReplies(registry, (_session, request) => observed.push(request));
+      scan();
+      assert.equal(observed.length, 0);
+      for (const i of [1, 0]) {
+        const text = "CI passed.\n\n[mission-control:final receipt=" + receipts[i] + "]";
+        const recordId = name + "-final-" + i;
+        const write = (final: boolean) => append(agent === "claude"
+          ? { uuid: recordId, type: "assistant", message: { role: "assistant", content: text, stop_reason: final ? "end_turn" : "tool_use" } }
+          : agent === "pi" ? { id: recordId, type: "message", message: { role: "assistant", content: text, stopReason: final ? "stop" : "error" } }
+            : { type: "event_msg", payload: { type: "item_completed", item: { id: recordId, type: "AgentMessage",
+              phase: final ? "final_answer" : "commentary", content: [{ text }] } } });
+        write(false);
+        scan();
+        assert.ok(!observed.includes(delivered[i]!));
+        if (agent === "codex" && i === 0) {
+          const event = (type: string, fields: Record<string, string>) => append({
+            type: "event_msg", payload: { type, turn_id: "old", ...fields },
+          });
+          const padded = "  " + text + "\n";
+          if (runtime === "terminal") event("agent_message", { message: padded });
+          else append({ type: "event_msg", payload: { type: "item_completed", turn_id: "old",
+            item: { type: "AgentMessage", id: "unphased-final", content: [{ text: padded }] } } });
+          scan();
+          (await import("../src/server/db.ts")).closeDb();
+          event("task_complete", {});
+          event("task_complete", { last_agent_message: "Unrelated. " + text });
+          event("task_complete", { last_agent_message: text, thread_id: "another-thread" });
+          event("task_complete", { last_agent_message: text, turn_id: "another-turn" });
+          scan();
+          assert.ok(!observed.includes(delivered[i]!), "only matching native prose and completion can bind");
+          event("task_complete", { last_agent_message: padded });
+          scan();
+          assert.equal(observed.at(-1), delivered[i]);
+          const { writtenReplyDisclosure } = await import("../src/server/voice/direct-answer-records.ts");
+          const transcript = sessionMessages(registry.getSession(id)!)!;
+          const prose = transcript.read.initial(transcript.path).messages.filter(message => message.text.trim() === text);
+          assert.deepEqual(prose.map(message => writtenReplyDisclosure(id, message)), [null, receipts[i]]);
+        }
+        write(true);
+        scan();
+        write(true);
+        scan();
+      }
+      assert.deepEqual(observed, delivered.slice().reverse());
+      const interrupted = manager.submit(id, "Answer aloud: fix CI again.", true).pendingTurn!;
+      await until(() => delivered.includes(interrupted.id), "interrupted request accepted");
+      if (runtime === "terminal") { hook("UserPromptSubmit"); hook("Stop"); }
+      await until(() => !listPendingTurns(native).some(row => row.id === interrupted.id), "interrupted handoff");
+      const input = { requestId: interrupted.id, kind: "work" as const, final: true };
+      const receipt = stageWrittenReply(id, identity, input, sessionMessages(registry.getSession(id)!))?.receipt;
+      assert.ok(receipt);
+      scan();
+      append(agent === "codex" ? { type: "event_msg", payload: { type: "turn_aborted", reason: "interrupted", turn_id: "old" } }
+        : agent === "pi" ? { type: "message", id: "aborted", message: { role: "assistant", content: "", stopReason: "aborted" } }
+          : { type: "user", uuid: "interrupt", message: { role: "user", content: "[Request interrupted by user]" } });
+      const text = "Stale answer.\n\n[mission-control:final receipt=" + receipt + "]";
+      append(agent === "codex" ? { type: "event_msg", payload: { type: "item_completed", item: { type: "AgentMessage",
+        id: "later", phase: "final_answer", content: [{ text }] } } }
+        : agent === "pi" ? { type: "message", id: "later", message: { role: "assistant", content: text, stopReason: "stop" } }
+          : { type: "assistant", uuid: "later", message: { role: "assistant", content: text, stop_reason: "end_turn" } });
+      const { closeDb } = await import("../src/server/db.ts");
+      closeDb();
+      scan();
+      assert.equal(stageWrittenReply(id, identity, input), null);
+      assert.equal(observed.includes(interrupted.id), false);
+    });
+  }
+}

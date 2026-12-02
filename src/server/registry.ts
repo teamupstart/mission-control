@@ -291,6 +291,8 @@ import {
   rebindPendingSessionWorkEpisodeWithDependencies,
   replaceSessionWorkEpisode,
   replaceSessionWorkEpisodeWithDependencies,
+  bindInitialSdkOperatorRequests,
+  bindOperatorDispatchIdentity,
   sessionWorkEpisodeFor,
   taskWorkEpisodeForSession,
   taskWorkEpisodeForTask,
@@ -1922,11 +1924,20 @@ export class Registry extends EventEmitter {
 
   /** Shared binding for private click authorization and the resulting transient grant. */
   sessionControlIdentity(id: string): string | null {
+    return this.boundIdentity(id, false);
+  }
+
+  /** A restored SDK process may verify the same native conversation and work episode. */
+  operatorReplyIdentity(id: string): string | null {
+    return this.boundIdentity(id, true);
+  }
+
+  private boundIdentity(id: string, forReply: boolean): string | null {
     const session = this.sessions.get(id);
     if (!session || session.state === "exited" || session.state === "stopping" || this.sessionResetInProgress(id)) return null;
     const episode = this.workEpisodeForSession(id);
     if (!episode || episode.awaitingAgentRebind) return null;
-    return JSON.stringify([session.pid, session.agentSessionId, session.cwd, episode.episodeId, this.taskForSession(id, session.cwd)?.id ?? null]);
+    return JSON.stringify([forReply && session.runtime === "sdk" ? null : session.pid, session.agentSessionId, session.cwd, episode.episodeId, this.taskForSession(id, session.cwd)?.id ?? null]);
   }
 
   /** The ask `SessionControlRequests` is drawing for one session, or null. */
@@ -1969,6 +1980,10 @@ export class Registry extends EventEmitter {
     this.sessions.set(id, next);
     this.emitSession(next);
     return true;
+  }
+
+  sessionIds(): IterableIterator<string> {
+    return this.sessions.keys();
   }
 
   getSession(id: string): Session | undefined {
@@ -3116,7 +3131,7 @@ export class Registry extends EventEmitter {
       }
       const prev = this.sessions.get(d.syntheticId);
       const next = this.mergeDiscovered(prev, d, now, discovered);
-      this.sessions.set(d.syntheticId, next);
+      this.storeSessionBinding(next);
       // Passive reads can observe a whole turn between sweeps: idle stays idle,
       // but its lifecycle timestamp moved. Delivery subscribers need that edge
       // just as they need applyHook's timestamp-only updates.
@@ -3665,7 +3680,7 @@ export class Registry extends EventEmitter {
     // steering evidence exists ONLY as a review row.
     this.seedRetroFromReviews(s.id);
     this.resolveInspectionSummaries(s);
-    this.sessions.set(s.id, s);
+    this.storeSessionBinding(s);
     this.emitSession(s);
     // A newly live key is the mirror of `remove`'s reason for doing this: a queue looks
     // orphaned exactly while no live session holds its key, so registering one can
@@ -3971,7 +3986,7 @@ export class Registry extends EventEmitter {
     next.steerReceipts = this.steerReceiptsFor(next);
     next.orphanedQueue = this.orphanedQueueFor(next);
     this.resolveInspectionSummaries(next);
-    this.sessions.set(next.id, next);
+    this.storeSessionBinding(next, evt.cleared);
     logEvent(next.id, now, "SdkBound", { agentSessionId });
     this.emitSession(next);
   }
@@ -4327,7 +4342,7 @@ export class Registry extends EventEmitter {
       // produced the PR, rather than up to a poll tick later.
       this.resolveInspectionSummaries(next);
       this.rememberAgentSession(next, target.agentSessionId);
-      this.sessions.set(next.id, next);
+      this.storeSessionBinding(next);
       logEvent(next.id, ts, evt.event, fromSubagent ? { activity, state, agentId: evt.agentId } : { activity, state });
       // A prompt hook names the turn it starts: a waiting session's wait reads it during the emit
       // (whose turn is starting) and after it (a turn whose prompt arrives late).
@@ -4521,7 +4536,7 @@ export class Registry extends EventEmitter {
     next.orphanedQueue = this.orphanedQueueFor(next);
     this.rememberAgentSession(next, s.agentSessionId);
     this.ensureWorkEpisode(next);
-    this.sessions.set(sessionId, next);
+    this.storeSessionBinding(next);
     this.emitSession(next);
     return next;
   }
@@ -6959,8 +6974,19 @@ export class Registry extends EventEmitter {
       next.workCycle = workCycleForBoundSession(next.id, noteKeyFor(next)) ?? undefined;
     }
     this.rememberAgentSession(next, s.agentSessionId);
-    this.sessions.set(next.id, next);
+    this.storeSessionBinding(next);
     this.emitSession(next);
+  }
+
+  /** Resolve deliveries accepted before this session published its first native conversation. */
+  private storeSessionBinding(next: Session, cleared = false): void {
+    const previous = this.sessions.get(next.id);
+    this.sessions.set(next.id, next);
+    if (cleared || previous?.agentSessionId || !next.agentSessionId) return;
+    const identity = this.operatorReplyIdentity(next.id);
+    if (!identity) return;
+    if (next.runtime === "sdk") bindInitialSdkOperatorRequests(next.id, identity);
+    if (next.task) bindOperatorDispatchIdentity(next.task.id, next.id, identity);
   }
 
   /**
@@ -7065,7 +7091,7 @@ export class Registry extends EventEmitter {
       next.workCycle = workCycleForBoundSession(next.id, key) ?? undefined;
     }
     this.rememberAgentSession(next, s.agentSessionId);
-    this.sessions.set(s.id, next);
+    this.storeSessionBinding(next);
     if (!sessionEqual(s, next)) this.emitSession(next);
   }
 

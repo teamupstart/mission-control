@@ -34,7 +34,7 @@ const {
 } = await import("../src/shared/hibernation.ts");
 const { mkSession, mkTask } = await import("./helpers/session-fixture.ts");
 
-type Handle = import("../src/server/harness/types.ts").SdkSessionHandle;
+type Handle = import("../src/server/harness/types.ts").LaunchedSdkSession;
 type SdkEvent = import("../src/server/harness/types.ts").SdkEvent;
 type SdkTurn = import("../src/server/harness/types.ts").SdkTurn;
 type LaunchOptions = import("../src/server/harness/types.ts").SdkLaunchOptions;
@@ -68,6 +68,7 @@ function fakeHandle(): FakeHandle {
     queued.push(e);
   };
   const handle: FakeHandle = {
+    acceptedPromptFingerprint: null,
     push,
     sent,
     stopped: false,

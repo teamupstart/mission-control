@@ -1,3 +1,4 @@
+import { finalReceiptLine, SpokenReplyInputSchema, SpokenReplyOutcomeSchema } from "@shared/voice-direct-answers.ts";
 import { resolve } from "node:path";
 import {
   SettingsRequestSchema, SettingsToolInputSchema, isBoundedSettingsValue, settingsFailure, type SettingsResult,
@@ -1275,6 +1276,40 @@ async function readPostReportGuidance(): Promise<string> {
   }
 }
 const POST_REPORT_GUIDANCE = await readPostReportGuidance();
+
+server.registerTool(
+  "spoken_reply",
+  {
+    title: "Identify the final reply to a delivered operator message",
+    description: "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one.",
+    inputSchema: SpokenReplyInputSchema.shape,
+  },
+  async (input, call) => {
+    const deadline = AbortSignal.timeout(16_000);
+    const signal = AbortSignal.any([call.signal, deadline]);
+    let res = await http("/mcp/spoken-reply", "POST", input, true, signal);
+    for (let wait = 100; res.status === 425; wait = Math.min(wait * 2, 1000)) {
+      await res.body?.cancel();
+      await delay(wait, undefined, { signal });
+      res = await http("/mcp/spoken-reply", "POST", input, true, signal);
+    }
+    const body = await res.json();
+    if (!res.ok) return textResult(body?.error ?? "Request unavailable.", true);
+    const decision = SpokenReplyOutcomeSchema.safeParse(body);
+    if (!decision.success) return textResult("Unrecognized spoken reply instruction.", true);
+    switch (decision.data.instruction) {
+      case "ordinary": return textResult("Write your full final answer as usual.");
+      case "exact-prose": {
+        const renewal = { requestId: input.requestId, kind: input.kind, final: true, afterAdditionalInput: true };
+        return textResult("Write your full final answer as usual, using the exact prose you proposed. " +
+          "If another input arrives before you write this final, first call spoken_reply for the original request with " +
+          JSON.stringify(renewal) + " and follow its returned instruction.");
+      }
+      case "append-receipt":
+        return textResult(`After the complete written answer, add a blank line and this final line: ${finalReceiptLine(decision.data.receipt)}`);
+    }
+  },
+);
 
 // An agent's report for the operator to read. Non-blocking, like
 // `respond_to_file_comments`: the daemon stores it and the receipt is the whole result, so the

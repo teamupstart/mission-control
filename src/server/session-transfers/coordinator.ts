@@ -5,7 +5,7 @@ import { taskKindTerminalHandoffRefusal } from "@shared/task.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import { terminalResourceIds } from "@shared/pane.ts";
 import { sessionTransferUnresolved, SESSION_TRANSFER_STATES } from "@shared/session-transfer.ts";
-import { getTask, inTransaction, openDb, upsertTask, sessionWorkEpisodeFor, taskWorkEpisodeForTask } from "../db.ts";
+import { getTask, inTransaction, openDb, rebindQueuedOperatorTurns, upsertTask, sessionWorkEpisodeFor, taskWorkEpisodeForTask } from "../db.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { noteKeyFor, type Registry } from "../registry.ts";
 import type { SdkSupervisor } from "../sdk/supervisor.ts";
@@ -424,6 +424,7 @@ export class SessionTransferCoordinator {
             if (latest.taskId) persisted = this.registry.persistRuntimeTransferTask(getTask(latest.taskId)!, live, home);
             this.store.transferRuntimeBindings(latest.noteKey, latest.sourceSessionId, live.id, latest.facts.bindings);
             requests = this.options.reviews?.persistRuntimeTransfer?.(latest.sourceSessionId, live.id) ?? [];
+            rebindQueuedOperatorTurns(latest.noteKey, latest.sourceSessionId, live.id);
             speakerStore.adoptSession(latest.sourceSessionId, live.id);
             return updateSessionTransfer(latest, { state: "adopted", successorSessionId: live.id,
               reason: "Conversation, task and pinned workflows continued in terminal",

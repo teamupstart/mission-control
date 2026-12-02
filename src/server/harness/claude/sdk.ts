@@ -1,3 +1,4 @@
+import { injectionFingerprint } from "../../injections.ts";
 import { cumulativeUsageBaseline, cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 export { cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 import { resolveTranscriptPath } from "./transcript.ts";
@@ -21,6 +22,7 @@ import type {
   SdkEvent,
   ResidentMcpEntry,
   SdkLaunchOptions,
+  LaunchedSdkSession,
   SdkSessionHandle,
   SdkSpec,
   SdkTurn,
@@ -350,6 +352,7 @@ class TurnStream {
  * request map, the turn stream and the query object all have to outlive `launch()`.
  */
 class ClaudeSdkSession implements SdkSessionHandle {
+  acceptedPromptFingerprint: string | null = null;
   private readonly pending = new Map<string, Pending>();
   private readonly out = new EventStream();
   private turns = new TurnStream();
@@ -891,6 +894,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
       message: { role: "user", content: prompt },
       parent_tool_use_id: null,
     });
+    this.acceptedPromptFingerprint = injectionFingerprint(prompt);
     this.turnActive = true;
     this.out.emit({ kind: "state", state: "working", activity: null });
   }
@@ -1742,7 +1746,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
   return {
     clientMessageIds: true,
     answersRequests: CLAUDE_ANSWERS_REQUESTS,
-    async launch(opts: SdkLaunchOptions): Promise<SdkSessionHandle> {
+    async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // Every decision a Claude SDK session asks goes through `request_input` - with its
       // context and per-option tradeoffs - never the built-in `AskUserQuestion`. That needs
       // the Mission Control MCP server on this very launch, so a launch without it is

@@ -1,0 +1,15 @@
+{
+  "name": "mission-controller",
+  "version": "0.1.0",
+  "description": "Mission Control wherever your terminal is",
+  "author": { "name": "mission-control" },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "banner": {
+      "type": "boolean",
+      "title": "Banner",
+      "description": "Show running, needs-you and backlog counts above the prompt. /mission-control-banner overrides this.",
+      "default": true
+    }
+  }
+}

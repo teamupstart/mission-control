@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { HomeDispatchInbox, HomeSessionRegistrationAnswer } from "../src/shared/home-dispatch.ts";
+import type { DaemonResult } from "../src/mod/client.ts";
+import { createPoller, type PollerDeps } from "../src/modv2/hooks/poller.ts";
+import type { MissionStatus } from "../src/modv2/hooks/status.ts";
+
+type Counts = HomeDispatchInbox["counts"];
+
+/** One question waiting, one stuck workflow run, two disabled backlog tasks: the operator's live fleet. */
+const COUNTS: Counts = { waiting: 1, blocked: 1, ready: 14, running: 2, queued: 0, shelved: 2, failed: 12 };
+const DAEMON = "http://127.0.0.1:7317";
+
+const NO_STATES: Counts = { waiting: 0, blocked: 0, ready: 0, running: 0, queued: 0, shelved: 0, failed: 0 };
+/** The same fleet by kind: a running and a stuck ship task, two disabled scout tasks, and a waiting resident. */
+const KIND_COUNTS: NonNullable<HomeDispatchInbox["kindCounts"]> = {
+  ship: { ...NO_STATES, running: 1, blocked: 1, ready: 10, failed: 10 },
+  scout: { ...NO_STATES, shelved: 2, failed: 1 },
+  plan: { ...NO_STATES, failed: 1 },
+  bugfix: { ...NO_STATES, ready: 2 },
+  document: NO_STATES,
+  resident: { ...NO_STATES, running: 1, waiting: 1, ready: 2 },
+  pipeline: NO_STATES,
+  chat: NO_STATES,
+};
+
+const registration = (): DaemonResult<HomeSessionRegistrationAnswer> => ({
+  kind: "ok",
+  value: {
+    sessionId: "s1",
+    repoRoot: null,
+    created: true,
+    offerLauncher: false,
+    counts: { running: 0, waiting: 0 },
+    // The answer's global block has no `shelved` count, so the poller must not draw from it.
+    global: { running: 2, waiting: 1, blocked: 1, queued: 0, ready: 14, slots: { used: 4, ceiling: 20 } },
+    daemonVersion: "0.0.0",
+    minModApi: 1,
+    dashboardUrl: DAEMON,
+  },
+});
+
+const inbox = (counts: Counts = COUNTS): DaemonResult<HomeDispatchInbox> => ({
+  kind: "ok",
+  value: { items: [], needsYou: [], counts, kindCounts: KIND_COUNTS, slots: { used: 4, ceiling: 20 }, dashboardOnly: 0, foreman: { enabled: true, running: true } },
+});
+
+/** A poller over scripted daemon answers and a hand-turned clock. */
+function harness(script: { register: Array<DaemonResult<HomeSessionRegistrationAnswer>>; inbox: Array<DaemonResult<HomeDispatchInbox>> }) {
+  const published: MissionStatus[] = [];
+  const timers: Array<{ ms: number; fn: () => void; cancelled: boolean }> = [];
+  const calls = { register: 0, inbox: 0 };
+  const deps: PollerDeps = {
+    daemonUrl: DAEMON,
+    register: async () => {
+      calls.register += 1;
+      return script.register.shift() ?? { kind: "down" };
+    },
+    inbox: async () => {
+      calls.inbox += 1;
+      return script.inbox.shift() ?? { kind: "down" };
+    },
+    publish: (status) => {
+      published.push(status);
+    },
+    after: (ms, fn) => {
+      const timer = { ms, fn, cancelled: false };
+      timers.push(timer);
+      return { cancel: () => (timer.cancelled = true) };
+    },
+    now: async () => 0,
+    log: () => undefined,
+    delayFor: ({ health, consecutiveFailures }) => (health === "unreachable" ? 1000 * consecutiveFailures : 5000),
+  };
+  const pending = () => timers.filter((t) => !t.cancelled);
+  /** Fires the one live timer, as the clock would. */
+  const fire = () => {
+    const live = pending();
+    assert.equal(live.length, 1, "exactly one timer is ever scheduled");
+    live[0]!.cancelled = true;
+    live[0]!.fn();
+  };
+  return { poller: createPoller(deps), published, calls, pending, fire };
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("the first fetch registers the session and reads the inbox in the same tick", async () => {
+  const h = harness({ register: [registration()], inbox: [inbox()] });
+  h.poller.setEnabled(true);
+  await settle();
+  assert.equal(h.calls.register, 1);
+  assert.equal(h.calls.inbox, 1);
+  assert.equal(h.pending().length, 1);
+});
+
+test("needs you counts only waiting tasks, backlog counts shelved ones, and the kinds and Foreman come with the inbox", async () => {
+  const h = harness({ register: [registration()], inbox: [inbox()] });
+  h.poller.setEnabled(true);
+  await settle();
+  assert.deepEqual(h.published, [{
+    health: "healthy",
+    degradedBy: null,
+    counts: { running: 2, needsYou: 1, backlog: 2 },
+    kinds: { ship: 2, scout: 2, plan: 0, bugfix: 0, document: 0, resident: 2, pipeline: 0 },
+    foreman: "running",
+    daemonUrl: DAEMON,
+  }]);
+});
+
+test("later fetches read only the inbox, and an unchanged answer does not redraw", async () => {
+  const h = harness({ register: [registration()], inbox: [inbox(), inbox(), inbox({ ...COUNTS, queued: 1 })] });
+  h.poller.setEnabled(true);
+  await settle();
+  h.fire();
+  await settle();
+  assert.equal(h.published.length, 1, "same counts, no publish");
+  h.fire();
+  await settle();
+  assert.equal(h.published.length, 2);
+  assert.equal(h.published[1]!.counts?.backlog, 3);
+  assert.equal(h.calls.register, 1);
+});
+
+test("a daemon that stops answering shows no counts, backs off, and the session registers again when it returns", async () => {
+  const h = harness({ register: [registration(), registration()], inbox: [inbox(), { kind: "down" }, inbox()] });
+  h.poller.setEnabled(true);
+  await settle();
+  h.fire();
+  await settle();
+  assert.deepEqual(h.published.at(-1), { health: "unreachable", degradedBy: null, counts: null, kinds: null, foreman: null, daemonUrl: DAEMON });
+  assert.equal(h.pending()[0]!.ms, 1000);
+  h.fire(); // registers again, and the daemon answers
+  await settle();
+  assert.equal(h.calls.register, 2);
+  assert.equal(h.published.at(-1)!.health, "healthy");
+});
+
+test("a refused token and an error reply are degraded, and a flag that is off is told apart from both", async () => {
+  const h = harness({ register: [{ kind: "unauthorized" }, { kind: "error", status: 500 }, { kind: "off" }], inbox: [] });
+  h.poller.setEnabled(true);
+  await settle();
+  assert.deepEqual([h.published.at(-1)!.health, h.published.at(-1)!.degradedBy], ["degraded", "token"]);
+  h.fire();
+  await settle();
+  assert.deepEqual([h.published.at(-1)!.health, h.published.at(-1)!.degradedBy], ["degraded", "error"]);
+  h.fire();
+  await settle();
+  assert.equal(h.published.at(-1)!.health, "off");
+  assert.equal(h.calls.inbox, 0, "no inbox read without a registration");
+});
+
+test("a refresh during a fetch runs once more when it settles, and never starts a second loop", async () => {
+  const held: Array<(r: DaemonResult<HomeDispatchInbox>) => void> = [];
+  const poller = createPoller({
+    daemonUrl: DAEMON,
+    register: async () => registration(),
+    inbox: () => new Promise((resolve) => held.push(resolve)),
+    publish: () => undefined,
+    after: () => ({ cancel: () => undefined }),
+    now: async () => 0,
+    log: () => undefined,
+    delayFor: () => 5000,
+  });
+  poller.setEnabled(true);
+  await settle(); // registered, first inbox read in flight
+  poller.refresh();
+  poller.refresh();
+  assert.equal(held.length, 1, "refreshes during a fetch wait for it");
+  held[0]!(inbox());
+  await settle();
+  assert.equal(held.length, 2, "and then run exactly once");
+});
+
+test("hiding every component stops the timer, and showing one fetches at once", async () => {
+  const h = harness({ register: [registration()], inbox: [inbox(), inbox()] });
+  h.poller.setEnabled(true);
+  await settle();
+  h.poller.setEnabled(false);
+  assert.equal(h.pending().length, 0);
+  h.poller.setEnabled(true);
+  await settle();
+  assert.equal(h.calls.inbox, 2);
+});
+
+test("a stopped poller neither fetches nor schedules", async () => {
+  const h = harness({ register: [registration()], inbox: [] });
+  h.poller.stop();
+  h.poller.setEnabled(true);
+  h.poller.refresh();
+  await settle();
+  assert.equal(h.calls.register, 0);
+  assert.equal(h.pending().length, 0);
+});

@@ -1,0 +1,115 @@
+import type { HomeDispatchForeman, HomeDispatchInbox, InboxState } from "@shared/home-dispatch.ts";
+import type { TaskKind } from "@shared/types.ts";
+
+/**
+ * What the mod knows about the daemon right now, in the words the banner shows. Every component
+ * reads this one value, so the banner and the panel can never disagree about Mission Control.
+ *
+ * - `connecting`: no answer yet this session.
+ * - `healthy`: the daemon answered and the counts are current.
+ * - `degraded`: the daemon answered but cannot serve the mod (see `degradedBy`).
+ * - `unreachable`: nothing answered at the daemon's address.
+ * - `off`: the headless-mode preview flag is off, so the mod shows nothing.
+ */
+export type DaemonHealth = "connecting" | "healthy" | "degraded" | "unreachable" | "off";
+
+/** Why a daemon that answered is `degraded`: it refused the token, or its reply was an error or unreadable. */
+export type DegradedBy = "token" | "error";
+
+/**
+ * Foreman, the daemon's autopilot worker: `running` (a worker leads it), `stopped` (switched on but
+ * nothing leads it, the case worth seeing) or `off`.
+ */
+export type ForemanState = "running" | "stopped" | "off";
+
+/** The three numbers the banner shows, worded the way an operator thinks about them. */
+export interface MissionCounts {
+  /** Tasks whose agent is working. */
+  running: number;
+  /**
+   * Tasks waiting on the person's answer (`waiting`): the dashboard's Needs you count. A stuck
+   * workflow run (`blocked`) is not counted here, though the daemon's own `needsYou` list includes it.
+   */
+  needsYou: number;
+  /**
+   * Every backlog task, whether autopilot will dispatch it (`queued`) or it is disabled (`shelved`).
+   * `shelved` also holds a hibernated task, which this count cannot yet tell apart.
+   */
+  backlog: number;
+}
+
+/** The task kinds the banner counts, in the order it draws them. Chat is a conversation, not work on the go, so it is not counted. */
+export const COUNTED_KINDS = ["ship", "scout", "plan", "bugfix", "document", "resident", "pipeline"] as const satisfies readonly TaskKind[];
+export type CountedKind = (typeof COUNTED_KINDS)[number];
+
+/** Open tasks of each counted kind. */
+export type KindCounts = Record<CountedKind, number>;
+
+/**
+ * The states of a task that is not finished: an agent is on it, it waits on the person or a stuck
+ * run, or it sits in the backlog. `ready` and `failed` tasks are done, for now, and are not counted.
+ */
+const OPEN_STATES: readonly InboxState[] = ["running", "waiting", "blocked", "queued", "shelved"];
+
+export interface MissionStatus {
+  health: DaemonHealth;
+  /** Set only while `degraded`. */
+  degradedBy: DegradedBy | null;
+  /** Present only while `healthy`, so no component can draw a stale count. */
+  counts: MissionCounts | null;
+  /** Open tasks by kind, present only while `healthy`, and null from a daemon too old to say. */
+  kinds: KindCounts | null;
+  /** Present only while `healthy`, and null from a daemon too old to say. */
+  foreman: ForemanState | null;
+  /** Where the mod reaches the daemon (`http://127.0.0.1:<port>`), known from the environment before any request. */
+  daemonUrl: string;
+}
+
+export function initialStatus(daemonUrl: string): MissionStatus {
+  return { health: "connecting", degradedBy: null, counts: null, kinds: null, foreman: null, daemonUrl };
+}
+
+/** What is drawn before `session.start` has said where the daemon is. */
+export const INITIAL_STATUS: MissionStatus = initialStatus("");
+
+/**
+ * Maps the inbox's per-state counts onto the banner's three groups. The counts cover every task,
+ * whoever started it (`buildInbox` counts before it filters the items), and, unlike the inbox's
+ * `global` block and the registration answer's, they include `shelved`.
+ */
+export function countsFromInbox(counts: HomeDispatchInbox["counts"]): MissionCounts {
+  return {
+    running: counts.running,
+    needsYou: counts.waiting,
+    backlog: counts.queued + counts.shelved,
+  };
+}
+
+/** Open tasks of each counted kind, from the inbox's per-kind counts, or null from a daemon that does not send them. */
+export function kindsFromInbox(kindCounts: HomeDispatchInbox["kindCounts"]): KindCounts | null {
+  if (!kindCounts) return null;
+  const open = (kind: CountedKind) => OPEN_STATES.reduce((n, state) => n + kindCounts[kind][state], 0);
+  return Object.fromEntries(COUNTED_KINDS.map((kind) => [kind, open(kind)])) as KindCounts;
+}
+
+export function foremanStateOf(foreman: HomeDispatchForeman | undefined): ForemanState | null {
+  if (!foreman) return null;
+  if (foreman.running) return "running";
+  return foreman.enabled ? "stopped" : "off";
+}
+
+const sameCounts = (a: MissionCounts | null, b: MissionCounts | null): boolean =>
+  a === null || b === null ? a === b : a.running === b.running && a.needsYou === b.needsYou && a.backlog === b.backlog;
+
+const sameKinds = (a: KindCounts | null, b: KindCounts | null): boolean =>
+  a === null || b === null ? a === b : COUNTED_KINDS.every((k) => a[k] === b[k]);
+
+/** Whether two statuses would draw the same, so the poller writes `$.state` only on a real change. */
+export function sameStatus(a: MissionStatus, b: MissionStatus): boolean {
+  return a.health === b.health
+    && a.degradedBy === b.degradedBy
+    && a.foreman === b.foreman
+    && a.daemonUrl === b.daemonUrl
+    && sameCounts(a.counts, b.counts)
+    && sameKinds(a.kinds, b.kinds);
+}

@@ -1,0 +1,152 @@
+import type { HomeDispatchInbox, HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
+import type { DaemonResult } from "../../mod/client.ts";
+import { nextPollDelay, type PollContext } from "./poll-policy.ts";
+import { countsFromInbox, foremanStateOf, initialStatus, kindsFromInbox, sameStatus, type DegradedBy, type MissionStatus } from "./status.ts";
+
+/**
+ * Everything the poller does to the outside world, injected, so a test drives it with fakes and a
+ * fake clock. `register.ts` wires these to `$`.
+ */
+export interface PollerDeps {
+  /** The daemon's address, which every status names, even before the first answer. */
+  daemonUrl: string;
+  /** `POST /dispatch/sessions`. The daemon answers `/dispatch/inbox` only for a registered session. */
+  register: () => Promise<DaemonResult<HomeSessionRegistrationAnswer>>;
+  /** `GET /dispatch/inbox` for the registered session. */
+  inbox: () => Promise<DaemonResult<HomeDispatchInbox>>;
+  /** Called only when the status would draw differently from the last one published. */
+  publish: (status: MissionStatus) => void | Promise<void>;
+  after: (ms: number, fn: () => void) => { cancel: () => void };
+  now: () => Promise<number>;
+  log: (line: string) => void;
+  /** The schedule; `nextPollDelay` unless a test pins one. */
+  delayFor?: (ctx: PollContext) => number;
+}
+
+export interface Poller {
+  /** Fetch now: session start, the end of a turn, a component shown again. Joins a fetch in flight. */
+  refresh: () => void;
+  /** The person did something (a prompt, a finished turn), so the session counts as active. */
+  noteActivity: (at: number) => void;
+  /** Polls only while some component is visible; hiding every component stops the timer. */
+  setEnabled: (enabled: boolean) => void;
+  stop: () => void;
+}
+
+/**
+ * One fetch at a time, then one timer for the next. A `refresh` during a fetch is not dropped: it
+ * runs as soon as the fetch settles, so a turn that ends mid-poll still gets fresh counts.
+ */
+export function createPoller(deps: PollerDeps): Poller {
+  const delayFor = deps.delayFor ?? nextPollDelay;
+  let status: MissionStatus = initialStatus(deps.daemonUrl);
+  let registered = false;
+  let failures = 0;
+  let lastActivityAt = Number.NEGATIVE_INFINITY;
+  let enabled = false;
+  let stopped = false;
+  let inFlight = false;
+  let again = false;
+  let timer: { cancel: () => void } | null = null;
+
+  const cancelTimer = (): void => {
+    timer?.cancel();
+    timer = null;
+  };
+
+  const settle = (health: Exclude<MissionStatus["health"], "healthy" | "connecting">, degradedBy: DegradedBy | null = null): MissionStatus => {
+    // Any answer other than ok may mean the daemon restarted and forgot this session.
+    registered = false;
+    if (health === "unreachable") failures += 1;
+    return { ...status, health, degradedBy, counts: null, kinds: null, foreman: null };
+  };
+
+  const fromFailure = (result: Exclude<DaemonResult<unknown>, { kind: "ok" }>): MissionStatus => {
+    switch (result.kind) {
+      case "down":
+        return settle("unreachable");
+      case "error":
+        // It answered, so it is up: degraded, not unreachable.
+        deps.log(`mission-controller: the daemon answered ${result.status}${result.message ? `: ${result.message}` : ""}`);
+        return settle("degraded", "error");
+      case "unauthorized":
+        return settle("degraded", "token");
+      case "off":
+        return settle("off");
+    }
+  };
+
+  const live = (inbox: HomeDispatchInbox): MissionStatus => {
+    failures = 0;
+    return {
+      health: "healthy",
+      degradedBy: null,
+      counts: countsFromInbox(inbox.counts),
+      kinds: kindsFromInbox(inbox.kindCounts),
+      foreman: foremanStateOf(inbox.foreman),
+      daemonUrl: deps.daemonUrl,
+    };
+  };
+
+  async function fetchStatus(): Promise<MissionStatus> {
+    if (!registered) {
+      const answer = await deps.register();
+      if (answer.kind !== "ok") return fromFailure(answer);
+      registered = true;
+      // Not the answer's `global` block: it has no `shelved` count, so the inbox is read in the same tick.
+    }
+    const reply = await deps.inbox();
+    return reply.kind === "ok" ? live(reply.value) : fromFailure(reply);
+  }
+
+  async function schedule(): Promise<void> {
+    const now = await deps.now();
+    if (stopped || !enabled || inFlight) return;
+    const delay = delayFor({ health: status.health, consecutiveFailures: failures, msSinceActivity: now - lastActivityAt });
+    cancelTimer();
+    timer = deps.after(delay, () => void tick());
+  }
+
+  async function tick(): Promise<void> {
+    if (stopped || !enabled) return;
+    if (inFlight) {
+      again = true;
+      return;
+    }
+    cancelTimer();
+    inFlight = true;
+    try {
+      const next = await fetchStatus();
+      if (!stopped && !sameStatus(status, next)) {
+        status = next;
+        await deps.publish(next);
+      }
+    } catch (error) {
+      deps.log(`mission-controller: a poll failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      inFlight = false;
+    }
+    if (again) {
+      again = false;
+      return tick();
+    }
+    return schedule();
+  }
+
+  return {
+    refresh: () => void tick(),
+    noteActivity: (at) => {
+      lastActivityAt = Math.max(lastActivityAt, at);
+    },
+    setEnabled: (value) => {
+      if (enabled === value) return;
+      enabled = value;
+      if (value) void tick();
+      else cancelTimer();
+    },
+    stop: () => {
+      stopped = true;
+      cancelTimer();
+    },
+  };
+}

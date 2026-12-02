@@ -1,0 +1,181 @@
+import { atom, read, update } from "claude-code";
+import type { EngineInterface, On, PluginOptions } from "claude-code";
+import { fetchInbox, registerSession } from "../../mod/client.ts";
+import { MOD_VERSION } from "../../mod/constants.ts";
+import { bannerModel, bannerTree } from "./banner.ts";
+import { createDaemonFetcher } from "./daemon.ts";
+import { createPoller, type Poller } from "./poller.ts";
+import { INITIAL_STATUS } from "./status.ts";
+import {
+  ALL_COMMAND,
+  COMPONENTS,
+  COMPONENT_NAMES,
+  OVERRIDES_STORE_KEY,
+  anyVisible,
+  defaultsFromOptions,
+  overridesForAll,
+  parseAllCommand,
+  parseOverrides,
+  resolveVisibility,
+  type Component,
+  type Visibility,
+  type VisibilityOverrides,
+} from "./visibility.ts";
+
+/**
+ * Wiring only: engine events in, the poller and the components out. What to fetch lives in
+ * `poller.ts`, what to draw in `banner.ts`, what is shown in `visibility.ts`.
+ *
+ * Everything that is handed `$` is a function declared at the top of the module: the engine follows
+ * `$` through the source statically and refuses a closure it cannot see into.
+ */
+
+// Bump a `shape` tag when that value's shape changes, so a hot reload never reads an old shape.
+const statusAtom = atom({ plugin: "mission-controller", key: "status" } as const, INITIAL_STATUS, { shape: "status-5" });
+/** `null` until `session.start` has read the person's overrides, so nothing is drawn before then. */
+const visibilityAtom = atom({ plugin: "mission-controller", key: "visibility" } as const, null, { shape: "visibility-2" });
+
+/** The session's own wiring. Module variables start over on a hot reload, and `session.start` runs again. */
+let defaults: Visibility = defaultsFromOptions({});
+let poller: Poller | null = null;
+let promptSeen = false;
+
+async function readOverrides($: EngineInterface): Promise<VisibilityOverrides> {
+  return parseOverrides(await $.store.get(OVERRIDES_STORE_KEY).catch(() => undefined));
+}
+
+/** Shows `overrides` in this session, after storing them for every later one when `persist`. */
+async function applyOverrides($: EngineInterface, overrides: VisibilityOverrides, persist: boolean): Promise<Visibility> {
+  if (persist) {
+    if (Object.keys(overrides).length === 0) await $.store.delete(OVERRIDES_STORE_KEY);
+    else await $.store.set(OVERRIDES_STORE_KEY, overrides);
+  }
+  const visibility = resolveVisibility(defaults, overrides);
+  await update($, visibilityAtom, () => visibility);
+  poller?.setEnabled(anyVisible(visibility));
+  return visibility;
+}
+
+async function currentVisibility($: EngineInterface): Promise<Visibility> {
+  return (await read($, visibilityAtom)) ?? resolveVisibility(defaults, await readOverrides($));
+}
+
+async function startPolling($: EngineInterface, cwd: string, interactive: boolean): Promise<void> {
+  const fetcher = await createDaemonFetcher($);
+  const [sessionId, turns, entrypoint, now] = await Promise.all([
+    $.session.id(),
+    // A start with earlier turns is a resume or a reload; an unreadable count fails safe the same way.
+    $.session.turns().catch(() => Number.POSITIVE_INFINITY),
+    $.env.get("CLAUDE_CODE_ENTRYPOINT"),
+    $.clock.now(),
+  ]);
+  promptSeen = turns > 0;
+  poller = createPoller({
+    daemonUrl: fetcher.baseUrl,
+    register: () => registerSession(fetcher, {
+      sessionId,
+      harness: "claude",
+      cwd,
+      clientVersion: MOD_VERSION,
+      source: turns > 0 ? "resume" : "startup",
+      entrypoint: entrypoint ?? null,
+      interactive,
+      beforeFirstPrompt: !promptSeen,
+      // modv2 has no launcher, so the daemon must never offer one on its behalf.
+      launcherDisabled: true,
+    }),
+    inbox: () => fetchInbox(fetcher, { repoRoot: null, sessionId }),
+    publish: async (status) => {
+      await update($, statusAtom, () => status);
+    },
+    after: (ms, fn) => $.clock.after(ms, fn),
+    now: () => $.clock.now(),
+    log: (line) => $.ui.log(line, { to: "debug" }),
+  });
+  poller.noteActivity(now);
+}
+
+/**
+ * A command's answer once its write settles. The store rejects a write it cannot lock in time, and
+ * the person is told so instead of the command failing silently.
+ */
+async function saved(write: Promise<unknown>, text: string): Promise<{ text: string; exitCode?: number }> {
+  try {
+    await write;
+    return { text };
+  } catch (error) {
+    return { text: `Mission Control could not save that: ${error instanceof Error ? error.message : String(error)}`, exitCode: 1 };
+  }
+}
+
+export function register(on: On, options: PluginOptions): void {
+  defaults = defaultsFromOptions(options);
+
+  on("session.start", async ($, e, next) => {
+    poller?.stop();
+    poller = null;
+    await Promise.all(
+      [ALL_COMMAND, ...COMPONENT_NAMES.map((name) => ({ name: COMPONENTS[name].command, description: COMPONENTS[name].description }))]
+        .map((command) => $.command.register(command)),
+    );
+    // A `-p` run or the SDK draws nothing, so it never polls.
+    if (e.isInteractive) await startPolling($, e.cwd, e.isInteractive);
+    // Enabling the poller (when anything is visible) runs its first fetch.
+    await applyOverrides($, await readOverrides($), false);
+    return next(e);
+  });
+
+  on("session.end", ($, e, next) => {
+    poller?.stop();
+    poller = null;
+    return next(e);
+  });
+
+  // The prompt waits on this hook, so nothing here is awaited: a clock that fails must not hold it.
+  on("prompt.submit", ($, e, next) => {
+    promptSeen = true;
+    $.clock.now().then((at) => poller?.noteActivity(at), () => undefined);
+    return next(e);
+  });
+
+  on("turn.complete", async ($, e, next) => {
+    poller?.noteActivity(await $.clock.now());
+    poller?.refresh();
+    return next(e);
+  });
+
+  on("command.run", { command: ALL_COMMAND.name }, async ($, e) => {
+    const parsed = parseAllCommand(e.args, await currentVisibility($));
+    switch (parsed.kind) {
+      case "invalid":
+        return { text: `Usage: /${ALL_COMMAND.name} ${ALL_COMMAND.argumentHint}`, exitCode: 2 };
+      case "reset":
+        return saved(applyOverrides($, {}, true), "Mission Control components reset to their defaults.");
+      case "set":
+        return saved(applyOverrides($, overridesForAll(parsed.show), true), `Mission Control components ${parsed.show ? "shown" : "hidden"}.`);
+    }
+  });
+
+  for (const name of COMPONENT_NAMES) {
+    on("command.run", { command: COMPONENTS[name].command }, async ($) => {
+      const shown = (await currentVisibility($))[name];
+      const overrides: VisibilityOverrides = { ...(await readOverrides($)), [name satisfies Component]: !shown };
+      return saved(applyOverrides($, overrides, true), `Mission Control ${name} ${shown ? "hidden" : "shown"}.`);
+    });
+  }
+
+  on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
+    if (e.props.hasSurvey) return next(e);
+    const [visibility, status] = await Promise.all([read($, visibilityAtom), read($, statusAtom)]);
+    if (!visibility?.banner) return next(e);
+    const model = bannerModel(status, e.props.bodyColumns, e.props.maxRows);
+    if (!model) return next(e);
+    const els = $.ui.resolve(e);
+    return bannerTree(model, {
+      Box: els.Box,
+      Text: els.Text,
+      Link: "Link" in els ? els.Link : undefined,
+      Client: "Client" in els ? els.Client : undefined,
+    });
+  });
+}

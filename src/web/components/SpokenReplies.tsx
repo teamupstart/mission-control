@@ -79,15 +79,15 @@ function InboxAnnouncements({ config, update, voice }: {
       description="Hear a brief answer from the session or resident you asked."
       tooltip="Allow sessions and residents to speak a final answer" onChange={checked => set({ directAnswers: checked })} />
     <div className="kb-row"><label className="kb-row-label" htmlFor="direct-answer-scope">When to answer aloud</label>
-      <div className="kb-row-controls"><select id="direct-answer-scope" className="settings-select" value={replies.scope}
+      <div className="kb-row-controls"><Tooltip label="Choose which requests can receive a spoken answer"><select id="direct-answer-scope" className="settings-select" value={replies.scope}
         disabled={!config || !replies.directAnswers} onChange={e => set({ scope: e.target.value as DirectAnswerScope })}>
         {Object.entries(DIRECT_ANSWER_SCOPE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </select></div></div>
+      </select></Tooltip></div></div>
     <div className="kb-row"><label className="kb-row-label" htmlFor="direct-answer-intent">Addressed messages</label>
-      <div className="kb-row-controls"><select id="direct-answer-intent" className="settings-select" value={replies.intent}
+      <div className="kb-row-controls"><Tooltip label="Choose which addressed messages can receive a spoken answer"><select id="direct-answer-intent" className="settings-select" value={replies.intent}
         disabled={!config || !replies.directAnswers || replies.scope !== "addressed"} onChange={e => set({ intent: e.target.value as DirectAnswerIntent })}>
         {Object.entries(DIRECT_ANSWER_INTENT_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </select></div></div>
+      </select></Tooltip></div></div>
   </div><div className="voice-inbox-announcements" role="group" aria-labelledby="inbox-announcements-title" data-anchor="voice/inbox-announcements">
     <h4 className="settings-group-label" id="inbox-announcements-title">Inbox announcements</h4>
     <p className="settings-hint" role="note">{effective} Only new items are announced: nothing already in the inbox is read out.</p>

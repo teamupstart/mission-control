@@ -36,7 +36,18 @@ const TRAILING = new RegExp(String.raw`(?:^|[.!?;:]\s+|,\s+)${COMMAND}[\s.!]*$`,
  * (`>`) lines removed, so a command inside quoted or pasted material is never one.
  */
 function commandText(text: string): string[] {
-  const unquoted = text.replace(/(?:```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$))/gu, "\n")
+  let fence: string | undefined;
+  const prose = text.split(/\r?\n/u).filter(line => {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (fence) {
+      if (marker && marker[1]!.startsWith(fence) && !marker[2]!.trim()) fence = undefined;
+      return false;
+    }
+    if (!marker) return true;
+    fence = marker[1];
+    return false;
+  }).join("\n");
+  const unquoted = prose
     .replace(/"[^"]*(?:"|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|(?<![\p{L}\p{N}])'[^'\n]+'(?![\p{L}\p{N}])|`[^`\n]*(?:`|$)/gu, " ");
   return unquoted.split(/\r?\n/u)
     .filter(line => !/^(?:\s*>| {4}|\t)/u.test(line))

@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { tempDir } from "../../test/temp-root.mjs";
 import { expect, test } from "../fixtures/test.ts";
 import type { Session } from "../../src/shared/types.ts";
@@ -35,7 +35,6 @@ for (const agent of ["claude", "codex", "pi"] as const) for (const runtime of ["
       const configured = await request.put(api("/api/harnesses/config"), { data: { sessionRuntime: { [agent]: "sdk" } } });
       expect(configured.ok(), await configured.text()).toBe(true);
     }
-    const db = new DatabaseSync(join(daemon.home, "harness.db"), { readOnly: true });
     const name = "spoken-" + agent + "-" + randomUUID();
     const tmux = daemonEnv.MISSION_TMUX_BIN!;
     const sessions = async () => (await (await request.get(api("/api/sessions"))).json()) as Session[];
@@ -66,9 +65,9 @@ for (const agent of ["claude", "codex", "pi"] as const) for (const runtime of ["
         return sessionId;
       }, { timeout: 30_000 }).not.toBe("");
       const checked = async (kind: string, count: number) => {
-        await expect.poll(() => db.prepare(`SELECT count(*) AS n FROM operator_request_deliveries
+        await expect.poll(() => withDaemonDb(daemon, db => db.prepare(`SELECT count(*) AS n FROM operator_request_deliveries
           WHERE session_id = ? AND reply_kind = ? AND staged_at IS NOT NULL AND final_record_id IS NOT NULL
-          AND caller_identity IS NOT NULL AND answer_policy IS NULL`).get(sessionId, kind)?.n, { timeout: 25_000 }).toBe(count);
+          AND caller_identity IS NOT NULL AND answer_policy IS NULL`).get(sessionId, kind))?.n, { timeout: 25_000 }).toBe(count);
       };
       const send = async (text: string) => {
         const sent = await request.post(api("/api/sessions/" + encodeURIComponent(sessionId) + "/inject"), { data: { text, submit: true } });
@@ -78,7 +77,7 @@ for (const agent of ["claude", "codex", "pi"] as const) for (const runtime of ["
       if (runtime === "terminal") await send("Fix CI for this spoken adapter probe");
       await checked("work", 1);
       if (agent === "codex" && runtime === "sdk") {
-        expect(db.prepare("SELECT receipt FROM operator_request_deliveries WHERE session_id = ? AND reply_kind = 'work'").get(sessionId)?.receipt).toBeNull();
+        expect(withDaemonDb(daemon, db => db.prepare("SELECT receipt FROM operator_request_deliveries WHERE session_id = ? AND reply_kind = 'work'").get(sessionId))?.receipt).toBeNull();
       }
       if (runtime === "sdk") {
         await send("Wait for the probe steer SLOWLY");
@@ -95,24 +94,24 @@ for (const agent of ["claude", "codex", "pi"] as const) for (const runtime of ["
         const native = readFileSync(join(daemon.home, name, readdirSync(join(daemon.home, name)).find(file => file.endsWith(".jsonl"))!), "utf8");
         expect(native).toContain("The probe passed.");
         expect(native).not.toContain("[mission-control:final receipt=");
-        expect(db.prepare("SELECT receipt FROM operator_request_deliveries WHERE request_id = ?").get(question.id)?.receipt).toBeNull();
+        expect(withDaemonDb(daemon, db => db.prepare("SELECT receipt FROM operator_request_deliveries WHERE request_id = ?").get(question.id))?.receipt).toBeNull();
       }
       if (agent === "codex" && runtime === "sdk") {
-        expect(db.prepare("SELECT receipt FROM operator_request_deliveries WHERE request_id = ?").get(question.id)?.receipt).toEqual(expect.any(String));
+        expect(withDaemonDb(daemon, db => db.prepare("SELECT receipt FROM operator_request_deliveries WHERE request_id = ?").get(question.id))?.receipt).toEqual(expect.any(String));
       }
-      expect(db.prepare("SELECT reply_kind FROM operator_request_deliveries WHERE request_id = ? AND final_record_id IS NOT NULL").get(question.id)?.reply_kind).toBe("information");
+      expect(withDaemonDb(daemon, db => db.prepare("SELECT reply_kind FROM operator_request_deliveries WHERE request_id = ? AND final_record_id IS NOT NULL").get(question.id))?.reply_kind).toBe("information");
     } catch (error) {
       const errors = join(daemon.home, name, "fixture-errors");
       if (existsSync(errors)) console.log(readFileSync(errors, "utf8").slice(-1200));
-      if (taskId) console.log(db.prepare("SELECT status, error FROM tasks WHERE id = ?").get(taskId), readdirSync(daemon.recordDir).filter(s => /pi|runtime|project|trust/.test(s)).slice(-15));
+      if (taskId) console.log(withDaemonDb(daemon, db => db.prepare("SELECT status, error FROM tasks WHERE id = ?").get(taskId)), readdirSync(daemon.recordDir).filter(s => /pi|runtime|project|trust/.test(s)).slice(-15));
       if (runtime === "terminal") console.log(spawnSync(tmux, ["capture-pane", "-p", "-t", name], { encoding: "utf8" }).stdout);
       else if (sessionId) {
         const session = (await sessions()).find(s => s.id === sessionId);
         console.log("SDK session", session?.state, session?.agentSessionId);
         if (session?.transcriptPath && existsSync(session.transcriptPath)) console.log(readFileSync(session.transcriptPath, "utf8").match(/Probe failed:[^"\n]{0,180}/g));
       }
-      console.log(db.prepare("SELECT reply_kind, request_seen, final_record_id, caller_identity IS NOT NULL AS identified FROM operator_request_deliveries WHERE session_id = ?").all(sessionId));
+      console.log(withDaemonDb(daemon, db => db.prepare("SELECT reply_kind, request_seen, final_record_id, caller_identity IS NOT NULL AS identified FROM operator_request_deliveries WHERE session_id = ?").all(sessionId)));
       throw error;
-    } finally { db.close(); if (runtime === "terminal") spawnSync(tmux, ["kill-session", "-t", name]); }
+    } finally { if (runtime === "terminal") spawnSync(tmux, ["kill-session", "-t", name]); }
   });
 }

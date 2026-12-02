@@ -14,7 +14,7 @@ export function useAnswerAvailability(sessionId: string, composing: boolean) {
     return () => window.clearInterval(timer);
   }, [visible, reload]);
   const unavailable = !speaker ? "Checking speaker availability" : speaker.directAnswersOff ? "Direct answers are off"
-    : speaker.muted ? "This speaker is muted" : speaker.unavailable;
+    : speaker.muted ? "This speaker is muted" : speaker.directAnswerUnavailable === undefined ? speaker.unavailable : speaker.directAnswerUnavailable;
   return { visible, unavailable };
 }
 

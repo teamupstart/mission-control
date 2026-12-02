@@ -76,7 +76,7 @@ test("typed and addressed requests respect both scopes, both intents and the one
         }
         assert.equal(policy("Fix CI.", true), "explicit");
         for (const words of ['"Answer aloud: did CI pass?"', "‘Answer aloud.’", "`Reply aloud: fix CI`",
-          '> Answer aloud.', "    Answer aloud: did CI pass?", '“First line\nAnswer aloud: did CI pass?”', "```\nReply aloud\n```"]) {
+          '> Answer aloud.', "    Answer aloud: did CI pass?", '“First line\nAnswer aloud: did CI pass?”', "```\nReply aloud\n```", "~~~~\n~~~\nAnswer aloud.\n~~~~", "````md\n```\nAnswer aloud.\n````"]) {
           assert.equal(policy(words), null, words);
         }
         assert.notEqual(policy("What does answer aloud mean?"), "explicit");
@@ -235,7 +235,7 @@ async function nativeReplyFixture(agent: "claude" | "pi" | "codex") {
   const session = mkSession({ id: agent + "-ancestry", agentSessionId: agent + "-native", cwd, agent, transcriptPath: join(cwd, "rollout.jsonl") });
   const path = session.transcriptPath!;
   const identity = session.id + "-episode";
-  const registry = { getSession: (id: string) => id === session.id ? session : undefined, operatorReplyIdentity: () => identity };
+  const registry = { sessionIds: () => [session.id].values(), getSession: (id: string) => id === session.id ? session : undefined, operatorReplyIdentity: () => identity };
   const header = { id: session.agentSessionId, cwd };
   writeFileSync(path, JSON.stringify(agent === "codex" ? { type: "session_meta", payload: header } : { type: "session", ...header }) + "\n");
   const transcript = sessionMessages(session)!;

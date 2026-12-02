@@ -34,7 +34,7 @@ export function useSpeaker(of: { session: string } | { resident: string } | null
       if (!live || revision.current !== read) return;
       setBusy(false);
       if (result.ok && result.sourceKey && result.voiceId) {
-        setSpeaker({ key, sourceKey: result.sourceKey, voiceId: result.voiceId, muted: !!result.muted, unavailable: result.unavailable ?? null, directAnswersOff: result.directAnswersOff });
+        setSpeaker({ key, sourceKey: result.sourceKey, voiceId: result.voiceId, muted: !!result.muted, unavailable: result.unavailable ?? null, directAnswerUnavailable: result.directAnswerUnavailable, directAnswersOff: result.directAnswersOff });
         setError(null);
       } else {
         setSpeaker(null);

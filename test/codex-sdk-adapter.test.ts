@@ -511,7 +511,7 @@ test("the Codex SDK review fallback leaves the dispatch receipt request at the e
     const cwd = tempDir(taskId);
     registry.upsertTask(mkTask({ id: taskId, sessionId, repoRoot: cwd, status: "running" }));
     const id = reserveOperatorDispatch(taskId);
-    const server = new FakeServer(defaultReplies({ "config/read": () => { throw new Error("unavailable"); } }));
+    const server = new FakeServer(defaultReplies({ "config/read": { config: { developer_instructions: 42 } } }));
     const { handle, drained } = await launch(server, {
       prompt: withRequestLine("Do the work", id, null), standingInstructions: standing ? "Standing instructions" : "",
       standingInstructionsPrompt: standing ? withRequestLine(words, id, null) : "",
@@ -521,7 +521,7 @@ test("the Codex SDK review fallback leaves the dispatch receipt request at the e
     const actual = (server.calls("turn/start")[0]!.params as { input: { text: string }[] }).input[0]!.text;
     const marked = parseRequestLine(actual);
     assert.equal(marked?.requestId, id);
-    assert.ok(marked.words.startsWith(words + "\n\nWhenever you need a decision"));
+    assert.equal(marked.words, words + "\n\n" + operatorInputGuidance());
     const { injectionFingerprint } = await import("../src/server/injections.ts");
     const accepted = await handle.acceptedPromptFingerprint;
     assert.equal(accepted, injectionFingerprint(actual));

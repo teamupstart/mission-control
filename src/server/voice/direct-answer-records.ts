@@ -123,7 +123,7 @@ function readReplyPage(requestId: string, transcript: SessionMessages, start: nu
 }
 
 /** Read only the native transcript located by the registered recipient. A replaced file or episode cannot settle its predecessor. */
-export function scanWrittenReplies(registry: Pick<Registry, "getSession" | "operatorReplyIdentity">,
+export function scanWrittenReplies(registry: Pick<Registry, "sessionIds" | "getSession" | "operatorReplyIdentity">,
   onFinal: (sessionId: string, requestId: string) => void): void {
   // A cancelled request or a retired session stops polling its continuation.
   for (const [id, search] of oversizedSearches) {
@@ -132,9 +132,12 @@ export function scanWrittenReplies(registry: Pick<Registry, "getSession" | "oper
     oversizedSearches.delete(id);
   }
   for (const [id, entry] of takeaways) if (entry.expires <= Date.now()) takeaways.delete(id);
+  const sessions = Array.from(registry.sessionIds());
+  if (!sessions.length) return;
   const staged = openDb().prepare(`SELECT ${deliveryFields} FROM operator_request_deliveries
-    WHERE (staged_at IS NOT NULL OR (request_fingerprints IS NOT NULL AND request_record_id IS NULL))
-      AND ${pendingDelivery}`).all() as unknown as Delivery[];
+    WHERE session_id IN (SELECT value FROM json_each(?))
+      AND (staged_at IS NOT NULL OR (request_fingerprints IS NOT NULL AND request_record_id IS NULL))
+      AND ${pendingDelivery}`).all(JSON.stringify(sessions)) as unknown as Delivery[];
   for (const row of staged) {
     const session = registry.getSession(row.session_id);
     if (!session || registry.operatorReplyIdentity(session.id) !== row.caller_identity) continue;

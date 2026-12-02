@@ -100,10 +100,10 @@ export function ComposerEditorModal({
           onPaste={event => {
             draft.current = pastedCommandDraft(draft.current, event.currentTarget, event.clipboardData.getData("text/plain"));
           }}
-          onChange={event => {
+          onChangeCapture={event => {
             draft.current = inputCommandDraft(draft.current, event.currentTarget, event.nativeEvent);
-            activity.onInput();
           }}
+          onChange={activity.onInput}
         />
         <p className="composer-editor-note">
           Staging puts this text back in the send box without sending it

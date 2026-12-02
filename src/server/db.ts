@@ -4055,6 +4055,8 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
       WHERE final_record_id IS NULL AND staged_at IS NOT NULL`);
     addColumn(d, "pending_turns", "operator_scan_file", "TEXT");
     addColumn(d, "pending_turns", "operator_scan_offset", "INTEGER");
+    d.exec(`CREATE INDEX IF NOT EXISTS idx_operator_reply_scan_session ON operator_request_deliveries(session_id)
+      WHERE final_record_id IS NULL AND cancelled_at IS NULL`);
     addColumn(d, "operator_request_deliveries", "legacy_final_hash", "TEXT");
     addColumn(d, "operator_request_deliveries", "proposed_final_hash", "TEXT");
     addColumn(d, "pending_turns", "operator_initial_identity", "TEXT");

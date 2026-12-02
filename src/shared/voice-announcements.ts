@@ -38,6 +38,8 @@ export interface SpeakerSummary {
   muted: boolean;
   /** Why this voice cannot be heard right now, or null when it can. Identity is kept either way. */
   unavailable: string | null;
+  /** Availability at queue admission, which can defer playback until push-to-talk ends. */
+  directAnswerUnavailable?: string | null;
   directAnswersOff?: boolean;
 }
 

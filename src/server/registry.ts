@@ -1982,6 +1982,10 @@ export class Registry extends EventEmitter {
     return true;
   }
 
+  sessionIds(): IterableIterator<string> {
+    return this.sessions.keys();
+  }
+
   getSession(id: string): Session | undefined {
     return this.sessions.get(id);
   }

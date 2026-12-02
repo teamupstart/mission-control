@@ -5,6 +5,7 @@ import { explicitAnswerCommand } from "@shared/voice-direct-answers.ts";
 export interface CommandDraft {
   text: string;
   authored: string;
+  attachmentSuffix?: string;
   command?: boolean; // A recalled command originally classified before attachment paths were appended.
 }
 
@@ -18,6 +19,8 @@ export function editCommandDraft(draft: CommandDraft | undefined, text: string):
   let oldEnd = draft.text.length;
   while (end > start && oldEnd > start && text[end - 1] === draft.text[oldEnd - 1]) { end--; oldEnd--; }
   const authored = draft.authored.slice(0, start) + text.slice(start, end) + draft.authored.slice(oldEnd);
+  const attachmentSuffix = draft.attachmentSuffix;
+  if (attachmentSuffix && text.endsWith(attachmentSuffix)) return { text, authored, attachmentSuffix };
   return authored === text ? undefined : { text, authored };
 }
 
@@ -68,6 +71,7 @@ export function pastedCommandDraft(draft: CommandDraft | undefined, field: HTMLT
   const { selectionStart: start, selectionEnd: end } = field;
   const insertion = pasted.replace(/\r\n?/gu, "\n");
   const next = {
+    attachmentSuffix: draft?.attachmentSuffix,
     text: value.slice(0, start) + insertion + value.slice(end),
     authored: authored.slice(0, start) + insertion.replace(/[^\n]/g, " ") + authored.slice(end),
   };
@@ -79,7 +83,12 @@ export function pastedCommandDraft(draft: CommandDraft | undefined, field: HTMLT
 }
 
 export function recalledCommandDraft(text: string, command?: boolean): CommandDraft | undefined {
-  if (command === true) return { text, authored: text, command };
+  if (command === true) {
+    const split = text.lastIndexOf("\n\n");
+    const paths = split < 0 ? [] : text.slice(split + 2).split("\n");
+    const attachmentSuffix = paths.length && paths.every(path => /^"?\//u.test(path)) ? text.slice(split) : undefined;
+    return { text, authored: text, command, attachmentSuffix };
+  }
   return command === false ? { text, authored: text.replace(/[^\n]/g, " ") } : undefined;
 }
 
@@ -89,6 +98,8 @@ export function composerAnswerCommand(text: string, draft: CommandDraft | undefi
   const authored = editCommandDraft(draft, text)?.authored ?? text;
   // Sending can trim leading indentation or append attachment paths. Decide whether the
   // operator actually wrote a command before either transformation.
-  const eligible = explicitAnswerCommand(text) && explicitAnswerCommand(authored);
+  const suffix = draft?.attachmentSuffix;
+  const end = suffix && text.endsWith(suffix) ? text.length - suffix.length : text.length;
+  const eligible = explicitAnswerCommand(text.slice(0, end)) && explicitAnswerCommand(authored.slice(0, end));
   return eligible === explicitAnswerCommand(delivered) ? undefined : eligible;
 }

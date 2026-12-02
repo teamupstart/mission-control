@@ -47,6 +47,31 @@ let defaults: Visibility = defaultsFromOptions({});
 let poller: Poller | null = null;
 let promptSeen = false;
 
+/** What the process was started with, kept so a conversation swap can start the wiring again. */
+interface ProcessInfo {
+  cwd: string;
+  isInteractive: boolean;
+}
+let launch: ProcessInfo | null = null;
+
+/** The `session.end` reasons that swap the conversation while the process goes on. */
+const SWAPS_CONVERSATION: ReadonlySet<string> = new Set(["clear", "resume"]);
+
+function stopWiring(): void {
+  poller?.stop();
+  poller = null;
+  stopInbox();
+}
+
+/** (Re)starts the banner's poller and the inbox for the session bound now, dropping any earlier ones. */
+async function startWiring($: EngineInterface, info: ProcessInfo): Promise<void> {
+  stopWiring();
+  // A `-p` run or the SDK draws nothing, so it never polls.
+  if (info.isInteractive) await startPolling($, info.cwd, info.isInteractive);
+  // Enabling the poller (when anything is visible) runs its first fetch.
+  await applyOverrides($, await readOverrides($), false);
+}
+
 async function readOverrides($: EngineInterface): Promise<VisibilityOverrides> {
   return parseOverrides(await $.store.get(OVERRIDES_STORE_KEY).catch(() => undefined));
 }
@@ -143,25 +168,29 @@ export function register(on: On, options: PluginOptions): void {
   defaults = defaultsFromOptions(options);
 
   on("session.start", async ($, e, next) => {
-    poller?.stop();
-    poller = null;
-    stopInbox();
     await Promise.all(
       [ALL_COMMAND, FOCUS_COMMAND, ...COMPONENT_NAMES.map((name) => ({ name: COMPONENTS[name].command, description: COMPONENTS[name].description }))]
         .map((command) => $.command.register(command)),
     );
-    // A `-p` run or the SDK draws nothing, so it never polls.
-    if (e.isInteractive) await startPolling($, e.cwd, e.isInteractive);
-    // Enabling the poller (when anything is visible) runs its first fetch.
-    await applyOverrides($, await readOverrides($), false);
+    launch = { cwd: e.cwd, isInteractive: e.isInteractive };
+    await startWiring($, launch);
     return next(e);
   });
 
+  // A `/clear` or a resume ends the conversation but not the process, and raises no `session.start`
+  // after it. Tearing down here would leave the banner and the inbox dead for the rest of the
+  // process, so those two leave the wiring up and `session.load` below re-binds it to the new id.
   on("session.end", ($, e, next) => {
-    poller?.stop();
-    poller = null;
-    stopInbox();
+    if (!SWAPS_CONVERSATION.has(e.reason)) stopWiring();
     return next(e);
+  });
+
+  // Raised where `/clear`, `/resume`, `/branch` and a rewind swap the conversation. Once it is bound
+  // the session id has changed, so the poller and the inbox register the new one with the daemon.
+  on("session.load", async ($, e, next) => {
+    const result = await next(e);
+    if (launch && result.id !== undefined) await startWiring($, launch);
+    return result;
   });
 
   // The prompt waits on this hook, so nothing here is awaited: a clock that fails must not hold it.

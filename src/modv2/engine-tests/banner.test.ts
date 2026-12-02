@@ -57,6 +57,7 @@ function world(on: On, answer: (url: string) => { status: number; text: string }
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
   on("command.register", (_, e) => ({ value: { command: e.name } }));
   on("session.id", () => ({ value: "s1" }));
+  on("ui.panes", () => ({ value: [] }));
   on("session.turns", () => ({ value: 0 }));
   on("http.fetch", (_, e) => {
     const reply = answer(e.url);
@@ -64,6 +65,7 @@ function world(on: On, answer: (url: string) => { status: number; text: string }
     return { value: { ...reply, ok: reply.status === 200, headers: {} } };
   });
   on("session.start", (_, e) => ({ cwd: e.cwd }));
+  on("session.end", (_, e) => ({ sessionId: e.sessionId }));
   return clock;
 }
 
@@ -149,4 +151,50 @@ test("/mission-control off hides the banner", async ($, on) => {
   const ui = await $.ui.mount(banner("terminal"));
   expect(await ui.find({ type: "Text", text: /Mission Control/ })).toBeUndefined();
   await ui.unmount();
+});
+
+const runCommand = ($, args: string) =>
+  $.command.run({ command: "mission-control", args, origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
+
+// `/clear` raises `session.end` with reason `clear` and no `session.start` after it. The engine kit
+// has no stand-in for the core's `session.load`, so the re-registering under the new id that follows
+// is not driven here; what is, is that the end of a cleared conversation leaves polling alive.
+test("/clear does not stop the banner's polling", async ($, on) => {
+  let inboxFetches = 0;
+  const clock = world(on, (url) => {
+    if (url.includes("/dispatch/inbox")) inboxFetches += 1;
+    return healthyDaemon(url);
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+
+  await $.session.end({ reason: "clear", sessionId: "s1", resume: { id: "s1" } });
+  const before = inboxFetches;
+  // Showing the banner again fetches at once, but only from a poller that is still running.
+  await runCommand($, "off");
+  await runCommand($, "on");
+  await clock.settle();
+
+  expect(inboxFetches).toBeGreaterThan(before);
+  const ui = await $.ui.mount(banner("terminal"));
+  expect(await ui.find({ type: "Text", text: /1 needs you/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("the end of a session that exits stops the banner's polling", async ($, on) => {
+  let inboxFetches = 0;
+  const clock = world(on, (url) => {
+    if (url.includes("/dispatch/inbox")) inboxFetches += 1;
+    return healthyDaemon(url);
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+
+  await $.session.end({ reason: "prompt_input_exit", sessionId: "s1", resume: { id: "s1" } });
+  const before = inboxFetches;
+  await runCommand($, "off");
+  await runCommand($, "on");
+  await clock.settle();
+
+  expect(inboxFetches).toBe(before);
 });

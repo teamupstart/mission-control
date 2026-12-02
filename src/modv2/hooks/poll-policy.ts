@@ -30,12 +30,26 @@ export interface PollContext {
   msSinceActivity: number;
 }
 
+/** Doublings past which the backoff is at its cap anyway; bounds the exponent for a long outage. */
+const MAX_DOUBLINGS = Math.ceil(Math.log2(POLL.backoffCapMs / POLL.backoffBaseMs));
+
 /**
- * The delay before the next poll, in milliseconds.
- *
- * TODO(you): implement the table above. `test/modv2-poll-policy.test.ts` states the contract.
+ * The delay before the next poll, in milliseconds: the table above. A daemon that is down backs off
+ * whatever the person is doing, since polling faster cannot bring it back; a degraded one is checked
+ * at the quiet pace; otherwise the pace follows the person's activity.
  */
 export function nextPollDelay(ctx: PollContext): number {
-  void ctx;
-  return POLL.activeMs;
+  switch (ctx.health) {
+    case "unreachable": {
+      // The first failure waits the base delay, and each one after it doubles the wait.
+      const doublings = Math.min(Math.max(ctx.consecutiveFailures - 1, 0), MAX_DOUBLINGS);
+      return Math.min(POLL.backoffBaseMs * 2 ** doublings, POLL.backoffCapMs);
+    }
+    case "degraded":
+      return POLL.quietMs;
+    case "connecting":
+    case "healthy":
+    case "off":
+      return ctx.msSinceActivity < POLL.quietAfterMs ? POLL.activeMs : POLL.quietMs;
+  }
 }

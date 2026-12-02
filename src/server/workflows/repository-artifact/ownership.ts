@@ -472,6 +472,12 @@ export class RepositoryOwnership {
           .get(digest)
       )
         return false;
+      // Query history outlives the snapshot payload and its last ownership claim.
+      db.prepare(`UPDATE workflow_submissions SET repository_snapshot_summary_json=(
+        SELECT json_object('digest',digest,'retained',json_extract(metadata_json,'$.retainedCommitCount'),
+          'frontier',json_array_length(metadata_json,'$.frontier')) FROM workflow_repository_artifacts WHERE digest=?
+        ) WHERE id IN (SELECT submission_id FROM workflow_repository_snapshot_claims WHERE digest=? AND state='released')`
+      ).run(digest, digest);
       db.prepare("DELETE FROM workflow_repository_snapshot_claims WHERE digest=? AND state='released'").run(
         digest,
       );

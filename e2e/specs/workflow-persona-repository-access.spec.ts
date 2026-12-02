@@ -254,6 +254,7 @@ for (const { title, provider, marker } of scenarios) {
       const first = (await detail()).repositoryReview.snapshot.digest as string;
       await post(`/api/workflow-runs/${run.id}/resubmit`, { requestId: "changed-checkout" });
       await expect.poll(async () => (await detail()).run.status).toBe("completed");
+      await expect.poll(async () => (await detail()).repositoryReview.snapshot?.state).toBe("released");
       const latest = (await detail()).repositoryReview.snapshot.digest as string;
       expect(latest).not.toBe(first);
       await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
@@ -343,8 +344,9 @@ for (const { title, provider, marker } of scenarios) {
     }
     expect(Object.keys(finished.repositoryReview.citations)).toHaveLength(3);
     if (marker === "E2E_HISTORY_LIMIT") {
-      expect(finished.repositoryReview.snapshot.retainedCommits).toBe(1);
-      expect(finished.repositoryReview.snapshot.bounded).toBe(true);
+      await expect.poll(async () => (await detail()).repositoryReview.snapshot).toMatchObject({
+        state: "released", retainedCommits: 1, bounded: true,
+      });
       await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
       const history = dashboard.getByRole("region", { name: "Repository queries" });
       await expect(history.getByText(/1 retained commit · retained history boundary/)).toBeVisible();

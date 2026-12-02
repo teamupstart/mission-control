@@ -252,6 +252,8 @@ submission with a queued, running, retrying or waiting repository reader keeps i
 until the reader settles. The last release schedules cleanup immediately, independently of the
 21-day raw evidence window. Other runs' claims and existing reader leases continue to protect shared digests.
 Startup applies the same rule to runs that completed before cleanup was scheduled.
+After cleanup, query history retains the submission's snapshot digest, retained commit count
+and history boundary. Its snapshot state reads `released`.
 
 Publication records the directory's device and inode. Replacing a missing generation
 keeps its original charge even while other runs use the new copy. If the directory is missing when

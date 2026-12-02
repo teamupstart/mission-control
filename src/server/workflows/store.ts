@@ -12873,7 +12873,12 @@ export class WorkflowStore {
         json_extract(a.metadata_json,'$.retainedCommitCount') AS retained,
         json_array_length(a.metadata_json,'$.frontier') AS frontier
         FROM workflow_repository_snapshot_claims c JOIN workflow_repository_artifacts a ON a.digest=c.digest
-        WHERE c.submission_id=?`).get(submissions.at(-1)?.id ?? "");
+        WHERE c.submission_id=:submission
+        UNION ALL SELECT json_extract(repository_snapshot_summary_json,'$.digest'), 'released',
+          json_extract(repository_snapshot_summary_json,'$.retained'), json_extract(repository_snapshot_summary_json,'$.frontier')
+          FROM workflow_submissions WHERE id=:submission AND repository_snapshot_summary_json IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM workflow_repository_snapshot_claims WHERE submission_id=:submission)
+        `).get({ submission: submissions.at(-1)?.id ?? "" });
       const count = this.db.prepare(`SELECT COUNT(*) AS n, sum(json_extract(q.audit_json,'$.bytes')) AS bytes,
         sum(json_extract(q.audit_json,'$.truncated')) AS truncated,
         sum(json_extract(q.audit_json,'$.status')='denied') AS denied,

@@ -6,7 +6,8 @@ import { join } from "node:path";
 import {
   enqueueHistoryParents,
   MAX_REPOSITORY_REVISION_PARENTS,
-  REPOSITORY_HISTORY_POLICY_V1 as policy,
+  REPOSITORY_HISTORY_POLICY_V1,
+  SUBMISSION_HISTORY_POLICY,
   type RepositoryViewDescriptor,
 } from "@shared/repository-access.ts";
 import { RepositoryPathSchema } from "@shared/repository-policy.ts";
@@ -26,7 +27,6 @@ import {
   decodedPath,
   descriptor,
   manifestSchema,
-  MAX_CAPTURE_OBJECT_BYTES,
   RepositoryCaptureChanged,
   objectBytes,
   oid,
@@ -171,15 +171,14 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
   const needed = new Set<string>();
   const sizes = new Map<string, number>();
   const capturedPaths = new Set<string>();
-  const historyExpansion = expansionBudget(limits);
 
   const hash = (data: Buffer) => createHash(format).update(data).digest("hex");
-  async function save(type: ObjectRecord["type"], body: Buffer, expected?: string, required = true) {
+  async function save(type: ObjectRecord["type"], body: Buffer, expected?: string) {
     const bytes = objectBytes(type, body);
     const id = hash(bytes);
     if (expected && expected !== id) unavailable();
     if (!table.has(id)) {
-      await storage.write(pending, join(output, id), bytes, required ? "required" : "additional", signal);
+      await storage.write(pending, join(output, id), bytes, "required", signal);
       table.set(id, { id, type, mode: 0o400, size: body.length, sha256: sha256(bytes) });
       if (type === "blob" && (body.includes(0) || !isUtf8(body))) binary.add(id);
     }
@@ -188,6 +187,7 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
 
   async function commit(id: string) {
     const { data } = await reader.get(id, "commit");
+    if (createHash(format).update(`commit ${data.length}\0`).update(data).digest("hex") !== id) unavailable();
     // Decode just the object IDs. A substring of a decoded commit can retain its
     // entire message or signature for the lifetime of the history descriptor.
     const firstNewline = data.indexOf(10);
@@ -211,7 +211,7 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
     return { data, id, tree, parents };
   }
 
-  async function scanTree(id: string, prefix: Buffer, layer: Layer, budget: PathBudget, incremental: boolean) {
+  async function scanTree(id: string, prefix: Buffer, layer: Layer, budget: PathBudget) {
     const { data } = await reader.get(id, "tree");
     if (createHash(format).update(`tree ${data.length}\0`).update(data).digest("hex") !== id) unavailable();
     const directories: { id: string; prefix: Buffer }[] = [];
@@ -230,7 +230,6 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
       if (mode === "40000") directories.push({ id: child, prefix: Buffer.concat([path, Buffer.from("/")]) });
       else {
         if (!/^(100644|100755|120000|160000)$/.test(mode) || layer.has(key)) unavailable();
-        if (incremental && !capturedPaths.has(key) && !chargePaths(historyExpansion, pathBytes)) return null;
         layer.set(key, { mode, id: child });
       }
       pos = end;
@@ -238,43 +237,92 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
     return directories;
   }
 
-  // Bound the extra commit and tree payloads written for history independently of
-  // the v1 blob budget. Objects already required for the submission cost nothing.
-  let historyMetadataRemaining = 64 * 1024 * 1024;
-  async function fitsHistoryMetadata(id: string, type: "commit" | "tree") {
-    if (table.has(id)) return true;
-    const { size } = await reader.get(id, type, true);
-    if (size > historyMetadataRemaining) return false;
-    historyMetadataRemaining -= size;
-    return true;
+  // A tree mounted at a different path can have a different sensitive-path policy.
+  const checkedTreeCosts = new Map<string, PathBudget>();
+  const treeLocation = (id: string, prefix: Buffer) => id + ":" + prefix.toString("hex");
+
+  function recordTreeCost(location: string, before: PathBudget, after: PathBudget) {
+    // The parent charged the directory entry. Include all descendants, even cached ones.
+    checkedTreeCosts.set(location, { entries: before.entries - after.entries, pathBytes: before.pathBytes - after.pathBytes });
   }
 
-  const treeCosts = new Map<string, PathBudget>();
-  async function flatten(tree: string, incremental = false) {
+  async function flatten(tree: string) {
     const budget = expansionBudget(limits);
     const layer: Layer = new Map();
     const treeIds = new Set<string>();
-    async function visit(id: string, prefix: Buffer): Promise<boolean> {
+    async function visit(id: string, prefix: Buffer) {
       signal.throwIfAborted();
-      const location = id + ":" + prefix.toString("hex");
-      const cached = treeCosts.get(location);
-      if (incremental && cached) return chargePaths(budget, cached.pathBytes, cached.entries);
-      if (incremental && prefix.length && !chargePaths(historyExpansion, prefix.length - 1)) return false;
-      if (incremental && !treeIds.has(id) && !await fitsHistoryMetadata(id, "tree")) return false;
-      // The parent already charged this directory entry. Cache the full cost of
-      // its descendants, including any descendants served from this cache.
       const before = { ...budget };
       treeIds.add(id);
-      const directories = await scanTree(id, prefix, layer, budget, incremental);
-      if (!directories) return false;
+      const directories = await scanTree(id, prefix, layer, budget) ?? expansionExceeded();
       for (const directory of directories) {
-        if (!await visit(directory.id, directory.prefix)) return false;
+        await visit(directory.id, directory.prefix);
       }
-      treeCosts.set(location, { entries: before.entries - budget.entries, pathBytes: before.pathBytes - budget.pathBytes });
+      recordTreeCost(treeLocation(id, prefix), before, budget);
+    }
+    await visit(tree, Buffer.alloc(0));
+    return { layer, treeIds };
+  }
+
+  // Inspect only commit and tree metadata within the old writer's bounded history
+  // window. Never request a historical blob or add historical paths to the manifest.
+  async function checkHistoricalAliases(tip: RepositoryViewDescriptor["retainedRevisions"][number]) {
+    const shallow = new Set(state.shallow);
+    if (!tip.parents.length || shallow.has(tip.id)) return;
+    if (!needed.size || (needed.size === 1 && needed.has(state.emptyBlob))) return;
+    const queue = [tip.id];
+    const scheduled = new Set(queue);
+    const limit = REPOSITORY_HISTORY_POLICY_V1.maxCommits;
+    enqueueHistoryParents(queue, scheduled, tip.parents, limit);
+    const counted = new Set<string>();
+    let remainingBytes = 64 * 1024 ** 2;
+    const expansion = expansionBudget(limits);
+    const knownPaths = new Set(capturedPaths);
+
+    async function fitsMetadata(id: string, type: "commit" | "tree") {
+      if (table.has(id) || counted.has(id)) return true;
+      const { size } = await reader.get(id, type, true);
+      if (size > remainingBytes) return false;
+      remainingBytes -= size;
+      counted.add(id);
       return true;
     }
-    const complete = await visit(tree, Buffer.alloc(0));
-    return { layer, treeIds, complete };
+
+    async function inspectTree(id: string, prefix: Buffer, budget: PathBudget): Promise<boolean> {
+      signal.throwIfAborted();
+      const location = treeLocation(id, prefix);
+      const cached = checkedTreeCosts.get(location);
+      if (cached) return chargePaths(budget, cached.pathBytes, cached.entries);
+      if (prefix.length && !chargePaths(expansion, prefix.length - 1)) return false;
+      if (!await fitsMetadata(id, "tree")) return false;
+      const before = { ...budget };
+      const entries: Layer = new Map();
+      const directories = await scanTree(id, prefix, entries, budget);
+      if (!directories) return false;
+      for (const [key, entry] of entries) {
+        if (!knownPaths.has(key)) {
+          if (!chargePaths(expansion, key.length / 2)) return false;
+          knownPaths.add(key);
+        }
+        if (entry.mode !== "160000" && entry.id !== state.emptyBlob && needed.has(entry.id) && !allowed(key))
+          unavailable();
+      }
+      for (const directory of directories) {
+        if (!await inspectTree(directory.id, directory.prefix, budget)) return false;
+      }
+      recordTreeCost(location, before, budget);
+      return true;
+    }
+
+    const omitted = new Set<string>();
+    for (let i = 1; i < queue.length; i++) {
+      const id = queue[i]!;
+      if (omitted.has(id) || !await fitsMetadata(id, "commit")) break;
+      const { tree, parents } = await commit(id);
+      if (!parents || !await inspectTree(tree, Buffer.alloc(0), expansionBudget(limits))) break;
+      if (shallow.has(id)) for (const parent of parents) omitted.add(parent);
+      enqueueHistoryParents(queue, scheduled, parents, limit);
+    }
   }
 
   async function saveTree(layer: Layer) {
@@ -314,28 +362,27 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
     }
   }
 
-  async function include(revision: Awaited<ReturnType<typeof commit>>, treeIds: Set<string>, layer: Layer, required = true) {
-    collect(layer);
-    await save("commit", revision.data, revision.id, required);
-    // Selection can reject a revision. Copy each newly accepted tree by ID only after
-    // that decision and let save verify its bytes against the same ID.
-    for (const tree of treeIds) {
-      if (!table.has(tree)) await save("tree", (await reader.get(tree, "tree")).data, tree, required);
-    }
-  }
-
   try {
     const base = reader.base;
+    const retainedRevisions: RepositoryViewDescriptor["retainedRevisions"] = [];
+    const frontier: RepositoryViewDescriptor["frontier"] = [];
     let headLayer: Layer = new Map();
     for (const anchor of new Set([head, base])) {
       if (!anchor) continue;
       const revision = await commit(anchor);
-      if (anchor === head && !revision.parents)
-        throw Object.assign(new Error("HEAD exceeds the v1 parent list limit"), { code: "head_parent_limit" });
-      const { layer, treeIds, complete } = await flatten(revision.tree);
-      if (!complete) expansionExceeded();
-      await include(revision, treeIds, layer);
-      if (anchor === head) headLayer = layer;
+      const { layer, treeIds } = await flatten(revision.tree);
+      if (anchor === head) {
+        if (!revision.parents)
+          throw Object.assign(new Error("HEAD exceeds the descriptor parent list limit"), { code: "head_parent_limit" });
+        retainedRevisions.push({ id: anchor, tree: revision.tree, parents: revision.parents });
+        if (revision.parents.length) frontier.push({ revision: anchor, omittedParents: revision.parents });
+        headLayer = layer;
+      }
+      collect(layer);
+      await save("commit", revision.data, anchor);
+      for (const tree of treeIds) {
+        if (!table.has(tree)) await save("tree", (await reader.get(tree, "tree")).data, tree);
+      }
     }
     const normalized: Layer = new Map();
     const changedStatSize = new Set<string>();
@@ -377,68 +424,26 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
       worktreeTree = await saveTree(worktree);
     const worktreeDiffTree = normalized.size || state.assumeUnchanged.size
       ? await saveTree(comparisonLayer(worktree, normalized, state)) : undefined;
-    const requiredBlobs = new Set(needed);
-    for (const blob of requiredBlobs) {
+    for (const blob of needed) {
       const size = sizes.get(blob) ?? (await reader.get(blob, "blob", true)).size;
       chargeBlob(blob, size);
-    }
-    const retainedRevisions: RepositoryViewDescriptor["retainedRevisions"] = [];
-    const queue = head ? [head] : [];
-    const scheduled = new Set(queue);
-    const seen = new Set<string>();
-    const shallow = new Set(state.shallow);
-    const omittedParents = new Set<string>();
-    let retainedBlobBytes = 0;
-    history: for (let pos = 0; pos < queue.length && retainedRevisions.length < policy.maxCommits; pos++) {
-      const id = queue[pos]!;
-      // The v1 descriptor is one breadth-first prefix. Stop before a source-shallow
-      // parent, even when another branch in the queue has deeper history available.
-      if (omittedParents.has(id)) break;
-      if (!await fitsHistoryMetadata(id, "commit")) break;
-      const revision = await commit(id);
-      const { parents, tree } = revision;
-      if (!parents) break;
-      // A v1 frontier cannot declare an already-retained revision to be omitted.
-      if (shallow.has(id) && parents.some(parent => seen.has(parent))) break;
-      const { layer, treeIds, complete } = await flatten(tree, true);
-      if (!complete) break;
-      const extra = new Set(
-        [...layer]
-          .filter(([key, e]) => allowed(key) && e.mode !== "160000" && !needed.has(e.id))
-          .map(([, e]) => e.id),
-      );
-      let bytes = 0;
-      for (const blob of extra) {
-        const size = sizes.get(blob) ?? (await reader.get(blob, "blob", true)).size;
-        if (size > MAX_CAPTURE_OBJECT_BYTES) break history;
-        sizes.set(blob, size);
-        bytes += size;
-        if (retainedBlobBytes + bytes > policy.maxUniqueBlobBytes) break;
-      }
-      if (retainedBlobBytes + bytes > policy.maxUniqueBlobBytes) break;
-      await include(revision, treeIds, layer, false);
-      retainedBlobBytes += bytes;
-      retainedRevisions.push({ id, tree, parents });
-      seen.add(id);
-      if (shallow.has(id)) for (const parent of parents) omittedParents.add(parent);
-      enqueueHistoryParents(queue, scheduled, parents, policy.maxCommits);
     }
     // A shared nonempty blob would disclose denied bytes through the allowed path.
     // The canonical empty blob has no payload. Path policy still denies the sensitive name.
     for (const id of denied) if (id !== state.emptyBlob && needed.has(id)) unavailable();
+    if (retainedRevisions[0]) await checkHistoricalAliases(retainedRevisions[0]);
     const finalWork = await scanWorking(executable, state, signal, worktreeReadLimit, async (id, bytes, key) => {
       if (worktree.get(key)?.id !== id) throw new RepositoryCaptureChanged();
-      if (needed.has(id) && !table.has(id)) await save("blob", bytes, id, requiredBlobs.has(id));
+      if (needed.has(id) && !table.has(id)) await save("blob", bytes, id);
       const clean = normalized.get(key);
       if (clean && needed.has(clean.id) && !table.has(clean.id)) await save("blob", cleanCrlf(bytes), clean.id);
     });
     if (JSON.stringify([...finalWork]) !== JSON.stringify([...worktree]))
       throw new RepositoryCaptureChanged();
-    for (const id of needed) if (!table.has(id)) await save("blob", (await reader.get(id, "blob")).data, id, requiredBlobs.has(id));
+    for (const id of needed) if (!table.has(id)) await save("blob", (await reader.get(id, "blob")).data, id);
     await checkMetadata(executable, input.checkout, signal, limits, state);
 
     type Classifications = RepositoryViewDescriptor["worktree"][number]["classifications"];
-    // Include the path policy for every packaged revision, including historical-only names.
     const keys = [...capturedPaths].sort();
     const indexView: RepositoryViewDescriptor["index"] = [],
       workView: typeof indexView = [];
@@ -499,10 +504,6 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
       workView.push({ path, classifications: p.classifications, kind: "file", binary: false, blob: null });
       live.add(path);
     }
-    const ids = new Set(retainedRevisions.map((r) => r.id));
-    const frontier = retainedRevisions
-      .map((r) => ({ revision: r.id, omittedParents: r.parents.filter((p) => !ids.has(p)) }))
-      .filter((r) => r.omittedParents.length);
     const manifest: Manifest = {
       version: 1,
       repository: sha256(common),
@@ -514,10 +515,10 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
         indexTree,
         worktreeTree,
         ...(worktreeDiffTree && { worktreeDiffTree }),
-        historyPolicy: policy,
+        historyPolicy: SUBMISSION_HISTORY_POLICY,
         retainedRevisions,
-        retainedCommitCount: ids.size,
-        retainedBlobBytes,
+        retainedCommitCount: retainedRevisions.length,
+        retainedBlobBytes: 0,
         frontier,
         worktree: workView,
         index: indexView,

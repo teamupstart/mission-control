@@ -848,7 +848,6 @@ restart it afterwards, for the removal to take effect.
 A read-enabled Persona queries a sealed private view over local stdio. Its dedicated Claude or
 Codex adapter verifies the tool inventory before review. Known secret-bearing files are denied.
 The worker can inspect eligible committed, staged, unstaged and nonignored untracked content.
-The deterministic retained history covers at most 2,048 commits and 512 MiB of additional
-historical blobs. The daemon retains the query outcome, sizes and approved citation ranges.
+New captures keep HEAD and the comparison base and omit historical file payloads. The daemon retains the query outcome, sizes and approved citation ranges.
 File bodies and provider-selected excerpts are excluded from the audit.
 [Repository review workloads](repository-review-workloads.md)

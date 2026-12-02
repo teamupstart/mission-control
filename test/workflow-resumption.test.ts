@@ -19,6 +19,7 @@
  */
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -36,6 +37,7 @@ import {
   workflowRunResumesItself,
   workflowRunWaitsOnOperator,
 } from "../src/shared/workflow.ts";
+import { builtinWorkflowVersionId, NO_MISTAKES_REVIEW_WORKFLOW_SLUG } from "../src/shared/builtin-workflow.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -49,6 +51,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 const {
   adoptInspectorPr,
   openDb,
+  upgradeDatabaseToCurrentSchema,
   updateInspectorPr,
   upsertInspectorComment,
 } = await import("../src/server/db.ts");
@@ -58,7 +61,7 @@ const { TaskManager } = await import("../src/server/tasks.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
-const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+const { WorkflowStore, workflowJson } = await import("../src/server/workflows/store.ts");
 const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
 const { stageAgentWorkflowEvidence } = await import("../src/server/workflows/images.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
@@ -459,6 +462,22 @@ test("auto: a parked persona_feedback round resumes itself once the agent settle
   await h.manager.stop();
 });
 
+test("a parked run pinned to a shipped auto version resumes after its session settles", async t => {
+  const h = await personaFeedbackRun("shipped-auto", "park-for-shipped-version", "manual");
+  t.after(() => h.manager.stop());
+  const shipped = builtinWorkflowVersionId(NO_MISTAKES_REVIEW_WORKFLOW_SLUG, 7);
+  db.prepare("UPDATE workflow_runs SET workflow_version_id=? WHERE id=?").run(shipped, h.runId);
+  db.prepare("UPDATE workflow_bindings SET workflow_version_id=? WHERE id=?").run(shipped, h.bindingId);
+  assert.equal(db.prepare("SELECT 1 FROM workflow_versions WHERE id=?").get(shipped), undefined);
+
+  h.head.sha = "head-2";
+  reportIdle(h, "shipped-auto", h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  const latest = h.store.listSubmissions(h.runId).at(-1)!;
+  assert.equal(latest.round, 2);
+  assert.equal(latest.triggerSource, "session");
+});
+
 test("manual: the identical run still waits for a human", async () => {
   // The whole point of the version-immutable policy. A published version that never opted in
   // behaves exactly as it did, which is what makes upgrading safe.
@@ -530,18 +549,21 @@ test("the run summary carries the two facts that decide whether anyone is owed a
   await legacy.manager.stop();
 });
 
-test("unchanged evidence leaves the run WAITING, and never blocks or re-captures", async () => {
+test("an unchanged parked run probes its repository without opening the multi-MB submission", async t => {
   const h = await personaFeedbackRun("idle-persona", "v-idle-persona", "auto");
-  let captures = 0;
-  const submissionsBefore = h.store.listSubmissions(h.runId).length;
-  // Count captures by watching for a new submission row; the probe short-circuit means the
-  // capture path must not be entered at all.
+  const parent = h.store.latestSubmission(h.runId)!;
+  const context = parent.context as unknown as WorkflowContextSnapshot;
+  context.evidence.diff = "x".repeat(1_150_000);
+  h.store.updateSubmissionCapture(parent.id, { context: workflowJson(context), evidence: workflowJson(context.evidence) });
   reportIdle(h, "idle-persona", h.agentSessionId, h.paneId);
-  for (let tick = 0; tick < 5; tick++) {
-    await h.manager.sweepResumptions(SETTLED());
-    captures += h.store.listSubmissions(h.runId).length - submissionsBefore;
-  }
-  assert.equal(captures, 0, "an idle session with unchanged work opened a round");
+  const reads = t.mock.method(openDb(), "prepare");
+  for (let tick = 0; tick < 5; tick++) await h.manager.sweepResumptions(SETTLED());
+  const queries = reads.mock.calls.map(call => call.arguments[0])
+    .filter(sql => /^\s*SELECT/i.test(sql) && /FROM workflow_submissions\b/i.test(sql));
+  reads.mock.restore();
+  assert.ok(queries.some(sql => sql.includes("repository_probe_json")));
+  assert.doesNotMatch(queries.join("\n"), /SELECT\s+(?:\w+\.)?\*|context_json|evidence_json/i);
+  assert.equal(h.store.listSubmissions(h.runId).length, 1);
   const run = h.store.getRun(h.runId)!;
   assert.equal(run.status, "waiting_for_session", "a quiet tick converted waiting into blocked");
   assert.notEqual(run.currentPhase, "unchanged_evidence");
@@ -557,6 +579,31 @@ test("unchanged evidence leaves the run WAITING, and never blocks or re-captures
   await h.manager.sweepResumptions(SETTLED());
   assert.equal(h.store.listSubmissions(h.runId).length, 2);
   await h.manager.stop();
+});
+
+test("upgrading retained submissions restores the same compact repository probe", async t => {
+  const h = await personaFeedbackRun("legacy-probe", "v-legacy-probe", "auto");
+  t.after(() => h.manager.stop());
+  const latest = h.store.latestSubmission(h.runId)!;
+  const expected = h.store.submissionForRepositoryProbe(latest.id);
+  assert.ok(expected?.probeEvidence);
+  const legacy = new DatabaseSync(":memory:");
+  t.after(() => legacy.close());
+  upgradeDatabaseToCurrentSchema(legacy);
+  legacy.exec("DROP INDEX idx_workflow_submission_probe; ALTER TABLE workflow_submissions DROP COLUMN repository_probe_json");
+  const insert = legacy.prepare(`INSERT INTO workflow_submissions(id,run_id,round,mode,trigger_source,trigger_key,
+    evidence_fingerprint,context_json,evidence_json,status,created_at,updated_at)
+    VALUES (?,'r',?,'full_workflow','manual',?,?,?,'{}','failed',1,1)`);
+  insert.run(latest.id, latest.round, "original", latest.evidenceFingerprint, JSON.stringify(latest.context));
+  insert.run("invalid", latest.round + 1, "invalid", "other", "{");
+  upgradeDatabaseToCurrentSchema(legacy);
+  const store = new WorkflowStore(legacy);
+  assert.deepEqual(store.submissionForRepositoryProbe(latest.id), expected);
+  assert.equal(store.submissionForRepositoryProbe("invalid")?.probeEvidence, null);
+  for (const invalid of ["{", JSON.stringify({ ...expected.probeEvidence, publication: { version: 1, localArtifacts: [null] } })]) {
+    legacy.prepare("UPDATE workflow_submissions SET repository_probe_json=? WHERE id=?").run(invalid, latest.id);
+    assert.equal(store.submissionForRepositoryProbe(latest.id)?.probeEvidence, null);
+  }
 });
 
 test("retained raw report changes resume a repair even when Git identity is unchanged", async () => {
@@ -667,6 +714,57 @@ test("a session that is still working, or needs you, is left alone", async () =>
   await h.manager.sweepResumptions(SETTLED());
   assert.equal(h.store.listSubmissions(h.runId).length, 1);
   await h.manager.stop();
+});
+
+test("busy and unavailable parked sessions are checked without hydrating frozen intents", async t => {
+  const h = await personaFeedbackRun("large-parked", "v-large-parked", "auto");
+  t.after(() => h.manager.stop());
+  const { freezeWorkflowRunIntent } = await import("../src/server/workflows/intent-fingerprint.ts");
+  const intent = JSON.stringify(freezeWorkflowRunIntent({
+    ...FIXTURE_RUN_INTENT,
+    decisions: Array.from({ length: 108 }, (_, i) => ({
+      decision: i + "d".repeat(9000), rationale: "r".repeat(9000), source: { kind: "review", id: String(i) },
+    })),
+  }));
+  assert.ok(Buffer.byteLength(intent) > 1_900_000);
+  db.prepare("UPDATE workflow_runs SET intent_json=? WHERE id=?").run(intent, h.runId);
+  const fullReads = t.mock.method(h.store, "getRun");
+  await h.manager.sweepResumptions(SETTLED());
+  assert.deepEqual(withheldReasons(h, h.runId), ["session_busy"]);
+  const sessionLookup = t.mock.method(h.registry, "getSession", () => undefined);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(withheldReasons(h, h.runId).at(-1), "session_unavailable");
+  sessionLookup.mock.restore();
+
+  assert.equal(fullReads.mock.calls.filter(call => call.arguments[0] === h.runId).length, 0);
+});
+
+test("Inspector observations and Away polls leave blocked runs' frozen intents unopened", async t => {
+  const h = await personaFeedbackRun("observed-block", "v-observed-block", "auto");
+  t.after(() => h.manager.stop());
+  const { freezeWorkflowRunIntent } = await import("../src/server/workflows/intent-fingerprint.ts");
+  const intent = JSON.stringify(freezeWorkflowRunIntent({ ...FIXTURE_RUN_INTENT,
+    decisions: Array.from({ length: 108 }, (_, i) => ({
+      decision: i + "d".repeat(9000), rationale: "r".repeat(9000), source: { kind: "review", id: String(i) },
+    })),
+  }));
+  assert.ok(Buffer.byteLength(intent) > 1_900_000);
+  db.prepare("UPDATE workflow_runs SET status='blocked', current_phase='infrastructure_error', intent_json=? WHERE id=?")
+    .run(intent, h.runId);
+  db.exec(`INSERT INTO inspector_prs(key,url,owner,repo,number,source,state,adopted_at,updated_at)
+    VALUES ('obs/test#2','https://github.com/obs/test/pull/2','obs','test',2,'hook','open',1,1)`);
+  const reads = t.mock.method(db, "prepare");
+  const metadata = t.mock.method(h.store, "inspectorGateCandidates");
+  h.registry.inspectionUpdated("obs/test#2", null, "OPEN");
+  assert.equal(metadata.mock.callCount(), 1);
+  const first = h.manager.repeatOffenderSignals();
+  const since = reads.mock.callCount();
+  assert.deepEqual(h.manager.repeatOffenderSignals(), first);
+  const queries = reads.mock.calls.map(call => call.arguments[0]);
+  const runQueries = queries.filter(sql => /FROM workflow_runs\b/i.test(sql));
+  assert.ok(runQueries.length);
+  assert.doesNotMatch(runQueries.join("\n"), /SELECT\s+(?:r\.)?\*|intent_json|run_criteria_json/i);
+  assert.doesNotMatch(queries.slice(since).join("\n"), /gate_state_json|workflow_submissions|workflow_node_attempts/i);
 });
 
 test("a blocked session is not handed the next round until its blocker clears", async () => {
@@ -2813,12 +2911,12 @@ test("a failed metadata read while recording a failure is logged and does not ab
   const h = await personaFeedbackRun("meta-read-fails", "v-meta-read-fails", "auto");
   h.head.sha = "head-2";
   reportIdle(h, "meta-read-fails", h.agentSessionId, h.paneId);
-  const original = h.store.latestSubmission.bind(h.store);
+  const original = h.store.latestSubmissionIdentity.bind(h.store);
   let failReads = false;
-  h.store.latestSubmission = ((runId: string) => {
+  h.store.latestSubmissionIdentity = ((runId: string) => {
     if (failReads && runId === h.runId) throw new Error("database is locked");
     return original(runId);
-  }) as typeof h.store.latestSubmission;
+  }) as typeof h.store.latestSubmissionIdentity;
   // The attempt has already read its submission; reads fail from inside the attempt onward.
   h.duringProbe.fn = () => {
     failReads = true;
@@ -2826,7 +2924,7 @@ test("a failed metadata read while recording a failure is logged and does not ab
   };
   const lines = await capturingErrors(() => h.manager.sweepResumptions(SETTLED()));
   failReads = false;
-  delete (h.store as { latestSubmission?: unknown }).latestSubmission;
+  delete (h.store as { latestSubmissionIdentity?: unknown }).latestSubmissionIdentity;
   h.duringProbe.fn = null;
   assert.ok(lines.some((line) => line.includes(`event=resumption_failure_unattributed run=${h.runId}`)
     && line.includes('message="database is locked"')), lines.join("\n"));
@@ -2911,9 +3009,19 @@ test("a publication that fails after the block commits is retried without blocki
   assert.ok(lines.some((line) => line.includes(`event=resumption_blocked run=${h.runId}`)), "the block was not logged");
   assert.ok(lines.some((line) => line.includes(`event=resumption_publish_failed run=${h.runId}`)
     && line.includes('message="summary read failed"')), lines.join("\n"));
-  // The next sweep publishes the blocked run again, and writes no second block.
+  // The queued publication is now the only reason to revisit this run.
+  assert.ok(![...h.store.resumptionCandidatePages()].flatMap(page => page.candidates).some(run => run.id === h.runId));
+  const updates: string[] = [];
+  const unsubscribe = h.registry.subscribe(event => {
+    if (event.type === "workflow_run_upsert" && event.run.id === h.runId) updates.push(event.run.status);
+  });
   failing = false;
-  await h.manager.sweepResumptions(SETTLED());
+  try {
+    await h.manager.sweepResumptions(SETTLED());
+    assert.deepEqual(updates, ["blocked"]);
+  } finally {
+    unsubscribe();
+  }
   assert.ok(published.includes(h.runId), "the failed publication was not retried");
   assert.equal(h.store.listEvents(h.runId).filter((event) => event.kind === "resumption_blocked").length, 1);
   delete (h.manager as unknown as { publishRun?: unknown }).publishRun;

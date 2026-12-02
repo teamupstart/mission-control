@@ -74,7 +74,11 @@ export async function streamRegistryEvents(
   const queue: { event: ServerEvent; id?: string }[] = [];
   let wake: (() => void) | null = null;
   let subscribed = true;
+  let snapshotCaptured = false;
   const unsub = registry.subscribe((event) => {
+    // Fleet publications during the initial ledger read are reflected in the
+    // snapshot. Start queuing them at capture, before the first transport write.
+    if (event.type === "cost_fleet" && !snapshotCaptured) return;
     if ((event.type === "voice_dictation" || event.type === "voice_dictation_probe") && event.windowId !== windowId) return;
     // Capture the cursor with the frame, before a slow write can let later receipts arrive.
     queue.push({ event, id: event.type === "voice_card" ? registry.voiceRouter?.heard.receiptCursor : undefined });
@@ -94,7 +98,7 @@ export async function streamRegistryEvents(
     // Agent-written lines reach the browser with task ids shown as titles (`task-titles.ts`).
     // The registry's own objects are never touched; the presenter copies what it changes.
     const titled = taskTitlePresenter(registry);
-    const snapshot = titled.snapshot(registry.snapshot());
+    const snapshot = titled.snapshot(await registry.snapshotForStream(() => { snapshotCaptured = true; }));
     const history = snapshot.voice && snapshot.voice.mode !== "off" ? registry.voiceRouter?.heard : undefined;
     const recovered = history?.receiptsAfter(lastEventId) ?? [];
     await stream.writeSSE({

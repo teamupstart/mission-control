@@ -1,8 +1,10 @@
+import { repositoryProbeEvidence } from "./workflows/repository-probe-evidence.ts";
 import { workflowGraphFingerprint } from "./workflows/graph-fingerprint.ts";
 import { RETENTION_OBSERVE_INTERVAL_MS, worktreeRetentionCutoff } from "@shared/worktree-retention.ts";
 import type { SdkUsage, TranscriptBoundary, TranscriptSession } from "./harness/types.ts";
 import { cumulativeUsageBaseline, cumulativeUsageDelta, cumulativeUsageReset, cumulativeModelUsageReset } from "./sdk/cumulative-usage.ts";
 import { randomUUID } from "node:crypto";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { CodeRabbitRecordSchema, type CodeRabbitRecord } from "./inspector/code-rabbit-state.ts";
 import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.ts";
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
@@ -25,6 +27,10 @@ import {
   type AppConfigValue,
 } from "@shared/app-config-entries.ts";
 import { DB_PATH, envVar } from "./config.ts";
+import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
+import { sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
+import { installSessionUsageTotals } from "./session-usage-totals.ts";
+import { RESUMPTION_INDEX } from "./workflows/resumption-query.ts";
 import { createTelemetryTables, migrateTelemetry } from "./telemetry/schema.ts";
 import { assertTestStateIsolation } from "./state/isolation.ts";
 import { DatabaseBackupService, type DatabaseBackupRecord } from "./database-backups/service.ts";
@@ -364,7 +370,8 @@ let db: DatabaseSync | undefined;
 // 81: bind generated operator request markers to the native user records that received them.
 // 82: retain native request-to-final ancestry while scanning and stage replies with or without a receipt.
 // 83: retain the digest of a plain final proposed before a Codex turn received another input.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 83;
+// 84: maintain history aggregates and index workflow resumption and repository probe reads.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 84;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -490,16 +497,15 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   // client.ts`, whose outbox is a FILE for exactly this reason), the MCP server, both agent
   // hooks, the statusline, and the Electron main process - which runs the daemon as a forked
   // utility process rather than in-process. `scripts/db-shell.mjs` opens the file `-readonly`,
-  // which in WAL never blocks a writer. Within this process there is one connection, cached
-  // below, and `DatabaseSync` is fully synchronous, so two statements cannot interleave.
-  // There is nobody to wait for, and a timeout would buy nothing.
+  // which in WAL allows the daemon to keep writing. The daemon serializes operations on
+  // its cached writer connection. The fleet worker's read-only WAL transaction sees one
+  // snapshot across its queries, even when the writer commits between them.
   //
   // The daemon entry acquires the state-directory ownership lock before reaching this call,
   // so the one-writer contract does not depend on the API port. A second daemon pointed at
-  // this home exits before SQLite is opened, even if it names a different port. Every
-  // transaction here is still `BEGIN IMMEDIATE`, which takes the write lock up front and,
-  // with no timeout, fails on the spot instead of retrying if a non-daemon process violates
-  // that boundary.
+  // this home exits before SQLite is opened, even if it names a different port. On the
+  // writer, `BEGIN IMMEDIATE` takes the write lock up front and fails immediately if
+  // another process already holds it.
   //
   // A timeout would turn those into a wait, which is why it reads as the missing line. It is
   // deliberately not added: it would make a second writer look supported when the answer is
@@ -538,6 +544,9 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   }
   migrateTelemetry(d);
   migrate(d);
+  installSessionUsageTotals(d);
+  installFleetUsageTotals(d);
+  installPrAdoptionTotals(d);
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
   if (databaseSchemaVersion(d) < 63) {
@@ -2574,6 +2583,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       adopted_at       INTEGER NOT NULL,
       updated_at       INTEGER NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS idx_inspector_prs_adopted ON inspector_prs(adopted_at);
     CREATE INDEX IF NOT EXISTS idx_inspector_prs_state ON inspector_prs(state);
 
     -- One immutable recovery receipt per PR, independent of review and workflow history.
@@ -4470,6 +4480,10 @@ function migrate(d: DatabaseSync): void {
   // Nullable with no default and no backfill: a run written before this column existed has
   // no streak, which is exactly what it had in memory.
   addColumn(d, "workflow_runs", "resumption_failure_json", "TEXT");
+  d.exec(`CREATE INDEX IF NOT EXISTS ${RESUMPTION_INDEX.name}
+    ON workflow_runs(updated_at DESC, id DESC) WHERE ${RESUMPTION_INDEX.predicate};
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption;
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v79`);
   // A parked run's streak ends with the parked state, in the same write that ends it, whoever
   // makes that write. Without this, a run that left `waiting_for_session` and came back before
   // the sweep next looked would carry its old count into the new parked state.
@@ -4499,6 +4513,23 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_submissions", "evidence_group_key", "TEXT NOT NULL DEFAULT ''");
   addColumn(d, "workflow_submissions", "staged_image_generation", "INTEGER NOT NULL DEFAULT 0");
   migrateCoverageRetirements(d);
+  d.exec("SAVEPOINT repository_probe_migration");
+  try {
+    if (addColumn(d, "workflow_submissions", "repository_probe_json", "TEXT")) {
+      const update = d.prepare("UPDATE workflow_submissions SET repository_probe_json=? WHERE id=?");
+      for (const row of d.prepare("SELECT id, context_json FROM workflow_submissions WHERE json_valid(context_json) ORDER BY rowid").iterate()) {
+        const evidence = repositoryProbeEvidence(JSON.parse(String(row.context_json)));
+        if (evidence) update.run(JSON.stringify(evidence), String(row.id));
+      }
+    }
+    // Keep probe reads on compact index pages, including for rows with overflow payloads.
+    d.exec(`CREATE INDEX IF NOT EXISTS idx_workflow_submission_probe
+      ON workflow_submissions(id,round,evidence_fingerprint,repository_probe_json)`);
+    d.exec("RELEASE repository_probe_migration");
+  } catch (error) {
+    d.exec("ROLLBACK TO repository_probe_migration; RELEASE repository_probe_migration");
+    throw error;
+  }
   // The same capture hashed without its transcript anchor, so "has the work changed since the
   // round that asked for a fix?" stops being answered by the submission's identity. Nullable
   // with no default and no backfill on purpose: a row written before this column existed has
@@ -4881,10 +4912,10 @@ function migrate(d: DatabaseSync): void {
   // existed; those stay counted as session spend, because relabelling them would mean
   // guessing which uuid was a headless run from the shape of its rows.
   addColumn(d, "usage_ledger", "spend_kind", "TEXT NOT NULL DEFAULT 'session'");
-  // Created HERE, not in the CREATE TABLE block, because that block runs first and an
-  // upgraded database has no spend_kind column until the line above. Automation rows are a
-  // small minority of the table, but every fleet read now filters on them - twice, since
-  // the session total also has to exclude their OTel twins.
+  // Install this after spend_kind exists on upgraded databases. Session attribution
+  // looks up automation twins by window_end_ns to exclude their duplicate session spend.
+  d.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_automation_window
+    ON usage_ledger(window_end_ns) WHERE spend_kind = 'automation'`);
   d.exec("CREATE INDEX IF NOT EXISTS idx_ledger_kind ON usage_ledger(spend_kind, ts)");
   // WHICH INGEST PRODUCED THE ROW. Not provenance for its own sake: it is the only way to
   // answer "has Claude Code's OTel export ever delivered anything", and that question has to
@@ -15784,9 +15815,7 @@ export function hasClaudeSessionUsageSince(tsMs: number): boolean {
  * callers happen to pass. The twin subquery is deliberately NOT added there: that is a
  * per-card read on a hot path, and a twin's note key is a uuid no session ever holds.
  */
-const SESSION_SPEND_ONLY =
-  `spend_kind = 'session'
-     AND note_key NOT IN (SELECT window_end_ns FROM usage_ledger WHERE spend_kind = 'automation')`;
+const SESSION_SPEND_ONLY = `spend_kind = 'session' AND ${sessionHasNoAutomationTwin("usage_ledger.note_key")}`;
 
 /** One role's headless spend over a window. */
 export interface AutomationRoleSpend {
@@ -15820,27 +15849,7 @@ export function sessionSpendSince(noteKeys: readonly string[], tsMs: number): {
  * `fleetEstimatedCostSince` uses: a subtotal of the priced rows would read as a total.
  */
 export function automationSpendSince(tsMs: number): AutomationRoleSpend[] {
-  const rows = openDb()
-    .prepare(
-      `SELECT note_key AS role,
-              SUM(CASE WHEN cost_known = 1 THEN cost_usd ELSE 0 END) AS cost,
-              SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) AS unknown,
-              SUM(input + output + cache_read + cache_write) AS tokens,
-              COUNT(DISTINCT window_end_ns) AS runs
-         FROM usage_ledger
-        WHERE spend_kind = 'automation' AND ts >= ?
-        GROUP BY note_key
-        ORDER BY cost DESC, tokens DESC`,
-    )
-    .all(tsMs) as unknown as Array<{
-      role: string; cost: number | null; unknown: number | null; tokens: number | null; runs: number;
-    }>;
-  return rows.map((r) => ({
-    role: r.role,
-    costUsd: (r.unknown ?? 0) > 0 ? null : (r.cost ?? 0),
-    tokens: r.tokens ?? 0,
-    runs: r.runs,
-  }));
+  return automationRoles(openDb(), tsMs);
 }
 
 /**
@@ -15859,11 +15868,13 @@ export function automationSpendSince(tsMs: number): AutomationRoleSpend[] {
 export function sessionCostFor(noteKey: string): SessionCost | null {
   const rows = openDb()
     .prepare(
-      `SELECT cost_basis, cost_known, cost_usd, input, output, reasoning_output,
-              cache_read, cache_write, model_id, pricing_version, ts
-         FROM usage_ledger WHERE note_key = ? AND spend_kind = 'session'`,
+      `SELECT cost_basis, unknown = 0 AS cost_known, cost_usd, input, output, reasoning_output,
+              cache_read, cache_write, model_id, pricing_version,
+              (SELECT ts FROM usage_ledger INDEXED BY idx_session_usage_latest
+                WHERE note_key = $key AND spend_kind = 'session' ORDER BY ts DESC LIMIT 1) AS ts
+         FROM session_usage_totals WHERE note_key = $key`,
     )
-    .all(noteKey) as unknown as Array<{
+    .all({ $key: noteKey }) as unknown as Array<{
       cost_basis: string; cost_known: number; cost_usd: number; input: number; output: number;
       reasoning_output: number; cache_read: number; cache_write: number; model_id: string;
       pricing_version: string; ts: number;
@@ -15886,7 +15897,7 @@ export function sessionCostFor(noteKey: string): SessionCost | null {
     reasoningOutput: rows.reduce((n, r) => n + r.reasoning_output, 0),
     cacheRead: rows.reduce((n, r) => n + r.cache_read, 0),
     cacheWrite: rows.reduce((n, r) => n + r.cache_write, 0),
-    updatedAt: Math.max(...rows.map((r) => r.ts)),
+    updatedAt: rows[0]!.ts,
   };
 }
 
@@ -15903,64 +15914,19 @@ export function sessionCostFor(noteKey: string): SessionCost | null {
  * nobody asked for anything, and there would be no way to see which half had moved.
  */
 export function fleetEstimatedCostSince(tsMs: number): number | null {
-  const r = openDb()
-    .prepare(
-      `SELECT SUM(CASE WHEN cost_known = 1 THEN cost_usd ELSE 0 END) c,
-              SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) unknown
-         FROM usage_ledger WHERE ts >= ? AND ${SESSION_SPEND_ONLY}`,
-    )
-    .get(tsMs) as { c: number | null; unknown: number | null } | undefined;
-  if ((r?.unknown ?? 0) > 0) return null;
-  return r?.c ?? 0;
+  return sessionWindow(openDb(), tsMs).costUsd;
 }
 
-/**
- * The same estimate over automation rows, as one figure for the strip's headline.
- *
- * Separate from the per-role breakdown because the strip asks a different question of it -
- * one number beside the fleet's - and because summing the breakdown in TypeScript would
- * have to re-derive the unpriced rule, which is the sort of duplication that eventually
- * disagrees.
- */
 export function automationEstimatedCostSince(tsMs: number): number | null {
-  const r = openDb()
-    .prepare(
-      `SELECT SUM(CASE WHEN cost_known = 1 THEN cost_usd ELSE 0 END) c,
-              SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) unknown
-         FROM usage_ledger WHERE ts >= ? AND spend_kind = 'automation'`,
-    )
-    .get(tsMs) as { c: number | null; unknown: number | null } | undefined;
-  if ((r?.unknown ?? 0) > 0) return null;
-  return r?.c ?? 0;
+  return automationWindow(openDb(), tsMs).estimatedCostToday;
 }
 
-/** Automation tokens since `tsMs`, every tier summed. The token twin of the figure above. */
 export function automationTokensSince(tsMs: number): number {
-  const r = openDb()
-    .prepare(
-      `SELECT SUM(input + output + cache_read + cache_write) t
-         FROM usage_ledger WHERE ts >= ? AND spend_kind = 'automation'`,
-    )
-    .get(tsMs) as { t: number | null } | undefined;
-  return r?.t ?? 0;
+  return automationWindow(openDb(), tsMs).tokensToday;
 }
 
-/**
- * Fleet-wide tokens since `tsMs`, every tier summed.
- *
- * A separate query from `fleetEstimatedCostSince` rather than one row carrying both, because the
- * two are asked at different times: cost is also read per session, and the strip is the
- * only caller that wants tokens. Two indexed scans of the same rows cost less than the
- * coupling.
- */
 export function fleetTokensSince(tsMs: number): number {
-  const r = openDb()
-    .prepare(
-      `SELECT SUM(input + output + cache_read + cache_write) t
-         FROM usage_ledger WHERE ts >= ? AND ${SESSION_SPEND_ONLY}`,
-    )
-    .get(tsMs) as { t: number | null } | undefined;
-  return r?.t ?? 0;
+  return sessionWindow(openDb(), tsMs).tokens;
 }
 
 /**
@@ -15973,10 +15939,7 @@ export function fleetTokensSince(tsMs: number): number {
  * merely stood next to.
  */
 export function prsOpenedSince(tsMs: number): number {
-  const r = openDb()
-    .prepare(`SELECT COUNT(*) n FROM inspector_prs WHERE adopted_at >= ?`)
-    .get(tsMs) as { n: number } | undefined;
-  return r?.n ?? 0;
+  return adoptedPrCount(openDb(), tsMs);
 }
 
 /** True when the ledger holds any reported or locally-derived usage row. */
@@ -16007,8 +15970,21 @@ export function reportedUsageLedgerHasRows(): boolean {
  * about finished work. Session-scoped pruning would delete the answer at the moment it
  * started to matter.
  */
-export function pruneUsageLedger(cutoff: number): number {
-  return Number(openDb().prepare(`DELETE FROM usage_ledger WHERE ts < ?`).run(cutoff).changes);
+export async function pruneUsageLedger(cutoff: number): Promise<number> {
+  const db = openDb();
+  const batchSize = 32;
+  const expire = db.prepare(`DELETE FROM usage_ledger WHERE id IN (
+    SELECT id FROM usage_ledger INDEXED BY idx_ledger_ts WHERE ts < ? ORDER BY ts LIMIT ?
+  )`);
+  let removed = 0;
+  while (db.isOpen) {
+    const count = Number(expire.run(cutoff, batchSize).changes);
+    removed += count;
+    if (count < batchSize) break;
+    // Each statement commits its ledger and bucket changes before serving other work.
+    await yieldToEventLoop();
+  }
+  return removed;
 }
 
 /** Cursor retention is independent of event retention and deliberately age-only. */

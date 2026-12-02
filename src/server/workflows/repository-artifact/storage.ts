@@ -1,6 +1,7 @@
 import { existsSync, statfsSync } from "node:fs";
 import { lstat, mkdir, opendir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { DigestRemoval } from "./ownership.ts";
 
 /** Measure surviving payloads, including partial writes, without reading file contents. */
 async function payloadBytes(path: string, depth: number): Promise<number> {
@@ -50,14 +51,14 @@ export class RepositoryArtifactStorage {
 
   /** An in-process candidate may still carry its original charge. A recovered
    * empty candidate needs a new reservation before the published bytes return. */
-  reclaimPublished(pending: string, bytes: number, move: () => void) {
+  reservePublished<T>(pending: string, bytes: number, reserve: () => T): T {
     const account = this.accounts.get(pending) ?? { required: 0, total: 0, displaced: 0 };
     const extra = Math.max(0, bytes - (account.total - account.displaced));
     if (extra) this.checkTemporary(extra);
     this.temporaryBytes += extra;
     account.total += extra;
     this.accounts.set(pending, account);
-    try { move(); }
+    try { return reserve(); }
     catch (error) {
       this.temporaryBytes -= extra;
       account.total -= extra;
@@ -75,10 +76,13 @@ export class RepositoryArtifactStorage {
     return reserved;
   }
 
-  async restoreAbandoned(path: string, kind: "pending" | "leases", reservedRollbackBytes = 0) {
+  async restoreAbandoned(path: string, kind: "pending" | "leases", rollback?: DigestRemoval | null) {
     const reserved = this.reserveUnmeasured(path);
-    const displaced = kind === "pending" ? Math.max(reservedRollbackBytes, await payloadBytes(join(path, "previous"), 1)) : 0;
-    const total = kind === "pending" ? displaced + await payloadBytes(join(path, "artifact"), 1)
+    const pendingBytes = async (entry: "previous" | "artifact") => Math.max(
+      rollback?.rollback_entry === entry ? rollback.byte_count : 0, await payloadBytes(join(path, entry), 1),
+    );
+    const displaced = kind === "pending" ? await pendingBytes("previous") : 0;
+    const total = kind === "pending" ? displaced + await pendingBytes("artifact")
       : await payloadBytes(join(path, "objects"), 2) + await payloadBytes(join(path, "shallow"), 0);
     this.temporaryBytes += total - reserved;
     this.accounts.set(path, { required: 0, total, displaced });

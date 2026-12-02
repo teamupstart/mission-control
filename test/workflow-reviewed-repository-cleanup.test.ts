@@ -27,6 +27,28 @@ async function until(condition: () => boolean) {
   }
 }
 
+test("the registered workflow reset releases its final snapshot and byte charge before retention", async t => {
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const store = seed("reset-snapshot", source.repo);
+  const service = WorkflowRepositoryArtifactService.forRoot(store);
+  const baseline = service.status().bytes;
+  await capture(store, "submission-reset-snapshot", source);
+  const snapshot = service.activeSnapshot("submission-reset-snapshot")!;
+  const path = join(home, "workflow-repositories", "digests", snapshot.digest);
+  assert.ok(existsSync(path));
+  assert.equal(service.status().bytes, baseline + snapshot.artifact.byteCount);
+
+  const registry = new Registry();
+  new WorkflowManager(registry, store);
+  assert.equal(registry.workflowResetBlocker("note-reset-snapshot"), null);
+  registry.clearWorkflowState("note-reset-snapshot");
+  assert.equal(store.getRun("run-reset-snapshot"), null);
+  await until(() => !existsSync(path) && service.status().bytes === baseline);
+  assert.equal(service.artifacts().some(row => row.digest === snapshot.digest), false);
+  assert.equal(readFileSync(join(source.repo, "submitted.txt"), "utf8"), "submitted\n");
+});
+
 test("Inspector pass promptly releases this run, and re-run and rebind readers see their current checkout", async t => {
   enableLocalInspector();
   const source = repository();

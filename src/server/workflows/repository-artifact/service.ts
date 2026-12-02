@@ -112,10 +112,10 @@ function finishRemoval(parent: string, ticket: string) {
   return path;
 }
 
-function removeMarkedDirectory(path: string) {
+function removeMarkedDirectory(path: string, protectedEntry?: string) {
   const owner = join(path, "owner.json");
   const names = readdirSync(path);
-  if (names.includes("previous")) unavailable();
+  if (names.includes("previous") || (protectedEntry && names.includes(protectedEntry))) unavailable();
   for (const name of names) {
     if (name !== "owner.json") rmSync(join(path, name), { recursive: true });
   }
@@ -252,8 +252,8 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     this.forget(id);
     this.removeDirectory(this.marked(kind, id, nonce));
   }
-  private removeDirectory(path: string) {
-    removeMarkedDirectory(path);
+  private removeDirectory(path: string, protectedEntry?: string) {
+    removeMarkedDirectory(path, protectedEntry);
     this.storage.release(path);
   }
   private abandon(marker: Pick<Marker, "kind" | "id" | "nonce">) {
@@ -394,6 +394,54 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const prior = { installedAtMissingName: !existing || !existsSync(src), rollback };
     return { manifest, publish, prior };
   }
+  /** A first publication can outlive the transaction that would have attached its
+   * claim. Journal the exact generation before moving it back to its allocation.
+   * Both names can survive a failed attempt. Only the reserved inode may proceed. */
+  private async recoverAbandonedPublication(pending: string, digest: string, ticket: DigestRemoval | null) {
+    const id = basename(pending);
+    const owner = markerSchema.parse(JSON.parse(readFileSync(join(pending, "owner.json"), "utf8")));
+    if (this.marked("pending", id, ticket?.rollback_nonce ?? owner.nonce) !== pending) unavailable();
+    const root = this.namespace("digests", false);
+    const payload = join(pending, "artifact");
+    const published = root && join(root, digest);
+    if (!ticket) {
+      const source = lstatSync(payload, { throwIfNoEntry: false }) ? payload : published;
+      const identity = source && lstatSync(source, { bigint: true, throwIfNoEntry: false });
+      if (!source || !identity) {
+        syncDirectory(this.digestParent(root));
+        return null;
+      }
+      const manifest = await verifyDirectory(source, digest, AbortSignal.timeout(600_000));
+      const files = await this.inspectRemovalFiles(source, digest, identity, manifest);
+      if (files.length !== manifest.objects.length + 1) unavailable();
+      ticket = this.storage.reservePublished(pending, files.reduce((sum, file) => sum + file.bytes, 0),
+        () => this.ownership.reserveRollback(id, owner.nonce, digest, identity, files, "artifact"));
+    }
+    const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+    const allocation = openSync(pending, flags);
+    try {
+      let recovered = DetachedDigestDirectory.open(allocation, "artifact", ticket);
+      if (!recovered) {
+        if (this.ownership.hasArtifact(digest) && !this.ownership.currentRemoval(digest)) unavailable();
+        const parent = openSync(root ?? unavailable(), flags);
+        try {
+          const source = DetachedDigestDirectory.open(parent, digest, ticket) ?? unavailable();
+          try { recovered = source.moveTo(allocation, "artifact"); }
+          finally { source.close(); }
+        } finally { closeSync(parent); }
+      }
+      try {
+        await recovered.checkInventory((this.ownership.removalFiles(id) ?? unavailable()).files);
+        fsyncSync(allocation);
+        syncDirectory(this.digestParent(root));
+        return this.ownership.readyRollback(ticket);
+      } finally { recovered.close(); }
+    } catch (error) {
+      this.ownership.recordDeletionFailure(digest, error, ticket);
+      throw error;
+    } finally { closeSync(allocation); }
+  }
+
   private async recoverPromotion(pending: string) {
     const id = basename(pending);
     let rollback = this.ownership.removalById(id);
@@ -410,6 +458,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const previous = join(pending, "previous");
     const previousStat = lstatSync(previous, { bigint: true, throwIfNoEntry: false });
     if (rollback && rollback.digest !== digest) unavailable();
+    if (rollback?.rollback_entry === "artifact") return this.recoverAbandonedPublication(pending, digest, rollback);
     const reservePrevious = async (manifest?: Manifest) => {
       if (!rollback && previousStat) {
         const files = await this.inspectRemovalFiles(previous, digest, previousStat, manifest);
@@ -443,26 +492,15 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       this.ownership.verified(digest);
       return ready();
     }
-    await reservePrevious();
-    const root = this.namespace("digests", false);
-    if (!root || !existsSync(join(root, digest))) {
-      syncDirectory(this.digestParent(root));
+    if (rollback || previousStat) {
+      const root = this.namespace("digests", false);
+      // A second generation at the published name needs its own reservation.
+      // Keep both while the earlier repair still owns the allocation.
+      if (root && existsSync(join(root, digest)) && !existsSync(join(pending, "artifact"))) unavailable();
+      await reservePrevious();
       return ready();
     }
-    const path = join(root, digest);
-    if (existsSync(join(pending, "artifact"))) return ready();
-    await verifyDirectory(path, digest, AbortSignal.timeout(600_000));
-    const reclaim = () => {
-      this.storage.reclaimPublished(pending, (publishedFiles(path) ?? unavailable()).bytes,
-        () => renameSync(path, join(pending, "artifact")));
-      syncDirectory(pending);
-      syncDirectory(this.digestParent(root));
-    };
-    // A replayed, uncommitted publication owns no claim. Its rollback must leave
-    // the previous generation's removal charge and released claims to its worker.
-    if (retiring) reclaim();
-    else if (!this.ownership.cleanup(digest, reclaim)) unavailable();
-    return ready();
+    return this.recoverAbandonedPublication(pending, digest, null);
   }
   async discard(candidate: WorkflowRepositoryArtifactCandidate) {
     const rollback = await this.exclusive(async () => {
@@ -669,7 +707,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       const path = this.marked("pending", ticket.id, nonce);
       const parent = await fs.open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
       try {
-        const directory = DetachedDigestDirectory.open(parent.fd, "previous", ticket);
+        const directory = DetachedDigestDirectory.open(parent.fd, ticket.rollback_entry, ticket);
         try {
           const inventory = this.ownership.removalFiles(ticket.id) ?? unavailable();
           if (directory && inventory.phase === "reserved") await directory.checkInventory(inventory.files);
@@ -689,7 +727,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         if (marker.nonce !== nonce) unavailable();
         this.storage.release(finishRemoval(namespace, receipt));
       } else if (lstatSync(join(namespace, ticket.id), { throwIfNoEntry: false })) {
-        this.removeDirectory(this.marked("pending", ticket.id, nonce));
+        this.removeDirectory(this.marked("pending", ticket.id, nonce), ticket.rollback_entry);
       }
       syncDirectory(namespace);
       return this.ownership.finishRemoval(ticket);
@@ -822,7 +860,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       const cleanupFailed = async (error: unknown, owned: string | undefined, kind: "pending" | "leases") => {
         workflowLog("warn", { event: "repository_orphan_cleanup", error: workflowErrorCode(error) });
         if (owned) {
-          try { await this.storage.restoreAbandoned(owned, kind, this.ownership.removalById(basename(owned))?.byte_count); }
+          try { await this.storage.restoreAbandoned(owned, kind, this.ownership.removalById(basename(owned))); }
           catch (sizeError) {
             workflowLog("warn", { event: "repository_orphan_accounting", error: workflowErrorCode(sizeError) });
           }
@@ -867,7 +905,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
             owned = this.marked(kind, id);
             const rollback = kind === "pending" ? this.ownership.removalById(id) : null;
             if (kind === "pending" && (rollback?.rollback_nonce || existsSync(join(owned, "promotion")))) {
-              await this.storage.restoreAbandoned(owned, kind, rollback?.byte_count);
+              await this.storage.restoreAbandoned(owned, kind, rollback);
               promotions.push(owned);
               continue;
             }

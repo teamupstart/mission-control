@@ -78,7 +78,7 @@ export class DetachedDigestDirectory {
 
   /** Hold the source open across rename and compare the destination descriptor
    * with it. Only undo a rename we performed, and never overwrite a new source. */
-  private moveTo(parent: number, name: string) {
+  moveTo(parent: number, name: string) {
     let renamed = false;
     try {
       this.io.renamePlanEntry(this.parent, this.name, name, false, parent);
@@ -337,7 +337,7 @@ export class DetachedDigestDirectory {
       // Only a slot reserved while vacant can contain a displaced entry from
       // our interrupted move. Never replace its public name on replay.
       if (ticket.transit_guard !== key || ticket.directory_removed || ticket.receipt_inode !== null) unavailable();
-      io.renamePlanEntry(entries, ticket.id, ticket.rollback_nonce ? "previous" : `.removing-${ticket.id}`, false, source.fd);
+      io.renamePlanEntry(entries, ticket.id, ticket.rollback_nonce ? ticket.rollback_entry : `.removing-${ticket.id}`, false, source.fd);
       await settleVacantSlot();
       return unavailable();
     };

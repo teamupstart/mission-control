@@ -68,6 +68,7 @@ const removal = z.object({
   superseded: z.number().int(),
   byte_count: z.int().nonnegative(),
   rollback_nonce: z.uuid().nullable(),
+  rollback_entry: z.enum(["previous", "artifact"]),
   rollback_phase: z.enum(["reserved", "ready", "synced"]),
 });
 export type DigestRemoval = z.infer<typeof removal>;
@@ -297,12 +298,13 @@ export class RepositoryOwnership {
       return ticket;
     });
   }
-  reserveRollback(id: string, nonce: string, digest: string, dir: DirectoryIdentity, files: Array<RemovalFile & { bytes: number }>) {
+  reserveRollback(id: string, nonce: string, digest: string, dir: DirectoryIdentity, files: Array<RemovalFile & { bytes: number }>,
+    entry: DigestRemoval["rollback_entry"] = "previous") {
     return this.store.transact(db => {
       const bytes = files.reduce((sum, file) => sum + file.bytes, 0);
       const ticket = removal.parse(db.prepare(`INSERT INTO workflow_repository_digest_removals
-        (id, digest, device, inode, byte_count, detached, superseded, rollback_nonce)
-        VALUES(?,?,?,?,?,1,1,?) RETURNING *`).get(id, digest, String(dir.dev), String(dir.ino), bytes, nonce));
+        (id, digest, device, inode, byte_count, detached, superseded, rollback_nonce, rollback_entry)
+        VALUES(?,?,?,?,?,1,1,?,?) RETURNING *`).get(id, digest, String(dir.dev), String(dir.ino), bytes, nonce, entry));
       this.recordRemovalFiles(id, files.map(({ name, identity }) => ({ name, identity })), true);
       return ticket;
     });
@@ -419,7 +421,7 @@ export class RepositoryOwnership {
         WHERE digest=? AND state='cleanup_pending'`).run(now, digest);
     });
   }
-  cleanup(digest: string, remove?: () => void) {
+  private cleanup(digest: string) {
     return this.store.transact((db) => {
       if (
         db
@@ -427,12 +429,6 @@ export class RepositoryOwnership {
           .get(digest)
       )
         return false;
-      try {
-        remove?.();
-      } catch (error) {
-        this.recordDeletionFailure(digest, error);
-        return false;
-      }
       db.prepare("DELETE FROM workflow_repository_snapshot_claims WHERE digest=? AND state='released'").run(
         digest,
       );

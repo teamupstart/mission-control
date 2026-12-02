@@ -119,8 +119,10 @@ Recovery keeps an earlier writer's rollback directory charged to its pending all
 It journals the verified directory and file identities before the background removal
 worker disposes of them. A substituted file keeps both the allocation and its retry
 charge, including across restart.
-Recovery accounts for surviving candidates and leases before moving a published
-digest back into pending storage. If the digest does not fit, it stays published
+If publication stopped before the first claim committed, recovery records the
+published directory and its verified files before moving it into a vacant pending
+slot. The same identity checks protect those files through disposal. Recovery
+accounts for surviving candidates and leases before making that move. If the digest does not fit, it stays published
 until cleanup frees enough space for the move.
 After restart, capture and materialization wait for reconciliation. It measures the
 payload left in each owned candidate or lease that cleanup could not remove. If it

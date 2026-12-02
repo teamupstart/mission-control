@@ -905,25 +905,17 @@ test("restart reserves published rollback bytes and retries the next digest afte
     renameSync(payload, published);
     return { payload, published };
   });
-  const fs = (await import("node:fs")).default;
-  const { syncBuiltinESMExports } = await import("node:module");
-  const remove = fs.rmSync;
-  const fault = t.mock.method(fs, "rmSync", (...args: Parameters<typeof remove>) => {
-    if (paths.some(p => p.payload === args[0])) throw Object.assign(new Error("busy"), { code: "EBUSY" });
-    return remove(...args);
+  const restore = interceptRemovalIO(t, {
+    async unlinkEntryAt() { throw Object.assign(new Error("busy"), { code: "EBUSY" }); },
   });
-  syncBuiltinESMExports();
   try {
     for (let i = 0; i < 2; i++) {
       await f.service.reconcile();
-      assert.equal(paths.filter(p => existsSync(p.payload)).length, 1);
+      assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM workflow_repository_digest_removals WHERE rollback_entry='artifact'").get()?.n, 1);
       assert.equal(paths.filter(p => existsSync(p.published)).length, 1);
     }
     await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
-  } finally {
-    fault.mock.restore();
-    syncBuiltinESMExports();
-  }
+  } finally { restore(); }
   // Directory iteration may retry the refused rename before its peer is removed.
   await f.service.reconcile();
   assert.equal((await f.service.reconcile()).orphans, 0);
@@ -4486,6 +4478,67 @@ for (const limit of [{ entries: 4, pathBytes: 100 }, { entries: 100, pathBytes: 
     await assert.rejects(seal({ checkout: f.checkout, sourceBase: excluded }, required, signal, limit),
       { code: "tree_expansion_limit" });
     assert.equal(existsSync(join(required, "artifact", "manifest.json")), false);
+  });
+}
+
+for (const boundary of ["published directory", "published leaf", "pending slot"] as const) {
+  test(`abandoned publication recovery preserves a substituted ${boundary} and its charge through retry`, async t => {
+    const f = fixture(t);
+    f.write("file", "sealed checkout");
+    const candidate = interruptedCapture(f);
+    const pending = join(realpathSync(f.root), "pending", candidate.id);
+    const payload = join(pending, "artifact");
+    const root = join(realpathSync(f.root), "digests");
+    mkdirSync(root);
+    const published = join(root, candidate.digest);
+    writeFileSync(join(pending, "promotion"), candidate.digest);
+    renameSync(payload, published);
+    const originalInode = String(lstatSync(published, { bigint: true }).ino);
+    const original = join(f.root, "original");
+    const leaf = f.git("hash-object", "file");
+    const bytes = readdirSync(published).reduce((sum, name) => sum + lstatSync(join(published, name)).size, 0);
+    const io = nativePlanFiles();
+    let injected = false;
+    const restore = interceptRemovalIO(t, { renamePlanEntry(...args) {
+      if (!injected && args[1] === candidate.digest && args[2] === "artifact") {
+        injected = true;
+        assert.equal(args[3], false);
+        if (boundary === "published leaf") {
+          renameSync(join(published, leaf), original);
+          writeFileSync(join(published, leaf), "unrelated evidence", { flag: "wx" });
+        } else {
+          const collision = boundary === "pending slot" ? payload : published;
+          if (collision === published) renameSync(published, original);
+          mkdirSync(collision);
+          writeFileSync(join(collision, "manifest.json"), "unrelated evidence");
+        }
+      }
+      return io.renamePlanEntry(...args);
+    } });
+    assert.ok((await f.service.reconcile()).orphans >= 1);
+    assert.ok(injected);
+    restore();
+    assert.ok((await f.service.reconcile()).orphans >= 1);
+    const ticket = f.db.prepare("SELECT inode, byte_count, cleanup_error FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id);
+    assert.equal(ticket?.inode, originalInode);
+    assert.equal(ticket?.cleanup_error, "deletion_failed");
+    assert.equal(ticket?.byte_count, bytes);
+    assert.equal(f.service.status().bytes, bytes);
+    const foreign = boundary === "published leaf" ? join(payload, leaf)
+      : join(boundary === "pending slot" ? payload : published, "manifest.json");
+    assert.equal(readFileSync(foreign, "utf8"), "unrelated evidence");
+    const saved = join(f.root, "preserved-foreign-entry");
+    if (boundary === "published leaf") {
+      renameSync(foreign, saved);
+      renameSync(original, foreign);
+    } else {
+      renameSync(dirname(foreign), saved);
+      if (boundary === "published directory") renameSync(original, published);
+    }
+    assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+    assert.equal(f.service.status().bytes, 0);
+    assert.equal(readFileSync(boundary === "published leaf" ? saved : join(saved, "manifest.json"), "utf8"), "unrelated evidence");
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
   });
 }
 

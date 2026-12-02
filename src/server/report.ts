@@ -63,14 +63,14 @@ export function reportCounts(snap: ReportSnapshot, rows?: {
 }
 
 /**
- * Project the live registry snapshot into a roundup report - the `/bearings`
- * analog. Pure over its input (pass `now` for deterministic tests). Buckets
+ * Project live registry data into a roundup report - the `/bearings` analog. Buckets
  * sessions with the SAME shared logic the UI uses, joins each to its dispatched
  * task for intent + branch, and folds tasks into a backlog + recent-outcomes list.
  */
 export function buildReport(
   snap: ReportSnapshot,
   now: number = Date.now(),
+  presentText: (text: string) => string = (text) => text,
 ): MissionReport {
   const taskById = new Map(snap.tasks.map((t) => [t.id, t]));
 
@@ -81,8 +81,8 @@ export function buildReport(
       name: s.name,
       kind: s.task?.kind ?? null,
       branch: s.gitBranch ?? task?.branch ?? null,
-      activity: s.activity,
-      reason,
+      activity: s.activity === null ? null : presentText(s.activity),
+      reason: reason ? presentText(reason) : reason,
       taskTitle: s.task?.title ?? null,
       outcome: s.task?.outcome ?? null,
       outcomeUrl: s.task?.outcomeUrl ?? null,
@@ -107,7 +107,7 @@ export function buildReport(
         kind: "pipeline",
         branch: commission.authoringBranch,
         activity: null,
-        reason: `${attention.title}: ${attention.detail}`,
+        reason: presentText(`${attention.title}: ${attention.detail}`),
         taskTitle: task?.title ?? null,
         outcome: task?.outcome ?? null,
         outcomeUrl: task?.outcomeUrl ?? null,

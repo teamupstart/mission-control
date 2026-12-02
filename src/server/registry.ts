@@ -1536,6 +1536,36 @@ export class Registry extends EventEmitter {
     });
   }
 
+  /** Tasks projected for reads with only the current session's shaping record. */
+  taskListForReads(): Task[] {
+    return Array.from(this.tasks.values(), taskShapingForReads);
+  }
+
+  reviewList(): ReviewItem[] {
+    return [...this.reviews.values()];
+  }
+
+  private ensembleList(): EnsembleSummary[] {
+    return [...this.ensembles.values()];
+  }
+
+  /** In-memory inputs to Away's stall detection and alert diff. */
+  awayScopeView() {
+    return {
+      sessions: this.sessionList(),
+      tasks: this.taskListForReads(),
+      reviews: this.reviewList(),
+      reports: this.reportsToRead(),
+      reportMutes: this.listReportMutes(),
+      workflowRunSummaries: this.workflowRunSummaries(),
+      ensembleSummaries: this.ensembleList(),
+      residentProfiles: this.listResidentProfiles(),
+      residentRuns: this.listResidentRuns(),
+      pipelineRuns: this.listPipelineRuns(),
+      pipelineCommissions: this.listPipelineCommissions(),
+    };
+  }
+
   snapshot(now = Date.now(), fleetCost = this.fleetCostNow(now)): {
     sessionTransfers: SessionTransferPage;
     sessions: Session[];
@@ -1580,31 +1610,23 @@ export class Registry extends EventEmitter {
       sessionTransfers: sessionTransferPage(),
       sessions: this.sessionList(),
       restoringSessions: [...this.restoringSessions.values()],
-      reviews: [...this.reviews.values()],
-      reports: [...this.reports.values()],
-      reportMutes: [...this.reportMutes],
-      // Memory keeps an earlier launch's record so a later publish can carry it forward; what
-      // leaves the daemon carries only the record of the session the task is on now.
-      tasks: [...this.tasks.values()].map(taskShapingForReads),
+      reviews: this.reviewList(),
+      reports: this.reportsToRead(),
+      reportMutes: this.listReportMutes(),
+      tasks: this.taskListForReads(),
       personas: [...this.personas.values()],
       sessionActions: [...this.sessionActions.values()],
       workflowCommands: [...this.workflowCommands.values()],
       workflowSummaries: [...this.workflowSummaries.values()],
       workflowRunSummaries: this.workflowRunSummaries(),
       workflowBindingSummaries: [...this.workflowBindings.values()],
-      ensembleSummaries: [...this.ensembles.values()],
+      ensembleSummaries: this.ensembleList(),
       schedules: [...this.schedules.values()],
-      residentProfiles: [...this.residentProfiles.values()],
-      residentRuns: [...this.residentRuns.values()],
-      // Seeded from the projection at boot, so a dashboard connecting before the watcher's
-      // first pass is already right rather than blank for one tick. Empty on every fleet
-      // that has enabled no pipeline repository.
-      pipelineRuns: [...this.pipelineRuns.values()],
-      // Bounded by active task retention. Event bodies remain in the capped SQLite ledger.
-      pipelineCommissions: [...this.pipelineCommissions.values()],
-      // Seeded from SQLite at boot for `pipelineRuns`' reason: a dashboard reconnecting
-      // after a restart must be handed the queue it was looking at, not a blank gutter
-      // until something happens to move a thread.
+      residentProfiles: this.listResidentProfiles(),
+      residentRuns: this.listResidentRuns(),
+      pipelineRuns: this.listPipelineRuns(),
+      pipelineCommissions: this.listPipelineCommissions(),
+      // Seeded from SQLite at boot, like pipeline runs, so the first frame has the live queue.
       fileCommentThreads: [...this.fileCommentThreads.values()],
       fileCommentReviews: [...this.fileCommentReviews.values()],
       // Computed on demand rather than served from `lastFleetCost`, which is null until

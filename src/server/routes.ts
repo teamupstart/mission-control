@@ -4727,6 +4727,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       pipelineRuns: registry.listPipelineRuns(),
     };
   };
+  app.get("/api/report/counts", (c) => c.json(registry.reportCountsNow()));
   app.get("/api/report", (c) => c.json(buildReport(reportSnapshot())));
   app.get("/api/report.md", (c) => c.text(renderReportMarkdown(buildReport(reportSnapshot()))));
 

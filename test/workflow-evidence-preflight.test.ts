@@ -1722,6 +1722,23 @@ test("an interrupted repair resumes the same submission and report citation when
   assert.equal(frozenPersonaCitations(context.evidence).artifact.paths.get(report.id), report.id);
 });
 
+test("an interrupted repair stops before reconciliation when a tracked edit changes the tree at the same HEAD", async (t) => {
+  const { store, repo, runId, checkpoint, frozen, resume } = await interruptReportRepair(t, "interrupted-tracked-edit");
+  const head = gitIn(repo, "rev-parse", "HEAD");
+  writeFileSync(join(repo, "README"), "uncommitted update\n");
+
+  const { captureWorkflowPublication } = await import("../src/server/workflows/publication.ts");
+  const current = await captureWorkflowPublication(repo);
+  assert.equal(current.headOid, head);
+  assert.ok(frozen.contentTreeOid);
+  assert.notEqual(current.contentTreeOid, frozen.contentTreeOid);
+  assert.deepEqual(current.publication.localArtifacts, frozen.publication!.localArtifacts);
+
+  assert.equal(await resume(), 3, "the changed tree must stop the remaining reconciliation attempt");
+  assert.equal(store.getRun(runId)?.currentPhase, "stale_capture");
+  assert.deepEqual(WorkflowContextSnapshotSchema.parse(store.getSubmission(checkpoint.id)!.context).evidence, frozen);
+});
+
 test("an interrupted repair requires a fresh submission after its frozen report is edited and committed", async (t) => {
   const { store, manager, repo, path, runId, checkpoint, frozen, report, resume } = await interruptReportRepair(t, "interrupted-report");
   writeFileSync(join(repo, path), "<!doctype html><title>Replacement</title>");

@@ -8979,7 +8979,6 @@ export class Registry extends EventEmitter {
       if (timeoutMs !== null) timer = unref(setTimeout(() => finish(false), timeoutMs));
       unsub = this.subscribe((e) => {
         if ((e.type === "session_remove" && e.id === sessionId)
-          || (e.type === "session_upsert" && e.session.id === sessionId && e.session.state === "exited")
           || (e.type === "task_upsert" && e.task.id === taskId && e.task.status !== "dispatching")) {
           finish(false);
           return;

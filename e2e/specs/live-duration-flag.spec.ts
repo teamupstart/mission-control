@@ -1,4 +1,7 @@
+import { resolve } from "node:path";
 import { test, expect } from "../fixtures/test.ts";
+
+test.use({ daemonEnv: { MISSION_PI_EXTENSION: resolve("dist/pi-integration/extension.js") } });
 
 test("Timed live runs is an operator preview that persists and updates peer windows", async ({ dashboard: page, context, daemon }) => {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
@@ -38,7 +41,7 @@ test("dispatch during drain explains the refusal and can still save to backlog",
     return (await sessions.json()).some((session: { state: string }) => session.state === "working");
   }).toBe(true);
   await page.reload();
-  await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+  await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
   await page.keyboard.press("Escape");

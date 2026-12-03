@@ -1116,3 +1116,21 @@ test("a resident compaction refused at the live deadline remains owed without a 
   assert.equal(f.rows().length, claims, "no wake was claimed after expiry");
   assert.ok(f.run().nextWakeAt !== null || f.run().runRequestedAt !== null);
 });
+
+test("live drain does not restore Run now after an operator pauses the resident", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = fixture();
+  f.patch({ meta: meta({ contextPct: 95 }) });
+  const loop = f.loop();
+  f.setCompact(async () => {
+    loop.pause("run", "Paused by operator");
+    admitting = false;
+    throw new LiveRunDraining();
+  });
+  await loop.runNow("run");
+  assert.equal(f.run().loopState, "paused");
+  assert.equal(f.run().runRequestedAt, null);
+  assert.equal(f.run().pauseReason, "Paused by operator");
+});

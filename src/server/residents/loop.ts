@@ -271,7 +271,7 @@ export class ResidentLoop {
   private async deliver(id: string, trigger: "loop" | "run_now"): Promise<void> {
     if (!instanceRun.allowsStart()) {
       const run = getResidentRun(id)?.run;
-      if (trigger === "run_now" && run?.endedAt === null && run.runRequestedAt === null) {
+      if (trigger === "run_now" && run?.endedAt === null && run.loopState !== "paused" && run.runRequestedAt === null) {
         requestResidentRun(id, this.now());
         this.publish(id);
       }
@@ -297,7 +297,10 @@ export class ResidentLoop {
     const queuedAt = getResidentRun(id)?.run.runRequestedAt ?? null;
     const restore = (forDrain = false) => {
       const requestedAt = queuedAt ?? (forDrain && trigger === "run_now" ? this.now() : null);
-      if (requestedAt !== null) { requestResidentRun(id, requestedAt); this.publish(id); }
+      const current = getResidentRun(id)?.run;
+      if (requestedAt === null || current?.endedAt !== null || current.loopState === "paused") return;
+      requestResidentRun(id, requestedAt);
+      this.publish(id);
     };
     if (clearResidentRunRequest(id)) this.publish(id);
     const cap = residentGuardrail(run, this.now());

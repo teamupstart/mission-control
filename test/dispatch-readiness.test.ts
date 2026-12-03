@@ -361,6 +361,28 @@ test("waitForPromptAcceptedAtCwd resolves false when the agent just sits there",
   assert.equal(await registry.waitForPromptAcceptedAtCwd(CWD, BRIEF_MS), false);
 });
 
+test("drain keeps waiting for a submitted prompt through a provisional terminal exit", async (t) => {
+  const registry = new Registry();
+  const discovered = mkDiscovered({ syntheticId: "drain-transient-terminal" });
+  registry.applyDiscovery([discovered]);
+  sessionStart(registry);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  let settled = false;
+  const accepted = registry.waitForPromptAcceptedAtCwd(CWD, null, controller.signal, discovered.syntheticId)
+    .then(value => { settled = true; return value; });
+  registry.applyDiscovery([]);
+  assert.equal(registry.getSession(discovered.syntheticId)?.state, "exited");
+  await Promise.resolve();
+  assert.equal(settled, false);
+  registry.applyDiscovery([discovered]);
+  registry.applyHook({
+    agent: "claude", event: "UserPromptSubmit", sessionId: "agent-1", cwd: CWD,
+    transcriptPath: null, env: { tmuxPane: "%1" },
+  });
+  assert.equal(await accepted, true);
+});
+
 test("waitForPromptAcceptedAtCwd ignores a `working` session at a DIFFERENT cwd", async () => {
   // Worktrees are one-per-task, and that isolation is what makes cwd a safe key here.
   const registry = new Registry();

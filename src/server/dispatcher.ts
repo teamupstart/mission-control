@@ -2717,12 +2717,12 @@ export class Dispatcher {
       didSubmit();
       if (!accepted) return;
       if (await accepted) return;
+      liveRun.assertCanStart();
 
       // Still idle after typing at it. Positive evidence the paste went nowhere - but
       // only if it's STILL idle now; a `working` we merely raced past means it landed.
       const now = this.requireLiveSession(sessionId);
       if (now.state !== "idle") return;
-      liveRun.assertCanStart();
       if (attempt >= 2) {
         throw new Error(
           "the agent never acknowledged the initial prompt (it was typed but not ingested)",

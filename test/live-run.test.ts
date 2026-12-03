@@ -74,8 +74,12 @@ test("expiry waits without cancelling active work, including persistence and cle
   sessionWorking = false;
   t.mock.timers.tick(100);
   assert.deepEqual(events, ["draining"], "an idle driver cannot hide outstanding persistence");
+  sessionWorking = true;
   finish();
   await operation;
+  t.mock.timers.tick(100);
+  assert.deepEqual(events, ["draining", "result persisted", "cleanup finished"], "an active session still holds drain after dispatch releases ownership");
+  sessionWorking = false;
   t.mock.timers.tick(100);
   assert.deepEqual(events, ["draining", "result persisted", "cleanup finished", "shutdown"]);
   stop();

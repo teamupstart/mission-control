@@ -33,7 +33,7 @@ test("an idle daemon expires, exits zero and releases SQLite and state ownership
   let output = "";
   child.stdout.on("data", chunk => { output += String(chunk); });
   child.stderr.on("data", chunk => { output += String(chunk); });
-  const [code, signal] = await once(child, "exit");
+  const [code, signal] = await once(child, "close");
   assert.equal(signal, null, output);
   assert.equal(code, 0, output);
   assert.match(output, /live duration expired; draining/);

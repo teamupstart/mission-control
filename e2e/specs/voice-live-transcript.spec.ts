@@ -3,7 +3,8 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { test, expect } from "../fixtures/test.ts";
-import { beListener, enableVoice, sendHello, transcriptSample } from "../fixtures/voice.ts";
+import { voiceHostTimeUs } from "../../src/server/voice/host-clock.ts";
+import { beListener, beVoiceShortcut, enableVoice, listenerDirective, sendHello, transcriptSample } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 
 async function capture(page: Page, name: string) {
@@ -12,6 +13,34 @@ async function capture(page: Page, name: string) {
   mkdirSync(dir, { recursive: true });
   await page.screenshot({ path: join(dir, name + ".png") });
 }
+
+test("a direct hold shows and clears live words while shell key reports are missing", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await openVoiceTab(page, "On screen", daemon.baseURL);
+  const config = await page.request.put(daemon.baseURL + "/api/voice/config", { data: { listeningMode: "push-to-talk" } });
+  expect(config.ok()).toBe(true);
+  const listener = await beListener(daemon, { backend: "fluidaudio", version: "4.3" });
+  const { state } = await (await page.request.get(daemon.baseURL + "/api/voice/mute")).json();
+  const shortcut = await beVoiceShortcut(daemon, state);
+  try {
+    const { localHold } = await listenerDirective(daemon);
+    expect(localHold).toBeDefined();
+    const press = voiceHostTimeUs();
+    const revision = localHold!.grant + ":" + press;
+    const words = { phase: "words" as const, onset: press, text: "check the build" };
+    expect(await transcriptSample(daemon, words, crypto.randomUUID() + ":" + press)).toBe(false);
+    expect(await transcriptSample(daemon, words, revision)).toBe(true);
+    const overlay = page.getByRole("complementary", { name: "Live voice transcript" });
+    await expect(overlay).toContainText(words.text);
+    await capture(page, "direct-hold-before-shell-report");
+    expect(await transcriptSample(daemon, { phase: "closed" }, revision)).toBe(true);
+    expect(await transcriptSample(daemon, words, revision)).toBe(false);
+    await expect(overlay).toHaveCount(0);
+  } finally {
+    shortcut.stop();
+    listener.stop();
+  }
+});
 
 for (const style of ["capsule", "card"] as const) {
   test(`${style} retains words after a same-onset wordless final`, async ({ dashboard: page, daemon }) => {

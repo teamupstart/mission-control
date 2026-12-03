@@ -155,6 +155,7 @@ export interface WorktreeSlotRow {
   /** Read as string for the same fail-closed reason as `state`. Null is never claimed. */
   depsState: string | null;
   depsFingerprint: string | null;
+  depsInstalledRoots: string | null;
   /** The commit the fingerprint was taken at. */
   depsFingerprintSha: string | null;
   depsClaimedAt: number | null;
@@ -213,6 +214,7 @@ function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
     lastError: row.last_error === null ? null : String(row.last_error),
     depsState: nullableString(row.deps_state),
     depsFingerprint: nullableString(row.deps_fingerprint),
+    depsInstalledRoots: nullableString(row.deps_installed_roots),
     depsFingerprintSha: nullableString(row.deps_fingerprint_sha),
     depsClaimedAt: row.deps_claimed_at === null || row.deps_claimed_at === undefined
       ? null
@@ -623,6 +625,7 @@ export class WorktreeStore {
     now: number,
     expectedVersion?: number,
     reservationLeaseId?: string,
+    resetHead?: string,
   ): WorktreeSlotRow | null {
     if (reservationLeaseId && expectedVersion === undefined) return null;
     const where = expectedVersion === undefined ? "id = ?" : "id = ? AND version = ?";
@@ -630,14 +633,14 @@ export class WorktreeStore {
       ? ["active_lease_id", "active_owner_kind", "active_owner_key", "leased_at"]
         .map((column) => `, ${column} = CASE WHEN active_lease_id = ? THEN NULL ELSE ${column} END`).join("")
       : "";
-    const args = [reason, category, now, error, now,
+    const args = [reason, category, now, error, now, resetHead ?? null,
       ...(reservationLeaseId ? Array<string>(4).fill(reservationLeaseId) : []),
       slotId, ...(expectedVersion === undefined ? [] : [expectedVersion])];
     const changed = this.db
       .prepare(
         `UPDATE worktree_slots SET state = 'quarantined', version = version + 1,
            quarantine_reason = ?, quarantine_category = ?, quarantined_at = ?,
-           last_error = ?, updated_at = ?
+           last_error = ?, updated_at = ?, current_head_sha = COALESCE(?, current_head_sha)
            ${reservationClear}
          WHERE ${where} AND state <> 'quarantined'
            ${reservationLeaseId ? "AND state = 'provisioning'" : ""}`,
@@ -656,7 +659,7 @@ export class WorktreeStore {
   beginClaim(slotId: string, version: number, now: number): boolean {
     const changed = this.db
       .prepare(
-        `UPDATE worktree_slots SET deps_state = 'claiming', deps_fingerprint = NULL,
+        `UPDATE worktree_slots SET deps_state = 'claiming', deps_fingerprint = NULL, deps_installed_roots = NULL,
            deps_fingerprint_sha = NULL, updated_at = ?
          WHERE id = ? AND state = 'provisioning' AND version = ?`,
       )
@@ -669,20 +672,21 @@ export class WorktreeStore {
     slotId: string,
     version: number,
     outcome:
-      | { state: "current"; fingerprint: string | null; sha: string }
+      | { state: "current"; fingerprint: string | null; installedRoots: string | null; sha: string }
       | { state: "failed"; error: string },
     now: number,
   ): boolean {
     const current = outcome.state === "current";
     const changed = this.db
       .prepare(
-        `UPDATE worktree_slots SET deps_state = ?, deps_fingerprint = ?, deps_fingerprint_sha = ?,
+        `UPDATE worktree_slots SET deps_state = ?, deps_fingerprint = ?, deps_installed_roots = ?, deps_fingerprint_sha = ?,
            deps_claimed_at = ?, deps_last_error = ?, updated_at = ?
          WHERE id = ? AND state = 'provisioning' AND version = ? AND deps_state = 'claiming'`,
       )
       .run(
         outcome.state,
         current ? outcome.fingerprint : null,
+        current ? outcome.installedRoots : null,
         current ? outcome.sha : null,
         now,
         current ? null : outcome.error,
@@ -701,7 +705,7 @@ export class WorktreeStore {
   markClaimInterrupted(slotId: string, now: number): boolean {
     const changed = this.db
       .prepare(
-        `UPDATE worktree_slots SET deps_state = 'interrupted', deps_fingerprint = NULL,
+        `UPDATE worktree_slots SET deps_state = 'interrupted', deps_fingerprint = NULL, deps_installed_roots = NULL,
            deps_fingerprint_sha = NULL, updated_at = ?
          WHERE id = ? AND deps_state IN (${WORKTREE_DEPS_WRITE_AHEAD_STATES.map(() => "?").join(", ")})`,
       )

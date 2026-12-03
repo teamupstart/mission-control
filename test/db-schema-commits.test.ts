@@ -212,3 +212,14 @@ test("v82 deliveries retain their receipts without acquiring a proposed final di
     assert.deepEqual({ ...row }, { proposed_final_hash: null, receipt: "issued-receipt" });
   } finally { d.close(); }
 });
+
+test("an existing pooled slot schema gains the optional installed-roots proof on upgrade", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec("ALTER TABLE worktree_slots DROP COLUMN deps_installed_roots; PRAGMA user_version = 84");
+    upgradeDatabaseToCurrentSchema(d);
+    const column = d.prepare("SELECT name, dflt_value FROM pragma_table_info('worktree_slots') WHERE name = ?").get("deps_installed_roots");
+    assert.deepEqual({ ...column }, { name: "deps_installed_roots", dflt_value: null });
+  } finally { d.close(); }
+});

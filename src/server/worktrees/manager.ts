@@ -38,7 +38,7 @@ import {
 import { MANUAL_PICKUP_WINDOW_MS, ManualAcquireRequests } from "./manual-requests.ts";
 import { resolveWorktreePolicy, type WorktreePolicy } from "./config.ts";
 import { ignoredSweepMode } from "./native-lease-return.ts";
-import { pruneIgnoredEvidence, sweepIgnored } from "./ignored-sweep.ts";
+import { installedRootFingerprint, pruneIgnoredEvidence, sweepIgnored } from "./ignored-sweep.ts";
 import { inspectPooledCheckInputs, type ShippedNodePackageGo } from "./check-inputs.ts";
 import {
   NativeWorktreeGit,
@@ -666,6 +666,7 @@ export class WorktreeManager {
     category: WorktreeQuarantineCategory,
     reason: string,
     error: string | null = null,
+    resetHead?: string,
   ): boolean {
     try {
       const quarantined = this.store.quarantine(
@@ -678,6 +679,7 @@ export class WorktreeManager {
         // A provisioning reservation was never granted. Drop only that exact reservation
         // in the quarantine CAS; a granted or returning lease still belongs to its owner.
         slot.state === "provisioning" ? slot.activeLeaseId ?? undefined : undefined,
+        resetHead,
       );
       if (quarantined) {
         this.logSlot(slot, "quarantined", reason, error);
@@ -738,7 +740,7 @@ export class WorktreeManager {
     inputs: Awaited<ReturnType<typeof sweepIgnored | typeof inspectPooledCheckInputs>>, resetHead?: string): string | null {
     if (!inputs.ok) {
       if (inputs.category === "state") {
-        const decision = this.quarantineContamination(reservation, inputs);
+        const decision = this.quarantineContamination(reservation, inputs, resetHead);
         if (decision.status === "quarantined") return decision.reason;
         const reason = decision.status === "duplicate"
           ? decision.reason + " Check command did not run. " + decision.remediation : decision.reason;
@@ -747,7 +749,7 @@ export class WorktreeManager {
       if (inputs.category === "capacity") {
         return this.cancelUnusedReservation(reservation, leaseId, inputs.reason, resetHead);
       }
-      return this.quarantine(reservation, "observation", inputs.reason)
+      return this.quarantine(reservation, "observation", inputs.reason, null, resetHead)
         ? inputs.reason
         : this.cancelUnusedReservation(reservation, leaseId, inputs.reason + " The slot's quarantine could not be confirmed.", resetHead);
     }
@@ -757,7 +759,7 @@ export class WorktreeManager {
     return null;
   }
 
-  private quarantineContamination(slot: WorktreeSlotRow, finding: ContaminationFinding) {
+  private quarantineContamination(slot: WorktreeSlotRow, finding: ContaminationFinding, resetHead?: string) {
     const { fingerprint, reason, summary } = finding;
     const now = this.deps.now();
     const key = `${slot.poolId}:${fingerprint}`;
@@ -769,7 +771,7 @@ export class WorktreeManager {
     const prior = this.recentContamination.get(key);
     if (!prior) {
       const quarantinedReason = reason + " Slot quarantined. Inspect and preserve the artifacts before recovering or destroying the slot.";
-      if (this.quarantine(slot, "state", quarantinedReason)) {
+      if (this.quarantine(slot, "state", quarantinedReason, null, resetHead)) {
         this.recentContamination.set(key, {
           slotId: slot.id, ordinal: slot.ordinal, path: slot.path, version: slot.version + 1,
           expiresAt: now + CONTAMINATION_WINDOW_MS,
@@ -1295,6 +1297,7 @@ export class WorktreeManager {
             input.baseSha,
             claimControl,
             input.onClaimStart,
+            sweepPolicy?.preservePaths,
           );
           if (claimed.kind === "shutdown") {
             // Left exactly as the write-ahead left it. Startup finds the slot provisioning with
@@ -1387,13 +1390,16 @@ export class WorktreeManager {
     sha: string,
     control: AbortController,
     onClaimStart: (() => void) | undefined,
+    preservePaths?: readonly string[],
   ): Promise<ClaimRun> {
     const fingerprint = await this.commitFingerprint(reservation.path, claim, sha);
     const recorded = this.store.slot(reservation.id);
     if (
       fingerprint !== null &&
       recorded?.depsState === "current" &&
-      recorded.depsFingerprint === fingerprint
+      recorded.depsFingerprint === fingerprint &&
+      (preservePaths === undefined ? !recorded.depsInstalledRoots :
+        recorded.depsInstalledRoots && recorded.depsInstalledRoots === await installedRootFingerprint(reservation.path, sha, preservePaths))
     ) {
       return { kind: "skipped" };
     }
@@ -1435,10 +1441,11 @@ export class WorktreeManager {
     });
     if (!outcome.ok && this.claims.stopping) return { kind: "shutdown" };
     if (!outcome.ok) return settleFailed(outcome.warning);
+    const installedRoots = fingerprint && preservePaths ? await installedRootFingerprint(reservation.path, sha, preservePaths) : null;
     const settled = this.store.finishClaim(
       reservation.id,
       reservation.version,
-      { state: "current", fingerprint, sha },
+      { state: "current", fingerprint: preservePaths && !installedRoots ? null : fingerprint, installedRoots, sha },
       this.deps.now(),
     );
     if (!settled) return { kind: "unrecorded", reason: "the dependency claim outcome could not be recorded" };
@@ -2323,6 +2330,26 @@ export class WorktreeManager {
               errors.push(`slot ${slot.ordinal}: ${refusal.reason}`);
               continue;
             }
+            try {
+              inspection = await this.deps.git.inspect(slot.path, sweepPolicy.preservePaths);
+            } catch (error) {
+              reject("observation", "interrupted return verification failed", String(error));
+              continue;
+            }
+            if (!inspection.ok) {
+              reject("observation", "interrupted return verification failed", inspection.reason);
+              continue;
+            }
+            if (inspection.value.path !== slot.path || inspection.value.commonDirectory !== pool.gitCommonDirectory ||
+                !inspection.value.detached || inspection.value.dirty || inspection.value.head !== slot.requestedHeadSha) {
+              reject("transition", "interrupted return failed exact verification after sweep");
+              continue;
+            }
+            const blocker = await this.releaseBlocker(returningReference, slot.path);
+            if (blocker) {
+              errors.push(`slot ${slot.ordinal}: ${blocker}`);
+              continue;
+            }
           }
           const completed = this.store.completeRelease(slot.id, slot.version, inspection.value.head, now);
           if (!completed) errors.push(`slot ${slot.ordinal}: proven return completion raced`);
@@ -2497,7 +2524,8 @@ export class WorktreeManager {
         let inspection: Awaited<ReturnType<WorktreeGit["inspect"]>> | null = null;
         if (existsSync(slot.path)) {
           try {
-            inspection = await this.deps.git.inspect(slot.path, this.sweepPolicy(pool)?.preservePaths);
+            // Maintenance must use the same cleanliness proof as unforced Git removal.
+            inspection = await this.deps.git.inspect(slot.path);
           } catch {
             inspection = null;
           }

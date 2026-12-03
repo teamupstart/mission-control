@@ -62,11 +62,13 @@ function sweepEvents(t: TestContext) {
   return events;
 }
 
-test("links between sweep candidates still resolve after both reach the same evidence batch", async () => {
+test("links between sweep candidates still resolve after both reach the same evidence batch", async (t) => {
+  const events = sweepEvents(t);
   const { path, lease, manager, acquire } = await fixture();
   put(path, ".local/output", "diagnostic bytes");
   put(path, "dist/log", "build output");
   symlinkSync("../.local/output", join(path, "dist/link"));
+  symlinkSync(join(path, ".local/output"), join(path, "dist/absolute"));
   const inode = statSync(join(path, ".local/output")).ino;
   assert.deepEqual(await manager.release(lease), { outcome: "released" });
   assert.equal(manager.store.slot(lease.slotId)?.state, "available");
@@ -76,6 +78,11 @@ test("links between sweep candidates still resolve after both reach the same evi
   const batch = join(evidence, batches[0]!);
   assert.equal(existsSync(join(path, "dist")), false);
   assert.equal(existsSync(join(path, ".local")), false);
+  const manifest = JSON.parse(events[0]!.detail);
+  assert.equal(manifest.absoluteLinkSource, path);
+  const savedTarget = readlinkSync(join(batch, "dist/absolute"));
+  assert.equal(savedTarget, join(path, ".local/output"));
+  assert.equal(statSync(join(manifest.evidence, savedTarget.slice(manifest.absoluteLinkSource.length))).ino, inode);
   assert.equal(readlinkSync(join(batch, "dist/link")), "../.local/output");
   assert.equal(readFileSync(join(batch, "dist/link"), "utf8"), "diagnostic bytes");
   assert.equal(statSync(join(batch, "dist/link")).ino, inode);
@@ -1718,6 +1725,9 @@ for (const [transition, count] of [["check acquisition", 32], ["lease return", 3
     assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
     for (const name of ordinary) assert.equal(existsSync(join(path, name)), false, name);
     await manager.reconcile();
+    const candidate = (await manager.planMaintenance()).find(item => item.slotId === lease.slotId);
+    assert.equal(candidate?.safe, false);
+    assert.equal(candidate.reason, "slot cleanliness is not proven");
     assert.equal(readFileSync(join(path, "node_modules/workspace/lib.js"), "utf8"), "linked dependency");
     assert.equal(manager.store.slot(lease.slotId)?.state, "available");
     for (const [i, file] of files.entries()) {
@@ -1726,3 +1736,45 @@ for (const [transition, count] of [["check acquisition", 32], ["lease return", 3
     }
   });
 }
+
+
+test("idle inspection includes ordinary work first observed by the dependency inventory", async () => {
+  const { path } = await fixture();
+  put(path, "cache/keep/deps/installed");
+  put(path, ".gitignore", "node_modules/\n");
+  gitIn(path, "add", ".gitignore");
+  gitIn(path, "commit", "-qm", "expose installed files to status");
+  const observer = new NativeWorktreeGit(async (command, args, options) => {
+    const result = await run(command, args, options);
+    if (args.includes("status")) {
+      assert.ok(!result.stdout.includes("later-output"));
+      put(path, "later-output");
+    }
+    return result;
+  });
+  const inspected = await observer.inspect(path, ["cache/*/deps"]);
+  assert.ok(inspected.ok);
+  assert.ok(inspected.value.dirty);
+});
+
+test("interrupted return rechecks HEAD after a sweep with no candidates", async () => {
+  let switchHead = false;
+  const { path, manager, lease } = await fixture(true, undefined, {
+    inventoryGit: async (args, cwd) => {
+      const result = await isolatedGit(args, cwd);
+      if (switchHead && args.includes("--ignored")) {
+        switchHead = false;
+        gitIn(cwd, "checkout", "-q", "--detach", "HEAD^");
+      }
+      return result;
+    },
+  });
+  const target = gitIn(path, "rev-parse", "HEAD");
+  assert.ok(manager.store.markReturning(lease.slotId, lease.slotVersion, target, Date.now()));
+  switchHead = true;
+  await manager.reconcile();
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.match(slot.quarantineReason ?? "", /exact verification/);
+});

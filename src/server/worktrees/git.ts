@@ -396,8 +396,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     let ordinary = untracked;
     if (!tracked && untracked.length && preservePaths) {
       try {
-        const inventory = await untrackedDependencyInventory(path, oid, preservePaths);
-        ordinary = untracked.filter(entry => !inventory.isKept(entry));
+        ordinary = await untrackedDependencyInventory(path, oid, preservePaths, false);
       } catch (error) {
         return inventoryFailure(`Could not verify untracked dependencies: ${String(error)}`);
       }
@@ -483,7 +482,7 @@ export class NativeWorktreeGit implements WorktreeGit {
       // Deliberately NOT taught to detach: `restoreSnapshotIntoWorktree` puts an ensemble
       // artifact back into a live session's checkout, which is not pool lifecycle policy
       // and must not have its branch yanked out from under it.
-      const cleanable = preservePaths && (async () => (await untrackedDependencyInventory(path, commit, preservePaths)).cleanable);
+      const cleanable = preservePaths && (() => untrackedDependencyInventory(path, commit, preservePaths));
       await resetWorktreeToCommit(path, commit, cleanable);
       // Independent of the checkout above having reported success: the shared helper runs
       // its own Git mutations in between, and this slot is about to be leased on the

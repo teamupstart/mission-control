@@ -1044,8 +1044,9 @@ What a Command gets:
   worktree as a commit parented on HEAD, through a temporary index, and names it
   `refs/mission-control/workflow-reviews/<commit>`. No branch, index or file in your checkout
   moves, and the ref is pruned 30 days after capture. The tree is `reset --hard` to that exact
-  commit and cleaned with `clean -fd`, never `-fdx`, which preserves the pool's ignored
-  dependencies. That keeps whatever the slot last installed, which is not necessarily what this
+  commit. With the preview off, `clean -fd` preserves ignored dependencies. The
+  [ignored file sweep preview](#ignored-file-sweep-preview) archives ignored output and
+  selectively cleans ordinary untracked paths. That keeps whatever the slot last installed, which is not necessarily what this
   commit needs. Making it current is the pool's [dependency claim](#dependency-claims), which
   runs inside the check's lease before the command (see
   [The dependency claim in a check lease](#the-dependency-claim-in-a-check-lease)). A
@@ -1200,7 +1201,9 @@ If the target commit stops ignoring an installed dependency, the pool still keep
 
 When an idle slot has ordinary untracked paths, the preview inventories its dependencies to decide which paths belong to the install. If that inventory still fails on retry, the pool records observation quarantine for the slot before reset.
 
-Checks trust the contents of kept roots, including local edits. A stale dependency claim fingerprint still triggers installation. Other ignored entries move by rename into `<pool>/.ignored-evidence/<timestamp>-<uuid>/` with their relative paths intact. The pool-owned location permits same-volume moves of large trees. The checkout archive used for uncommitted work copies bounded individual files and cannot serve that purpose. The slot log records the batch, previous lease and owner, and whether the sweep completed. It records the number of candidates, the number actually preserved, and a bounded sample of preserved paths and sizes, including when a later rename or the final scan fails. Pool reconciliation deletes batches older than seven days while enforcement is enabled.
+Safe prune uses the stricter cleanliness check that Git removal requires. An ordinary untracked dependency can stay in a reused slot and still keep that slot out of the safe prune list.
+
+Checks trust the contents of kept roots, including local edits. A stale dependency claim fingerprint still triggers installation. Under the preview, a warm claim also requires the same preservation rules and installed roots. A claim that leaves output eligible for cleanup runs again on the next lease. Other ignored entries move by rename into `<pool>/.ignored-evidence/<timestamp>-<uuid>/` with their relative paths intact. The pool-owned location permits same-volume moves of large trees. The pool checks occupancy and revalidates files before each rename. Writers must respect the slot lease because a pathname can change between the final check and the rename. Renames preserve symlink text. When a batch contains an absolute link, the manifest records `absoluteLinkSource`, the checkout prefix. Replace that prefix with the manifest’s `evidence` directory to locate a moved target at its original relative path. A target that stayed in the checkout keeps its original location. The checkout archive used for uncommitted work copies bounded individual files and cannot serve that purpose. The slot log records the batch, previous lease and owner, and whether the sweep completed. It records the number of candidates, the number actually preserved, and a bounded sample of preserved paths and sizes, including when a later rename or the final scan fails. Pool reconciliation deletes batches older than seven days while enforcement is enabled.
 
 After reset installs the target commit’s ignore rules, a second scan preserves newly ignored files. On return, the retiring lease still owns the slot during this scan. On check acquisition, the scan finishes before the dependency claim or check command runs. An incomplete observation stops acquisition. An escaping symlink encountered in the inventory or a failed move holds the slot for inspection. Repeated matching state failures use the pool quarantine circuit breaker. With `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only`, the daemon logs the proposed sweep. Candidates found before a return reset keep the lease active because reset could delete them. Candidates found after reset stay in place, and a subsequent check is deferred while they remain.
 

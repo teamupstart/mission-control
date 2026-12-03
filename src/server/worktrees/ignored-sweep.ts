@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readlink, realpath, rename, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, matchesGlob } from "node:path";
 import { removeTree } from "../util/remove-tree.ts";
@@ -24,8 +24,8 @@ async function records(path: string, args: string[], git: typeof isolatedGit): P
   return result.stdout.split("\0").filter(Boolean);
 }
 
-function listUntracked(path: string, ignored: boolean, git: typeof isolatedGit) {
-  return records(path, ["ls-files", "--others", ...(ignored ? ["--ignored"] : []), "--exclude-standard", "--directory", "-z"], git);
+function listUntracked(path: string, ignored: boolean, git: typeof isolatedGit, collapse = true) {
+  return records(path, ["ls-files", "--others", ...(ignored ? ["--ignored"] : []), "--exclude-standard", ...(collapse ? ["--directory"] : []), "-z"], git);
 }
 
 async function dependencyTree(path: string, sha: string, git: typeof isolatedGit) {
@@ -128,6 +128,7 @@ interface MoveBatch {
   path: string;
   moved: Set<string>;
   budget: () => void;
+  containsAbsoluteLinks: boolean;
 }
 
 // A successful rename can make a previously valid link appear dangling. Replay its
@@ -230,6 +231,10 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       });
       if (target === null && recheck) await verifyBatchLink(path, entry, recheck);
       else if (!target || !pathContains(path, target)) throw new UnsafeEntry(entry, `Symlink escapes checkout: ${entry}`);
+      if (recheck) {
+        const text = await readlink(absolute);
+        if (isAbsolute(text)) recheck.containsAbsoluteLinks = true;
+      }
     }
     const expected = recheck ? seen.get(entry) : stat;
     if (!expected || expected.dev !== stat.dev || expected.ino !== stat.ino) {
@@ -444,7 +449,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       return !parts.some((_, i) => i > 0 && entries.has(parts.slice(0, i).join("/")));
     });
   }
-  async function inventory(listings: { ignored: string[]; ordinary: string[] }, select: "ignored" | "ordinary") {
+  async function inventory(listings: { ignored: string[]; ordinary: string[] }, select: "ignored" | "ordinary", measure = true) {
     keptRoots.clear();
     retainedEntries.clear();
     linkedRoots.clear();
@@ -462,27 +467,47 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       selectedPaths.clear();
       for (const entry of topLevel) await classify(entry, true);
     }
-    if (select === "ignored") for (const entry of selectedPaths.keys()) selectedPaths.set(entry, await inspectMoveTree(entry));
+    if (select === "ignored" && measure) for (const entry of selectedPaths.keys()) selectedPaths.set(entry, await inspectMoveTree(entry));
   }
-  function isKept(entry: string) {
-    for (let name = entry.replace(/\/$/, ""); name !== "."; name = dirname(name)) {
-      if (keptRoots.has(name) || linkedRoots.has(name)) return true;
-    }
-    return false;
-  }
-  return { selectedPaths, seen, inventory, isKept, inspectMoveTree };
+  return { selectedPaths, keptRoots, linkedRoots, seen, inventory, inspectMoveTree };
 }
 
-/** Git's ordinary untracked paths under the current rules, separated from installed dependencies. */
-export async function untrackedDependencyInventory(path: string, sha: string, preservePaths: readonly string[]) {
+/** Verify that a completed install can survive cleanup. Only root identities are
+ * fingerprinted: unrelated output created later does not invalidate a warm install. */
+export async function installedRootFingerprint(path: string, sha: string, preservePaths: readonly string[]) {
   try {
-    const untracked = await listUntracked(path, false, isolatedGit);
-    if (!untracked.length) return { cleanable: [], isKept: () => false };
+    const tree = await dependencyTree(path, sha, isolatedGit);
+    const listings = { ordinary: await listUntracked(path, false, isolatedGit), ignored: await listUntracked(path, true, isolatedGit) };
+    const budget = createSweepBudget();
+    const scan = sweepInventory(path, tree, preservePaths, (await lstat(path)).dev, budget);
+    for (const selection of ["ignored", "ordinary"] as const) {
+      if (!listings[selection].length) continue;
+      await scan.inventory(listings, selection, false);
+      if (scan.selectedPaths.size) return null;
+    }
+    const hash = createHash("sha256").update(JSON.stringify([...new Set(preservePaths)].sort()));
+    for (const entry of [...new Set([...scan.keptRoots, ...scan.linkedRoots])].sort()) {
+      budget();
+      const root = await lstat(join(path, entry), { bigint: true });
+      hash.update(JSON.stringify([entry, String(root.dev), String(root.ino)]));
+    }
+    return hash.digest("hex");
+  } catch {
+    // Incomplete observations can never authorize a subsequent warm skip.
+    return null;
+  }
+}
+
+/** Return individual ordinary paths for scratch inspection, or collapsed paths for selective cleanup. */
+export async function untrackedDependencyInventory(path: string, sha: string, preservePaths: readonly string[], collapse = true) {
+  try {
+    const untracked = await listUntracked(path, false, isolatedGit, collapse);
+    if (!untracked.length) return [];
     const ignored = await listUntracked(path, true, isolatedGit);
     const tree = await dependencyTree(path, sha, isolatedGit);
     const scan = sweepInventory(path, tree, preservePaths, (await lstat(path)).dev, createSweepBudget());
     await scan.inventory({ ordinary: untracked, ignored }, "ordinary");
-    return { cleanable: [...scan.selectedPaths.keys()], isKept: scan.isKept };
+    return [...scan.selectedPaths.keys()];
   } catch (error) {
     throw new DependencyInventoryError(error instanceof Error ? error.message : String(error), { cause: error });
   }
@@ -542,8 +567,9 @@ export async function sweepIgnored(request: SweepRequest, {
     await mkdir(batch, { mode: 0o700 });
     let preservedCount = 0;
     let complete = false;
+    let containsAbsoluteLinks = false;
     try {
-      const recheck = { path: batch, moved: new Set<string>(), budget: createSweepBudget() };
+      const recheck: MoveBatch = { path: batch, moved: new Set<string>(), budget: createSweepBudget(), containsAbsoluteLinks: false };
       for (const entry of moves.keys()) {
         const source = join(path, entry);
         const dest = join(batch, entry);
@@ -551,12 +577,14 @@ export async function sweepIgnored(request: SweepRequest, {
         if (await realpath(dirname(source)) !== dirname(source) || await realpath(dirname(dest)) !== dirname(dest)) {
           throw new UnsafeEntry(entry, `Changed parent before moving ${entry}`);
         }
+        recheck.containsAbsoluteLinks = false;
         await inspectMoveTree(entry, recheck);
         try {
           await rename(source, dest);
         } catch (error) {
           throw new UnsafeEntry(entry, `Could not preserve ${entry}: ${String(error)}`);
         }
+        containsAbsoluteLinks ||= recheck.containsAbsoluteLinks;
         recheck.moved.add(entry);
         preservedCount++;
       }
@@ -569,6 +597,7 @@ export async function sweepIgnored(request: SweepRequest, {
       // Renames follow inventory order and stop at the first failure. Only the
       // successful prefix is in the batch, including when the final scan fails.
       request.log(JSON.stringify({ reportOnly, evidence: batch, status: complete ? "complete" : "incomplete",
+        ...(containsAbsoluteLinks ? { absoluteLinkSource: path } : {}),
         candidateCount, count: preservedCount, entries: sample.slice(0, preservedCount) }));
     }
     return { ok: true } as const;

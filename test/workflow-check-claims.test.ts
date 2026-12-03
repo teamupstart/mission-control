@@ -1828,8 +1828,8 @@ for (const scenario of ["report-only", "incomplete"] as const) {
     assert.equal(slot?.state, scenario === "report-only" ? "available" : "quarantined");
     assert.equal(slot.quarantineCategory, scenario === "report-only" ? null : "observation");
     assert.equal(slot.activeLeaseId, null);
+    assert.equal(slot.currentHeadSha, target);
     if (scenario === "report-only") {
-      assert.equal(slot.currentHeadSha, target);
       await manager.reconcile();
       assert.equal(manager.store.slot(slotId)?.state, "available");
     }
@@ -2038,4 +2038,39 @@ test("a stale dependency claim installs the incoming workspace after the sweep c
   const evidence = join(dirname(dirname(path)), ".ignored-evidence");
   const [batch] = readdirSync(evidence);
   assert.equal(readFileSync(join(evidence, batch!, "deps/stale"), "utf8"), "old output");
+});
+
+
+test("a cached claim reinstalls when cleanup retires its dependency root", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { clone, sha } = repository("mission-check-retired-install-");
+  let preservePaths = ["deps"];
+  let installs = 0;
+  const claim = steps(({ cwd }) => {
+    mkdirSync(join(cwd, "deps"), { recursive: true });
+    writeFileSync(join(cwd, "deps/installed"), String(++installs));
+    return ok;
+  });
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths }),
+  });
+  async function check(expectedInstall: number) {
+    const result = await manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "check" } });
+    assert.equal(result.outcome, "acquired", JSON.stringify(result));
+    assert.equal(readFileSync(join(result.lease.path, "deps/installed"), "utf8"), String(expectedInstall));
+    return result.lease;
+  }
+  const first = await check(1);
+  assert.deepEqual(await manager.release(first), { outcome: "released" });
+  const warm = await check(1);
+  preservePaths = [];
+  assert.deepEqual(await manager.release(warm), { outcome: "released" });
+  assert.equal(existsSync(join(warm.path, "deps/installed")), false);
+  const cold = await check(2);
+  assert.equal(cold.slotId, first.slotId);
+  assert.deepEqual(await manager.release(cold), { outcome: "released" });
+  assert.deepEqual(await manager.release(await check(3)), { outcome: "released" });
 });

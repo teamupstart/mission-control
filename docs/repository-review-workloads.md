@@ -247,19 +247,32 @@ from verified files, along with the layer descriptor used by the MCP. This works
 the checkout and its Git common directory have disappeared.
 
 A completed Local Inspector pass releases the run's superseded repository claims and its
-current claim once the submitted segment has no remaining repository readers. An Inspector
-on an unselected branch holds no claim once the recorded routing decision excludes it. A failed or
-incomplete review retains its snapshot for retry. The Pull Request action, post-PR gate
-and Shipping use the recorded review and tree/base provenance. New review submissions
-capture the current checkout. A shipping-only action continuation needs no repository capture.
+current claim once the submitted segment has no remaining repository readers or evidence
+decisions that can require the snapshot. A downstream Persona deciding on ready evidence
+can trigger same-round re-review even when it has no repository access. Only a completed
+Persona verdict can trigger that re-review. An Inspector
+on an unselected branch holds no claim once the recorded routing decision excludes it.
+The Pull Request action, post-PR gate and Shipping use the recorded review and tree/base
+provenance. A shipping-only action continuation needs no repository capture.
 
-When a workflow run reaches `completed`, it releases unused repository claims from every
-submission and round, including runs with Local Inspector disabled or absent. A failed
-Inspector routed to a completed End keeps its snapshot for ordinary evidence retention. An older
-submission with a queued, running, retrying or waiting repository reader keeps its claim
-until the reader settles. The last release schedules cleanup immediately, independently of the
-21-day raw evidence window. Other runs' claims and existing reader leases continue to protect shared digests.
-Startup applies the same rule to runs that completed before cleanup was scheduled.
+When a review returns changes to the author, the round releases its repository claims
+as soon as its last reader settles, even while the author is still making repairs.
+If the daemon stops after recording the return, reconciliation cancels queued readers
+and scheduled retries in finished rounds. A reader already running can finish on its original snapshot.
+The next round captures the current checkout. A retry or an evidence-recovery segment
+that can resume the unfinished review keeps its frozen input. Reattaching a session requires
+a fresh submission, so the parked round releases its claim once its last reader settles.
+Feedback from that round can still be delivered to the replacement session. Confirming
+delivery leaves same-round evidence recovery closed, including after a daemon restart.
+Terminal runs release unused
+claims across all rounds, including failed verdicts and reviews without Local Inspector.
+At End, queued repository readers and scheduled retries are cancelled even if the run
+continues to the GitHub Inspector gate. Readers already running keep their input until they settle.
+Verdicts, findings, evidence and publication provenance keep their own retention policies.
+
+The last claim release schedules asynchronous deletion. Other workflows sharing the digest
+and outstanding reader leases keep the bytes available until their own release. Startup
+reconciles finished rounds using the same rules, independently of the raw evidence window.
 After cleanup, query history retains the submission's snapshot digest, retained commit count
 and history boundary. Its snapshot state reads `released`.
 

@@ -2037,6 +2037,9 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_workflow_events_run
       ON workflow_events(run_id, id);
+    -- Reconciliation needs only the latest reattachment or fresh round, even on a long run.
+    CREATE INDEX IF NOT EXISTS idx_workflow_events_reattachment_boundary
+      ON workflow_events(run_id, id) WHERE event_kind IN ('binding_reattached','submission_created','inspector_persona_bypass_used');
     -- The fleet-wide read: the newest events OF ONE KIND, across every run. The run index
     -- above cannot serve it - it is ordered by run first - so the test_evidence_audit
     -- aggregate would otherwise scan the busiest table this subsystem writes on every poll.

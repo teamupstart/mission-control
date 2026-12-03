@@ -90,9 +90,12 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
    With the flag off, nothing changes.
 
    Because the `to answer` segment goes, update Phase 2's `e2e/specs/inbox-rules.spec.ts` in
-   this phase. Its title-bar `to answer` assertions (Pipelines off, Show now) read the mark's
-   amber badge instead, through its accessible name. Its **To answer** tab assertions stay, so
-   the Pipelines category coverage survives.
+   this phase. Its title-bar `to answer` assertions (Pipelines off, automatic expiry, Show now)
+   read the mark's amber badge instead, through its accessible name. Its **To answer** tab
+   assertions stay, so the Pipelines category and expiry coverage survives.
+
+   Phase 4's `e2e/specs/inbox-daemon-figures.spec.ts` needs no migration: it compares the
+   daemon's figure with the **To answer** tab, which this phase keeps.
 3. **Figures.**
    - In `App.tsx`, compute `inboxFigures(attention, …)` once.
    - Compute `boardColumnCounts` over the placed fleet without the search filter, with drawer
@@ -168,6 +171,8 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   flags, then check:
   - The mark shows the expected amber and neutral figures, and its accessible name gives the
     split.
+  - The mark's badge equals the Inbox's **To answer** tab count. Phase 4's spec ties that tab
+    count to the daemon's `inbox.asks`.
   - The Needs you dots match.
   - A click opens Inbox. `i` opens it and closes it, with focus back on the opener.
   - `i` in a conversation selects that session's row.
@@ -180,7 +185,8 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   - With the flag off, `to answer` is present and no mark is drawn.
 
   Re-run `topbar-one-row.spec.ts`, `attention-pills-agree.spec.ts`, `inbox-split.spec.ts`,
-  `review-shortcut.spec.ts` and the migrated `inbox-rules.spec.ts`. Use no `data-testid`, and
+  `review-shortcut.spec.ts`, the migrated `inbox-rules.spec.ts`, and
+  `inbox-daemon-figures.spec.ts` when Phase 4 has already merged. Use no `data-testid`, and
   select by role and name.
 - **Gates:** `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm test`,
   `npm run build`, `npm run smoke` and `npm run test:e2e`.
@@ -211,6 +217,7 @@ Phase 4 does not consume anything from this phase.
   no setting and no route. It migrates `inbox-rules.spec.ts`'s title-bar assertions to the
   mark, because it removes the segment they read.
 - **Checked against Phase 4.** There are no shared files beyond read-only `@shared/inbox`, so
-  either merge order is safe. The e2e step comparing the mark with the daemon's
-  `/api/report/counts` `inbox.asks` belongs to Phase 4, which is the phase that introduces
-  that field.
+  either merge order is safe. The daemon's `inbox.asks` reaches the mark through the
+  **To answer** tab count: Phase 4's spec asserts the daemon figure equals the tab, and this
+  phase asserts the badge equals the tab. Neither spec reads a control the other phase
+  removes, so neither needs migrating, whichever merges first.

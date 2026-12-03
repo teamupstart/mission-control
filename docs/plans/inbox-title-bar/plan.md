@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 5. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 5 correct gaps that
+Status: revision 6. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 6 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -14,6 +14,10 @@ reviews found, without changing any decision:
 - The amber badge is checked against the Needs you sessions that hold a counted action, so a
   snoozed or dismissed item is never described as a category exclusion, and a report never
   counts as an action (section 4).
+- One attribution rule: a row the operator set aside (filtered out, snoozed or dismissed)
+  still claims its session, so the Waiting-on-you backstop never puts it back in the badge.
+  Automatic expiry is verified end to end, in an open Inbox and on the daemon's count stream,
+  and the daemon-figures spec holds in either phase merge order (sections 4, 6, 9 and Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -320,6 +324,21 @@ category that is off.
   every other amber session that no row claims. Reports never claim a session. So in that
   configuration `asks >= need you`, and the test keeps today's assertion there and adds the
   pipeline-commission case.
+- **Attribution: a row set aside still claims its session.** The Waiting-on-you backstop
+  (`session_blocked`) draws an amber session that no row claims. A row the operator set aside
+  still claims its session, so the backstop never redraws it under a new name and adds the
+  action back. The rule covers every way a row is set aside: its category is off, it is
+  snoozed, or it is dismissed. Dismissed questions already work this way
+  (`src/web/lib/attention.ts:527-536`). Under the flag, a snoozed Stuck row and a Stuck row
+  dismissed for its rule follow it as well. That replaces, under the flag only, today's lapse,
+  where a dismissed Stuck row on an amber session stops claiming it and the backstop draws
+  "Waiting on you" instead (`src/web/lib/attention.ts:665-670`). The lapse exists for an
+  amber state that arrives after the dismissal. Under the flag, such a state that has its own
+  row (a question, a parked menu, a control request) is claimed and counted by that row. One
+  without a row of its own shows as a session with only a dismissed or snoozed item, named in
+  the tooltip below. So a Needs you session whose only action is a Stuck row loses one action
+  when that row is snoozed or dismissed. It regains one when the snooze expires while the
+  stall persists.
 - **The gap, named by its cause.** A Needs you session can hold no counted action for three
   reasons: its only row is in a category that is off, its only item is snoozed, or its only
   item was dismissed. Such a session adds 1 to `need you` and 0 to the badge. The `need you`
@@ -384,6 +403,12 @@ The daemon records both rules, so they hold across windows and restarts:
   within one sweep, with no other event. **Show now** clears a snooze through the same
   function, so it takes the same path. The daemon figures (section 9) invalidate on the same
   event.
+- **Test seam.** Two daemon launch settings let a browser spec wait out an automatic expiry
+  in seconds, following `MISSION_WORKFLOW_SWEEP_MS` and `MISSION_RETRO_SCAN_MS` in
+  `e2e/fixtures/daemon.ts`. `MISSION_SNOOZE_SWEEP_MS` sets the sweep's interval (default
+  15 s). `MISSION_ATTENTION_SNOOZE_DELAY_MS`, when set, replaces the chosen preset's length for
+  Stuck snoozes. Both are read once at launch and never from a browser request, and only a
+  spec's `daemonEnv` sets them.
 
 ### 7. Reports: listed by default, with a Dismiss that sticks
 
@@ -486,9 +511,16 @@ schema with the optional `inbox` object.
 
 **One source, checked.** The dashboard keeps folding locally for its rows, with the same
 shared functions. A unit test feeds one fixture to the daemon assembler and to the browser's
-fold inputs and asserts identical figures. An e2e step asserts that the tray figure the daemon
-publishes equals the mark's badge. Read the daemon figure through
-`/api/report/counts`, since the e2e runs against the built daemon.
+fold inputs and asserts identical figures. Two e2e checks chain the daemon figure to the
+mark, so neither depends on which phase merges first:
+
+- The daemon-figures spec asserts that `/api/report/counts` `inbox.asks` equals the Inbox's
+  **To answer** tab count. Both phases keep that tab.
+- The title-bar spec asserts that the mark's badge equals the same tab count.
+
+The daemon-figures spec also subscribes to the daemon's `/events` stream, as the tray does,
+with no dashboard window open. It observes the `REPORT_COUNTS_EVENT` that carries the new
+`inbox.asks` after a snooze and again after its automatic expiry.
 
 ### 10. Data flow
 
@@ -537,13 +569,18 @@ flowchart LR
   - The invariant: `asks >=` the Needs you sessions holding a counted action, in every
     configuration, and `asks >= need you` with every category on and nothing snoozed or
     dismissed.
+  - Attribution: an amber Needs you session whose only action is a Stuck row gives `asks` 1.
+    Snoozing the row gives `asks` 0 with no `session_blocked` row, and `need you` is unchanged.
+    Dismissing it for its rule does the same. Expiry with the stall persisting gives `asks` 1
+    again. With the flag off, today's lapse is unchanged.
   - Stuck snooze returns (time passes, or a different rule fires) and the rule-scoped dismiss,
     including two rules dismissed in turn on one session, both of which stay hidden.
   - Report dismissal by root id, across `replaces`.
   - The `attention_snoozes` migration on an existing database.
   - The keybinding round-trip for `i`.
   - Tooltip coverage for the mark.
-- **E2E (`e2e/specs/`, new `inbox-rules.spec.ts` and `inbox-title-bar.spec.ts`):**
+- **E2E (`e2e/specs/`, new `inbox-rules.spec.ts`, `inbox-title-bar.spec.ts` and
+  `inbox-daemon-figures.spec.ts`):**
   - With the flag on, the mark shows `6` and `2`, and its accessible name reports the
     blocking and still-working split.
   - The Needs you header's ask dots match that split.
@@ -553,12 +590,17 @@ flowchart LR
   - With no Board filter and no drawer residents, the bubbles equal the column headers. With
     a Board search that hides a Needs you session, `need you` keeps the whole-fleet count, the
     header pill drops, and the tooltip adds "(the Board is filtered)".
-  - Stuck snooze and dismiss behave as above. **Show now**, which takes the sweep's
-    clear-and-broadcast path, moves a persisting stall off Snoozed and raises the badge by one
-    with no other event.
+  - Stuck snooze and dismiss behave as above. With the test seam from section 6, the Inbox open
+    and the stall persisting, a snooze expires on its own. With no click, reload or other
+    event, the row leaves Snoozed and returns to the list, and the **To answer** tab count and
+    the badge each rise by one. **Show now** does the same on demand.
   - Report Dismiss survives a `replaces`.
   - Turning a category off in Settings removes its rows and lowers the badge.
-  - `/api/report/counts` reports the same `inbox.asks` as the mark.
+  - The mark's badge equals the **To answer** tab count.
+  - `inbox-daemon-figures.spec.ts`: `/api/report/counts` `inbox.asks` equals the **To
+    answer** tab count. With no dashboard window, the `/events` stream delivers a
+    `REPORT_COUNTS_EVENT` whose `inbox.asks` drops by one on a snooze and rises by one on its
+    automatic expiry.
   - With the flag off, the title bar is unchanged.
   - `topbar-one-row.spec.ts` stays green.
   - The new spec does not open a new modal, so `expectContentClearsBorder` is not required.

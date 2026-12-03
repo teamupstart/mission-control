@@ -87,6 +87,10 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
   phases add options but never rename an export.
 - **`AttentionInput.categories?: Partial<Record<InboxCategory, boolean>>`** (Phase 1). A missing
   key means on. **`AttentionInput.snoozes?`** (Phase 2) holds active Stuck snoozes.
+- **Attribution** (Phase 1, extended by Phase 2): a row set aside still claims its session, so
+  the `session_blocked` backstop never redraws it. Phase 1 applies the rule to rows in a
+  category that is off. Phase 2 applies it to snoozed and rule-dismissed Stuck rows under the
+  flag, replacing today's lapse for dismissed Stuck rows on amber sessions.
 - **`UiConfig.inbox.categories`** (Phase 2): the setting keys are `inbox.categories.<category>`,
   and every category defaults to `true`.
 - **Rule-scoped Stuck dismissals** (Phase 2): item id `stuck:<sessionId>:rule:<kind>`, occurrence
@@ -96,8 +100,15 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
 - **Snooze expiry** (Phase 2): the daemon's snooze sweep (`ReviewManager.startSnoozeClock`)
   also clears expired Stuck snoozes and broadcasts `attention_dismissals_changed`. The browser
   refetches on it, and Phase 4 invalidates on it.
+- **Snooze test seam** (Phase 2): the daemon launch settings `MISSION_SNOOZE_SWEEP_MS` and
+  `MISSION_ATTENTION_SNOOZE_DELAY_MS`, set only through a spec's `daemonEnv`. Phases 2 and 4
+  use them to wait out an automatic expiry.
 - **`e2e/specs/inbox-rules.spec.ts`** (Phase 2): its title-bar count assertions read
   `to answer`. Phase 3 moves them to the mark's badge; its **To answer** tab assertions stay.
+- **`e2e/specs/inbox-daemon-figures.spec.ts`** (Phase 4, whatever the merge order): it
+  compares the daemon's `inbox.asks` with the Inbox's **To answer** tab count, which both
+  Phases 3 and 4 keep, never with a title-bar control. So it needs no migration. Phase 3
+  asserts the mark's badge equals the same tab count, and re-runs this spec when it exists.
 - **The `inbox-title-bar` flag** (Phase 2): `INBOX_TITLE_BAR_FLAG_ID`, a preview with `optIn: true`.
 - **`MissionReport.counts.inbox`** and the `inbox-figures` daemon capability (Phase 4). Only
   Electron main consumes them. The dashboard never reads them.
@@ -107,9 +118,9 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
 | Source-plan requirement | Phase |
 | --- | --- |
 | Fold, column functions and figures in shared code (D2); `inboxFigures`; `boardColumnCounts` | 1 |
-| Feature flag; Inbox categories setting and Settings category, with pipelines counting by default (D1); Reports category replacing `reportsInInbox`; Stuck Remind me later, its expiry sweep and rule-scoped Dismiss; report Dismiss by root; mutes silence only notifications | 2 |
+| Feature flag; Inbox categories setting and Settings category, with pipelines counting by default (D1); Reports category replacing `reportsInInbox`; Stuck Remind me later, its expiry sweep, the snooze test seam, rule-scoped Dismiss and the attribution of hidden Stuck rows; automatic expiry verified in an open Inbox; report Dismiss by root; mutes silence only notifications | 2 |
 | Orbit ring mark, badges, tooltip and accessible name; `to answer`, `snoozed` and `to read` replaced; `need you` and `working` from columns; Needs you ask dots; the counted-action invariant and its tooltip; migrating `inbox-rules.spec.ts` to the mark; `i` key and focus; entry points open Inbox on the item; dossier card kept | 3 |
-| Daemon-computed figures (D2); tray title, tooltip and dock badge; capability fallback | 4 |
+| Daemon-computed figures (D2); tray title, tooltip and dock badge; capability fallback; automatic expiry verified on the `/events` count stream with no dashboard window | 4 |
 | ReviewModal deletion and old-segment removal | Deferred to the flag's default-on promotion, outside this phase set, as the source plan states |
 
 ## Final verification
@@ -119,7 +130,12 @@ After Phase 4 and Phase 3 have both merged, on `main`:
 - `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm test`, `npm run build`,
   `npm run smoke` and `npm run test:e2e`.
 - With the flag on:
-  - the mark's badge equals `/api/report/counts` `inbox.asks`;
+  - the mark's badge equals the **To answer** tab count, which equals `/api/report/counts`
+    `inbox.asks`;
+  - with an Inbox open and a stall persisting, a Stuck snooze expires on its own, and the row
+    and the badge come back with no click or other event;
+  - with no dashboard window, the `/events` stream carries a `REPORT_COUNTS_EVENT` whose
+    `inbox.asks` drops on the snooze and rises on its expiry;
   - with no Board filter and no drawer residents, `need you` equals the Needs you header pill;
   - with a Board search active, `need you` keeps the whole-fleet count;
   - the tray title equals the badge.

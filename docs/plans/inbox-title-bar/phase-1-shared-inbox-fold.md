@@ -84,7 +84,9 @@ The planning session's pull request has merged. There are no phase dependencies.
 
    Omitting a category's rows also removes them from `total` and `toRead`. The questions
    section (`session_reviews`) is never filtered. A session whose only row was filtered out is
-   still claimed as represented, so the backstop does not redraw it.
+   still claimed as represented, so the backstop does not redraw it. This is the fold's
+   attribution rule: a row set aside still claims its session. Phase 2 applies the same rule
+   to snoozed and rule-dismissed Stuck rows.
 4. Add `inboxFigures(fold, { session })`. It returns:
    - `asks = fold.total`;
    - `stillWorking`: the number of question entries whose
@@ -141,7 +143,7 @@ Then run `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm test` a
 **Later phases may rely on:**
 
 - the export names and signatures above;
-- the `categories` input semantics;
+- the `categories` input semantics, including the attribution rule;
 - the per-session split from `inboxFigures`.
 
 **They must not:**

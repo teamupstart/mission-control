@@ -13,7 +13,7 @@ daemons fall back to today's `needsYou`.
 ## 2. Entry criteria
 
 Phase 2 has merged. That provides `@shared/inbox` from Phase 1, plus categories, snoozes, the
-dismissal keys and the flag.
+dismissal keys, the flag and the snooze launch settings.
 
 ## 3. Scope
 
@@ -123,21 +123,31 @@ dismissal keys and the flag.
   - `tray-counts` parses counts with and without `inbox`.
   - The tray title logic, through the existing tray unit seam if present; otherwise extract
     the pure title and tooltip function and test it.
-- **E2E, extended `e2e/specs/inbox-title-bar.spec.ts`, or a new
-  `inbox-daemon-figures.spec.ts` if Phase 3 has not merged.** With the flag on, the JSON from
-  `/api/report/counts` holds `inbox.asks` equal to the dashboard's figure:
-  - the mark's badge when Phase 3 is present;
-  - otherwise the existing `to answer` count, which equals `asks` when every category is on.
+- **E2E, new `e2e/specs/inbox-daemon-figures.spec.ts`, owned by this phase whatever the
+  merge order.** Launch the daemon with Phase 2's settings, `MISSION_SNOOZE_SWEEP_MS: "250"`
+  and `MISSION_ATTENTION_SNOOZE_DELAY_MS: "3000"`, and enable the flag.
+  - **Count stream, no dashboard window.** Raise a real non-idle stall from the daemon's
+    detector. Lower its rule's threshold to the floor through `PUT /api/away` and wait it out,
+    as `inbox-stuck.spec.ts` does with `stallUnfinishedMinutes`. Then subscribe to the
+    daemon's `/events` stream with `eventsource`, as the tray does and as
+    `desktop-voice-tray.spec.ts` reads it, and record each `REPORT_COUNTS_EVENT`. Snooze the
+    Stuck row through `POST /api/attention/snoozes`. An event arrives whose `inbox.asks` is one
+    lower. Then, with no other request or event from the spec, an event arrives after the
+    automatic expiry whose `inbox.asks` is one higher again. No page is open during this step.
+  - **Dashboard agreement.** Open the dashboard and the Inbox. The **To answer** tab count
+    equals `inbox.asks` from `/api/report/counts`. Both Phases 3 and 4 keep that tab, so the
+    spec holds in either merge order. Phase 3 ties the mark's badge to the same tab count.
 - **Gates:** `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm test`,
-  `npm run build` and `npm run smoke`. If tray behaviour is reachable in Electron tests, also
-  run `npm run test:electron`.
+  `npm run build`, `npm run smoke` and `npm run test:e2e`. If tray behaviour is reachable in
+  Electron tests, also run `npm run test:electron`.
 
 ## 8. Exit criteria
 
 - All gates pass.
 - With the flag on, `/api/report/counts` carries `inbox`, and the tray title and dock badge
   show `asks`.
-- When a snooze expires, the figure rises without any other event.
+- When a snooze expires, the figure rises without any other event, and the `/events` stream
+  carries it with no dashboard window open.
 - With the flag off, or with an older daemon, the tray is unchanged.
 
 ## 9. Downstream handoff
@@ -157,5 +167,6 @@ Do not add a second daemon-side fold.
 - **Checked against Phase 2.** It reads categories from UI config and snoozes and dismissals
   from SQLite through their existing readers. No new route. Snooze expiry reaches it through
   the broadcast of Phase 2's sweep.
-- **Checked against Phase 3.** There are no shared writable files. The e2e equality step
-  adapts to whichever of `to answer` or the mark is on screen, so the merge order is free.
+- **Checked against Phase 3.** There are no shared writable files. This phase's spec compares
+  the daemon figure with the **To answer** tab, which neither phase removes, so it needs no
+  migration and the merge order is free. Phase 3 re-runs it when this phase merged first.

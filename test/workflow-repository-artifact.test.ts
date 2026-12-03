@@ -7,6 +7,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { linkSync, readlinkSync,
+  accessSync,
   appendFileSync,
   chmodSync,
   chownSync,
@@ -37,6 +38,7 @@ import { openDb } from "../src/server/db.ts";
 import { nativePlanFiles } from "../src/server/plans/native.ts";
 import { clearWorkflowTables, WorkflowStore } from "../src/server/workflows/store.ts";
 import { WorkflowRepositoryArtifactService } from "../src/server/workflows/repository-artifact/service.ts";
+import { supportsDirectoryIdentityWatch } from "../src/server/workflows/repository-artifact/checkout.ts";
 import { sampleCheckoutBoundary, seal } from "../src/server/workflows/repository-artifact/seal.ts";
 import { DetachedDigestDirectory } from "../src/server/workflows/repository-artifact/detached-directory.ts";
 import { RepositoryArtifactStorage } from "../src/server/workflows/repository-artifact/storage.ts";
@@ -49,7 +51,7 @@ import { captureStableWorkflowContext } from "../src/server/workflows/context.ts
 import { cleanupWithSyscallFaults } from "./helpers/repository-cleanup-syscalls.ts";
 import { deferred } from "./helpers/deferred.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
-import { tempDir } from "./temp-root.mjs";
+import { tempDir, testTempRoot } from "./temp-root.mjs";
 
 const nativeAddon = ensureNativeStateLockAddon();
 function interceptRemovalIO(t: TestContext, overrides: Partial<Pick<ReturnType<typeof nativePlanFiles>, "renamePlanEntry" | "unlinkEntryAt" | "readBoundedRemovalFiles" | "stageRemovalFile" | "linkMissingEntry" | "removePlanDirectory">>) {
@@ -6720,8 +6722,30 @@ test("checkout ownership accepts separate Git metadata with an explicit reciproc
   await f.service.reconcile();
 });
 
+// Keep fixtures under the test preload even when the user's TMPDIR is on a
+// fallback filesystem. Only these watch-specific tests need a different worker.
+function testWithDirectoryWatch(name: string, run: (t: TestContext) => Promise<void>) {
+  test(name, async t => {
+    if (await supportsDirectoryIdentityWatch(testTempRoot())) return run(t);
+    for (const local of ["/tmp", "/var/tmp"]) {
+      try {
+        accessSync(local, constants.W_OK | constants.X_OK);
+        if (!await supportsDirectoryIdentityWatch(local)) continue;
+      } catch { continue; }
+      const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: local };
+      delete env.NODE_TEST_CONTEXT;
+      execFileSync(process.execPath, [
+        "--test", "--import", "./test/setup-state.mjs", "--import", "tsx",
+        "--test-name-pattern", name, import.meta.filename,
+      ], { env, stdio: "pipe" });
+      return;
+    }
+    t.skip("No writable local watch-capable fixture filesystem. Set TMPDIR to a supported local mount.");
+  });
+}
+
 for (const point of ["setup", "event check after manifest write"] as const) {
-  test(`shared directory watch ${point} failure surfaces the error and clears the unpublished candidate`, async t => {
+  testWithDirectoryWatch(`shared directory watch ${point} failure surfaces the error and clears the unpublished candidate`, async t => {
     const f = fixture(t);
     f.git("commit", "--allow-empty", "-qm", "initial");
     const checkout = f.checkout + "-linked";
@@ -6811,7 +6835,7 @@ for (const attribute of ["group", "permissions", "permissions on NFS"] as const)
   });
 }
 
-test("shared ref packing during capture publishes the linked checkout on the first attempt", async t => {
+testWithDirectoryWatch("shared ref packing during capture publishes the linked checkout on the first attempt", async t => {
   const storage = new RepositoryArtifactStorage();
   const f = fixture(t, "sha1", storage);
   f.write("file", "committed");

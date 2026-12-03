@@ -104,8 +104,12 @@ const linuxLocalFilesystemTypes = new Set([
   0x2fc12fc1, // ZFS
 ]);
 
+export async function supportsDirectoryIdentityWatch(path: string) {
+  return process.platform !== "linux" || linuxLocalFilesystemTypes.has((await statfs(path)).type);
+}
+
 async function watchSharedDirectory(fd: number) {
-  if (process.platform === "linux" && !linuxLocalFilesystemTypes.has((await statfs(`/proc/self/fd/${fd}`)).type)) return undefined;
+  if (!await supportsDirectoryIdentityWatch(`/proc/self/fd/${fd}`)) return undefined;
   const binding = require(nativeStateLockAddonPath()) as {
     watchDirectoryIdentity(fd: number): number;
     directoryWatchChanged(watch: number): boolean;

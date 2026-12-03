@@ -672,6 +672,16 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("voice"),
   },
   {
+    id: "voice-capture-duration",
+    label: "Maximum message duration",
+    description: "Limit continuous speech captured by the macOS FluidAudio listener.",
+    category: "voice",
+    anchor: "voice/capture-duration",
+    keywords: ["duration", "limit", "minutes", "microphone", "capture"],
+    kind: "jump",
+    backup: backupDomains("voice"),
+  },
+  {
     id: "voice-end-of-speech",
     label: "End-of-speech delay",
     description: "How long the listener waits for more speech before submitting an automatic capture.",
@@ -765,7 +775,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "worktree-policy",
     label: "Worktree policy",
-    description: "Default and repository-specific native checkout capacity and setup argv.",
+    description: "Default and repository-specific native checkout capacity, setup argv and preserved dependency paths.",
     category: "worktrees",
     anchor: "worktrees/policy",
     keywords: ["pool", "capacity", "setup", "argv", "repository", "disable"],

@@ -2117,6 +2117,7 @@ function workflowEvidenceImageFromRow(row: WorkflowSubmissionImageRow): Workflow
 
 const WorkflowSubmissionTextArtifactRowSchema = z.object({
   id: nonempty.max(200),
+  citation_id: nonempty.max(200),
   submission_id: nonempty,
   staging_id: nonempty,
   ordinal: integer.nonnegative(),
@@ -2187,7 +2188,7 @@ function workflowEvidenceTextArtifactFromRow(
   row: WorkflowSubmissionTextArtifactRow,
 ): WorkflowEvidenceTextArtifact {
   return WorkflowEvidenceTextArtifactSchema.parse({
-    id: row.id,
+    id: row.citation_id,
     ordinal: row.ordinal,
     displayName: row.display_name,
     caption: row.caption,
@@ -2979,16 +2980,8 @@ export interface WorkflowInheritableEvidence {
 }
 
 /**
- * The identity of one frozen evidence row, wherever that row came from.
- *
- * `(submissionId, stagingId)` names a frozen row uniquely whether the submission captured the
- * bytes itself or carried them from an earlier one, so the id is stable across restarts and
- * across a resumed capture, and an `EvidenceRef` citing it resolves the same way either way.
- *
- * ONE implementation, exported, because this is a persisted identity rule: capture and carry
- * must agree byte for byte or the same item resolves two ways through reservations and links,
- * and a format change that updated only some call sites would be invisible until a manifest
- * citation stopped resolving. `images.ts` calls this rather than restating it.
+ * Submission-local primary key for a captured or carried row. Text artifacts expose a
+ * separate citation ID so references can survive a repair that retains the same proof.
  */
 export function frozenEvidenceId(
   prefix: "img" | "txt",
@@ -3013,8 +3006,20 @@ export interface WorkflowSubmissionImageWrite {
   createdAt: number;
 }
 
+/** Cite the registered item and its exact bytes across captures, including explicit restaging. */
+function textCitationId(stagingId: string, sha256: string): string {
+  return "txt_" + createHash("sha256").update(JSON.stringify([stagingId, sha256])).digest("hex").slice(0, 32);
+}
+
+export const LOCAL_REPORT_STAGING_PREFIX = "local-report-";
+
+/** Only an automatic report can have a path-only predecessor in a legacy manifest. */
+export function legacyLocalReportStagingId(stagingId: string, path: string): string | null {
+  return stagingId.startsWith(LOCAL_REPORT_STAGING_PREFIX)
+    ? LOCAL_REPORT_STAGING_PREFIX + createHash("sha256").update(path).digest("hex") : null;
+}
+
 export interface WorkflowSubmissionTextArtifactWrite {
-  id: string;
   stagingId: string;
   ordinal: number;
   displayName: string;
@@ -7052,16 +7057,30 @@ export class WorkflowStore {
     return transaction(this.db, () => {
       const existing = this.listSubmissionTextArtifacts(submissionId);
       if (existing.length > 0) return existing;
+      // A repair may recapture a legacy item whose manifest predates digest-based citations.
+      // Reuse its citation only for the same item and bytes in the designated source packet.
+      const submission = this.getSubmission(submissionId);
+      const sourceId = submission && this.evidenceInheritanceSource(submission)?.source.id;
+      const priorCitation = this.db.prepare(
+        `SELECT citation_id AS citation FROM workflow_submission_text_artifacts
+          WHERE submission_id = ? AND staging_id IN (?, ?) AND sha256 = ? AND availability = 'retained'
+          ORDER BY staging_id = ? DESC LIMIT 1`,
+      );
       const insert = this.db.prepare(
         `INSERT INTO workflow_submission_text_artifacts (
-           id, submission_id, staging_id, ordinal, display_name, caption,
+           id, citation_id, submission_id, staging_id, ordinal, display_name, caption,
            repository_scope, mime_type, bytes, sha256, content,
            availability, pruned_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'retained', NULL, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'retained', NULL, ?)`,
       );
       for (const artifact of artifacts) {
+        const previous = sourceId
+          ? priorCitation.get(sourceId, artifact.stagingId, legacyLocalReportStagingId(artifact.stagingId, artifact.displayName),
+            artifact.sha256, artifact.stagingId) as { citation: string } | undefined
+          : undefined;
         insert.run(
-          artifact.id,
+          frozenEvidenceId("txt", submissionId, artifact.stagingId),
+          previous?.citation ?? textCitationId(artifact.stagingId, artifact.sha256),
           submissionId,
           artifact.stagingId,
           artifact.ordinal,
@@ -7121,9 +7140,11 @@ export class WorkflowStore {
       return parent ? { source: parent, mode: "refinement" } : null;
     }
     if (submission.refinementReason !== null || submission.segment !== 0) return null;
-    let previous = this.listSubmissions(submission.runId)
-      .filter((row) => row.round < submission.round)
-      .at(-1) ?? null;
+    const row = this.db.prepare(
+      `SELECT * FROM workflow_submissions WHERE run_id = ? AND round < ?
+        ORDER BY round DESC, segment DESC LIMIT 1`,
+    ).get(submission.runId, submission.round);
+    let previous = row ? parseWorkflowSubmissionRow(row) : null;
     // Publication captures the PR handoff. Its parent holds the evidence the review saw.
     // Follow that recorded edge, keeping cross-round verification even across several actions.
     while (previous?.refinementReason === "session_action" && previous.status === "completed"
@@ -7316,11 +7337,11 @@ export class WorkflowStore {
     );
     const insertArtifact = this.db.prepare(
       `INSERT INTO workflow_submission_text_artifacts (
-         id, submission_id, staging_id, ordinal, display_name, caption,
+         id, citation_id, submission_id, staging_id, ordinal, display_name, caption,
          repository_scope, mime_type, bytes, sha256, content,
          availability, pruned_at, inherited_from_submission_id, origin_round,
          origin_repository_fingerprint, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'retained', NULL, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'retained', NULL, ?, ?, ?, ?)`,
     );
     const reserve = this.db.prepare(
       `INSERT OR IGNORE INTO workflow_evidence_reservations
@@ -7385,6 +7406,7 @@ export class WorkflowStore {
       budget.artifactBytes -= row.bytes;
       insertArtifact.run(
         frozenEvidenceId("txt", input.submissionId, row.staging_id),
+        row.citation_id,
         input.submissionId,
         row.staging_id,
         ordinal,
@@ -7526,7 +7548,7 @@ export class WorkflowStore {
     repositoryScope: WorkflowEvidenceRepositoryScope;
   }> {
     const rows = this.db.prepare(
-      `SELECT s.client_item_id, s.repository_scope, i.id AS image_id, t.id AS artifact_id
+      `SELECT s.client_item_id, s.repository_scope, i.id AS image_id, t.citation_id AS artifact_id
          FROM workflow_evidence_reservations r
          JOIN workflow_evidence_staging s ON s.id = r.staging_id
          LEFT JOIN workflow_submission_images i

@@ -1659,8 +1659,8 @@ for (const action of ["resubmit", "grant"] as const) {
   });
 }
 
-test("an interrupted repair requires a fresh submission after its frozen report is edited and committed", async (t) => {
-  const repo = join(realpathSync(home), "interrupted-report");
+async function interruptReportRepair(t: TestContext, id: string) {
+  const repo = join(realpathSync(home), id);
   seedGitRepo(repo, { files: { README: "base" } });
   setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repositoryRoot, repo] });
   t.after(() => setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repositoryRoot] }));
@@ -1668,7 +1668,6 @@ test("an interrupted repair requires a fresh submission after its frozen report 
   let release!: () => void;
   const interrupted = new Promise<void>(resolve => { release = resolve; });
   t.after(() => release());
-  const id = "interrupted-report";
   const h = await harness(t, id, undefined, {
     cwd: repo, readContextRaw: readWorkflowContextRaw,
     compactContext: async raw => compactWorkflowContext(raw, {
@@ -1696,20 +1695,44 @@ test("an interrupted repair requires a fresh submission after its frozen report 
   const frozen = WorkflowContextSnapshotSchema.parse(checkpoint.context).evidence;
   const report = frozen.artifacts!.find(item => item.displayName === path);
   assert.ok(report);
+  assert.ok(frozen.publication);
   await h.manager.stop();
+  async function resume() {
+    h.manager.start();
+    assert.equal(h.store.getRun(runId)?.currentPhase, "capture_interrupted");
+    release();
+    await repair;
+    await h.manager.sweepResumptions(Date.now() + 120_000);
+    return calls;
+  }
+  return { store: h.store, manager: h.manager, repo, path, runId, checkpoint, frozen, report, resume };
+}
+
+test("an interrupted repair resumes the same submission and report citation when publication is unchanged", async (t) => {
+  const { store, runId, checkpoint, frozen, report, resume } = await interruptReportRepair(t, "unchanged-report");
+  assert.equal(await resume(), 4, "reconciliation ran its remaining attempt");
+  await waitFor(() => store.getRun(runId)?.status === "completed", "resumed reconciliation did not reach review completion");
+  const resumed = store.latestSubmission(runId)!;
+  assert.equal(resumed.id, checkpoint.id);
+  const context = WorkflowContextSnapshotSchema.parse(resumed.context);
+  assert.equal(context.reconciliation?.status, "complete");
+  assert.deepEqual(context.evidence.publication, frozen.publication);
+  assert.deepEqual(context.evidence.artifacts?.find(item => item.id === report.id), report);
+  const { frozenPersonaCitations } = await import("../src/server/workflows/persona-citations.ts");
+  assert.equal(frozenPersonaCitations(context.evidence).artifact.paths.get(report.id), report.id);
+});
+
+test("an interrupted repair requires a fresh submission after its frozen report is edited and committed", async (t) => {
+  const { store, manager, repo, path, runId, checkpoint, frozen, report, resume } = await interruptReportRepair(t, "interrupted-report");
   writeFileSync(join(repo, path), "<!doctype html><title>Replacement</title>");
   gitIn(repo, "add", "--", path);
   gitIn(repo, "commit", "-qm", "Publish replacement");
-  h.manager.start();
-  release();
-  await repair;
-  await h.manager.sweepResumptions(Date.now() + 120_000);
-  assert.equal(h.store.getRun(runId)?.currentPhase, "stale_capture");
-  assert.equal(calls, 3);
-  assert.deepEqual(WorkflowContextSnapshotSchema.parse(h.store.getSubmission(checkpoint.id)!.context).evidence, frozen);
-  const fresh = await h.manager.resubmit(runId, { requestId: "fresh", resubmitUnchanged: true });
+  assert.equal(await resume(), 3);
+  assert.equal(store.getRun(runId)?.currentPhase, "stale_capture");
+  assert.deepEqual(WorkflowContextSnapshotSchema.parse(store.getSubmission(checkpoint.id)!.context).evidence, frozen);
+  const fresh = await manager.resubmit(runId, { requestId: "fresh", resubmitUnchanged: true });
   assert.ok(fresh.ok);
-  const evidence = WorkflowContextSnapshotSchema.parse(h.store.getSubmission(fresh.value.submission.id)!.context).evidence;
+  const evidence = WorkflowContextSnapshotSchema.parse(store.getSubmission(fresh.value.submission.id)!.context).evidence;
   assert.notEqual(fresh.value.submission.id, checkpoint.id);
   assert.equal(evidence.publication!.treeOid, gitIn(repo, "rev-parse", "HEAD^{tree}"));
   const { frozenPersonaCitations } = await import("../src/server/workflows/persona-citations.ts");

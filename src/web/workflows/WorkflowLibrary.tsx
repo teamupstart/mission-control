@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { workflowCommandName } from "@shared/workflow.ts";
+import { useWorkflowCommandSlots } from "./useWorkflowCommandSlots.ts";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   addableSessionActions,
   normalizeWorkflowName,
@@ -24,6 +26,7 @@ import {
   WORKFLOW_NODE_TARGET_PORTS,
   connectionAllowed,
   validateWorkflowGraph,
+  type WorkflowGraphValidationInput,
 } from "@shared/workflow-graph.ts";
 import {
   nodeLabel,
@@ -119,6 +122,20 @@ export function workflowSelectionAfterRemoval(
 
 export const WORKFLOW_REMOVED_UNSAVED_ERROR =
   "This workflow was deleted elsewhere. These unsaved changes cannot be saved because the workflow no longer exists. Copy anything you need before selecting another workflow or creating a new one.";
+
+/**
+ * The builder's validation of the open workflow: null only while there is no graph to check.
+ *
+ * Gated on the graph alone, like the stage blockers and pipeline beside it. The completion
+ * policy is passed through as it is - the validator treats an absent policy as "none" - so a
+ * workflow is never left unvalidated because its policy is not set.
+ */
+export function workflowDraftValidation(
+  input: Omit<WorkflowGraphValidationInput, "graph"> & { graph: WorkflowGraphValidationInput["graph"] | undefined },
+): ReturnType<typeof validateWorkflowGraph> | null {
+  const { graph, ...rest } = input;
+  return graph ? validateWorkflowGraph({ ...rest, graph }) : null;
+}
 
 export function workflowLifecycleError(caught: unknown): string {
   if (caught instanceof WorkflowApiError) {
@@ -315,18 +332,25 @@ export function WorkflowLibrary({
     selectedWorkflowRemoved,
   );
   const workflow = draft.workflow;
+  // The graph memos below key on these two fields, not on the workflow object, so a rename
+  // or description edit does not re-walk the graph.
+  const workflowGraph = workflow?.draft;
+  const workflowCompletionPolicy = workflow?.completionPolicy;
   const validation = useMemo(
-    () => workflow
-      ? validateWorkflowGraph({
-          graph: workflow.draft,
-          personas,
-          sessionActions,
-          completionPolicy: workflow.completionPolicy,
-        })
-      : null,
-    [personas, sessionActions, workflow?.completionPolicy, workflow?.draft],
+    () => workflowDraftValidation({
+      graph: workflowGraph,
+      personas,
+      sessionActions,
+      completionPolicy: workflowCompletionPolicy,
+    }),
+    [personas, sessionActions, workflowCompletionPolicy, workflowGraph],
   );
-  const alreadyPublished = Boolean(workflow && draft.versions.some((version) => version.sourceDraftRevision === workflow.draftRevision));
+  const currentVersion = draft.versions.find(version => version.id === workflow?.currentVersionId);
+  const frozenReadIds = new Set(currentVersion?.readPersonaIds);
+  const accessChanged = workflow?.draft.nodes.some(node => node.kind === "persona"
+    && frozenReadIds.has(node.personaId) !== (personas.find(persona => persona.id === node.personaId)?.repositoryAccess === "read"));
+  const alreadyPublished = Boolean(workflow && currentVersion?.sourceDraftRevision === workflow.draftRevision && !accessChanged);
+  const retryingPublish = draft.publishRetryRevision !== null;
   // The same rule the daemon enforces in `deleteWorkflowCas`, and BOTH halves of it for the
   // same reason the store checks both: `currentVersionId` is the pointer, the version list is
   // the truth. The pointer is what makes this correct on first paint - it arrives with the
@@ -358,12 +382,12 @@ export function WorkflowLibrary({
   // the Pipeline can draw this graph at all. Passing the live Personas is what keeps a draft
   // reviewer's blocker from reading "Missing persona".
   const blockers = useMemo(
-    () => workflow ? stageBlockers(workflow.draft, personas, sessionActions) : [],
-    [personas, sessionActions, workflow?.draft],
+    () => workflowGraph ? stageBlockers(workflowGraph, personas, sessionActions) : [],
+    [personas, sessionActions, workflowGraph],
   );
   const pipeline = useMemo(
-    () => workflow ? projectStages(workflow.draft) : null,
-    [workflow?.draft],
+    () => workflowGraph ? projectStages(workflowGraph) : null,
+    [workflowGraph],
   );
   /*
    * The guided tour's four semantic handles on the builder: what exists and what adds to it,
@@ -386,7 +410,9 @@ export function WorkflowLibrary({
     : undefined;
   const [confirm, setConfirm] = useState<WorkflowConfirmRequest | null>(null);
   const [palettePersona, setPalettePersona] = useState(activePersonas[0]?.id ?? "");
-  const [paletteSlot, setPaletteSlot] = useState<WorkflowCheckSlot>(WORKFLOW_CHECK_SLOTS[0]);
+  const visibleCommandSlots = useWorkflowCommandSlots();
+  const [requestedPaletteSlot, setPaletteSlot] = useState<WorkflowCheckSlot>(WORKFLOW_CHECK_SLOTS[0]);
+  const paletteSlot = visibleCommandSlots.find(slot => slot === requestedPaletteSlot) ?? visibleCommandSlots[0]!;
   // Held as a raw id and RESOLVED against the addable list at render, not seeded from it: the
   // catalog and the capability answer both arrive after first paint, so a `useState`
   // initializer would pin an empty string and never recover.
@@ -450,6 +476,7 @@ export function WorkflowLibrary({
     if (!hasSnapshot && selectedId === null) return;
     onSelectionChange?.(selectedId);
   }, [hasSnapshot, onSelectionChange, selectedId]);
+  const { dirty: draftDirty, saving: draftSaving, showError: showDraftError } = draft;
   useEffect(() => {
     if (removalTarget === undefined) return;
     const next = workflowSelectionAfterRemoval(
@@ -457,14 +484,14 @@ export function WorkflowLibrary({
       selectedId,
       ordered,
       observedWorkflowIds.current,
-      draft.dirty || draft.saving,
+      draftDirty || draftSaving,
     );
     if (next === undefined) {
-      draft.showError(workflowLifecycleError(new Error(WORKFLOW_REMOVED_UNSAVED_ERROR)));
+      showDraftError(workflowLifecycleError(new Error(WORKFLOW_REMOVED_UNSAVED_ERROR)));
       return;
     }
     openWorkflow(next);
-  }, [draft.dirty, draft.saving, hasSnapshot, openWorkflow, ordered, removalTarget, selectedId]);
+  }, [draftDirty, draftSaving, hasSnapshot, openWorkflow, ordered, removalTarget, selectedId, showDraftError]);
   useEffect(() => {
     if (!activePersonas.some((persona) => persona.id === palettePersona)) setPalettePersona(activePersonas[0]?.id ?? "");
   }, [activePersonas, palettePersona]);
@@ -582,13 +609,14 @@ export function WorkflowLibrary({
   // `/new` hash with the created id as soon as the selection is reported, so a reload cannot
   // repeat it either.
   //
-  // `create` is deliberately not a dependency: it is rebuilt every render from live state,
-  // and the edge above is the whole control.
+  // `create` is rebuilt every render from live state, so it is read through an effect event
+  // rather than tracked: the edge above is the whole control.
   const newDraftAsked = useRef(false);
+  const createAsked = useEffectEvent(() => { void create(); });
   useEffect(() => {
     const asked = startNew && !newDraftAsked.current;
     newDraftAsked.current = startNew;
-    if (asked) void create();
+    if (asked) createAsked();
   }, [startNew]);
 
   const duplicate = async (): Promise<void> => {
@@ -816,8 +844,11 @@ export function WorkflowLibrary({
   };
 
   return (
+    // The undo/redo shortcut is delegated from whatever builder control has focus; the
+    // section has no name, so `presentation` leaves the accessibility tree unchanged.
     <section
       className="workflow-builder"
+      role="presentation"
       onKeyDown={(event) => {
         if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") return;
         const target = event.target as HTMLElement;
@@ -889,7 +920,7 @@ export function WorkflowLibrary({
             </Tooltip>
             <Tooltip label="Which deterministic gate a new Command node runs">
               <select aria-label="Slot for new Command node" disabled={transitioning} value={paletteSlot} onChange={(event) => setPaletteSlot(event.target.value as WorkflowCheckSlot)}>
-                {WORKFLOW_CHECK_SLOTS.map((slot) => <option key={slot} value={slot}>{slot}</option>)}
+                {visibleCommandSlots.map((slot) => <option key={slot} value={slot}>{workflowCommandName(slot)}</option>)}
               </select>
             </Tooltip>
             <Tooltip label="Add a gate on whatever this machine configures for that Command - or drag it onto the canvas">
@@ -903,6 +934,7 @@ export function WorkflowLibrary({
               {workflowCommandStatusSentence(
                 workflowCommands.find((view) => view.slot === paletteSlot),
                 hasSnapshot,
+                paletteSlot,
               )}{" "}
               <Tooltip label={`Set what the ${paletteSlot} Command runs on this machine`}>
                 <a
@@ -1093,9 +1125,19 @@ export function WorkflowLibrary({
                     })}>Restore</button>
                   </Tooltip>
                 )}
-                <Tooltip label={workflow.builtin ? "Built-in workflows ship already published" : validation?.valid === false ? "Fix the validation errors before publishing" : alreadyPublished ? "This draft is already published" : "Publish this draft as a new immutable version"}>
-                  <button className="btn" disabled={transitioning || workflowPublishBlocked({ dirty: draft.dirty, saving: draft.saving, conflicted: Boolean(draft.conflict), valid: Boolean(validation?.valid), alreadyPublished, archived: workflow.archivedAt !== null, builtin: workflow.builtin })} ref={tourPublishRef} onClick={() => void draft.publish()}>Publish</button>
-                </Tooltip>
+                {draft.discardUnreadablePublish ? <Tooltip label="The saved publish request is unreadable. Discard it before publishing again.">
+                  <button className="btn" disabled={transitioning} onClick={() => void runTransition(draft.discardUnreadablePublish!)}>
+                    Discard unreadable publish request
+                  </button>
+                </Tooltip> : <Tooltip label={retryingPublish ? "Retry the original publish request" : workflow.builtin ? "Built-in workflows ship already published" : validation?.valid === false ? "Fix the validation errors before publishing" : alreadyPublished ? "This draft is already published" : "Publish this draft as a new immutable version"}>
+                  <button className="btn" ref={tourPublishRef} disabled={transitioning || workflowPublishBlocked({
+                    dirty: draft.dirty, saving: draft.saving, conflicted: Boolean(draft.conflict),
+                    valid: retryingPublish || Boolean(validation?.valid), alreadyPublished: alreadyPublished && !retryingPublish,
+                    archived: workflow.archivedAt !== null && !retryingPublish, builtin: workflow.builtin,
+                  })} onClick={() => void runTransition(async () => { await draft.publish(); })}>
+                    {retryingPublish ? `Retry publish (revision ${draft.publishRetryRevision})` : "Publish"}
+                  </button>
+                </Tooltip>}
               </div>
             </header>
             <WorkflowStateNotice
@@ -1112,6 +1154,7 @@ export function WorkflowLibrary({
               <div className="workflow-conflict" role="alert"><span>A newer draft revision exists. Autosave is paused.</span><Tooltip label="Download your local draft before deciding how to resolve the conflict"><button onClick={downloadLocalDraft}>Download local draft</button></Tooltip><Tooltip label="Discard your unsaved edits and load the newer revision"><button onClick={() => void draft.reload()}>Reload latest</button></Tooltip><Tooltip label="Keep your edits by copying them into a new workflow"><button onClick={() => void duplicate()}>Duplicate my draft</button></Tooltip></div>
             )}
             {mode === "graph" && connectSource && (
+              // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Escape bubbles up from the form's own selects and buttons; the labelled group must keep its role.
               <form
                 className="workflow-connect-dialog"
                 role="group"

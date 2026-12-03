@@ -2,7 +2,7 @@ import { personaDescriptionFromMarkdown, personaNameFromMarkdown } from "@shared
 import {
   BUILTIN_RESIDENT_PROFILE_ID_PREFIX,
   RESIDENT_LIMITS,
-  ResidentProfileRevisionSchema,
+  NewResidentProfileSettingsSchema,
   type ResidentProfileRevision,
   type ResidentProfileRevisionInput,
 } from "@shared/residents.ts";
@@ -33,10 +33,21 @@ export interface BuiltinResident {
 }
 
 /** Everything a built-in states besides the document. Sections omitted take schema defaults. */
-type BuiltinResidentSettings = Omit<ResidentProfileRevisionInput, "identity" | "persona" | "instructions">;
+type BuiltinResidentSettings = Omit<ResidentProfileRevisionInput, "identity" | "persona" | "instructions"> & {
+  identity?: Pick<ResidentProfileRevisionInput["identity"], "referenceName">;
+};
 
 const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
+  "bug-fix-inspector": {
+    identity: { referenceName: "Bugfix" },
+    mcp: { nativeSources: "pinned" },
+    execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
+    loop: { delaySeconds: 2700, minDelaySeconds: 2700, maxDelaySeconds: 2700, spendCapUsd: 20 },
+    authority: { inspectOtherSessions: true },
+  },
   "agent-shepherd": {
+    // Preserve this shipped profile’s existing server set when reconciling an upgrade.
+    mcp: { nativeSources: "pinned" },
     execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
     board: { colorId: "amber", label: null, pin: true },
     loop: { spendCapUsd: 40 },
@@ -64,9 +75,10 @@ export function builtinResidentsFrom(
     if (!rest) throw new Error(`residents/${source.slug}.md has no settings in builtin-residents.ts`);
     return {
       id: builtinResidentProfileId(source.slug),
-      settings: ResidentProfileRevisionSchema.parse({
+      settings: NewResidentProfileSettingsSchema.parse({
         ...rest,
         identity: {
+          ...rest.identity,
           name: personaNameFromMarkdown(source.instructionsMarkdown, source.slug),
           description: personaDescriptionFromMarkdown(source.instructionsMarkdown, RESIDENT_LIMITS.descriptionLength),
         },

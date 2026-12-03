@@ -1,8 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 
 // What is at stake: one decision, two cards, answered twice (issue #1527).
 //
@@ -17,12 +15,13 @@ import { join } from "node:path";
 // wording withdraws that older card. Anything else - in particular a different later question -
 // leaves every older card exactly where it is.
 
-const home = mkdtempSync(join(tmpdir(), "mission-review-supersede-"));
+const home = tempDir("mission-review-supersede-");
 process.env.HARNESS_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
 const { openDb, loadPendingReviews } = await import("../src/server/db.ts");
 import type { ReviewItem } from "../src/shared/types.ts";
+import { tempDir } from "./temp-root.mjs";
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager, PARALLEL_ASK_WINDOW_MS } = await import("../src/server/reviews.ts");
 const { ANNOUNCED_RETRY_MIN_OVERLAP, REWORDED_MIN_OVERLAP, SWAP_CONTEXT_WORDS, MAX_SWAP_WORDS } =
@@ -832,10 +831,7 @@ test("a failed withdrawal leaves neither the new card nor the withdrawal", () =>
   assert.deepEqual(loadPendingReviews().filter((r) => r.sessionId === session).map((r) => r.id), [retry.id]);
 });
 
-test("a recognized call-mode retry can replace its question at the async-input limit", async (t) => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
-  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: false }));
+test("a recognized call-mode retry can replace its question at the open-question limit", () => {
   const { session, registry, reviews, ask } = fixture();
   const first = ask(FIRST, FIRST_OPTIONS, T0);
   for (let i = 0; i < 9; i++) ask(`Unrelated question ${i}?`, ["Yes", "No"], T0);

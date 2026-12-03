@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useChordCapture } from "../lib/useChordCapture.ts";
+import { useId, useState } from "react";
 import {
   ACTIONS,
   type ActionId,
   bindingValidationError,
-  chordFromEvent,
   findConflicts,
   formatChord,
   resetAll,
@@ -39,37 +39,22 @@ function labelOf(id: ActionId): string {
 export function KeyboardPanel(): React.JSX.Element {
   const { bindings, isCustom, hasCustom, previewReset } = useKeybindings();
   const [hints, setHints] = useKeybindingHints();
+  const hintsDescId = useId();
   const [recording, setRecording] = useState<ActionId | null>(null);
   const [error, setError] = useState<string | null>(null);
   const conflicts = findConflicts(bindings);
 
-  // Capture the next keystroke for the action being recorded. Capture phase +
-  // stopPropagation so we intercept before the app's global handler (and the overlay's
-  // Escape-to-close) ever sees it.
-  useEffect(() => {
+  useChordCapture(recording !== null, () => setRecording(null), chord => {
     if (!recording) return;
-    const id = recording;
-    function onKey(e: KeyboardEvent): void {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === "Escape") {
-        setRecording(null);
-        return;
-      }
-      const chord = chordFromEvent(e);
-      if (!chord) return; // a lone modifier - keep waiting
-      const validationError = bindingValidationError(bindings, id, chord);
-      if (validationError) {
-        setError(validationError);
-        return;
-      }
-      setBinding(id, chord);
-      setRecording(null);
-      setError(null);
+    const validationError = bindingValidationError(bindings, recording, chord);
+    if (validationError) {
+      setError(validationError);
+      return;
     }
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [bindings, recording]);
+    setBinding(recording, chord);
+    setRecording(null);
+    setError(null);
+  });
 
   function startRecording(id: ActionId): void {
     setError(null);
@@ -104,12 +89,14 @@ export function KeyboardPanel(): React.JSX.Element {
           <input
             type="checkbox"
             checked={hints}
+            aria-label="Show keybindings on buttons"
+            aria-describedby={hintsDescId}
             onChange={(e) => setHints(e.target.checked)}
           />
         </Tooltip>
         <span className="settings-toggle-text">
           <span className="settings-toggle-label">Show keybindings on buttons</span>
-          <span className="settings-toggle-desc">
+          <span className="settings-toggle-desc" id={hintsDescId}>
             Buttons a shortcut also drives - Terminal, Codex / Claude, Send, Focus,
             Conversation, Queue, Diff, Files, Delete, Reset, Complete, Kill, Dispatch, Fleet,
             Library and Runs - carry its key on their face. Small icon buttons and the

@@ -7,6 +7,8 @@ export interface FeatureFlagDefinition {
   readonly label: string;
   readonly description: string;
   readonly stage: "preview" | "default-on";
+  /** A preview that Enable all leaves off: only an explicit stored choice turns it on. */
+  readonly optIn?: boolean;
   readonly keywords: readonly string[];
 }
 export type FeatureFlagId = (typeof FEATURE_FLAGS)[number]["id"];
@@ -34,7 +36,7 @@ export function resolveFeatureFlag(
   const definition = definitions.find((flag) => flag.id === id);
   if (!definition) return false;
   return Object.hasOwn(config.overrides, id)
-    ? config.overrides[id]! : definition.stage === "default-on" || config.enableAll;
+    ? config.overrides[id]! : definition.stage === "default-on" || (config.enableAll && definition.optIn !== true);
 }
 
 export function resolveFeatureFlags(

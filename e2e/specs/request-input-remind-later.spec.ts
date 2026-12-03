@@ -25,7 +25,6 @@ async function capture(target: Locator | Page, name: string, page: Page): Promis
   mkdirSync(EVIDENCE, { recursive: true });
   await page.mouse.move(0, 0);
   await target.screenshot({ path: join(EVIDENCE, `${name}.png`) });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/request-input-remind-later/${name}.png`);
 }
 
@@ -132,8 +131,14 @@ test("Remind me later releases the agent, parks the question in the inbox and co
 
   // Off the queue, into its own section, counted apart from what needs an answer now.
   await expect(inbox.getByText("Nothing to answer")).toBeVisible();
-  await expect(inbox.getByRole("heading", { name: "Snoozed" })).toBeVisible();
-  const row = inbox.getByRole("region", { name: `Snoozed: ${QUESTION}` });
+  const snoozedRow = inbox.getByRole("listbox", { name: "Inbox items" })
+    .getByRole("group", { name: "Snoozed" })
+    .getByRole("option")
+    .filter({ hasText: QUESTION });
+  await expect(snoozedRow).toBeVisible();
+  // The pane moves on to it, the one row left.
+  await expect(snoozedRow).toHaveAttribute("aria-selected", "true");
+  const row = inbox.getByRole("region", { name: "Selected item" }).getByRole("region", { name: `Snoozed: ${QUESTION}` });
   await expect(row).toContainText('Meanwhile: go with "eslint" for now');
   await expect(row).toContainText(/back .* · in \dh/);
   await expect(dashboard.locator("button.pulse-seg", { hasText: "to answer" })).toHaveCount(0);
@@ -162,7 +167,8 @@ test("Remind me later releases the agent, parks the question in the inbox and co
   const again = await openInbox(dashboard, "snoozed");
   await again.getByRole("region", { name: `Snoozed: ${QUESTION}` }).getByRole("button", { name: "Answer now" }).click();
   await expect(again.getByRole("region", { name: `Snoozed: ${QUESTION}` })).toHaveCount(0);
-  await expect(again.getByText("Questions from agents")).toBeVisible();
+  await expect(again.getByRole("listbox", { name: "Inbox items" }).getByRole("group", { name: "Questions from agents" })
+    .getByRole("option").filter({ hasText: QUESTION })).toHaveAttribute("aria-selected", "true");
   await expect(again.locator(".kind-reminder")).toHaveText("reminder");
   await expect(again.getByRole("note")).toContainText("You snoozed this at");
   await expect(again.getByRole("note")).toContainText('kept working with "eslint" as a provisional answer');

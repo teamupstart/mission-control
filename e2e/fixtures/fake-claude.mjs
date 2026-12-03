@@ -1,4 +1,11 @@
 #!/usr/bin/env node
+if (process.cwd().endsWith("/provider") && process.cwd().includes("/mission-repository-workload-")) {
+  const { runFakeRepositoryReview } = await import("./fake-repository-review.mjs");
+  await runFakeRepositoryReview("claude", process.argv.slice(2));
+  await new Promise(resolve => process.stdout.write("", resolve));
+  process.exit(0);
+}
+
 import { tmpdir } from "node:os";
 /**
  * A stand-in for the `claude` binary, speaking enough of Claude Code's control protocol
@@ -42,6 +49,26 @@ function argvValue(flag) {
   if (index >= 0) return process.argv[index + 1];
   const inline = process.argv.find((value) => value.startsWith(`${flag}=`));
   return inline?.slice(flag.length + 1);
+}
+
+/**
+ * `claude auth status --json`, which the daemon runs before every resident start. Answered
+ * before anything else - it is not a session, so it writes no invocation record and reads no
+ * input - in the real CLI's shape. The login is current unless the spec has written the
+ * `claude-login-expired` marker into the record dir, which stands for a claude.ai login that
+ * reached its time limit and cannot be renewed.
+ */
+if (process.argv[2] === "auth" && process.argv[3] === "status") {
+  const expired = process.env.MC_E2E_RECORD_DIR !== undefined
+    && existsSync(join(process.env.MC_E2E_RECORD_DIR, "claude-login-expired"));
+  const day = 24 * 60 * 60 * 1000;
+  process.stdout.write(`${JSON.stringify({
+    loggedIn: true,
+    authMethod: "claude.ai",
+    apiProvider: "firstParty",
+    loginExpiresAt: new Date(Date.now() + (expired ? -day : 21 * day)).toISOString(),
+  }, null, 2)}\n`);
+  process.exit(0);
 }
 
 /**
@@ -478,6 +505,11 @@ if (recordDir) {
         // The advisor's Off switch, so a spec can prove a pin reached the environment and an
         // Inherit launch left it alone.
         disableAdvisorTool: process.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL ?? null,
+        // The work unit the launch carried, so a spec can prove it reached the agent - and
+        // that nothing reached it from the daemon or the pane when the launch carried none.
+        listedEnvironmentMatches: process.env.E2E_LISTED_TOKEN === "synthetic-profile-credential",
+        unlistedEnvironmentAbsent: process.env.E2E_UNLISTED_TOKEN === undefined,
+        workUnitId: process.env.WORK_UNIT_ID ?? null,
       },
       null,
       2,
@@ -693,6 +725,14 @@ function backlogPlannerCitingIds(prompt) {
 }
 
 function headlessAnswer(prompt) {
+  if (prompt.includes("You are GitHub Inspector") && prompt.includes("E2E_INSPECTOR_GRANT_")) {
+    const fixed = prompt.includes("+E2E_INSPECTOR_GRANT_FIXED");
+    const prior = /- ([a-f0-9]+) - review\.txt:/.exec(prompt)?.[1];
+    return JSON.stringify({ summary: fixed ? "Reviewed the repair" : "Found a placeholder",
+      findings: fixed ? [] : [{ path: "review.txt", line: 1, severity: "major",
+        title: "Replace placeholder", body: "The review file contains a placeholder." }],
+      resolved: fixed && prior ? [prior] : [] });
+  }
   const planner = backlogPlannerCitingIds(prompt);
   if (planner !== null) return planner;
   // Foreman's completion verifier, for a session whose objective carries the marker. Without
@@ -857,8 +897,10 @@ function headlessAnswer(prompt) {
     });
   }
   if (prompt.includes("You reconcile the intent of an AI coding session")) {
+    // The instruction ends at the next section, whichever follows it: the answered reply, the
+    // conversation, or the closing directive.
     const objective = prompt.match(
-      /## The specific unresolved instruction to classify now\n([\s\S]*?)(?:\n\n## Conversation|\n\nNow output)/,
+      /## The specific unresolved instruction to classify now\n([\s\S]*?)(?:\n\n## |\n\nNow output)/,
     )?.[1]?.trim() || "Complete the e2e task";
     if (objective === "skip the E2E for now, the harness is broken") {
       return JSON.stringify({ relationship: "steer", objective: "Ship the steering context feature",
@@ -1007,17 +1049,18 @@ const resumedRecordCount = resumedTranscript
   ? readFileSync(transcriptPath, "utf8").split("\n").filter(Boolean).length
   : 0;
 let turn = resumedRecordCount;
-function appendTurn(role, content, record = {}) {
+function appendTurn(role, content, record = {}, messageFields = {}) {
   turn += 1;
+  const uuid = record.uuid ?? `${role}-${turn}`;
   const runtime = role === "assistant"
     ? {
         model: turnModel,
         // Fable's fixture deliberately mirrors the screenshot regression: 184k tokens is
         // 92% only under the incorrect 200k fallback, and 18% under its real 1M window.
-        ...(turnModel === "claude-fable-5"
+        ...(turnModel === "claude-fable-5" || appendedSystemPrompt.includes("Fixture scheduled finding:")
           ? {
               usage: {
-                input_tokens: 184_000,
+                input_tokens: turnModel === "claude-fable-5" ? 184_000 : 1_000,
                 cache_read_input_tokens: 0,
                 cache_creation_input_tokens: 0,
                 output_tokens: 100,
@@ -1030,15 +1073,16 @@ function appendTurn(role, content, record = {}) {
     transcriptPath,
     `${JSON.stringify({
       type: role,
-      uuid: `${role}-${turn}`,
+      uuid,
       timestamp: new Date().toISOString(),
       // Top level, beside the record's own type - not inside `message`, where the model and
       // usage live. That is where the real CLI puts it, and where the daemon reads it.
       ...(role === "assistant" ? { effort } : {}),
       ...record,
-      message: { role, content, ...runtime },
+      message: { role, content, ...runtime, ...messageFields },
     })}\n`,
   );
+  return uuid;
 }
 
 /**
@@ -1258,6 +1302,7 @@ function scoutCredential() {
   const identity = locator ? `session:${locator}` : `pid:${process.pid}`;
   const key = createHash("sha256").update(identity).digest("hex");
   try {
+    // oxlint-disable-next-line repository/test-temp-dirs -- This fake agent reads the capability dir the daemon wrote, which follows the inherited TMPDIR exactly as production does.
     return readFileSync(join(tmpdir(), "mission-control-agent-capabilities",
       `scouts-${process.env.MISSION_PORT ?? "7317"}`, key), "utf8").trim();
   } catch { /* Legacy scout fixtures retain their original credential path below. */ }
@@ -1447,6 +1492,9 @@ names.forEach((name, index) => {
 function presentMockupsThenAsk() {
   const pages = MOCKUP_PAGES.map((name) => `${MOCKUP_DIR}/${name}.html`);
   // Outside the checkout, like a session scratchpad, so the script itself is never listed.
+  // This fake runs as a copied binary, so it cannot import test/temp-root.mjs. It inherits the
+  // run's TMPDIR, which already points inside the run's temp root.
+  // oxlint-disable-next-line repository/test-temp-dirs -- A copied fake binary has no path to the helper; its TMPDIR is the run's root.
   const script = join(mkdtempSync(join(tmpdir(), "e2e-mockup-generator-")), "generate-mockups.mjs");
   writeFileSync(script, mockupGeneratorSource());
   const command = `node ${JSON.stringify(script)}`;
@@ -1962,18 +2010,18 @@ async function runReportBug(prompt) {
   const kind = /- Task kind: (\S+)/.exec(prompt)?.[1] ?? "unknown";
   const phase = /\(dispatch phase `([a-z]+)`\)/.exec(prompt)?.[1] ?? "unknown";
   const attempts = /Attempts that failed the same way \((\d+)\)/.exec(prompt)?.[1] ?? "1";
+  return reportFixtureBug(`A ${kind} dispatch did not start`, [
+    `A ${kind} dispatch failed in its \`${phase}\` phase, before its session started.`,
+    `${attempts} attempt(s) failed the same way.`,
+    "The base branch could not be fetched from <repository>'s origin.",
+  ].join("\n\n"));
+}
+
+function reportFixtureBug(title, details, expectedTarget) {
   return withMissionMcp(async (request) => {
     const called = await request("tools/call", {
       name: "report_product_issue",
-      arguments: {
-        type: "bug",
-        title: `A ${kind} dispatch did not start`,
-        details: [
-          `A ${kind} dispatch failed in its \`${phase}\` phase, before its session started.`,
-          `${attempts} attempt(s) failed the same way.`,
-          "The base branch could not be fetched from <repository>'s origin.",
-        ].join("\n\n"),
-      },
+      arguments: { type: "bug", title, details, expectedTarget },
     });
     const text = called.result?.content?.map((part) => part.text).join("\n") ?? JSON.stringify(called.error ?? called);
     return `report_product_issue answered: ${text}`;
@@ -2078,7 +2126,7 @@ async function runResidentRetro(prompt) {
 }
 
 /** Hold an SDK turn open across real I/O, then answer it with the text the work produced. */
-function beginHeldTurn(work) {
+function beginHeldTurn(work, messageFields = {}, record = {}) {
   const held = { prompts: [] };
   openTurn = held;
   // Tracked so a stdin close cannot exit the process out from under a submission that is
@@ -2086,7 +2134,7 @@ function beginHeldTurn(work) {
   // working straight to exited, which reads as a crash rather than as a race.
   scoutTurn = work.catch((error) => `The turn failed: ${String(error)}`).then((text) => {
     openTurn = null;
-    appendTurn("assistant", [{ type: "text", text }]);
+    appendTurn("assistant", [{ type: "text", text }], record, messageFields);
     emit({
       type: "assistant",
       session_id: SESSION_ID,
@@ -2251,9 +2299,51 @@ rl.on("line", (line) => {
       waiting.unref();
       return;
     }
-    appendTurn("user", prompt);
+    if (prompt.startsWith("Show the fixture receipt example")) {
+      // Put the copied line first: a scan that trusts the first matching marker would
+      // hide the operator's text and leave the actual delivery's marker on screen.
+      appendTurn("user", "I copied this request line from the terminal.\n\n" + prompt.split("\n").at(-1));
+    }
+    // The work-start probe needs the native parent chain through its written final.
+    const workProbe = prompt.startsWith("Fix CI for the spoken adapter probe");
+    const userRecord = frame.uuid ? { uuid: frame.uuid } : {};
+    if (workProbe) userRecord.parentUuid = null;
+    const userId = openTurn?.probeSteer ? appendQueuedCommand(prompt) : appendTurn("user", prompt, userRecord);
+    if (prompt.startsWith("Wait for the probe steer")) {
+      openTurn = { prompts: [], probeSteer: true };
+      return;
+    }
+    if (prompt.includes("spoken adapter probe")) {
+      beginHeldTurn(import("./spoken-reply-probe.mjs").then(({ probeFinal, stdioBridge }) =>
+        probeFinal(prompt, stdioBridge(missionMcpDescriptor()))), { stop_reason: "end_turn" }, workProbe ? { parentUuid: userId } : {});
+      return;
+    }
+    if (prompt.startsWith("Show the fixture receipt example")) {
+      beginHeldTurn(Promise.resolve("An exported receipt looks like this.\n\n[mission-control:final receipt=11111111-2222-4333-8444-555555555555]"),
+        { stop_reason: "end_turn" });
+      return;
+    }
+    const spokenRequest = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt);
+    if (spokenRequest && prompt.includes("fixture build status")) {
+      const invitation = prompt.toLowerCase().includes("share your thoughts on the fixture build status");
+      let line = "The build passed.";
+      if (prompt.includes("second fixture")) line = "The second build passed.";
+      if (prompt.includes("quiet fixture")) line = "The quiet build passed.";
+      if (invitation) line = "The build looks ready.";
+      beginHeldTurn(withMissionMcp(async request => {
+        const called = await request("tools/call", { name: "spoken_reply", arguments: {
+          requestId: spokenRequest[1], kind: invitation ? "invitation" : "information", final: true, takeaway: line,
+        } });
+        const result = called.result?.content?.[0]?.text ?? "";
+        const marker = result.match(/\[mission-control:final receipt=[^\]]+\]$/u)?.[0];
+        if (called.result?.isError || (!marker && !result.startsWith("Write your full final answer as usual"))) throw new Error("Spoken fixture proposal refused: " + result);
+        return marker ? line + "\n\n" + marker : line;
+      }), { stop_reason: "end_turn" });
+      return;
+    }
     if (prompt.includes(SLOW_STOP)) slowStop = true;
 
+    if (prompt === "E2E_EXIT_SDK_PROCESS") process.exit(1);
     if (prompt === EXPIRE_AUTH_TURN) authenticationExpired = true;
     if (prompt === WEDGE_AUTH_TURN) authenticationExpired = authenticationWedged = true;
     if (authenticationExpired && !AUTHENTICATED_AT_START) {
@@ -2322,6 +2412,17 @@ rl.on("line", (line) => {
     if (prompt.includes(RESIDENT_RETRO_MARKER)) {
       beginHeldTurn(runResidentRetro(prompt));
       return;
+    }
+
+    if (appendedSystemPrompt.includes("# Bug Fix Inspector") && appendedSystemPrompt.includes("report_product_issue")) {
+      const finding = prompt.startsWith("[mission-resident:")
+        ? /^Fixture scheduled finding: (.+)$/m.exec(appendedSystemPrompt)
+        : prompt.includes("Begin your standing task.") && /^Fixture finding: (.+)$/m.exec(appendedSystemPrompt);
+      if (finding) {
+        const searchedRepo = /^Fixture searched repository: (.+)$/m.exec(appendedSystemPrompt);
+        beginHeldTurn(reportFixtureBug(finding[1], "Foreman recorded completion twice, but neither attempt submitted the bound workflow.", searchedRepo?.[1]));
+        return;
+      }
     }
 
     if (prompt.includes("E2E_RESIDENT_REVIEW") && !prompt.startsWith("[mission-resident:")) {

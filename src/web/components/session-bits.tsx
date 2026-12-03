@@ -1,7 +1,6 @@
 import { actionWaitSentence } from "../workflows/run-model.ts";
 import { prCheckSummary } from "@shared/pr-check-details.ts";
-import { PrChecksStatus } from "./PrChecksStatus.tsx";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { ChecksFailedIcon, PrChecksStatus } from "./PrChecksStatus.tsx";
 import { canMessage } from "@shared/pane.ts";
 import { branchUpdateLabel, branchConflictPrompt } from "@shared/pr-branch-update.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -44,6 +43,7 @@ import { InlineRenameEditor } from "./InlineRenameEditor.tsx";
 import { EffortPicker, EffortReading } from "./EffortPicker.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
+import { questionBadge, useQuestionAgent } from "../lib/async-questions.ts";
 import { ensembleStageWord, type EnsembleSummary, type TaskEnsembleLink } from "@shared/ensemble.ts";
 import {
   PIPELINE_PROVIDER_INFO,
@@ -688,6 +688,9 @@ export function WorkflowRailMark({
     <Tooltip label={`${run.workflowName} v${run.workflowVersion}: ${workflowRunLabel(run)}`}>
       <span
         className={`rail-workflow workflow-${workflowRunTone(run)}`}
+        // A pointer shortcut inside the rail row's own button, where nothing may be interactive;
+        // the run stays reachable by keyboard from the session's card and console.
+        role="presentation"
         onClick={(event) => {
           event.stopPropagation();
           onOpen?.();
@@ -883,6 +886,7 @@ export function EnsembleRailMark({
   // phrase. Same decision, three densities.
   return (
     <Tooltip label={label}>
+      {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- A pointer shortcut inside the rail row's own button (see above), so it cannot be interactive; role="presentation" would drop the aria-label the marks share. */}
       <span
         className={`rail-ensemble ensemble-${ensembleMemberTone(link)}`}
         aria-label={label}
@@ -1157,19 +1161,42 @@ export function WorkflowActionWait({ runs, idPrefix }: { runs: readonly Workflow
  * explanation, while "held by a workflow" is a state the fleet has no other words for, and
  * saying it once per section beats repeating it on every tile below.
  */
+/** What each section rule prints, the word a reader scans the column for. */
+export const FLEET_SECTION_TITLES = {
+  free: "free",
+  awaiting: "awaiting background work",
+  stalled: "stalled",
+  held: "held by a workflow",
+} as const;
+
 export function FleetSectionHead({
   kind,
   count,
 }: {
-  kind: "free" | "held";
+  kind: "free" | "held" | "awaiting" | "stalled";
   count: number;
 }): React.JSX.Element {
   return (
     <div className={`fleet-section fleet-section-${kind}`} role="presentation">
       <span className="fleet-section-line">
-        <b>{kind === "free" ? "free" : "held by a workflow"}</b>
+        <b>{FLEET_SECTION_TITLES[kind]}</b>
         <span className="fleet-section-n">{count}</span>
       </span>
+      {kind === "awaiting" && (
+        // Count-agnostic like the held sentence, and the reason the section exists: these cards
+        // are quiet on purpose, and nothing will nudge them before the deadline on each card.
+        <span className="fleet-section-why">
+          Each resumes on its own when its process reports back. Nothing nudges them before their deadline.
+        </span>
+      )}
+      {kind === "stalled" && (
+        // Count-agnostic like the others. The section replaces the inbox's Stuck rows for these
+        // stalls, so it says what the cards below it carry: the open work and
+        // the step that moves it.
+        <span className="fleet-section-why">
+          Went quiet with work still open. Each card says what is open and what would move it.
+        </span>
+      )}
       {kind === "held" && (
         // Count-agnostic on purpose. "Each finished its turn and is waiting..." was written for
         // the plural and reads as a grammar error over a section of one, which is the common
@@ -1405,6 +1432,7 @@ export function ScheduleOriginRailMark({
           button. stopPropagation keeps a click off the row it sits inside. */}
       <span
         className="rail-schedule"
+        role="presentation"
         onClick={(event) => {
           event.stopPropagation();
           onOpen?.(origin.scheduleId, origin.occurrenceId ?? undefined, origin.scheduledFor ?? undefined);
@@ -1495,6 +1523,18 @@ export function inspectorChipView(inspector: Session["inspector"]): InspectorChi
       tone: "insp-failed",
       dry,
       title: `GitHub Inspector: the last review of this pull request did not complete${suffix}`,
+    };
+  }
+  // A head the Local Inspector passed before the pull request opened. Ahead of the round
+  // count, because no GitHub round ever runs for it: "not looked at yet" would be wrong.
+  const local = inspector.localReviewHeadSha;
+  if (local && local === inspector.observedHeadSha && inspector.open === 0) {
+    return {
+      mark: "✓",
+      tone: "insp-clean",
+      dry,
+      title: `GitHub Inspector: reviewed locally before the pull request opened, at ${local.slice(0, 8)}. `
+        + "No GitHub review ran and nothing was posted. Workflow completion is separate.",
     };
   }
   if (inspector.round === 0) {
@@ -1660,13 +1700,13 @@ export function PrBranchUpdateStatus(props: { session: Session; url: string; det
 }
 
 function BranchUpdateStatus({ session, url, detailed = false }: { session: Session; url: string; detailed?: boolean }): React.JSX.Element | null {
-  const enabled = useFeatureFlag("automatic-pr-branch-update");
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const update = session.prBranchUpdates?.[url];
   useEffect(() => { setSent(false); setError(null); }, [url, update?.status, update?.reason]);
-  if (!enabled || !update) return null;
+  if (!update) return null;
+  // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- The click only keeps a press on the conflict button off the row underneath; the status must keep its live role.
   return <span className="pr-branch-update" role="status" onClick={e => e.stopPropagation()}>
     <Tooltip label={update.reason ?? branchUpdateLabel(update)}>
       <span>{branchUpdateLabel(update)}</span>
@@ -1691,9 +1731,8 @@ function BranchUpdateStatus({ session, url, detailed = false }: { session: Sessi
 
 /** Refusals need room that the compact header cannot provide. */
 export function PrBranchUpdateDetails({ session }: { session: Session }): React.JSX.Element | null {
-  const enabled = useFeatureFlag("automatic-pr-branch-update");
   const url = session.prUrl;
-  if (!enabled || !url || !session.prBranchUpdates?.[url]?.reason) return null;
+  if (!url || !session.prBranchUpdates?.[url]?.reason) return null;
   return <div className="detail-pr-update">
     <Tooltip label="Open this pull request on GitHub">
       <a href={url} target="_blank" rel="noreferrer">PR {session.prNumber ? `#${session.prNumber}` : "on GitHub"}</a>
@@ -1779,7 +1818,12 @@ export function PrTileFlag({ session }: { session: Session }): React.JSX.Element
   );
 }
 
-/** The status badge; a button that opens the reviews modal when there are pending reviews. */
+/**
+ * The status badge; a button that opens the reviews modal when there is something to answer. A
+ * session still working past its message-mode questions reads "N questions open"
+ * in the tone it already wears, never amber; once it stops, `stateDisplay` turns it amber and
+ * this is today's amber button (`questionBadge`).
+ */
 export function StateBadge({
   session,
   onOpenReviews,
@@ -1794,20 +1838,20 @@ export function StateBadge({
   // doing. The Console detail draws this component, so it follows.
   const runtimeState = useSessionRuntimeDisplay(session);
   const st = display ?? runtimeState;
-  if (session.pendingReviews > 0 && onOpenReviews) {
+  const agent = useQuestionAgent(session);
+  const asks = onOpenReviews ? questionBadge(agent, st) : null;
+  if (asks && onOpenReviews) {
     return (
-      <Tooltip
-        label={`${session.pendingReviews} review${session.pendingReviews === 1 ? "" : "s"} waiting on you - open the queue`}
-      >
+      <Tooltip label={asks.tooltip}>
         <button
-          className={`badge badge-${st.tone} badge-btn${session.pause ? " is-paused" : ""}`}
+          className={`badge badge-${asks.tone} badge-btn${session.pause ? " is-paused" : ""}`}
           onClick={(e) => {
             e.stopPropagation();
             onOpenReviews();
           }}
         >
           <span className="badge-dot" />
-          {st.label} <Keycap action="review" />{" "}
+          {asks.label} <Keycap action="review" />{" "}
           {/* Its own element so the console header's ladder can shed it: this button is the
               one thing that row is never allowed to hide, so what it gives up on a narrow
               pane is the chord hint and this arrow (`detailHeadLadder.ts`, rung 1). */}
@@ -2103,7 +2147,7 @@ export function TaskClaimWarnings({
           </Tooltip>
           <code className="task-claim-command" aria-label={`Failed command: ${warning.command}`}>{warning.command}</code>
           {warning.tail ? (
-            <pre className="task-claim-tail" aria-label="Dependency install output tail" tabIndex={0}>
+            <pre className="task-claim-tail" role="region" aria-label="Dependency install output tail" tabIndex={0}>
               {warning.truncatedBytes > 0 ? `(${warning.truncatedBytes} earlier bytes dropped)\n` : ""}
               {warning.tail.replace(/\n+$/, "")}
             </pre>
@@ -2197,18 +2241,6 @@ export function TaskRepoPrs({
 function prNumberIn(url: string | null): number | null {
   const m = url?.match(/\/pull\/(\d+)/);
   return m ? Number(m[1]) : null;
-}
-
-/** Warning glyph for the "a CI check failed" alert: an outlined triangle with an exclamation. */
-export function ChecksFailedIcon(): React.JSX.Element {
-  return (
-    <svg className="pr-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden focusable="false">
-      <path
-        fill="currentColor"
-        d="M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Zm1.763.707a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368Zm.53 3.996v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"
-      />
-    </svg>
-  );
 }
 
 /**
@@ -2414,6 +2446,7 @@ export function DeadBlockerButton({
   return (
     <span
       className="bl-deadblock"
+      role="presentation"
       ref={ref}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
@@ -2603,6 +2636,7 @@ export function ColumnWidthControl({
     },
   ];
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- The double-click only stops at the control (see below); the labelled group must keep its role.
     <div
       className="board-col-width"
       role="group"

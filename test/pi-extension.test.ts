@@ -1,8 +1,8 @@
+import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV } from "../src/shared/harness-runtime.mjs";
 // A malformed bridge must cost the integration, never the Pi session or its TUI.
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { McpClient } from "../src/pi/mcp-client.ts";
@@ -13,8 +13,9 @@ import { HookIngestSchema, StatusLineIngestSchema } from "../src/shared/protocol
 import { THINKING_LEVELS } from "../src/shared/types.ts";
 import extension, { missionControlBuild } from "../src/pi/extension.ts";
 import type { PiContext, PiEvent, PiTool } from "../src/pi/api.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const root = mkdtempSync(join(tmpdir(), "pi-extension-"));
+const root = tempDir("pi-extension-");
 after(() => rmSync(root, { recursive: true, force: true }));
 let seq = 0;
 function stub(code: string): string {
@@ -339,5 +340,27 @@ createInterface({ input: process.stdin }).on('line', line => {
     await handlers.get("session_shutdown")!({ type: "session_shutdown" }, ctx);
     globalThis.fetch = originalFetch;
     if (priorServer === undefined) delete process.env.MISSION_MCP_SERVER; else process.env.MISSION_MCP_SERVER = priorServer;
+  }
+});
+
+
+test("the dispatched Pi prompt hook preserves native appends and adds both inbox rules", async (t) => {
+  const previous = process.env[MISSION_PI_DISPATCH_INSTRUCTIONS_ENV];
+  t.after(() => {
+    if (previous === undefined) delete process.env[MISSION_PI_DISPATCH_INSTRUCTIONS_ENV];
+    else process.env[MISSION_PI_DISPATCH_INSTRUCTIONS_ENV] = previous;
+  });
+  for (const standing of ["", "Pinned Mission Control standing instructions."]) {
+    process.env[MISSION_PI_DISPATCH_INSTRUCTIONS_ENV] = standing;
+    const handlers = new Map<string, (event: PiEvent, context: PiContext) => Promise<unknown>>();
+    extension({ on: (name, handler) => { handlers.set(name, handler); }, registerTool: () => {} });
+    const result = await handlers.get("before_agent_start")!({
+      type: "before_agent_start",
+      systemPrompt: "Pi base prompt\n\nNative APPEND_SYSTEM.md",
+    }, ctx) as { systemPrompt: string };
+    assert.match(result.systemPrompt, /^Pi base prompt\n\nNative APPEND_SYSTEM\.md/);
+    assert.match(result.systemPrompt, /use Mission Control's `request_input` MCP tool/);
+    assert.match(result.systemPrompt, /approval of a plan, use `request_plan_decisions`/);
+    if (standing) assert.ok(result.systemPrompt.endsWith(standing));
   }
 });

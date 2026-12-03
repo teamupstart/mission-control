@@ -1,16 +1,19 @@
-import { HEADLESS_CWD, killLiveClaudeRuns, runClaudeText } from "../claude-cli.ts";
+import { HEADLESS_CWD, killLiveClaudeRuns, runClaudePrint } from "../claude-cli.ts";
 import { killLiveClaudeSdkRuns, runClaudeSdkOneShot } from "./claude-sdk.ts";
 import {
   CLAUDE_SANDBOX,
   claudeGrantSettings,
 } from "./claude-grant.ts";
-import { unwrapEnvelope } from "./structured.ts";
+import { parseReplyObject, unwrapEnvelope } from "./structured.ts";
+import { finishReviewConversation, ReviewConversationIdSchema } from "./review-conversation.ts";
 import { headlessTranscriptDir } from "../goal/prune.ts";
 import { DEFAULT_CLAUDE_TRANSPORT, grantRefusal } from "@shared/llm.ts";
 import { reportLlmSpend, spendReportIsRecordable } from "./spend.ts";
+import { SpendReportSchema } from "@shared/protocol.ts";
+import { cumulativeModelUsageDelta, cumulativeModelUsageReset } from "../sdk/cumulative-usage.ts";
 import { claudeEnvelopeModels } from "../harness/claude/envelope.ts";
 import type { ClaudeTransport, LlmRunOptions, LlmRunner } from "@shared/llm.ts";
-import type { LlmSpendReport, LlmSpendRole } from "@shared/llm-spend.ts";
+import { reviewCorrectionSpendId, type LlmSpendModelUsage, type LlmSpendReport, type LlmSpendRole } from "@shared/llm-spend.ts";
 import type { ClaudeSdkOneShotDeps } from "../harness/claude/sdk-types.ts";
 
 // Claude's `LlmRunner`: one provider identity with print and SDK wire transports.
@@ -47,36 +50,82 @@ export { HEADLESS_CWD };
  * The envelope is READ rather than routed, and that is the whole design. Both transports
  * hand back everything the ledger wants - the run's own `session_id`, a cost figure Claude
  * calculated itself, and a per-model token breakdown - so accounting for a headless run
- * needs no exporter, no endpoint and no session identity invented for it. The alternative
- * considered and rejected was OTel: these runs DO export it, but every run mints a fresh
- * uuid (deliberately - see the flags-that-are-absent note in `claude-cli.ts`), so the rows
- * land under a key matching no card and no role. Making that attributable would have meant
- * `--session-id`, which is precisely the flag that would give these runs a resumable
- * conversation and cost the context isolation the whole subsystem depends on.
+ * needs no exporter. Claude also exports OTel under its session ID. A review correction
+ * uses the requested session for its ledger key and the returned session for OTel.
  *
  * The token reading itself lives in `claudeEnvelopeModels`, not here, because the Agent SDK
  * driver reads the SAME payload off its `result` frame - the CLI serializes one struct for
- * both transports. What stays here is the part that is genuinely this caller's: unwrapping
- * stdout, and the `role`/`runId` framing a headless run needs and a driven session does not.
+ * both transports. The headless runner adds the spend role and ledger identity.
  */
 export function claudeSpendReport(
-  raw: string,
+  reply: string | Record<string, unknown> | null,
   role: LlmSpendRole,
   requestedModel: string,
   ts: number,
+  turn?: LlmRunOptions["reviewConversation"],
+  cliVersion?: string,
 ): LlmSpendReport | null {
-  let envelope: Record<string, unknown>;
-  try {
-    envelope = JSON.parse(raw) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-  if (!envelope || typeof envelope !== "object") return null;
-  const runId = typeof envelope.session_id === "string" ? envelope.session_id : "";
-  const models = claudeEnvelopeModels(envelope, requestedModel);
+  const envelope = typeof reply === "string" ? parseReplyObject(reply) : reply;
+  if (!envelope) return null;
+  const sessionId = typeof envelope.session_id === "string" ? envelope.session_id : "";
+  const resumeId = turn?.resume;
+  const otelSessionId = resumeId ? ReviewConversationIdSchema.safeParse(sessionId).data : undefined;
+  const models = turn?.resume
+    ? claudeCorrectionModels(envelope, requestedModel, turn.resume === sessionId, turn.openingUsage, cliVersion)
+    : claudeEnvelopeModels(envelope, requestedModel);
   if (models.length === 0) return null;
-  const report: LlmSpendReport = { role, runner: "claude", runId, ts, models };
+  const report: LlmSpendReport = {
+    role, runner: "claude", ts, models,
+    runId: resumeId ? reviewCorrectionSpendId(resumeId) : sessionId,
+    ...(otelSessionId && { otelSessionId }),
+  };
   return spendReportIsRecordable(report) ? report : null;
+}
+
+function claudeCorrectionModels(
+  envelope: Record<string, unknown>, requestedModel: string, matching: boolean,
+  opening: LlmSpendModelUsage[] | undefined, cliVersion: string | undefined,
+): LlmSpendModelUsage[] {
+  const version = /^(\d+)\.(\d+)\.(\d+)$/.exec(cliVersion ?? "");
+  if (matching && version) {
+    const [major, minor, patch] = version.slice(1).map(Number) as [number, number, number];
+    // Before 2.1.277 headless resumes started cost and modelUsage at zero.
+    if (major < 2 || (major === 2 && (minor < 1 || (minor === 1 && patch < 277))))
+      return claudeEnvelopeModels(envelope, requestedModel);
+  }
+  if (!matching || !version || !opening?.length) {
+    // Only flat per-turn tokens are attributable without a known cost baseline.
+    return claudeEnvelopeModels({ usage: envelope.usage }, requestedModel);
+  }
+  const breakdown = claudeEnvelopeModels({ modelUsage: envelope.modelUsage }, requestedModel);
+  if (breakdown.length) {
+    const previous = new Map(opening.map(model => [model.modelId, model]));
+    return breakdown.map(model => {
+      const prior = previous.get(model.modelId);
+      if (!prior || cumulativeModelUsageReset(model, prior)) return model;
+      const delta = cumulativeModelUsageDelta(model, prior);
+      if (prior.reportedCostUsd === null) delta.reportedCostUsd = null;
+      return delta;
+    });
+  }
+  // Without a model breakdown, usage counts this turn but total_cost_usd carries over.
+  const flat = claudeEnvelopeModels({ usage: envelope.usage, total_cost_usd: envelope.total_cost_usd }, requestedModel);
+  const model = flat[0];
+  if (model && model.reportedCostUsd !== null) {
+    const openingCost = opening.reduce<number | null>((sum, row) =>
+      sum === null || row.reportedCostUsd === null ? null : sum + row.reportedCostUsd, 0);
+    if (openingCost === null) model.reportedCostUsd = null;
+    else if (model.reportedCostUsd >= openingCost) model.reportedCostUsd -= openingCost;
+  }
+  return flat;
+}
+
+function finishClaudeTurn(opts: LlmRunOptions, envelope: Record<string, unknown> | null, sessionId: unknown, cliVersion?: string): void {
+  const report = opts.role ? claudeSpendReport(envelope, opts.role, opts.model ?? "", Date.now(), opts.reviewConversation, cliVersion) : null;
+  if (report) reportLlmSpend(report);
+  const opening = opts.reviewConversation?.capture && report
+    ? SpendReportSchema.shape.models.safeParse(report.models).data : undefined;
+  finishReviewConversation(opts.reviewConversation, sessionId, opening);
 }
 
 // Process-local on purpose. The daemon installs its config-backed resolver after opening
@@ -122,23 +171,19 @@ export const claudeRunner: LlmRunner = {
     const transport = resolveTransport();
     if (transport === "sdk") {
       const result = await runClaudeSdkOneShot(prompt, opts, sdkDeps);
-      if (opts.role) {
-        const report = claudeSpendReport(
-          JSON.stringify(result.envelope),
-          opts.role,
-          opts.model ?? "",
-          Date.now(),
-        );
-        if (report) reportLlmSpend(report);
-      }
+      finishClaudeTurn(opts, result.envelope, result.envelope.session_id, result.cliVersion);
       return result.text;
     }
-    // No grant means no `tools`, no `cwd` and no `settings` - so `runClaudeText` applies
+    // No grant means no `tools`, no `cwd` and no `settings` - so `runClaudePrint` applies
     // its own defaults: every tool disabled, and the temp dir above. That is the safe
     // shape for every caller that embeds untrusted text, which is all of them but one.
-    const raw = await runClaudeText(prompt, {
+    const { stdout, envelope, cliVersion } = await runClaudePrint(prompt, {
+      reviewResumeId: opts.reviewConversation?.resume,
       model: opts.model,
       effort: opts.effort,
+      thinking: opts.thinking,
+      signal: opts.signal,
+      systemPrompt: opts.systemPrompt,
       timeoutMs: opts.timeoutMs,
       schema: opts.schema ? JSON.stringify(opts.schema) : undefined,
       images: opts.images,
@@ -148,14 +193,9 @@ export const claudeRunner: LlmRunner = {
     });
     // Read for accounting BEFORE the envelope is discarded below - the usage lives in the
     // wrapper, not the text, so this is the only moment it exists.
-    if (opts.role) {
-      const report = claudeSpendReport(raw, opts.role, opts.model ?? "", Date.now());
-      if (report) reportLlmSpend(report);
-    }
-    // Unwrapped here, so no caller ever sees the `{ result: "…" }` envelope. It exists
-    // because THIS runner passes `--output-format json`; a caller that parsed it would be
-    // undoing its own runner's flag, and a different provider's envelope would break it.
-    return unwrapEnvelope(raw);
+    finishClaudeTurn(opts, envelope, envelope?.type === "result" ? envelope.session_id : undefined, cliVersion);
+    // A resume's stdout also contains init and assistant events. Only its result is a reply.
+    return unwrapEnvelope(opts.reviewConversation?.resume ? "" : stdout, envelope);
   },
 
   /**

@@ -1,3 +1,4 @@
+import { MACOS_TERMINAL_ID } from "@shared/terminal.ts";
 import { mcpTrustStatus } from "./mcp-trust.ts";
 import { codeRabbitAuthReading, codeRabbitVersionReading, CODERABBIT_MANAGED_ENV, type CodeRabbitVersionReading } from "../workflows/coderabbit.ts";
 import { shellCommand } from "../terminal/shell.ts";
@@ -21,7 +22,11 @@ import {
   SETUP_DEPENDENCY_DISPLAY_ORDER,
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
+  setupFamilyFlagOn,
+  SETUP_FLAG_INPUTS,
+  setupReadingFlags,
   TERMINAL_PAIR_INFO,
+  type ActiveSetupDependencyId,
   type SetupChecksView,
   type SetupDependencyId,
   type SetupRowView,
@@ -55,9 +60,14 @@ import { getSetupBannerDismissal, setSetupBannerDismissal } from "./banner.ts";
 import type { SetupDeps, SetupProbeResult, SetupRepositoryIndexRead, SetupSkillsRead } from "./types.ts";
 import { repoIndexView } from "../repo-index.ts";
 import { listRepos } from "../repos.ts";
-import { locateExecutable } from "../executables/locator.ts";
+import { locateExecutable, loginShellVariables } from "../executables/locator.ts";
 import { MIN_NODE_MAJOR, nodePrerequisiteMessage } from "../../../scripts/init-prerequisites.mjs";
 import { servingRuntime } from "../owned-runtime.ts";
+import type { FeatureFlagId } from "@shared/feature-flags.ts";
+import { voiceMicrophoneSetupStatus, voiceModelSetupStatus } from "@shared/voice-models.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { voiceModelManager } from "../voice/models.ts";
+import { voiceStateStore } from "../voice/state.ts";
 
 /**
  * A probe answers with a status, or with a status AND the repair that reading needs.
@@ -191,9 +201,39 @@ async function ghAuthStatus(deps: SetupDeps): Promise<SetupStatus> {
   }
   return {
     state: "needs-setup",
-    why: "The GitHub CLI is installed but is not authenticated to github.com.",
+    why: `The GitHub CLI is installed but is not authenticated to github.com.${await shellOnlyGhTokenHint(deps)}`,
     evidence: evidence || null,
   };
+}
+
+/** The variables `gh` reads a token from, in the order it prefers them. */
+const GH_TOKEN_VARIABLES = ["GH_TOKEN", "GITHUB_TOKEN"] as const;
+
+/**
+ * Why a token that works in the operator's terminal does not reach Mission Control's `gh`.
+ *
+ * A desktop launch inherits launchd's environment, not the login shell's, so a token exported
+ * in `~/.zshrc` authenticates `gh` in a terminal while the daemon's `gh` reports no login at
+ * all. Only which names are set is read here; their values never leave the locator.
+ */
+async function shellOnlyGhTokenHint(deps: SetupDeps): Promise<string> {
+  if (!deps.loginShellVariableNames) return "";
+  // A token the daemon already holds, under either name, is one gh read and rejected. That
+  // failure is not the launch gap, and unsetting only the login shell's names would leave it
+  // in place, so the hint stays out of it.
+  const daemonEnv = deps.processEnv?.() ?? {};
+  if (GH_TOKEN_VARIABLES.some((name) => daemonEnv[name])) return "";
+  let names: string[];
+  try {
+    names = (await deps.loginShellVariableNames(GH_TOKEN_VARIABLES))
+      .filter((name) => (GH_TOKEN_VARIABLES as readonly string[]).includes(name));
+  } catch {
+    return "";
+  }
+  if (names.length === 0) return "";
+  const listed = names.join(" and ");
+  const unset = names.map((name) => `-u ${name}`).join(" ");
+  return ` Your login shell sets ${listed}, but Mission Control was not started from that shell, so the gh it runs cannot see ${names.length > 1 ? "them" : "it"}. Store the login in gh itself: in a terminal, run \`env ${unset} gh auth login\`, then press Re-check.`;
 }
 
 async function pluginStatus(deps: SetupDeps): Promise<SetupStatus> {
@@ -485,7 +525,7 @@ async function codeRabbitAuthStatus(deps: SetupDeps): Promise<SetupStatus | Setu
   }
 }
 
-export const SETUP_PROBES: Record<SetupDependencyId, SetupProbe> = {
+export const SETUP_PROBES: Record<ActiveSetupDependencyId, SetupProbe> = {
   "claude-mcp-trust": async (deps) => deps.mcpTrust?.("claude") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "codex-mcp-trust": async (deps) => deps.mcpTrust?.("codex") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "coderabbit-cli": codeRabbitStatus,
@@ -503,6 +543,7 @@ export const SETUP_PROBES: Record<SetupDependencyId, SetupProbe> = {
   "claude-skills": skillStatus,
   "ai-conductor": conductorStatus,
   iterm: (deps) => terminalStatus("iterm", deps),
+  [MACOS_TERMINAL_ID]: (deps) => terminalStatus(MACOS_TERMINAL_ID, deps),
   "node-runtime": nodeRuntimeStatus,
   // Installed, answered from the filesystem alone. No `--version` run: every acli subprocess
   // is one an operator's audit of "what did it ask Jira" has to account for, and the sign-in
@@ -510,13 +551,27 @@ export const SETUP_PROBES: Record<SetupDependencyId, SetupProbe> = {
   "acli-cli": (deps) => present(acliBin(), deps, "acli"),
   "acli-auth": acliAuthStatus,
   "coderabbit-auth": codeRabbitAuthStatus,
+  "voice-model": async (deps) => voiceModelSetupStatus((deps.voiceModel ?? (() => voiceModelManager.state()))()),
+  "voice-microphone": async (deps) => {
+    const reading = (deps.voiceMicrophone ?? (() => voiceStateStore.microphoneReading()))();
+    const status = voiceMicrophoneSetupStatus(reading);
+    const remedy = SETUP_DEPENDENCY_INFO["voice-microphone"].remedy;
+    if (remedy.kind !== "microphone-access") return status;
+    if (reading?.permission === "denied" || reading?.permission === "restricted") {
+      return { status, remedy: { ...remedy, action: "settings" } };
+    }
+    if (!reading || reading.permission === "not-determined") {
+      return { status, remedy: { ...remedy, action: "ask" } };
+    }
+    return status;
+  },
 };
 
 function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function runProbe(id: SetupDependencyId, deps: SetupDeps): Promise<SetupProbeResult> {
+async function runProbe(id: ActiveSetupDependencyId, deps: SetupDeps): Promise<SetupProbeResult> {
   try {
     return setupProbeResult(await SETUP_PROBES[id](deps));
   } catch (error) {
@@ -618,6 +673,8 @@ export function defaultSetupDeps(): SetupDeps {
     herdrServer: () => herdrServerProbe(),
     cmuxControl: () => cmuxControlProbe(),
     ghBin,
+    processEnv: () => process.env,
+    loginShellVariableNames: async (names) => Object.keys(await loginShellVariables(names)),
     acliSourceSites: configuredAcliSites,
     resolveBinPath,
     runCommand: async (bin, argv, managedEnv, timeoutMs) => {
@@ -666,17 +723,30 @@ export function defaultSetupDeps(): SetupDeps {
   };
 }
 
+/** Every flag Setup reads (`SETUP_FLAG_INPUTS`), resolved now, as a reader that does not change. */
+function flagsAsOfNow(flagOn: (id: FeatureFlagId) => boolean): (id: FeatureFlagId) => boolean {
+  const resolved = new Map(SETUP_FLAG_INPUTS.map((id) => [id, flagOn(id)] as const));
+  return (id) => resolved.get(id) ?? flagOn(id);
+}
+
 /** One fresh, concurrent snapshot of every setup fact the page renders. */
 export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Promise<SetupChecksView> {
-  const scoped: SetupDeps = { ...deps };
+  // The flags are read once, before anything is probed, and that one reading decides which
+  // families are listed and the stamp the reading carries. Read live at each of those, a switch made while the probes run could list no Voice
+  // rows under a stamp that says Voice is on, and the dashboard would never read it again.
+  const flagEnabled = flagsAsOfNow(deps.flagEnabled ?? featureEnabled);
+  const scoped: SetupDeps = { ...deps, flagEnabled };
   await deps.refreshPath?.();
   // Hidden dependencies are neither probed nor listed, so they cannot raise the banner or
   // count toward any family. See `shared/conductor-integration.ts`.
-  const dependencyIds = availableSetupDependencyIds(deps.conductorIntegration?.() ?? conductorIntegrationEnabled());
-  const [probed, targets, environment, repositories] = await Promise.all([
+  const targets = deps.terminalTargets();
+  const showMacosTerminal = targets.some(({ id }) => id === MACOS_TERMINAL_ID);
+  const dependencyIds = availableSetupDependencyIds(deps.conductorIntegration?.() ?? conductorIntegrationEnabled())
+    .filter((id) => setupFamilyFlagOn(SETUP_DEPENDENCY_INFO[id].family, flagEnabled))
+    .filter((id) => id !== MACOS_TERMINAL_ID || showMacosTerminal);
+  const [probed, environment, repositories] = await Promise.all([
     // A fresh object per check: per-check readings shared between rows key on it.
     Promise.all(dependencyIds.map((id) => runProbe(id, scoped))),
-    Promise.resolve().then(() => deps.terminalTargets()),
     deps.environmentChecks(deps.environment),
     indexedRepositoriesRow(deps),
   ]);
@@ -713,6 +783,7 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
     if (family === "repositories") rows.push(repositories);
     rows.push(...environmentRows.filter((row) => row.family === family));
   }
+  const readingFlags = setupReadingFlags(flagEnabled);
   const pruned = pruneSetupBannerDismissal(rows, deps.readBannerDismissal());
   if (pruned.changed) deps.writeBannerDismissal(pruned.dismissal);
   return {
@@ -724,5 +795,6 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
       environment.find((check) => check.id === "pi-extension")?.ready === true,
     banner: setupBannerView(rows, pruned.dismissal),
     home: deps.environment.homeDir,
+    ...(readingFlags !== undefined ? { flagsKey: readingFlags } : {}),
   };
 }

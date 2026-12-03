@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -45,6 +44,7 @@ import type { PipelineEngineerRunSnapshot } from "../src/server/pipelines/types.
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { pipelineCredentialFromDescriptor } from "./helpers/pipeline-credential.ts";
+import { tempDir } from "./temp-root.mjs";
 
 type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
 type Session = import("../src/shared/types.ts").Session;
@@ -97,14 +97,17 @@ function run(haltClass = "mechanical"): PipelineRun {
   };
 }
 
-test("commissioned dispatch persists readiness and ownership before launching the host", async (t) => {
+test("commissioned provider dispatch verifies both input tools and workspace reporting before SDK start", async (t) => {
   const originalLifecycle = PIPELINE_PROVIDERS["ai-conductor"].engineerLifecycle;
   t.after(() => {
     PIPELINE_PROVIDERS["ai-conductor"].engineerLifecycle = originalLifecycle;
   });
-  for (const status of ["ready", "blocked", "inconclusive"] as const) {
-    const taskId = `pipeline-readiness-${status}`;
-    const repoRoot = `/repo/readiness-${status}`;
+  for (const [status, missingPlanTool] of [
+    ["ready", false], ["ready", true], ["blocked", false], ["inconclusive", false],
+  ] as const) {
+    const scenario = missingPlanTool ? "ready-missing-plan-tool" : status;
+    const taskId = `pipeline-readiness-${scenario}`;
+    const repoRoot = `/repo/readiness-${scenario}`;
     setPipelinesConfig({
       enabled: true,
       repos: [{ provider: "ai-conductor", repoRoot, enabled: true }],
@@ -118,6 +121,7 @@ test("commissioned dispatch persists readiness and ownership before launching th
       intent: `Check ${status} readiness`,
     }));
     const supervisor = fakeSupervisor(registry);
+    const verifiedTools: string[][] = [];
     let owner: string | undefined;
     let snapshot!: PipelineEngineerRunSnapshot;
     let events: EngineerLifecycleEvent[] = [];
@@ -137,7 +141,7 @@ test("commissioned dispatch persists readiness and ownership before launching th
         snapshot = {
           schemaVersion: 1,
           capability: "engineerLifecycleEventsV1",
-          engineerRunId: `engineer-${status}`,
+          engineerRunId: `engineer-${scenario}`,
           correlationId: input.correlationId,
           attemptKey: input.attemptKey,
           attempt: 1,
@@ -211,7 +215,13 @@ test("commissioned dispatch persists readiness and ownership before launching th
         args: ["/dist/mcp/server.mjs"],
         env: {},
       }),
-      verifyMissionMcpTools: async () => ({ ok: true }),
+      verifyMissionMcpTools: async (tools) => {
+        assert.equal(supervisor.starts.length, 0, "verify before SDK start");
+        verifiedTools.push([...tools]);
+        return missingPlanTool
+          ? { ok: false, cause: "missing-tools", reason: "the MCP bundle does not publish request_plan_decisions" }
+          : { ok: true };
+      },
       pipelineLaunch: async () => ({
         ok: true,
         commissioned: true,
@@ -230,18 +240,24 @@ test("commissioned dispatch persists readiness and ownership before launching th
 
     await dispatcher.dispatch(taskId);
 
+    const task = registry.getTask(taskId)!;
     const commission = registry.pipelineCommissionForTask(taskId)!;
-    assert.equal(owner, commission.id, status);
-    assert.equal(commission.integrationOwner, commission.id, status);
-    assert.equal(commission.readiness?.status, status, status);
-    assert.equal(commission.attempts[0]?.providerRevision, 2, status);
-    assert.equal(supervisor.starts.length, status === "ready" ? 1 : 0, status);
-    assert.equal(registry.getTask(taskId)?.status, "running", status);
-    assert.equal(
-      registry.getTask(taskId)?.sessionId !== null,
-      status === "ready",
-      status,
+    assert.equal(owner, commission.id, scenario);
+    assert.equal(commission.integrationOwner, commission.id, scenario);
+    assert.equal(commission.readiness?.status, status, scenario);
+    assert.equal(commission.attempts[0]?.providerRevision, 2, scenario);
+    assert.deepEqual(
+      verifiedTools,
+      status === "ready" ? [["request_input", "request_plan_decisions", "report_pipeline_workspace"]] : [],
+      scenario,
     );
+    const shouldStart = status === "ready" && !missingPlanTool;
+    assert.equal(supervisor.starts.length, shouldStart ? 1 : 0, scenario);
+    assert.equal(task.sessionId !== null, shouldStart, scenario);
+    assert.equal(task.status, missingPlanTool ? "failed" : "running", scenario);
+    if (missingPlanTool) {
+      assert.match(task.error ?? "", /managed Pipeline dispatch requires operator input.*does not publish request_plan_decisions/);
+    }
   }
 });
 
@@ -291,11 +307,14 @@ test("a pipeline task launches the provider in its repository without an agent b
       ],
       pipelineRun: link,
     }),
-    spawn: async (...args) => {
+    spawn: async (name, shortId, cwd, command, argv, stateHome, backend, extraEnv, fallback, named, _deps, ownsLaunch, beforeSubmit) => {
       assert.deepEqual(registry.getTask("pipeline-task")?.pipelineRun, link);
       assert.deepEqual(getDurableTask("pipeline-task")?.pipelineRun, link);
       assert.equal(registry.getTask("pipeline-task")?.homeName, null);
-      launches.push(args);
+      assert.deepEqual([stateHome, backend, extraEnv, fallback, named], Array(5).fill(undefined));
+      assert.equal(ownsLaunch?.(), true);
+      assert.equal(typeof beforeSubmit, "function");
+      launches.push([name, shortId, cwd, command, argv]);
       return { homeName: "Run conductor", homeBackend: "tmux", terminalResourceId: "multiplexer:tmux:captured-pipeline-home" };
     },
   });
@@ -318,6 +337,43 @@ test("a pipeline task launches the provider in its repository without an agent b
   assert.equal(task?.sessionId, null);
   assert.deepEqual(task?.pipelineRun, link);
 });
+
+for (const resource of ["multiplexer:tmux:original", null]) {
+  test(`superseded pipeline dispatch retires only its identified terminal (${resource ?? "unidentified"})`, async (t) => {
+    const id = "late-pipeline-" + (resource ? "identified" : "unidentified");
+    const repoRoot = "/repo/" + id;
+    const registry = new Registry();
+    registry.upsertTask(mkTask({ id, kind: "pipeline", repoRoot }));
+    let releaseOriginal!: () => void;
+    const pendingReply = new Promise<void>((resolve) => { releaseOriginal = resolve; });
+    let launches = 0;
+    const replacement = "multiplexer:tmux:replacement";
+    const retired: unknown[][] = [];
+    const dispatcher = new Dispatcher(registry, undefined, {
+      pipelineLaunch: async () => ({
+        ok: true, launchRuntime: "terminal", cwd: repoRoot, argv: ["/bin/conduct-ts", "engineer"],
+        pipelineRun: { provider: "ai-conductor", repoRoot, slug: id },
+      }),
+      spawn: async () => {
+        const original = ++launches === 1;
+        if (original) await pendingReply;
+        return { homeName: "same name", homeBackend: "tmux", terminalResourceId: original ? resource : replacement };
+      },
+      killHome: async (name, _deps, backend, resourceId) => {
+        retired.push([name, backend, resourceId]);
+        return { ok: true, asked: true };
+      },
+    });
+    const original = dispatcher.dispatch(id);
+    await t.waitFor(() => assert.equal(launches, 1));
+    await dispatcher.dispatch(id);
+    releaseOriginal();
+    await original;
+    assert.deepEqual(retired, resource ? [["same name", "tmux", resource]] : []);
+    assert.equal(registry.getTask(id)?.status, "running");
+    assert.equal(getDurableTask(id)?.terminalResourceId, replacement);
+  });
+}
 
 test("a Codex pipeline task refuses the Claude-only Terminal runtime before spawn", async () => {
   const registry = new Registry();
@@ -404,7 +460,7 @@ test("managed SDK pipeline dispatch composes the selected host prompt with no te
     supervisor,
     missionMcpDescriptor: async () => mcp,
     verifyMissionMcpTools: async (tools, descriptor) => {
-      assert.deepEqual(tools, ["adopt_pipeline_run", "report_pipeline_workspace"]);
+      assert.deepEqual(tools, ["request_input", "request_plan_decisions", "adopt_pipeline_run", "report_pipeline_workspace"]);
       callerCredential = pipelineCredentialFromDescriptor(descriptor);
       assert.match(callerCredential, /^[A-Za-z0-9_-]{43}$/);
       return { ok: true };
@@ -438,6 +494,8 @@ test("managed SDK pipeline dispatch composes the selected host prompt with no te
   }));
   assert.deepEqual(withoutDiscovery, [{
     sessionId: launchedSessionId,
+    // The launch's one work unit decision: none, since this task row carries no work unit id.
+    workUnitId: null,
     agent: "codex",
     name: "Build the SDK path",
     cwd: "/repo/sdk",
@@ -2228,7 +2286,7 @@ test("cancellation during SDK start stops the newly created Engineer host", asyn
 });
 
 test("an unreadable provider capability refuses before the terminal host starts", async (t) => {
-  const repoRoot = mkdtempSync(join(tmpdir(), "mission-pipeline-unreadable-"));
+  const repoRoot = tempDir("mission-pipeline-unreadable-");
   writeFileSync(join(repoRoot, ".worktrees"), "not a directory");
   t.after(() => {
     setPipelinesConfig({ enabled: false, repos: [] });
@@ -2272,7 +2330,7 @@ test("an unreadable provider capability refuses before the terminal host starts"
 });
 
 test("an authoring worktree cannot bypass the Engineer capability gate", async (t) => {
-  const repoRoot = mkdtempSync(join(tmpdir(), "mission-pipeline-collision-"));
+  const repoRoot = tempDir("mission-pipeline-collision-");
   const slug = "existing-provider-worktree";
   mkdirSync(join(repoRoot, ".worktrees", slug, ".pipeline"), { recursive: true });
   t.after(() => {

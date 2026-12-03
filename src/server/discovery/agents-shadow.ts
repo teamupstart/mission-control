@@ -82,6 +82,7 @@ export function compareAgents(
   sessions: readonly Session[],
   records: readonly AgentsJsonRecord[],
 ): ShadowSummary {
+  // oxlint-disable-next-line repository/agent-comparison -- Claude sessions are the input to this native discovery pass.
   const claudeSessions = sessions.filter((s) => s.agent === "claude");
   const byId = new Map<string, AgentsJsonRecord>();
   for (const rec of records) {
@@ -168,7 +169,7 @@ export function startAgentsShadow(registry: Registry): () => void {
       const records = await readAgentsJson();
       // null is "could not read", which must not be reported as "every session vanished".
       if (records) {
-        for (const line of formatShadowSummary(compareAgents(registry.snapshot().sessions, records))) {
+        for (const line of formatShadowSummary(compareAgents(registry.sessionList(), records))) {
           console.log(line);
         }
       }

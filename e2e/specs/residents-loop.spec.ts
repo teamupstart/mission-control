@@ -1,11 +1,16 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { test, expect } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { argvValue, recordsIn } from "../fixtures/records.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
+import { requestInputReview } from "../../src/shared/request-input.ts";
 import type { Task } from "../../src/shared/types.ts";
 
 async function request<T>(daemon: DaemonHandle, path: string, body?: unknown, method = "POST"): Promise<T> {
@@ -96,6 +101,99 @@ test("a human copying a resident wake keeps human attribution after reload", asy
   await expect(human).toHaveCount(1);
   await expect(resident).toHaveCount(1);
   await capture(page, "copied-wake-human");
+});
+
+async function launchBoardSearchResident(page: Page, daemon: DaemonHandle): Promise<Locator> {
+  const name = "Board watcher";
+  const personas = await request<Array<{ id: string; name: string }>>(daemon, "/api/personas", undefined, "GET");
+  const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+    identity: { name }, persona: { personaId: personas.find((p) => p.name === "Code Risk Reviewer")!.id },
+    board: { label: "ZXQ" }, workspace: { defaultRepoRoot: daemon.repo },
+    execution: { model: "claude-fable-5" }, loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+  } });
+  await request(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await page.reload();
+  await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "board-card-filter" });
+  await expect.poll(() => live(daemon)?.loop_state, { timeout: 60_000 }).toBe("waiting");
+
+  return page.locator(".tile").filter({ has: page.getByRole("button", { name: `Open ${name}`, exact: true }) });
+}
+
+test("the fleet filter searches the resident chip and loop text on the Board", async ({ dashboard: page, daemon }) => {
+  const card = await launchBoardSearchResident(page, daemon);
+  const filter = page.getByRole("textbox", { name: /Filter sessions/ });
+  await expect(card).toContainText("ZXQ");
+  await expect(card).toContainText("iteration 1");
+  await page.locator(".filter-box").click();
+  await filter.fill("zxq iteration");
+  await expect(card).toBeVisible();
+  await capture(page, "filtered-board-resident-card");
+  await filter.fill("backstop: unavailable.");
+  await expect(card).toBeVisible();
+  await filter.fill("zxq absent");
+  await expect(card).toHaveCount(0);
+  await filter.press("Escape");
+  await expect(card).toBeVisible();
+});
+
+async function boardResidentControlsSearch(page: Page, daemon: DaemonHandle) {
+  const card = await launchBoardSearchResident(page, daemon);
+  await request(daemon, "/api/tasks", {
+    repoRoot: daemon.repo, title: "Fleet neighbour", intent: "settle and wait", workflowId: null,
+  });
+  const unrelated = page.getByRole("button", { name: "Open Fleet neighbour", exact: true });
+  await expect(unrelated).toBeVisible({ timeout: 60_000 });
+  const controls = card.getByRole("button", { name: "Resident controls", exact: true });
+  await controls.click();
+  return { card, unrelated, controls, menu: page.getByRole("menu", { name: "Resident controls", exact: true }) };
+}
+
+test("the fleet filter searches the Board resident's conditional control label", async ({ dashboard: page, daemon }) => {
+  const { card, unrelated, controls, menu } = await boardResidentControlsSearch(page, daemon);
+  await menu.getByRole("menuitem", { name: "Pause", exact: true }).click();
+  const resume = menu.getByRole("menuitem", { name: "Resume", exact: true });
+  await expect(resume).toBeVisible();
+
+  await page.locator(".filter-box").click();
+  await page.getByRole("textbox", { name: /Filter sessions/ }).fill("Resume");
+  await expect(card).toBeVisible();
+  await expect(unrelated).toHaveCount(0);
+  await controls.click();
+  await expect(resume).toBeVisible();
+  await capture(page, "filtered-board-resident-resume");
+});
+
+test("the fleet filter searches the Board resident's action alert", async ({ dashboard: page, daemon }) => {
+  const { card, unrelated, controls, menu } = await boardResidentControlsSearch(page, daemon);
+  const path = "**/api/residents/runs/*/run-now";
+  const message = "Wake quota unavailable";
+  const runNow = menu.getByRole("menuitem", { name: "Run now", exact: true });
+  const alert = menu.getByRole("alert");
+  await page.route(path, (route) => route.fulfill({ status: 503, json: { error: message } }), { times: 1 });
+  await runNow.click();
+  await expect(alert).toHaveText(message);
+
+  const filter = page.getByRole("textbox", { name: /Filter sessions/ });
+  await page.locator(".filter-box").click();
+  await filter.fill("wake quota");
+  await expect(card).toBeVisible();
+  await expect(unrelated).toHaveCount(0);
+  await filter.fill("quota neighbour");
+  await expect(card).toHaveCount(0);
+  await filter.fill("wake quota");
+  await expect(card).toBeVisible();
+  await controls.click();
+  await expect(alert).toHaveText(message);
+  await capture(page, "filtered-board-resident-alert");
+
+  const [retry] = await Promise.all([page.waitForResponse(path), runNow.click()]);
+  expect(retry.ok()).toBe(true);
+  await expect(card).toHaveCount(0);
+  await page.locator(".filter-box").click();
+  await filter.press("Escape");
+  await expect(card).toBeVisible();
+  await controls.click();
+  await expect(alert).toHaveCount(0);
 });
 
 for (const kind of ["card", "band", "dock", "page"] as const) test(`${kind}: loop, guardrail, Pause, Resume, Run now and Restart on new profile`, async ({ dashboard: page, daemon }) => {
@@ -366,7 +464,7 @@ test("Open new session reaches the replacement even when the fleet filter hides 
   const rows = page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /wrangler|watcher/i });
   await expect(rows).toHaveCount(2);
   await page.keyboard.press("/");
-  const filter = page.getByRole("textbox", { name: "Filter sessions by title, status, agent, or PR number" });
+  const filter = page.getByRole("textbox", { name: "Filter sessions and resident cards" });
   await filter.fill("Original wrangler");
   await expect(rows).toHaveCount(1);
   await rows.first().click();
@@ -433,6 +531,69 @@ test("a finished task's outcome reads from the left of its pill, whole", async (
   await capture(page, "outcome-pill");
 });
 
+/**
+ * The resident's pacing request, through `schedule_next_iteration` on the exact Mission Control
+ * MCP server its launch was handed (`--mcp-config`, as the fake `claude` recorded it), started
+ * from its own workspace so the call is signed as that session.
+ */
+async function scheduleNextIteration(daemon: DaemonHandle, session: { id: string; cwd: string }, delaySeconds: number): Promise<void> {
+  type Launch = { argv: string[]; cwd: string };
+  const find = () => recordsIn<Launch>(join(daemon.recordDir, "claude"))
+    .findLast((record) => record.cwd === session.cwd && argvValue(record.argv, "--mcp-config") !== undefined);
+  await expect.poll(() => find() !== undefined, { message: "the resident launched the fake claude" }).toBe(true);
+  const raw = argvValue(find()!.argv, "--mcp-config")!;
+  const config = JSON.parse(raw.trimStart().startsWith("{") ? raw : readFileSync(raw, "utf8")) as {
+    mcpServers: Record<string, { command: string; args: string[]; env?: Record<string, string> }>;
+  };
+  const descriptor = config.mcpServers["mission-control"]!;
+  const client = new Client({ name: "e2e-resident-pacing", version: "1" });
+  try {
+    await client.connect(new StdioClientTransport({
+      command: descriptor.command,
+      args: descriptor.args,
+      cwd: session.cwd,
+      env: { ...(process.env as Record<string, string>), ...descriptor.env, MISSION_PORT: new URL(daemon.baseURL).port },
+      stderr: "pipe",
+    }));
+    const result = await client.callTool({ name: "schedule_next_iteration", arguments: {
+      callId: "resident-review-before", delaySeconds, reason: "Review cadence" } });
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+  } finally {
+    await client.close();
+  }
+}
+
+/**
+ * A question that waits in its call: posted on the MCP review channel without `asyncCapable`,
+ * the way an MCP child from an older build asks. `request_input` from the current child is
+ * filed instead, and a filed question never holds a resident (`waitingOnOpenQuestion` exempts
+ * it); only a review the agent waits inside, which `pendingReviews` counts, holds its loop.
+ * While `attached`, the spec long-polls the answer as that child does, so the agent is inside
+ * its call; a daemon restart drops the poll, as it drops the child's.
+ */
+async function askInCall(daemon: DaemonHandle, session: { id: string; cwd: string }, attached: boolean): Promise<void> {
+  const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
+  const res = await fetch(`${daemon.baseURL}/mcp/reviews`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-harness-token": token },
+    body: JSON.stringify({
+      env: {}, sessionId: session.id, cwd: session.cwd, snoozable: true,
+      ...requestInputReview({ question: "Continue resident triage?", options: [{ label: "Continue" }, { label: "Defer" }] }),
+    }),
+  });
+  expect(res.status, await res.clone().text()).toBe(200);
+  const created = await res.json() as { id: string; wait: string };
+  expect(created.wait).toBe("call");
+  if (!attached) return;
+  void (async () => {
+    for (;;) {
+      const waited = await fetch(`${daemon.baseURL}/mcp/reviews/${created.id}/wait`, { headers: { "x-harness-token": token } })
+        .then(async (r) => r.ok ? await r.json() as { status: string } : null, () => null);
+      if (!waited || waited.status !== "pending") return;
+    }
+  })();
+}
+
 for (const detached of [false, true]) for (const resolution of ["answer", "dismiss"] as const) test(`resident review ${resolution} ${detached ? "after restart" : "attached"} releases its hold and wakes again`, async ({ dashboard: page, daemon }) => {
   const profile = await request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
     identity: { name: "Review watcher" }, instructions: { markdown: "Triage the fixture inbox." }, execution: { model: "claude-fable-5" },
@@ -440,12 +601,14 @@ for (const detached of [false, true]) for (const resolution of ["answer", "dismi
   } });
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: null,
     requestId: `review-${resolution}` });
+  await expect.poll(() => live(daemon)?.loop_state, { timeout: 60_000 }).toBe("waiting");
   await surface(page, daemon, profile, "band");
-  const composer = page.locator(".console-detail").getByPlaceholder(/^Reply to this session/);
-  await composer.fill("E2E_RESIDENT_REVIEW");
-  await composer.press("Enter");
+  const [session] = await request<Array<{ id: string; cwd: string }>>(daemon, "/api/sessions", undefined, "GET");
+  // The question holds the loop first, so the 2s pacing that follows cannot wake it meanwhile.
+  await askInCall(daemon, session!, !detached);
   await expect.poll(async () => (await request<Array<{ pendingReviews: number }>>(daemon, "/api/sessions", undefined, "GET"))[0]?.pendingReviews,
     { timeout: 60_000 }).toBe(1);
+  await scheduleNextIteration(daemon, session!, 2);
   if (detached) {
     await daemon.crash();
     await daemon.restart();

@@ -1,14 +1,14 @@
 // Headless mode phase 4: the read-only inbox, the config view and the pure rules behind them.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
-const home = realpathSync(mkdtempSync(join(tmpdir(), "mission-home-dispatch-inbox-")));
+const home = realpathSync(tempDir("mission-home-dispatch-inbox-"));
 process.env.MISSION_HOME = home;
 
 const { buildApp } = await import("../src/server/routes.ts");
@@ -20,13 +20,13 @@ const { closeDb, openDb } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const shared = await import("../src/shared/home-dispatch-inbox.ts");
-const { HomeDispatchInboxSchema } = await import("../src/shared/home-dispatch.ts");
+const { HomeDispatchInboxSchema, INBOX_STATES } = await import("../src/shared/home-dispatch.ts");
 const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
 const { HookIngestSchema } = await import("../src/shared/protocol.ts");
 const { reviewerRowsFor, reviewerFailureClass, runChecksFor } = await import("../src/server/home-dispatch/reviewers.ts");
 const { setLauncherPrompt } = await import("../src/server/home-dispatch/config.ts");
 const { revisionHashFor } = await import("../src/server/home-dispatch/approval.ts");
-const { buildInbox } = await import("../src/server/home-dispatch/inbox.ts");
+const { buildInbox, globalOf } = await import("../src/server/home-dispatch/inbox.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
@@ -93,6 +93,15 @@ async function inboxFor(h: Home, extra = "") {
   const res = await get(`/dispatch/inbox?session=${h.sessionId}&repo=${encodeURIComponent(h.repo)}${extra}`);
   assert.equal(res.status, 200, await res.clone().text());
   return HomeDispatchInboxSchema.parse(await res.json());
+}
+
+type ParsedInbox = ReturnType<typeof HomeDispatchInboxSchema.parse>;
+/** The inbox is global, and tests share one registry: this is the part the daemon says is the caller's repository. */
+function mine(inbox: ParsedInbox) {
+  const items = inbox.items.filter((i) => i.inThisRepo);
+  const ids = new Set(items.map((i) => i.taskId));
+  const counts = Object.fromEntries(INBOX_STATES.map((st) => [st, items.filter((i) => i.state === st).length]));
+  return { ...inbox, items, needsYou: inbox.needsYou.filter((id) => ids.has(id)), counts };
 }
 
 const QUESTION = { id: "q", question: "Keep or delete?", options: [{ id: "keep", label: "Keep" }, { id: "del", label: "Delete" }] };
@@ -292,22 +301,49 @@ test("the inbox is a pure read: polling it settles nothing and writes nothing", 
   assert.equal(receipts(), n);
 });
 
-test("repository scoping: another repository's tasks and dashboard tasks are not listed, a session's own task always is", async () => {
+test("the inbox is global: every origin and repository is listed, and inThisRepo is the daemon's answer for the caller", async () => {
   const a = await homeIn("scope-a");
   const b = await homeIn("scope-b");
   addTask({ id: "a-task", status: "running" }, { surface: "home-session", repo: a.repo, session: a.sessionId });
-  addTask({ id: "b-task", status: "running" }, { surface: "home-session", repo: b.repo, session: b.sessionId });
-  addTask({ id: "dash", status: "running" }, null);
+  addTask({ id: "b-task", status: "running", repoRoot: b.repo }, { surface: "mctl", repo: b.repo, session: null });
+  addTask({ id: "dash-a", status: "running", repoRoot: a.repo }, null);
+  addTask({ id: "dash-b", status: "running", repoRoot: b.repo }, null);
   addTask({ id: "a-moved", status: "running" }, { surface: "home-session", repo: a.repo, session: b.sessionId });
-  assert.deepEqual((await inboxFor(a)).items.map((i) => i.taskId).sort(), ["a-moved", "a-task"]);
-  assert.deepEqual((await inboxFor(b)).items.map((i) => i.taskId).sort(), ["a-moved", "b-task"], "its own task from another repository");
+  const ids = ["a-task", "b-task", "dash-a", "dash-b", "a-moved"];
 
-  const cliA = await get(`/dispatch/inbox?repo=${encodeURIComponent(a.repo)}`, cliHeaders);
-  assert.deepEqual(HomeDispatchInboxSchema.parse(await cliA.json()).items.map((i) => i.taskId).sort(), ["a-moved", "a-task"]);
+  const forA = await inboxFor(a);
+  for (const id of ids) assert.ok(forA.items.some((i) => i.taskId === id), `${id} is listed for a session in another repository`);
+  const flag = (inbox: ParsedInbox, id: string) => inbox.items.find((i) => i.taskId === id)!;
+  assert.deepEqual(ids.filter((id) => flag(forA, id).inThisRepo).sort(), ["a-moved", "a-task", "dash-a"]);
+  const forB = await inboxFor(b);
+  assert.deepEqual(ids.filter((id) => flag(forB, id).inThisRepo).sort(), ["a-moved", "b-task", "dash-b"], "its own task from another repository is its own");
+
+  assert.equal(flag(forA, "dash-a").origin, "dashboard");
+  assert.equal(flag(forA, "b-task").origin, "mctl");
+  assert.equal(flag(forA, "a-task").origin, "home-session");
+  assert.equal(flag(forA, "b-task").repoRoot, b.repo);
+  assert.equal(flag(forA, "b-task").repoName, "scope-b");
+  assert.equal(flag(forA, "dash-a").repoName, "scope-a");
+
+  // The cli sees the same list; naming a repository only moves `inThisRepo`.
+  const cliA = HomeDispatchInboxSchema.parse(await (await get(`/dispatch/inbox?repo=${encodeURIComponent(a.repo)}`, cliHeaders)).json());
+  for (const id of ids) assert.ok(cliA.items.some((i) => i.taskId === id), id);
+  assert.equal(flag(cliA, "dash-a").inThisRepo, true);
+  assert.equal(flag(cliA, "dash-b").inThisRepo, false);
   const all = HomeDispatchInboxSchema.parse(await (await get("/dispatch/inbox?repo=*", cliHeaders)).json());
-  const ids = all.items.map((i) => i.taskId);
-  for (const id of ["a-task", "b-task", "a-moved"]) assert.ok(ids.includes(id), id);
-  assert.equal(ids.includes("dash"), false, "a dashboard task is never listed");
+  for (const id of ids) assert.equal(flag(all, id).inThisRepo, false, "no repository named, so nothing is this repository's");
+});
+
+test("counts and the global block come from one computation and agree", async () => {
+  const a = await homeIn("agree-a");
+  addTask({ id: "agree-run", status: "running", repoRoot: a.repo }, null);
+  addTask({ id: "agree-ask", status: "running", repoRoot: join(home, "elsewhere"), sessionId: liveSession("w-agree") }, null);
+  reviews.create("w-agree", "input", "Q", "Q?", [QUESTION]);
+  const res = await get(`/dispatch/inbox?session=${a.sessionId}&repo=${encodeURIComponent(a.repo)}`);
+  const body = (await res.json()) as { counts: Record<string, number>; global: Record<string, unknown>; needsYou: string[]; items: { state: string }[] };
+  for (const st of ["running", "waiting", "blocked", "queued", "ready"]) assert.equal(body.global[st], body.counts[st], st);
+  assert.equal(body.counts.waiting, body.items.filter((i) => i.state === "waiting").length);
+  assert.ok(body.needsYou.includes("agree-ask"), "a dashboard question in another repository needs the person");
 });
 
 test("a blocked run puts its task in needs-you after the waiting ones, and the run block carries its rows", async () => {
@@ -320,7 +356,7 @@ test("a blocked run puts its task in needs-you after the waiting ones, and the r
     id: "run-blk", sessionId: sid, workflowId: "wf-1", workflowName: "General Review", workflowVersion: 4,
     status: "blocked", phase: "round_limit", round: 3, actionWait: null, updatedAt: 1,
   }];
-  const inbox = await inboxFor(h);
+  const inbox = mine(await inboxFor(h));
   assert.deepEqual(inbox.needsYou, ["wait", "blk"], "blocked after waiting, whatever its age");
   const blk = inbox.items.find((i) => i.taskId === "blk")!;
   assert.equal(blk.state, "blocked");
@@ -344,6 +380,26 @@ test("a blocked run is not hidden by a completed run of the same session in anot
   assert.equal(item.run?.status, "blocked");
   fakeRuns = [run("run-a", "running", 1), run("run-b", "completed", 99)];
   assert.equal((await inboxFor(h)).items.find((i) => i.taskId === "t-two-runs")!.run?.status, "running", "an open run beats an ended one");
+});
+
+test("a run that started before a task took over the session is not attached to that task", async () => {
+  const h = await homeIn("run-owner");
+  const sid = liveSession("w-run-owner");
+  const mine = { surface: "home-session" as const, repo: h.repo, session: h.sessionId };
+  // Task B took the session at 5 000; the run below is task A's, from before.
+  addTask({ id: "t-run-owner", status: "running", sessionId: sid, dispatchedAt: 5_000, updatedAt: Date.now() }, mine);
+  // A fake run list is enough: the run summary carries its own `startedAt`, so no table is read.
+  const row = (id: string, status: string, startedAt: number) =>
+    ({ id, sessionId: sid, workflowId: "wf", workflowName: "General Review", workflowVersion: 1, status, phase: "p", round: 1, actionWait: null, startedAt, updatedAt: startedAt });
+  fakeRuns = [row("run-of-a", "blocked", 1_000)];
+  const before = (await inboxFor(h)).items.find((i) => i.taskId === "t-run-owner")!;
+  assert.equal(before.run, undefined, "an earlier task's run is not this task's");
+  assert.equal(before.state, "running", "so its blocker does not put this task in needsYou");
+
+  fakeRuns = [row("run-of-a2", "blocked", 1_000), row("run-of-b", "running", 6_000)];
+  const after = (await inboxFor(h)).items.find((i) => i.taskId === "t-run-owner")!;
+  assert.equal(after.run?.status, "running", "a run that started after the task did is its own");
+  assert.equal(after.state, "running");
 });
 
 test("a resident's pending request is an item with origin resident, visible by repository or with none", async () => {
@@ -371,16 +427,17 @@ test("a resident's pending request is an item with origin resident, visible by r
   registry.upsertResidentRun({ id: "run-idle", profileId: "p", taskId: "res-idle", loopState: "working", iteration: 1 } as never);
 
   const inbox = await inboxFor(h);
-  const ids = inbox.items.map((i) => i.taskId).sort();
-  assert.deepEqual(ids, ["res-mine", "res-none"], "only residents with a request, in this repository or with none");
+  const ids = inbox.items.map((i) => i.taskId).filter((id) => id.startsWith("res-")).sort();
+  assert.deepEqual(ids, ["res-mine", "res-none", "res-other", "res-ws-other"], "every resident with a request, whatever its repository; an idle one is not listed");
+  assert.deepEqual(mine(inbox).items.map((i) => i.taskId).sort(), ["res-mine", "res-none"], "inThisRepo: this repository, or none");
   const item = inbox.items.find((i) => i.taskId === "res-mine")!;
   assert.equal(item.origin, "resident");
   assert.equal(item.resident?.runId, "run-res-mine");
   assert.equal(item.pending?.kind, "resident-request");
   assert.equal(item.state, "waiting");
   const cli = HomeDispatchInboxSchema.parse(await (await get(`/dispatch/inbox?repo=${encodeURIComponent(h.repo)}`, cliHeaders)).json());
-  assert.deepEqual(cli.items.map((i) => i.taskId), [], "the cli never sees a resident");
-  const theirs = (await inboxFor(other)).items.map((i) => i.taskId).sort();
+  assert.deepEqual(cli.items.filter((i) => i.resident).map((i) => i.taskId).sort(), ids, "the cli lists them too");
+  const theirs = mine(await inboxFor(other)).items.map((i) => i.taskId).sort();
   assert.deepEqual(theirs, ["res-none", "res-other", "res-ws-other"], "the other repository sees its own residents, and the repository-less one");
 
   // The registration answer counts what the session's own inbox lists, residents' requests included.
@@ -388,8 +445,8 @@ test("a resident's pending request is an item with origin resident, visible by r
     sessionId: "home-resident-again", harness: "claude", cwd: h.dir, clientVersion: "1.0.0", source: "resume", entrypoint: "cli",
     interactive: true, beforeFirstPrompt: false, launcherDisabled: false,
   });
-  assert.equal(((await res.json()) as { counts: { waiting: number } }).counts.waiting, inbox.needsYou.length);
-  assert.equal(inbox.needsYou.length, 2);
+  assert.equal(((await res.json()) as { counts: { waiting: number } }).counts.waiting, mine(inbox).needsYou.length);
+  assert.equal(mine(inbox).needsYou.length, 2);
 });
 
 test("a managed plan, a diff, a plain plan and an unsupported form each carry the right pending block", async () => {
@@ -466,7 +523,7 @@ test("the registration answer's counts come from the inbox", async () => {
   });
   // Counted as the session's own inbox lists it: a repository-less resident's request from another
   // test is visible in every home session, so the expectation is read from the inbox, not hard coded.
-  const own = await inboxFor(h);
+  const own = mine(await inboxFor(h));
   assert.deepEqual(((await res.json()) as { counts: unknown }).counts, { running: 1, waiting: own.needsYou.length });
   assert.ok(own.needsYou.includes("c-ask"), "the repository's own waiting task is counted");
 });
@@ -585,4 +642,18 @@ test("reviewer failure classes, and check rows from the run's non-reviewer nodes
     { name: "lint", state: "passed" }, { name: "tests", state: "running" }, { name: "build", state: "failed" }, { name: "docs", state: "pending" },
   ]);
   assert.equal(reviewerRowsFor("run-checks").length, 1, "a check is not a reviewer");
+});
+
+test("the global block counts a task with several pending requests as one waiting task", async () => {
+  const h = await homeIn("global-many");
+  const deps = { registry, workflows: { runs: () => [] } as never };
+  const globalNow = () => globalOf(buildInbox(deps, { caller: { surface: "cli", repoRoot: null }, sessionId: null, allRepos: true }));
+  const waitingBefore = globalNow().waiting;
+  const now = Date.now();
+  addTask({ id: "g-many", status: "running", sessionId: liveSession("w-g-many"), updatedAt: now - 3_000 }, { surface: "home-session", repo: h.repo, session: h.sessionId });
+  reviews.create("w-g-many", "input", "One", "One?", [{ ...QUESTION, id: "g-q1" }], { now: now - 3_000 });
+  reviews.create("w-g-many", "input", "Two", "Two?", [{ ...QUESTION, id: "g-q2" }], { now: now - 2_000 });
+  const scoped = await inboxFor(h);
+  assert.ok(scoped.items.filter((i) => i.state === "waiting").length >= 2, "the scoped inbox lists each request as its own item");
+  assert.equal(globalNow().waiting, waitingBefore + 1, "the global block counts the task once");
 });

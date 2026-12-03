@@ -81,9 +81,11 @@ export interface ResolvedExecutable extends Omit<ExecutableDiagnostic, "id"> {
 export interface LoginShellResult {
   path: string | null;
   problem: string | null;
+  /** Process status only. Login-shell output can contain credentials. */
+  failureDetail?: string;
   /**
-   * The non-empty values of the variables the read was asked for, by name. Present only when
-   * some were asked for. Values are held in memory and handed to the children that named
+   * The non-empty values of the variables the read was asked for, by name. Present only for
+   * a complete named read. Values are held in memory and handed to the children that named
    * them; they are never logged, persisted or put in the daemon's own environment.
    */
   variables?: Record<string, string>;
@@ -160,13 +162,13 @@ function isPathCommand(command: string): boolean {
 }
 
 /** Each requested variable's value between its own markers, or nothing for an empty one. */
-function parseLoginShellVariables(stdout: string, names: readonly string[]): Record<string, string> {
+function parseLoginShellVariables(stdout: string, names: readonly string[]): Record<string, string> | undefined {
   const values: Record<string, string> = {};
   for (const name of names) {
     const marker = loginShellVariableMarker(name);
     const start = stdout.indexOf(marker);
     const end = start < 0 ? -1 : stdout.indexOf(marker, start + marker.length);
-    if (start < 0 || end < 0) continue;
+    if (start < 0 || end < 0) return undefined;
     const value = stdout.slice(start + marker.length, end);
     if (value) values[name] = value;
   }
@@ -221,12 +223,20 @@ export async function probeLoginShellPath(
         stdout += chunk;
         if (stdout.length <= 1024 * 1024) return;
         terminate();
-        finish({ path: null, problem: "login shell failed" });
+        finish({ path: null, problem: "login shell failed", failureDetail: "output limit exceeded" });
       });
-      child.once("error", () => finish({ path: null, problem: "login shell failed" }));
-      child.once("close", (code) => {
+      child.once("error", (error: NodeJS.ErrnoException) => finish({
+        path: null,
+        problem: "login shell failed",
+        failureDetail: error.code ?? "could not start shell",
+      }));
+      child.once("close", (code, signal) => {
         if (code !== 0) {
-          finish({ path: null, problem: "login shell failed" });
+          finish({
+            path: null,
+            problem: "login shell failed",
+            failureDetail: signal ? `signal ${signal}` : `exit code ${code}`,
+          });
           return;
         }
         const start = stdout.indexOf(PATH_MARKER);
@@ -237,7 +247,11 @@ export async function probeLoginShellPath(
         const result: LoginShellResult = path
           ? { path, problem: null }
           : { path: null, problem: "login shell returned no PATH" };
-        if (variables.length > 0) result.variables = parseLoginShellVariables(stdout, variables);
+        if (variables.length > 0) {
+          const values = parseLoginShellVariables(stdout, variables);
+          if (values) result.variables = values;
+          else result.failureDetail = "incomplete variable output";
+        }
         finish(result);
       });
       timer = setTimeout(() => {
@@ -686,8 +700,21 @@ export function executableChildEnv(
 
 export async function locateExecutable(
   id: Parameters<typeof executableSpec>[0],
+  signal?: AbortSignal,
 ): Promise<ResolvedExecutable | null> {
-  return await executableLocator.resolve(executableSpec(id));
+  const spec = executableSpec(id);
+  if (!signal) return executableLocator.resolve(spec);
+  signal.throwIfAborted();
+  // Discovery can share a login-shell refresh with other callers. Each waiter can leave independently.
+  let rejectCancelled!: (reason: unknown) => void;
+  const cancelled = new Promise<never>((_, reject) => { rejectCancelled = reject; });
+  const abort = () => rejectCancelled(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await Promise.race([executableLocator.resolve(spec), cancelled]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
 }
 
 export function locateExecutableSync(

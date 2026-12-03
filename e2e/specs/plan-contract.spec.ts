@@ -54,7 +54,6 @@ async function shoot(page: Page, name: string, target?: Locator): Promise<void> 
   mkdirSync(EVIDENCE, { recursive: true });
   await page.mouse.move(0, 0);
   await (target ?? page).screenshot({ path: `${EVIDENCE}${name}.png`, animations: "disabled" });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/plan-contract/${name}.png`);
 }
 
@@ -189,7 +188,8 @@ for (const storage of ["repository", "local"] as const) {
       }).click();
 
       // Use the shipped skill's actual decision, with no extra questions. The real built MCP
-      // server creates the review and blocks; the browser supplies the answer. No model runs.
+      // server files the form and returns its receipt at once; the browser supplies the answer,
+      // which reaches the agent as a message. No model runs.
       const skill = readFileSync(new URL("../../skills/html-plans/SKILL.md", import.meta.url), "utf8");
       const example = skill.match(/```json\n(\{\s*"id":\s*"implementation-follow-up"[\s\S]*?)\n```/);
       expect(example, "html-plans must publish the standalone implementation-follow-up decision as JSON").not.toBeNull();
@@ -200,7 +200,7 @@ for (const storage of ["repository", "local"] as const) {
         await client.connect(new StdioClientTransport({
           command: process.execPath,
           args: [fileURLToPath(new URL("../../dist/mcp/server.mjs", import.meta.url))],
-          cwd: session.cwd,
+          cwd: session.cwd ?? undefined,
           env: {
             MISSION_HOME: daemon.home,
             MISSION_PORT: new URL(daemon.baseURL).port,
@@ -210,14 +210,20 @@ for (const storage of ["repository", "local"] as const) {
           stderr: "pipe",
         }));
         // Each storage/answer pair gets its own fresh session and one root-plan follow-up.
-        const pending = client.callTool({ name: "request_plan_decisions", arguments: {
+        // A filed plan form: the call returns the receipt at once, and the form is still a gate.
+        const filed = await client.callTool({ name: "request_plan_decisions", arguments: {
           title: "Archives library plan",
           plan: "# Archives library plan\n\nKeep the existing archive reader and add its entry to the dashboard. The plan has no unresolved design choices. Review the implementation follow-up below.",
           decisions: [followUp],
         } });
-        let finished = false;
-        void pending.then(() => { finished = true; }, () => { finished = true; });
-        await dashboard.locator(".console-detail").getByRole("button", { name: "to review" }).click();
+        expect(filed.isError).not.toBe(true);
+        const receipt = JSON.stringify(filed.content);
+        expect(receipt).toContain("Filed, not answered: your plan");
+        expect(receipt).toContain("This is still a gate.");
+        const reviewId = receipt.match(/\(review ([^)]+)\)/)?.[1];
+        expect(reviewId, "the receipt names the filed review").toBeTruthy();
+        const detail = dashboard.locator(".console-detail");
+        await detail.getByRole("button", { name: "to review" }).click();
         const form = dashboard.locator(".review-modal");
         await expect(form).toContainText(followUp.question);
         // The two follow-up options, plus the "Chat about it" row every question carries.
@@ -228,18 +234,20 @@ for (const storage of ["repository", "local"] as const) {
         await expect(phase).not.toBeChecked();
         await expect(stop).not.toBeChecked();
         await expect(form.getByRole("button", { name: "Submit" })).toBeDisabled();
-        expect(finished, "request_plan_decisions must wait for the human's selection").toBe(false);
         await expectContentClearsBorder(form);
         await (selectedId === "phased-plan" ? phase : stop).check();
         await shoot(dashboard, `${storage}-phasing-choice-${selectedId}`, form);
         await form.getByRole("button", { name: "Submit" }).click();
         await expect(form).toBeHidden();
-        const result = await pending;
-        expect(result.isError).not.toBe(true);
+        // The answer reaches the agent as one message, and the fake replies with the prompt it
+        // received, so its reply is the delivered answer: the chosen option and not the other.
+        const reply = detail.locator(".turn-assistant", { hasText: `answer to your filed plan ${reviewId}` });
+        await expect(reply).toHaveCount(1, { timeout: 30_000 });
+        const delivered = await reply.innerText();
         const chosen = followUp.options.find((option) => option.id === selectedId)!;
         const declined = followUp.options.find((option) => option.id !== selectedId)!;
-        expect(JSON.stringify(result.content)).toContain(chosen.label);
-        expect(JSON.stringify(result.content)).not.toContain(declined.label);
+        expect(delivered).toContain(chosen.label);
+        expect(delivered).not.toContain(declined.label);
       } finally {
         await client.close();
       }

@@ -52,7 +52,6 @@ async function shoot(
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   }
   await page.screenshot({ path: `${EVIDENCE}${name}.png`, fullPage: true });
-  // oxlint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/settings-standing-instructions/${name}.png`);
 }
 
@@ -264,7 +263,7 @@ test("a rule written in Settings survives a reload and reads back from the daemo
   }
   const piRow = reach.locator("li").filter({ hasText: "pi · terminal" });
   await expect(piRow).toContainText("system prompt");
-  await expect(piRow).toContainText("--append-system-prompt");
+  await expect(piRow).toContainText("prompt appendix");
   await expect(reach.getByText("sessions started outside Mission Control")).toBeVisible();
   await expect(reach.getByText("Foreman / Inspector / Persona review prompts")).toBeVisible();
   await expect(reach.getByText("sessions already running")).toBeVisible();
@@ -305,12 +304,11 @@ test("a rule written in Settings reaches the very next dispatch", async ({
 
   // And the browser says so: the chip is the operator-facing half of this proof, and it is
   // the only place the text is legible at all, since on Claude it never enters the
-  // conversation.
-  await dashboard
-    .getByRole("navigation", { name: "Sessions" })
-    .locator("button.rail-row")
-    .first()
-    .click();
+  // conversation. The first turn changes the session header layout when it settles.
+  // Wait for the idle row before putting the pointer on the 14px chip.
+  const sessionRow = dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first();
+  await expect(sessionRow.locator(".rail-state")).toHaveText("idle");
+  await sessionRow.click();
   const chip = dashboard.getByRole("button", { name: "See standing instructions" });
   await expect(chip).toBeVisible();
   await expect(chip).toHaveText("✎");

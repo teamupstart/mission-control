@@ -10,7 +10,6 @@ import { adoptResidentLaunch, getResidentRun, listOpenResidentRuns, residentRunF
 import { CompactionError } from "../harness/compaction.ts";
 import { residentStandingRestatement } from "./launch.ts";
 import { residentAwakeAt, residentSleepingUntil } from "@shared/resident-schedule.ts";
-import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
 import {
   ResidentLoopRefusal, beginResidentCompaction, claimResidentWake, claimedIteration, clearResidentRunRequest, completeResidentCompaction,
   completeResidentGeneration, humanResidentTurn, liveRun, markResidentCompacted, paceResident, pauseResident, pruneResidentLoop,
@@ -28,20 +27,12 @@ interface LoopDeps {
   refreshSession: (session: Session) => void;
   now?: () => number;
   messages?: (session: Session) => SessionMessages | null;
-  /** Whether active hours are honoured: the `resident-active-hours` gate, read per decision. */
-  activeHours?: () => boolean;
-  /** Called with a listener whenever that gate may have changed; returns an unsubscribe. */
-  onActiveHoursChanged?: (listener: () => void) => () => void;
 }
-
-/** The feature that holds scheduled wakes outside a resident's active hours. */
-export const RESIDENT_ACTIVE_HOURS_FLAG = "resident-active-hours";
 
 /** The daemon's only resident-turn owner. All decisions re-read the durable pinned run. */
 export class ResidentLoop {
   private readonly now: () => number;
   private readonly messages: (session: Session) => SessionMessages | null;
-  private readonly activeHours: () => boolean;
   private stopped = true;
   private subscriptions: Array<() => void> = [];
   private timers = new Map<string, NodeJS.Timeout>();
@@ -51,7 +42,6 @@ export class ResidentLoop {
   constructor(private readonly deps: LoopDeps) {
     this.now = deps.now ?? Date.now;
     this.messages = deps.messages ?? sessionMessages;
-    this.activeHours = deps.activeHours ?? (() => featureEnabled(RESIDENT_ACTIVE_HOURS_FLAG));
   }
   start(): void {
     if (!this.stopped) return;
@@ -94,15 +84,6 @@ export class ResidentLoop {
       const session = this.deps.registry.getSession(sessionId);
       const run = session?.task?.kind === "resident" ? residentRunForTask(session.task.id)?.run : undefined;
       if (run && run.endedAt === null && markResidentCompacted(run.id)) this.publish(run.id);
-    }));
-    // Turning active hours on or off re-times every waiting resident at once: a held wake that
-    // is now allowed fires, and one that is now outside its window is held.
-    this.subscriptions.push((this.deps.onActiveHoursChanged ?? ((listener) => onFeatureFlagsChanged(() => listener())))(() => {
-      for (const { run } of listOpenResidentRuns()) {
-        if (run.launchState !== "launched") continue;
-        this.cancelTimer(run.id);
-        this.enqueue(run.id);
-      }
     }));
     for (const { run } of listOpenResidentRuns()) {
       if (run.launchState !== "launched") continue;
@@ -180,7 +161,7 @@ export class ResidentLoop {
     // Outside its active hours the resident sleeps: the wake stays due, and fires when the next
     // window opens. Nothing durable changes, so turning the feature off sends it on time.
     const now = this.now();
-    const fireAt = residentSleepingUntil(current.settings.schedule, current.nextWakeAt, now, this.activeHours()) ?? current.nextWakeAt;
+    const fireAt = residentSleepingUntil(current.settings.schedule, current.nextWakeAt, now) ?? current.nextWakeAt;
     const timer = setTimeout(() => {
       this.timers.delete(id);
       void this.wake(id, "loop");
@@ -289,7 +270,7 @@ export class ResidentLoop {
     if (run.loopState === "paused" || claimedIteration(id)) return;
     // A scheduled wake never goes out while the resident sleeps, compaction included: the
     // observation that follows re-arms it for the next window. Run now is the operator's own.
-    if (trigger === "loop" && !residentAwakeAt(run.settings.schedule, this.now(), this.activeHours())) return;
+    if (trigger === "loop" && !residentAwakeAt(run.settings.schedule, this.now())) return;
     let session = this.session(run);
     if (!session || this.held(run, session, trigger)) return;
     // A restored overdue wake or Run now can precede the next passive poll.
@@ -348,7 +329,7 @@ export class ResidentLoop {
     // The window can close while a compaction runs: recheck before the wake is claimed, so the
     // loop prompt never goes out after it. The next observation re-arms for the next opening.
     // Publish too: compaction published `compacting`, and nothing else would until the window opens.
-    if (trigger === "loop" && !residentAwakeAt(run.settings.schedule, this.now(), this.activeHours())) { restore(); this.publish(id); return; }
+    if (trigger === "loop" && !residentAwakeAt(run.settings.schedule, this.now())) { restore(); this.publish(id); return; }
     // Compaction spends tokens too. Recheck the window after every awaited operation.
     const afterCompaction = residentGuardrail(liveRun(id), this.now());
     if (afterCompaction) { this.pause(id, afterCompaction); return; }
@@ -358,10 +339,20 @@ export class ResidentLoop {
     if (!claim) return;
     const text = residentWakeTextFor(claim, run);
     let crossed = false;
-    reserveInjection(session.id, text, "resident");
+    // Released below only when this call's own reservation was made: a refused one recorded
+    // nothing, and releasing would give back an earlier reservation of the same text.
+    let reserved = false;
     try {
+      // Inside the try: a reservation refused because its attribution could not be stored
+      // (`AutomatedAttributionError`) typed nothing, so the catch releases the wake's claim.
+      reserveInjection(session.id, text, "resident");
+      reserved = true;
       const accepted = await this.deps.sdk.sendWhenIdle(session.id, { text }, () => {
-        const blocked = this.blocker(run, session);
+        // The window can close while this send waits its turn on the session chain. A refusal
+        // releases the claim, and the next arming holds the wake until the window opens.
+        const blocked = trigger === "loop" && !residentAwakeAt(run.settings.schedule, this.now())
+          ? "Resident is outside its active hours."
+          : this.blocker(run, session);
         if (!blocked) crossed = true;
         return blocked;
       });
@@ -370,7 +361,7 @@ export class ResidentLoop {
       else releaseInjection(session.id, text);
     } catch {
       settleResidentClaim(claim, crossed ? "unconfirmed" : "released", this.now());
-      if (!crossed) releaseInjection(session.id, text);
+      if (reserved && !crossed) releaseInjection(session.id, text);
     }
     this.publish(id);
   }

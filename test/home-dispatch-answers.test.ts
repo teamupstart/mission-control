@@ -1,15 +1,15 @@
 // Headless mode phase 4: POST /dispatch/answers, its receipts, and approval against an exact revision.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { PlanDecision } from "../src/shared/types.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
-const home = realpathSync(mkdtempSync(join(tmpdir(), "mission-home-dispatch-answers-")));
+const home = realpathSync(tempDir("mission-home-dispatch-answers-"));
 process.env.MISSION_HOME = home;
 
 const { buildApp } = await import("../src/server/routes.ts");
@@ -28,6 +28,7 @@ const { isApprovingActor, isHomeDispatchActor } = await import("../src/shared/re
 const { receiptLine, HOME_DISPATCH_CHAT_FIRST_TEXT } = await import("../src/shared/home-dispatch-inbox.ts");
 const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
 const { revisionHashFor, taskOwningSession } = await import("../src/server/home-dispatch/approval.ts");
+const { unattributedItems } = await import("../src/server/home-dispatch/inbox.ts");
 const { PLAN_APPROVAL_DECISION } = await import("../src/shared/managed-plans.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
@@ -48,12 +49,13 @@ beforeEach(() => {
 // ---- fixtures ---------------------------------------------------------------------------
 
 const discovered: DiscoveredSession[] = [];
-function liveSession(id: string): string {
+function liveSession(id: string, repoRoot?: string): string {
   if (!discovered.some((d) => d.syntheticId === id)) {
     discovered.push({
       syntheticId: id, agent: "claude", name: id, nameSource: "process", cwd: join(home, "worker", id), gitBranch: "feature",
       pid: 1, tty: "ttys1", terminals: [mkMuxHandle({ session: id, windowName: "w", windowIndex: 0, paneId: `%${discovered.length + 1}` })],
       startedAt: 0,
+      ...(repoRoot ? { repoRoot, gitRoot: repoRoot } : {}),
     } as DiscoveredSession);
     registry.applyDiscovery(discovered);
   }
@@ -78,7 +80,7 @@ async function homeIn(name: string, sessionId = `home-${name}`): Promise<Home> {
 }
 
 function addTask(id: string, repo: string, surface: "home-session" | "mctl" | null, over: Parameters<typeof mkTask>[0] = {}): string {
-  const worker = liveSession(`w-${id}`);
+  const worker = liveSession(`w-${id}`, repo);
   registry.upsertTask(mkTask({ id, title: id, status: "running", sessionId: worker, createdAt: 1_000, updatedAt: 1_000, ...over }));
   openDb()
     .prepare(`UPDATE tasks SET origin_surface = ?, origin_repo = ?, origin_session_id = ? WHERE id = ?`)
@@ -218,19 +220,119 @@ test("a finished task that still has a pending request is waiting, and is answer
   const inbox = await (await app.request(`/dispatch/inbox?session=${h.sessionId}`, { headers })).json() as
     { items: Array<{ taskId: string; state: string }>; needsYou: string[] };
   assert.equal(inbox.items.find((i) => i.taskId === "t-done-pending")?.state, "waiting");
-  assert.deepEqual(inbox.needsYou, ["t-done-pending"]);
+  assert.ok(inbox.needsYou.includes("t-done-pending"));
   assert.equal((await answer(h, { action: "answer", taskId: "t-done-pending", reviewId: review.id, option: "Keep" })).status, 200);
+});
+
+test("every pending request on a task is listed and answerable, not only the oldest", async () => {
+  const h = await homeIn("many-pending");
+  const worker = addTask("t-many", h.repo, "home-session");
+  const first = reviews.create(worker, "input", "First", "One?", [QUESTION], { now: Date.now() - 2_000 });
+  const second = reviews.create(worker, "input", "Second", "Two?", [{ ...QUESTION, id: "q2" }], { now: Date.now() - 1_000 });
+  const inbox = await (await app.request(`/dispatch/inbox?session=${h.sessionId}`, { headers })).json() as
+    { items: Array<{ taskId: string; state: string; title: string; pending?: { reviewId: string; dashboardOnly: boolean } }>; needsYou: string[] };
+  const main = inbox.items.find((i) => i.taskId === "t-many")!;
+  const extra = inbox.items.find((i) => i.taskId === `review:${second.id}`)!;
+  assert.equal(main.pending?.reviewId, first.id, "the oldest request is the task's own pending");
+  assert.equal(extra.pending?.reviewId, second.id, "the next one is listed too");
+  assert.equal(extra.state, "waiting");
+  assert.equal(extra.title, main.title, "it names the same task");
+  assert.equal(extra.pending?.dashboardOnly, false, "and it is answerable");
+  assert.deepEqual(inbox.needsYou.filter((id) => id === "t-many" || id === `review:${second.id}`), ["t-many", `review:${second.id}`]);
+
+  // The extra item's id answers the review it stands for, receipted against the owning task.
+  const res = await answer(h, { action: "answer", taskId: `review:${second.id}`, reviewId: second.id, option: "Keep" });
+  assert.equal(res.status, 200);
+  assert.equal((await receiptOf(res)).taskId, "t-many");
+  assert.equal(row(second.id).status, "answered");
+  assert.equal((await answer(h, { action: "answer", taskId: `review:${first.id}`, reviewId: second.id, option: "Keep" })).status, 409, "an id for another review does not stand in");
+});
+
+test("a takeover question is listed everywhere, but is this repository's only where it was asked", async () => {
+  const a = await homeIn("takeover-a");
+  const b = await homeIn("takeover-b");
+  const session = liveSession("w-takeover", a.repo);
+  registry.upsertTask(mkTask({ id: "t-takeover-a", title: "asked in A", status: "running", sessionId: session, createdAt: 1_000, updatedAt: 1_000 }));
+  openDb().prepare(`UPDATE tasks SET origin_surface = 'home-session', origin_repo = ?, origin_session_id = NULL WHERE id = ?`).run(a.repo, "t-takeover-a");
+  const review = reviews.create(session, "input", "Secret from A", "A's private question?", [QUESTION]);
+  registry.upsertTask(mkTask({ id: "t-takeover-b", title: "now in B", status: "running", sessionId: session, createdAt: 1_000, updatedAt: 1_000, dispatchedAt: Date.now() + 10_000 }));
+  openDb().prepare(`UPDATE tasks SET origin_surface = 'home-session', origin_repo = ?, origin_session_id = NULL WHERE id = ?`).run(b.repo, "t-takeover-b");
+
+  const read = async (h: { sessionId: string }) => (await (await app.request(`/dispatch/inbox?session=${h.sessionId}`, { headers })).json()) as
+    { items: Array<{ taskId: string; title: string; inThisRepo: boolean; repoRoot: string | null; pending?: { dashboardOnly: boolean } }>; needsYou: string[] };
+  const id = `review:${review.id}`;
+  for (const [reader, here] of [[a, true], [b, false]] as const) {
+    const inbox = await read(reader);
+    const item = inbox.items.find((i) => i.taskId === id);
+    assert.equal(item?.title, "Secret from A", "the global inbox lists it for every session");
+    assert.equal(item?.inThisRepo, here);
+    assert.equal(item?.repoRoot, a.repo, "its repository is where it was asked, never the holder's");
+    assert.equal(item?.pending?.dashboardOnly, true);
+    assert.ok(inbox.needsYou.includes(id));
+  }
+});
+
+test("a session names one task at a time: a later task takes the pointer from an earlier one, so runs and questions cannot be shared", async () => {
+  const h = await homeIn("exclusive");
+  const shared = addTask("t-excl-a", h.repo, "home-session", { status: "done", completedAt: 1, updatedAt: 1 });
+  assert.equal(registry.getTask("t-excl-a")?.sessionId, shared);
+  addTask("t-excl-b", h.repo, "home-session", { sessionId: shared });
+  assert.equal(registry.getTask("t-excl-a")?.sessionId, null, "the earlier task no longer holds the session");
+  assert.equal((openDb().prepare(`SELECT session_id FROM tasks WHERE id = 't-excl-a'`).get() as { session_id: string | null }).session_id, null);
+  // So a run found by session id can only be the holder's, however long ago the earlier task ended.
+  assert.equal(registry.listTasks().filter((t) => t.sessionId === shared).map((t) => t.id).join(), "t-excl-b");
+});
+
+test("a request stranded by an ambiguous session is still listed, as dashboard-only, whatever started its holders", async () => {
+  const h = await homeIn("ambiguous");
+  const other = await homeIn("ambiguous-other");
+  const shared = addTask("t-amb-a", h.repo, "home-session");
+  addTask("t-amb-b", h.repo, "home-session");
+  const review = reviews.create(shared, "input", "Stranded", "Which?", [QUESTION]);
+  // The registry cannot produce two active holders, so the ambiguity is simulated on its task list.
+  const both = registry.listTasks().filter((t) => ["t-amb-a", "t-amb-b"].includes(t.id)).map((t) => ({ ...t, sessionId: shared }));
+  const fake = { registry: Object.assign(Object.create(registry), { listTasks: () => both }) };
+  const resolvedFor = (home: { sessionId: string; repo: string }) =>
+    ({ caller: { surface: "home-session" as const, sessionId: home.sessionId, repoRoot: home.repo }, sessionId: home.sessionId, allRepos: false });
+
+  const mine = unattributedItems(fake, resolvedFor(h));
+  const item = mine.find((i) => i.taskId === `review:${review.id}`);
+  assert.equal(item?.state, "waiting");
+  assert.equal(item?.pending?.dashboardOnly, true);
+  assert.equal(item?.inThisRepo, true);
+  const elsewhere = unattributedItems(fake, resolvedFor(other)).find((i) => i.taskId === `review:${review.id}`);
+  assert.equal(elsewhere?.inThisRepo, false, "listed for another repository too, but not as its own");
+
+  // A pair of dashboard tasks is listed too, with the dashboard as its origin.
+  const dashA = addTask("t-amb-dash-a", h.repo, null);
+  addTask("t-amb-dash-b", h.repo, null);
+  const dashReview = reviews.create(dashA, "input", "Dashboard only", "Private?", [QUESTION]);
+  const pair = (ids: string[]) => ({
+    registry: Object.assign(Object.create(registry), {
+      listTasks: () => registry.listTasks().filter((t) => ids.includes(t.id)).map((t) => ({ ...t, sessionId: dashA })),
+    }),
+  });
+  const seen = (ids: string[]) => unattributedItems(pair(ids), resolvedFor(h)).some((i) => i.taskId === `review:${dashReview.id}`);
+  assert.equal(seen(["t-amb-dash-a", "t-amb-dash-b"]), true, "two dashboard tasks: listed, origin dashboard");
+  assert.equal(
+    unattributedItems(pair(["t-amb-dash-a", "t-amb-dash-b"]), resolvedFor(h)).find((i) => i.taskId === `review:${dashReview.id}`)?.origin,
+    "dashboard",
+  );
+  assert.equal(seen(["t-amb-dash-a", "t-amb-b"]), true, "a dashboard task first, a home-dispatched one second: still listed");
 });
 
 test("taskOwningSession refuses to guess when two active tasks claim one session", () => {
   const t = (id: string, status: string) => ({ id, status, sessionId: "s-shared", updatedAt: 1 });
   const deps = (tasks: unknown[]) => ({ registry: { listTasks: () => tasks, taskForSession: () => undefined } }) as never;
-  assert.deepEqual(taskOwningSession(deps([t("a", "running"), t("b", "dispatching")]), "s-shared"), { ambiguous: true });
+  assert.deepEqual(
+    taskOwningSession(deps([t("a", "running"), t("b", "dispatching")]), "s-shared"),
+    { ambiguous: true, tasks: [t("a", "running"), t("b", "dispatching")] },
+  );
   assert.deepEqual(taskOwningSession(deps([t("a", "running"), t("b", "done")]), "s-shared"), { task: t("a", "running") });
   assert.equal(taskOwningSession(deps([]), "s-shared"), undefined);
   const started = (id: string, dispatchedAt: number) => ({ id, status: "running", sessionId: "s-shared", dispatchedAt, createdAt: 1, updatedAt: 1 });
   assert.deepEqual(taskOwningSession(deps([started("a", 100)]), "s-shared", 200), { task: started("a", 100) }, "asked after it started");
-  assert.deepEqual(taskOwningSession(deps([started("a", 300)]), "s-shared", 200), { unestablished: true }, "asked before it started");
+  assert.deepEqual(taskOwningSession(deps([started("a", 300)]), "s-shared", 200), { unestablished: true, task: started("a", 300) }, "asked before it started");
 });
 
 test("a receipt that cannot be written settles nothing, so the retry still works and then has its receipt", async () => {
@@ -307,22 +409,53 @@ test("an item only the dashboard can answer is refused with that text, and a rep
 
 // ---- who may answer ---------------------------------------------------------------------
 
-test("who may answer: another repository, an unregistered session and a worker get 403", async () => {
+test("who may answer: any registered home session, from any repository; an unregistered session and a worker get 403", async () => {
   const h = await homeIn("who-a");
   const other = await homeIn("who-b");
   const worker = addTask("t-who", h.repo, "home-session");
   const review = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
   const body = { action: "answer", taskId: "t-who", reviewId: review.id, option: "Keep" };
-  const foreign = await answer(other, body);
-  assert.equal(foreign.status, 403);
-  assert.match(await errorOf(foreign), /different repository/);
   assert.equal((await answer({ sessionId: "never-registered", dir: h.dir }, body)).status, 403);
   registry.registerSdkSession({ id: "sdk:worker-x", agent: "claude", name: "w", cwd: h.dir, agentSessionId: "harness-x" });
   assert.equal((await answer({ sessionId: "sdk:worker-x", dir: h.dir }, body)).status, 403);
+  assert.equal(row(review.id).status, "pending", "the refused callers settled nothing");
+  const foreign = await answer(other, body);
+  assert.equal(foreign.status, 200, "a session in another repository answers it for the local operator");
+  assert.equal(row(review.id).resolvedBy, `home:${other.sessionId}`);
   const dashboard = addTask("t-who-dash", h.repo, null);
   const dashReview = reviews.create(dashboard, "input", "Q", "Keep?", [QUESTION]);
-  assert.equal((await answer(h, { ...body, taskId: "t-who-dash", reviewId: dashReview.id })).status, 403, "a dashboard task is not answerable from a home session");
-  assert.equal(row(review.id).status, "pending");
+  assert.equal((await answer(other, { ...body, taskId: "t-who-dash", reviewId: dashReview.id })).status, 200, "a dashboard task's question too");
+});
+
+test("answering across repositories keeps every refusal: stale revision, dashboard-only and the wrong task", async () => {
+  const h = await homeIn("cross-a");
+  const other = await homeIn("cross-b");
+
+  // approve_review from the other repository: a stale hash is 409, the current one approves.
+  const diffWorker = addTask("t-cross-diff", h.repo, null);
+  const diff = reviews.create(diffWorker, "diff", "Diff", "--- a\n+++ b\n+hello", null);
+  const stale = await answer(other, { action: "approve_review", taskId: "t-cross-diff", reviewId: diff.id, revisionHash: "0".repeat(64) });
+  assert.equal(stale.status, 409);
+  assert.equal(await errorOf(stale), "the review changed; show the new revision before approving");
+  const ok = await answer(other, { action: "approve_review", taskId: "t-cross-diff", reviewId: diff.id, revisionHash: revisionHashFor(diff)! });
+  assert.equal(ok.status, 200);
+  assert.equal(row(diff.id).resolvedBy, `home-approval:${other.sessionId}`);
+
+  // A managed plan: approve at the current revision, or request changes, from another repository.
+  const planWorker = addTask("t-cross-plan", h.repo, "home-session");
+  const plan = managedPlan(planWorker, "t-cross-plan");
+  assert.equal((await answer(other, { action: "approve_plan", taskId: "t-cross-plan", reviewId: plan.review.id, revisionHash: "c".repeat(64) })).status, 409);
+  const changes = await answer(other, { action: "request_changes", taskId: "t-cross-plan", reviewId: plan.review.id, text: "split it" });
+  assert.equal(changes.status, 200);
+  assert.equal((await receiptOf(changes)).sent, "split it");
+
+  // An item only the dashboard can answer is still refused, and so is the wrong task.
+  const formWorker = addTask("t-cross-form", h.repo, null);
+  const form = reviews.create(formWorker, "plan-decisions", "Decide", "Body", [BUNDLE, { ...BUNDLE, id: "two" }]);
+  const dashOnly = await answer(other, { action: "answer", taskId: "t-cross-form", reviewId: form.id, option: "x" });
+  assert.equal(dashOnly.status, 400);
+  assert.equal(await errorOf(dashOnly), "answer this in the dashboard");
+  assert.equal((await answer(other, { action: "answer", taskId: "some-other-task", reviewId: form.id, option: "x" })).status, 409);
 });
 
 test("the command line answers only the tasks it started, as mctl, and never approves or chats", async () => {
@@ -376,7 +509,7 @@ test("mctl retries return the receipt only for the same answer; a different comm
   assert.equal((openDb().prepare(`SELECT count(*) AS n FROM home_dispatch_receipts WHERE review_id = ?`).get(review.id) as { n: number }).n, 1);
 });
 
-test("a visible resident's request is answered by a home session; one it cannot see is 403", async () => {
+test("a resident's request is answered by a home session of any repository", async () => {
   const h = await homeIn("res-a");
   const other = await homeIn("res-b");
   const worker = addTask("t-res", h.repo, null, { kind: "resident", repoRoot: h.repo });
@@ -387,9 +520,9 @@ test("a visible resident's request is answered by a home session; one it cannot 
   } as never);
   const review = reviews.create(worker, "input", "Rotate?", "Rotate keys?", [QUESTION]);
   const body = { action: "answer", taskId: "t-res", reviewId: review.id, option: "Keep" };
-  assert.equal((await answer(other, body)).status, 403);
-  assert.equal((await answer(h, body)).status, 200);
-  assert.equal(row(review.id).resolvedBy, `home:${h.sessionId}`);
+  assert.equal((await answer(other, body)).status, 200, "a session in another repository answers it");
+  assert.equal(row(review.id).resolvedBy, `home:${other.sessionId}`);
+  assert.equal((await answer(h, body)).status, 409, "already settled by another session");
 });
 
 // ---- approvals --------------------------------------------------------------------------
@@ -525,7 +658,8 @@ test("a late answer from each home actor is queued as a continuation turn, once"
     assert.ok(turn, `${label}: the continuation turn is created for this actor`);
     assert.equal(turn.state, "queued");
     assert.equal(turn.noteKey, `note-${task}`);
-    assert.equal(turn.text, "The person answered.");
+    // Every review message carries its marker line, then the words the agent receives.
+    assert.equal(turn.text, `[mission-control:answer review=${reviewId}]\n\nThe person answered.`);
     const stored = openDb().prepare(`SELECT state FROM pending_turns WHERE id = ?`).get(turn.id) as { state: string } | undefined;
     assert.equal(stored?.state, "queued", `${label}: it is in the durable outbox`);
     assert.equal(createReviewContinuationPendingTurn({ reviewId, noteKey: `note-${task}`, text: "again", now: 2_000 }), null, `${label}: queued once`);
@@ -578,4 +712,74 @@ test("the dashboard's own resolve route still settles as the human, unchanged", 
   assert.equal(isApprovingActor("human"), true);
   assert.equal(isApprovingActor("standing-approval"), true);
   assert.equal(isApprovingActor("home-approval:abc"), true);
+});
+
+test("flag off: answering an item from another repository is the disabled 404 and settles nothing", async () => {
+  const h = await homeIn("flagoff-a");
+  const other = await homeIn("flagoff-b");
+  const worker = addTask("t-flagoff", h.repo, null);
+  const review = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
+  flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: false });
+  const res = await answer(other, { action: "answer", taskId: "t-flagoff", reviewId: review.id, option: "Keep" });
+  assert.equal(res.status, 404);
+  assert.equal(((await res.json()) as { feature: string }).feature, "headless-mode");
+  assert.equal(row(review.id).status, "pending");
+  const inbox = await app.request("/dispatch/inbox?session=" + other.sessionId, { headers });
+  assert.equal(inbox.status, 404);
+});
+
+test("chat_first is refused where the follow-up message could not be sent, and settles nothing", async () => {
+  const h = await homeIn("chatfirst-a");
+  const other = await homeIn("chatfirst-b");
+  const worker = addTask("t-chatfirst", h.repo, "home-session");
+  const review = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
+  const refused = await answer(other, { action: "chat_first", taskId: "t-chatfirst", reviewId: review.id });
+  assert.equal(refused.status, 403);
+  assert.match(await errorOf(refused), /chat first would leave the worker waiting/);
+  assert.equal(row(review.id).status, "pending");
+  // A plain answer from the same session is still accepted: only the chat promise needs the send rule.
+  assert.equal((await answer(other, { action: "answer", taskId: "t-chatfirst", reviewId: review.id, option: "Keep" })).status, 200);
+  // A task the caller started keeps chat_first, wherever it is registered now.
+  const mine = addTask("t-chatfirst-own", h.repo, "home-session");
+  openDb().prepare(`UPDATE tasks SET origin_session_id = ? WHERE id = ?`).run(other.sessionId, "t-chatfirst-own");
+  const ownReview = reviews.create(mine, "input", "Q", "Keep?", [QUESTION]);
+  assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst-own", reviewId: ownReview.id })).status, 200);
+});
+
+test("a question from a session with no task is listed, dashboard-only, with the asking session's repository", async () => {
+  const h = await homeIn("taskless-a");
+  const other = await homeIn("taskless-b");
+  const session = liveSession("w-taskless", h.repo);
+  const waitingOf = async () => {
+    const body = await (await app.request(`/dispatch/inbox?session=${h.sessionId}`, { headers })).json() as
+      { counts: { waiting: number }; global: { waiting: number } };
+    return { counts: body.counts.waiting, global: body.global.waiting };
+  };
+  const before = await waitingOf();
+  const review = reviews.create(session, "input", "Loose question", "Which?", [QUESTION]);
+  const after = await waitingOf();
+  assert.equal(after.counts, before.counts + 1, "a question no task owns is one waiting item in the counts");
+  assert.equal(after.global, before.global + 1, "and in the global block, which reads the same counts");
+  const id = `review:${review.id}`;
+  for (const [reader, here] of [[h, true], [other, false]] as const) {
+    const inbox = await (await app.request(`/dispatch/inbox?session=${reader.sessionId}`, { headers })).json() as
+      { items: Array<{ taskId: string; origin: string; inThisRepo: boolean; repoName: string | null; pending?: { dashboardOnly: boolean } }>; needsYou: string[] };
+    const item = inbox.items.find((i) => i.taskId === id);
+    assert.equal(item?.origin, "dashboard");
+    assert.equal(item?.inThisRepo, here);
+    assert.equal(item?.repoName, "taskless-a");
+    assert.equal(item?.pending?.dashboardOnly, true);
+    assert.ok(inbox.needsYou.includes(id));
+  }
+  assert.equal((await answer(other, { action: "answer", taskId: id, reviewId: review.id, option: "Keep" })).status, 404, "nothing to answer it for");
+});
+
+test("canMessage is true only where the send route would accept a message", async () => {
+  const h = await homeIn("canmsg-a");
+  const other = await homeIn("canmsg-b");
+  addTask("t-canmsg", h.repo, "home-session");
+  const read = async (who: { sessionId: string }) => (await (await app.request(`/dispatch/inbox?session=${who.sessionId}`, { headers })).json()) as
+    { items: Array<{ taskId: string; canMessage: boolean }> };
+  assert.equal((await read(h)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, true);
+  assert.equal((await read(other)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, false, "another repository's task offers no message box");
 });

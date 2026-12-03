@@ -28,7 +28,6 @@ async function capture(target: Locator, name: string, page: Page): Promise<void>
   mkdirSync(EVIDENCE, { recursive: true });
   await page.mouse.move(0, 0);
   await target.screenshot({ path: join(EVIDENCE, `${name}.png`) });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/request-input-reworded-retry/${name}.png`);
 }
 
@@ -134,18 +133,28 @@ test("a reworded retry replaces the timed-out card, while a different later ques
 
   await expect(pulse).toHaveText("2");
   const inbox = await openInbox(dashboard);
-  await expect(inbox.getByText(RETRY).first()).toBeVisible();
-  await expect(inbox.getByText(OTHER).first()).toBeVisible();
+  // Two questions are listed: the retry and the different one. The original is gone.
+  const questions = inbox.getByRole("listbox", { name: "Inbox items" })
+    .getByRole("group", { name: "Questions from agents" })
+    .getByRole("option");
+  await expect(questions).toHaveCount(2);
+  const retryRow = questions.filter({ hasText: RETRY });
+  await expect(retryRow).toHaveCount(1);
+  await expect(questions.filter({ hasText: OTHER })).toHaveCount(1);
   await expect(inbox.getByText(FIRST)).toHaveCount(0);
   // One card offers the choices now: the retry's, not a second copy from the original.
-  await expect(inbox.getByRole("radio", { name: "Approve parallel rollout and merges" })).toHaveCount(1);
+  await retryRow.click();
+  const pane = inbox.getByRole("region", { name: "Selected item" });
+  await expect(pane.getByText(RETRY).first()).toBeVisible();
+  await expect(pane.getByRole("radio", { name: "Approve parallel rollout and merges" })).toHaveCount(1);
   await capture(inbox, "inbox-retry-replaced-other-kept-r7", dashboard);
 
-  const retryCard = inbox.locator("section", { has: dashboard.getByRole("radio", { name: /Approve parallel rollout/ }) }).last();
-  await retryCard.getByRole("radio", { name: /Approve parallel rollout/ }).check();
-  await retryCard.getByRole("button", { name: /^Submit/ }).click();
+  await pane.getByRole("radio", { name: /Approve parallel rollout/ }).check();
+  await pane.getByRole("button", { name: /^Submit/ }).click();
   await expect(pulse).toHaveText("1");
-  await expect(inbox.getByText(OTHER).first()).toBeVisible();
+  await expect(questions).toHaveCount(1);
+  await expect(questions.filter({ hasText: OTHER })).toHaveAttribute("aria-selected", "true");
+  await expect(pane.getByText(OTHER).first()).toBeVisible();
   await expect(inbox.getByText(RETRY)).toHaveCount(0);
   // Answering the retry settled the decision once; the unrelated question is still owed.
   await capture(inbox, "inbox-one-card-r7", dashboard);

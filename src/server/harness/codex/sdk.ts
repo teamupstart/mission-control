@@ -1,3 +1,7 @@
+import { ResumeDeferred } from "../restore-deferred.ts";
+import { configuredDeveloperInstructions, requireCodexInputTools } from "./input-config.ts";
+import { injectionFingerprint } from "../../injections.ts";
+import { appendBeforeRequestLine } from "@shared/voice-direct-answers.ts";
 import { codexResidentCompactionLimit } from "./compaction.ts";
 import { CompactionCompletion } from "../compaction.ts";
 import type { ThreadCompactStartParams, ThreadCompactStartResponse } from "./app-server/protocol.ts";
@@ -11,7 +15,7 @@ import type {
 } from "@shared/types.ts";
 import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import { DECISION_CONTEXT_RULE } from "@shared/decision-asks.ts";
+import { operatorInputGuidance } from "../../ask-channel-prompt.ts";
 import type { StandingInstructionsMechanism } from "@shared/standing-instructions.ts";
 import { CodexSubagents } from "./subagents.ts";
 import { SubagentEmitter } from "../../sdk/subagent-emitter.ts";
@@ -19,6 +23,7 @@ import { EventStream } from "../../sdk/event-stream.ts";
 import type {
   SdkEvent,
   SdkLaunchOptions,
+  LaunchedSdkSession,
   SdkSessionHandle,
   SdkSpec,
   SdkTurn,
@@ -120,19 +125,7 @@ const FINAL_ANSWER_COMPLETION_GRACE_MS = 250;
  * instruction as an override, not an append, so launch reads and preserves the effective
  * configured value before adding this text below.
  */
-const MISSION_CONTROL_REVIEW_INSTRUCTION =
-  "Whenever you need a decision, a clarification or a choice from the operator, call the " +
-  "Mission Control request_input MCP tool. Pass discrete choices through the tool's options " +
-  "field. Its result either carries the operator's answer, or says the question is filed and the " +
-  "answer will arrive later as a message; then keep working on what does not depend on it, and if " +
-  "nothing else remains, say what is waiting on the answer and end your turn. Never end a turn by asking for a numbered " +
-  "or prose reply when the MCP tool is available. " +
-  DECISION_CONTEXT_RULE +
-  " If you are waiting on someone or " +
-  "something other than the operator, call the Mission Control report_blocker MCP tool " +
-  "instead; for a decision the operator can make, call request_input. Ask your question " +
-  "where its owner will see it first (for example Commonroom), then report the blocker " +
-  "with a link to that question, and end your turn.";
+const MISSION_CONTROL_REVIEW_INSTRUCTION = operatorInputGuidance();
 
 /**
  * What a `permissionMode` MEANS to the app-server, and the exact inverse of what
@@ -368,6 +361,7 @@ interface LaunchConfig {
  * learns arrives on `events`.
  */
 class CodexSdkSession implements SdkSessionHandle {
+  acceptedPromptFingerprint: string | null = null;
   /**
    * How this launch actually carried the operator's standing instructions, when it is not
    * what was asked for. Set once, during launch, before the handle is returned.
@@ -453,6 +447,8 @@ class CodexSdkSession implements SdkSessionHandle {
     return this.config.residentCompactionTokenLimit;
   }
 
+  get runtimeClosed(): Promise<void> | undefined { return this.client.runtimeClosed; }
+
   get recoveryProcessId(): number | null {
     return this.client.pid;
   }
@@ -474,12 +470,13 @@ class CodexSdkSession implements SdkSessionHandle {
     const input = turnInput(turn);
     const active = this.activeTurnId;
     if (active) {
-      const params: TurnSteerParams = { threadId, input, expectedTurnId: active };
+      const params: TurnSteerParams = { threadId, input, expectedTurnId: active,
+        ...(turn.clientMessageId && { clientUserMessageId: turn.clientMessageId }) };
       await this.client.request<TurnSteerResponse>("turn/steer", params);
       this.foldSubagents(finished);
       return "steered";
     }
-    await this.startTurn(threadId, input);
+    await this.startTurn(threadId, input, turn.clientMessageId);
     this.foldSubagents(finished);
     return "started";
   }
@@ -509,7 +506,7 @@ class CodexSdkSession implements SdkSessionHandle {
     const threadId = this.requireThread();
     if (this.activeTurnId) return null;
     const finished = this.subagents.finishedRuns();
-    await this.startTurn(threadId, turnInput(turn));
+    await this.startTurn(threadId, turnInput(turn), turn.clientMessageId);
     this.foldSubagents(finished);
     return "started";
   }
@@ -530,10 +527,11 @@ class CodexSdkSession implements SdkSessionHandle {
    * one this file invented. See `setPermissionMode` for what that costs and why it is the
    * right trade.
    */
-  private async startTurn(threadId: string, input: UserInput[]): Promise<void> {
+  private async startTurn(threadId: string, input: UserInput[], clientUserMessageId?: string): Promise<void> {
     const posture = codexPosture(this.config.permissionMode);
     const effort = codexEffort(this.config.effort);
     const params: TurnStartParams = {
+      ...(clientUserMessageId && { clientUserMessageId }),
       threadId,
       input,
       ...(this.config.model ? { model: this.config.model } : {}),
@@ -840,9 +838,10 @@ class CodexSdkSession implements SdkSessionHandle {
     if (active) {
       const params: TurnSteerParams = { threadId, input, expectedTurnId: active };
       await this.client.request<TurnSteerResponse>("turn/steer", params);
-      return;
+    } else {
+      await this.startTurn(threadId, input);
     }
-    await this.startTurn(threadId, input);
+    this.acceptedPromptFingerprint = injectionFingerprint(prompt);
   }
 
   /**
@@ -1517,16 +1516,6 @@ interface ConfigReadResult {
   };
 }
 
-/** Parse at the app-server boundary: undefined means unsafe to override, null means absent. */
-function configuredDeveloperInstructions(result: unknown): string | null | undefined {
-  if (typeof result !== "object" || result === null || !("config" in result)) return undefined;
-  const config = (result as { config?: unknown }).config;
-  if (typeof config !== "object" || config === null) return undefined;
-  const value = (config as { developer_instructions?: unknown }).developer_instructions;
-  if (value !== undefined && value !== null && typeof value !== "string") return undefined;
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
-
 /**
  * Codex's `SdkSpec`: start (or resume) an embedded session.
  *
@@ -1543,8 +1532,9 @@ const CODEX_ANSWERS_REQUESTS = true;
 
 export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec {
   return {
+    clientMessageIds: true,
     answersRequests: CODEX_ANSWERS_REQUESTS,
-    async launch(opts: SdkLaunchOptions): Promise<SdkSessionHandle> {
+    async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // Launch-scoped `-c` config, in the SAME grammar a dispatched terminal Codex takes,
       // from the same descriptor: all three MCP keys or none is `mission-mcp.ts`'s rule and
       // it is not restated here. Hooks are deliberately absent - the event stream is a
@@ -1600,9 +1590,12 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
         opts.cwd,
         opts.stateHome,
         {
+          ...(opts.childOwner ? {childOwner: opts.childOwner} : {}),
+          ...(opts.namedEnvironment ? { namedEnvironment: opts.namedEnvironment } : {}),
           ...(overlay ? { codexHome: overlay } : {}),
           ...(opts.residentStateDir ? { residentStateDir: opts.residentStateDir } : {}),
           traceContext: opts.traceContext ?? null,
+          workUnitId: opts.workUnitId ?? null,
         },
       );
       const config: LaunchConfig = {
@@ -1692,11 +1685,21 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
             if (detail === undefined) console.warn(`[sdk] codex ${why}; ${outcome}`);
             else console.warn(`[sdk] codex ${why}; ${outcome}:`, detail);
           };
+          let read: ConfigReadResult | undefined;
           try {
-            const read = await client.request<ConfigReadResult>("config/read", {
+            read = await client.request<ConfigReadResult>("config/read", {
               cwd: opts.cwd,
               includeLayers: false,
             });
+          } catch (err) {
+            if (opts.mcp) {
+              const Failure = opts.resume ? ResumeDeferred : Error;
+              throw new Failure("Could not check Codex's effective operator input tools.", { cause: err });
+            }
+            unusable("config/read failed", err instanceof Error ? err.message : String(err));
+          }
+          if (opts.mcp) requireCodexInputTools(read, opts.mcp.serverName);
+          if (read) {
             const configured = configuredDeveloperInstructions(read);
             if (configured === undefined) {
               unusable("config/read returned invalid developer_instructions");
@@ -1706,8 +1709,6 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
                   .filter((part): part is string => !!part)
                   .join("\n\n") || null;
             }
-          } catch (err) {
-            unusable("config/read failed", err instanceof Error ? err.message : String(err));
           }
         }
         // Reported on the handle so the launch snapshot records the channel that actually
@@ -1783,9 +1784,7 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
         // Pipeline Engineer's `$engineer ...`) that has to stay its first token. On a resume with
         // nothing else to send it is turn one by itself, for the same reason the standing block is.
         const turnOne = standingFellBackToPrompt ? opts.standingInstructionsPrompt : opts.prompt;
-        const seeded = [turnOne, routingFellBackToPrompt ? MISSION_CONTROL_REVIEW_INSTRUCTION : null]
-          .filter((part): part is string => !!part)
-          .join("\n\n");
+        const seeded = routingFellBackToPrompt ? appendBeforeRequestLine(turnOne ?? "", MISSION_CONTROL_REVIEW_INSTRUCTION) : turnOne;
         if (seeded) await session.seed(seeded);
         if (unexpectedServer) {
           throw new Error(`this resident's Codex session started the MCP server ${unexpectedServer}, which is not in its snapshot`);

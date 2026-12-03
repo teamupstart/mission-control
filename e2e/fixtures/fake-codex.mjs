@@ -1,4 +1,11 @@
 #!/usr/bin/env node
+if (process.env.CODEX_HOME?.endsWith("/credentials") && process.env.CODEX_HOME.includes("/mission-repository-workload-")) {
+  const { runFakeRepositoryReview } = await import("./fake-repository-review.mjs");
+  await runFakeRepositoryReview("codex", process.argv.slice(2));
+  await new Promise(resolve => process.stdout.write("", resolve));
+  process.exit(0);
+}
+
 /**
  * A stand-in for the `codex` binary, speaking enough of `codex app-server` for the daemon's
  * Codex SDK driver to bind a thread, run turns, and go idle.
@@ -34,11 +41,12 @@
  * Every notification is matched on `params.threadId` (`isCurrentThread`), so all of them
  * carry it.
  */
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { fixtureSplitAnswer } from "./voice-split-answer.ts";
 
 /** Stable per fake process, so one spec can hold two independent Codex sessions at once. */
 const DEFAULT_THREAD_ID = `01999999-0000-7000-8000-${String(process.pid).padStart(12, "0").slice(-12)}`;
@@ -145,7 +153,16 @@ if (recordDir) {
   mkdirSync(join(recordDir, "codex"), { recursive: true });
   writeFileSync(
     join(recordDir, "codex", `invocation-${Date.now()}-${process.pid}.json`),
-    JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), residentStateDir: process.env.RESIDENT_STATE_DIR ?? null }, null, 2),
+    JSON.stringify({
+      argv: process.argv.slice(2),
+      cwd: process.cwd(),
+      residentStateDir: process.env.RESIDENT_STATE_DIR ?? null,
+      // The variable a real `codex app-server` turns into the header of an MCP server whose
+      // config maps one to it (`env_http_headers`).
+      listedEnvironmentMatches: process.env.E2E_LISTED_TOKEN === "synthetic-profile-credential",
+      unlistedEnvironmentAbsent: process.env.E2E_UNLISTED_TOKEN === undefined,
+      workUnitId: process.env.WORK_UNIT_ID ?? null,
+    }, null, 2),
   );
 }
 
@@ -257,7 +274,32 @@ function rasterMimeType(bytes) {
   return null;
 }
 
+/**
+ * The voice-routing job (voice Phase 4): every question answered, deterministically. A split
+ * question is "split" when the speech turns to the second name with a comma ("…, and Alice,
+ * review the PR"), else "mention"; any other question is "not sure".
+ */
+function voiceRoutingAnswer(prompt) {
+  const answers = {};
+  const speech = new Map();
+  for (const [, names, text] of prompt.matchAll(/^Speech for (q\d+(?:, q\d+)*): (".*")$/gm)) {
+    for (const id of names.split(", ")) speech.set(id, JSON.parse(text));
+  }
+  for (const block of prompt.split(/\n(?=Question q\d+ \()/)) {
+    const head = /^Question (q\d+) \((who|split|option)\):/m.exec(block);
+    if (!head) continue;
+    const text = speech.get(head[1]) ?? "";
+    const choice = head[2] === "split" ? fixtureSplitAnswer(block, text, prompt, head[1]) : "not sure";
+    answers[head[1]] = { choice, confidence: choice === "not sure" ? 0 : 0.99 };
+  }
+  return JSON.stringify({ answers });
+}
+
 function codexWorkflowAnswer(prompt) {
+  if (prompt.includes("You settle doubts in voice commands")) return voiceRoutingAnswer(prompt);
+  if (process.env.MC_E2E_BACKGROUND_EFFORT === "1" && prompt.startsWith("You name coding tasks")) {
+    return JSON.stringify({ title: "Verify background reasoning" });
+  }
   if (prompt.includes("E2E_FAIL_VERDICT")) {
     return JSON.stringify({
       verdict: "fail",
@@ -565,6 +607,9 @@ function runTurn(turnId, input, effort, model) {
   // before its first item. `effort` is what THIS turn was started with, so a level chosen
   // while the previous turn was running first appears here.
   if (RECORDED_EFFORT) appendTurnContext(effort ?? RECORDED_EFFORT, model);
+  if (prompt.includes("spoken adapter probe") || prompt.startsWith("Wait for the probe steer")) {
+    appendRolloutEvent({ type: "task_started", turn_id: turnId });
+  }
   appendRollout("user_message", prompt);
   notify("turn/started", { threadId: THREAD_ID, turn: turnOf(turnId, "inProgress") });
   notify("thread/status/changed", {
@@ -616,6 +661,43 @@ function runTurn(turnId, input, effort, model) {
     // `finishTurn` is idempotent.
     notify("thread/status/changed", { threadId: THREAD_ID, status: { type: "idle" } });
   };
+  const probeReply = (words, waitForInput) => {
+    void (async () => {
+      const { probeFinal, stdioBridge, codexDescriptor } = await import("./spoken-reply-probe.mjs");
+      const text = await probeFinal(words, stdioBridge(codexDescriptor()), waitForInput);
+      appendRolloutEvent({ type: "agent_message", message: text });
+      appendRolloutEvent({ type: "task_complete", turn_id: turnId, last_agent_message: text });
+      finish([]);
+    })().catch(error => { appendRollout("agent_message", "Probe failed: " + error.message); finish([]); });
+  };
+  if (prompt.startsWith("Hold the spoken adapter probe")) {
+    const input = Promise.withResolvers();
+    const buffered = prompt.includes("with the next steer buffered");
+    openTurn = { prompts: [], probeReply: buffered ? undefined : () => input.resolve() };
+    probeReply(prompt, async instruction => {
+      writeFileSync(join(recordDir, "codex", "before-late-steer.txt"), instruction);
+      if (buffered) {
+        // The app-server records and acknowledges turn/steer normally. This inference
+        // finishes using only its original input once the test observes that delivery.
+        while (!existsSync(join(recordDir, "codex", "release-first-final"))) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        return false;
+      }
+      await input.promise;
+      return true;
+    });
+    return;
+  }
+  if (prompt.startsWith("Wait for the probe steer")) {
+    openTurn = { prompts: [], probeReply };
+    return;
+  }
+  if (prompt.includes("spoken adapter probe")) {
+    probeReply(prompt);
+    return;
+  }
+
 
   if (prompt.includes("E2E_CODEX_BACKGROUND_AGENTS")) {
     const children = ["e2e-scout", "e2e-reviewer"];
@@ -831,6 +913,7 @@ const ASK_QUESTIONS = [
   },
 ];
 let configuredResidentMcp = null;
+let appClientName;
 /** Server requests this app-server sent and is waiting on, by request id: what to do on the answer. */
 const asked = new Map();
 
@@ -853,6 +936,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
   switch (method) {
     case "initialize":
+      appClientName = params?.clientInfo?.name;
       respond(id, { userAgent: "fake-codex/e2e" });
       return;
     case "model/list": {
@@ -875,8 +959,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       // `developer_instructions: null` - so the launch's developer-instruction channel is
       // usable. An empty `{}` reads as an UNUSABLE channel, which would push every launch's
       // decision routing into turn one and change prompts the fake matches exactly.
-      if (!params?.includeLayers) {
-        respond(id, { config: { developer_instructions: null }, origins: {} });
+      if (!params?.includeLayers || appClientName === "mission_control_dispatch") {
+        respond(id, { config: { developer_instructions: null, mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, origins: {}, layers: params?.includeLayers ? [] : null });
         return;
       }
       const file = join(process.env.CODEX_HOME || join(process.env.HOME, ".codex"), "config.toml");
@@ -1008,6 +1092,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         // Record acceptance while the original turn is still running, as the live
         // rollout does. A steering spec must not have to wait for the final answer.
         appendRollout("user_message", prompt);
+        openTurn.probeReply?.(prompt);
       }
       respond(id, {});
       return;

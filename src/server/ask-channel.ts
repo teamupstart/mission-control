@@ -1,6 +1,6 @@
 import type { AgentType } from "@shared/types.ts";
 import { mcpServerPath } from "./config.ts";
-import { askChannelRedirect, ASK_USER_QUESTION_TOOL } from "./ask-channel-prompt.ts";
+import { askChannelRedirect, ASK_USER_QUESTION_TOOL, OPERATOR_INPUT_TOOLS } from "./ask-channel-prompt.ts";
 import {
   claudeMissionMcpArgs,
   MISSION_MCP_SERVER_NAME,
@@ -18,9 +18,9 @@ import {
 // `actions.ts` that arrow through it and re-verify each label against a fresh capture. This
 // module removes the need for any of that on sessions WE launch: the built-in is disallowed
 // and the agent is pointed at `request_input`, our own MCP tool, which delivers the question
-// to the dashboard as structured arguments. It waits for the human's answer inside the call, or,
-// with the `async-input` preview flag, files the question and returns at once so the answer
-// arrives later as a message (`shared/async-input.ts`).
+// to the dashboard as structured arguments. It files the question and returns at once so the
+// answer arrives later as a message (`shared/async-input.ts`), or, for a child that cannot take a
+// receipt, waits for the human's answer inside the call.
 //
 // ---- what the experiment established (docs/plans/ask-channel/plan.md) ----
 //
@@ -160,6 +160,7 @@ export async function askChannelContribution(
   cwd?: string,
   stateHome?: string,
 ): Promise<AskChannelContribution> {
+  // oxlint-disable-next-line repository/agent-comparison -- The Claude integration is the sole source of Ask Channel requests.
   if (agent !== "claude") return { ...ASK_CHANNEL_OFF };
 
   try {
@@ -168,9 +169,8 @@ export async function askChannelContribution(
       return askChannelUnavailable(`its MCP server bundle was not found at ${mcpServerPath()}`);
     }
 
-    // Deduplicated and ask-first, so the common case is byte-identical to what a dispatch
-    // without a requirement passes.
-    const allowed = [...new Set([ASK_TOOL, ...(require?.tools ?? []).map(missionMcpToolName)])];
+    // Auto-approve both input tools along with any task-specific requirements.
+    const allowed = [...new Set([...OPERATOR_INPUT_TOOLS, ...(require?.tools ?? [])])].map(missionMcpToolName);
 
     return {
       args: [
@@ -194,7 +194,7 @@ export async function askChannelContribution(
 /**
  * Render ONE `--append-system-prompt` flag from every contributor to it, or no flag at all.
  *
- * The only place that flag is ever spelled. Contributors are joined into a single value in
+ * Claude contributors are joined into a single value in
  * the order given, because the CLI would keep only the last of several flags and say
  * nothing about the ones it dropped - and on Claude the appended text never appears in the
  * transcript either, so a dropped standing instruction is indistinguishable from one that

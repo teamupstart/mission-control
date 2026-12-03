@@ -12,8 +12,9 @@ import {
   type HomeSessionRegistration,
   type HomeSessionRegistrationAnswer,
 } from "@shared/home-dispatch.ts";
+import { dispatchBannerPlain } from "@shared/home-dispatch-banner.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
-import { registrationCounts } from "./inbox.ts";
+import { registrationCounts, registrationGlobal } from "./inbox.ts";
 import { launcherPromptSetting, shouldOfferLauncher } from "./launcher.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
@@ -97,7 +98,7 @@ export function workerRefusal(
   const { registry } = deps;
   const known =
     registry.getSession(sessionId) ??
-    registry.snapshot().sessions.find((s) => s.agentSessionId === sessionId);
+    registry.sessionList().find((s) => s.agentSessionId === sessionId);
   const tasks = registry.listTasks();
   if (known) {
     if (known.runtime === "sdk") return workerDeny("this session is a Mission Control worker");
@@ -316,15 +317,29 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
   const written = upsertHomeSession(deps, body, repoRoot, Date.now());
   if ("refusal" in written) return c.json({ error: written.refusal.reason }, written.refusal.status);
   const { created, offered } = written;
+  const counts = sessionCounts(deps, repoRoot, body.sessionId);
+  const global = registrationGlobal(deps, repoRoot, body.sessionId);
   const answer: HomeSessionRegistrationAnswer = {
     sessionId: body.sessionId,
     repoRoot,
     created,
     offerLauncher: offered,
-    counts: sessionCounts(deps, repoRoot, body.sessionId),
+    counts,
+    global,
     daemonVersion: SERVICE_VERSION,
     minModApi: HOME_DISPATCH_MIN_MOD_API,
     dashboardUrl: `http://${HOST}:${PORT}/`,
+    // The one banner builder (7.21), run here so the daemon is the source of the text.
+    ...(body.source === "startup"
+      ? {
+          banner: dispatchBannerPlain({
+            harness: body.harness,
+            global,
+            menuOffered: offered,
+            versionMismatch: body.clientVersion !== SERVICE_VERSION,
+          }),
+        }
+      : {}),
   };
   return c.json(answer);
 };

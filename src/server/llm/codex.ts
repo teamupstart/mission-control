@@ -3,17 +3,19 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { locateExecutable } from "../executables/locator.ts";
-import { killLiveCodexSdkRuns, runCodexSdkOneShot, type CodexSdkDeps } from "./codex-sdk.ts";
+import { killLiveCodexSdkRuns, runCodexSdkOneShot, withSystemPrompt, type CodexSdkDeps } from "./codex-sdk.ts";
 import { DEFAULT_CODEX_TRANSPORT, type CodexTransport } from "@shared/llm.ts";
 import { codexTokenSplit } from "../harness/codex/usage.ts";
 import { estimateStandardApiUsage } from "../harness/codex/pricing.ts";
 import { grantRefusal } from "@shared/llm.ts";
 import { reportLlmSpend, spendReportIsRecordable } from "./spend.ts";
 import { validateLlmImages } from "./images.ts";
+import { finishReviewConversation } from "./review-conversation.ts";
 import { ProviderFailure } from "./provider-failure.ts";
+import { setAwakeTimeout } from "../host-suspend.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import type { LlmRunOptions, LlmRunner } from "@shared/llm.ts";
-import type { LlmSpendReport, LlmSpendRole } from "@shared/llm-spend.ts";
+import { reviewCorrectionSpendId, type LlmSpendReport } from "@shared/llm-spend.ts";
 import {
   agentSubprocessEnv,
   cleanupAgentSubprocessEnv,
@@ -250,7 +252,7 @@ function materializeSchema(schema: Record<string, unknown> | undefined): Materia
 }
 
 /**
- * Turn one finished run into a spend report, or null when there is nothing to report.
+ * Report the usage of one finished, attributed turn.
  *
  * Tokens only, never a dollar figure: Codex reports no cost, so `reportedCostUsd` is null
  * and the daemon values these rows itself against the versioned price snapshot in
@@ -263,58 +265,42 @@ function materializeSchema(schema: Record<string, unknown> | undefined): Materia
  * calls, so there is no default to be wrong about - but it is also why a run that omits
  * `opts.model` reports an empty id and prices as unknown rather than guessing.
  */
-function codexSpendReport(
-  role: LlmSpendRole,
-  modelId: string,
-  stdout: ReturnType<typeof readCodexEvents>,
-  ts: number,
-): LlmSpendReport | null {
-  if (!stdout.usage) return null;
-  const split = codexTokenSplit(stdout.usage);
-  if (!split) return null;
+function reportCodexSpend(opts: LlmRunOptions, { threadId, usage }: ReturnType<typeof readCodexEvents>): void {
+  // The frozen review owns one correction even if the SDK reports a different thread afterward.
+  const resumeId = opts.reviewConversation?.resume;
+  const runId = resumeId ? reviewCorrectionSpendId(resumeId) : threadId;
+  if (!opts.role || !runId || !usage) return;
+  const split = codexTokenSplit(usage);
+  if (!split) return;
   const report: LlmSpendReport = {
-    role,
+    role: opts.role,
     runner: "codex",
-    runId: stdout.threadId,
-    ts,
-    models: [{ modelId, reportedCostUsd: null, ...split }],
+    runId,
+    ts: Date.now(),
+    models: [{ modelId: opts.model ?? "", reportedCostUsd: null, ...split }],
   };
-  return spendReportIsRecordable(report) ? report : null;
+  if (spendReportIsRecordable(report)) reportLlmSpend(report);
 }
 
-/**
- * A fresh, ephemeral `codex exec` invocation. User configuration, project rules,
- * network access, writes, and approvals are disabled so embedded transcript text
- * cannot silently widen the run. Inspector grants are deliberately unsupported:
- * its diff remains in the prompt, but Codex cannot yet express Claude's exact
- * per-tool deny rules, so pretending to honour that grant would be unsafe.
- */
-export const codexRunner: LlmRunner = {
-  id: "codex",
-  label: "Codex",
-
-  async run(prompt: string, opts: LlmRunOptions = {}): Promise<string> {
+function codexRun(beforeTurn?: () => void): LlmRunner["run"] {
+  return async (prompt, opts = {}) => {
     const grant = opts.grant ?? null;
     if (grant) {
       const refusal = grantRefusal(codexRunner.sandbox, grant);
       throw new Error(`codex runner refused the tool grant: ${refusal ?? "unsupported grant"}`);
     }
-    const executable = await locateExecutable("codex");
+    const executable = await locateExecutable("codex", opts.signal);
+    opts.signal?.throwIfAborted();
     if (!executable) throw new Error('agent binary "codex" not found in the executable environment');
     // The typed transport, when the operator has selected it. Resolved per call for the
     // reason every other LLM config read is - a Settings edit must reach the next run
     // rather than the next daemon restart. It spawns the SAME binary (see `codex-sdk.ts`),
     // so this is a choice about how the reply is parsed, never about what is executed.
     if (resolveCodexTransport() === "sdk") {
-      const sdk = await runCodexSdkOneShot(prompt, executable.path, opts, codexSdkDeps);
-      // Accounted exactly like the exec transport, through the same reporter. The SDK's
-      // `Turn.usage` carries the same field names `codexTokenSplit` already reads off
-      // `turn.completed`, so this is one shape reaching one ledger rather than a second
-      // accounting path that could drift from the first.
-      if (opts.role) {
-        const report = codexSpendReport(opts.role, opts.model ?? "", sdk, Date.now());
-        if (report) reportLlmSpend(report);
-      }
+      const sdk = await runCodexSdkOneShot(prompt, executable.path, opts, codexSdkDeps, beforeTurn);
+      // A completed turn incurred its usage even if the thread check rejects its reply.
+      reportCodexSpend(opts, sdk);
+      finishReviewConversation(opts.reviewConversation, sdk.threadId);
       return sdk.text;
     }
     // Open and verify every image before schema materialization and, critically, before
@@ -322,10 +308,10 @@ export const codexRunner: LlmRunner = {
     const images = validateLlmImages(opts.images);
     const schema = materializeSchema(opts.schema);
     try {
-      return await new Promise((resolve, reject) => {
+      const result = await new Promise<ReturnType<typeof readCodexEvents>>((resolve, reject) => {
         const args = [
           "exec",
-          "--ephemeral",
+          ...(opts.reviewConversation ? [] : ["--ephemeral"]),
           "--ignore-user-config",
           "--ignore-rules",
           "--skip-git-repo-check",
@@ -343,11 +329,16 @@ export const codexRunner: LlmRunner = {
         if (opts.model) args.push("--model", opts.model);
         // The interactive harness's own launch flag, so the two cannot spell effort differently.
         if (opts.effort) args.push(...(capabilitiesFor("codex").effort?.launchArgs(opts.effort) ?? []));
+        // No reasoning pass at all: `none` is below every level `effort` offers, so it is its own
+        // option rather than a `ThinkingLevel` a dispatch could pick.
+        if (opts.thinking === "off") args.push("-c", 'model_reasoning_effort="none"');
         for (const image of images) args.push("--image", image.path);
+        if (opts.reviewConversation?.resume) args.push("resume", opts.reviewConversation.resume);
         args.push("-");
         const env = headlessEnv();
         const child = (() => {
           try {
+            beforeTurn?.();
             return spawn(executable.path, args, {
               cwd: tmpdir(),
               stdio: ["pipe", "pipe", "pipe"],
@@ -367,16 +358,24 @@ export const codexRunner: LlmRunner = {
         const done = (): void => {
           if (settled) return;
           settled = true;
-          clearTimeout(timer);
+          timer.clear();
+          opts.signal?.removeEventListener("abort", onAbort);
           live.delete(child);
           cleanupAgentSubprocessEnv(env);
         };
-        const timer = setTimeout(() => {
+        const onAbort = (): void => {
+          killTree(child);
+          done();
+          reject(new Error("codex exec aborted"));
+        };
+        opts.signal?.addEventListener("abort", onAbort, { once: true });
+        // Awake time, not wall time: a host that idle-sleeps mid-call must not spend the
+        // call's whole budget while nothing ran (see `host-suspend.ts`).
+        const timer = setAwakeTimeout(() => {
           killTree(child);
           done();
           reject(new Error("codex exec timed out"));
         }, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-        timer.unref?.();
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
         child.stdout.on("data", (d: string) => (out += d));
@@ -418,18 +417,33 @@ export const codexRunner: LlmRunner = {
           const events = readCodexEvents(out);
           // Reported BEFORE resolving, so the accounting cannot be skipped by a caller that
           // throws on the value - and after the exit check, so a failed spawn reports nothing.
-          if (opts.role) {
-            const report = codexSpendReport(opts.role, opts.model ?? "", events, Date.now());
-            if (report) reportLlmSpend(report);
-          }
-          resolve(events.text.trim());
+          reportCodexSpend(opts, events);
+          resolve(events);
         });
-        child.stdin.end(prompt);
+        child.stdin.end(withSystemPrompt(prompt, opts.systemPrompt));
       });
+      finishReviewConversation(opts.reviewConversation, result.threadId);
+      return result.text.trim();
     } finally {
       schema?.cleanup();
     }
-  },
+  };
+}
+
+/**
+ * A fresh, ephemeral `codex exec` invocation by default. A frozen Persona review
+ * can capture its thread and explicitly resume it for an oversized correction. User configuration, project rules,
+ * network access, writes, and approvals are disabled so embedded transcript text
+ * cannot silently widen the run. Inspector grants are deliberately unsupported:
+ * its diff remains in the prompt, but Codex cannot yet express Claude's exact
+ * per-tool deny rules, so pretending to honour that grant would be unsafe.
+ */
+export const codexRunner: LlmRunner = {
+  id: "codex",
+  label: "Codex",
+
+  run: codexRun(),
+  withReviewResumeStart: codexRun,
 
   /**
    * Value a headless run at the same Standard API rates an interactive Codex session is

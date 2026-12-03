@@ -1,14 +1,13 @@
 // A branch update writes to GitHub even when shipping is off. Claim once, fail closed,
 // and never reuse checks or reviews from the previous commit.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { after, beforeEach, test } from "node:test";
 import { openDb, closeDb } from "../src/server/db.ts";
 import { branchUpdateEligible, reconcileBranchUpdate, type BranchSnapshot, type BranchUpdateDeps } from "../src/server/github/branch-update.ts";
 import type { PrBranchUpdate } from "../src/shared/pr-branch-update.ts";
+import { tempDir } from "./temp-root.mjs";
 const url = "https://github.com/acme/demo/pull/1545";
 function snapshot(patch: Partial<BranchSnapshot> = {}): BranchSnapshot {
   return { state: "OPEN", isDraft: false, headRefOid: "a".repeat(40), baseRefOid: "b".repeat(40), baseRefName: "main",
@@ -21,14 +20,13 @@ beforeEach(() => { openDb().exec("DELETE FROM pr_branch_update_attempts"); });
 after(() => closeDb());
 function fixture() {
   let current = snapshot();
-  let enabled = true;
   let owned = true;
   let writes = 0;
   const published: (PrBranchUpdate | null)[] = [];
-  const deps: BranchUpdateDeps = { read: async () => current, enabled: () => enabled,
+  const deps: BranchUpdateDeps = { read: async () => current,
     update: async () => { writes++; return null; } };
   return { deps, published, get writes() { return writes; }, set current(pr: BranchSnapshot) { current = pr; },
-    set enabled(value: boolean) { enabled = value; }, set owned(value: boolean) { owned = value; },
+    set owned(value: boolean) { owned = value; },
     tick: () => reconcileBranchUpdate(url, "/tmp", u => published.push(u), () => owned, deps) };
 }
 test("only GitHub-required, non-draft, otherwise ready PRs qualify", () => {
@@ -62,7 +60,7 @@ test("claims before writing, deduplicates concurrent polls and persists across r
   await f.tick(); assert.equal(f.writes, 2, "returning to an attempted pair is still deduplicated");
 });
 test("a new ready head on the same target gets one fresh guarded update through the real adapter", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "mission-pr-update-new-head-"));
+  const dir = tempDir("mission-pr-update-new-head-");
   const gh = join(dir, "gh.cjs");
   const calls = join(dir, "calls.jsonl");
   const snapshotPath = join(dir, "snapshot.json");
@@ -86,7 +84,6 @@ if (args[0] === "api" && args[1] === "graphql") {
 }
 `, { mode: 0o755 });
   process.env.MISSION_GH_BIN = gh;
-  applyFeatureFlagIntent({ kind: "flag", id: "automatic-pr-branch-update", enabled: true });
   try {
     const published: (PrBranchUpdate | null)[] = [];
     const tick = () => reconcileBranchUpdate(url, dir, update => published.push(update), () => true);
@@ -115,24 +112,21 @@ if (args[0] === "api" && args[1] === "graphql") {
     ], "the new head is read and rechecked before its update; subsequent polls only read");
     assert.deepEqual(published.at(-1), { status: "updating", reason: null });
   } finally {
-    applyFeatureFlagIntent({ kind: "flag", id: "automatic-pr-branch-update", enabled: false });
     if (previousGh === undefined) delete process.env.MISSION_GH_BIN;
     else process.env.MISSION_GH_BIN = previousGh;
     rmSync(dir, { recursive: true, force: true });
   }
 });
-test("head/target/eligibility changes during recheck abstain; disabled or removed ownership cannot write", async () => {
+test("head/target/eligibility changes during recheck abstain; removed ownership cannot write", async () => {
   for (const change of [{ headRefOid: "c".repeat(40) }, { baseRefOid: "d".repeat(40) },
     { baseRefName: "release" }, { isDraft: true }, { reviewDecision: "REVIEW_REQUIRED" }] as Partial<BranchSnapshot>[]) {
     const f = fixture(); let reads = 0;
     f.deps.read = async () => snapshot(++reads === 1 ? {} : change);
     await f.tick(); assert.equal(f.writes, 0);
   }
-  for (const field of ["enabled", "owned"] as const) {
-    const f = fixture(); let reads = 0;
-    f.deps.read = async () => { if (++reads === 2) f[field] = false; return snapshot(); };
-    await f.tick(); assert.equal(f.writes, 0);
-  }
+  const f = fixture(); let reads = 0;
+  f.deps.read = async () => { if (++reads === 2) f.owned = false; return snapshot(); };
+  await f.tick(); assert.equal(f.writes, 0);
 });
 test("checks becoming pending during the final recheck prevent an update for unchanged commits", async () => {
   const f = fixture(); let reads = 0;
@@ -220,12 +214,12 @@ for (const outcome of [
   { label: "non-conflict GitHub refusal", reason: "Resource not accessible by integration (HTTP 403)", unknown: false },
   { label: "unknown command outcome", reason: "Branch update outcome unknown. GitHub may have accepted the update; check the PR before retrying.", unknown: true },
 ]) test(`real update adapter publishes a ${outcome.label} and never retries the commit pair`, async () => {
-  const dir = mkdtempSync(join(tmpdir(), "mission-pr-update-refusal-"));
+  const dir = tempDir("mission-pr-update-refusal-");
   const gh = join(dir, "gh.cjs");
   const calls = join(dir, "calls.jsonl");
   const previousGh = process.env.MISSION_GH_BIN;
   const reason = outcome.reason;
-  // Fake only the external executable. Use the real flag, GraphQL reader, PUT adapter,
+  // Fake only the external executable. Use the real GraphQL reader, PUT adapter,
   // reason extraction and durable reconciler, with no injected BranchUpdateDeps.
   writeFileSync(gh, `#!${process.execPath}
 const fs = require("node:fs");
@@ -246,7 +240,6 @@ if (args[0] === "api" && args[1] === "graphql") {
 }
 `, { mode: 0o755 });
   process.env.MISSION_GH_BIN = gh;
-  applyFeatureFlagIntent({ kind: "flag", id: "automatic-pr-branch-update", enabled: true });
   try {
     const published: (PrBranchUpdate | null)[] = [];
     const tick = () => reconcileBranchUpdate(url, dir, update => published.push(update), () => true);
@@ -260,7 +253,6 @@ if (args[0] === "api" && args[1] === "graphql") {
       "api", "--method", "PUT", "repos/acme/demo/pulls/1545/update-branch", "-f", `expected_head_sha=${"a".repeat(40)}`,
     ]], "the refused update is attempted exactly once, using the expected head guard");
   } finally {
-    applyFeatureFlagIntent({ kind: "flag", id: "automatic-pr-branch-update", enabled: false });
     if (previousGh === undefined) delete process.env.MISSION_GH_BIN;
     else process.env.MISSION_GH_BIN = previousGh;
     rmSync(dir, { recursive: true, force: true });

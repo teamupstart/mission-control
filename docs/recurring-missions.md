@@ -42,8 +42,7 @@ The overlay has three screens:
 
 ### Creating missions from a session through MCP
 
-Enable **Settings > Feature flags > Recurring missions through MCP** (`mcp-schedules`).
-Then ask a session, for example: "Create a recurring mission to audit dependencies every
+Ask a session, for example: "Create a recurring mission to audit dependencies every
 Monday at 8am America/New_York in this repository."
 
 The MCP server exposes three tools:
@@ -79,8 +78,7 @@ Creation returns the saved schedule id, canonical definition and `nextRunAt`. It
 launch an agent. Due runs enter the backlog and remain subject to Foreman's usual launch
 controls. The existing one-hour minimum interval, five-field cron, time-zone validation,
 catch-up and overlap rules all apply. Edit, pause, resume or archive in **Missions**.
-Turning the preview flag off closes these MCP entry points; saved missions keep their cadence
-and remain manageable in the dashboard. An older daemon requires an update or restart before
+An older daemon requires an update or restart before
 these tools work.
 
 ### The spine
@@ -225,7 +223,9 @@ handed to an agent that is already running, because the opener starts a new conv
 Foreman never ships a chat, so the [completion policy](#when-a-run-finishes-but-its-task-does-not)
 decides when a run ends. Under **Leave it open**, the chat stays open for you to continue, and with the
 default `skip-active` overlap policy the next run is skipped until you choose **Complete**. Under
-**Complete the task automatically**, the run completes once Foreman sees the agent has answered.
+**Complete the task automatically**, the run completes once Foreman sees the agent has answered,
+unless the chat has a tracked pull request. In that case the session stays open, including after
+the pull request is merged or closed, and you can choose **Complete** when the conversation is over.
 Only a mission files a chat into the backlog. A chat you dispatch yourself still launches immediately,
 and a mission-filed chat cannot be returned to the backlog from its session.
 

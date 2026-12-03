@@ -199,9 +199,11 @@ test("Clear deletes retained speech while the next history poll is stalled after
   await expect(history.getByRole("cell", { name: "Speech heard during the stalled poll" })).toHaveCount(0);
 });
 
-test("a stalled history read reports a failure and retries without losing the last known rows", async ({ dashboard: page, daemon }) => {
+test("a stalled history read reports a failure and retries without losing the last known rows", async ({ page, daemon }) => {
   await enableVoice(daemon);
-  expect((await say(daemon, "Last confirmed row")).ok).toBe(true);
+  // Seed history before a browser connects so this capture doesn't depend on
+  // a dictation focus reply while the dashboard's Voice handlers start up.
+  expect(await (await say(daemon, "Last confirmed row")).json()).toEqual({ accepted: true });
   await openVoiceTab(page, "Recently heard", daemon.baseURL);
   const history = page.getByRole("region", { name: "Recently heard" });
   const original = history.getByRole("cell", { name: "Last confirmed row" });
@@ -210,7 +212,7 @@ test("a stalled history read reports a failure and retries without losing the la
   await page.route(daemon.baseURL + "/api/voice/heard", route => stalled.resolve(route), { times: 1 });
   const read = await stalled.promise;
   try {
-    expect((await say(daemon, "Speech during the stalled read")).ok).toBe(true);
+    expect(await (await say(daemon, "Speech during the stalled read")).json()).toEqual({ accepted: true });
     await expect(history.getByRole("alert")).toHaveText("Could not read recent utterances.");
     await expect(original).toBeVisible();
     if (process.env.MC_E2E_EVIDENCE) {

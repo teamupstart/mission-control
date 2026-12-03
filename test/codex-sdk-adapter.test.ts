@@ -1,3 +1,6 @@
+import { ResumeDeferred } from "../src/server/harness/restore-deferred.ts";
+import { operatorInputGuidance } from "../src/server/ask-channel-prompt.ts";
+import { withRequestLine, parseRequestLine, withoutRequestLine } from "../src/shared/voice-direct-answers.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
@@ -17,7 +20,7 @@ import { defaultCodexSdkDeps, readFrames, spawnAppServer } from "../src/server/h
 import { executableLocator } from "../src/server/executables/locator.ts";
 import { driverDialog } from "../src/server/sdk/dialog.ts";
 import type { AppServerTransport } from "../src/server/harness/codex/app-server/client.ts";
-import type { SdkEvent, SdkSessionHandle } from "../src/server/harness/types.ts";
+import type { SdkEvent, LaunchedSdkSession } from "../src/server/harness/types.ts";
 import { CodexSubagents } from "../src/server/harness/codex/subagents.ts";
 import { CompactionError } from "../src/server/harness/compaction.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -174,7 +177,7 @@ async function launch(
   server: FakeServer,
   opts: Partial<Parameters<ReturnType<typeof codexSdkSpec>["launch"]>[0]> = {},
   connectArgs?: string[][],
-): Promise<{ handle: SdkSessionHandle; events: SdkEvent[]; drained: Promise<void> }> {
+): Promise<{ handle: LaunchedSdkSession; events: SdkEvent[]; drained: Promise<void> }> {
   const spec = codexSdkSpec({ connect: async (args) => { connectArgs?.push([...args]); return server; } });
   const handle = await spec.launch({
     cwd: "/work/repo",
@@ -313,11 +316,14 @@ test("a launch initializes, starts a thread, binds it, and delivers turn one", a
   await drained;
 });
 
-test("a launch preserves developer instructions and routes discrete choices through Mission Control", async (t) => {
+test("a Codex SDK launch with an explicit input allowlist preserves developer instructions and both routing rules", async (t) => {
   const server = new FakeServer(
     defaultReplies({
       "config/read": {
-        config: { developer_instructions: "Keep this operator instruction." },
+        config: {
+          developer_instructions: "Keep this operator instruction.",
+          mcp_servers: { "mission-control": { enabled_tools: ["request_input", "request_plan_decisions"] } },
+        },
         origins: {},
       },
     }),
@@ -338,8 +344,38 @@ test("a launch preserves developer instructions and routes discrete choices thro
   const start = server.calls("thread/start")[0]?.params as Record<string, unknown>;
   assert.equal(
     String(start.developerInstructions),
-    "Keep this operator instruction.\n\nWhenever you need a decision, a clarification or a choice from the operator, call the Mission Control request_input MCP tool. Pass discrete choices through the tool's options field. Its result either carries the operator's answer, or says the question is filed and the answer will arrive later as a message; then keep working on what does not depend on it, and if nothing else remains, say what is waiting on the answer and end your turn. Never end a turn by asking for a numbered or prose reply when the MCP tool is available. A decision must carry what the operator needs to make it without reconstructing your context: keep `question` to the decision itself, put the background in `context` (what is being decided, why it came up, and what you found), give each option a `detail` that states its tradeoff, and mark the option you would pick as `recommended`. Write context as markdown. If you are waiting on someone or something other than the operator, call the Mission Control report_blocker MCP tool instead; for a decision the operator can make, call request_input. Ask your question where its owner will see it first (for example Commonroom), then report the blocker with a link to that question, and end your turn.",
+    `Keep this operator instruction.\n\n${operatorInputGuidance()}`,
   );
+  assert.match(String(start.developerInstructions), /use Mission Control's `request_input` MCP tool/);
+  assert.match(String(start.developerInstructions), /approval of a plan, use `request_plan_decisions`/);
+});
+
+test("Codex SDK refuses launch and restore when the effective filter excludes a required input tool", async () => {
+  const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
+  for (const resume of [null, "thread-1"]) {
+    const server = new FakeServer(defaultReplies({
+      "config/read": { config: { mcp_servers: { "mission-control": { enabled_tools: ["request_input"] } } } },
+    }));
+    await assert.rejects(launch(server, { mcp, resume }), /enabled_tools excludes request_plan_decisions/);
+    assert.equal(server.calls("thread/start").length + server.calls("thread/resume").length, 0);
+  }
+});
+
+test("Codex SDK refuses a fresh launch and defers restore when config/read rejects", async () => {
+  const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
+  for (const resume of [null, "thread-1"]) {
+    // A missing scripted response method returns a JSON-RPC error.
+    const server = new FakeServer(defaultReplies({ "config/read": undefined }));
+    await assert.rejects(launch(server, { mcp, resume }), (error: Error) => {
+      assert.match(error.message, /Could not check Codex's effective operator input tools/);
+      assert.equal(error instanceof ResumeDeferred, !!resume);
+      return true;
+    });
+    assert.equal(server.calls("config/read").length, 1);
+    assert.equal(server.calls("thread/start").length, 0);
+    assert.equal(server.calls("thread/resume").length, 0);
+    assert.equal(server.closed, true);
+  }
 });
 
 test("standing instructions reach developerInstructions WITHOUT the MCP gate", async (t) => {
@@ -423,7 +459,7 @@ test("an unusable config/read still tells the session to ask its decisions throu
   // not (a turn one can open with a skill invocation that must stay its first token), and by
   // itself on a resume that has nothing else to send.
   const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
-  const ROUTING = /^Whenever you need a decision, a clarification or a choice from the operator, call the Mission Control request_input MCP tool\.[\s\S]*states its tradeoff[\s\S]*end your turn\.$/;
+  const routing = operatorInputGuidance();
   const cases = [
     {
       name: "with standing instructions",
@@ -440,9 +476,7 @@ test("an unusable config/read still tells the session to ask its decisions throu
   ];
   for (const { name, over, rest } of cases) {
     const server = new FakeServer(defaultReplies({
-      "config/read": () => {
-        throw new Error("config/read is not supported by this build");
-      },
+      "config/read": { config: { developer_instructions: 42 } },
     }));
     const { handle, drained } = await launch(server, { mcp, ...over });
     t.after(async () => {
@@ -455,11 +489,58 @@ test("an unusable config/read still tells the session to ask its decisions throu
     assert.equal(turns.length, 1, `${name}: exactly one turn one`);
     const text = String((turns[0]?.params as { input: { text?: string }[] })?.input[0]?.text);
     if (rest === null) {
-      assert.match(text, ROUTING, `${name}: the routing is turn one by itself`);
+      assert.equal(text, routing, `${name}: the routing is turn one by itself`);
     } else {
       assert.ok(text.startsWith(rest + "\n\n"), `${name}: turn one is first, exactly as it would have been`);
-      assert.match(text.slice(rest.length + 2), ROUTING, `${name}: the routing follows it`);
+      assert.equal(text.slice(rest.length + 2), routing, `${name}: the routing follows it`);
     }
+  }
+});
+
+test("the Codex SDK review fallback leaves the dispatch receipt request at the end of the native prompt", async t => {
+  const { Registry } = await import("../src/server/registry.ts");
+  const { confirmOperatorDispatch, reserveOperatorDispatch } = await import("../src/server/db.ts");
+  const { operatorRequestDisclosure, scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
+  const { sessionMessages } = await import("../src/server/harness/index.ts");
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+  const registry = new Registry();
+  for (const standing of [false, true]) {
+    const words = standing ? "Standing instructions\n\nDo the work" : "Do the work";
+    const taskId = "fallback-task-" + standing;
+    const sessionId = "sdk:" + taskId;
+    const cwd = tempDir(taskId);
+    registry.upsertTask(mkTask({ id: taskId, sessionId, repoRoot: cwd, status: "running" }));
+    const id = reserveOperatorDispatch(taskId);
+    const server = new FakeServer(defaultReplies({ "config/read": { config: { developer_instructions: 42 } } }));
+    const { handle, drained } = await launch(server, {
+      prompt: withRequestLine("Do the work", id, null), standingInstructions: standing ? "Standing instructions" : "",
+      standingInstructionsPrompt: standing ? withRequestLine(words, id, null) : "",
+      mcp: { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} },
+    });
+    t.after(async () => { await handle.stop(); await drained; });
+    const actual = (server.calls("turn/start")[0]!.params as { input: { text: string }[] }).input[0]!.text;
+    const marked = parseRequestLine(actual);
+    assert.equal(marked?.requestId, id);
+    assert.equal(marked.words, words + "\n\n" + operatorInputGuidance());
+    const { injectionFingerprint } = await import("../src/server/injections.ts");
+    const accepted = await handle.acceptedPromptFingerprint;
+    assert.equal(accepted, injectionFingerprint(actual));
+    const path = join(cwd, "rollout.jsonl");
+    writeFileSync(path, [
+      { type: "session_meta", payload: { id: THREAD.id, cwd } },
+      { type: "event_msg", payload: { type: "user_message", message: actual } },
+    ].map(record => JSON.stringify(record)).join("\n") + "\n");
+    registry.registerSdkSession({ id: sessionId, name: taskId, agent: "codex", cwd, agentSessionId: THREAD.id });
+    registry.applyDriverEvent(sessionId, { kind: "bound", agentSessionId: THREAD.id, transcriptPath: path, pid: null, modelId: null });
+    confirmOperatorDispatch(taskId, id, sessionId, registry.operatorReplyIdentity(sessionId), null, accepted);
+    scanWrittenReplies(registry, () => assert.fail("No reply was staged"));
+    const transcript = sessionMessages(registry.getSession(sessionId)!);
+    assert.ok(transcript);
+    const user = transcript.read.initial(path).messages[0]!;
+    const disclosure = operatorRequestDisclosure(sessionId, user);
+    assert.deepEqual(disclosure, { requestId: id });
+    assert.equal(withoutRequestLine(user.text, disclosure.requestId), marked.words);
+    assert.equal(operatorRequestDisclosure(sessionId, { ...user, id: "later-copy" }), null);
   }
 });
 
@@ -479,9 +560,7 @@ test("a resumed thread with a live turn takes its fallback as a steer, never a t
   };
   const server = new FakeServer(defaultReplies({
     "thread/resume": resumed,
-    "config/read": () => {
-      throw new Error("config/read is not supported by this build");
-    },
+    "config/read": { config: { developer_instructions: 42 } },
   }));
   const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
   const { handle, drained } = await launch(server, { mcp, prompt: "", resume: THREAD.id });
@@ -494,7 +573,7 @@ test("a resumed thread with a live turn takes its fallback as a steer, never a t
   assert.equal(steers.length, 1, "the fallback was delivered, once");
   const steer = steers[0]!.params as { expectedTurnId: string; input: { text?: string }[] };
   assert.equal(steer.expectedTurnId, "turn-live", "into the turn that is actually running");
-  assert.match(String(steer.input[0]?.text), /^Whenever you need a decision, a clarification or a choice from the operator/);
+  assert.equal(steer.input[0]?.text, operatorInputGuidance());
 });
 
 test("a RESUMED thread whose config/read is unusable is sent the block as prose", async (t) => {
@@ -2077,6 +2156,97 @@ test("JSONL framing preserves a UTF-8 code point split across chunks", async () 
   assert.deepEqual(frames, [{ text: "café" }]);
 });
 
+async function framesOf(chunks: Iterable<Buffer> | AsyncIterable<Buffer>, maxFrameChars?: number): Promise<unknown[]> {
+  const frames: unknown[] = [];
+  for await (const frame of readFrames({ stdout: Readable.from(chunks) }, { error: null }, maxFrameChars)) {
+    frames.push(frame);
+  }
+  return frames;
+}
+
+test("JSONL framing reassembles frames however the bytes are chunked", async () => {
+  const stream = [
+    '{"id":1}\n{"id":2}\n',
+    "\n   \n",
+    "not json at all\n",
+    '{"id":3,"pad":"',
+    "x".repeat(40),
+    "y".repeat(40),
+    '"}',
+    "\n",
+    '{"id":4}\r\n',
+    '{"id":5,"unfinished":',
+  ].join("");
+  const whole = Buffer.from(stream);
+  const expected = [{ id: 1 }, { id: 2 }, { id: 3, pad: `${"x".repeat(40)}${"y".repeat(40)}` }, { id: 4 }];
+  // The same bytes cut into every chunk size from one byte up, so a boundary lands on every
+  // position: inside a frame, on a newline, and just after one.
+  for (const size of [1, 2, 3, 7, 16, 64, whole.length]) {
+    const chunks: Buffer[] = [];
+    for (let at = 0; at < whole.length; at += size) chunks.push(whole.subarray(at, at + size));
+    assert.deepEqual(await framesOf(chunks), expected, `chunk size ${size}`);
+  }
+});
+
+test("JSONL framing holds a frame of exactly the ceiling and refuses one char past it", async () => {
+  const frameOf = (chars: number): string => `{"r":"${"x".repeat(chars - 8)}"}`;
+  const limit = 4 * 1024 * 1024;
+  const exact = frameOf(limit);
+  assert.equal(exact.length, limit);
+  const accepted = await framesOf([Buffer.from(`${exact}\n`)], limit);
+  assert.equal((accepted[0] as { r: string }).r.length, limit - 8);
+
+  await assert.rejects(framesOf([Buffer.from(`${frameOf(limit + 1)}\n`)], limit), /longer than 4 MiB/);
+});
+
+test("JSONL framing names an oversized frame instead of surfacing the engine's string error", async () => {
+  const limit = 4 * 1024 * 1024;
+  const huge = Buffer.alloc(64 * 1024, "x");
+  const delivered: unknown[] = [];
+  async function* stream(): AsyncGenerator<Buffer> {
+    yield Buffer.from('{"id":"before"}\n{"r":"');
+    for (let sent = 0; sent <= limit; sent += huge.length) yield huge;
+    yield Buffer.from('"}\n{"id":"after"}\n');
+  }
+  await assert.rejects(
+    async () => {
+      for await (const frame of readFrames({ stdout: Readable.from(stream()) }, { error: null }, limit)) {
+        delivered.push(frame);
+      }
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.ok(!(err instanceof RangeError), "the engine's own RangeError must not be what the operator reads");
+      assert.doesNotMatch(err.message, /Invalid string length/);
+      assert.match(err.message, /longer than 4 MiB/);
+      assert.match(err.message, /history/);
+      return true;
+    },
+  );
+  assert.deepEqual(delivered, [{ id: "before" }], "frames that finished before the oversized one are still delivered");
+});
+
+test("JSONL framing reads one very large frame in linear time", async () => {
+  // Searching the whole unfinished line again for every chunk is quadratic in the frame: this
+  // one took about 3.5 seconds that way and takes about 50 ms now. The bound is 30x the
+  // current cost so a slow runner does not flake it, and under the quadratic cost even on a
+  // fast one, so the regression cannot pass it. A functional test cannot see this: the
+  // quadratic reader returns the same frames, only later.
+  const chunk = Buffer.alloc(64 * 1024, "x");
+  const chunks = 1024;
+  async function* stream(): AsyncGenerator<Buffer> {
+    yield Buffer.from('{"r":"');
+    for (let at = 0; at < chunks; at++) yield chunk;
+    yield Buffer.from('"}\n');
+  }
+  const startedAt = performance.now();
+  const frames = await framesOf(stream());
+  const elapsedMs = performance.now() - startedAt;
+  assert.equal(frames.length, 1);
+  assert.equal((frames[0] as { r: string }).r.length, chunk.length * chunks);
+  assert.ok(elapsedMs < 1500, `64 MiB frame took ${Math.round(elapsedMs)} ms`);
+});
+
 test("file change summaries name kinds and moved paths without patch text", () => {
   const summary = fileChangeSummary([
     {
@@ -2523,3 +2693,29 @@ for (const removal of ["cap eviction", "ownership pruning"] as const) {
     assert.equal(summary.finishedFolded, 1, "the returning child is not counted as both running and finished");
   });
 }
+
+test("two accepted operator steers have distinct request IDs but share the native final's turn", async () => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, drained } = await launch(server);
+  await settle();
+  server.notify("turn/started", { threadId: THREAD.id, turn: { id: "turn-1" } });
+  await settle();
+  try {
+    assert.equal(await handle.send({ text: "Fix CI", clientMessageId: "work-request" }), "steered");
+    assert.equal(await handle.send({ text: "Did CI pass?", clientMessageId: "question-request" }), "steered");
+    const deliveries = server.calls("turn/steer").map(call => call.params as Record<string, unknown>);
+    assert.deepEqual(deliveries.map(call => [call.expectedTurnId, call.clientUserMessageId]), [
+      ["turn-1", "work-request"], ["turn-1", "question-request"],
+    ]);
+    // The app-server final identifies a thread, turn and assistant item. Neither steer owns
+    // that final on those keys alone. The written receipt is a separate protocol choice.
+    const final = { threadId: THREAD.id, turnId: "turn-1",
+      item: { type: "agentMessage", id: "answer-item", phase: "final_answer", text: "CI passed." } };
+    server.notify("item/completed", final);
+    await settle();
+    assert.equal(deliveries.filter(call => call.threadId === final.threadId && call.expectedTurnId === final.turnId).length, 2);
+  } finally {
+    await handle.stop();
+    await drained;
+  }
+});

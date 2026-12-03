@@ -15,7 +15,7 @@ import {
 } from "../src/server/harness/codex/resident-home.ts";
 import { claudeSdkSpec } from "../src/server/harness/claude/sdk.ts";
 import { codexSdkSpec } from "../src/server/harness/codex/sdk.ts";
-import type { AppServerTransport } from "../src/server/harness/codex/app-server/client.ts";
+import { idleQuery, ScriptedServer } from "./helpers/resident-sdk-fakes.ts";
 import type { ResidentMcpEntry, ResidentMcpLaunch, SdkLaunchOptions } from "../src/server/harness/types.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -210,27 +210,14 @@ function sdkOptions(over: Partial<SdkLaunchOptions>): SdkLaunchOptions {
   };
 }
 
-function idleQuery(configured: () => string[]) {
-  let release: () => void = () => {};
-  const closed = new Promise<void>((resolve) => { release = resolve; });
-  return {
-    [Symbol.asyncIterator]() {
-      return { next: async () => { await closed; return { value: undefined, done: true as const }; } };
-    },
-    async return() { release(); return { value: undefined, done: true as const }; },
-    async interrupt() { return undefined; },
-    async setPermissionMode() {},
-    async applyFlagSettings() {},
-    async setModel() {},
-    async usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET() { return {} as never; },
-    async mcpServerStatus() { return configured().map((name) => ({ name, status: "connected" })); },
-  };
-}
 
 test("a Claude advisor pin merges into the one flag-layer settings object and never replaces connectors", async () => {
   const seen: Array<Record<string, unknown>> = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    // These fakes never report how a start went, so a refused start need not wait for it;
+    // every Claude spec in this file sets the same short `residentAuthOutcomeMs`.
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       seen.push(options as unknown as Record<string, unknown>);
@@ -275,6 +262,7 @@ test("Claude starts exactly Mission's server and the snapshot, under strict MCP 
   let configured: string[] = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       seen.push(options as unknown as Record<string, unknown>);
@@ -317,6 +305,7 @@ test("Claude starts exactly Mission's server and the snapshot, under strict MCP 
 test("a Claude session that configured a server outside its snapshot fails the launch", async () => {
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => idleQuery(() => ["mission-control", "snap", "claude.ai Gmail"]) as never,
   });
@@ -329,6 +318,7 @@ test("a Claude session that configured a server outside its snapshot fails the l
 test("a Claude session that did not configure a snapshot server fails the launch", async () => {
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => idleQuery(() => ["mission-control"]) as never,
   });
@@ -341,6 +331,7 @@ test("a Claude session that did not configure a snapshot server fails the launch
 test("a snapshot server Claude reports switched off, failed or waiting on a login refuses the launch, named", async () => {
   const launchWith = (statuses: Array<{ name: string; status: string }>) => claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => ({ ...idleQuery(() => []), mcpServerStatus: async () => statuses }) as never,
   }).launch(sdkOptions({ residentMcp: residentLaunch(["snap"], () => [{ name: "snap", options: {}, shape: "stdio", command: "s", args: [], env: {} }]) }));
@@ -362,6 +353,7 @@ test("a start whose MCP servers cannot be confirmed is refused, naming why", asy
   const snapshot = () => residentLaunch(["snap"], () => [{ name: "snap", options: {}, shape: "stdio", command: "s", args: [], env: {} }]);
   const launchWith = (status: (() => Promise<Array<{ name: string; status: string }>>) | null) => claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     residentMcpSettleMs: 1_000,
     query: async () => {
@@ -384,6 +376,7 @@ test("a snapshot server still pending is asked about again until it settles", as
   };
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => ({ ...idleQuery(() => []), mcpServerStatus: async () => statuses() }) as never,
   });
@@ -398,6 +391,7 @@ test("a resident on all native sources lifts strict MCP config and the connector
   const seen: Array<Record<string, unknown>> = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       seen.push(options as unknown as Record<string, unknown>);
@@ -435,6 +429,7 @@ test("the connector opt-out reaches each Claude start without pinning plugins or
   const seen: Array<Record<string, unknown>> = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       seen.push(options as unknown as Record<string, unknown>);
@@ -462,6 +457,7 @@ test("a pinned resident keeps strict MCP configuration when its saved connector 
   const seen: Array<Record<string, unknown>> = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       seen.push(options as unknown as Record<string, unknown>);
@@ -483,6 +479,7 @@ test("a pinned resident keeps strict MCP configuration when its saved connector 
 test("a resident on all native sources is checked only for the servers Mission Control put in its set", async () => {
   const launchWith = (statuses: Array<{ name: string; status: string }>) => claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => ({ ...idleQuery(() => []), mcpServerStatus: async () => statuses }) as never,
   }).launch(sdkOptions({
@@ -509,6 +506,7 @@ test("a resident on all native sources is checked only for the servers Mission C
   await assert.rejects(
     claudeSdkSpec({
       executable: async () => "/fake/claude",
+      residentAuthOutcomeMs: 50,
       env: () => ({ PATH: "/usr/bin" }),
       query: async () => ({ ...idleQuery(() => []), mcpServerStatus: async () => [mission, linear, { name: "claude.ai Slack", status: "connected" }] }) as never,
     }).launch(sdkOptions({ residentMcp: residentLaunch(["linear"], () => [{ name: "linear", options: {}, shape: "stdio", command: "l", args: [], env: {} }]) })),
@@ -520,6 +518,7 @@ test("a server name that is an Object.prototype key is an own mcpServers entry, 
   let servers: Record<string, unknown> = {};
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       servers = (options as { mcpServers: Record<string, unknown> }).mcpServers;
@@ -534,46 +533,6 @@ test("a server name that is an Object.prototype key is an own mcpServers entry, 
   await handle.stop();
 });
 
-/** A scripted app-server: replies by method; `config/read` answers from a function. */
-class ScriptedServer implements AppServerTransport {
-  readonly sent: Array<Record<string, unknown>> = [];
-  pid = 1;
-  private queued: unknown[] = [];
-  private waiting: ((value: IteratorResult<unknown>) => void) | null = null;
-  private ended = false;
-  constructor(private readonly replies: Record<string, (params: unknown) => unknown>) {}
-  send(frame: unknown): void {
-    const msg = frame as { id?: number; method?: string; params?: unknown };
-    this.sent.push(msg as Record<string, unknown>);
-    if (msg.id === undefined || !msg.method) return;
-    const reply = this.replies[msg.method];
-    this.push(reply ? { id: msg.id, result: reply(msg.params) } : { id: msg.id, error: { code: -32601, message: msg.method } });
-  }
-  push(frame: unknown): void {
-    if (this.ended) return;
-    const waiter = this.waiting;
-    if (waiter) {
-      this.waiting = null;
-      waiter({ value: frame, done: false });
-    } else this.queued.push(frame);
-  }
-  get frames(): AsyncIterable<unknown> {
-    const next = async (): Promise<IteratorResult<unknown>> => {
-      const queued = this.queued.shift();
-      if (queued !== undefined) return { value: queued, done: false };
-      if (this.ended) return { value: undefined, done: true };
-      return new Promise<IteratorResult<unknown>>((resolve) => { this.waiting = resolve; });
-    };
-    return { [Symbol.asyncIterator]: () => ({ next }) };
-  }
-  async close(): Promise<void> {
-    this.ended = true;
-    this.waiting?.({ value: undefined, done: true });
-  }
-  calls(method: string) {
-    return this.sent.filter((frame) => frame.method === method);
-  }
-}
 
 const THREAD = { thread: { id: "thread-1", path: "/x/rollout.jsonl", status: { type: "idle" }, turns: [] }, model: "gpt-5", modelProvider: "openai", serviceTier: null, cwd: "/wt", instructionSources: [] };
 
@@ -715,7 +674,9 @@ for (const [failure, name, overrides, effective] of [
     });
     t.after(() => server.close());
     await assert.rejects(codexSdkSpec({ connect: async () => server }).launch(sdkOptions({ residentMcp: resident })), {
-      message: `this resident's native MCP servers cannot start: Codex did not load the launch registration for MCP server ${name}`,
+      message: name === "mission-control"
+        ? "Codex cannot route operator input because mcp_servers.mission-control.enabled disables the server. Update the effective Codex configuration and retry."
+        : `this resident's native MCP servers cannot start: Codex did not load the launch registration for MCP server ${name}`,
     });
     assert.equal(server.calls("thread/start").length, 0);
     assert.equal(server.calls("thread/resume").length, 0);

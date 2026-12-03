@@ -69,7 +69,7 @@ export function isConversationResolvedReview(review: ReviewItem): boolean {
 
 /**
  * Whether the conversation records this question for itself, whatever became of it: a
- * message-mode question (`async-input`), which gets an Asked entry where it was filed and says
+ * message-mode question, which gets an Asked entry where it was filed and says
  * there how it ended, and any question a merge closed (`closedReason: "merged"`), whose closure
  * the operator's merge caused and the conversation must never leave silent.
  *
@@ -142,7 +142,7 @@ export function isApprovingActor(by: ReviewItem["resolvedBy"] | undefined): bool
  * - `anyWait`: the operator, a session driving this one through session control, and a home
  *   session or `mctl` (`HOME_DISPATCH_ACTOR_NAMES`/`_PREFIXES`), whatever the review's wait mode.
  * - `messageWait`: Foreman and a standing approval, only for a message-mode question
- *   (`async-input`). A call-mode call returns those resolutions directly; a message-mode
+ *  . A call-mode call returns those resolutions directly; a message-mode
  *   question has no call to return them through, so without this the agent never hears them.
  *
  * Every value is a fixed identifier, never input: the SQL builder quotes them as literals.

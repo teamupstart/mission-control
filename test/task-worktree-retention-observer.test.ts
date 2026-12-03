@@ -16,6 +16,7 @@ const {
   isRetentionCandidate,
   RETENTION_WINDOW_MS,
   RETENTION_OBSERVE_INTERVAL_MS,
+  RETENTION_NUDGE_DELAY_MS,
 } = await import("../src/server/task-worktree-retention.ts");
 
 after(() => rmSync(home, { recursive: true, force: true }));
@@ -308,7 +309,7 @@ test("the deadline survives a restart - a fresh observer resumes the same bounda
   const seeded = getTaskWorktreeRetention("o-restart");
 
   // A completely new observer, as a restarted daemon builds. The ledger, not memory, is the
-  // clock: an unchanged tree observed 20 days later still expires on the original day 30.
+  // clock: an unchanged tree observed 20 days later still keeps its original boundary.
   const second = harness({ tasks: [task] });
   second.state.now = NOW + 20 * DAY;
   await second.observer.runPass();
@@ -335,6 +336,136 @@ test("probes are bounded and passes never overlap", async () => {
   assert.equal(state.scheduled.length, 1, "the successor is scheduled, never stacked");
   assert.equal(state.scheduled[0]?.ms, RETENTION_OBSERVE_INTERVAL_MS);
   await observer.stop();
+});
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
+
+test("a failed ledger write does not skip another observation or the quarantine scan", async t => {
+  const { defaultRetentionObserverDeps } = await import("../src/server/task-worktree-retention.ts");
+  const broken = mkT({ id: "ledger-write-failed" });
+  const healthy = mkT({ id: "ledger-write-ok" });
+  for (const task of [broken, healthy]) upsertTask(task);
+  const events: string[] = [];
+  t.mock.method(console, "error", () => {});
+  const observer = new TaskWorktreeRetentionObserver({
+    ...defaultRetentionObserverDeps, concurrency: 1, listTasks: () => [broken, healthy],
+    probe: async () => ({ kind: "known", digest: "current" }),
+    record: input => {
+      events.push(input.taskId);
+      if (input.taskId === broken.id) throw new Error("fixture ledger write failed");
+      return recordTaskWorktreeObservation(input);
+    },
+    destroyTerminalQuarantines: async () => { events.push("scan"); },
+  });
+  const result = await observer.runPass();
+  assert.equal(result.outcomes.failed, 1);
+  assert.equal(result.outcomes.seeded, 1);
+  assert.deepEqual(events, [broken.id, healthy.id, "scan"]);
+});
+
+test("a nudge observes only the named tasks, once, after its delay", async () => {
+  const { observer, state } = harness({ tasks: [mkT({ id: "n-a" }), mkT({ id: "n-b" }), mkT({ id: "n-c" })] });
+  observer.start();
+  while (state.scheduled.length === 0) await tick();
+  state.probes.length = 0;
+  state.scheduled.length = 0;
+
+  observer.nudge(["n-a"]);
+  observer.nudge(["n-b", "n-a"]);
+  assert.equal(state.scheduled.length, 1, "calls inside the delay coalesce into one timer");
+  assert.equal(state.scheduled[0]?.ms, RETENTION_NUDGE_DELAY_MS);
+  assert.deepEqual(state.probes, [], "nothing is observed before the delay is up");
+
+  state.scheduled[0]!.fn();
+  while (state.probes.length < 2) await tick();
+  await tick();
+  assert.deepEqual([...state.probes].sort(), ["n-a", "n-b"], "the unnamed task is left for the scheduled pass");
+  await observer.stop();
+});
+
+test("a nudge waits for a full pass in flight instead of probing beside it", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const events: string[] = [];
+  const { observer, state } = harness({
+    tasks: [mkT({ id: "w-a" }), mkT({ id: "w-b" })],
+    concurrency: 1,
+    probe: async (task) => {
+      events.push(`start:${task.id}`);
+      if (events.length === 1) await gate;
+      events.push(`end:${task.id}`);
+      return { kind: "known", digest: `fp-${task.id}` };
+    },
+  });
+  observer.start();
+  while (events.length === 0) await tick();
+  observer.nudge(["w-b"]);
+  state.scheduled.at(-1)!.fn();
+  await tick();
+  assert.deepEqual(events, ["start:w-a"], "the targeted pass has not started while the full pass holds the first probe");
+  release();
+  while (events.filter((event) => event.startsWith("start:")).length < 3) await tick();
+  await tick();
+  assert.deepEqual(events.slice(0, 2), ["start:w-a", "end:w-a"]);
+  assert.equal(events.filter((event) => event === "start:w-b").length, 2, "observed by the full pass, then by the nudge");
+  await observer.stop();
+});
+
+test("a full pass and a targeted pass queued behind one another never wait in a cycle", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let armed = false;
+  const events: string[] = [];
+  const { observer, state } = harness({
+    tasks: [mkT({ id: "c-a" }), mkT({ id: "c-b" })],
+    concurrency: 1,
+    probe: async (task) => {
+      if (armed && task.id === "c-a") {
+        armed = false;
+        events.push("c-a blocked");
+        await gate;
+      }
+      events.push(`probe ${task.id}`);
+      return { kind: "known", digest: `fp-${task.id}` };
+    },
+  });
+  observer.start();
+  while (state.scheduled.length === 0) await tick();
+  const interval = state.scheduled.shift()!;
+  events.length = 0;
+
+  // A targeted pass is mid-probe; a second nudge queues behind it; then the interval tick fires.
+  armed = true;
+  observer.nudge(["c-a"]);
+  state.scheduled.shift()!.fn();
+  while (!events.includes("c-a blocked")) await tick();
+  observer.nudge(["c-b"]);
+  state.scheduled.shift()!.fn();
+  interval.fn();
+  release();
+
+  // However they were queued, every pass must finish and the full pass must schedule its
+  // successor. A cycle leaves nothing scheduled, and `stop()` would wait on it for ever.
+  const deadline = Date.now() + 3_000;
+  while (state.scheduled.length === 0 && Date.now() < deadline) await tick();
+  assert.equal(state.scheduled.length, 1, "the full pass finished and scheduled the next one");
+  assert.equal(state.scheduled[0]?.ms, RETENTION_OBSERVE_INTERVAL_MS);
+  const stopped = await Promise.race([observer.stop().then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 3_000))]);
+  assert.equal(stopped, true, "stop() settles instead of waiting on a pass that waits on it");
+});
+
+test("a nudge before start or after stop does nothing", async () => {
+  const { observer, state } = harness({ tasks: [mkT({ id: "n-inert" })] });
+  observer.nudge(["n-inert"]);
+  assert.equal(state.scheduled.length, 0, "an observer that has not started takes no nudges");
+  observer.start();
+  while (state.scheduled.length === 0) await tick();
+  await observer.stop();
+  state.scheduled.length = 0;
+  state.probes.length = 0;
+  observer.nudge(["n-inert"]);
+  assert.equal(state.scheduled.length, 0);
+  assert.deepEqual(state.probes, []);
 });
 
 test("stop() ends the pass and start() after it is inert", async () => {

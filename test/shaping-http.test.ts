@@ -917,9 +917,9 @@ test("turning the flag on emits the config to open windows, a write emits once, 
     assert.deepEqual(written.shapers.map((entry) => entry.id), ["live"]);
     assert.equal(written.overrides.live, false);
     // Another flag's change restates nothing.
-    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "resident-active-hours", enabled: true }).ok, true);
+    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "resident-card-names", enabled: true }).ok, true);
     assert.equal(frames.length, before + 1, "an unrelated flag sends no shaping frame");
-    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "resident-active-hours", enabled: false }).ok, true);
+    assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "resident-card-names", enabled: false }).ok, true);
     setFlag(false);
     assert.deepEqual(frames.at(-1), { type: "shaping_config", config: null });
     assert.equal("shaping" in registry.snapshot(), false);

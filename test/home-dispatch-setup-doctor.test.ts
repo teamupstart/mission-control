@@ -174,14 +174,14 @@ test("setup on a clean machine stages and installs the mod, runs the other steps
   try {
     const result = await r.run("setup");
     assert.equal(result.code, 0, result.out + result.err);
-    assert.deepEqual(pluginCalls(r.claude).filter((c) => c !== "list" && c !== "validate" && c !== "--help"), ["marketplace list", "marketplace add", "marketplace list", "install", "marketplace list"]);
+    assert.deepEqual(pluginCalls(r.claude).filter((c) => c !== "list" && c !== "validate" && c !== "--help" && c !== "test"), ["marketplace list", "marketplace add", "marketplace list", "install", "marketplace list"]);
     assert.deepEqual(r.claude.state().marketplaces, [join(r.state, "mod")]);
     assert.deepEqual(r.claude.state().plugins.map((p) => [p.id, p.scope, p.enabled, p.version]), [[MOD_ID, "user", true, "2.2.0"]]);
     assert.ok(existsSync(join(r.state, "mod", "mission-control", ".claude-plugin", "plugin.json")));
     assert.match(result.out, /ok {4}mod: installed the mod 2\.2\.0 at user scope/);
     assert.match(result.out, /- agents: step not available in this build/);
     assert.match(result.out, /- codex: step not available in this build/);
-    assert.match(result.out, /ok {4}doctor: all 6 checks passed/);
+    assert.match(result.out, /ok {4}doctor: all 14 checks passed/);
     assert.deepEqual(readdirSync(r.state), ["mod"]);
   } finally {
     await r.cleanup();
@@ -326,7 +326,7 @@ test("doctor passes on an installed machine and changes nothing", async () => {
     assert.equal(result.code, 0, result.out + result.err);
     for (const name of ["claude", "daemon", "flag", "mod-enabled", "mod-current", "mod-calls"]) assert.match(result.out, new RegExp("ok {4}" + name + ": "));
     const added = r.claude.invocations().slice(calls).filter((i) => i.argv[0] === "plugin").map((i) => i.argv.slice(1).join(" "));
-    assert.ok(added.every((c) => c === "list --json" || c.startsWith("validate ") || c === "--help" || c === "marketplace list --json"), added.join(","));
+    assert.ok(added.every((c) => c === "list --json" || c.startsWith("validate ") || c === "--help" || c === "test" || c === "marketplace list --json"), added.join(","));
     assert.deepEqual(readdirSync(r.state), files);
   } finally {
     await r.cleanup();
@@ -1071,7 +1071,7 @@ test("doctor always prints all six checks, saying so when one cannot run", async
     const fresh = await r.run("doctor");
     assert.ok(lines(fresh.out).every(Boolean), fresh.out);
     assert.match(fresh.out, /FAIL {2}mod-current: cannot be checked: the mod is not installed/);
-    assert.match(fresh.err, /of 6 checks failed/);
+    assert.match(fresh.err, /of 14 checks failed/);
 
     // An unreadable listing.
     r.claude.update({ failures: { list: { exitCode: 1, stderr: "boom", times: 5 } } });
@@ -1084,7 +1084,7 @@ test("doctor always prints all six checks, saying so when one cannot run", async
     const none = await r.run("doctor");
     assert.ok(lines(none.out).every(Boolean), none.out);
     assert.match(none.out, /FAIL {2}mod-current: cannot be checked without claude/);
-    assert.match(none.err, /of 6 checks failed/);
+    assert.match(none.err, /of 14 checks failed/);
   } finally {
     await r.cleanup();
   }
@@ -1114,7 +1114,7 @@ test("an installed mod whose staged copy is missing or unreadable fails mod-curr
     }
     assert.match(missing.out, /ok {4}mod-enabled: /);
     assert.match(missing.out, /FAIL {2}mod-current: no staged mod at /);
-    assert.match(missing.err, /2 of 6 checks failed/, "mod-current and mod-calls both fail");
+    assert.match(missing.err, /2 of 14 checks failed/, "mod-current and mod-calls both fail");
   } finally {
     await r.cleanup();
   }
@@ -1273,6 +1273,7 @@ test("setup does not ask claude the same questions twice, while doctor on its ow
     const before = r.claude.invocations().length;
     assert.equal((await r.run("doctor")).code, 0);
     const added = r.claude.invocations().slice(before).map((i) => i.argv.slice(0, 2).join(" "));
+    // mods-can-load and mod-enabled share one listing.
     assert.equal(added.filter((a) => a === "plugin list").length, 1);
     assert.equal(added.filter((a) => a === "plugin validate").length, 1);
   } finally {

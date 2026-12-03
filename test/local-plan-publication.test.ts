@@ -894,10 +894,7 @@ test("a source sync that would drop a pinned plan input's prerequisite is refuse
   assert.equal(f.tasks.get(dependent.id)!.title, "Pinned merge");
 });
 
-test("explicit revision changes refuse a completed replacement origin without merge proof atomically", async (t) => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: true });
-  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: false }));
+test("explicit revision changes refuse a completed replacement origin without merge proof atomically", async () => {
   const f = await fixture(false, "ship");
   const from = { ...f.input, files: ["plan.md"] };
   const dependent = f.tasks.create({ kind: "ship", repoRoot: f.repo, title: "Keep the saved origin", intent: "Refuse completion without merge proof", backlog: true, workflowId: null,
@@ -928,10 +925,7 @@ test("explicit revision changes refuse a completed replacement origin without me
   assert.deepEqual(loadActiveTasks().find(task => task.id === dependent.id), persistedBefore, "refusal persists neither half of the pin/origin change");
 });
 
-test("explicit revision changes preserve shared origins and never reinterpret mixed local work as publication", async (t) => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: true });
-  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: false }));
+test("explicit revision changes preserve shared origins and never reinterpret mixed local work as publication", async () => {
   const f = await fixture(false, "ship");
   const from = { ...f.input, files: ["plan.md"] };
   const shared = { ...f.input, files: ["phase-1.md"] };

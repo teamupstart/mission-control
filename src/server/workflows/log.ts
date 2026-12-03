@@ -10,6 +10,7 @@ const WORKFLOW_LOG_FIELDS = [
   "deleted",
   "failed",
   "error",
+  "message",
   "call",
   "purpose",
   "runner",
@@ -48,15 +49,22 @@ function fieldValue(key: string, value: string | number | boolean | null): strin
   if (key === "error" && !/^[a-zA-Z0-9_.:-]{1,100}$/.test(rendered)) {
     return "classified_error";
   }
+  // The one free-text field, quoted so its spaces cannot be read as further `key=value`
+  // pairs, and bounded and stripped of control bytes like every other value.
+  if (key === "message") return JSON.stringify(rendered);
   return rendered;
 }
 
 /**
  * Structured workflow logging with an intentionally small scalar vocabulary.
  *
- * Callers pass ids, event names, counts, states and classified error codes only. Raw
- * prompts, diffs, transcripts, Persona guidance, delivery packets and model output do
- * not fit this type and must never be interpolated into a workflow log line.
+ * Callers pass ids, event names, counts, states and classified error codes. `error` stays a
+ * classified code: free text there is replaced with `classified_error`. `message` is the single
+ * exception, for a failure whose class names nothing - a generic `Error` is every failure at
+ * once - and it is opt-in per call site, quoted, stripped of control bytes and bounded to 200
+ * characters. Pass only an error's own message there. Raw prompts, diffs, transcripts, Persona
+ * guidance, delivery packets and model output do not fit this type and must never be
+ * interpolated into a workflow log line.
  */
 export function workflowLog(
   level: WorkflowLogLevel,

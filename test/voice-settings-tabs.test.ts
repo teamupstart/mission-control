@@ -7,6 +7,9 @@ import { ALL_SETTINGS_CONTROLS } from "../src/shared/settings-controls.ts";
 import { VOICE_SETTINGS_TABS, voiceTabForAnchor } from "../src/web/lib/voice-settings-tabs.ts";
 import { VoiceSettingsPanel } from "../src/web/components/VoiceSettingsPanel.tsx";
 import type { VoiceConfigState } from "../src/web/useVoiceConfig.ts";
+import { FEATURE_FLAGS_DEFAULTS } from "../src/shared/feature-flags.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
+import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 
 /** The status line sits above the tabs, so it is the one Voice anchor no tab holds. */
 const ABOVE_TABS = new Set(["voice/mode"]);
@@ -60,11 +63,13 @@ const state = {
   clock: { observe: () => {} },
 } as unknown as VoiceConfigState;
 
-function render(jumpAnchor: string | null, jumpRequestId: number | null): string {
-  return renderToStaticMarkup(createElement(VoiceSettingsPanel, {
-    state, voice: null, onNavigate: () => {}, jumpAnchor, jumpRequestId,
-  }));
+function render(jumpAnchor: string | null, jumpRequestId: number | null, flags = FEATURE_FLAGS_DEFAULTS): string {
+  return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: flags },
+    createElement(VoiceSettingsPanel, { state, voice: null, onNavigate: () => {}, jumpAnchor, jumpRequestId })));
 }
+
+/** Preview-gated controls render too, so a jump to any of them is checked against its panel. */
+const PREVIEWS_ON = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [VOICE_SPOKEN_REPLIES_FLAG]: true } };
 
 test("the panel opens on Listening, with the status line above the tabs", () => {
   const html = render(null, null);
@@ -105,7 +110,7 @@ test("a jump to each Voice anchor selects the tab whose panel renders that contr
   for (const anchor of anchors) {
     if (ABOVE_TABS.has(anchor)) continue;
     const tab = voiceTabForAnchor(anchor)!;
-    const html = render(anchor, 11);
+    const html = render(anchor, 11, PREVIEWS_ON);
     assert.match(html, new RegExp(`id="voice-tab-${tab}"[^>]*aria-selected="true"`), `${anchor} selects ${tab}`);
     const panel = html.slice(html.indexOf('role="tabpanel"'));
     assert.ok(panel.includes(`id="voice-tabpanel-${tab}"`), `${anchor}: the open panel is ${tab}`);

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type {
   AgentType,
@@ -117,6 +117,10 @@ const {
   clearWorkflowTables,
   workflowJson } = await import("../src/server/workflows/store.ts");
 
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { setShippingConfig } = await import("../src/server/shipping/config.ts");
+const { localReviewBaseBranch } = await import("../src/shared/workflow.ts");
+
 const db = openDb();
 let serial = 0;
 
@@ -186,6 +190,8 @@ function inspectorPr(key: string, url: string, sessionId: string, now: number): 
 }
 
 interface SeedOptions {
+  /** Enter the gate from the last affordable full-workflow repair. */
+  lastFullRepair?: boolean;
   captureHead?: () => string;
   policy?: "none" | "restart_workflow" | "inspector_only";
   missingPrAction?: "wait" | "offer_prepare_pr" | "prepare_pr";
@@ -205,6 +211,7 @@ interface SeedOptions {
   inspectorRepoRoot?: string | null;
   /** Replaces the real GitHub re-read a closed-PR recheck makes. */
   reobservePullRequest?: (prKey: string) => Promise<InspectorReobservation>;
+  snapshotCheckout?: string;
   /** Pins a Local Inspector node and records its attempt on the submission. */
   localInspector?: LocalInspectorSeed;
   /** Several Local Inspector nodes, in graph order; wins over `localInspector`. */
@@ -244,7 +251,7 @@ async function seed(over: SeedOptions = {}) {
   const defaults = {
     triggerMode: "manual" as const,
     deliveryMode: over.deliveryMode ?? "preview",
-    maxRepairRounds: 3,
+    maxRepairRounds: over.lastFullRepair ? 1 : 3,
   };
   const locals = over.localInspectors ?? (over.localInspector ? [over.localInspector] : []);
   const graph = {
@@ -333,9 +340,10 @@ async function seed(over: SeedOptions = {}) {
     sessionRepoRoot: over.bindingRepoRoot === undefined ? "/repo" : over.bindingRepoRoot,
     triggerMode: "manual",
     deliveryMode: over.deliveryMode ?? "preview",
-    maxRepairRounds: 3,
+    maxRepairRounds: defaults.maxRepairRounds,
     now,
   });
+  const initialId = over.lastFullRepair ? `initial-${suffix}` : ids.submission;
   store.createInitialSubmission(
     {
       id: ids.run,
@@ -346,7 +354,7 @@ async function seed(over: SeedOptions = {}) {
       now,
     },
     {
-      id: ids.submission,
+      id: initialId,
       triggerSource: "manual",
       triggerKey: `manual:${ids.binding}:request`,
       context: {},
@@ -354,6 +362,13 @@ async function seed(over: SeedOptions = {}) {
       now,
     },
   );
+  if (over.lastFullRepair) {
+    store.setSubmissionState(initialId, "completed", now);
+    store.createRepairSubmission({
+      id: ids.submission, runId: ids.run, round: 2, triggerSource: "manual",
+      triggerKey: `manual:${ids.binding}:repair`, context: {}, evidence: {}, now,
+    });
+  }
   const captured = context(head, over.dirty ?? false, agent);
   Object.assign(captured.evidence, over.evidence);
   store.updateSubmissionCapture(ids.submission, {
@@ -362,6 +377,18 @@ async function seed(over: SeedOptions = {}) {
     fingerprint: `fingerprint-${suffix}`,
     status: "running",
   }, now);
+  let snapshotPath: string | undefined;
+  if (over.snapshotCheckout) {
+    const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
+    const service = WorkflowRepositoryArtifactService.forRoot(store);
+    store.setSubmissionState(ids.submission, "capturing");
+    const candidate = await service.prepare({ checkout: over.snapshotCheckout, sourceBase: null }, new AbortController().signal);
+    const claim = await service.promote(candidate, ids.submission);
+    store.commitRepositoryCaptureActivation({ ...claim, capture: { context: workflowJson(captured),
+      evidence: workflowJson(captured.evidence), fingerprint: head, repositoryFingerprint: head, readiness: null } });
+    snapshotPath = join(home, "workflow-repositories", "digests", claim.digest);
+    assert.ok(existsSync(snapshotPath));
+  }
   for (const [index, local] of locals.entries()) {
     const attemptId = localAttemptId(suffix, index);
     store.insertAttempt({ id: attemptId, submissionId: ids.submission, nodeId: localNodeId(index),
@@ -416,7 +443,7 @@ async function seed(over: SeedOptions = {}) {
     enterInspectorGate(id: string, at: number): boolean;
   }).enterInspectorGate(ids.submission, now);
   if (!over.startBeforeGate) manager.start();
-  return { ids, head, key, url, manager, registry, store, claimed, now, injected };
+  return { ids, head, key, url, manager, registry, store, claimed, now, injected, snapshotPath };
 }
 
 /**
@@ -434,6 +461,13 @@ async function waitFor(check: () => boolean, message: string): Promise<void> {
     if (Date.now() - started > WAIT_FOR_MS) assert.fail(message);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
+}
+
+async function waitForSnapshotRemoval(path: string) {
+  // The public name disappears when the digest is detached. Its charge is
+  // released only after removal from the private slot has finished.
+  const charge = db.prepare("SELECT 1 FROM workflow_repository_artifacts WHERE digest=?");
+  await waitFor(() => !existsSync(path) && !charge.get(basename(path)), "the reviewed snapshot was retained");
 }
 
 function signal(
@@ -703,6 +737,21 @@ test("the automatic missing-PR policy sends one shipping handoff after a passed 
   } finally {
     await automatic.manager.stop();
     setWorkflowPolicy({ liveEnabled: false, repoAllowlist: ["/repo"] });
+  }
+});
+
+test("a settings wake pins a matching adoption for an unpinned gate without observing its head", async () => {
+  const seeded = await seed({ withHint: false, adopted: false });
+  try {
+    adoptInspectorPr(inspectorPr(seeded.key, seeded.url, seeded.ids.session, Date.now()));
+    seeded.registry.inspectorConfigChanged();
+    await waitFor(() => seeded.store.getRun(seeded.ids.run)?.inspectorPrKey === seeded.key,
+      "the settings wake did not find the session's adopted PR");
+    const state = seeded.store.getRun(seeded.ids.run)?.gateState as unknown as WorkflowInspectorGateState;
+    assert.equal(state.lastObservedAt, null);
+    assert.equal(state.observedHeadSha, null);
+  } finally {
+    await seeded.manager.stop();
   }
 });
 
@@ -2161,7 +2210,7 @@ test("a signal that observed nothing never blocks an open pull request as closed
     seeded.registry.inspectionUpdated(seeded.key, null, null);
     await settleGate(seeded);
     assert.equal(phaseOf(seeded), "waiting_for_new_head/inspector_findings", "a failed read");
-    // ...and what an Inspector settings save sends to every adopted pull request.
+    // ...and the settings wake for this gate also carries no fresh observation.
     seeded.registry.inspectorConfigChanged();
     await settleGate(seeded);
     assert.equal(phaseOf(seeded), "waiting_for_new_head/inspector_findings", "a settings save");
@@ -3280,6 +3329,159 @@ async function spentInspectorGrant(options: SeedOptions = {}) {
   store.appendEvent(ids.run, "inspector_round_limit", { maxRepairRounds: 1 }, now + 4);
   const grant = () => manager.grantRepairRounds(ids.run, { requestId: "buy-two", rounds: 2 }, now + 10);
   return { ...seeded, stale, grant };
+}
+
+async function spentFullWorkflowGate() {
+  const seeded = await seed({ policy: "inspector_only", lastFullRepair: true, captureHead: () => "repaired" });
+  const { manager, ids, store, key, head } = seeded;
+  updateInspectorPr(key, { headSha: head, lastAttemptSha: head, reviewPosture: "live",
+    lastReviewedAt: Date.now() }, Date.now());
+  upsertInspectorComment({ id: `full-finding-${key}`, prKey: key, fingerprint: "full-finding", path: "src/file.ts",
+    line: 1, title: "Fix needed", body: "Still open", severity: "major", round: 1,
+    status: "open", replies: 0, answeredCommentId: null, createdAt: Date.now(), updatedAt: Date.now() });
+  signal(seeded, head, seeded.now + 10);
+  await manager.settleBackgroundWork();
+  assert.equal(store.getRun(ids.run)?.status, "waiting_for_new_head");
+  signal(seeded, "repaired", seeded.now + 11);
+  await manager.settleBackgroundWork();
+  assert.equal(store.getRun(ids.run)?.currentPhase, "round_limit");
+  return seeded;
+}
+
+function applyHistoricalGrant(seeded: Awaited<ReturnType<typeof spentFullWorkflowGate>>) {
+  const request = { requestId: "two-rounds", rounds: 2 };
+  seeded.store.grantRunRepairRounds(seeded.ids.run, 3, null, 3, { kind: "repair_rounds_granted",
+    payload: { requestId: request.requestId, from: 1, to: 3, round: 2, resumed: null } });
+  return request;
+}
+
+for (const legacy of [false, true]) {
+  test(`full workflow Inspector gate resumes after ${legacy ? "replaying an applied" : "a new"} grant`, async () => {
+    const seeded = await spentFullWorkflowGate();
+    const { manager, store, ids, head, key } = seeded;
+    try {
+      const request = legacy ? applyHistoricalGrant(seeded) : { requestId: "new-grant", rounds: 2 };
+      const parent = store.latestSubmission(ids.run);
+      if (legacy) {
+        await manager.stop();
+        manager.start();
+        await manager.settleBackgroundWork();
+        assert.equal(manager.grantRepairRounds(ids.run, { ...request, requestId: "unrelated" }).ok, false);
+      }
+      scriptGitHub("OPEN", head);
+      const result = manager.grantRepairRounds(ids.run, request);
+      assert.ok(result.ok);
+      assert.equal(result.value.status, "waiting_for_new_head");
+      assert.equal(result.idempotent ?? false, legacy);
+      assert.ok(manager.grantRepairRounds(ids.run, request).ok);
+      await manager.settleBackgroundWork();
+      assert.deepEqual(store.latestSubmission(ids.run), parent, "unchanged head keeps the granted round");
+      assert.equal(store.getRun(ids.run)?.status, "waiting_for_new_head");
+      const observedAt = Date.now() + 1;
+      updateInspectorPr(key, { headSha: "repaired", cleanReviewHeadSha: "repaired" }, observedAt);
+      signal(seeded, "repaired", observedAt);
+      await manager.settleBackgroundWork();
+      const repair = store.latestSubmission(ids.run)!;
+      assert.deepEqual([repair.mode, repair.round, repair.prHeadSha], ["inspector_only", 3, "repaired"]);
+      assert.deepEqual(store.getSubmission(ids.submission), parent);
+      assert.equal(store.getRun(ids.run)?.currentPhase, "inspector_findings");
+      db.prepare("UPDATE inspector_comments SET status = 'resolved' WHERE pr_key = ?").run(key);
+      signal(seeded, "repaired", observedAt + 1);
+      await manager.settleBackgroundWork();
+      assert.equal(store.getRun(ids.run)?.status, "completed");
+      assert.equal(store.getRun(ids.run)?.maxRepairRounds, 3);
+      assert.equal(store.getRun(ids.run)?.checkBudgetEpochRound, 3);
+      assert.equal(eventCount(seeded, "repair_rounds_granted"), 1);
+      assert.equal(eventCount(seeded, "inspector_grant_resumed"), Number(legacy));
+    } finally { scriptGitHub(null); await manager.stop(); }
+  });
+}
+
+for (const deliveryMode of ["preview", "live"] as const) {
+  test(`a parked full-workflow round carrying Inspector findings keeps its ${deliveryMode} resumption policy`, async () => {
+    const seeded = await spentFullWorkflowGate();
+    const { manager, store, ids } = seeded;
+    try {
+      const gate = store.getRun(ids.run)!.gateState;
+      const parked = store.setRunState(ids.run, "waiting_for_session", "persona_feedback", gate);
+      store.blockForRoundLimit(parked);
+      store.updateBinding(ids.binding, { deliveryMode });
+      const result = manager.grantRepairRounds(ids.run, { requestId: "parked", rounds: 2 });
+      assert.ok(result.ok);
+      assert.equal(result.value.status, deliveryMode === "live" ? "waiting_for_session" : "blocked");
+      assert.equal(result.value.currentPhase, deliveryMode === "live" ? "persona_feedback" : "round_limit");
+      assert.equal(result.value.maxRepairRounds, 3);
+    } finally { await manager.stop(); }
+  });
+}
+
+test("a committed Inspector grant observes the current PR even when publishing the run throws", async (t) => {
+  const seeded = await spentFullWorkflowGate();
+  const { manager, registry, store, ids } = seeded;
+  try {
+    scriptGitHub("OPEN", "current-after-publication-error");
+    t.mock.method(registry, "upsertWorkflowRun", () => { throw new Error("publication failed"); }, { times: 1 });
+    const request = { requestId: "grant-with-publication-error", rounds: 2 };
+    assert.throws(() => manager.grantRepairRounds(ids.run, request), /publication failed/);
+    await manager.settleBackgroundWork();
+    const repair = store.latestSubmission(ids.run)!;
+    assert.deepEqual([repair.round, repair.mode, repair.prHeadSha], [3, "inspector_only", "current-after-publication-error"]);
+    const replay = manager.grantRepairRounds(ids.run, request);
+    assert.ok(replay.ok && replay.idempotent);
+    assert.equal(eventCount(seeded, "repair_rounds_granted"), 1);
+  } finally { scriptGitHub(null); await manager.stop(); }
+});
+
+test("ordinary Resubmit opens a full review from the already-granted blocked gate", async () => {
+  const seeded = await spentFullWorkflowGate();
+  const { manager, store, ids } = seeded;
+  try {
+    const grant = applyHistoricalGrant(seeded);
+    const recovery = store.runSummary(ids.run)?.recovery;
+    assert.ok(recovery?.operations.includes("resubmit"));
+    const resumed = await manager.resubmit(ids.run, { requestId: "ordinary-repair", evidence: [] });
+    assert.ok(resumed.ok, JSON.stringify(resumed));
+    assert.equal(resumed.value.submission.mode, "full_workflow");
+    assert.equal(resumed.value.submission.round, 3);
+    const retry = manager.grantRepairRounds(ids.run, grant);
+    assert.ok(retry.ok && retry.idempotent);
+    assert.equal(eventCount(seeded, "inspector_grant_resumed"), 0);
+  } finally { await manager.stop(); }
+});
+
+for (const hold of ["terminal", "different block", "published tree changed", "superseded receipt", "different epoch"] as const) {
+  test(`an already-applied grant replay leaves the run unchanged: ${hold}`, async () => {
+    const seeded = await spentFullWorkflowGate();
+    const { manager, store, ids } = seeded;
+    try {
+      const request = applyHistoricalGrant(seeded);
+      const gate = store.getRun(ids.run)!.gateState as unknown as WorkflowInspectorGateState;
+      switch (hold) {
+        case "terminal":
+          store.cancelRun(ids.run, "cancelled:test");
+          break;
+        case "different block":
+          store.setRunState(ids.run, "blocked", "inspector_head_mismatch", workflowJson(gate));
+          break;
+        case "published tree changed":
+          store.setRunState(ids.run, "blocked", "round_limit", workflowJson({ ...gate,
+            reviewedContent: { submissionId: ids.submission, headSha: gate.failedHeadSha,
+              treeOid: "a".repeat(40), publishedTreeOid: "b".repeat(40) } }));
+          break;
+        case "superseded receipt":
+          store.appendEvent(ids.run, "inspector_round_limit", { maxRepairRounds: 3 });
+          break;
+        case "different epoch":
+          store.setRunCheckBudgetEpoch(ids.run, 2);
+          break;
+      }
+      const before = store.getRun(ids.run);
+      const retry = manager.grantRepairRounds(ids.run, request);
+      assert.ok(retry.ok && retry.idempotent);
+      assert.deepEqual(store.getRun(ids.run), before);
+      assert.equal(eventCount(seeded, "inspector_grant_resumed"), 0);
+    } finally { await manager.stop(); }
+  });
 }
 
 test("grant reobserves the pinned PR after an unobserved push before spending the round", async () => {
@@ -4741,14 +4943,12 @@ test("explicit legacy-grant recovery uses remaining budget and retains both subm
 
 // ---- Phase 5: a head matching a passed Local Inspector review completes without GitHub ----
 
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-const { setShippingConfig } = await import("../src/server/shipping/config.ts");
 
 const REVIEWED_TREE = "a".repeat(40);
 const OTHER_TREE = "b".repeat(40);
 
 async function seedLocal(over: SeedOptions & { trees?: Record<string, string> } = {}) {
-  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector", enabled: true });
+  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: true });
   const trees = over.trees ?? {};
   const seeded = await seed({
     localInspector: { status: "passed", publicationTree: REVIEWED_TREE, baseRef: "refs/remotes/origin/main" },
@@ -4765,7 +4965,7 @@ function localTeardown(seeded: Awaited<ReturnType<typeof seed>>) {
     await seeded.manager.stop();
     setInspectorConfig({ localReview: false });
     setShippingConfig({ repoAllowlist: [] });
-    applyFeatureFlagIntent({ kind: "flag", id: "local-inspector", enabled: false });
+    applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
   };
 }
 
@@ -4773,9 +4973,15 @@ function gateOf(seeded: Awaited<ReturnType<typeof seed>>): WorkflowInspectorGate
   return seeded.store.getRun(seeded.ids.run)!.gateState as unknown as WorkflowInspectorGateState;
 }
 
-test("a head whose tree matches the passed local review completes the gate with no GitHub review", async (t) => {
-  const seeded = await seedLocal();
+test("after snapshot cleanup a head whose tree matches the passed local review completes the gate with no GitHub review", async (t) => {
+  const { repository } = await import("./helpers/local-inspector-accounting-fixture.ts");
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const seeded = await seedLocal({ snapshotCheckout: source.repo, head: source.head,
+    localInspector: { status: "passed", publicationTree: source.tree, baseRef: "refs/remotes/origin/main" },
+    trees: { [source.head]: source.tree } });
   t.after(localTeardown(seeded));
+  await waitForSnapshotRemoval(seeded.snapshotPath!);
   // Nothing on the ledger: no GitHub round, no reviewed head, no clean publication.
   assert.equal(getInspectorPr(seeded.key)?.headSha, null);
   signal(seeded, seeded.head);
@@ -4783,7 +4989,7 @@ test("a head whose tree matches the passed local review completes the gate with 
   const gate = gateOf(seeded);
   assert.deepEqual(gate.localReview, {
     submissionId: seeded.ids.submission, attemptId: `local-attempt-${serial}`, headSha: seeded.head,
-    treeOid: REVIEWED_TREE, baseRef: "refs/remotes/origin/main",
+    treeOid: source.tree, baseRef: "refs/remotes/origin/main",
   });
   assert.equal(gate.targetHeadSha, seeded.head);
   const clean = seeded.store.listEvents(seeded.ids.run).find((event) => event.kind === "inspector_gate_clean");
@@ -4868,7 +5074,10 @@ for (const [name, second] of [
   ["passed on a different base", { ...PASSED_ON_MAIN, baseRef: "refs/remotes/origin/release" }],
 ] as const satisfies ReadonlyArray<readonly [string, LocalInspectorSeed]>) {
   test(`a second Local Inspector node ${name} keeps the GitHub review though the first passed`, async (t) => {
-    const seeded = await seedLocal({ localInspectors: [PASSED_ON_MAIN, second] });
+    const { repository } = await import("./helpers/local-inspector-accounting-fixture.ts");
+    const source = repository();
+    t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+    const seeded = await seedLocal({ snapshotCheckout: source.repo, localInspectors: [PASSED_ON_MAIN, second] });
     t.after(localTeardown(seeded));
     // The pull request's tree equals the first node's reviewed tree, so only the second decides.
     assert.equal(await seeded.manager.localReviewMatch(seeded.key, { headSha: seeded.head, baseRefName: "main" }), null);
@@ -4877,6 +5086,10 @@ for (const [name, second] of [
       "the gate completed on one passed node of two");
     assert.equal(gateOf(seeded).localReview, undefined);
     assert.notEqual(seeded.store.getRun(seeded.ids.run)?.status, "completed");
+    assert.equal(seeded.store.getSubmission(seeded.ids.submission)?.status, "completed");
+    assert.equal(seeded.store.hasActiveRepositoryClaim(seeded.ids.submission), false,
+      "GitHub review of the published head can continue after the local round releases its snapshot");
+    await waitForSnapshotRemoval(seeded.snapshotPath!);
   });
 }
 
@@ -5271,7 +5484,6 @@ test("the merge grant given during the tree lookup no longer takes the match awa
   assert.equal(changeOnce, null, "the grant did land during the lookup");
 });
 
-const { localReviewBaseBranch } = await import("../src/shared/workflow.ts");
 
 test("localReviewBaseBranch reads the branch from each recorded ref form and refuses the rest", () => {
   assert.equal(localReviewBaseBranch("refs/remotes/origin/main"), "main");

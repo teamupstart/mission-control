@@ -226,17 +226,19 @@ function mkDiscovered(over: Partial<DiscoveredSession> = {}): DiscoveredSession 
   };
 }
 
-test("foremanStatus counts only notes belonging to currently-live sessions", () => {
+test("foremanStatus counts live notes without building the dashboard snapshot", (t) => {
   openDb();
   // A note for a session that no longer exists - it rehydrates into a fresh
   // Registry from the DB but has no matching live session.
   upsertSessionNote(mkNote());
   const r = new Registry();
   r.applyDiscovery([mkDiscovered({ syntheticId: "live-1", cwd: "/wt/live" })]);
-  const s = r.snapshot().sessions.find((x) => x.id === "live-1")!;
+  const s = r.sessionList().find((x) => x.id === "live-1")!;
   r.upsertNote(s.id, { purpose: "active draft", disposition: "pending" });
 
+  const snapshot = t.mock.method(r, "snapshot");
   const status = foremanStatus(r, 10_000);
+  assert.equal(snapshot.mock.callCount(), 0);
   assert.equal(status.counts.pending, 1, "the live session's draft is counted");
   assert.equal(status.counts.answered, 0, "the gone session's note is excluded");
   assert.equal(

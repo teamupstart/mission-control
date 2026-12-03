@@ -6,6 +6,8 @@ import {
 } from "@shared/voice-speech.ts";
 import { verifySupervisorReport, type SupervisorReportState } from "./supervisor-auth.ts";
 import { announcementName, SpeechHolds, SUPERVISOR_DIRECTORY, type Hold } from "./speech-holds.ts";
+import type { AnnouncementClaims } from "./announcement-claims.ts";
+import { boundedSpokenLine } from "@shared/voice-announcements.ts";
 
 export interface VoiceSynthesizer {
   synthesize(text: string, voice: VoiceSpeechVoice, signal?: AbortSignal): Promise<{ wav: Uint8Array<ArrayBuffer>; durationMs: number }>;
@@ -23,9 +25,55 @@ interface SpeechDeps {
   wallNow?(): number;
   setTimer?(fn: () => void, ms: number): unknown;
   clearTimer?(timer: unknown): void;
-  target(purpose: VoiceSpeechJob["purpose"]): { instance: string; voice: VoiceSpeechVoice } | null;
+  /** Where a job can play now. An announcement names its own voice; null when it cannot be heard. */
+  target(purpose: VoiceSpeechJob["purpose"], voice?: VoiceSpeechVoice): { instance: string; voice: VoiceSpeechVoice } | null;
   changed(): void;
   synthesizer?: VoiceSynthesizer;
+  /** The at-most-once owner for announcements. Without it no announcement is admitted. */
+  claims?: Pick<AnnouncementClaims, "admit" | "handOff">;
+  /**
+   * True while announcements must wait rather than start, such as while the talk key is held.
+   * A waiting announcement keeps its place and starts at `resume()`, if it is still valid.
+   */
+  holdAnnouncements?(): boolean;
+}
+
+/**
+ * A spoken line from a session or resident, from any producer. The producer owns its policy; the
+ * manager asks before synthesis, again before handoff, and whenever policy changes. The manager
+ * owns the rest: it claims `eventKey` through `SpeechDeps.claims` at admission and records the
+ * handoff there before any listener can receive audio, so no producer implements either rule.
+ * Never logged or persisted.
+ */
+export interface AnnouncementJob {
+  eventKey: string;
+  /**
+   * `interactive` (a direct answer) is served with routing questions and samples, ahead of
+   * waiting `background` lines (inbox notices, work acknowledgments), which may be dropped
+   * oldest first under pressure. Either way the active line finishes first.
+   */
+  priority: "interactive" | "background";
+  /** The speaker's exact built-in voice. Never replaced by the global or a system voice. */
+  voice: VoiceSpeechVoice;
+  /** Apply live opt-outs to the producer's queued decision before evaluating it. */
+  refreshPolicy?(): void;
+  /** Whether it may still be heard. A superseded start may finish once its audio reached the listener. */
+  valid(alreadyDelivered?: boolean): boolean;
+  /**
+   * The line as current policy renders it (privacy, the latest title). The manager speaks it only
+   * within the shared budget (`boundedSpokenLine`: two sentences, 25 words) and drops a line over
+   * it without cropping, so a producer that wants a fallback renders the fallback itself.
+   */
+  render(): string;
+  /** Check ownership before handoff and before serving the first audio fetch. Pending withholds audio. */
+  checkHandoff?(): boolean | "pending";
+  /** Told once the handoff is recorded, so the producer can freeze what was said. */
+  handedOff?(): void;
+}
+
+/** The line an announcement may speak now, or null when its rendered line is over budget. */
+function spokenLine(announcement: AnnouncementJob): string | null {
+  return boundedSpokenLine(announcement.render());
 }
 
 interface HandoffClock {
@@ -45,9 +93,18 @@ interface Playback {
   unanswered?: boolean;
   confirmBy?: number;
   onStop?: "failed" | "stopped" | "timed-out" | "finished";
+  announcement?: AnnouncementJob;
+  /** Preparation began: the job is the active line and keeps its place ahead of later work. */
+  started?: boolean;
+  /** The holder fetched this job's audio or reported it started: it may have been heard. */
+  delivered?: boolean;
 }
 
 const MAX_PENDING_JOBS = 2;
+/** Background lines waiting behind the active one. The oldest is dropped first under pressure. */
+const MAX_PENDING_ANNOUNCEMENTS = 3;
+/** Synthesis attempts for one announcement: a transient failure retries once, before handoff only. */
+const ANNOUNCEMENT_ATTEMPTS = 2;
 // The listener can buffer 120 seconds of capture and retry its POST for another 55 seconds.
 const PLAYBACK_HISTORY_MS = 180_000;
 
@@ -246,46 +303,167 @@ export class VoiceSpeechManager {
     const item = this.jobs.get(id);
     if (!instance || item?.job.holder !== instance) return;
     this.checkPlaybackDeadline(item);
-    if (item.job.state !== "stopping") return item.wav;
+    if (item.job.state === "stopping") return;
+    if (item.wav && !item.delivered) {
+      const ready = item.announcement?.checkHandoff?.();
+      if (ready === false) this.stop(id);
+      if (ready === false || ready === "pending") return;
+      item.delivered = true;
+    }
+    return item.wav;
   }
 
-  open(purpose: VoiceSpeechJob["purpose"], text: string, cardId: string | null) {
-    if (this.live?.state === "stopping" || this.jobs.size >= 1 + MAX_PENDING_JOBS) return null;
+  open(purpose: Exclude<VoiceSpeechJob["purpose"], "announcement">, text: string, cardId: string | null): VoiceSpeechJob | null;
+  open(purpose: "announcement", text: string, cardId: null, announcement: AnnouncementJob): VoiceSpeechJob | null;
+  open(purpose: VoiceSpeechJob["purpose"], text: string, cardId: string | null, announcement?: AnnouncementJob) {
+    // An announcement may wait behind a line that is stopping: it starts only once the listener
+    // confirms silence. Routing questions and samples are refused then, as before.
+    if (this.live?.state === "stopping" && !announcement) return null;
+    const waiting = this.items().filter(item => !item.started && !item.hold);
+    const background = (item: Playback) => item.announcement?.priority === "background";
+    if (announcement && this.items().some(item => item.announcement?.eventKey === announcement.eventKey)) return null;
+    if (announcement?.priority !== "background" && this.items().filter(item => !background(item)).length >= 1 + MAX_PENDING_JOBS) return null;
+    // The one logical claim, before anything is evicted for it: an event already claimed is never
+    // heard again, and a refused repeat must not cost a valid waiting notice its place.
+    if (announcement && !this.deps.claims?.admit(announcement.eventKey)) return null;
+    if (announcement?.priority === "background") {
+      const queued = waiting.filter(background);
+      // Under pressure the oldest pending notice is the stalest: drop it, never the active line.
+      if (queued.length >= MAX_PENDING_ANNOUNCEMENTS) this.finish(queued[0]!, "stopped");
+    }
     const job: VoiceSpeechJob = { id: randomUUID(), purpose, text, cardId, state: "preparing",
       holder: null, voice: null, durationMs: null };
-    this.jobs.set(job.id, { job });
+    this.jobs.set(job.id, { job, announcement });
+    this.order();
     if (job === this.live) void this.prepare(this.jobs.get(job.id)!);
     return job;
   }
 
+  /**
+   * The active line keeps its place. Behind it, routing questions and samples come before
+   * background announcements, each in arrival order.
+   */
+  private order() {
+    const items = this.items();
+    const rank = (item: Playback) => item.started || item.hold ? 0 : item.announcement?.priority === "background" ? 2 : 1;
+    const sorted = [...items].sort((a, b) => rank(a) - rank(b));
+    if (sorted.every((item, index) => item === items[index])) return;
+    this.jobs.clear();
+    for (const item of sorted) this.jobs.set(item.job.id, item);
+  }
+
+  /** Recheck every announcement after a policy change: drop what is no longer eligible. */
+  revalidate() {
+    for (const item of this.items()) {
+      const announcement = item.announcement;
+      if (!announcement || item.job.state === "stopping") continue;
+      announcement.refreshPolicy?.();
+      // Handed-off audio cannot be rebuilt: stop it if its words no longer match policy.
+      const stale = item.hold && spokenLine(announcement) !== item.job.text;
+      if (!announcement.valid(item.delivered) || stale) this.stop(item.job.id);
+    }
+  }
+
+  /**
+   * Withdraw an announcement only if it was certainly never heard: not handed to a listener, or
+   * handed off but its audio never fetched and its playback never started. Returns whether it was
+   * withdrawn (stopped before any listener could play it); a line that may have been heard is
+   * left alone. Lets a replacement speak in place of an obsolete line without risking a repeat.
+   */
+  withdrawUnplayed(eventKey: string): boolean {
+    const item = this.items().find(candidate => candidate.announcement?.eventKey === eventKey);
+    if (!item || item.delivered || item.job.state === "speaking") return false;
+    if (item.job.state !== "stopping") this.stop(item.job.id);
+    return true;
+  }
+
+  /** Start the first waiting line once nothing holds playback back (a released talk key). */
+  resume() {
+    const first = this.jobs.values().next().value;
+    if (this.enabled && !this.held && first && !first.started && first.job.state === "preparing") void this.prepare(first);
+  }
+
   private async prepare(item: Playback) {
     const job = item.job;
-    const target = this.deps.target(job.purpose);
-    if (!target) return this.finish(item, "failed");
+    item.started = true;
+    const announcement = item.announcement;
+    announcement?.refreshPolicy?.();
+    if (announcement && !announcement.valid()) return this.finish(item, "stopped");
+    if (announcement && this.deps.holdAnnouncements?.()) {
+      // Not started: it keeps its claim and its place, and `resume` tries again on release.
+      item.started = false;
+      return;
+    }
+    const target = this.deps.target(job.purpose, announcement?.voice);
+    if (!target || (announcement && !announcement.valid())) return this.finish(item, announcement ? "stopped" : "failed");
     job.voice = target.voice;
+    const deadline = this.deps.now() + VOICE_SPEECH_PREPARE_LIMIT_MS;
     if (target.voice.engine === "neural") {
       this.deps.changed();
       if (!this.jobs.has(job.id)) return;
-      const deadline = this.deps.now() + VOICE_SPEECH_PREPARE_LIMIT_MS;
-      item.synthesis = new AbortController();
       const expire = () => this.finish(item, "failed");
       this.arm(item, VOICE_SPEECH_PREPARE_LIMIT_MS, expire);
-      try {
-        const audio = await this.synth.synthesize(job.text, target.voice, item.synthesis.signal);
-        if (!this.jobs.has(job.id)) return;
-        if (this.deps.now() >= deadline) return expire();
-        delete item.synthesis;
-        item.wav = audio.wav;
-        job.durationMs = audio.durationMs;
-      } catch {
-        delete item.synthesis;
-        if (this.jobs.has(job.id)) this.finish(item, "failed");
-        return;
+      for (let attempt = 1; ; attempt++) {
+        if (announcement) {
+          // The shared budget, for every producer: an over-budget line is dropped, never cropped.
+          const line = spokenLine(announcement);
+          if (line === null) return this.finish(item, "stopped");
+          job.text = line;
+        }
+        item.synthesis = new AbortController();
+        try {
+          const audio = await this.synth.synthesize(job.text, target.voice, item.synthesis.signal);
+          if (!this.jobs.has(job.id)) return;
+          if (this.deps.now() >= deadline) return expire();
+          delete item.synthesis;
+          announcement?.refreshPolicy?.();
+          // A policy change during synthesis (private mode, a newer title) rebuilds the line once.
+          if (announcement && announcement.valid() && spokenLine(announcement) !== job.text && attempt < ANNOUNCEMENT_ATTEMPTS) continue;
+          item.wav = audio.wav;
+          job.durationMs = audio.durationMs;
+          break;
+        } catch {
+          delete item.synthesis;
+          if (!this.jobs.has(job.id)) return;
+          // Nothing has reached a listener yet, so a fresh announcement may try once more.
+          if (announcement && attempt < ANNOUNCEMENT_ATTEMPTS && announcement.valid() && this.deps.now() < deadline) continue;
+          this.finish(item, "failed");
+          return;
+        }
       }
     }
-    const current = this.deps.target(job.purpose);
-    if (!current || !this.announced.has(current.instance) || current.voice.engine !== job.voice.engine ||
+    this.handOff(item, deadline);
+  }
+
+  private handOff(item: Playback, deadline: number) {
+    const { job, announcement } = item;
+    if (this.deps.now() >= deadline) return this.finish(item, "failed");
+    if (announcement && this.deps.holdAnnouncements?.()) {
+      // The talk key went down during synthesis. Nothing was handed off: wait for `resume`, which
+      // prepares again (the synthesizer's cache makes that cheap) and rechecks every policy.
+      this.clear(item);
+      delete item.wav;
+      job.durationMs = null;
+      item.started = false;
+      return;
+    }
+    const current = this.deps.target(job.purpose, announcement?.voice);
+    if (!current || !this.announced.has(current.instance) || current.voice.engine !== job.voice?.engine ||
         current.voice.id !== job.voice.id) return this.finish(item, "failed");
+    if (announcement) {
+      announcement.refreshPolicy?.();
+      if (!announcement.valid() || spokenLine(announcement) !== job.text) return this.finish(item, "stopped");
+      const ready = announcement.checkHandoff?.();
+      if (ready === "pending") {
+        // Continue at the next page without synthesizing again or extending the preparation deadline.
+        this.arm(item, Math.min(100, deadline - this.deps.now()), () => this.handOff(item, deadline));
+        return;
+      }
+      if (ready === false || !this.deps.claims?.handOff(announcement.eventKey)) {
+        return this.finish(item, "stopped");
+      }
+      announcement.handedOff?.();
+    }
     item.hold = { jobId: job.id, instance: current.instance, purpose: job.purpose };
     if (!this.save()) {
       delete item.hold;
@@ -320,6 +498,8 @@ export class VoiceSpeechManager {
     if (type === "ended") return this.finish(item, item.onStop ?? outcome) ? "accepted" : "hold_unavailable";
     if (item.job.state === "stopping") return "stopping";
     if (capturePausePending) return "capture_active";
+    if (item.announcement?.checkHandoff && item.wav && !item.delivered) return "audio_unfetched";
+    item.delivered = true;
     if (item.job.state === "ready") {
       item.job.state = "speaking";
       this.armPlayback(item, item.job.durationMs === null ? VOICE_SPEECH_SYSTEM_LIMIT_MS : item.job.durationMs + VOICE_SPEECH_END_MARGIN_MS);
@@ -356,7 +536,7 @@ export class VoiceSpeechManager {
     if (item.job.purpose === "audition") this.lastAudition = { id: item.job.id, state };
     this.deps.changed();
     const next = this.jobs.values().next().value;
-    if (wasFirst && this.enabled && !this.held && next?.job.state === "preparing") void this.prepare(next);
+    if (wasFirst && this.enabled && !this.held && next?.job.state === "preparing" && !next.started) void this.prepare(next);
     return true;
   }
 

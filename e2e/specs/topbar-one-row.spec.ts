@@ -143,10 +143,12 @@ async function busyFleet(page: Page, daemon: DaemonHandle): Promise<number> {
   await expect(composer).toBeEnabled();
   await composer.fill(ASK_TURN);
   await composer.press("Enter");
-  await expect(card.getByRole("button", { name: "to review" })).toBeVisible({ timeout: 15_000 });
+  // The question is filed without stopping the agent; once its turn ends the badge says it is
+  // waiting on the answer, which is what raises both amber figures below.
+  await expect(card.locator(".detail-head .badge").first()).toHaveText(/waiting on your answer/, { timeout: 15_000 });
 
-  // `live · 1 session · 1 need you · 1 to answer` - four segments (the fifth, `to read`, is the
-  // `inbox` flag's, and the last test below adds it). A session parked on an
+  // `live · 1 session · 1 need you · 1 to answer` - four segments (the fifth, `to read`, is an
+  // agent report's, and the last test below adds it). A session parked on an
   // open question raises both amber figures since the attention pills were reconciled: `need
   // you` counts the session, `to answer` counts the question the inbox can drain. That is
   // wider still than the three-segment readout this spec was first measured against, and
@@ -428,7 +430,7 @@ test("the bar never stacks until it has nothing left to shed, at any width", asy
 });
 
 /**
- * The fifth segment: an agent report waiting to be read (`inbox` flag) adds a neutral `to read`
+ * The fifth segment: an agent report waiting to be read adds a neutral `to read`
  * figure to the busy readout - `live · 1 session · 1 need you · 1 to answer · 1 to read`. It is
  * one more segment of the same shape, so the ladder has to absorb it the way it absorbs the
  * others: the bar never stacks while it still has rungs in hand, at any width.
@@ -439,12 +441,6 @@ test("a fifth pulse segment, to read, still never stacks the bar while rungs rem
 }) => {
   await seedCost(daemon);
   const extra = await busyFleet(dashboard, daemon);
-  const flag = await fetch(`${daemon.baseURL}/api/feature-flags`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "inbox", enabled: true }),
-  });
-  expect(flag.ok, `/api/feature-flags answered ${flag.status}`).toBe(true);
   const sessions = (await (await fetch(`${daemon.baseURL}/api/sessions`)).json()) as Array<{ cwd: string | null }>;
   const cwd = sessions[0]?.cwd;
   expect(cwd, "the busy fleet's session has a checkout").toBeTruthy();

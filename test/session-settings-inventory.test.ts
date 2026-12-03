@@ -42,7 +42,6 @@ test("the final inventory assigns each searchable Settings control, including ge
   assert.ok(!settingsControls(FEATURE_FLAGS_DEFAULTS).some(control => control.category === "conductor"));
   assert.equal(assignments.get("skin")?.disposition, "Read/write");
   assert.equal(assignments.get("session-settings-access")?.disposition, "Protected");
-  assert.equal(assignments.get("feature-flag-session-settings-mcp")?.disposition, "Protected");
 });
 
 const neverWrite = (): never => assert.fail("inventory reads must never mutate owners");
@@ -167,7 +166,7 @@ test("the live owner catalog and explicit dispositions cover every indexed contr
     ["dispatch.launcher.prompt", "read-write"], ["ui.showToursOnStartup", "read-write"],
     ["foreman.autoApproveAccess", "protected"], ["harnesses.autoModeOnDispatch", "protected"],
     ["sessionSettings.access", "protected"], ["updates.alpha", "protected"], ["reports.muted", "protected"],
-    ["featureFlags.local-inspector", "protected"],
+    ["featureFlags.local-inspector-opt-in", "protected"],
     ["telemetry.user", "protected"], ["telemetry.product", "protected"], ["telemetry.identity", "protected"],
   ]) {
     assert.equal(catalog.find(setting => setting.key === key)?.access, access, key);

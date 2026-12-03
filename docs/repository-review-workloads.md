@@ -115,11 +115,29 @@ Sealing makes two bounded passes, one to measure the checkout and one to copy it
 Pending candidates and private reader leases share a 2 GiB
 allowance for object files, manifests and lease data. Each write reserves its bytes
 before it starts. A candidate or lease holds its share until its directory is removed.
-A repair also reserves the actual size of the old digest before moving it into the
-pending directory. Failed cleanup retains this charge for the next maintenance pass.
-Recovery accounts for surviving candidates and leases before moving a published
-digest back into pending storage. If the digest does not fit, it stays published
-until cleanup frees enough space for the move.
+Recovery keeps an earlier writer's rollback directory charged to its pending allocation.
+It journals the verified directory and file identities before the background removal
+worker disposes of them. A substituted file keeps both the allocation and its retry
+charge, including across restart.
+When an expected object contains corrupt bytes, a verified capture of the same
+digest can replace the published directory. Existing readers can open the replacement.
+The suspect directory keeps its own charge until its contents authenticate and removal
+completes. A surviving sealed candidate from an older rollback also goes through
+background file verification and removal before the pending allocation is released.
+Sealing records the candidate's digest, directory identity, and full temporary charge.
+Discard, startup recovery, and successful publication that reuses or repairs an existing
+copy hand the surviving candidate to a worker. Discard returns once the disposal
+ticket is durable and the worker is scheduled. Publication can return its claim
+while the worker verifies and removes the files. Worker failures stay on the ticket
+for maintenance to retry. The charge survives restart until removal and the parent
+directory sync finish.
+If publication stopped before the first claim committed, recovery charges the byte
+count from the durable seal and looks for its device and inode in the pending and
+published directories. A missing inode keeps its charge, and a different directory
+at the published name stays in place. Recovery verifies the original files before
+moving them into a vacant pending slot. The charge survives a deferred move.
+If another claim adopts the same published directory, its verified device and inode
+transfer the charge to that claim. A distinct copy keeps a separate charge.
 After restart, capture and materialization wait for reconciliation. It measures the
 payload left in each owned candidate or lease that cleanup could not remove. If it
 cannot measure that payload, new writes wait for a successful measurement or cleanup.
@@ -167,38 +185,38 @@ directories open while reading and opens the object store relative to the common
 directory handle. Replacing a directory invalidates capture even when all Git
 contents match. Directory identities travel only in the local stability fingerprint.
 
-History starts at HEAD and visits all parents breadth-first in recorded order. The service
-stops before the first revision that would exceed 2,048 commits or 512 MiB of additional
-unique allowed blob bytes. It counts objects already required by base, HEAD, index or
-worktree once, outside the history budget. Capture also caps additional unique commit
-and tree payloads at 64 MiB. A history-only blob over the single-object limit ends the
-prefix before that revision. Before copying a revision, capture checks the sizes of the
-commit and its new trees. If they would exceed this budget, the preceding revision
-remains the end of the retained prefix. A shallow checkout contributes its declared
-boundary commits to the same breadth-first prefix. Traversal stops before the first
-omitted parent, including at a merge, and records the original parent IDs in the frontier.
-Missing objects inside the selected prefix fail sealing. Changing the source's shallow
-boundary also changes the stable capture fingerprint.
+New captures seal the pinned base and HEAD commits and their trees, along with the
+submitted index and worktree. History queries retain only HEAD (zero commits for an
+unborn checkout). HEAD's original parent IDs mark the shallow boundary. To detect
+nonempty submitted blobs that previously appeared at a denied path, capture checks
+ancestor commit and tree metadata. The check visits up to 2,048 commits and reads
+up to 64 MiB of additional unique metadata, subject to path expansion limits and
+shallow boundaries. It compares blob IDs without requesting historical file bodies.
+Finding a matching denied-path blob in the inspected history refuses capture.
+Reaching a scan limit ends inspection and allows capture to proceed with the
+remaining ancestry unchecked.
+Only the submitted layers and their anchors are published. A distinct base remains
+available for diffs. Changing the source's shallow boundary
+still changes the stability fingerprint. HEAD supports up to 100 parents.
 
-The queue holds only distinct revisions that can enter the prefix. The v1 descriptor
-records up to 100 parents per revision. An older merge above that limit ends the prefix,
-and its original commit can still serve as a diff-only base. A HEAD above the limit
-fails capture because its complete parent list is required in the descriptor.
+For a non-root HEAD, log and blame report truncated history. Calling `git_show`
+with `{"revision":"HEAD","patch":true}` returns `history_boundary`. Naming the
+omitted parent by commit ID returns `revision_out_of_range`. Older artifacts
+keep their recorded history policy, revisions and frontier when reopened.
+
+**Rollback compatibility.** New manifests use history policy version 2. A daemon
+that only understands version 1 can mark these artifacts unavailable during
+verification. To preserve post-upgrade snapshots, use a daemon that can verify
+both history policies for as long as version 2 artifacts are retained. To roll
+back to a version 1-only daemon, stop the daemon and restore the workflow
+database and its `workflow-repositories/` directory together from the same
+consistent pre-upgrade backup before starting the older build. This restores
+workflow state and artifact claims to the backup point.
 
 Each tree walk can expand up to 200,000 entries and 64 MiB of raw path names. A
 streamed index and untracked listing enforces the same limits before opening working
 files. The listing counts implicit directories, sensitive names and unaddressable names.
-A subtree mounted at two paths contributes both sets of names. When another revision
-reuses a subtree at the same path, its cached descendant count and path bytes still
-count toward that revision's limits. Across history the same
-limits apply to newly retained leaf paths and tree locations. Editing a known file
-can reuse its path. An oversized HEAD or selected base fails capture. An oversized
-historical revision ends the retained prefix before any of its new paths are published.
-
-During traversal the daemon retains revision metadata and tree IDs. It writes accepted
-commit payloads to the candidate and rereads newly selected trees by ID, verifying their
-bytes before storage. Earlier commit messages and tree payloads can be freed while
-later revisions are still being considered.
+A subtree mounted at two paths contributes both sets of names. An oversized HEAD or selected base fails capture.
 
 `promote` publishes a verified candidate under its digest and attaches a provisional claim
 after capture guards pass. Verification syncs the manifest and every object file before
@@ -212,23 +230,86 @@ for all its claims, including when materialization discovers the damage. A trans
 read error or a failure writing a private lease leaves the digest ready so any holder can retry.
 If the shared digest directory is missing or invalid, every ready digest in the store
 becomes unavailable. Affected submissions can still resume or retry.
-Promoting a fresh, verified copy of the same digest can repair its existing claims. The
-service replaces only a digest directory it owns and whose contents match the flat file
-layout. It checks that layout before recording an intent. A rejected candidate can
+Promoting a fresh, verified copy of the same digest can repair a missing directory or
+missing objects for its existing claims. It authenticates the surviving files against
+the manifest, links missing files from the sealed candidate into the existing directory,
+and verifies the completed directory and the identities of its surviving files. An
+unrecognized file stays in place and the snapshot stays charged. If a verified copy
+appears at the published name with a different directory identity, publication keeps
+the displaced generation charged until its removal can be confirmed. A rejected candidate can
 be discarded while foreign entries stay in place. If publication is interrupted, reconciliation replays the recorded intent for
 existing holders. It verifies the published copy or, if the directory is still missing,
-verifies and installs the pending copy. The interrupted submission acquires a claim only
+verifies and installs the pending copy with a no-replace rename. A directory that appears
+during verification keeps its name and contents. The interrupted submission acquires a claim only
 through a successful promotion transaction.
 Each lease reconstructs a private loose Git object store
 from verified files, along with the layer descriptor used by the MCP. This works after both
 the checkout and its Git common directory have disappeared.
 
-Failed capture, submission deletion and evidence retention release claims. The digest row
-itself holds cleanup intent and any retryable deletion error. Cleanup syncs the
-digest parent before deleting the ownership row, including on retry when the digest
-directory is already gone. Publication and release commit
-their final row states atomically, so neither operation needs a separately committed
-intermediate state. Startup releases provisional
+A completed Local Inspector pass releases the run's superseded repository claims and its
+current claim once the submitted segment has no remaining repository readers or evidence
+decisions that can require the snapshot. A downstream Persona deciding on ready evidence
+can trigger same-round re-review even when it has no repository access. Only a completed
+Persona verdict can trigger that re-review. An Inspector
+on an unselected branch holds no claim once the recorded routing decision excludes it.
+The Pull Request action, post-PR gate and Shipping use the recorded review and tree/base
+provenance. A shipping-only action continuation needs no repository capture.
+
+When a review returns changes to the author, the round releases its repository claims
+as soon as its last reader settles, even while the author is still making repairs.
+If the daemon stops after recording the return, reconciliation cancels queued readers
+and scheduled retries in finished rounds. A reader already running can finish on its original snapshot.
+The next round captures the current checkout. A retry or an evidence-recovery segment
+that can resume the unfinished review keeps its frozen input. Reattaching a session requires
+a fresh submission, so the parked round releases its claim once its last reader settles.
+Feedback from that round can still be delivered to the replacement session. Confirming
+delivery leaves same-round evidence recovery closed, including after a daemon restart.
+Terminal runs release unused
+claims across all rounds, including failed verdicts and reviews without Local Inspector.
+At End, queued repository readers and scheduled retries are cancelled even if the run
+continues to the GitHub Inspector gate. Readers already running keep their input until they settle.
+Verdicts, findings, evidence and publication provenance keep their own retention policies.
+
+The last claim release schedules asynchronous deletion. Other workflows sharing the digest
+and outstanding reader leases keep the bytes available until their own release. Startup
+reconciles finished rounds using the same rules, independently of the raw evidence window.
+After cleanup, query history retains the submission's snapshot digest, retained commit count
+and history boundary. Its snapshot state reads `released`.
+
+Publication records the directory's device and inode. Replacing a missing generation
+keeps its original charge even while other runs use the new copy. If the directory is missing when
+the final claim and reader lease are released, cleanup records a failure and keeps its
+byte charge through restart. A fresh capture of the same digest takes a separate charge.
+Before the first rename, cleanup syncs the private staging
+directory and its parent so the slot remains reachable after a storage crash. It
+records the identity of the directory containing the vacant slot for this ticket. It holds the source open and verifies the
+moved inode in that slot before moving it to the public retirement name. If a different
+entry moved, cleanup can restore it to a vacant published name, even after a daemon restart.
+The move stays journaled until both rename parents have been synced.
+An occupied name preserves both entries and keeps the snapshot bytes charged for retry. A new capture can
+publish and read the same digest while the old files are being removed. Each detached
+copy stays charged until its files are gone and the parent directory has been synced.
+The worker moves the retired snapshot into a reserved private slot and verifies its device
+and inode. Only the manifest and object IDs listed by that snapshot's verified manifest
+are eligible for removal. Cleanup checks the SHA-256 of each file through its open
+descriptor. An unexpected file or different contents keep the snapshot charged for retry.
+The file inventory stops at the verified manifest count and fails on the first extra entry.
+A corrupt generation shares the temporary storage allowance with captures and reader leases.
+Its reservation survives restart and is released only after verified removal and directory sync.
+Cleanup records the regular files and their identities, moves them into
+private sibling slots, and verifies each moved file before unlinking any of them.
+A replacement made through an old snapshot directory handle survives. The ticket
+and its byte charge remain until every recorded file has been removed and synced. After an interrupted
+move, the worker can return a displaced entry only to a vacant retirement name. An atomic
+rename replaces the empty directory with a receipt whose inode is recorded in SQLite.
+The receipt proves removal if the daemon stops before it records success. A missing
+detached name without a verified slot, receipt or recorded removal leaves the bytes
+charged for retry.
+Startup replays interrupted removals by directory identity. Worktrees, command output
+and other workflow evidence keep their own retention policies.
+
+Failed capture, submission deletion and evidence retention also release claims. Cleanup
+records a deletion error for the affected copy so maintenance can retry. Startup releases provisional
 claims and reclaims marked pending and lease directories. A submission still capturing
 after restart can replace its released claim in a new promotion transaction, even when
 another active submission holds the original digest. An evidence-recovery child reuses its
@@ -242,12 +323,19 @@ materialization attempts relinquish their temporary directories even if removal 
 Once the payload is gone, a durable link to the owner marker survives outside the
 directory until removal completes. Recovery checks the directory device and inode
 before retrying a removal interrupted by daemon exit.
+A verified reader records its lease directory identity, digest and temporary byte charge.
+Release persists a link to that marker and hands the loose objects to a background worker.
+The charge and digest stay held through removal and the final parent directory sync.
+Maintenance replays the marker after failure or restart.
 Maintenance can then retry cleanup using their ownership markers. Periodic maintenance
-skips live candidates and leases. Reconciliation inspects existing directories and leaves
+skips live candidates and leases. Discard relinquishes a candidate before replaying its
+publication intent, so maintenance can retry a failed replay in the same daemon.
+Reconciliation inspects existing directories and leaves
 unused artifact storage absent. Its failures log `repository_reconcile_failed` independently
 of Workflow retention results. Artifact operation logs record the underlying error code
 or class, including failures to clean up a digest or an abandoned candidate or lease.
-Callers receive `artifact_unavailable`. Unknown filesystem entries are counted for investigation.
+Callers receive `artifact_unavailable`. A failed seal retains its original error as the
+in-process cause. Unknown filesystem entries are counted for investigation.
 The cleanup transaction rechecks ownership before removing digest files.
 
 For truncated history, the materializer supplies a `shallow` file containing exactly the
@@ -341,10 +429,18 @@ Code Mode's transport wrappers remain, but their callable registry contains only
 repository tools. MCP annotations declare closed, non-destructive reads. A preflight rejects
 any extra enabled MCP server.
 
-Native inventories are not a stable SDK API. These adapters therefore fail closed unless the
-executable is a verified build: `codex-cli 0.166.0` or `2.1.319 (Claude Code)`. This exact allowlist,
-rather than an assumed minimum version, is a deliberate Phase 1 deviation. An upgrade requires
-rerunning the executable probe and updating the allowlist after its isolation assertions pass.
+Native inventories are not a stable SDK API. These adapters therefore fail closed unless
+`<cli> --version` names a build at or above the oldest verified build for its provider:
+`codex-cli 0.166.0` for Codex and `2.1.319 (Claude Code)` for Claude Code. The version is
+parsed from that provider's own banner and compared numerically by major, minor and patch
+component, so `2.1.1000` is newer than `2.1.319`. An older build, a prerelease suffix, or output
+in any other shape fails with `unverified_build`. Newer builds are trusted to keep the read-only
+repository tool setup, but the minimum does not replace the other isolation checks: every build
+still faces the Claude initialization inventory check, the Codex MCP server preflight and the
+effort checks, so a build that exposes an extra tool is refused with its own reason. To raise a
+floor, run `node --import tsx scripts/probe-repository-providers.mjs` against the new build, then
+update `MINIMUM_PROVIDER_BUILDS` in `src/server/workflows/persona-workload/providers.ts` after its
+isolation assertions pass.
 An unsupported build, tool inventory or effort returns `capability_mismatch` with a closed
 reason code. Script-based CLI launchers resolve `env node` through a private link to the
 configured Node runtime.
@@ -356,3 +452,9 @@ It uses the real installed SDK/CLI paths against localhost model fixtures, spend
 tokens, and verifies native images, multiple calls, exact callable inventories, matching line,
 raw-byte and diff ranges, terminal results, cancellation and lease release. The source MCP and
 reader tests run without provider binaries. `npm run smoke` verifies both built MCP entrypoints.
+
+## Provider sign-in
+
+Local Inspector and personas with read access resolve the selected provider's credentials before materializing the repository. Explicit daemon credentials take precedence. Claude accepts `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` and can reuse the current macOS user's standard Claude Code Keychain login. Codex accepts `OPENAI_API_KEY` and can reuse a ChatGPT file login from the daemon's Codex home. Each attempt gets a private Codex home with access and identity tokens. Refresh and rotation stay with the original CLI. The repository MCP receives a scrubbed environment.
+
+If a login is missing or expired, sign in again with the named provider or configure its credential in the daemon launcher. Restart the daemon after changing its launcher environment, then retry the review. A GUI launch may have different environment variables from an interactive shell.

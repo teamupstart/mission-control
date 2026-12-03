@@ -26,9 +26,7 @@ import {
   spokenHintText,
   type InboxActionSpec,
 } from "../src/shared/inbox.ts";
-import type { FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
 import type { ReviewItem } from "../src/shared/types.ts";
-import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import { ResidentNamesContext, VoiceHintsContext } from "../src/web/lib/agent-names.ts";
 import { AgentNameWithCallSign, InboxActionButton, SpokenHint } from "../src/web/components/AgentName.tsx";
 import { VoiceAnswersContext } from "../src/web/lib/voice-open-cards.ts";
@@ -189,9 +187,8 @@ const withOptions: ReviewItem = {
   decisions: [{ id: "q", question: question.title, options: [{ id: "o0", label: "biome" }, { id: "o1", label: "eslint" }] }],
 };
 
-function card(review: ReviewItem, flags: { inbox: boolean; voice?: boolean; resident?: boolean; namesAsker?: boolean }): string {
+function card(review: ReviewItem, flags: { voice?: boolean; resident?: boolean; namesAsker?: boolean } = {}): string {
   const session = mkSession({ id: "s1", name: "lint-session", task: mkTaskSummary({ id: "t1", title: "Add a linter" }) });
-  const config: FeatureFlagsConfig = { enableAll: false, overrides: flags.inbox ? { inbox: true } : {} };
   const runs = flags.resident
     ? [{ taskId: "t1", settings: { identity: { name: "Linter watcher" }, board: { colorId: "violet" } } }]
     : [];
@@ -200,47 +197,41 @@ function card(review: ReviewItem, flags: { inbox: boolean; voice?: boolean; resi
   const questionCard = createElement(VoiceRosterContext.Provider, { value: roster },
     createElement(VoiceAnswersContext.Provider, { value: flags.voice ? { answers: new Map() } : null }, createElement(ReviewCard, { review, session, namesAsker: flags.namesAsker })));
   return renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: config },
-      createElement(ResidentNamesContext.Provider, { value: runs },
-        voice(flags.voice ?? false, questionCard))),
+    createElement(ResidentNamesContext.Provider, { value: runs },
+      voice(flags.voice ?? false, questionCard)),
   );
 }
 
-test("with the inbox flag off a question card draws no name line, exactly as before", () => {
-  assert.doesNotMatch(card(question, { inbox: false }), /review-agent/);
-  assert.doesNotMatch(card(question, { inbox: false, resident: true }), /Linter watcher/);
-});
-
-test("with the inbox flag on a question card names its agent in the head", () => {
-  assert.match(card(question, { inbox: true }), /<strong class="review-agent">Add a linter<\/strong><h3>/);
+test("a question card names its agent in the head", () => {
+  assert.match(card(question), /<strong class="review-agent">Add a linter<\/strong><h3>/);
 });
 
 test("a question card in the inbox leaves the name to its row header, and keeps its spoken hints", () => {
-  const html = card(question, { inbox: true, namesAsker: false });
+  const html = card(question, { namesAsker: false });
   assert.doesNotMatch(html, /review-agent/);
   assert.match(html, /<h3>Which linter should this repo use\?<\/h3>/);
-  const hinted = card(question, { inbox: true, voice: true, resident: true, namesAsker: false });
+  const hinted = card(question, { voice: true, resident: true, namesAsker: false });
   assert.doesNotMatch(hinted, /review-agent/);
   assert.match(hinted, /Say <q>Linter watcher, my answer is …<\/q>/, "the hints still address the agent by its spoken name");
 });
 
 test("a resident's name on a question card is drawn in its board colour", () => {
   assert.match(
-    card(question, { inbox: true, resident: true }),
+    card(question, { resident: true }),
     /<strong class="review-agent agent-name-resident" style="--resident:var\(--resident-violet\)">Linter watcher<\/strong>/,
   );
 });
 
 test("a question card's spoken hints address the agent, and stay hidden until voice turns them on", () => {
-  for (const review of [question, withOptions]) assert.doesNotMatch(card(review, { inbox: true }), /vh-foot|av-key/);
-  const open = card(question, { inbox: true, voice: true, resident: true });
+  for (const review of [question, withOptions]) assert.doesNotMatch(card(review), /vh-foot|av-key/);
+  const open = card(question, { voice: true, resident: true });
   assert.match(open, /Say <q>Linter watcher, my answer is …<\/q> to answer in your own words/);
-  const options = card(withOptions, { inbox: true, voice: true, resident: true });
+  const options = card(withOptions, { voice: true, resident: true });
   assert.match(options, /Say <q>Linter watcher, option B<\/q> to select an option/);
   assert.doesNotMatch(options, /in your own words/);
   const other = { ...withOptions, decisions: withOptions.decisions!.map(d => ({ ...d, allowOther: true })) };
-  assert.match(card(other, { inbox: true, voice: true, resident: true }), /option B<\/q> to answer, or <q>Linter watcher, my answer is …/);
-  assert.match(card(withOptions, { inbox: true, voice: true }), /with this card open, say <q>reply, option A<\/q>/);
+  assert.match(card(other, { voice: true, resident: true }), /option B<\/q> to answer, or <q>Linter watcher, my answer is …/);
+  assert.match(card(withOptions, { voice: true }), /with this card open, say <q>reply, option A<\/q>/);
 });
 
 // ---- card files: every control is a declared action ----
@@ -532,15 +523,14 @@ test("the split inbox adds no card action of its own: its pane draws each card's
     reports: [mkReport({ id: "r-1", title: "Audit done", author: { key: "resident:steve", name: "Steve", residentProfileId: "steve" } })],
   });
   const html = renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides: { inbox: true, "inbox-split": true } } },
-      withOverlayHost(createElement(AttentionInbox, {
-        fold,
-        onClose: () => {},
-        onDismiss: async () => null,
-        onOpenEnsemble: () => {},
-        onOpenSession: () => {},
-        reports: mkReportControls("r-1").controls,
-      }))),
+    withOverlayHost(createElement(AttentionInbox, {
+      fold,
+      onClose: () => {},
+      onDismiss: async () => null,
+      onOpenEnsemble: () => {},
+      onOpenSession: () => {},
+      reports: mkReportControls("r-1").controls,
+    })),
   );
   const declared = new Set(actions.map((action) => action.id));
   const drawn = [...html.matchAll(/data-inbox-action="([^"]+)"/g)].map((m) => m[1]!);

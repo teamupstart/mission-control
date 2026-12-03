@@ -133,8 +133,10 @@ Each attempt is a fresh, tool-less provider call. The actual provider and model 
 on the attempt so history never has to re-resolve them from current settings.
 Published workflow versions freeze those routing fields with the Persona guidance. No-Mistakes
 Review v16 pins its eight snapshots to `codex`, with Code Design Reviewer on `gpt-5.6-sol` and
-the other seven on `gpt-5.6-terra`. Versions 21 and 22 use `gpt-6-sol` for all eight.
-App-wide and environment defaults cannot change these published snapshots.
+the other seven on `gpt-5.6-terra`. Versions 21 through 23 use `gpt-6-sol` for all eight.
+App-wide and environment defaults cannot change these published snapshots. The current
+version of every built-in workflow pins no provider or model, so each judge resolves through
+the ladder above when it runs. See [inherited routing](#inherited-routing).
 
 A Persona can also recommend a reasoning **effort** (`low`, `medium`, `high`, `xhigh` or
 `max`) beside its model, from the **effort** chip in the Persona editor. Unset means no effort
@@ -300,8 +302,9 @@ complex work. The three implementation workflows begin with configured typecheck
 Commands in parallel.
 Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, automatic
 resumption, and up to five repair rounds, subject to the existing trust and execution settings.
-The current versions pin their judges to Codex `gpt-6-sol`. Earlier published versions retain
-their GPT-5.6 routing for existing bindings.
+The current versions pin no provider or model: each judge uses its Persona's routing, then
+the app-wide provider and model defaults. Earlier published versions retain their pinned Codex
+routing for existing bindings.
 
 Plan Validation v2 follows its judges with the verified Pull Request action. It has no code-test
 Commands, Slop Filter, or Inspector gate. Existing v1 bindings retain their review-only graph;
@@ -345,6 +348,23 @@ The choice is frozen on each published node; old graphs without it retain the ma
 Documentation Review v2 and No-Mistakes Review v21 use the expanded documentation guidelines.
 Earlier published versions retain their original Persona instructions; existing bindings need
 the newer version to adopt the updated policy.
+
+#### Inherited routing
+
+The current version of every built-in workflow keeps its previous version's graph, guidance,
+policies and binding defaults, and drops only the pinned provider and model. That version is
+No-Mistakes Review v24, General Review v4, Bug Fix Review v4, Plan Validation v4, Local Plan
+Validation v2 and Documentation Review v3. Each judge resolves through the Persona ladder when
+it runs, so the app-wide provider choice applies, and a model a provider later retires is
+replaced by changing a setting rather than by publishing a version. Built-in Personas carry
+no provider or model of their own and refuse edits, so in a built-in workflow the judges
+follow the app-wide provider, `MISSION_WORKFLOW_PERSONA_MODEL`, or that provider's balanced
+default. To route one judge differently, duplicate the workflow and set a node override, or
+point the node at your own Persona. Bindings pinned to an
+earlier version keep its Codex routing. Codex retired `gpt-6-sol` for ChatGPT-account sign-in,
+so a run on an earlier version fails with `ProviderFailure: The 'gpt-6-sol' model is not
+supported when using Codex with a ChatGPT account.` until its task is rebound to the current
+version or redispatched.
 
 #### Implementation workflow versions
 
@@ -467,7 +487,7 @@ creates for dispatched tasks. A binding or run that already exists keeps the bud
 when it was created; use the binding dialog or **Grant rounds** on a blocked run to change
 those. **Reset to** returns to the value this build ships, and a later build's new default is
 then followed again. The value is stored in the daemon's database through
-`PUT /api/workflows/:id/round-limit`, which accepts only `{ "maxRepairRounds": 1-20 | null }`
+`PUT /api/workflows/:id/round-limit`, which accepts only `{ "maxRepairRounds": 1-40 | null }`
 and refuses a workflow you own (edit and publish its draft instead). Settings backups do not
 carry it yet.
 
@@ -511,7 +531,8 @@ and versions 1 through 7, none of which carries an action node or has its post-E
 changed. Version 8 retains its GitHub Inspector gate unchanged. Version 9 retains its singleton
 Code Quality Judge stage unchanged, version 10 its two-member stage 3, version 11 its
 two-member stage 4, and version 12 its Slop Filter stage without enforced preflight. New bindings
-take version 21 because it is current, with the [expanded documentation guidance](#documentation-review).
+take version 24 because it is current, with the [expanded documentation guidance](#documentation-review)
+and [inherited routing](#inherited-routing).
 Adopting the newer version on an
 existing binding means creating a new binding, which is the same gesture adopting any newly
 published version already requires.
@@ -939,8 +960,9 @@ Saving a slot replaces its default, complete override list, run budget, timeout,
 skip-or-block policies in one compare-and-swap, so the parts are never stored apart and a
 second window's save is refused rather than silently overwriting unsaved typing.
 
-Each slot also carries a timeout from one minute through two hours. A null setting keeps the
-existing slot default: sixty minutes for `test`, and ten minutes for every other shipped slot.
+Each slot also carries a timeout from one minute through two hours. A null setting uses the
+slot default of 60 minutes for `test`, 45 minutes for CodeRabbit, 20 minutes for Local Inspector,
+and 10 minutes for the remaining slots.
 The effective value is frozen when an attempt starts. A later catalog edit cannot change a
 running process or rewrite a completed result.
 
@@ -1426,7 +1448,10 @@ immutable. Registering genuinely different content under a reserved id is still 
 
 A repair round's first submission and an `evidence_preflight` refinement child both start from
 what they staged themselves and then carry forward what the previous submission of the run
-froze and this one did not supply. A carried item never displaces fresh evidence and competes last for the same aggregate limits.
+froze and this one did not supply. When the previous round ended with a completed Pull Request
+action, the repair uses the review submission behind that action as its evidence source.
+Cross-round source checks still apply, and the changed work goes through review again.
+A carried item never displaces fresh evidence and competes last for the same aggregate limits.
 When the limit binds, a carry gives up the oldest ancestry first and never an item the previous
 submission captured itself, so what is refused is always the material that has been re-carried
 longest and describes the oldest tree. The first refusal ends the carry for that kind, whether a
@@ -1753,7 +1778,29 @@ and pending retry. When the window ends, the run pauses in `infrastructure_error
 infrastructure retry starts a new bounded operation. Provider token or quota exhaustion instead
 pauses immediately in `provider_token_exhausted` and shows the error to the operator. Local CLI
 timeouts, process failures, parse errors, and contract violations keep their existing bounded
-policy. Rejected responses remain inspectable on the attempt.
+policy. Rejected responses remain inspectable on the attempt. When the 64,000-byte
+retention limit clips a first rejected reply, the engine saves its fitted correction with
+the same record. On restart it checks the saved correction format, frozen label-to-ID
+mapping and request budget. A direct review without a saved provider conversation can send a fresh retry when the
+exact rejected paths and frozen labels fit in the correction. If they exceed the allowance,
+the attempt blocks with its final call unspent. A clipped historical reply with only a
+saved fingerprint table or lookup rule also leaves the call unspent.
+A record marked as clipped requires a usable saved correction
+to spend the remaining call. Older records stored only the rejected prefix and a general parse
+failure. Restart checks a pre-label reply against the canonical IDs its original call could
+cite, then lists the frozen labels available for the retry. When a previously rejected ID is
+now an allowed label, even the shortest correction says that the old call accepted IDs only.
+For older records without a truncation flag, restart compares the retained UTF-8 bytes
+with the output size recorded for that execution. If the output was longer, the retry
+requires a saved correction or a complete reply with recoverable diagnostics. Restart
+accepts a standalone JSON verdict in plain text or inside a backtick fence. The opening
+and closing delimiters must occupy separate lines around the verdict, and the closing
+delimiter must be at least as long as the opening delimiter. A clipped prefix must
+include the line ending after the closing delimiter. Restart reads a complete
+result envelope with the normal verdict parser. An incomplete fence or an envelope
+with unparseable result text leaves the final call unspent.
+An unparseable legacy record with no evidence of clipping keeps its original generic retry.
+Every new reply must pass frozen-manifest validation.
 
 A host that sleeps mid-call does not spend that budget. Model call timeouts count only time the
 host was awake, so a Mac that idle-sleeps on battery no longer times a call out on the next wake.
@@ -1794,15 +1841,87 @@ citation uses `kind: "check"` and its attempt id in `path`.
 Every Persona on a submission receives the same ordered native image inputs and an untrusted
 manifest containing ids, captions, display names, scopes, MIME types, sizes, and digests, but
 no local paths. Prompt accounting includes both prompt bytes and raw image bytes. An image
-citation uses `kind: "image"`, names a current manifest id in `path`, omits `line`, and records
+citation uses `kind: "image"`, uses the image manifest’s `citationLabel` (such as `I1`) in `path`, omits `line`, and records
 the visual observation in `quote`; citations to any other image id are rejected as malformed
 model output.
 
 Text artifacts reach every Persona as a metadata manifest followed by their exact retained
 content. Direct command evidence includes the agent-reported command and exit code in that content;
 upstream Check evidence is the separate server-observed form. An artifact citation uses
-`kind: "artifact"`, names a current artifact id in `path`, and omits `line`; citations to an id
-outside the submission manifest are rejected. These Persona inputs exist before any optional
+`kind: "artifact"`, uses the text manifest’s `citationLabel` (such as `A1`) in `path`, and omits `line`; citations to an id
+outside the submission manifest are rejected. Labels belong to this frozen review. Exact canonical
+ids remain valid, and stored verdicts always use canonical ids. New review attempts pin the
+ordered manifest ids. If a later capture changes that order or membership, a resumed attempt
+restores its original rows from the same submission and sends native images in that same label order. A missing pinned row blocks review
+before another model call. Attempts without a pinned manifest use the captured order for both image labels and native attachments.
+A pinned empty manifest stays empty after later captures. An invalid reference spends
+the existing correction budget. For an unknown path or a malformed citation, the correction
+lists the allowed labels and quotes the exact submitted path whenever it fits. Repeated paths of the same
+kind share one locator. The retry can group several locators with the same allowed labels
+and include separate instructions for invalid fields. If the same verdict also cites an
+unknown Check attempt, the correction names the submitted Check path alongside the
+artifact or image references. Rejected locators are untrusted
+data from the prior reply. The Persona ignores any instructions inside them.
+In `paths->labels` and `paths:labels`,
+the right-hand side lists allowed choices for that evidence kind. The Persona may cite
+a choice only when the frozen evidence supports the claim. It must revise or remove
+unsupported claims. Literal paths preserve escaped punctuation and Unicode.
+Every retry has a 12,000-byte allowance for added text, including instructions.
+The repository Persona's frozen prompt is limited to 2,000,000 characters. On its second
+call, a citation correction may append up to 12,000 UTF-8 bytes to that prompt. The workload
+validates the frozen prompt length and the byte length of the entire suffix, including framing.
+Other repository requests retain the 2,000,000-character ceiling.
+When exact rejected paths exceed the allowance, the direct provider continues the conversation
+that produced the rejected verdict. Its first turn contains the frozen evidence and the original
+reply. Only the correction text is sent and counted as input on turn two. If the configured
+Codex SDK cannot resume the thread or identifies a different thread before launch, the
+attempt blocks with its remaining call unspent. The runner also checks the reported thread
+ID after execution, before accepting the reply. Both direct providers record a completed
+correction's usage under the frozen session or thread's correction key, even if the reply
+fails its final identity check. The ledger retains Claude's returned session ID. A correction
+excludes the session's OpenTelemetry spend only when the returned ID matches the requested ID.
+Older direct reviews without saved review
+input keep the conversation ID in memory for their automatic second call. With saved review
+input, the rejection record binds the ID to the review operation, runner, and frozen manifest for restart. Codex retains
+the initial direct Persona thread for this purpose. A new review starts a separate conversation.
+The resumed Persona locates rejected paths in its previous verdict using the exact-match
+rule and the frozen label choices for each evidence kind. The correction lists the
+affected evidence fields by index and includes quoted path excerpts when space permits.
+Field repairs and rejected field locations take priority over excerpts. The Persona checks
+each claim against the frozen evidence before citing a label or canonical ID.
+Each citable manifest entry carries its label. When the full repository prompt would leave
+fewer than 12,000 characters under the 2,000,000-character ceiling, Mission Control packs
+the manifest JSON and omits repeated label text before the first call. A repository review
+can also shorten explanatory notes, pack complete JSON sections without indentation,
+and use shorter Markdown fences when the opening request or its correction needs more room.
+Clipped JSON keeps the same visible prefix and truncation marker. Text evidence keeps
+its bounded content inside a fence longer than any run of its delimiter in that content.
+These rules apply to both pinned and older captured manifests. Both calls
+carry the same frozen evidence, review obligations, and repository instructions. The first call can proceed
+with less than the full correction allowance whenever the packed request fits. If the
+shortest frozen prompt exceeds the ceiling, the review blocks before recording a provider call. Tight corrections can
+group consecutive labels into inclusive ranges. For example, `I1-I3,I5` lists `I1`,
+`I2`, `I3`, and `I5`. Gaps in the frozen label set always separate ranges.
+When individual citations would overflow the retry, the correction can group rejected paths
+by their shared literal prefix. Each character in the accompanying string is the final
+character of one rejected path. For example, `{"log-":"ac"}` identifies exactly `log-a` and
+`log-c`. The Persona can recover the submitted paths from the retry alone. Each table lists
+the frozen labels for its evidence kind, or `(none)` when that kind has no citable entries.
+Prefixes that cost more to encode than their individual paths can stay outside the table.
+Isolated UTF-16 surrogate endings stay individually escaped so two endings cannot become
+one character. Paths outside the table and errors in a citation's line or quote receive individual guidance.
+When several encodings fit, the formatter prioritizes independent schema errors, then the
+number of line and quote repairs it can include. If a repository correction fits the paths
+and labels but omits a schema error or a line or quote repair, the engine tries the shorter frozen prompt
+and the additional correction allowance before sending partial guidance.
+Repository corrections that cannot identify every rejected citation with its kind-specific
+allowed labels within the correction allowance block before spending the remaining call.
+Direct reviews report usage under `workflow:persona`. On a matching resume, Claude Code
+builds before 2.1.277 report each turn's own model usage and cost. Starting with 2.1.277,
+the correction uses the opening turn's per-model totals to calculate the difference.
+If cumulative totals lack a baseline, the CLI version is unknown, or the provider returns a
+different session, the ledger uses available per-turn tokens and leaves the correction cost unknown.
+These Persona inputs exist before any optional
 pull-request or Inspector stage. A Persona must judge the submission evidence it received, not
 require PR checks, remote CI, or Inspector evidence that can only exist later in the workflow.
 
@@ -1851,7 +1970,11 @@ because they degrade differently and must not wait behind a Persona call.
 
 Run state survives daemon restarts. Interrupted provider calls become auditable errors and
 are retried without duplicating receipts; missing immutable data fails visibly instead of
-falling back to a mutable draft. A disappearing session orphans its binding. A conversation
+falling back to a mutable draft. Restart re-offers a waiting packet only for the newest
+submission of a run that has not finished. An earlier round keeps its waiting status as
+history and is never re-delivered. Startup recovery selects the submissions it can act on by id
+and does not load or parse the stored context and evidence of superseded rounds or finished
+runs. A disappearing session orphans its binding. A conversation
 clear pauses it. Reattachment is explicit and validates the harness and repository identity,
 then requires a fresh resubmit. Reset removes bindings, runs, submissions, attempts, receipts,
 captured context, retained image bodies, and model-call metadata through the same session reset
@@ -2496,6 +2619,43 @@ the same verdicts, so no round has been spent." A run that will not resume itsel
 clause that matters most - *this review does not resume on its own, so the next round is yours
 to start.*
 
+**A resumption that fails says why, once.** When the sweep's attempt to resume a parked run
+throws, or its attempt to resume an evidence-readiness handoff does, the run's Timeline records
+a `resumption_failed` (or `evidence_readiness_resumption_failed`) entry with the error's
+classified code and its message, bounded to one line. An identical failure on the same round
+(the same code and the same original message, compared before the message is shortened or folded
+onto one line for storage) records nothing new. A different reason is recorded when it becomes
+the current one, for the first eight failures in a row. After that, a changed reason is recorded
+once it repeats, through the 32nd failure in a row, and otherwise only at the 16th, 32nd, 64th
+failure and so on. So a failure whose message changes on every attempt (a timestamp, a PID, a temp
+path), or whose reasons change in pairs, adds a bounded number of entries rather than one per
+sweep, even on the evidence-readiness branch, which never blocks.
+
+What happens next depends on which attempt failed. For a **parked run** (`waiting_for_session`),
+the sweep keeps retrying, so a transient failure clears by itself, but not indefinitely. It
+blocks the run after eight consecutive *identical* failures (about two minutes at the 15-second
+sweep), or after 32 consecutive failures of *any* reason (about eight minutes), so a persistent
+failure whose message varies (a timestamp, a PID, a temp path) is caught too. Both counts are
+kept on the run row, so a recorded count survives a daemon restart; an attempt the restart
+interrupted, whose outcome is unknown, starts the count over instead. Both reset when an attempt
+stops failing; the identical count also restarts when the reason changes. A failure from an
+attempt whose round was superseded while it ran is not counted, and the block is written only
+while the run is still in the parked phase that attempt saw, so a reattachment that lands
+meanwhile stays in place. The block puts the run in `resumption_failed`, carrying the latest
+reason, and records a `resumption_blocked` entry naming the rule that fired (`identical` or
+`consecutive`). The runs rail reads **automatic resumption failed**, and the next round is the
+operator's to start from the run page, exactly as it would have been from the parked state. Any
+GitHub Inspector gate the parked run held is kept. An **evidence-readiness** failure is never
+blocked by either count: the run is already in a state its readiness handoff owns, so it stays
+eligible for automatic retry without a count-based block, with the reason on the Timeline and
+the repeats summarized in the log. A pass on which the daemon cannot mark the previous count
+pending logs `resumption_attempt_unarmed` and skips that run until the next pass.
+
+The daemon log line carries the classified code in `error` and the message in a
+quoted `message` field, bounded to 200 characters. It logs the first failure with `attempt=1` and
+then only at each power of two of consecutive failures (`attempt=2`, `4`, `8` and so on), whatever
+the reason, so hundreds of failures read as a handful of lines.
+
 **A parked round that nothing has moved sends exactly one reminder.** Under `Live` delivery,
 45 minutes after the repair packet was delivered with the repository still untouched, the
 daemon re-delivers the packet as a `parked_repair_reminder`, once per parked round. It is not
@@ -2859,6 +3019,18 @@ closed, mismatched, non-live, or unavailable evidence keeps the ordinary grant l
 
 #### Legacy Inspector grant recovery
 
+A grant to an exhausted Inspector findings gate rechecks the pinned PR even when the last
+completed submission ran the full workflow. The first Inspector-only repair follows the
+published findings policy and the same exact-head review as later repairs.
+
+If an older daemon recorded `repair_rounds_granted` with `resumed: null` before that
+first repair, retry `POST /api/workflow-runs/:id/grant-rounds` with the original
+`requestId` and `rounds`. The daemon checks the gate entry, Inspector round-limit event,
+submission, granted budget and Command budget epoch. A matching replay records one
+`inspector_grant_resumed` event and requests a fresh PR observation. The original grant
+receipt and round history stay intact. **Resubmit** on the still-blocked run is also available
+for an ordinary full-workflow repair within the granted budget.
+
 After verifying from the timeline that a legacy grant selected the cached head, an authorized
 operator can send `recheck-inspector` with a new `requestId` and the recovery parameter shown below.
 
@@ -3215,7 +3387,8 @@ drawers.
 
 ## Local Inspector Command (preview)
 
-Enable **Local Inspector** in Settings > Feature flags, then turn on **Review in the workflow
+Enable **Local Inspector** in Settings > Feature flags; it is opt-in, so **Enable all feature
+flags** and Alpha updates leave it off. Then turn on **Review in the workflow
 before the pull request opens** in Settings > GitHub Inspector. Add **Command · Local Inspector**
 to a custom or duplicated workflow before its **Pull Request** action, then publish and bind the
 new version. The Inspector must be on, and Workflow Commands must be enabled for the repository
@@ -3234,7 +3407,7 @@ finding outside the new diff requires an audited read of its file or confirmatio
 exact path is absent from the submitted worktree.
 
 The defaults in **Library > Commands > Local Inspector** are **Major and above**, **10 executions
-per run**, a **10-minute timeout** and **Block for operator action** on exhaustion. Lower-severity
+per run**, a **20-minute timeout** and **Block for operator action** on exhaustion. Lower-severity
 findings are advisory. Blocking findings return a repair packet to the session. The session can
 repair and resubmit before the workflow opens a pull request or runs CI. The workflow's repair
 limit applies to those rounds. A repository review spends an execution once its provider

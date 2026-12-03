@@ -29,16 +29,16 @@ async function capture(window: Page, name: string): Promise<void> {
 // launch.
 const test = base.extend<{ models: ModelServer }>({
   // eslint-disable-next-line no-empty-pattern -- Playwright requires destructured fixture dependencies.
-  models: async ({}, use) => {
+  models: async ({}, provide) => {
     const models = await startModelServer();
     try {
-      await use(models);
+      await provide(models);
     } finally {
       await models.close();
     }
   },
-  daemonEnv: async ({ models }, use) => {
-    await use(models.env);
+  daemonEnv: async ({ models }, provide) => {
+    await provide(models.env);
   },
 });
 
@@ -51,11 +51,9 @@ async function put(daemon: DaemonHandle, path: string, body: unknown): Promise<v
   expect(response.ok, `PUT ${path}`).toBe(true);
 }
 
-/** Voice and the three previews it needs, on the FluidAudio backend this phase publishes a model for. */
+/** Voice, on the FluidAudio backend this phase publishes a model for. */
 async function enableVoice(daemon: DaemonHandle): Promise<void> {
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice"]) {
-    await put(daemon, "/api/feature-flags", { kind: "flag", id, enabled: true });
-  }
+  await put(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: true });
   await put(daemon, "/api/voice/config", { backend: "fluidaudio" });
 }
 
@@ -80,7 +78,7 @@ test("the speech model downloads with visible progress, verifies, and is kept in
   await expect(row).toContainText("Voice speech model");
   await expect(row).toContainText("Lets Mission Control hear spoken names and messages on this machine.");
   await expect(row).toContainText("4.0 MiB from Hugging Face");
-  await expect(page.locator("#setup-family-voice")).toHaveAccessibleName("Voice: 1 of 3 ready");
+  await expect(page.locator("#setup-family-voice")).toHaveAccessibleName("Voice: 0 of 2 ready");
   await capture(page, "model-missing");
 
   // Download, with the large file held half-way so the bar can be read mid-flight.
@@ -99,7 +97,7 @@ test("the speech model downloads with visible progress, verifies, and is kept in
   // The path is shown from `~` when it is under the home, which a fixture daemon's state home is.
   await expect(row).toContainText(`voice/models/fluidaudio/${models.manifest.revision} · checksum verified`);
   await expect(row.getByRole("progressbar")).toHaveCount(0);
-  await expect(page.locator("#setup-family-voice")).toHaveAccessibleName("Voice: 2 of 3 ready");
+  await expect(page.locator("#setup-family-voice")).toHaveAccessibleName("Voice: 1 of 2 ready");
   for (const file of models.manifest.files) {
     expect(existsSync(join(revisionDir(daemon, models), file.path)), file.path).toBe(true);
   }

@@ -1,3 +1,4 @@
+import { inputCommandDraft, pastedCommandDraft, type CommandDraft } from "../lib/answer-command-draft.ts";
 import { useEffect, useRef } from "react";
 import { COMPOSER_EDITOR_KEYS_HINT } from "../lib/composer-editor.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
@@ -12,6 +13,7 @@ import { Tooltip } from "./Tooltip.tsx";
  */
 export function ComposerEditorModal({
   text,
+  paste,
   reopenHint,
   activity,
   onStage,
@@ -19,6 +21,7 @@ export function ComposerEditorModal({
 }: {
   /** What the send box holds right now; the editor opens on exactly this. */
   text: string;
+  paste?: CommandDraft;
   /** The resolved expand chord, named in the body. Empty when the action has no chord. */
   reopenHint: string;
   /**
@@ -37,10 +40,11 @@ export function ComposerEditorModal({
    */
   activity: { onFocus: () => void; onBlur: () => void; onInput: () => void };
   /** Put this text in the send box, unsent, and close. */
-  onStage: (next: string) => void;
+  onStage: (next: string, paste?: CommandDraft) => void;
   /** Close and leave the send box holding what it had. */
   onClose: () => void;
 }): React.JSX.Element {
+  const draft = useRef(paste);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   // Caret at the END rather than the seeded text selected: this opens to CONTINUE a
@@ -54,7 +58,7 @@ export function ComposerEditorModal({
   }, []);
 
   function stage(): void {
-    onStage(inputRef.current?.value ?? "");
+    onStage(inputRef.current?.value ?? "", draft.current);
   }
 
   return (
@@ -93,6 +97,12 @@ export function ComposerEditorModal({
           // as composing rather than as idle.
           onFocus={activity.onFocus}
           onBlur={activity.onBlur}
+          onPaste={event => {
+            draft.current = pastedCommandDraft(draft.current, event.currentTarget, event.clipboardData.getData("text/plain"));
+          }}
+          onChangeCapture={event => {
+            draft.current = inputCommandDraft(draft.current, event.currentTarget, event.nativeEvent);
+          }}
           onChange={activity.onInput}
         />
         <p className="composer-editor-note">

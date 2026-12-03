@@ -2,6 +2,8 @@
 // against them. This file tests the fakes themselves, not the code that will use them.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import test, { after } from "node:test";
 import { HOME_DISPATCH_ROUTES } from "../src/shared/home-dispatch.ts";
 import {
@@ -114,9 +116,13 @@ test("fake claude: marketplace add, install, list, uninstall and a settable inst
   assert.deepEqual(fake.state().marketplaces, ["/state/mod"]);
   assert.equal(claudeAt(fake, "plugin", "install", "mission-control@mission-control", "--scope", "user").status, 0);
   assert.equal(claudeAt(fake, "plugin", "list").stdout, "mission-control@mission-control (2.3.0, user, enabled)\n");
-  assert.deepEqual(JSON.parse(claudeAt(fake, "plugin", "list", "--json").stdout), [
-    { id: "mission-control@mission-control", version: "2.3.0", scope: "user", enabled: true },
+  const listed = JSON.parse(claudeAt(fake, "plugin", "list", "--json").stdout) as Array<{ installPath: string }>;
+  // The fake lists a healthy install by default: a hooks.json naming a module that exists.
+  assert.deepEqual(listed, [
+    { id: "mission-control@mission-control", version: "2.3.0", scope: "user", enabled: true, installPath: listed[0]!.installPath },
   ]);
+  assert.deepEqual(JSON.parse(readFileSync(join(listed[0]!.installPath, "hooks", "hooks.json"), "utf8")), { modules: ["./register.js"] });
+  assert.ok(existsSync(join(listed[0]!.installPath, "hooks", "register.js")));
   fake.setInstalledVersion("2.2.0");
   assert.match(claudeAt(fake, "plugin", "list").stdout, /\(2\.2\.0, user, enabled\)/);
   assert.equal(claudeAt(fake, "plugin", "uninstall", "mission-control@mission-control").status, 0);

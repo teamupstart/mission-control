@@ -21,7 +21,7 @@ type StalledFactsProps = {
 };
 
 /**
- * A Stalled card's fact sheet and fixes (`idle-stalled`): what is open, what the session last did
+ * A Stalled card's fact sheet and fixes: what is open, what the session last did
  * and what Foreman made of it, then the step that moves it, in place.
  *
  * This is what replaced the inbox's Stuck row for an idle stall. That row said a session was
@@ -41,6 +41,7 @@ export function StalledTileFacts(props: StalledFactsProps): React.JSX.Element | 
   const name = session.name || "this session";
 
   return (
+    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- The click only stops propagation (see above); the facts keep their labelled group role.
     <div
       className="stalled-facts"
       role="group"
@@ -184,7 +185,7 @@ function useStalledFixes({
 
 /**
  * The same fact sheet and fixes as a band in the session detail, for the Console layout and the
- * Board's drill-in (`idle-stalled`). The rail row shows only the first fact, and an idle stall the
+ * Board's drill-in. The rail row shows only the first fact, and an idle stall the
  * Stalled section draws is no longer an inbox row, so without this an operator who works in the
  * Console would see the mark with no way to act on it or dismiss it.
  *

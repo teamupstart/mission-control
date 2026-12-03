@@ -27,28 +27,25 @@ import { mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
 // questions hold completion, and who the board and the server say is waiting.
 
 test("the wait mode is message only when every condition holds, and call otherwise", () => {
-  const base = { flagOn: true, kind: "input" as const, snoozable: true, asyncCapable: true, messageable: true };
+  const base = { kind: "input" as const, snoozable: true, asyncCapable: true, messageable: true };
   assert.equal(decideWaitMode(base), "message");
-  assert.equal(decideWaitMode({ ...base, flagOn: false }), "call", "flag off is exactly today's wait");
   assert.equal(decideWaitMode({ ...base, asyncCapable: false }), "call", "an older MCP child keeps long-polling");
   assert.equal(decideWaitMode({ ...base, messageable: false }), "call", "an answer message could never reach it");
   assert.equal(decideWaitMode({ ...base, snoozable: false }), "call", "another tool's confirmation stays a gate");
-  for (const kind of ["plan", "diff", "plan-decisions"] as const) {
+  for (const kind of ["plan", "diff"] as const) {
     assert.equal(decideWaitMode({ ...base, kind }), "call", `${kind} stays blocking`);
   }
 });
 
-test("a plan form is filed only with both flags on, a capable child and a messageable session", () => {
-  const base = { flagOn: true, gateFlagOn: true, kind: "plan-decisions" as const, snoozable: false, asyncCapable: true, messageable: true };
+test("a plan form is filed only for a capable child and a messageable session", () => {
+  const base = { kind: "plan-decisions" as const, snoozable: false, asyncCapable: true, messageable: true };
   assert.equal(decideWaitMode(base), "message");
-  assert.equal(decideWaitMode({ ...base, gateFlagOn: false }), "call", "filed-plan-decisions off");
-  assert.equal(decideWaitMode({ ...base, flagOn: false }), "call", "the plan flag takes effect only while async-input is on");
   assert.equal(decideWaitMode({ ...base, asyncCapable: false }), "call");
   assert.equal(decideWaitMode({ ...base, messageable: false }), "call");
   for (const kind of ["plan", "diff"] as const) assert.equal(decideWaitMode({ ...base, kind }), "call", `${kind} stays blocking`);
-  // The plan flag files nothing else: a confirmation another tool raised stays a gate.
+  // Filing plans files nothing else: a confirmation another tool raised stays a gate.
   assert.equal(decideWaitMode({ ...base, kind: "input" }), "call");
-  assert.equal(decideWaitMode({ ...base, kind: "input", snoozable: true, gateFlagOn: false }), "message");
+  assert.equal(decideWaitMode({ ...base, kind: "input", snoozable: true }), "message");
 });
 
 test("one rule for what a filed form is: a gate, never a question its agent works past", () => {
@@ -58,13 +55,13 @@ test("one rule for what a filed form is: a gate, never a question its agent work
   assert.deepEqual([isFiledGate(filedPlan), agentKeepsWorking(filedPlan), isAgentAsk(filedPlan)], [true, false, true]);
   assert.deepEqual([isFiledGate(callPlan), agentKeepsWorking(callPlan), isAgentAsk(callPlan)], [false, false, false]);
   assert.deepEqual([isFiledGate(filedQuestion), agentKeepsWorking(filedQuestion), isAgentAsk(filedQuestion)], [false, true, true]);
-  // Every outstanding filed gate holds completion, with no flag condition; a call-mode form never does.
+  // Every outstanding filed gate holds completion; a call-mode form never does.
   for (const status of ["pending", "snoozed"] as const) {
-    assert.equal(questionHoldsCompletion({ ...filedPlan, status }, false), true);
-    assert.equal(questionHoldsCompletion({ ...callPlan, status }, true), false);
+    assert.equal(questionHoldsCompletion({ ...filedPlan, status }), true);
+    assert.equal(questionHoldsCompletion({ ...callPlan, status }), false);
   }
   for (const status of ["answered", "dismissed", "withdrawn", "orphaned"] as const) {
-    assert.equal(questionHoldsCompletion({ ...filedPlan, status }, true), false, status);
+    assert.equal(questionHoldsCompletion({ ...filedPlan, status }), false, status);
   }
 });
 
@@ -164,19 +161,18 @@ function review(over: Partial<ReviewItem> = {}): ReviewItem {
   };
 }
 
-test("both completion rules cover every outstanding request_input question: message mode always, call mode with the flag on", () => {
+test("the completion rule covers every outstanding request_input question, message mode and call mode", () => {
   for (const waitMode of [undefined, "message"] as const) {
     for (const status of ["pending", "snoozed"] as const) {
       const r = review({ status, ...(waitMode ? { waitMode } : {}) });
-      assert.equal(questionHoldsCompletion(r, true), true, `${waitMode ?? "call"} ${status}, flag on`);
-      assert.equal(questionHoldsCompletion(r, false), waitMode === "message", `${waitMode ?? "call"} ${status}, flag off`);
+      assert.equal(questionHoldsCompletion(r), true, `${waitMode ?? "call"} ${status}`);
     }
   }
   for (const status of ["answered", "dismissed", "orphaned", "superseded", "withdrawn"] as ReviewStatus[]) {
-    assert.equal(questionHoldsCompletion(review({ status, waitMode: "message" }), true), false, `${status} is settled`);
+    assert.equal(questionHoldsCompletion(review({ status, waitMode: "message" })), false, `${status} is settled`);
   }
-  assert.equal(questionHoldsCompletion(review({ snoozable: undefined }), true), false, "another tool's confirmation");
-  assert.equal(questionHoldsCompletion(review({ kind: "plan-decisions" }), true), false, "a gate holds through its own call");
+  assert.equal(questionHoldsCompletion(review({ snoozable: undefined })), false, "another tool's confirmation");
+  assert.equal(questionHoldsCompletion(review({ kind: "plan-decisions" })), false, "a gate holds through its own call");
 });
 
 function stopped(over: Partial<Session> = {}): Session {

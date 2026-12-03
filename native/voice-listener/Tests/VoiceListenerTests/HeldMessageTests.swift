@@ -122,6 +122,22 @@ final class HeldMessageTests: XCTestCase {
         XCTAssertLessThanOrEqual(try XCTUnwrap(phrases.last).endedAt, release)
     }
 
+    @MainActor func testHandoffReleasesTapAndKeepsBufferedSpeechBeforeTheFinalCallback() throws {
+        let mic = try microphone(held: true, onSpeechStart: { _ in })
+        let pcm = try speech()
+        let prefix = Array(pcm.prefix(pcm.count / 2))
+        try feed(mic, prefix, at: 0)
+        let onset = try XCTUnwrap(mic.heldPreview?.open?.speechStartHostUs)
+        let lastFrameMs = Int64((prefix.count + 15) / 16)
+        let release = lastFrameMs + 100
+        mic.whenCaptured(through: release) { XCTFail("Handoff already finished this input") }
+        let phrases = mic.stop(releasedAt: release, handoff: true)
+        XCTAssertFalse(mic.isRunning)
+        XCTAssertEqual(phrases.count, 1)
+        XCTAssertEqual(phrases.first?.speechStartHostUs, onset)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(phrases.first).endedAt, lastFrameMs)
+    }
+
     func testAlwaysOnMicrophoneStillReportsEveryPhrase() throws {
         let speech = try speech()
         let quiet = Array(repeating: Float(0), count: 16_000)

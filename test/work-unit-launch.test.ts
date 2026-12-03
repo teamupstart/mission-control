@@ -13,19 +13,17 @@ import { dirname, join } from "node:path";
 import type { Session } from "../src/shared/types.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { ClaudeSdkDeps, ClaudeSdkQuery, ClaudeSdkQueryOptions } from "../src/server/harness/claude/sdk-types.ts";
-import type { SdkLaunchOptions, SdkSessionHandle } from "../src/server/harness/types.ts";
+import type { SdkLaunchOptions, LaunchedSdkSession } from "../src/server/harness/types.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-work-unit-launch-");
 process.env.HARNESS_HOME = home;
 
 const { upsertTask, loadLaunchWorkUnits } = await import("../src/server/db.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { withWorkUnit, workUnitEnv } = await import("../src/server/agent-work-unit.ts");
 const { agentSubprocessEnv, isolatedAgentArgv } = await import("../src/server/agent-subprocess-env.ts");
 const { launchWorkUnitId, launchWorkUnitFor, sessionWorkUnitId } = await import("../src/server/work-unit.ts");
 const shared = await import("../src/shared/work-unit.ts");
-const { WORK_UNIT_ID_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const handOver = await import("../src/server/terminal-launch-work-units.ts");
 const { claudeSdkSpec } = await import("../src/server/harness/claude/sdk.ts");
 const { codexSdkSpec } = await import("../src/server/harness/codex/sdk.ts");
@@ -47,22 +45,13 @@ after(() => rmSync(home, { recursive: true, force: true }));
 const WU_A = "wu_01JD00000000000000000000AA";
 const WU_B = "wu_01JD00000000000000000000BB";
 
-function preview(enabled: boolean): void {
-  const result = applyFeatureFlagIntent({ kind: "flag", id: WORK_UNIT_ID_FLAG_ID, enabled });
-  assert.equal(result.ok, true);
-}
-
 // ---- the decision and the carrier ----
 
-test("launchWorkUnitId is the task's id only while the preview is on and the id is well formed", () => {
-  preview(false);
-  assert.equal(launchWorkUnitId({ workUnitId: WU_A }), null, "off: no launch carries one");
-  preview(true);
+test("launchWorkUnitId is the task's id only while the id is well formed", () => {
   assert.equal(launchWorkUnitId({ workUnitId: WU_A }), WU_A);
   assert.equal(launchWorkUnitId({ workUnitId: "wu_not-a-ulid" }), null, "a malformed id is never carried");
   assert.equal(launchWorkUnitId({ workUnitId: null }), null, "a resident run has none");
   assert.equal(launchWorkUnitId(null), null, "a session with no task has none");
-  preview(false);
 });
 
 test("withWorkUnit removes an inherited value and sets only the launch's; workUnitEnv carries only a given id", () => {
@@ -179,9 +168,10 @@ test("Claude's SDK launch and Codex's app-server carry the launch's work unit an
 // ---- the launch record: embedded launches ----
 
 /** A driver that never emits and stops on request. */
-function idleHandle(): SdkSessionHandle {
+function idleHandle(): LaunchedSdkSession {
   let release: (() => void) | null = null;
   return {
+    acceptedPromptFingerprint: null,
     events: {
       [Symbol.asyncIterator]: () => ({
         next: () => new Promise<IteratorResult<never>>((resolve) => {
@@ -200,7 +190,7 @@ function idleHandle(): SdkSessionHandle {
     stop: async () => {
       release?.();
     },
-  } as unknown as SdkSessionHandle;
+  } as unknown as LaunchedSdkSession;
 }
 
 /** The session each session_upsert first published, by id. */
@@ -219,21 +209,17 @@ function storedRecord(noteKey: string): string | null {
 test("an embedded launch's record is installed before its first event, and a restore decides again", async (t) => {
   const calls: SdkLaunchOptions[] = [];
   let failRestoreOf: string | null = null;
-  let flipDuringLaunch = false;
   const real = HARNESSES.claude.sdk;
   HARNESSES.claude.sdk = {
     answersRequests: true,
     launch: async (opts) => {
       calls.push(opts);
-      // A switch while a launch is in flight: the decision was made before this point.
-      if (flipDuringLaunch) preview(false);
       if (failRestoreOf && opts.resume === failRestoreOf) throw new Error("scripted: restore failed");
       return idleHandle();
     },
   };
   t.after(() => {
     HARNESSES.claude.sdk = real;
-    preview(false);
   });
 
   // A fresh launch: the caller's one decision reaches the driver and the first published event.
@@ -256,12 +242,12 @@ test("an embedded launch's record is installed before its first event, and a res
   assert.equal(registry.getSession(started.id)?.task?.workUnitId, WU_A, "the session emits it for its task");
   await supervisor.stop(started.id).catch(() => {});
 
-  // A restore of a task-bound session decides from the task and the preview as they are now.
+  // A restore of a task-bound session decides from the task as it is now.
   const task = mkTask({ id: "restore-task", workUnitId: WU_A, status: "running", sessionId: "sdk:wu-restore" });
   upsertTask(task);
-  const restoreRow = (conversation: string) => upsertSdkSession({
+  const restoreRow = (conversation: string, taskId = task.id) => upsertSdkSession({
     id: "sdk:wu-restore", agent: "claude", agentSessionId: conversation, cwd: "/wt/wu-restore",
-    taskId: task.id, model: null, effort: null, permissionMode: null, status: "suspended", turnInProgress: false,
+    taskId, model: null, effort: null, permissionMode: null, status: "suspended", turnInProgress: false,
   });
   const restore = async () => {
     const reg = new Registry();
@@ -272,33 +258,33 @@ test("an embedded launch's record is installed before its first event, and a res
     return first.get("sdk:wu-restore") ?? null;
   };
 
-  preview(true);
-  flipDuringLaunch = true;
   restoreRow("wu-conversation");
-  const on = await restore();
-  flipDuringLaunch = false;
+  const first = await restore();
   assert.equal(calls.at(-1)?.workUnitId, WU_A, "the restored agent carries the task's id");
-  assert.equal(on?.launchWorkUnitId, WU_A, "a switch after the decision changed nothing for this launch");
+  assert.equal(first?.launchWorkUnitId, WU_A);
   assert.equal(storedRecord("wu-conversation"), WU_A);
 
-  // Switched off, then a restore that FAILS: the record of the agent it described is untouched.
-  preview(false);
+  // The session now runs another unit's task, then a restore that FAILS: the record of the agent
+  // it described is untouched.
+  upsertTask({ ...task, status: "done", sessionId: null });
+  const next = mkTask({ id: "restore-task-next", workUnitId: WU_B, status: "running", sessionId: "sdk:wu-restore" });
+  upsertTask(next);
   failRestoreOf = "wu-conversation";
-  restoreRow("wu-conversation");
+  restoreRow("wu-conversation", next.id);
   await restore();
-  assert.equal(calls.at(-1)?.workUnitId, null, "the failed attempt decided none");
+  assert.equal(calls.at(-1)?.workUnitId, WU_B, "the failed attempt decided from the task as it is now");
   assert.equal(storedRecord("wu-conversation"), WU_A, "a launch that fails changes nothing");
 
-  // A restore that succeeds with the preview off removes the record.
+  // A restore that succeeds replaces the record with its own decision.
   failRestoreOf = null;
-  restoreRow("wu-conversation");
-  const off = await restore();
-  assert.equal(calls.at(-1)?.workUnitId, null);
-  assert.equal(off?.launchWorkUnitId ?? null, null);
-  assert.equal(storedRecord("wu-conversation"), null);
+  restoreRow("wu-conversation", next.id);
+  const second = await restore();
+  assert.equal(calls.at(-1)?.workUnitId, WU_B);
+  assert.equal(second?.launchWorkUnitId, WU_B);
+  assert.equal(storedRecord("wu-conversation"), WU_B);
 });
 
-test("a managed Pipeline host's agent carries its task's work unit with the preview on, and none with it off", async (t) => {
+test("a managed Pipeline host's agent carries its task's work unit, not the inherited one", async (t) => {
   // The real dispatch, supervisor and Claude adapter; only the SDK's query is scripted, so the
   // environment observed is the one the host's agent process would be started with - over a
   // base environment that already holds another unit's id.
@@ -323,7 +309,6 @@ test("a managed Pipeline host's agent carries its task's work unit with the prev
   const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
   t.after(async () => {
     HARNESSES.claude.sdk = real;
-    preview(false);
     for (const session of registry.snapshot().sessions) await supervisor.stop(session.id).catch(() => {});
   });
   const dispatcher = new Dispatcher(registry, async () => assert.fail("a managed Pipeline host owns no worktree"), {
@@ -336,35 +321,25 @@ test("a managed Pipeline host's agent carries its task's work unit with the prev
     }),
     spawn: async () => assert.fail("the managed host opens no terminal"),
   });
-  for (const [enabled, id] of [[true, "pipeline-on"], [false, "pipeline-off"]] as const) {
-    preview(enabled);
-    registry.upsertTask(mkTask({
-      id, agent: "claude", kind: "pipeline", repoRoot: "/repo/pipeline", title: "Host a pipeline",
-      intent: "Host a pipeline", workflowId: null, workUnitId: WU_A,
-    }));
-    await dispatcher.dispatch(id);
-    const task = registry.getTask(id)!;
-    assert.equal(task.status, "running", task.error ?? "");
-    const env = envs.at(-1)!;
-    const host = registry.getSession(task.sessionId!)!;
-    if (enabled) {
-      assert.equal(env.WORK_UNIT_ID, WU_A, "the host's agent carries its task's work unit");
-      assert.equal(host.launchWorkUnitId, WU_A, "and its record says so");
-    } else {
-      assert.equal("WORK_UNIT_ID" in env, false, "off: none, and not the inherited one either");
-      assert.equal(host.launchWorkUnitId ?? null, null);
-    }
-    registry.upsertTask({ ...task, status: "done" });
-  }
-  assert.equal(envs.length, 2);
+  registry.upsertTask(mkTask({
+    id: "pipeline-host", agent: "claude", kind: "pipeline", repoRoot: "/repo/pipeline", title: "Host a pipeline",
+    intent: "Host a pipeline", workflowId: null, workUnitId: WU_A,
+  }));
+  await dispatcher.dispatch("pipeline-host");
+  const task = registry.getTask("pipeline-host")!;
+  assert.equal(task.status, "running", task.error ?? "");
+  const host = registry.getSession(task.sessionId!)!;
+  assert.equal(envs.length, 1);
+  assert.equal(envs[0]!.WORK_UNIT_ID, WU_A, "the host's agent carries its task's work unit");
+  assert.equal(host.launchWorkUnitId, WU_A, "and its record says so");
+  registry.upsertTask({ ...task, status: "done" });
 });
 
 test("a restore carries the work unit of the task that owns the session now, not the one that launched it", async (t) => {
   const calls: SdkLaunchOptions[] = [];
   const real = HARNESSES.claude.sdk;
   HARNESSES.claude.sdk = { answersRequests: true, launch: async (opts) => { calls.push(opts); return idleHandle(); } };
-  t.after(() => { HARNESSES.claude.sdk = real; preview(false); });
-  preview(true);
+  t.after(() => { HARNESSES.claude.sdk = real; });
   // Launched for one task (provenance in the row), since assigned another unit's task.
   upsertTask(mkTask({ id: "launched-for", workUnitId: WU_A, status: "done", sessionId: null }));
   upsertTask(mkTask({ id: "owns-it-now", workUnitId: WU_B, status: "running", sessionId: "sdk:wu-owner" }));
@@ -386,8 +361,7 @@ test("a hibernation wake carries the woken task's work unit, and a restore finds
   const calls: SdkLaunchOptions[] = [];
   const real = HARNESSES.claude.sdk;
   HARNESSES.claude.sdk = { answersRequests: true, launch: async (opts) => { calls.push(opts); return idleHandle(); } };
-  t.after(() => { HARNESSES.claude.sdk = real; preview(false); });
-  preview(true);
+  t.after(() => { HARNESSES.claude.sdk = real; });
 
   // Hibernating cleared the woken task's session pointer, so the wake names it.
   const checkout = mkdtempSync(join(home, "hibernated-"));
@@ -750,13 +724,10 @@ test("discovery names the exact launch an agent runs beneath", () => {
 });
 
 test("a managed resume decides once in resumeContext and hands its decision over only for a launch that happened", async () => {
-  preview(true);
   const source = { id: "proc:resume", agent: "claude", agentSessionId: "resume-conversation", cwd: "/wt/resume",
     permissionMode: null, runtime: "terminal" } as const;
   assert.equal(resumeContext(source, mkTask({ workUnitId: WU_A }), false, false).workUnitId, WU_A);
   assert.equal(resumeContext(source, null, false, false).workUnitId, null);
-  preview(false);
-  assert.equal(resumeContext(source, mkTask({ workUnitId: WU_A }), false, false).workUnitId, null);
 
   handOver.resetTerminalLaunchWorkUnits();
   const prepared = (cwd: string) => {
@@ -781,7 +752,7 @@ test("a managed resume decides once in resumeContext and hands its decision over
 
 // ---- the reuse guard (decision D7) ----
 
-test("assign refuses an agent started for another work unit, with the preview on or off", async () => {
+test("assign refuses an agent started for another work unit", async () => {
   const registry = new Registry();
   const tasks = new TaskManager(registry);
   const home = launchHome();
@@ -789,15 +760,12 @@ test("assign refuses an agent started for another work unit, with the preview on
   const agent = idleAgent(registry, discovered("/repo", { missionLaunched: true, missionLaunchHome: home }), "guarded-conversation");
   handOver.settleTerminalLaunchWorkUnit(decision, "succeeded");
   assert.equal(agent.launchWorkUnitId, WU_A);
-  for (const enabled of [true, false]) {
-    preview(enabled);
-    registry.upsertTask(mkTask({ id: `other-${enabled}`, workUnitId: WU_B }));
-    const refused = await tasks.assign(`other-${enabled}`, agent.id);
-    assert.equal(refused.ok, false);
-    assert.equal(refused.error, shared.WORK_UNIT_REUSE_REFUSAL);
-    assert.equal(refused.scope, "session");
-    assert.equal(registry.getTask(`other-${enabled}`)?.status, "backlog");
-  }
+  registry.upsertTask(mkTask({ id: "other", workUnitId: WU_B }));
+  const refused = await tasks.assign("other", agent.id);
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error, shared.WORK_UNIT_REUSE_REFUSAL);
+  assert.equal(refused.scope, "session");
+  assert.equal(registry.getTask("other")?.status, "backlog");
   // While the agent still runs its own task, the work unit is the reason given, not "busy":
   // busy passes, and waiting for it would only meet this refusal.
   registry.upsertTask(mkTask({ id: "own-running", workUnitId: WU_A, status: "running", sessionId: agent.id }));
@@ -807,7 +775,6 @@ test("assign refuses an agent started for another work unit, with the preview on
   registry.upsertTask(mkTask({ id: "same-unit-while-busy", workUnitId: WU_A }));
   assert.match(String((await tasks.assign("same-unit-while-busy", agent.id)).error), /already running/);
   registry.upsertTask(mkTask({ id: "own-running", workUnitId: WU_A, status: "done", sessionId: agent.id }));
-  preview(false);
   // Its own work unit, and an agent started with none, pass the guard (and may be refused
   // later for reasons of their own, which is not this rule).
   registry.upsertTask(mkTask({ id: "same-unit", workUnitId: WU_A }));

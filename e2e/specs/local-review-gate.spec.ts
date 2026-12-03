@@ -38,7 +38,7 @@ import { expect, test } from "../fixtures/test.ts";
  * which earns the row one poll interval of backoff before the worker's next review decision, so
  * the waits below allow for it.
  */
-test.use({ daemonEnv: { MISSION_INSPECTOR_POLL_MS: "5000", MISSION_PR_POLL_MS: "3600000" } });
+test.use({ daemonEnv: { OPENAI_API_KEY: "fixture", MISSION_INSPECTOR_POLL_MS: "5000", MISSION_PR_POLL_MS: "3600000" } });
 
 const PR_NUMBER = 77;
 const PR_URL = `https://github.com/owner/repo/pull/${PR_NUMBER}`;
@@ -123,7 +123,7 @@ async function reviewLocallyAndPublish(page: Page, daemon: DaemonHandle, options
 }) {
   const localReview = options.localReview ?? true;
   const stage = options.stage ?? true;
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector", enabled: true }, "PUT");
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector-opt-in", enabled: true }, "PUT");
   await api(daemon, "/api/inspector/config", {
     enabled: true, mode: options.mode, repoAllowlist: [daemon.repo], localReview, runner: "codex", model: "gpt-5.6-sol",
   }, "PUT");
@@ -286,7 +286,7 @@ test("No-Mistakes Review version 23 runs the Local Inspector last before the Pul
 });
 
 test("Settings explains which heads skip the GitHub review", async ({ dashboard, daemon }) => {
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector", enabled: true }, "PUT");
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector-opt-in", enabled: true }, "PUT");
   await dashboard.goto(daemon.baseURL + "/#/settings/inspector");
   const control = dashboard.getByRole("checkbox", { name: "Review in the workflow before the pull request opens" });
   await expect(control).toBeVisible();
@@ -639,7 +639,7 @@ test("the merge queue names a missing local review, and Trust names the review a
               'Locally reviewed, no longer matched', 'main', 'head', ?, ?)`).run(daemon.repo, daemon.repo, now, now, now);
   });
   await daemon.restart();
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector", enabled: true }, "PUT");
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector-opt-in", enabled: true }, "PUT");
   await api(daemon, "/api/inspector/config", { enabled: true, mode: "live", repoAllowlist: [daemon.repo], localReview: true }, "PUT");
   await api(daemon, "/api/shipping/config", { repoAllowlist: [daemon.repo] }, "PUT");
 

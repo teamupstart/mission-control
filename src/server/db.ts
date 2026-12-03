@@ -1,13 +1,16 @@
+import { repositoryProbeEvidence } from "./workflows/repository-probe-evidence.ts";
 import { workflowGraphFingerprint } from "./workflows/graph-fingerprint.ts";
 import { RETENTION_OBSERVE_INTERVAL_MS, worktreeRetentionCutoff } from "@shared/worktree-retention.ts";
 import type { SdkUsage, TranscriptBoundary, TranscriptSession } from "./harness/types.ts";
 import { cumulativeUsageBaseline, cumulativeUsageDelta, cumulativeUsageReset, cumulativeModelUsageReset } from "./sdk/cumulative-usage.ts";
 import { randomUUID } from "node:crypto";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { CodeRabbitRecordSchema, type CodeRabbitRecord } from "./inspector/code-rabbit-state.ts";
 import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.ts";
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
+import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
 import { taskHasWorktrees } from "@shared/task-repos.ts";
 import { z } from "zod";
 import { TaskShapingSchema, TaskSkillPromptSchema, type TaskShaping, type TaskSkillPrompt } from "@shared/shaping.ts";
@@ -24,6 +27,10 @@ import {
   type AppConfigValue,
 } from "@shared/app-config-entries.ts";
 import { DB_PATH, envVar } from "./config.ts";
+import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
+import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
+import { installSessionUsageTotals } from "./session-usage-totals.ts";
+import { RESUMPTION_INDEX } from "./workflows/resumption-query.ts";
 import { createTelemetryTables, migrateTelemetry } from "./telemetry/schema.ts";
 import { assertTestStateIsolation } from "./state/isolation.ts";
 import { DatabaseBackupService, type DatabaseBackupRecord } from "./database-backups/service.ts";
@@ -132,12 +139,14 @@ import {
   PromptedRecoveryStateSchema,
   PromptedCompletionDispositionSchema,
   type HtmlBlockPathStep,
+  type InspectorReviewGrant,
   type PromptedCompletionDisposition,
   type PromptedRecoveryClaim,
   type PromptedRecoveryDelivery,
 } from "@shared/protocol.ts";
 import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
 import { isInspectorLegacyPosted } from "@shared/inspector-findings.ts";
+import { INSPECTOR_MAX_EXTRA_REVIEWS } from "@shared/inspector.ts";
 import { nextShipRecoveryAt } from "./foreman/ship-shepherd.ts";
 import { readPersistedEnum } from "@shared/schedules.ts";
 import {
@@ -182,6 +191,7 @@ import { isWorkUnitId } from "@shared/work-unit.ts";
 import { parseLaunchFailure, PendingTerminalLaunchSchema, type PendingTerminalLaunch } from "@shared/launch-failure.ts";
 import { parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
+import type { GoalRecentPrompt } from "@shared/types.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
 import {
   parseReviewEnvelope,
@@ -344,7 +354,30 @@ let db: DatabaseSync | undefined;
 // 67: preserve additional SDK checkout grants across driver and daemon lifetimes.
 // 68: missing variable names for one terminal launch, bound to its discovered process.
 // 69: pin a terminal dispatch's recovery receipt on its task before backend submission.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 69;
+// 70: record the goal-context policy, pending reply recheck and recent instruction provenance.
+// 71: persist a workflow run's resumption failure streak (parked run or evidence readiness).
+// 72: record one operator-authorized review allowance grant per adopted GitHub pull request.
+// 73: distinguish unread login-shell variables from confirmed missing names on terminal launches.
+// 74: spoken reply speaker voices and mutes (`voice_speakers`) and announcement claims
+//     (`voice_announcements`), new empty tables: a speaker is assigned on first need.
+// 75: bind terminal quarantine cleanup to the checkout registration, releasing dispatch,
+//     and durable acknowledgement and departure evidence for the killed attempt.
+// 76: persist the exact checkout leases observed when a task Kill began.
+// 77: bind each native task lease to its original claiming dispatch.
+// 78: bind confirmed operator deliveries and native written finals to their originating request.
+// 79: retain launch request identity, composer choice and written-turn scan progress.
+// 80: separate text-derived intent, pin initial SDK delivery binding and retain it through process restore.
+// 81: bind generated operator request markers to the native user records that received them.
+// 82: retain native request-to-final ancestry while scanning and stage replies with or without a receipt.
+// 83: retain the digest of a plain final proposed before a Codex turn received another input.
+// 84: maintain history aggregates and index workflow resumption and repository probe reads.
+// 85: journal snapshot removal and retain released repository summaries.
+// 86: consume the first authenticated work-start receipt per operator delivery.
+// 87: retain the observed end of a work turn independently of its verified written final.
+// 88: keep untagged legacy reply evidence until its owning Codex turn confirms the final.
+// 89: retain the OTel session identity for resumed Persona turns and refresh fleet attribution triggers.
+// 90: keep unrelated session spend visible when a Claude correction returns the wrong session.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 90;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -470,16 +503,15 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   // client.ts`, whose outbox is a FILE for exactly this reason), the MCP server, both agent
   // hooks, the statusline, and the Electron main process - which runs the daemon as a forked
   // utility process rather than in-process. `scripts/db-shell.mjs` opens the file `-readonly`,
-  // which in WAL never blocks a writer. Within this process there is one connection, cached
-  // below, and `DatabaseSync` is fully synchronous, so two statements cannot interleave.
-  // There is nobody to wait for, and a timeout would buy nothing.
+  // which in WAL allows the daemon to keep writing. The daemon serializes operations on
+  // its cached writer connection. The fleet worker's read-only WAL transaction sees one
+  // snapshot across its queries, even when the writer commits between them.
   //
   // The daemon entry acquires the state-directory ownership lock before reaching this call,
   // so the one-writer contract does not depend on the API port. A second daemon pointed at
-  // this home exits before SQLite is opened, even if it names a different port. Every
-  // transaction here is still `BEGIN IMMEDIATE`, which takes the write lock up front and,
-  // with no timeout, fails on the spot instead of retrying if a non-daemon process violates
-  // that boundary.
+  // this home exits before SQLite is opened, even if it names a different port. On the
+  // writer, `BEGIN IMMEDIATE` takes the write lock up front and fails immediately if
+  // another process already holds it.
   //
   // A timeout would turn those into a wait, which is why it reads as the missing line. It is
   // deliberately not added: it would make a second writer look supported when the answer is
@@ -518,6 +550,11 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   }
   migrateTelemetry(d);
   migrate(d);
+  installSessionUsageTotals(d);
+  installFleetUsageTotals(d, version < 90);
+  if (version < 89) d.exec("DROP INDEX IF EXISTS idx_ledger_automation_window");
+  if (version < 90) restoreMismatchedSessionSpend(d);
+  installPrAdoptionTotals(d);
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
   if (databaseSchemaVersion(d) < 63) {
@@ -579,7 +616,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       launch_home TEXT PRIMARY KEY,
       directory_id TEXT NOT NULL,
       session_id TEXT UNIQUE,
-      missing_names TEXT NOT NULL
+      missing_names TEXT NOT NULL,
+      unread_names TEXT
     );
 
     CREATE TABLE IF NOT EXISTS session_agent_bindings (
@@ -946,6 +984,9 @@ function createSchemaObjects(d: DatabaseSync): void {
       focus                   TEXT,              -- compact latest instruction
       relationship            TEXT,              -- initial | steer | amend | replace | unclear
       rationale               TEXT,              -- why the latest relationship was chosen
+      context_policy          INTEGER,           -- goal-context policy that judged it; NULL before one
+      context_pending         INTEGER,           -- 1: judged unclear while its answered reply was missing
+      recent_prompts          TEXT NOT NULL DEFAULT '[]', -- recent accepted revisions: digest + time
       objective_version       INTEGER NOT NULL DEFAULT 0,
       prompt_revision         INTEGER NOT NULL DEFAULT 0,
       resolved_prompt_revision INTEGER NOT NULL DEFAULT 0,
@@ -1072,7 +1113,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       ON session_other_sends(sent_at);
 
     -- WHICH TURN A REVIEW MESSAGE WROTE, one row per delivery of a marked outbox message
-    -- (async-input): an answer, or a snoozed question's "carry on". Reserved before the send and
+    --: an answer, or a snoozed question's "carry on". Reserved before the send and
     -- bound by the same rule as session_delegated_turns (delivery-binding.ts). Only a turn a
     -- bound row names is drawn as an answer card; a pasted marker never is. Bound rows are never
     -- pruned, so an old conversation keeps its cards. Contested rows and rows with no offset are
@@ -1476,6 +1517,7 @@ function createSchemaObjects(d: DatabaseSync): void {
     -- reason idx_workflow_submissions_segment is: this block runs first and its CREATE TABLE
     -- is a no-op on an existing database, so an index over repo_root here would be built
     -- against a table that does not have the column yet.
+    CREATE INDEX IF NOT EXISTS idx_workflow_bindings_session ON workflow_bindings(session_id);
     CREATE INDEX IF NOT EXISTS idx_workflow_bindings_version
       ON workflow_bindings(workflow_version_id);
 
@@ -1502,7 +1544,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       check_budget_epoch_round INTEGER,
       intent_json           TEXT,
       run_criteria_json     TEXT,
-      intent_provenance_json TEXT
+      intent_provenance_json TEXT,
+      resumption_failure_json TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_trigger
       ON workflow_runs(trigger_key);
@@ -1596,6 +1639,23 @@ function createSchemaObjects(d: DatabaseSync): void {
       created_at INTEGER NOT NULL, verified_at INTEGER, verification_error TEXT, cleanup_requested_at INTEGER,
       cleanup_attempted_at INTEGER, cleanup_error TEXT
     );
+    -- A superseded removal can outlive the newly published artifact for the same digest.
+    CREATE TABLE IF NOT EXISTS workflow_repository_manifest_objects (
+      digest TEXT PRIMARY KEY NOT NULL, object_hashes_json TEXT NOT NULL, published_device TEXT, published_inode TEXT
+    );
+    CREATE TABLE IF NOT EXISTS workflow_repository_digest_removals (
+      id TEXT PRIMARY KEY NOT NULL, digest TEXT NOT NULL, device TEXT, inode TEXT, byte_count INTEGER NOT NULL,
+      detached INTEGER NOT NULL DEFAULT 0, superseded INTEGER NOT NULL DEFAULT 0, cleanup_attempted_at INTEGER, cleanup_error TEXT,
+      directory_removed INTEGER NOT NULL DEFAULT 0, receipt_inode TEXT, transit_guard TEXT,
+      transit_revision INTEGER NOT NULL DEFAULT 0, rollback_nonce TEXT, rollback_phase TEXT NOT NULL DEFAULT 'reserved',
+      rollback_entry TEXT NOT NULL DEFAULT 'previous', quarantined INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS workflow_repository_removal_files (
+      removal_id TEXT PRIMARY KEY NOT NULL REFERENCES workflow_repository_digest_removals(id) ON DELETE CASCADE,
+      inventory_json TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, phase TEXT NOT NULL DEFAULT 'reserved' CHECK(phase IN ('reserved','moving','staged'))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_repository_current_removal
+      ON workflow_repository_digest_removals(digest) WHERE superseded=0;
     CREATE TABLE IF NOT EXISTS workflow_repository_snapshot_claims (
       submission_id TEXT PRIMARY KEY REFERENCES workflow_submissions(id) ON DELETE CASCADE,
       digest TEXT NOT NULL REFERENCES workflow_repository_artifacts(digest) ON DELETE RESTRICT,
@@ -1766,6 +1826,11 @@ function createSchemaObjects(d: DatabaseSync): void {
       updated_at            INTEGER NOT NULL,
       PRIMARY KEY(submission_id, client_criterion_id)
     );
+    -- Retention's orphaned-staging sweep and coverage-retirement cleanup look rows up by
+    -- staging_id. Without this index each lookup scans the table, and a sweep over a few
+    -- thousand staging rows took over ten seconds on the event loop.
+    CREATE INDEX IF NOT EXISTS idx_workflow_submission_evidence_coverage_staging
+      ON workflow_submission_evidence_coverage(staging_id);
 
     CREATE TABLE IF NOT EXISTS workflow_submission_text_artifacts (
       id                    TEXT PRIMARY KEY,
@@ -1976,6 +2041,9 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_workflow_events_run
       ON workflow_events(run_id, id);
+    -- Reconciliation needs only the latest reattachment or fresh round, even on a long run.
+    CREATE INDEX IF NOT EXISTS idx_workflow_events_reattachment_boundary
+      ON workflow_events(run_id, id) WHERE event_kind IN ('binding_reattached','submission_created','inspector_persona_bypass_used');
     -- The fleet-wide read: the newest events OF ONE KIND, across every run. The run index
     -- above cannot serve it - it is ordered by run first - so the test_evidence_audit
     -- aggregate would otherwise scan the busiest table this subsystem writes on every poll.
@@ -2219,6 +2287,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
       note_key      TEXT NOT NULL,           -- agentSessionId (OTel session.id)
       session_id    TEXT,                    -- provenance only; never joined on
+      otel_session_id TEXT,                  -- automation's OTel identity when it differs from its turn key
       agent         TEXT NOT NULL DEFAULT 'claude',
       -- Both NOT NULL with an empty-string "unknown", and that is load-bearing rather
       -- than tidiness: SQLite treats NULLs as DISTINCT inside a UNIQUE index, so a
@@ -2244,9 +2313,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- The DEFAULT is what makes the migration correct on an existing database: every row
       -- written before this column existed came from a session's OTel or rollout stream.
       --
-      -- An automation row keys window_end_ns to the RUN's own id (claude's session_id,
-      -- codex's thread_id) rather than an export window, which is what makes a retried
-      -- report idempotent and what lets SESSION_SPEND_ONLY find a claude run's OTel twin.
+      -- Automation stores its per-turn spend key in window_end_ns for idempotent delivery.
+      -- A resumed Claude turn keeps its original OTel identity in otel_session_id.
       spend_kind    TEXT NOT NULL DEFAULT 'session',
       -- Which ingest wrote the row: 'otel' | 'driver' | 'rollout' | 'report' | 'conductor'.
       -- See the addColumn in migrate() for why this cannot be derived from the columns
@@ -2391,6 +2459,23 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_turns_sending
       ON pending_turns(note_key) WHERE state = 'sending';
 
+    CREATE TABLE IF NOT EXISTS operator_request_deliveries (
+      request_id TEXT PRIMARY KEY NOT NULL,
+      session_id TEXT NOT NULL,
+      resident_run_id TEXT,
+      channel TEXT NOT NULL CHECK(channel IN ('voice', 'typed')),
+      delivered_at INTEGER NOT NULL,
+      caller_identity TEXT,
+      answer_policy TEXT,
+      receipt TEXT UNIQUE,
+      reply_kind TEXT,
+      scan_file TEXT,
+      scan_offset INTEGER,
+      staged_at INTEGER,
+      final_record_id TEXT,
+      UNIQUE(caller_identity, final_record_id)
+    ) WITHOUT ROWID;
+
     CREATE TABLE IF NOT EXISTS spoken_outbox_ids (
       turn_id TEXT PRIMARY KEY NOT NULL
     ) WITHOUT ROWID;
@@ -2526,7 +2611,39 @@ function createSchemaObjects(d: DatabaseSync): void {
       adopted_at       INTEGER NOT NULL,
       updated_at       INTEGER NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS idx_inspector_prs_adopted ON inspector_prs(adopted_at);
     CREATE INDEX IF NOT EXISTS idx_inspector_prs_state ON inspector_prs(state);
+
+    -- One immutable recovery receipt per PR, independent of review and workflow history.
+    CREATE TABLE IF NOT EXISTS inspector_review_grants (
+      pr_key TEXT PRIMARY KEY NOT NULL REFERENCES inspector_prs(key),
+      request_id TEXT NOT NULL UNIQUE,
+      expected_head_sha TEXT NOT NULL,
+      additional_reviews INTEGER NOT NULL CHECK (additional_reviews BETWEEN 1 AND ${INSPECTOR_MAX_EXTRA_REVIEWS}),
+      reason TEXT NOT NULL,
+      granted_at INTEGER NOT NULL,
+      granted_by TEXT NOT NULL CHECK (granted_by = 'operator')
+    );
+
+    -- Spoken replies (voice-spoken-replies): the built-in voice each speaker was assigned
+    -- once, keyed by the speaker's durable identity (session:<id> or resident:<profile>),
+    -- and its live mute. Created only on first need, so a legacy session draws once.
+    CREATE TABLE IF NOT EXISTS voice_speakers (
+      source_key TEXT PRIMARY KEY NOT NULL,
+      voice_id   TEXT NOT NULL,
+      muted_at   INTEGER,
+      created_at INTEGER NOT NULL
+    );
+
+    -- Spoken replies: one claim per logical announcement, so a retry or a second producer call
+    -- can never be heard twice. Never holds the spoken words. handed_at is written before
+    -- a listener can receive audio; a claim with it set is never played again.
+    CREATE TABLE IF NOT EXISTS voice_announcements (
+      event_key  TEXT PRIMARY KEY NOT NULL,
+      claimed_at INTEGER NOT NULL,
+      handed_at  INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_voice_announcements_claimed ON voice_announcements(claimed_at);
 
     -- The Inspector's PROVENANCE ledger: one row per ISSUE per PR, not per comment.
     --
@@ -3662,6 +3779,22 @@ function createSchemaObjects(d: DatabaseSync): void {
       dispatched_at INTEGER
     );
 
+    CREATE TABLE IF NOT EXISTS task_kill_receipts (
+      id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL,
+      generation TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS task_kill_receipt_leases (
+      receipt_id TEXT NOT NULL REFERENCES task_kill_receipts(id) ON DELETE CASCADE,
+      slot_id TEXT NOT NULL,
+      lease_id TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      path TEXT NOT NULL,
+      PRIMARY KEY (receipt_id, slot_id)
+    );
+
     -- ---- line comments in the Files workspace ----
     --
     -- A comment anchored to a line of a file a session is working in, and the review queue
@@ -3880,6 +4013,9 @@ export function closeDb(): void {
   if (!db) return;
   db.close();
   db = undefined;
+  taskTitleLookup = undefined;
+  taskTitleCache.clear();
+  notATask.clear();
   checkSpokenReleases = true;
 }
 
@@ -3915,11 +4051,129 @@ function outstandingFileCommentIndexSql(): string {
       ON file_comment_threads(session_id) WHERE status IN (${states});`;
 }
 
+// Frozen for the v79 -> v80 outbox backfill. An old row must recall the same way
+// regardless of which release first opens the database.
+const V80_ANSWER_COMMAND = String.raw`(?:please\s+)?(?:answer|reply|respond)\s+(?:aloud|out\s+loud)(?:,?\s+please)?`;
+const V80_LEADING_COMMAND = new RegExp(String.raw`^${V80_ANSWER_COMMAND}(?:\s*[:,.!;–\u2014-]|\s*$|\s+(?=(?:who|what|when|where|why|how|did|do|does|is|are|can|could|will|would)\b))`, "iu");
+const V80_TRAILING_COMMAND = new RegExp(String.raw`(?:^|[.!?;:]\s+|,\s+)${V80_ANSWER_COMMAND}[\s.!]*$`, "iu");
+
+function explicitAnswerCommandV80(text: string): boolean {
+  const unquoted = text.replace(/(?:```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$))/gu, "\n")
+    .replace(/"[^"]*(?:"|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|(?<![\p{L}\p{N}])'[^'\n]+'(?![\p{L}\p{N}])|`[^`\n]*(?:`|$)/gu, " ");
+  const lines = unquoted.split(/\r?\n/u)
+    .filter(line => !/^(?:\s*>| {4}|\t)/u.test(line))
+    .map(line => line.trim().replace(/\s+/gu, " "))
+    .filter(Boolean);
+  return V80_LEADING_COMMAND.test(lines[0] ?? "") || V80_TRAILING_COMMAND.test(lines.at(-1) ?? "");
+}
+
+/** Upgrade the outbox and its confirmed-delivery ledger together. */
+function migrateOperatorDeliveries(d: DatabaseSync): void {
+  d.exec("BEGIN IMMEDIATE");
+  try {
+    addColumn(d, "tasks", "operator_dispatch_request_id", "TEXT");
+    if (!hasColumn(d, "operator_request_deliveries", "request_seen")) {
+      addColumn(d, "operator_request_deliveries", "request_seen", "INTEGER NOT NULL DEFAULT 0");
+      // Prior cursors started at proposal time. Re-read the originating written request.
+      d.exec("UPDATE operator_request_deliveries SET scan_offset = 0 WHERE final_record_id IS NULL");
+    }
+    // A pre-upgrade delivery has no payload proof. Its transcript remains literal.
+    addColumn(d, "operator_request_deliveries", "request_record_id", "TEXT");
+    addColumn(d, "operator_request_deliveries", "request_fingerprints", "TEXT");
+    addColumn(d, "pending_turns", "operator_fingerprint", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_operator_marker_waiting ON operator_request_deliveries(session_id) WHERE request_fingerprints IS NOT NULL AND request_record_id IS NULL");
+    addColumn(d, "operator_request_deliveries", "native_turn_id", "TEXT");
+    addColumn(d, "operator_request_deliveries", "cancelled_at", "INTEGER");
+    if (!hasColumn(d, "operator_request_deliveries", "native_reply_cursor")) {
+      addColumn(d, "operator_request_deliveries", "native_reply_cursor", "TEXT");
+      // A v81 reader may already have passed the verified user record without retaining its
+      // ancestry. Replay that exact record for unstaged requests. Keep already issued receipts.
+      d.exec(`UPDATE operator_request_deliveries SET scan_offset = 0, request_seen = 0, native_turn_id = NULL
+        WHERE request_record_id IS NOT NULL AND staged_at IS NULL AND cancelled_at IS NULL AND final_record_id IS NULL`);
+      d.exec("DROP INDEX IF EXISTS idx_operator_requests_staged");
+    }
+    d.exec(`CREATE INDEX IF NOT EXISTS idx_operator_requests_staged ON operator_request_deliveries(staged_at)
+      WHERE final_record_id IS NULL AND staged_at IS NOT NULL`);
+    addColumn(d, "pending_turns", "operator_scan_file", "TEXT");
+    addColumn(d, "pending_turns", "operator_scan_offset", "INTEGER");
+    d.exec(`CREATE INDEX IF NOT EXISTS idx_operator_reply_scan_session ON operator_request_deliveries(session_id)
+      WHERE final_record_id IS NULL AND cancelled_at IS NULL`);
+    addColumn(d, "operator_request_deliveries", "work_started_at", "INTEGER");
+    addColumn(d, "operator_request_deliveries", "work_turn_ended_at", "INTEGER");
+    addColumn(d, "operator_request_deliveries", "legacy_final_hash", "TEXT");
+    addColumn(d, "operator_request_deliveries", "proposed_final_hash", "TEXT");
+    if (addColumn(d, "operator_request_deliveries", "legacy_untagged_hash", "TEXT")) {
+      // v87 stored provisional ordinary prose as a bare digest and tagged prose as digest/id.
+      d.exec(`UPDATE operator_request_deliveries SET legacy_untagged_hash = legacy_final_hash, legacy_final_hash = NULL
+        WHERE final_record_id IS NULL AND receipt IS NULL AND proposed_final_hash IS NULL
+          AND native_reply_cursor LIKE 'turn:%' AND instr(legacy_final_hash, '/') = 0`);
+    }
+    addColumn(d, "pending_turns", "operator_initial_identity", "TEXT");
+    addColumn(d, "pending_turns", "answer_command", "INTEGER");
+    addColumn(d, "pending_turns", "answer_choice", "INTEGER");
+    if (databaseSchemaVersion(d) < 80) {
+      // SDK reply bindings keep the native conversation, cwd, episode and task across process restore.
+      d.exec(`UPDATE operator_request_deliveries SET caller_identity = json_set(caller_identity, '$[0]', NULL)
+        WHERE session_id LIKE 'sdk:%' AND final_record_id IS NULL AND json_valid(caller_identity)
+          AND json_array_length(caller_identity) = 5 AND json_type(caller_identity, '$[0]') = 'integer'`);
+      // Version 79 recorded the effective override as a checkbox. For a trailing command
+      // followed by attachment paths it cannot prove a click. Keep the original send's
+      // policy and restore that intent as editable words on recall.
+      const choices = d.prepare("SELECT id, text FROM pending_turns WHERE answer_choice = 1 AND instr(text, char(10) || char(10)) > 0")
+        .all() as Array<{ id: string; text: string }>;
+      const restoreCommand = d.prepare("UPDATE pending_turns SET answer_command = 1, answer_choice = NULL WHERE id = ?");
+      for (const { id, text } of choices) {
+        if (explicitAnswerCommandV80(text)) continue;
+        const split = text.lastIndexOf("\n\n");
+        if (text.slice(split + 2).split("\n").every(line => /^"?\//u.test(line)) && explicitAnswerCommandV80(text.slice(0, split))) {
+          restoreCommand.run(id);
+        }
+      }
+    }
+    addColumn(d, "pending_turns", "answer_policy", "TEXT");
+    addColumn(d, "pending_turns", "operator_session_id", "TEXT");
+    addColumn(d, "pending_turns", "operator_run_id", "TEXT");
+    d.exec("COMMIT");
+  } catch (error) {
+    d.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 /**
  * Schema migrations, run once per open after the CREATE TABLEs. Each must be
  * idempotent - this block runs on every start, not just on an upgrade.
  */
 function migrate(d: DatabaseSync): void {
+  // Preview databases already have these tables. Enforce the key invariant there
+  // without rebuilding tables that own outstanding removal charges.
+  if (databaseSchemaVersion(d) < 85) {
+    for (const [table, key] of [
+      ["workflow_repository_manifest_objects", "digest"],
+      ["workflow_repository_digest_removals", "id"],
+      ["workflow_repository_removal_files", "removal_id"],
+    ] as const) {
+      if (d.prepare(`SELECT 1 FROM pragma_table_info(?) WHERE name=? AND "notnull"=0`).get(table, key)) {
+        for (const [suffix, event] of [["insert", "INSERT"], ["update", `UPDATE OF ${key}`]]) {
+          d.exec(`CREATE TRIGGER IF NOT EXISTS ${table}_require_key_${suffix} BEFORE ${event} ON ${table}
+            WHEN NEW.${key} IS NULL BEGIN SELECT RAISE(ABORT, 'repository key is required'); END`);
+        }
+      }
+    }
+  }
+  addColumn(d, "workflow_repository_manifest_objects", "published_device", "TEXT");
+  addColumn(d, "workflow_repository_manifest_objects", "published_inode", "TEXT");
+  addColumn(d, "workflow_repository_removal_files", "verified", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_digest_removals", "directory_removed", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_digest_removals", "quarantined", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_digest_removals", "rollback_nonce", "TEXT");
+  addColumn(d, "workflow_repository_digest_removals", "rollback_entry", "TEXT NOT NULL DEFAULT 'previous'");
+  addColumn(d, "workflow_repository_digest_removals", "rollback_phase", "TEXT NOT NULL DEFAULT 'reserved'");
+  addColumn(d, "workflow_repository_digest_removals", "receipt_inode", "TEXT");
+  addColumn(d, "workflow_repository_digest_removals", "transit_guard", "TEXT");
+  addColumn(d, "workflow_repository_digest_removals", "transit_revision", "INTEGER NOT NULL DEFAULT 0");
+  d.exec("CREATE INDEX IF NOT EXISTS idx_repository_removal_transit ON workflow_repository_digest_removals(transit_guard) WHERE transit_guard IS NOT NULL");
+  addColumn(d, "terminal_launch_warnings", "unread_names", "TEXT");
   addColumn(d, "workflow_versions", "source_snapshot_fingerprint", "TEXT");
   const pending = d.prepare(`SELECT id, graph_json FROM workflow_versions
     WHERE source_snapshot_fingerprint IS NULL AND id > ? ORDER BY id LIMIT 32`);
@@ -4034,6 +4288,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "resident_iterations", "reanchor_epoch", "INTEGER");
   addColumn(d, "pending_turns", "delivery_mode", "TEXT NOT NULL DEFAULT 'after-turn'");
   addColumn(d, "pending_turns", "spoken_words", "TEXT");
+  migrateOperatorDeliveries(d);
   addColumn(d, "pending_turns", "composed_at", "INTEGER");
   addColumn(d, "pending_turns", "spoken_handoff_key", "TEXT");
   addColumn(d, "pending_turns", "spoken_handoff_generation", "INTEGER");
@@ -4067,6 +4322,14 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "pending_turns", "interrupt_attempted_at", "INTEGER");
   addColumn(d, "task_session_closures", "retired_at", "INTEGER");
   migrateWorktreeOrdinalHighWater(d);
+  addColumn(d, "worktree_slots", "task_claim_lease_id", "TEXT");
+  addColumn(d, "worktree_slots", "task_claim_dispatch", "INTEGER");
+  if (hasColumn(d, "task_kill_receipt_leases", "referenced")) {
+    d.exec("ALTER TABLE task_kill_receipt_leases DROP COLUMN referenced");
+  }
+  addColumn(d, "worktree_slots", "terminal_registration", "TEXT");
+  addColumn(d, "worktree_slots", "killed_task_attempt", "TEXT");
+  addColumn(d, "worktree_slots", "released_task_dispatch", "INTEGER");
   // Dependency claims. Null on every existing slot, which is exact: no slot was ever claimed
   // before these columns existed, so each one's next claim runs every step.
   addColumn(d, "worktree_slots", "deps_state", "TEXT");
@@ -4269,6 +4532,35 @@ function migrate(d: DatabaseSync): void {
   // value folded into the other.
   addColumn(d, "workflow_runs", "intent_provenance_json", "TEXT");
 
+  // ---- Resumption failure streak --------------------------------------------------------
+  //
+  // The consecutive failures the resumption sweep has seen for one run, on either branch: a
+  // parked `waiting_for_session` run or an evidence-readiness handoff, told apart by the
+  // stored kind. Two counts: the run of one identical reason, and every failure whatever the
+  // reason. Only the parked-run streak blocks, after `RESUMPTION_FAILURE_BLOCK_AFTER`
+  // identical failures or `RESUMPTION_FAILURE_BLOCK_AFTER_ANY` of any reason, and storing it
+  // is what lets those counts survive daemon restarts; a readiness streak only paces the
+  // summarized log lines and Timeline entries.
+  // Nullable with no default and no backfill: a run written before this column existed has
+  // no streak, which is exactly what it had in memory.
+  addColumn(d, "workflow_runs", "resumption_failure_json", "TEXT");
+  d.exec(`CREATE INDEX IF NOT EXISTS ${RESUMPTION_INDEX.name}
+    ON workflow_runs(updated_at DESC, id DESC) WHERE ${RESUMPTION_INDEX.predicate};
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption;
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v79`);
+  // A parked run's streak ends with the parked state, in the same write that ends it, whoever
+  // makes that write. Without this, a run that left `waiting_for_session` and came back before
+  // the sweep next looked would carry its old count into the new parked state.
+  d.exec(`
+    CREATE TRIGGER IF NOT EXISTS workflow_run_resumption_streak_leaves_parked
+    AFTER UPDATE OF status ON workflow_runs
+    WHEN OLD.status = 'waiting_for_session' AND NEW.status <> 'waiting_for_session'
+      AND NEW.resumption_failure_json IS NOT NULL
+    BEGIN
+      UPDATE workflow_runs SET resumption_failure_json = NULL WHERE id = NEW.id;
+    END;
+  `);
+
   // ---- SessionAction continuation segments -------------------------------------------
   //
   // `segment` splits one repair round into successive immutable evidence snapshots. NOT
@@ -4285,6 +4577,23 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_submissions", "evidence_group_key", "TEXT NOT NULL DEFAULT ''");
   addColumn(d, "workflow_submissions", "staged_image_generation", "INTEGER NOT NULL DEFAULT 0");
   migrateCoverageRetirements(d);
+  d.exec("SAVEPOINT repository_probe_migration");
+  try {
+    if (addColumn(d, "workflow_submissions", "repository_probe_json", "TEXT")) {
+      const update = d.prepare("UPDATE workflow_submissions SET repository_probe_json=? WHERE id=?");
+      for (const row of d.prepare("SELECT id, context_json FROM workflow_submissions WHERE json_valid(context_json) ORDER BY rowid").iterate()) {
+        const evidence = repositoryProbeEvidence(JSON.parse(String(row.context_json)));
+        if (evidence) update.run(JSON.stringify(evidence), String(row.id));
+      }
+    }
+    // Keep probe reads on compact index pages, including for rows with overflow payloads.
+    d.exec(`CREATE INDEX IF NOT EXISTS idx_workflow_submission_probe
+      ON workflow_submissions(id,round,evidence_fingerprint,repository_probe_json)`);
+    d.exec("RELEASE repository_probe_migration");
+  } catch (error) {
+    d.exec("ROLLBACK TO repository_probe_migration; RELEASE repository_probe_migration");
+    throw error;
+  }
   // The same capture hashed without its transcript anchor, so "has the work changed since the
   // round that asked for a fix?" stops being answered by the submission's identity. Nullable
   // with no default and no backfill on purpose: a row written before this column existed has
@@ -4292,6 +4601,7 @@ function migrate(d: DatabaseSync): void {
   // guard falls back to the full fingerprint for those rows, which is exactly what it did
   // before, so an upgraded database keeps its historical behaviour on historical rows.
   addColumn(d, "workflow_submissions", "repository_fingerprint", "TEXT");
+  addColumn(d, "workflow_submissions", "repository_snapshot_summary_json", "TEXT");
   addColumn(d, "workflow_evidence_owners", "continuation_packet", "TEXT");
   addColumn(d, "workflow_evidence_owners", "continuation_checkout", "TEXT");
   addColumn(d, "workflow_evidence_owners", "all_generation", "INTEGER NOT NULL DEFAULT 0");
@@ -4667,10 +4977,10 @@ function migrate(d: DatabaseSync): void {
   // existed; those stay counted as session spend, because relabelling them would mean
   // guessing which uuid was a headless run from the shape of its rows.
   addColumn(d, "usage_ledger", "spend_kind", "TEXT NOT NULL DEFAULT 'session'");
-  // Created HERE, not in the CREATE TABLE block, because that block runs first and an
-  // upgraded database has no spend_kind column until the line above. Automation rows are a
-  // small minority of the table, but every fleet read now filters on them - twice, since
-  // the session total also has to exclude their OTel twins.
+  addColumn(d, "usage_ledger", "otel_session_id", "TEXT");
+  // Look up the OTel session even when the correction has a distinct per-turn spend key.
+  d.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_automation_twin
+    ON usage_ledger(COALESCE(otel_session_id, window_end_ns)) WHERE spend_kind = 'automation'`);
   d.exec("CREATE INDEX IF NOT EXISTS idx_ledger_kind ON usage_ledger(spend_kind, ts)");
   // WHICH INGEST PRODUCED THE ROW. Not provenance for its own sake: it is the only way to
   // answer "has Claude Code's OTel export ever delivered anything", and that question has to
@@ -4872,7 +5182,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "reviews", "snooze_instruction_owed_at", "INTEGER");
   addColumn(d, "reviews", "snooze_instruction_queued_at", "INTEGER");
 
-  // The asynchronous input inbox (`async-input`). `wait_mode = 'message'` marks a
+  // The asynchronous input inbox. `wait_mode = 'message'` marks a
   // `request_input` question whose call returned at once, so its answer can only reach the agent
   // as a message; `meanwhile` is the agent's own line on what it does while the question is
   // open; `closed_reason` records why the daemon closed a question nobody answered ('merged').
@@ -5322,6 +5632,14 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "session_goals", "focus", "TEXT");
   addColumn(d, "session_goals", "relationship", "TEXT");
   addColumn(d, "session_goals", "rationale", "TEXT");
+  // Which goal-context policy judged the stored relationship. NULL on every row written before
+  // the classifier saw the reply an instruction answers; the refiner reads that as policy 0.
+  addColumn(d, "session_goals", "context_policy", "INTEGER");
+  // An `unclear` verdict judged before the reply it answers could be read; rechecked once it can.
+  addColumn(d, "session_goals", "context_pending", "INTEGER");
+  // Recently accepted instructions (revision, text digest, capture time), kept after they
+  // resolve so an identical turn typed just before or after one can be told from its own.
+  addColumn(d, "session_goals", "recent_prompts", "TEXT NOT NULL DEFAULT '[]'");
   addColumn(d, "session_goals", "objective_version", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "session_goals", "prompt_revision", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "session_goals", "resolved_prompt_revision", "INTEGER NOT NULL DEFAULT 0");
@@ -6119,7 +6437,7 @@ export function reviewRevisedBy(id: string): string | null {
  * time the agent is told what to do meanwhile; a second snooze of a question that came back
  * moves `until` and nothing the agent was told.
  *
- * A message-mode question (`wait_mode = 'message'`, the `async-input` flag) is always unheard and
+ * A message-mode question (`wait_mode = 'message'`) is always unheard and
  * detached, yet snoozing it in `judgment` mode owes the agent nothing: that choice reads "Keep
  * doing what it said", and the agent was already told to carry on when the question was filed.
  * Telling it again would interrupt a turn to repeat its own receipt. `option` and `hold` change
@@ -6380,7 +6698,7 @@ export function loadReviewContinuationCandidates(id?: string): ReviewItem[] {
  * for one review after startup reconciliation retries it.
  */
 export function createReviewContinuationPendingTurn(input: ReviewPendingTurnInput): PendingTurn | null {
-  // A message-mode question's answer (`async-input`) is daemon-written news, whoever resolved
+  // A message-mode question's answer is daemon-written news, whoever resolved
   // it, so it takes its own id under the shared prefix. Only a pending ask can change wait mode, so the
   // resolved row already carries its final mode.
   const mode = openDb().prepare("SELECT wait_mode FROM reviews WHERE id = ?").get(input.reviewId) as
@@ -6399,7 +6717,7 @@ export function createReviewContinuationPendingTurn(input: ReviewPendingTurnInpu
 }
 
 /**
- * The turn id prefix of an answer to a message-mode question (`async-input`). Recorded as
+ * The turn id prefix of an answer to a message-mode question. Recorded as
  * daemon-authored (`daemonAuthorOf` in `pending-turns.ts`): it is never captured as a Goal
  * revision or echoed as an operator turn, because the operator's answer is already in the
  * conversation as the answer entry and Foreman's or a standing approval's was never theirs.
@@ -6443,11 +6761,6 @@ export interface ReviewPendingTurnInput {
   noteKey: string;
   text: string;
   now: number;
-  /**
-   * Mark a call-mode question's message too (`async-input` on when it is queued). A
-   * message-mode question's message is always marked: it exists only because the flag was on.
-   */
-  markCallMode?: boolean;
 }
 
 function queueReviewPendingTurn(
@@ -6476,8 +6789,7 @@ function queueReviewPendingTurn(
     // The marker line is composed here, where the row's final text is written, so a fold
     // below can rewrite it to name every review the row carries. The text under it is exactly
     // what the agent received before the marker existed.
-    const marked = eligible.wait_mode === "message" || input.markCallMode === true;
-    const text = marked ? wrapReviewEnvelope(kind.envelope, [input.reviewId], input.text) : input.text;
+    const text = wrapReviewEnvelope(kind.envelope, [input.reviewId], input.text);
     // Only untouched answer rows may grow. Preserve the first answer's escalation clock,
     // prefix and authorship; never rewrite a claimed or uncertain delivery. Look only at
     // the conversation's tail: appending to an earlier answer would pass intervening turns.
@@ -6488,11 +6800,13 @@ function queueReviewPendingTurn(
       // marker existed has no line to extend, so a marked answer never folds into it: folding
       // would drop the new answer's marker, and with it its delivery record and its card. The
       // legacy row is left exactly as it was, and the new answer is queued as its own row.
+      // A review id the marker grammar refuses carries no marker (`wrapReviewEnvelope`), so it
+      // folds as plain text, as it always has.
       const prior = existing ? parseReviewEnvelope(existing.text) : null;
       const carriesMarker = text !== input.text;
       if (existing?.id.startsWith(MESSAGE_ANSWER_TURN_PREFIX) && existing.state === "queued" && existing.claimed_at === null
         && (prior !== null || !carriesMarker)) {
-        const folded = prior && marked
+        const folded = prior
           ? wrapReviewEnvelope(prior.kind, [...prior.reviewIds, input.reviewId], `${prior.rest}\n\n---\n\n${input.text}`)
           : `${existing.text}\n\n---\n\n${input.text}`;
         const row = d.prepare(`UPDATE pending_turns SET text = ?, revision = revision + 1, updated_at = ?
@@ -8059,6 +8373,7 @@ export function upsertTask(
         );
       });
     }
+    bindTaskLeaseDispatch(d, t);
     // A reopened/replaced attempt or a fully reclaimed task cannot retain an old return
     // authorization. Partial returns keep it until the last owned checkout is released.
     d.prepare(`DELETE FROM task_worktree_returns WHERE task_id = ? AND
@@ -8068,6 +8383,8 @@ export function upsertTask(
     // session, so the binding never lands without it (see `currentShaping`).
     if (binding) d.prepare(`UPDATE tasks SET shaping_delivery = ? WHERE id = ?`).run(binding.shapingDelivery, t.id);
     if (ownsTransaction) d.exec("COMMIT");
+    taskTitleCache.delete(t.id);
+    notATask.delete(t.id);
     return displaced;
   } catch (error) {
     if (ownsTransaction && d.isTransaction) d.exec("ROLLBACK");
@@ -8096,18 +8413,50 @@ export function storedTaskWorkUnitId(taskId: string): string | null {
   return isWorkUnitId(row?.work_unit_id) ? row.work_unit_id : null;
 }
 
+const TASK_TITLE_CACHE_LIMIT = 4096;
+const taskTitleCache = new Map<string, string>();
+// Unknown IDs have their own budget so a burst of misses cannot evict saved titles.
+const notATask = new Set<string>();
+let taskTitleLookup: StatementSync | undefined;
+
 /**
  * The titles of whichever of `ids` name a task, in any status. Ids that name nothing are
- * absent from the result. Reads two columns rather than building whole `Task`s, because the
- * only caller wants a name to print in place of an id.
+ * absent from the result. Keep hits and misses beside the writes that invalidate them, including
+ * writes to archived tasks that may never appear in the live registry.
  */
 export function getTaskTitles(ids: readonly string[]): Map<string, string> {
-  const unique = [...new Set(ids)];
-  if (unique.length === 0) return new Map();
-  const rows = openDb()
-    .prepare(`SELECT id, title FROM tasks WHERE id IN (${unique.map(() => "?").join(", ")})`)
-    .all(...unique) as unknown as { id: string; title: string }[];
-  return new Map(rows.map((row) => [row.id, row.title]));
+  const titles = new Map<string, string>();
+  if (ids.length === 0) return titles;
+  const d = openDb();
+  // A read inside a caller's transaction can see a title that rolls back.
+  const cacheable = !d.isTransaction;
+  const missing = new Set<string>();
+  for (const id of ids) {
+    if (cacheable && notATask.has(id)) continue;
+    const title = cacheable ? taskTitleCache.get(id) : undefined;
+    if (title === undefined) missing.add(id);
+    else titles.set(id, title);
+  }
+  if (missing.size === 0) return titles;
+
+  const lookup = taskTitleLookup ??= d.prepare(
+    `SELECT id, title FROM tasks WHERE id IN (SELECT value FROM json_each(?))`,
+  );
+  const rows = lookup.all(JSON.stringify([...missing])) as unknown as { id: string; title: string }[];
+  for (const row of rows) titles.set(row.id, row.title);
+  if (cacheable) {
+    for (const id of missing) {
+      const title = titles.get(id);
+      if (title === undefined) {
+        if (notATask.size >= TASK_TITLE_CACHE_LIMIT) notATask.delete(notATask.values().next().value!);
+        notATask.add(id);
+      } else {
+        if (taskTitleCache.size >= TASK_TITLE_CACHE_LIMIT) taskTitleCache.delete(taskTitleCache.keys().next().value!);
+        taskTitleCache.set(id, title);
+      }
+    }
+  }
+  return titles;
 }
 
 /** This journal belongs to the attempt. The task write that records a home or failure clears it atomically. */
@@ -9265,6 +9614,7 @@ export function deleteTask(id: string): boolean {
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
     if (ownsTransaction) d.exec("COMMIT");
+    taskTitleCache.delete(id);
     return deleted;
   } catch (error) {
     if (ownsTransaction && d.isTransaction) d.exec("ROLLBACK");
@@ -10230,6 +10580,12 @@ export interface RetentionClaimInput {
   token: string;
   now: number;
   requireDeparture?: boolean;
+  /**
+   * Claim before `cleanup_due_at`, for a task the caller just proved safe to return early. It
+   * waives only the deadline: the fingerprint, the generation, the retry delay and a verified
+   * departure are all still required, and a held row (`cleanup_due_at = 0`) is still refused.
+   */
+  early?: boolean;
 }
 
 /**
@@ -10272,7 +10628,11 @@ export function claimTaskWorktreeCleanup(
     if (taskResourceGeneration(current) !== generation) return refuse("generation-moved");
     if (existing.generation !== generation) return refuse("generation-moved");
     if (existing.fingerprint !== fingerprint) return refuse("activity-changed");
-    if (existing.cleanup_due_at === 0 || existing.cleanup_due_at > now || (input.requireDeparture && existing.unowned_since === null)) {
+    if (
+      existing.cleanup_due_at === 0
+      || (existing.cleanup_due_at > now && !input.early)
+      || ((input.requireDeparture || input.early) && existing.unowned_since === null)
+    ) {
       return refuse("not-due");
     }
     if (existing.retry_at !== null && existing.retry_at > now) return refuse("not-due");
@@ -10458,6 +10818,18 @@ export function recoverAbandonedTaskWorktreeCleanups(now: number): number {
   return Number(changes);
 }
 
+interface TaskRetentionSettlement {
+  /** Exact old aggregate and its surviving components during partial slot removal. */
+  fingerprintProjection?: { before: string; after: string };
+  /** The post-settlement task to persist, exactly as the caller wants it written. */
+  settled: Task;
+  /** The status the caller froze before probing. Not in the generation, so checked here. */
+  expectedStatus: TaskStatus;
+  /** `taskResourceGeneration` of the frozen pre-settlement task. */
+  expectedGeneration: string;
+  now: number;
+}
+
 /**
  * Settle a task whose agent restart proved gone, and carry its retention clock across, in ONE
  * transaction.
@@ -10492,51 +10864,47 @@ export function recoverAbandonedTaskWorktreeCleanups(now: number): number {
  *    resources this task does not own, so ordinary observation replaces it under the normal
  *    external-generation rule rather than having this settlement adopt someone else's clock.
  */
-export function settleTaskWithRetentionAdoption(input: {
-  /** The post-settlement task to persist, exactly as the caller wants it written. */
-  settled: Task;
-  /** The status the caller froze before probing. Not in the generation, so checked here. */
-  expectedStatus: TaskStatus;
-  /** `taskResourceGeneration` of the frozen pre-settlement task. */
-  expectedGeneration: string;
-  now: number;
-}): { committed: boolean; adopted: boolean; displaced: readonly string[] } {
-  const d = openDb();
+export function settleTaskWithRetentionAdoption(input: TaskRetentionSettlement) {
+  const { applied, adopted, displaced } = inTransaction(() =>
+    applyTaskSettlementInTransaction(openDb(), input));
+  return { committed: applied, adopted, displaced };
+}
+
+/** Apply the handoff under the caller's write transaction. Publish only after its commit. */
+export function applyTaskSettlementInTransaction(d: DatabaseSync, input: TaskRetentionSettlement): {
+  applied: boolean; adopted: boolean; displaced: readonly string[];
+} {
+  if (!d.isTransaction || d !== openDb()) throw new Error("task settlement requires the active daemon transaction");
   const { settled, expectedStatus, expectedGeneration, now } = input;
-  d.exec("BEGIN IMMEDIATE");
-  try {
-    const current = getTask(settled.id);
-    if (
-      !current
-      || current.status !== expectedStatus
-      || taskResourceGeneration(current) !== expectedGeneration
-    ) {
-      d.exec("COMMIT");
-      return { committed: false, adopted: false, displaced: [] };
-    }
-    const existing = d
-      .prepare(`SELECT * FROM task_worktree_retention WHERE task_id = ?`)
-      .get(settled.id) as unknown as TaskWorktreeRetentionDbRow | undefined;
-    // `upsertTask` joins this transaction rather than opening its own - see its
-    // `ownsTransaction` guard - which is what makes the pair atomic.
-    const displaced = upsertTask(settled);
-    const after = taskResourceGeneration(settled);
-    let adopted = false;
-    if (existing && existing.generation === expectedGeneration) {
-      adopted = true;
-      if (after !== expectedGeneration) {
-        d.prepare(
-          `UPDATE task_worktree_retention SET generation = ?, updated_at = ?
-           WHERE task_id = ? AND generation = ?`,
-        ).run(after, now, settled.id, expectedGeneration);
-      }
-    }
-    d.exec("COMMIT");
-    return { committed: true, adopted, displaced };
-  } catch (err) {
-    if (d.isTransaction) d.exec("ROLLBACK");
-    throw err;
+  const current = getTask(settled.id);
+  if (
+    !current
+    || current.status !== expectedStatus
+    || taskResourceGeneration(current) !== expectedGeneration
+  ) {
+    return { applied: false, adopted: false, displaced: [] };
   }
+  const existing = d
+    .prepare(`SELECT * FROM task_worktree_retention WHERE task_id = ?`)
+    .get(settled.id) as unknown as TaskWorktreeRetentionDbRow | undefined;
+  if (input.fingerprintProjection && existing && existing.fingerprint !== input.fingerprintProjection.before) {
+    return { applied: false, adopted: false, displaced: [] };
+  }
+  // `upsertTask` joins this transaction rather than opening its own - see its
+  // `ownsTransaction` guard - which is what makes the pair atomic.
+  const displaced = upsertTask(settled);
+  const after = taskResourceGeneration(settled);
+  let adopted = false;
+  if (existing && existing.generation === expectedGeneration) {
+    adopted = true;
+    if (after !== expectedGeneration) {
+      d.prepare(
+        `UPDATE task_worktree_retention SET generation = ?, fingerprint = ?, updated_at = ?
+         WHERE task_id = ? AND generation = ?`,
+      ).run(after, input.fingerprintProjection?.after ?? existing.fingerprint, now, settled.id, expectedGeneration);
+    }
+  }
+  return { applied: true, adopted, displaced };
 }
 
 // ---- closing a concluded recurring mission's agent session ----
@@ -13145,6 +13513,9 @@ interface SessionGoalRow {
   handoff_released_at: number | null;
   deliverable_updated_at: number | null;
   latest_prompt_accepted_at: number | null;
+  context_policy: number | null;
+  context_pending: number | null;
+  recent_prompts: string | null;
   opening_prompt: string | null;
   note_key: string;
   text: string | null;
@@ -13201,6 +13572,29 @@ function pendingGoalPrompts(r: SessionGoalRow): SessionGoal["pendingPrompts"] {
   ];
 }
 
+/**
+ * `{ since, entries }`, or a bare entry list. A malformed or legacy value reads as empty:
+ * provenance this build did not write is unknown, which `promptProvenance` treats as incomplete.
+ */
+function recentGoalPrompts(raw: string | null): { recentPrompts?: GoalRecentPrompt[]; recentPromptsSince?: number } {
+  try {
+    const value = JSON.parse(raw || "[]") as unknown;
+    const record = value && typeof value === "object" && !Array.isArray(value)
+      ? value as { since?: unknown; entries?: unknown } : { entries: value };
+    const parsed = record.entries;
+    if (!Array.isArray(parsed)) return {};
+    const since = Number.isSafeInteger(record.since) ? { recentPromptsSince: record.since as number } : {};
+    const valid = parsed.flatMap((entry): GoalRecentPrompt[] => {
+      const { revision, digest, acceptedAt } = (entry ?? {}) as Partial<GoalRecentPrompt>;
+      return Number.isSafeInteger(revision) && Number(revision) > 0 && typeof digest === "string" &&
+        Number.isSafeInteger(acceptedAt) ? [{ revision: revision!, digest, acceptedAt: acceptedAt! }] : [];
+    });
+    return valid.length ? { recentPrompts: valid, ...since } : {};
+  } catch {
+    return {};
+  }
+}
+
 function rowToGoal(r: SessionGoalRow): SessionGoal {
   return {
     noteKey: r.note_key,
@@ -13226,6 +13620,9 @@ function rowToGoal(r: SessionGoalRow): SessionGoal {
       r.resolved_prompt_revision || (r.prompt && r.source === "model" ? 1 : 0),
     pendingPrompts: pendingGoalPrompts(r),
     ...(r.latest_prompt_accepted_at === null ? {} : { latestPromptAcceptedAt: r.latest_prompt_accepted_at }),
+    ...(Number.isSafeInteger(r.context_policy) ? { contextPolicy: r.context_policy! } : {}),
+    ...(r.context_pending === 1 ? { contextPending: true as const } : {}),
+    ...recentGoalPrompts(r.recent_prompts),
     ...(r.handoff_released_at === null ? {} : { handoffReleasedAt: r.handoff_released_at }),
     ...(r.deliverable_updated_at === null ? {} : { deliverableUpdatedAt: r.deliverable_updated_at }),
     updatedAt: r.updated_at,
@@ -13238,8 +13635,9 @@ export function upsertSessionGoal(g: SessionGoal): void {
       `INSERT INTO session_goals
          (note_key, text, source, objective, opening_prompt, prompt, focus, relationship, rationale,
           objective_version, prompt_revision, resolved_prompt_revision, pending_prompts, updated_at,
-          handoff_released_at, deliverable_updated_at, latest_prompt_accepted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          handoff_released_at, deliverable_updated_at, latest_prompt_accepted_at, context_policy,
+          recent_prompts, context_pending)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(note_key) DO UPDATE SET
          text=excluded.text, source=excluded.source, objective=excluded.objective,
          opening_prompt=COALESCE(session_goals.opening_prompt, excluded.opening_prompt),
@@ -13250,13 +13648,18 @@ export function upsertSessionGoal(g: SessionGoal): void {
          pending_prompts=excluded.pending_prompts,
          handoff_released_at=excluded.handoff_released_at,
          deliverable_updated_at=excluded.deliverable_updated_at,
-         latest_prompt_accepted_at=excluded.latest_prompt_accepted_at, updated_at=excluded.updated_at`,
+         latest_prompt_accepted_at=excluded.latest_prompt_accepted_at,
+         context_policy=excluded.context_policy, recent_prompts=excluded.recent_prompts,
+         context_pending=excluded.context_pending,
+         updated_at=excluded.updated_at`,
     )
     .run(
       g.noteKey, g.text, g.source, g.objective, g.openingPrompt, g.prompt, g.focus, g.relationship,
       g.rationale, g.objectiveVersion, g.promptRevision, g.resolvedPromptRevision,
       JSON.stringify(g.pendingPrompts), g.updatedAt, g.handoffReleasedAt ?? null,
-      g.deliverableUpdatedAt ?? null, g.latestPromptAcceptedAt ?? null,
+      g.deliverableUpdatedAt ?? null, g.latestPromptAcceptedAt ?? null, g.contextPolicy ?? null,
+      JSON.stringify({ since: g.recentPromptsSince ?? null, entries: g.recentPrompts ?? [] }),
+      g.contextPending ? 1 : null,
     );
 }
 
@@ -15063,16 +15466,17 @@ export function recordAutomationUsage(input: {
   role: string;
   agent: string;
   runId: string;
+  otelSessionId?: string;
   ts: number;
   models: AutomationUsageRow[];
 }): void {
   const d = openDb();
   const insert = d.prepare(
     `INSERT INTO usage_ledger
-       (note_key, session_id, agent, model_id, query_source, window_end_ns, ts,
+       (note_key, session_id, agent, model_id, query_source, window_end_ns, otel_session_id, ts,
         cost_usd, cost_basis, cost_known, pricing_version, input, output,
         reasoning_output, cache_read, cache_write, spend_kind, writer)
-     VALUES (?, NULL, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'automation', 'report')
+     VALUES (?, NULL, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'automation', 'report')
      ON CONFLICT(note_key, model_id, query_source, window_end_ns) DO NOTHING`,
   );
   try {
@@ -15083,6 +15487,7 @@ export function recordAutomationUsage(input: {
         input.agent,
         m.modelId,
         input.runId,
+        input.otelSessionId ?? null,
         input.ts,
         m.costUsd ?? 0,
         m.costUsd === null ? "unpriced" : m.basis,
@@ -15466,10 +15871,9 @@ export function hasClaudeSessionUsageSince(tsMs: number): boolean {
  * this existed; now that the same run is recorded properly under its role, counting them
  * too would bill it twice.
  *
- * Matching on `window_end_ns` is what makes this exact rather than a heuristic: an
- * automation row stores the run's own id there, and that id IS the note key its OTel twin
- * arrived under. No prefix guessing, no timing assumption - the twin can arrive before or
- * after the report, since this is resolved at read time.
+ * A resumed turn records its provider's OTel session ID alongside its distinct spend key.
+ * Historical and first-turn reports already use the session ID as their spend key.
+ * The lookup works regardless of which report arrives first.
  *
  * `sessionCostFor` applies the first clause only. A card cannot hold a role as its note key,
  * so the filter is belt-and-braces rather than load-bearing - but it makes "automation
@@ -15477,9 +15881,7 @@ export function hasClaudeSessionUsageSince(tsMs: number): boolean {
  * callers happen to pass. The twin subquery is deliberately NOT added there: that is a
  * per-card read on a hot path, and a twin's note key is a uuid no session ever holds.
  */
-const SESSION_SPEND_ONLY =
-  `spend_kind = 'session'
-     AND note_key NOT IN (SELECT window_end_ns FROM usage_ledger WHERE spend_kind = 'automation')`;
+const SESSION_SPEND_ONLY = `spend_kind = 'session' AND ${sessionHasNoAutomationTwin("usage_ledger.note_key")}`;
 
 /** One role's headless spend over a window. */
 export interface AutomationRoleSpend {
@@ -15513,27 +15915,7 @@ export function sessionSpendSince(noteKeys: readonly string[], tsMs: number): {
  * `fleetEstimatedCostSince` uses: a subtotal of the priced rows would read as a total.
  */
 export function automationSpendSince(tsMs: number): AutomationRoleSpend[] {
-  const rows = openDb()
-    .prepare(
-      `SELECT note_key AS role,
-              SUM(CASE WHEN cost_known = 1 THEN cost_usd ELSE 0 END) AS cost,
-              SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) AS unknown,
-              SUM(input + output + cache_read + cache_write) AS tokens,
-              COUNT(DISTINCT window_end_ns) AS runs
-         FROM usage_ledger
-        WHERE spend_kind = 'automation' AND ts >= ?
-        GROUP BY note_key
-        ORDER BY cost DESC, tokens DESC`,
-    )
-    .all(tsMs) as unknown as Array<{
-      role: string; cost: number | null; unknown: number | null; tokens: number | null; runs: number;
-    }>;
-  return rows.map((r) => ({
-    role: r.role,
-    costUsd: (r.unknown ?? 0) > 0 ? null : (r.cost ?? 0),
-    tokens: r.tokens ?? 0,
-    runs: r.runs,
-  }));
+  return automationRoles(openDb(), tsMs);
 }
 
 /**
@@ -15552,11 +15934,13 @@ export function automationSpendSince(tsMs: number): AutomationRoleSpend[] {
 export function sessionCostFor(noteKey: string): SessionCost | null {
   const rows = openDb()
     .prepare(
-      `SELECT cost_basis, cost_known, cost_usd, input, output, reasoning_output,
-              cache_read, cache_write, model_id, pricing_version, ts
-         FROM usage_ledger WHERE note_key = ? AND spend_kind = 'session'`,
+      `SELECT cost_basis, unknown = 0 AS cost_known, cost_usd, input, output, reasoning_output,
+              cache_read, cache_write, model_id, pricing_version,
+              (SELECT ts FROM usage_ledger INDEXED BY idx_session_usage_latest
+                WHERE note_key = $key AND spend_kind = 'session' ORDER BY ts DESC LIMIT 1) AS ts
+         FROM session_usage_totals WHERE note_key = $key`,
     )
-    .all(noteKey) as unknown as Array<{
+    .all({ $key: noteKey }) as unknown as Array<{
       cost_basis: string; cost_known: number; cost_usd: number; input: number; output: number;
       reasoning_output: number; cache_read: number; cache_write: number; model_id: string;
       pricing_version: string; ts: number;
@@ -15579,7 +15963,7 @@ export function sessionCostFor(noteKey: string): SessionCost | null {
     reasoningOutput: rows.reduce((n, r) => n + r.reasoning_output, 0),
     cacheRead: rows.reduce((n, r) => n + r.cache_read, 0),
     cacheWrite: rows.reduce((n, r) => n + r.cache_write, 0),
-    updatedAt: Math.max(...rows.map((r) => r.ts)),
+    updatedAt: rows[0]!.ts,
   };
 }
 
@@ -15596,64 +15980,19 @@ export function sessionCostFor(noteKey: string): SessionCost | null {
  * nobody asked for anything, and there would be no way to see which half had moved.
  */
 export function fleetEstimatedCostSince(tsMs: number): number | null {
-  const r = openDb()
-    .prepare(
-      `SELECT SUM(CASE WHEN cost_known = 1 THEN cost_usd ELSE 0 END) c,
-              SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) unknown
-         FROM usage_ledger WHERE ts >= ? AND ${SESSION_SPEND_ONLY}`,
-    )
-    .get(tsMs) as { c: number | null; unknown: number | null } | undefined;
-  if ((r?.unknown ?? 0) > 0) return null;
-  return r?.c ?? 0;
+  return sessionWindow(openDb(), tsMs).costUsd;
 }
 
-/**
- * The same estimate over automation rows, as one figure for the strip's headline.
- *
- * Separate from the per-role breakdown because the strip asks a different question of it -
- * one number beside the fleet's - and because summing the breakdown in TypeScript would
- * have to re-derive the unpriced rule, which is the sort of duplication that eventually
- * disagrees.
- */
 export function automationEstimatedCostSince(tsMs: number): number | null {
-  const r = openDb()
-    .prepare(
-      `SELECT SUM(CASE WHEN cost_known = 1 THEN cost_usd ELSE 0 END) c,
-              SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) unknown
-         FROM usage_ledger WHERE ts >= ? AND spend_kind = 'automation'`,
-    )
-    .get(tsMs) as { c: number | null; unknown: number | null } | undefined;
-  if ((r?.unknown ?? 0) > 0) return null;
-  return r?.c ?? 0;
+  return automationWindow(openDb(), tsMs).estimatedCostToday;
 }
 
-/** Automation tokens since `tsMs`, every tier summed. The token twin of the figure above. */
 export function automationTokensSince(tsMs: number): number {
-  const r = openDb()
-    .prepare(
-      `SELECT SUM(input + output + cache_read + cache_write) t
-         FROM usage_ledger WHERE ts >= ? AND spend_kind = 'automation'`,
-    )
-    .get(tsMs) as { t: number | null } | undefined;
-  return r?.t ?? 0;
+  return automationWindow(openDb(), tsMs).tokensToday;
 }
 
-/**
- * Fleet-wide tokens since `tsMs`, every tier summed.
- *
- * A separate query from `fleetEstimatedCostSince` rather than one row carrying both, because the
- * two are asked at different times: cost is also read per session, and the strip is the
- * only caller that wants tokens. Two indexed scans of the same rows cost less than the
- * coupling.
- */
 export function fleetTokensSince(tsMs: number): number {
-  const r = openDb()
-    .prepare(
-      `SELECT SUM(input + output + cache_read + cache_write) t
-         FROM usage_ledger WHERE ts >= ? AND ${SESSION_SPEND_ONLY}`,
-    )
-    .get(tsMs) as { t: number | null } | undefined;
-  return r?.t ?? 0;
+  return sessionWindow(openDb(), tsMs).tokens;
 }
 
 /**
@@ -15666,10 +16005,7 @@ export function fleetTokensSince(tsMs: number): number {
  * merely stood next to.
  */
 export function prsOpenedSince(tsMs: number): number {
-  const r = openDb()
-    .prepare(`SELECT COUNT(*) n FROM inspector_prs WHERE adopted_at >= ?`)
-    .get(tsMs) as { n: number } | undefined;
-  return r?.n ?? 0;
+  return adoptedPrCount(openDb(), tsMs);
 }
 
 /** True when the ledger holds any reported or locally-derived usage row. */
@@ -15700,8 +16036,21 @@ export function reportedUsageLedgerHasRows(): boolean {
  * about finished work. Session-scoped pruning would delete the answer at the moment it
  * started to matter.
  */
-export function pruneUsageLedger(cutoff: number): number {
-  return Number(openDb().prepare(`DELETE FROM usage_ledger WHERE ts < ?`).run(cutoff).changes);
+export async function pruneUsageLedger(cutoff: number): Promise<number> {
+  const db = openDb();
+  const batchSize = 32;
+  const expire = db.prepare(`DELETE FROM usage_ledger WHERE id IN (
+    SELECT id FROM usage_ledger INDEXED BY idx_ledger_ts WHERE ts < ? ORDER BY ts LIMIT ?
+  )`);
+  let removed = 0;
+  while (db.isOpen) {
+    const count = Number(expire.run(cutoff, batchSize).changes);
+    removed += count;
+    if (count < batchSize) break;
+    // Each statement commits its ledger and bucket changes before serving other work.
+    await yieldToEventLoop();
+  }
+  return removed;
 }
 
 /** Cursor retention is independent of event retention and deliberately age-only. */
@@ -15709,9 +16058,54 @@ export function pruneUsageSources(cutoff: number): number {
   return Number(openDb().prepare(`DELETE FROM usage_sources WHERE updated_at < ?`).run(cutoff).changes);
 }
 
+/** Persist the originating id before a human dispatch crosses any launch boundary. */
+export function reserveOperatorDispatch(taskId: string): string {
+  const id = randomUUID();
+  if (!openDb().prepare("UPDATE tasks SET operator_dispatch_request_id = ? WHERE id = ?").run(id, taskId).changes) {
+    throw new Error("Cannot reserve a request for a missing dispatch");
+  }
+  return id;
+}
+
+export function confirmOperatorDispatch(taskId: string, requestId: string, sessionId: string, identity: string | null, policy: string | null, fingerprint: string | null): void {
+  openDb().prepare(`INSERT INTO operator_request_deliveries
+    (request_id, session_id, channel, delivered_at, caller_identity, answer_policy, request_fingerprints)
+    SELECT operator_dispatch_request_id, ?, 'typed', ?, ?, ?, ? FROM tasks
+    WHERE id = ? AND operator_dispatch_request_id = ? AND session_id = ? ON CONFLICT(request_id) DO NOTHING`)
+    .run(sessionId, Date.now(), identity, policy, fingerprint ? JSON.stringify([fingerprint]) : null, taskId, requestId, sessionId);
+}
+
+// A guarded write reached this fresh SDK session before it acquired a native conversation.
+export const AWAITING_INITIAL_SDK_IDENTITY = "awaiting-initial-sdk-binding";
+
+export function bindInitialSdkOperatorRequests(sessionId: string, identity: string): void {
+  // Binding and acceptance can arrive in either order. The pending row carries the first
+  // binding through a later retirement, including a delayed SQLite settlement retry.
+  const db = openDb();
+  const bind = () => {
+    db.prepare(`UPDATE pending_turns SET operator_initial_identity = ? WHERE operator_session_id = ?
+      AND state = 'sending' AND operator_initial_identity IS NULL AND operator_scan_offset IS NOT NULL`).run(identity, sessionId);
+    db.prepare(`UPDATE operator_request_deliveries SET caller_identity = ? WHERE session_id = ?
+      AND caller_identity = ?`).run(identity, sessionId, AWAITING_INITIAL_SDK_IDENTITY);
+  };
+  if (db.isTransaction) bind();
+  else inTransaction(bind);
+}
+
+/** The embedded driver can bind its native conversation after accepting turn one. */
+export function bindOperatorDispatchIdentity(taskId: string, sessionId: string, identity: string): void {
+  openDb().prepare(`UPDATE operator_request_deliveries SET caller_identity = ?
+    WHERE request_id = (SELECT operator_dispatch_request_id FROM tasks WHERE id = ? AND session_id = ?)
+    AND session_id = ? AND caller_identity IS NULL`).run(identity, taskId, sessionId, sessionId);
+}
+
 // ---- Editable pending conversation turns ----
 
 interface PendingTurnRow {
+  operator_session_id: string | null;
+  answer_choice: number | null;
+  answer_command: number | null;
+  answer_policy: string | null;
   spoken_words: string | null;
   spoken_reservation_id: string | null;
   composed_at: number | null;
@@ -15742,6 +16136,8 @@ function rowToPendingTurn(row: PendingTurnRow): PendingTurn {
     noteKey: row.note_key,
     seq: row.seq,
     ...(row.spoken_words != null && { spokenWords: row.spoken_words }),
+    ...(row.answer_command != null && { answerCommand: !!row.answer_command }),
+    ...(row.answer_choice != null && { answerChoice: !!row.answer_choice }),
     text: row.text,
     state,
     revision: row.revision,
@@ -15772,6 +16168,7 @@ export function listPendingTurns(noteKey: string): PendingTurn[] {
  * `created_at` instead, so it needs nothing written here to survive a restart.
  */
 export function createPendingTurn(input: {
+  operatorTarget?: { sessionId: string; residentTaskId?: string; answerPolicy?: string | null; answerChoice?: boolean; answerCommand?: boolean };
   spokenWords?: string;
   spokenSessionId?: string;
   id: string;
@@ -15785,7 +16182,8 @@ export function createPendingTurn(input: {
     if (input.spokenWords !== undefined) {
       const existing = d.prepare("SELECT * FROM pending_turns WHERE id = ?").get(input.id) as PendingTurnRow | undefined;
       if (existing) {
-        if (existing.note_key !== input.noteKey || existing.spoken_words !== input.spokenWords) {
+        if (existing.note_key !== input.noteKey || existing.spoken_words !== input.spokenWords
+          || (existing.operator_session_id != null && existing.operator_session_id !== input.operatorTarget?.sessionId)) {
           throw new Error("This capture ID already belongs to a different outbox message.");
         }
         d.exec("COMMIT");
@@ -15806,6 +16204,15 @@ export function createPendingTurn(input: {
          (id, note_key, seq, text, state, revision, created_at, updated_at, claimed_at, last_error, delivery_mode, deadline_at, spoken_words)
        VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, NULL, NULL, 'after-turn', NULL, ?)`,
     ).run(input.id, input.noteKey, row.seq, input.text, input.now, input.now, input.spokenWords ?? null);
+    if (input.operatorTarget) {
+      // The outbox owns the operation ID until a confirmed handoff. A recall drops its
+      // recipient binding with the row. Legacy and internally generated rows keep NULL.
+      d.prepare(`UPDATE pending_turns SET answer_policy = ?, answer_command = ?, answer_choice = ?, operator_session_id = ?, operator_run_id = (
+        SELECT r.id FROM resident_runs r JOIN tasks t ON t.id = r.task_id
+        WHERE r.task_id = ? AND t.session_id = ? AND r.ended_at IS NULL
+      ) WHERE id = ?`).run(input.operatorTarget.answerPolicy ?? null, input.operatorTarget.answerCommand == null ? null : Number(input.operatorTarget.answerCommand), input.operatorTarget.answerChoice == null ? null : Number(input.operatorTarget.answerChoice), input.operatorTarget.sessionId, input.operatorTarget.residentTaskId ?? null,
+        input.operatorTarget.sessionId, input.id);
+    }
     if (input.spokenWords !== undefined && input.spokenSessionId !== undefined) {
       // Snapshot only asks that existed when these words were queued. A replay returns above;
       // recalling or delivering the turn removes these links with its outbox row.
@@ -15818,6 +16225,8 @@ export function createPendingTurn(input: {
       id: input.id,
       noteKey: input.noteKey,
       seq: row.seq,
+      ...(input.operatorTarget?.answerChoice !== undefined && { answerChoice: input.operatorTarget.answerChoice }),
+      ...(input.operatorTarget?.answerCommand !== undefined && { answerCommand: input.operatorTarget.answerCommand }),
       ...(input.spokenWords != null && { spokenWords: input.spokenWords }),
       text: input.text,
       state: "queued",
@@ -15838,7 +16247,7 @@ export function createPendingTurn(input: {
   }
 }
 
-export type ClaimedPendingTurn = PendingTurn & { spokenClaimId: string | null };
+export type ClaimedPendingTurn = PendingTurn & { spokenClaimId: string | null; operatorSessionId?: string; operatorWords?: string; answerPolicy?: string };
 
 /** Claim the FIFO head or an explicitly selected row, never past an unresolved delivery. */
 export function claimNextPendingTurn(
@@ -15907,6 +16316,8 @@ export function claimNextPendingTurn(
       updatedAt: now,
       claimedAt: now,
       spokenClaimId,
+      ...(row.answer_policy && { answerPolicy: row.answer_policy }),
+      ...(row.operator_session_id && { operatorSessionId: row.operator_session_id }),
       lastError: null,
     };
   } catch (err) {
@@ -16088,9 +16499,20 @@ export function retireDeliveredPendingTurn(id: string, revision: number, deliver
   return retireDeliveredPendingTurnKey(id, revision, deliveredAt, reservationId) !== null;
 }
 
+/** Adoption moves only operator turns still waiting for their first delivery attempt. */
+export function rebindQueuedOperatorTurns(noteKey: string, sourceId: string, successorId: string): void {
+  openDb().prepare(`UPDATE pending_turns SET operator_session_id = ?
+    WHERE note_key = ? AND operator_session_id = ? AND state = 'queued'`).run(successorId, noteKey, sourceId);
+}
+
+export function anchorOperatorRequest(id: string, revision: number, file: string | null, offset: number, fingerprint: string): void {
+  openDb().prepare(`UPDATE pending_turns SET operator_scan_file = ?, operator_scan_offset = ?, operator_fingerprint = ?
+    WHERE id = ? AND revision = ? AND state = 'sending'`).run(file, offset, fingerprint, id, revision);
+}
+
 /** The outbox can move after runtime acceptance. Return the key on the row SQLite actually retired. */
-export function retireDeliveredPendingTurnKey(id: string, revision: number, deliveredAt: number, reservationId: string | null = null): string | null {
-  return settleDeliveredPendingTurn(id, revision, deliveredAt, "sending", reservationId);
+export function retireDeliveredPendingTurnKey(id: string, revision: number, deliveredAt: number, reservationId: string | null = null, receivingSessionId?: string, callerIdentity?: string | null): string | null {
+  return settleDeliveredPendingTurn(id, revision, deliveredAt, "sending", reservationId, receivingSessionId, callerIdentity);
 }
 
 /** Marking an uncertain turn sent confirms the same delivery after a restart. */
@@ -16099,7 +16521,7 @@ export function resolveUncertainPendingTurn(id: string, revision: number, resolv
 }
 
 function settleDeliveredPendingTurn(id: string, revision: number, deliveredAt: number, state: "sending" | "uncertain",
-  reservationId: string | null = null): string | null {
+  reservationId: string | null = null, receivingSessionId?: string, callerIdentity?: string | null): string | null {
   const d = openDb();
   const nested = d.isTransaction;
   d.exec(nested ? "SAVEPOINT retire_delivered_turn" : "BEGIN IMMEDIATE");
@@ -16111,10 +16533,18 @@ function settleDeliveredPendingTurn(id: string, revision: number, deliveredAt: n
                 CASE WHEN EXISTS (SELECT 1 FROM session_spoken_turns s WHERE s.id = pending_turns.spoken_reservation_id
                   AND s.outbox_turn_id = pending_turns.id) THEN spoken_handoff_generation END AS generation,
                 COALESCE(spoken_handoff_at, (SELECT delivered_at FROM session_spoken_turns WHERE id = spoken_reservation_id)) AS handoffAt,
+                operator_fingerprint AS fingerprint, operator_scan_file AS scanFile, operator_scan_offset AS scanOffset, operator_initial_identity AS initialIdentity,
+                answer_policy AS answerPolicy, operator_session_id AS operatorSessionId, operator_run_id AS operatorRunId,
                 spoken_reservation_id AS reservationId`)
       .get(id, state, revision, reservationId) as {
+        fingerprint: string | null; initialIdentity: string | null; scanFile: string | null; scanOffset: number | null; answerPolicy: string | null; operatorSessionId: string | null; operatorRunId: string | null;
         noteKey: string; receivingKey: string; spoken: number; generation: number | null; reservationId: string | null; handoffAt: number | null;
       } | undefined;
+    if (retired?.operatorSessionId && retired.operatorSessionId === receivingSessionId && state === "sending") {
+      d.prepare(`INSERT INTO operator_request_deliveries
+        (request_id, session_id, resident_run_id, channel, delivered_at, caller_identity, answer_policy, scan_file, scan_offset, request_fingerprints) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, retired.operatorSessionId, retired.operatorRunId, retired.spoken ? "voice" : "typed", deliveredAt, callerIdentity === AWAITING_INITIAL_SDK_IDENTITY ? retired.initialIdentity ?? callerIdentity : callerIdentity ?? null, retired.answerPolicy, retired.scanFile, retired.scanOffset, retired.fingerprint ? JSON.stringify([retired.fingerprint]) : null);
+    }
     if (retired && state === "uncertain") discardUnconfirmedSpokenReservation(d, retired.reservationId, deliveredAt, false);
     if (retired?.spoken && retired.generation !== null) {
       if (reservationId !== null) {
@@ -18120,6 +18550,23 @@ export function getInspectorPr(key: string, db = openDb()): InspectorPr | null {
   return r ? rowToInspectorPr(r) : null;
 }
 
+export function getInspectorReviewGrant(by: "pr" | "request", key: string): InspectorReviewGrant | null {
+  return (openDb().prepare(
+    `SELECT pr_key AS prKey, request_id AS requestId, expected_head_sha AS expectedHeadSha,
+            additional_reviews AS additionalReviews, reason, granted_at AS grantedAt, granted_by AS grantedBy
+       FROM inspector_review_grants WHERE ${by === "pr" ? "pr_key" : "request_id"} = ?`,
+  ).get(key) as InspectorReviewGrant | undefined) ?? null;
+}
+
+export function insertInspectorReviewGrant(grant: InspectorReviewGrant): void {
+  openDb().prepare(
+    `INSERT INTO inspector_review_grants
+       (pr_key, request_id, expected_head_sha, additional_reviews, reason, granted_at, granted_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(grant.prKey, grant.requestId, grant.expectedHeadSha, grant.additionalReviews,
+    grant.reason, grant.grantedAt, grant.grantedBy);
+}
+
 /**
  * Point an adopted pull request at the checkout it actually belongs to.
  *
@@ -18157,6 +18604,16 @@ export function loadOpenInspectorPrs(): InspectorPr[] {
     .prepare(`SELECT * FROM inspector_prs WHERE state = 'open' ORDER BY adopted_at ASC`)
     .all() as unknown as InspectorPrRow[];
   return rows.map(rowToInspectorPr);
+}
+
+/** Session-scoped adoption hint for a workflow reviewing a secondary checkout. */
+export function newestOpenInspectorPrUrl(sessionId: string, repoRoot: string): string | null {
+  const row = openDb().prepare(`
+    SELECT url FROM inspector_prs
+    WHERE state = 'open' AND session_id = ? AND repo_root = ?
+    ORDER BY adopted_at DESC, rowid ASC LIMIT 1
+  `).get(sessionId, repoRoot);
+  return row ? String(row.url) : null;
 }
 
 /**

@@ -1,4 +1,5 @@
 import type { MissionControlModState } from "claude-code";
+import type { PaneRole, PaneSpan } from "./pane/roles.ts";
 
 /**
  * Everything the mod's pure flows and pane views may do (spec 7.10). `register.ts` adapts the
@@ -22,11 +23,18 @@ export type ModAskAnswer =
   | { kind: "other"; text: string }
   | { kind: "dismissed" };
 
-/** The band above the prompt (7.12). The count's colour is a text style, never a background. */
+/**
+ * The band above the prompt (7.12): a worst-state glyph, then coloured text spans, then the `1 Open`
+ * button. Colour belongs to the text roles, never the row's background. `text` is the same band as
+ * one plain string, for a log line or a test.
+ */
 export interface ModBand {
+  glyph: string;
+  role: PaneRole;
+  spans: PaneSpan[];
   text: string;
-  tone: "warning" | "error";
-  button: { label: string; hotkey: string };
+  /** `1 Open` or `1 Close`: the pane toggle, on both the Needs you row and the idle row (spec 7.12, 7.22). */
+  button?: { label: string; hotkey: string };
 }
 
 export interface ModFetchInit {
@@ -84,12 +92,12 @@ export interface ModHost {
   /** A notice only the person reads (`$.session.append`, type system). */
   notice: (text: string) => void;
   toast: (text: string) => void;
-  /** `undefined` clears the status entry. */
-  status: (text: string | undefined) => void;
   /** `undefined` draws no band. */
   band: (band: ModBand | undefined) => void;
   /** The start-up banner lines above the prompt (7.21); `undefined` removes them. */
   banner: (lines: readonly string[] | undefined) => void;
+  /** One line above the prompt saying why the mod cannot do its job (7.21); `undefined` removes it. */
+  hint: (line: string | undefined) => void;
   /** Puts text in the prompt box without sending it (`$.prompt.fill`, spike S12). */
   /**
    * Resolves `false` (or throws) when the prompt box could not be filled, so the flow asks for
@@ -106,6 +114,8 @@ export interface ModHost {
   /** Resolves `isPlaced`: whether a surface draws the pane now. */
   paneOpen: (opts: ModPaneOpen) => Promise<{ isPlaced: boolean }>;
   paneClose: () => void;
+  /** Whether the pane is open now: opened by this session and not closed since, by a call or by the person. */
+  paneIsOpen: () => boolean;
   paneState: ModPaneState;
   /** Opens a URL for the person (`d Open in the dashboard`). */
   link: (url: string) => void;
@@ -126,5 +136,5 @@ export interface CorePaneState {
  */
 export type CoreHost = Pick<
   ModHost,
-  "notice" | "toast" | "status" | "band" | "banner" | "fetch" | "clockEvery" | "paneOpen" | "paneClose"
+  "notice" | "toast" | "band" | "banner" | "hint" | "fetch" | "clockEvery" | "paneOpen" | "paneClose" | "paneIsOpen"
 > & { paneState: CorePaneState };

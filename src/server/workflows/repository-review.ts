@@ -1,3 +1,4 @@
+import { credentialRepair, repositoryProviderEnvironment } from "./persona-workload/credentials.ts";
 import { codexTokenSplit } from "../harness/codex/usage.ts";
 import { reportLlmSpend, spendReportIsRecordable } from "../llm/spend.ts";
 import type { LlmSpendReport } from "@shared/llm-spend.ts";
@@ -42,7 +43,7 @@ async function binary(id: "node" | "git" | "claude" | "codex") {
   return resolved.path;
 }
 
-type ReviewInput = Pick<PersonaWorkloadRequest, "attemptId" | "submissionId" | "accounting" | "prompt" | "images" | "deadline" | "execution">
+type ReviewInput = Pick<PersonaWorkloadRequest, "attemptId" | "submissionId" | "accounting" | "prompt" | "citationCorrectionOffset" | "images" | "deadline" | "execution">
   & { persona?: import("@shared/workflow.ts").PersonaSnapshot; offDiffFindings?: ReadonlyMap<string, string> };
 
 export class RepositoryReview {
@@ -144,12 +145,7 @@ export class RepositoryReview {
       nodeBinary: node, gitBinary: git, providerBinary: binary,
       providers: { claude: runProvider, codex: runProvider },
       ownWorkspace: (id, path) => this.local.recordHome(id, path),
-      providerEnvironment: async provider => {
-        const env: Record<string, string> = {};
-        const keys = provider === "codex" ? ["OPENAI_API_KEY"] : ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
-        for (const key of keys) if (process.env[key]) env[key] = process.env[key]!;
-        return env;
-      },
+      providerEnvironment: repositoryProviderEnvironment,
     });
   }
 
@@ -260,8 +256,15 @@ export class RepositoryReview {
       if (request.accounting.purpose === "inspector_review") reportInspectorSpend(request.execution, terminal.result);
       if (terminal.result.status === "failed") {
         errorCode = terminal.result.code;
-        if (terminal.result.providerFailure) throw new ProviderFailure(errorCode, null, terminal.result.providerFailure);
-        throw new Error(`Repository workload failed: ${errorCode}`);
+        const { diagnostic, capabilityReason, providerFailure } = terminal.result;
+        if (providerFailure === "authentication") {
+          const repair = credentialRepair(request.execution.provider);
+          const reason = diagnostic && diagnostic !== repair ? repair + " " + diagnostic : repair;
+          throw new ProviderFailure(reason, null, providerFailure);
+        }
+        if (providerFailure) throw new ProviderFailure(diagnostic ?? errorCode, null, providerFailure);
+        const detail = diagnostic ?? capabilityReason;
+        throw new Error(`Repository workload failed: ${errorCode}${detail ? ": " + detail : ""}`);
       }
       const result = terminal.result.result;
       if (request.accounting.purpose === "inspector_review") {

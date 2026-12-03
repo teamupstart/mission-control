@@ -20,6 +20,18 @@ export function rosterWithout(roster: readonly SpokenName[], key: string | null)
   return key === null ? roster : roster.filter((entry) => entry.key !== key);
 }
 
+/** How many roster rows Settings > Voice shows before the table scrolls. */
+export const VOICE_ROSTER_VISIBLE_ROWS = 20;
+
+/**
+ * The roster rows Settings > Voice lists: every resident, running or not, and only the sessions
+ * running now. A stopped or hibernated session keeps its roster entry, so voice can still say
+ * "<name> isn't running", but the table leaves it out.
+ */
+export function rosterShownInSettings(roster: readonly SpokenName[]): readonly SpokenName[] {
+  return roster.filter((entry) => entry.kind === "resident" || entry.state === "running");
+}
+
 /**
  * Live sessions no spoken name reaches: not running a task with a call sign and not a running
  * resident. They are answered through an open card by starting with "reply".

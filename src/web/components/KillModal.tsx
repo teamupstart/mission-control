@@ -97,7 +97,7 @@ export function KillModal({
                 be verified. Other panes and windows are preserved
               </>
             ) : null}
-            . Task-owned worktrees return automatically once the session stops, if all are clean,
+            . {task ? "After verified departure, eligible quarantined pool slots and their local work are removed. Other task-owned worktrees" : "Task-owned worktrees"} return automatically once the session stops, if all are clean,
             published to origin, and unused. Otherwise they are kept for Clean up or Worktree
             Settings and removed automatically after the configured retention window
             without a Git-visible change. Set the window in Settings &gt; Worktrees.

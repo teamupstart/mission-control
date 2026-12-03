@@ -1,10 +1,13 @@
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Page } from "@playwright/test";
+import type { PromptedCompletionDisposition } from "../../src/shared/protocol.ts";
 
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 
@@ -53,6 +56,7 @@ interface SessionSnapshot {
   agentSessionId: string | null;
   cwd: string;
   state: string;
+  prState: string | null;
   workCycle: { logicalKey: string; generation: number; active: boolean; completedAt: number | null } | null;
 }
 
@@ -77,6 +81,7 @@ async function fileOneRun(
   name: string,
   intent: string,
   completionPolicy: "auto-on-conclusion" | "manual",
+  kind: "ship" | "chat" = "ship",
 ): Promise<TaskSnapshot> {
   const mission = await api<StoredSchedule>(daemon, "/api/schedules", {
     body: {
@@ -91,7 +96,7 @@ async function fileOneRun(
       // `workflowId: null` is the mission's own way of saying "finish without a Workflow".
       // It used to be patched onto the filed task afterwards, because the template had no such
       // field; it does now, and a mission never inherits the dispatch default.
-      template: { title: name, intent, repoRoot: daemon.repo, kind: "ship", workflowId: null },
+      template: { title: name, intent, repoRoot: daemon.repo, kind, workflowId: null },
     },
   });
   expect(mission.completionPolicy).toBe(completionPolicy);
@@ -152,7 +157,11 @@ async function sessionForTask(daemon: DaemonHandle, taskId: string): Promise<Ses
  * conversation id, the goal's resolved revision and the completed cycle do not land on one
  * tick. So every attempt re-reads all of them, which is what Foreman itself does.
  */
-async function concludeRun(daemon: DaemonHandle, session: SessionSnapshot): Promise<void> {
+async function concludeRun(
+  daemon: DaemonHandle,
+  session: SessionSnapshot,
+  decision: PromptedCompletionDisposition = { outcome: "empty", summary: "the session changed nothing", gaps: [] },
+): Promise<void> {
   const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
   const stop = await fetch(`${daemon.baseURL}/hooks/Stop`, {
     method: "POST",
@@ -203,7 +212,7 @@ async function concludeRun(daemon: DaemonHandle, session: SessionSnapshot): Prom
                 promptRevision: goal.promptRevision,
                 episodeKey: `intent:${goal.objectiveVersion}:${goal.promptRevision}`,
               },
-              decision: { outcome: "empty", summary: "the session changed nothing", gaps: [] },
+              decision,
             }),
           },
         );
@@ -307,6 +316,62 @@ test("a mission left on manual keeps its agent, because nothing concluded its ru
     (await api<SessionSnapshot[]>(daemon, "/api/sessions")).some((s) => s.id === session.id),
   ).toBe(true);
 });
+
+for (const state of ["MERGED", "CLOSED"] as const) {
+  test(`a recurring chat accepts another turn after its PR is ${state.toLowerCase()}`, async ({ dashboard, daemon }) => {
+    test.setTimeout(180_000);
+    const title = "Recurring chat";
+    await api(daemon, "/api/shipping/config", { method: "PUT", body: { closeSessionAfterMerge: true } });
+    const filed = await fileOneRun(daemon, title, "Talk through today's work", "auto-on-conclusion", "chat");
+    await api(daemon, `/api/tasks/${filed.id}/dispatch`, { body: {} });
+    const session = await sessionForTask(daemon, filed.id);
+    const cwd = session.cwd;
+    const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+    git("switch", "-c", "fix/recurring-chat-change");
+    writeFileSync(join(cwd, "shipped.txt"), "A small change from a recurring chat.\n");
+    git("add", "shipped.txt");
+    git("-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "commit", "-qm", "Chat side change");
+    const createdAt = new Date().toISOString();
+    const prUrl = "https://github.com/acme/mission-e2e/pull/1842";
+    writeGhPullRequests(daemon.home, [{
+      cwd, number: 1842, url: prUrl, state, createdAt,
+      mergedAt: state === "MERGED" ? createdAt : null,
+      headRefOid: git("rev-parse", "HEAD"), headRefName: git("branch", "--show-current"),
+    }]);
+    const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
+    const hook = await fetch(`${daemon.baseURL}/hooks/PostToolUse`, {
+      method: "POST", headers: { "content-type": "application/json", "x-harness-token": token },
+      body: JSON.stringify({
+        agent: session.agent, sessionId: session.agentSessionId, cwd, env: {},
+        toolName: "Bash", prCreated: true, prUrl, prUrls: [prUrl],
+      }),
+    });
+    expect(hook.status).toBe(204);
+    await expect.poll(async () => (await api<SessionSnapshot[]>(daemon, "/api/sessions"))
+      .find(s => s.id === session.id)?.prState, { timeout: 30_000 }).toBe(state.toLowerCase());
+
+    await concludeRun(daemon, session, {
+      outcome: "retired", summary: "the linked chat task has no explicit Workflow", gaps: [],
+    });
+    const task = (await api<TaskSnapshot[]>(daemon, "/api/tasks")).find(t => t.id === filed.id);
+    expect(task).toMatchObject({ status: "running", sessionId: session.id, completedAt: null });
+    expect(owedClosure(daemon, filed.id)).toBe(false);
+    await railRows(dashboard).filter({ hasText: title }).click();
+    const card = dashboard.locator(".console-detail");
+    await expect(card.locator(`a[href="${prUrl}"]`).first()).toBeVisible();
+    await card.getByRole("tab", { name: "Conversation" }).click();
+    const reply = card.getByPlaceholder(/^Reply to this session/);
+    const followup = "What else should we talk through?";
+    await reply.fill(followup);
+    await reply.press("Enter");
+    await expect(card.getByText(`Mock reply to: ${followup}`, { exact: true })).toBeVisible({ timeout: 30_000 });
+    expect((await api<SessionSnapshot[]>(daemon, "/api/sessions")).find(s => s.id === session.id)?.cwd).toBe(cwd);
+    if (process.env.MC_E2E_EVIDENCE) {
+      mkdirSync("e2e/.artifacts/mission-session-closure", { recursive: true });
+      await dashboard.screenshot({ path: `e2e/.artifacts/mission-session-closure/chat-pr-${state.toLowerCase()}.png` });
+    }
+  });
+}
 
 test("restart finishes a concluded SDK run without continuing its interrupted turn", async ({ dashboard, daemon }) => {
   const filed = await fileOneRun(daemon, "Restarted approval sweep", AUTO_INTENT, "auto-on-conclusion");

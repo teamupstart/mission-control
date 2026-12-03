@@ -188,6 +188,10 @@ const VALID_STATES: Record<WorkflowRunPhase, { detail: WorkflowJson | null; kind
     detail: asJson({ priorNoteKey: "a", noteKey: "b" }),
     kind: "opaque",
   },
+  resumption_failed: {
+    detail: asJson({ submissionId: "s", round: 1, attempts: 8, code: "Error", error: "boom" }),
+    kind: "opaque",
+  },
   session_action: {
     detail: asJson({ nodeId: "n", attemptId: "a", deliveryId: "d", action: "Open PR" }),
     kind: "opaque",
@@ -1124,7 +1128,7 @@ test("every blocked-capable phase has a clause that beats the fallback", () => {
   // from the registry cannot quietly shrink what this test walks.
   const blockedCapable = WORKFLOW_RUN_PHASES
     .filter((phase) => WORKFLOW_RUN_PHASE_STATUSES[phase].includes("blocked"));
-  assert.equal(blockedCapable.length, 30);
+  assert.equal(blockedCapable.length, 31);
 
   // One-directional, and deliberately so. The map also serves the triage column's PARKED rows,
   // which are `waiting_for_session`, so it legitimately holds keys that are not blocked-capable.

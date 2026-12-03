@@ -1,11 +1,8 @@
-import { SETUP_STEPS } from "../setup-steps/index.ts";
+import { runSetup } from "../setup-steps/run.ts";
 import type { DoctorCheck, SetupStepOptions } from "../setup-steps/types.ts";
 import type { CommandSpec } from "./types.ts";
 
 // Owner: P14. Runs the setup steps in order; a failed step does not stop the rest.
-
-/** What a step prints when its owning phase has not replaced the stub in this build. */
-export const STEP_UNAVAILABLE_TEXT = "step not available in this build";
 
 export function formatCheck(check: DoctorCheck): string {
   const tag = check.status === "ok" ? "ok  " : check.status === "warn" ? "warn" : "FAIL";
@@ -28,18 +25,14 @@ export const command: CommandSpec = {
     }
     // The environment comes from the caller, so the steps see what `mctl` was started with.
     const options: SetupStepOptions = { live: false, off: args.includes("--off"), deps: { env: io.env, runCache: {} } };
-    let failed = 0;
-    for (const step of SETUP_STEPS) {
-      if (options.off && step.id !== "daemon" && step.id !== "flag") continue;
-      if (!step.implemented) {
-        io.stdout("- " + step.id + ": " + STEP_UNAVAILABLE_TEXT + "\n");
-        continue;
+    const { failed } = await runSetup(options, (line) => {
+      if (line.status === "unavailable") {
+        io.stdout("- " + line.id + ": " + line.message + "\n");
+        return;
       }
-      const result = await step.run(options);
-      if (result.status === "failed") failed += 1;
-      io.stdout((result.status === "ok" ? "ok  " : "FAIL") + "  " + step.id + ": " + result.message + "\n");
-      for (const check of result.checks ?? []) if (step.id === "doctor") io.stdout(formatCheck(check));
-    }
+      io.stdout((line.status === "ok" ? "ok  " : "FAIL") + "  " + line.id + ": " + line.message + "\n");
+      for (const check of line.checks ?? []) io.stdout(formatCheck(check));
+    });
     if (failed > 0) {
       io.stderr("mctl setup: " + failed + " step" + (failed === 1 ? "" : "s") + " failed; fix the lines marked FAIL and run it again\n");
       return 1;

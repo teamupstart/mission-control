@@ -27,7 +27,7 @@ import { tempDir } from "./temp-root.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
-test("the later pane tabs draw not implemented for every placement, and the fake records the view", () => {
+test("Workflows and Residents draw their waiting states without a controller, for every placement, and the fake records the view", () => {
   const fake = createFakeModHost();
   // Needs you and Tasks are real since P12 (test/home-dispatch-mod-pane.test.ts).
   const tabs: ModPaneTab[] = ["workflows", "residents"];
@@ -37,7 +37,10 @@ test("the later pane tabs draw not implemented for every placement, and the fake
     for (const placement of placements) {
       const props: PaneProps = { tab, placement, bodyColumns: 60 };
       const view = fake.drawPane(props);
-      assert.deepEqual(view, { tab, placement, lines: [PANE_NOT_IMPLEMENTED], buttons: [] });
+      assert.equal(view.tab, tab);
+      assert.equal(view.placement, placement);
+      assert.match(view.text.join("\n"), tab === "workflows" ? /Waiting for Mission Control\./ : /Reading residents\.\.\./);
+      assert.ok(!view.lines.includes(PANE_NOT_IMPLEMENTED));
     }
   }
   assert.equal(fake.views.length, tabs.length * placements.length);
@@ -159,10 +162,9 @@ test("npm run build:mod's script writes an installable folder marketplace that c
     assert.equal(typeof built.runDispatchCommand, "function");
     const fake = createFakeModHost();
     for (const tab of ["workflows", "residents"] as const) {
-      assert.deepEqual(
-        built.renderPane(fake.host, { tab, placement: "dock", bodyColumns: 50 }).lines,
-        [PANE_NOT_IMPLEMENTED],
-      );
+      const built2 = built.renderPane(fake.host, { tab, placement: "dock", bodyColumns: 50 });
+      assert.equal(built2.tab, tab);
+      assert.ok(built2.text.length > 0 && !built2.lines.includes(PANE_NOT_IMPLEMENTED));
     }
 
     const market = read(".claude-plugin/marketplace.json") as { plugins: { name: string; source: string }[] };

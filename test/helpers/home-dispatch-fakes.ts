@@ -4,7 +4,7 @@
 //   createFakeDaemon   serves a schema-valid canned reply for every `/dispatch/*` route, plus
 //                      `/api/health`, over a real loopback socket (for `mctl`) or in process
 //                      (for the mod), and records every request.
-//   createFakeModHost  a `ModHost` that records every dialog, notice, toast, status, band, pane
+//   createFakeModHost  a `ModHost` that records every dialog, notice, toast, band, pane
 //                      open and view, press and model-bound write.
 //   createFakeClaude   a scriptable `claude` executable (re-exported from its own file).
 //
@@ -373,6 +373,8 @@ export function createFakeDaemon(options: FakeDaemonOptions = {}): FakeDaemon {
 
   const table = new Map<string, FakeRoute>(Object.entries(CANNED_ROUTES));
   table.set("GET /api/health", HEALTH);
+  // The flag read, as a default entry: a fixture can override it, and it is recorded like any other route.
+  table.set("GET /api/feature-flags", () => ({ body: { config: { enableAll: false, overrides: { "headless-mode": flag } } } }));
   for (const fixture of [...AREA_FIXTURES, options.routes ?? {}]) {
     for (const [key, route] of Object.entries(fixture)) if (route) table.set(key, route);
   }
@@ -475,9 +477,9 @@ export type FakeHostCall =
   | { type: "ask"; question: ModAskQuestion }
   | { type: "notice"; text: string }
   | { type: "toast"; text: string }
-  | { type: "status"; text: string | undefined }
   | { type: "band"; band: ModBand | undefined }
   | { type: "banner"; lines: readonly string[] | undefined }
+  | { type: "hint"; line: string | undefined }
   | { type: "fillPrompt"; text: string }
   | { type: "fetch"; path: string; init: ModFetchInit | undefined }
   | { type: "modelWrite"; write: ModModelWrite }
@@ -507,14 +509,20 @@ export interface FakeModHost {
   dialogs: ModAskQuestion[];
   notices: string[];
   toasts: string[];
-  statuses: (string | undefined)[];
   bands: (ModBand | undefined)[];
   banners: (readonly string[] | undefined)[];
+  hints: (string | undefined)[];
   prompts: string[];
   fetches: { path: string; init: ModFetchInit | undefined }[];
   modelWrites: ModModelWrite[];
   paneOpens: ModPaneOpen[];
   paneCloses: number;
+  /** Whether the fake pane is open now: set by `paneOpen`, cleared by `paneClose` or `closeByPerson`. */
+  paneIsOpen: boolean;
+  /** Wire to the core's `paneStateChanged`, as the real adapter does, so the band and banner redraw. */
+  onPaneChange: (() => void) | undefined;
+  /** The person closes the pane (ctrl+x x). */
+  closeByPerson: () => void;
   links: string[];
   /** Every view drawn, with the placement and size it was drawn for. */
   views: { props: PaneProps; view: PaneView }[];
@@ -536,8 +544,8 @@ export function createFakeModHost(options: FakeModHostOptions = {}): FakeModHost
   const calls: FakeHostCall[] = [];
   const record = <T extends FakeHostCall>(call: T): T => { calls.push(call); return call; };
   const out: FakeModHost = {
-    calls, dialogs: [], notices: [], toasts: [], statuses: [], bands: [], banners: [], prompts: [], fetches: [],
-    modelWrites: [], paneOpens: [], paneCloses: 0, links: [], views: [],
+    calls, dialogs: [], notices: [], toasts: [], bands: [], banners: [], hints: [], prompts: [], fetches: [],
+    modelWrites: [], paneOpens: [], paneCloses: 0, paneIsOpen: false, onPaneChange: undefined, closeByPerson: () => { out.paneIsOpen = false; out.onPaneChange?.(); }, links: [], views: [],
     state: { ...options.initialState },
     host: undefined as unknown as ModHost,
     drawPane: undefined as unknown as FakeModHost["drawPane"],
@@ -561,9 +569,9 @@ export function createFakeModHost(options: FakeModHostOptions = {}): FakeModHost
     },
     notice: (text) => { record({ type: "notice", text }); out.notices.push(text); },
     toast: (text) => { record({ type: "toast", text }); out.toasts.push(text); },
-    status: (text) => { record({ type: "status", text }); out.statuses.push(text); },
     band: (band) => { record({ type: "band", band }); out.bands.push(band); },
     banner: (lines) => { record({ type: "banner", lines }); out.banners.push(lines); },
+    hint: (line) => { record({ type: "hint", line }); out.hints.push(line); },
     fillPrompt: (text) => { record({ type: "fillPrompt", text }); out.prompts.push(text); },
     fetch: async (path, init): Promise<ModFetchResult> => {
       record({ type: "fetch", path, init });
@@ -587,9 +595,12 @@ export function createFakeModHost(options: FakeModHostOptions = {}): FakeModHost
     paneOpen: async (opts) => {
       record({ type: "paneOpen", opts });
       out.paneOpens.push(opts);
+      out.paneIsOpen = true;
+      out.onPaneChange?.();
       return { isPlaced: options.placed ?? true };
     },
-    paneClose: () => { record({ type: "paneClose" }); out.paneCloses += 1; },
+    paneClose: () => { record({ type: "paneClose" }); out.paneCloses += 1; out.paneIsOpen = false; out.onPaneChange?.(); },
+    paneIsOpen: () => out.paneIsOpen,
     paneState: {
       get: async (key) => out.state[key],
       set: async (key, value) => { out.state[key] = value; },

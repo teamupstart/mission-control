@@ -1,6 +1,11 @@
 import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthCompatibility } from "@shared/daemon-protocol.ts";
 import {
   HomeDispatchInboxSchema,
+  HomeDispatchResidentsSchema,
+  HomeDispatchSendResultSchema,
+  HomeDispatchTranscriptSchema,
+  type HomeDispatchResidents,
+  type HomeDispatchTranscript,
   HomeDispatchReceiptSchema,
   HomeSessionRegistrationAnswerSchema,
   type HomeDispatchAnswerRequest,
@@ -27,6 +32,8 @@ export const HEALTH_PATH = "/api/health";
 export const SESSIONS_PATH = "/dispatch/sessions";
 export const INBOX_PATH = "/dispatch/inbox";
 export const ANSWERS_PATH = "/dispatch/answers";
+export const RESIDENTS_PATH = "/dispatch/residents";
+export const taskPath = (taskId: string, tail: "transcript" | "send"): string => `/dispatch/tasks/${encodeURIComponent(taskId)}/${tail}`;
 
 export type DaemonResult<T> =
   | { kind: "ok"; value: T }
@@ -140,6 +147,39 @@ export function fetchInbox(
 export function postAnswer(host: Fetcher, body: HomeDispatchAnswerRequest): Promise<DaemonResult<HomeDispatchReceipt>> {
   return call(host, ANSWERS_PATH, { method: "POST", body }, (v) => {
     const parsed = HomeDispatchReceiptSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
+}
+
+/** `GET /dispatch/residents` (7.24). A 404 or 501 is `error`: the route is off or not in this daemon yet. */
+export function fetchResidents(host: Fetcher, query: { repoRoot: string | null; sessionId: string }): Promise<DaemonResult<HomeDispatchResidents>> {
+  const params = new URLSearchParams();
+  if (query.repoRoot) params.set("repo", query.repoRoot);
+  params.set("session", query.sessionId);
+  return call(host, `${RESIDENTS_PATH}?${params.toString()}`, { method: "GET" }, (v) => {
+    const parsed = HomeDispatchResidentsSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
+}
+
+/** `POST /dispatch/residents/{runId}/{run-now|pause|resume}`. */
+export function postResidentAction(host: Fetcher, runId: string, action: string, caller: { sessionId: string; cwd: string }): Promise<DaemonResult<unknown>> {
+  return call(host, `${RESIDENTS_PATH}/${encodeURIComponent(runId)}/${encodeURIComponent(action)}`, { method: "POST", body: caller }, (v) => v);
+}
+
+/** `GET /dispatch/tasks/{taskId}/transcript?session=&since=` (7.23): what the chat view reads. */
+export function fetchTranscript(host: Fetcher, query: { taskId: string; sessionId: string; since: number }): Promise<DaemonResult<HomeDispatchTranscript>> {
+  const params = new URLSearchParams({ session: query.sessionId, since: String(query.since) });
+  return call(host, `${taskPath(query.taskId, "transcript")}?${params.toString()}`, { method: "GET" }, (v) => {
+    const parsed = HomeDispatchTranscriptSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
+}
+
+/** `POST /dispatch/tasks/{taskId}/send`: the person's words, unchanged, to the worker. */
+export function postSend(host: Fetcher, taskId: string, body: { sessionId: string; text: string }): Promise<DaemonResult<{ ok: true; at: number }>> {
+  return call(host, taskPath(taskId, "send"), { method: "POST", body }, (v) => {
+    const parsed = HomeDispatchSendResultSchema.safeParse(v);
     return parsed.success ? parsed.data : null;
   });
 }

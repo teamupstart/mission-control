@@ -1,3 +1,4 @@
+import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
 import type { KindWorkflowDefaults } from "./task.ts";
@@ -35,7 +36,7 @@ export type WorkflowNodeAttemptId = string;
 export type WorkflowDeliveryId = string;
 export type WorkflowLlmCallId = string;
 
-export const WORKFLOW_LIMITS = {
+const WORKFLOW_LIMITS_BASE = {
   personaName: 100,
   personaDescription: 500,
   personaGuidanceBytes: 100_000,
@@ -110,7 +111,7 @@ export const WORKFLOW_LIMITS = {
   eventPayloadBytes: 64_000,
   canvasCoordinateAbs: 100_000,
   repairRoundsMin: 1,
-  repairRoundsMax: 20,
+  repairRoundsMax: 40,
   feedbackFieldBytes: 4_000,
   feedbackPayloadBytes: 8_000,
   readinessOverrideReason: 2_000,
@@ -140,6 +141,13 @@ export const WORKFLOW_LIMITS = {
    * operator is least likely to look at.
    */
   commandMaxRunsMin: 1,
+  checkCommandArgs: 32,
+  checkCommandArg: 1_000,
+  checkCommandLength: 4_000,
+} as const;
+
+export const WORKFLOW_LIMITS = {
+  ...WORKFLOW_LIMITS_BASE,
   /**
    * The ceiling on the same budget: `repairRoundsMax` PLUS ONE, and the plus one is the point.
    *
@@ -150,13 +158,10 @@ export const WORKFLOW_LIMITS = {
    * alone would leave the option labelled "every round" one execution short, and the last
    * repair round an operator paid for would skip the gate they asked to run every time.
    *
-   * Derived from the round ceiling rather than written as a number, so the two cannot drift
-   * apart if that ceiling ever moves.
+   * Computed from `repairRoundsMax`, not restated, so the two cannot drift apart when that
+   * ceiling moves.
    */
-  commandMaxRunsMax: 21,
-  checkCommandArgs: 32,
-  checkCommandArg: 1_000,
-  checkCommandLength: 4_000,
+  commandMaxRunsMax: WORKFLOW_LIMITS_BASE.repairRoundsMax + 1,
 } as const;
 
 /**
@@ -178,6 +183,7 @@ export const JSON_UTF8_MAX_BYTES_PER_CHAR = 6;
 export const WORKFLOW_EXECUTION_LIMITS = {
   contextJsonBytes: 2_000_000,
   verdictJsonBytes: 12_000,
+  personaRejectionBytes: 64_000,
   verdictSummary: 2_000,
   verdictReason: 4_000,
   verdictChanges: 20,
@@ -2102,9 +2108,34 @@ export interface WorkflowDraftGraph {
   edges: WorkflowEdge[];
 }
 
-export function workflowRequiresRepositoryCapture(graph: PublishedWorkflowGraph, localInspectorEnabled = false): boolean {
-  return graph.nodes.some((node) => (node.kind === "persona" && node.persona.repositoryAccess === "read")
-    || (localInspectorEnabled && node.kind === "check" && node.slot === "inspector"));
+export function workflowNodeReadsRepository(node: PublishedWorkflowNode, localInspectorEnabled: boolean): boolean {
+  return (node.kind === "persona" && node.persona.repositoryAccess === "read")
+    || (localInspectorEnabled && node.kind === "check" && node.slot === "inspector");
+}
+
+export function workflowRequiresRepositoryCapture(
+  graph: PublishedWorkflowGraph,
+  localInspectorEnabled = false,
+  submission?: Pick<WorkflowSubmission, "refinementReason" | "continuationNodeId">,
+): boolean {
+  if (submission?.refinementReason !== "session_action" || !submission.continuationNodeId) {
+    return graph.nodes.some(node => workflowNodeReadsRepository(node, localInspectorEnabled));
+  }
+  const start = submission.continuationNodeId;
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  const pending = graph.edges.filter(edge => edge.source === start && edge.sourcePort === "complete").map(edge => edge.target);
+  const visited = new Set([start]);
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const node = nodes.get(id);
+    // Session and Session Action capture their own subsequent submission.
+    if (!node || node.kind === "session" || node.kind === "session_action" || node.kind === "end") continue;
+    if (workflowNodeReadsRepository(node, localInspectorEnabled)) return true;
+    for (const edge of graph.edges) if (edge.source === id) pending.push(edge.target);
+  }
+  return false;
 }
 
 export function workflowCapturedLocalInspector(evidence: WorkflowJson): boolean {
@@ -3221,7 +3252,7 @@ export const WORKFLOW_COMMAND_DEFAULT_TIMEOUT_MS: Record<WorkflowCheckSlot, numb
   build: 10 * 60_000,
   documentation: 10 * 60_000,
   coderabbit: 45 * 60_000,
-  inspector: 10 * 60_000,
+  inspector: 20 * 60_000,
 };
 
 export function effectiveWorkflowCommandTimeoutMs(
@@ -4710,6 +4741,8 @@ export function manualWorkflowTriggerRequestId(
 /** Daemon-owned structural facts frozen with a Persona attempt, without authored prose. */
 export interface WorkflowPersonaReviewInput {
   version: 1;
+  /** Ordered submission row IDs. Older review inputs resolve from their captured context. */
+  citationManifest?: { images: string[]; artifacts: string[] };
   operationId: string;
   submissionId: string;
   round: number;
@@ -4725,6 +4758,22 @@ export interface WorkflowPersonaReviewInput {
     evidenceIds: string[];
     gaps: WorkflowEvidenceReadinessGapCode[];
   }>;
+}
+
+export interface WorkflowPersonaRejection {
+  execution: number;
+  basis: string;
+  raw: string;
+  /** Absent on historical records, which retained only the raw prefix. */
+  rawTruncated?: boolean;
+  /** Fitted guidance retained for clipped replies and provider continuations. */
+  correction?: {
+    format?: "exact_paths_v1" | "path_fingerprints_v1" | "direct_manifest_v1" | "direct_conversation_v1";
+    manifestDigest: string;
+    suffix: string;
+    hasCitationIssues?: true;
+    conversation?: { id: string; runner: LlmRunnerId; operationId: string; openingUsage?: LlmSpendModelUsage[] };
+  };
 }
 
 export interface WorkflowNodeAttempt {
@@ -4751,7 +4800,7 @@ export interface WorkflowNodeAttempt {
    */
   checkEvidence?: WorkflowCheckEvidence[];
   reviewInput?: WorkflowPersonaReviewInput;
-  reviewRejections?: Array<{ execution: number; basis: string; raw: string }>;
+  reviewRejections?: WorkflowPersonaRejection[];
   /** Actual provider/model resolved at attempt start. */
   runner: LlmRunnerId | null;
   model: string | null;

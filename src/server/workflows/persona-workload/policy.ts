@@ -1,4 +1,4 @@
-import { scrubSecrets } from "../../inspector/scrub.ts";
+import { scrubSecrets } from "../../util/scrub-secrets.ts";
 export {
   approvedPath,
   matchesGlob,

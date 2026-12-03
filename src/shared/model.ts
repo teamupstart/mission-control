@@ -145,8 +145,12 @@ export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice
     { id: "claude-haiku-4-5", label: "Haiku 4.5", hint: "fastest, simple tasks", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
   ],
   codex: [
-    { id: "gpt-6-astra", label: "GPT-6 Astra", hint: "most capable, hardest end-to-end work", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
-    { id: "gpt-6-sol", label: "GPT-6 Sol", hint: "strong everyday workhorse", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", hint: "most capable, hardest end-to-end work", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "strong everyday workhorse", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    // Retired for ChatGPT-account Codex on 2026-12-01. Kept so a stored choice stays selectable
+    // and accounts that still serve them can pick them.
+    { id: "gpt-6-astra", label: "GPT-6 Astra", hint: "previous generation", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "gpt-6-sol", label: "GPT-6 Sol", hint: "previous generation", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "gpt-6-luna", label: "GPT-6 Luna", hint: "fastest, focused work", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "gpt-5.6-sol", label: "GPT-5.6 Sol", hint: "reliable everyday workhorse", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "gpt-5.6-terra", label: "GPT-5.6 Terra", hint: "balanced", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
@@ -205,7 +209,7 @@ export function providerModelDefault(
   tier: "deep" | "balanced" | "cheap",
 ): string {
   if (provider === "codex") {
-    return tier === "cheap" ? "gpt-6-luna" : "gpt-6-sol";
+    return tier === "cheap" ? "gpt-6-luna" : "gpt-6.2-sol";
   }
   return tier === "deep" ? "claude-opus-5-5" : tier === "balanced" ? "claude-sonnet-5" : "claude-haiku-4-5";
 }

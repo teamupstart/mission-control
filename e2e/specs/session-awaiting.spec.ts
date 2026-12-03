@@ -8,7 +8,6 @@ import { settled } from "../fixtures/settle.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { api, connect, dispatch } from "../fixtures/session-control.ts";
 
-const FLAG = "session-awaiting";
 const EVIDENCE = artifactsDir("session-awaiting");
 const WAIT = {
   what: "CI checks on PR #1612",
@@ -16,10 +15,6 @@ const WAIT = {
   referenceUrl: "https://github.com/teamupstart/mission-control/pull/1612/checks",
   details: "Started `gh pr checks 1612 --watch` in the background. [Run log](https://github.com/teamupstart/mission-control/actions)",
 };
-
-async function setFlag(daemon: DaemonHandle, enabled: boolean): Promise<void> {
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: FLAG, enabled }, "PUT");
-}
 
 async function session(daemon: DaemonHandle, id: string): Promise<Session | undefined> {
   return (await api(daemon, "/api/sessions") as Session[]).find((s) => s.id === id);
@@ -62,7 +57,6 @@ test("a declared wait draws a deadline track under Idle's Awaiting rule, survive
   daemon,
 }) => {
   test.setTimeout(180_000);
-  await setFlag(daemon, true);
   const agent = await dispatch(daemon, "Awaiting CI");
   await useBoard(page, daemon);
   const client = await connect(daemon, agent);
@@ -201,7 +195,6 @@ test("with repositories grouped, the Awaiting section keeps soonest-due order ac
   daemon,
 }) => {
   test.setTimeout(180_000);
-  await setFlag(daemon, true);
   const waits = [
     { name: "Alpha later", repo: daemon.repo, minutes: 20 },
     { name: "Bravo middle", repo: daemon.secondRepo, minutes: 10 },
@@ -253,42 +246,7 @@ test("with repositories grouped, the Awaiting section keeps soonest-due order ac
   await shoot(page, "07-rail-awaiting-free");
 });
 
-/**
- * With the preview off the tool refuses and says why, and nothing is drawn. Switching the preview
- * off while a wait stands ends it, so no card is left holding automation nobody can see.
- */
-test("with the preview off the tool says it is off, and switching the preview off ends a standing wait", async ({
-  dashboard: page,
-  daemon,
-}) => {
-  await setFlag(daemon, false);
-  const agent = await dispatch(daemon, "Awaiting off");
-  await useBoard(page, daemon);
-  const client = await connect(daemon, agent);
-  try {
-    const refused = await client.callTool({ name: "report_awaiting", arguments: declaration() });
-    expect(refused.isError).toBe(true);
-    expect(toolText(refused)).toContain("turned off in Mission Control");
-    expect((await session(daemon, agent.id))?.awaiting ?? null).toBeNull();
-
-    await setFlag(daemon, true);
-    const declared = await client.callTool({ name: "report_awaiting", arguments: declaration() });
-    expect(declared.isError, toolText(declared)).toBeFalsy();
-  } finally {
-    await client.close();
-  }
-  const card = page.locator("main.board .tile").filter({ hasText: "Awaiting off" });
-  await expect(card.locator(".tile-awaiting")).toBeVisible();
-
-  await setFlag(daemon, false);
-  await expect(card.locator(".tile-awaiting")).toHaveCount(0);
-  await expect(page.getByText("awaiting background work", { exact: true })).toHaveCount(0);
-  await expect.poll(async () => (await session(daemon, agent.id))?.awaiting ?? null).toBeNull();
-});
-
 test("the Idle rail distinguishes pinned sections from the ordinary status headings", async ({ dashboard: page, daemon }) => {
-  await setFlag(daemon, true);
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "idle-rail-section-counts", enabled: true }, "PUT");
   const waiting = await dispatch(daemon, "Awaiting in Idle");
   await dispatch(daemon, "Free in Idle");
   const profile: ResidentProfile = await api(daemon, "/api/residents/profiles", { settings: {

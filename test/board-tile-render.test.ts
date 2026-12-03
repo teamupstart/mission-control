@@ -445,7 +445,7 @@ test("Fleet action waits remain visible across multiple repositories and disappe
 });
 
 test("an idle stall is drawn in Idle's Stalled section with what is open and the fix", () => {
-  // `idle-stalled`: App hands the views the idle stalls; a card in the section carries the tag,
+  // App hands the views the idle stalls; a card in the section carries the tag,
   // the fact sheet and its fixes, and its section counts the stalled cards.
   const stalled = mkSession({
     id: "stalled", name: "amber-lynx", state: "idle", activity: "Ran npm test (2 failing)",
@@ -476,7 +476,7 @@ test("an idle stall is drawn in Idle's Stalled section with what is open and the
   assert.ok(html.indexOf("quiet-otter") < html.indexOf("fleet-section-stalled"));
   assert.ok(html.indexOf("fleet-section-stalled") < html.indexOf("amber-lynx"));
 
-  // Without the map (the flag off), nothing about the section is drawn.
+  // Without the map (no idle stalls), nothing about the section is drawn.
   const off = renderToStaticMarkup(createElement(BoardView, props([stalled, free])));
   assert.doesNotMatch(off, /stalled/i);
 });

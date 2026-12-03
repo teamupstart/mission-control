@@ -2,20 +2,17 @@ import { hibernatedTasks } from "@shared/hibernation.ts";
 import { useFeatureFlagsSettings } from "./useFeatureFlagsSettings.ts";
 import { useShapingSettings } from "./useShapingSettings.ts";
 import { FeatureFlagsContext } from "./useFeatureFlag.ts";
-import { MACOS_TERMINAL_FLAG_ID } from "@shared/feature-flag-registry.ts";
 
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
-import { IDLE_RAIL_SECTION_COUNTS_FLAG_ID, IDLE_STALLED_FLAG_ID, SESSION_AWAITING_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { Stall } from "@shared/stall.ts";
 import { useNow } from "./useNow.ts";
 import { anyAwaiting, awaitingSessionIds, keepAwaitingIds, NO_AWAITING_SESSIONS } from "./lib/awaiting.ts";
-import { INBOX_FLAG } from "@shared/inbox.ts";
 import { RecentlyHeard } from "./components/RecentlyHeard.tsx";
 import { useVoiceSurface, VoiceCardOutlet, voicePortal } from "./components/VoiceFloatingSurface.tsx";
 import { VoiceCardHost } from "./components/VoiceCardHost.tsx";
 import { launchResident } from "./residents/launch.ts";
 import { VoiceIndicator, VoiceWindowProvider } from "./components/VoiceIndicators.tsx";
-import { VOICE_FLAG, voiceCapable, voiceCardCallSignMode, voiceCardsShowSpokenNames } from "@shared/voice.ts";
+import { VOICE_FLAG, voiceCapable, voiceCardsShowCallSigns, voiceCardsShowSpokenNames } from "@shared/voice.ts";
 import { mutedAuthorKeys, replyTarget, reportToRead, type ReportItem as AgentReport } from "@shared/reports.ts";
 import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
@@ -31,7 +28,7 @@ import { FleetPauseContext, fleetPauseView } from "./lib/fleet-pause.ts";
 import { FleetPauseBanner } from "./components/FleetPauseControl.tsx";
 import { featureVisit, endFeatureVisit } from "./lib/experience.ts";
 import type { FeatureId } from "@shared/telemetry-sources/experience.ts";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AGENT_TYPES,
   type Session,
@@ -386,6 +383,9 @@ interface TourBinding {
   mount: (props: { isTop: boolean; onFinish: () => Promise<void> }) => React.JSX.Element | null;
 }
 
+/** Shown in place of a disabled voice card. One object, so effects keyed on `route` hold still. */
+const VOICE_DISABLED_ROUTE: MissionRoute = { page: "fleet" };
+
 export function App(): React.JSX.Element {
   const desktopUpdates = useDesktopUpdates();
   // The updater's own questions. The banner reports state the operator can act on at their
@@ -449,7 +449,7 @@ export function App(): React.JSX.Element {
   const spokenNames = resolveFeatureFlag(VOICE_FLAG, featureFlags);
   // The initial flag defaults precede the snapshot, including on an enabled shell deep link.
   const disabledVoiceRoute = requestedRoute.page === "voice-card" && hasSnapshot && !spokenNames;
-  const route = disabledVoiceRoute ? { page: "fleet" as const } : requestedRoute;
+  const route = disabledVoiceRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
   useEffect(() => {
     if (disabledVoiceRoute) replace({ page: "fleet" });
   }, [disabledVoiceRoute, replace]);
@@ -459,10 +459,8 @@ export function App(): React.JSX.Element {
   // raise a notification - so they are polled back in here to give the `stuck` alert
   // a delivery path instead of leaving it to the return digest.
   const { reported: reportedStalls, current: stalls } = useStalls(sessions, hasSnapshot ? workflowRuns : undefined);
-  // With the `inbox` flag on, alert titles name an agent by the one naming rule, which reads the
-  // resident runs; the daemon's Away watcher passes them on the same flag.
-  const sessionControlRequestsEnabled = resolveFeatureFlag("session-control-requests", featureFlags);
-  const inboxNames = resolveFeatureFlag(INBOX_FLAG, featureFlags);
+  // Alert titles name an agent by the one naming rule, which reads the resident runs; the
+  // daemon's Away watcher passes them too.
   // The runs as the naming rule reads them: each with its profile's current reference name, the
   // name the operator says to it (`withCurrentReferenceNames`).
   const residentNames = useMemo(
@@ -478,12 +476,12 @@ export function App(): React.JSX.Element {
       sessions, tasks, reviews, stalls: reportedStalls, workflowRuns, ensembleSummaries, pipelineCommissions, pipelineRuns,
       // Reports too: a report's announce stamp raises its notification, whether or not reports
       // are listed in the inbox.
-      ...(inboxNames ? { names: residentNames, spokenNames, reports } : {}),
+      names: residentNames, spokenNames, reports,
       // When this scope was built, so a report posted and stamped inside one batch of events is
       // still news (see `AlertScope.takenAt`).
       takenAt: Date.now(),
     }),
-    [sessions, tasks, reviews, reportedStalls, workflowRuns, ensembleSummaries, pipelineCommissions, pipelineRuns, inboxNames, residentNames, spokenNames, reports],
+    [sessions, tasks, reviews, reportedStalls, workflowRuns, ensembleSummaries, pipelineCommissions, pipelineRuns, residentNames, spokenNames, reports],
   );
   // Who can be addressed by voice, for the fields that check a new name against it.
   const voiceRoster = voice?.roster ?? NO_SPOKEN_NAMES;
@@ -491,7 +489,7 @@ export function App(): React.JSX.Element {
   // exists; the notifier reads it when the click lands, so the toast never holds a stale one.
   const openReportFromNotification = useRef<(reportId: string) => void>(() => undefined);
   useNotifier(alertScope, alertSettings, hasSnapshot, {
-    notify: inboxNames ? alertSettings.notify : null,
+    notify: alertSettings.notify,
     // Still away until the daemon has closed the window and marked what its digest counted, and
     // unknown (null) until its first answer, so a report stamped during page load waits for it.
     away: away === null ? null : away.away || returningFromAway,
@@ -526,7 +524,7 @@ export function App(): React.JSX.Element {
     () => (hasSnapshot ? setupReadingFlags((id) => resolveFeatureFlag(id, featureFlags)) ?? "" : null),
     [hasSnapshot, featureFlags],
   );
-  const setup = useSetupChecks(true, liveSetupFlags, resolveFeatureFlag(MACOS_TERMINAL_FLAG_ID, featureFlags));
+  const setup = useSetupChecks(true, liveSetupFlags);
   // Owned here for the same reason as `cost` above: two surfaces read one answer. The Library
   // shelf badges reviewer cards with it and the Persona editor badges the open row, and a copy
   // per surface would mean two requests and two chances to disagree about the same file.
@@ -1038,15 +1036,18 @@ export function App(): React.JSX.Element {
   // it from the now-empty draft, matching how reset visibly clears the queue.
   const [resetNonces, setResetNonces] = useState<Record<string, number>>({});
   const files = useSessionFilesStore(connected);
+  // The controller object is rebuilt on every file change; its methods are `useCallback`-stable,
+  // so callbacks below depend on these rather than on `files`.
+  const { drop: dropFiles, ensure: ensureFiles, flush: flushFiles, probe: probeFile, select: selectFile } = files;
 
   // A session was reset: forget its half-written messages and conversation history,
   // then bump its nonce so open conversation state reseeds from the cleared stores.
   const onSessionReset = useCallback((id: string) => {
     dropMessageDrafts(id);
     dropHistory(id);
-    files.drop(id);
+    dropFiles(id);
     setResetNonces((m) => ({ ...m, [id]: (m[id] ?? 0) + 1 }));
-  }, [files.drop]);
+  }, [dropFiles]);
   // Which session title is being edited (its inline rename box is open). App owns
   // this so the rename shortcut and a title click drive the same session.
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -1486,6 +1487,7 @@ export function App(): React.JSX.Element {
   const featureFlagsSettings = useFeatureFlagsSettings(featureFlags, hasSnapshot && connected, subscribeFeatureFlags);
   // Owned here beside the flags' settings: its confirmed state is the event stream's, which App holds.
   const shapingSettings = useShapingSettings(shaping, hasSnapshot && connected, subscribeShaping);
+  const { status: costStatus, update: updateCost } = cost;
   const paletteBindings = useMemo(
     () =>
       buildSettingsBindings({
@@ -1494,11 +1496,11 @@ export function App(): React.JSX.Element {
         featureFlags: featureFlagsSettings,
         autoMode: null,
         skillsEnabled: null,
-        costTrack: cost.status
-          ? { value: cost.status.config.enabled, set: (v) => void cost.update({ enabled: v }) }
+        costTrack: costStatus
+          ? { value: costStatus.config.enabled, set: (v) => void updateCost({ enabled: v }) }
           : null,
       }),
-    [richText, setRichText, guidedDispatch, setGuidedDispatch, cost.status, cost.update, featureFlagsSettings],
+    [richText, setRichText, guidedDispatch, setGuidedDispatch, costStatus, updateCost, featureFlagsSettings],
   );
   /**
    * Session names, for the run rows that are bound to one.
@@ -1527,21 +1529,20 @@ export function App(): React.JSX.Element {
     () => residentDrawerEntries(residentRuns, residentProfiles, sessions, spokenCardNames, residentBySession),
     [residentRuns, residentProfiles, sessions, spokenCardNames, residentBySession],
   );
-  // Push-to-talk titles a session's card by its call sign; Always-on keeps the title and draws
-  // the call sign beside it. One map or the other, from the same rule (`voiceCardCallSignMode`).
-  const callSignMode = voiceCardCallSignMode(voice);
+  // The fleet filter matches a call sign whenever voice can hear you (`voiceCardsShowSpokenNames`).
+  // A session card keeps its title and draws its call sign beside it only while Always-on listens
+  // or the Push-to-talk shortcut is held (`voiceCardsShowCallSigns`).
   const allCallSigns = useMemo(() => {
     const out = new Map<string, string>();
-    if (!callSignMode) return out;
+    if (!spokenCardNames) return out;
     for (const session of sessions) {
       const callSign = sessionCallSign(session);
       if (callSign) out.set(session.id, callSign);
     }
     return out;
-  }, [sessions, callSignMode]);
+  }, [sessions, spokenCardNames]);
   const noCallSigns = useMemo(() => new Map<string, string>(), []);
-  const cardCallSigns = callSignMode === "title" ? allCallSigns : noCallSigns;
-  const cardCallSignElements = callSignMode === "element" ? allCallSigns : noCallSigns;
+  const cardCallSignElements = voiceCardsShowCallSigns(voice) ? allCallSigns : noCallSigns;
   // The filter and both card surfaces share each run's feedback across menu and card unmounts.
   const [residentLoopFeedback, setResidentLoopFeedback] = useState<ReadonlyMap<string, ResidentLoopFeedback>>(() => new Map());
   const updateResidentLoopFeedback = useCallback((runId: string, feedback: ResidentLoopFeedback) => {
@@ -1560,14 +1561,13 @@ export function App(): React.JSX.Element {
   }, [residentRuns, residentLoopFeedback]);
   const pendingReviews = useMemo(() => reviews.filter((review) => review.status === "pending"), [reviews]);
   const fleetQuery = filter.trim();
-  const residentActiveHours = resolveFeatureFlag("resident-active-hours", featureFlags);
   const residentSearchNow = useNow(route.page === "fleet" && Boolean(fleetQuery) && residentRuns.some((run) => run.nextWakeAt !== null));
   const visibleResidentEntries = useMemo(() => {
     if (!residentDrawerShown || !fleetQuery) return residentEntries;
     return residentEntries.filter((entry) =>
-      matchesResidentDrawerFilter(entry, fleetQuery, pendingReviews, residentSearchNow, residentActiveHours,
+      matchesResidentDrawerFilter(entry, fleetQuery, pendingReviews, residentSearchNow,
         residentLoopFeedback.get(entry.run.id)?.error));
-  }, [residentDrawerShown, fleetQuery, residentEntries, pendingReviews, residentSearchNow, residentActiveHours, residentLoopFeedback]);
+  }, [residentDrawerShown, fleetQuery, residentEntries, pendingReviews, residentSearchNow, residentLoopFeedback]);
   // The drawer always has a card selected while it is on screen: the one it was asked to open
   // on, or the one it last had while that resident is still live, else the first needing you.
   useEffect(() => {
@@ -2058,7 +2058,7 @@ export function App(): React.JSX.Element {
       },
       closeComplete,
     };
-  }, [closeComplete, closeDispatch, navigate, openDispatch, seeWorkRun, setLayout]);
+  }, [closeComplete, closeDispatch, navigate, openDispatch, seeWorkRun, setLayout, setReviewSessionId]);
 
   /**
    * Reclaim everything a See the work run created, and forget the run once it has.
@@ -2265,7 +2265,7 @@ export function App(): React.JSX.Element {
       else if (!settled) land(exit?.focus ?? "setup:settings-gear");
     };
     requestAnimationFrame(restore);
-  }, [cancelPending, closeComplete, navigate, setLayout, tourTargets]);
+  }, [cancelPending, closeComplete, navigate, setLayout, setReviewSessionId, tourTargets]);
 
   /**
    * Perform one palette row.
@@ -2336,7 +2336,6 @@ export function App(): React.JSX.Element {
       navigate,
       openDispatch,
       openFeedback,
-      openResidentsDock,
       launchEnsemble,
       onOpenSchedule,
       paletteBindings,
@@ -2520,7 +2519,7 @@ export function App(): React.JSX.Element {
   const openResidentReview = useCallback((sessionId: string): void => {
     setResidentDrawerSelected(sessionId);
     setReviewSessionId(sessionId);
-  }, []);
+  }, [setReviewSessionId]);
   /** Close the drawer, pinned or not: a pinned drawer closed is no longer pinned. */
   const closeResidentDrawer = useCallback((): void => {
     setResidentDrawerOpen(false);
@@ -2661,14 +2660,14 @@ export function App(): React.JSX.Element {
     setRequeueSentFor(null);
   }, []);
   const closeFiles = useCallback(() => {
-    if (filesSessionId) files.flush(filesSessionId);
+    if (filesSessionId) flushFiles(filesSessionId);
     setFilesSessionId(null);
-  }, [filesSessionId, files.flush]);
+  }, [filesSessionId, flushFiles]);
   const closeFilePicker = useCallback(() => setFilePickerSessionId(null), []);
   const requestFilesTab = useCallback((sessionId: string) => {
-    files.ensure(sessionId);
+    ensureFiles(sessionId);
     setFileTabRequest((request) => ({ sessionId, nonce: (request?.nonce ?? 0) + 1 }));
-  }, [files.ensure]);
+  }, [ensureFiles]);
   const requestConversationTab = useCallback((sessionId: string) => {
     setConversationTabRequest((request) => ({ sessionId, nonce: (request?.nonce ?? 0) + 1 }));
   }, []);
@@ -2828,8 +2827,8 @@ export function App(): React.JSX.Element {
     path: string,
     line?: number | null,
   ): void => {
-    files.ensure(sessionId);
-    files.select(sessionId, path);
+    ensureFiles(sessionId);
+    selectFile(sessionId, path);
     setSelectedId(sessionId);
     if (layout === "board") setBoardOpen(true);
     requestFilesTab(sessionId);
@@ -2844,7 +2843,7 @@ export function App(): React.JSX.Element {
         nonce: (request?.nonce ?? 0) + 1,
       }));
     }
-  }, [files.ensure, files.select, layout, requestFilesTab]);
+  }, [ensureFiles, layout, requestFilesTab, selectFile]);
 
   /**
    * Open one of a session's checkout files from the inbox, from wherever the operator was.
@@ -2888,10 +2887,10 @@ export function App(): React.JSX.Element {
       return true;
     }) : null;
     if (!target) return false;
-    if (probe) return ambiguousRoot ? files.probe(sessionId, target.path) : true;
+    if (probe) return ambiguousRoot ? probeFile(sessionId, target.path) : true;
     openSessionPath(sessionId, target.path, target.line);
     return true;
-  }, [files.probe, openSessionPath, sessions]);
+  }, [openSessionPath, probeFile, sessions]);
 
   /**
    * The overlays keyed on a session id, and how to drop that id.
@@ -3059,13 +3058,12 @@ export function App(): React.JSX.Element {
   // rows and their counts. Idle shows stalled cards so a delayed or failed read still leaves
   // their fixes reachable. A previously dismissed card can appear briefly after a reload.
   const attentionDismissals = useAttentionDismissals(attentionDismissalsRevision, stalls);
-  // Idle's Stalled section (`idle-stalled`): the idle stalls, by session, that the Board and the
+  // Idle's Stalled section: the idle stalls, by session, that the Board and the
   // Console rail draw under the Stalled rule and the inbox no longer folds. One map, handed to the
   // fleet ordering below and to both views, so the arrow keys walk the order the columns draw.
-  const idleStalledEnabled = resolveFeatureFlag(IDLE_STALLED_FLAG_ID, featureFlags);
   const stalledById = useMemo(
-    () => stalledSessions(stalls, idleStalledEnabled, attentionDismissals.dismissed),
-    [stalls, idleStalledEnabled, attentionDismissals.dismissed],
+    () => stalledSessions(stalls, attentionDismissals.dismissed),
+    [stalls, attentionDismissals.dismissed],
   );
   const dismissAttention = attentionDismissals.dismiss;
   const dismissStall = useCallback(async (sessionId: string, stall: Stall) => {
@@ -3077,15 +3075,14 @@ export function App(): React.JSX.Element {
   // section), so a slow clock runs while any wait stands. Computed once, here, and handed to
   // BoardView and ConsoleView (`awaitingIds`), so the arrow keys walk the order the columns draw
   // even in the tick a deadline passes.
-  const awaitingEnabled = resolveFeatureFlag(SESSION_AWAITING_FLAG_ID, featureFlags);
-  const awaitingNow = useNow(anyAwaiting(sessions, awaitingEnabled), 15_000);
+  const awaitingNow = useNow(anyAwaiting(sessions), 15_000);
   // The same Set object while its members are unchanged, so a tick that moves no wait across
   // its deadline does not rerun the fleet ordering below or redraw its cards.
   const awaitingIdsRef = useRef<ReadonlySet<string>>(NO_AWAITING_SESSIONS);
   const awaitingIds = useMemo(() => {
-    awaitingIdsRef.current = keepAwaitingIds(awaitingIdsRef.current, awaitingSessionIds(sessions, awaitingEnabled, awaitingNow));
+    awaitingIdsRef.current = keepAwaitingIds(awaitingIdsRef.current, awaitingSessionIds(sessions, awaitingNow));
     return awaitingIdsRef.current;
-  }, [sessions, awaitingEnabled, awaitingNow]);
+  }, [sessions, awaitingNow]);
   const fleet = useMemo(() => {
     const placed = placement.excluded.size > 0
       ? sessions.filter((s) => !placement.excluded.has(s.id))
@@ -3099,7 +3096,7 @@ export function App(): React.JSX.Element {
       } else {
         residentFields.push(session.activity, liveActivity(session) ?? subagentActivityLine(session));
         if (mark.loop) {
-          residentFields.push(...residentLoopSearchFields(mark.loop, session, residentSearchNow, residentActiveHours));
+          residentFields.push(...residentLoopSearchFields(mark.loop, session, residentSearchNow));
           if (layout === "board") {
             residentFields.push(
               RESIDENT_LOOP_CONTROLS_LABEL,
@@ -3115,7 +3112,7 @@ export function App(): React.JSX.Element {
       matched, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, blockedPlacement,
       awaitingIds, stalledById,
     );
-  }, [sessions, placement, fleetQuery, allCallSigns, residentBySession, residentSearchNow, residentActiveHours,
+  }, [sessions, placement, fleetQuery, allCallSigns, residentBySession, residentSearchNow,
     residentLoopFeedback, layout, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey,
     pinnedResidents, blockedPlacement, awaitingIds, stalledById]);
   const visible = fleet.sessions;
@@ -3334,13 +3331,12 @@ export function App(): React.JSX.Element {
         // Held, but under the same rule as the full fold: "Agent reports are listed in the inbox"
         // off lists and counts no report here either, and a muted author's reports are left out.
         ? foldWhileDismissalsUnknown(
-          inboxNames && alertSettings.reportsInInbox ? reports : undefined,
-          sessionControlRequestsEnabled ? sessions : [],
+          alertSettings.reportsInInbox ? reports : undefined,
+          sessions,
           mutedReportAuthors,
         )
         : foldAttention({
             sessions,
-            sessionControlRequestsEnabled,
             reviews: answerableReviews,
             residentRuns,
             ensembles: ensembleSummaries,
@@ -3348,20 +3344,16 @@ export function App(): React.JSX.Element {
             pipelineCommissions,
             tasks,
             dismissed: attentionDismissals.dismissed,
-            // Agent reports, behind the `inbox` flag: off, there is no Reports section and no to
-            // read figure, whatever the window was told before the flag went off. "Agent reports
-            // are listed in the inbox" off does the same without marking anything read; each
-            // conversation keeps its reports.
-            ...(inboxNames && alertSettings.reportsInInbox ? { reports, mutedAuthors: mutedReportAuthors } : {}),
-            // Stuck rows fold the daemon's stalls only while the `inbox` flag is on, and leave
-            // the idle ones to Idle's Stalled section while `idle-stalled` is on.
-            ...(inboxNames && stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
+            // "Agent reports are listed in the inbox" off leaves out the Reports section and the
+            // to read figure without marking anything read; each conversation keeps its reports.
+            ...(alertSettings.reportsInInbox ? { reports, mutedAuthors: mutedReportAuthors } : {}),
+            // Stuck rows fold the daemon's stalls, and leave the idle ones Idle's Stalled section
+            // draws to it.
+            ...(stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
           }),
     [
       sessions,
       answerableReviews,
-      inboxNames,
-      sessionControlRequestsEnabled,
       stalls,
       stalledDrawn,
       ensembleSummaries,
@@ -3390,13 +3382,11 @@ export function App(): React.JSX.Element {
     if (pinnedReport?.status !== "ready" || pinnedBand?.status !== "ready") return;
     if (pinnedBand.report !== pinnedReport.report) setPinnedReport({ status: "ready", report: pinnedBand.report });
   }, [pinnedBand, pinnedReport]);
-  // Read when a report notification is clicked, which may be long after it was raised: the flag,
-  // the reports and the fold are taken as they are at the click.
-  const notificationReads = useRef({ inboxOn: inboxNames, reportsById, attention });
-  notificationReads.current = { inboxOn: inboxNames, reportsById, attention };
+  // Read when a report notification is clicked, which may be long after it was raised: the
+  // reports and the fold are taken as they are at the click.
+  const notificationReads = useRef({ reportsById, attention });
+  notificationReads.current = { reportsById, attention };
   openReportFromNotification.current = (reportId) => {
-    // With the flag off at the click, the toast only focused the window.
-    if (!notificationReads.current.inboxOn) return;
     // Opens the inbox if it is closed; one already open keeps whatever it was asked to focus.
     setInbox((current) => current ?? { focusSessionId: null });
     const show = ({ where, report }: ReportPlacement) => {
@@ -3487,8 +3477,7 @@ export function App(): React.JSX.Element {
   // Navigation follows the overview that BoardView renders until a detail is visible again.
   const boardDetailOpen = layout === "board" && boardOpen && selected !== null;
   const allSessionsRail = boardDetailOpen && boardSidebarAllSessions;
-  const idleRailCountsEnabled = resolveFeatureFlag(IDLE_RAIL_SECTION_COUNTS_FLAG_ID, featureFlags);
-  const idleColumn = boardDetailOpen && !allSessionsRail && idleRailCountsEnabled
+  const idleColumn = boardDetailOpen && !allSessionsRail
     ? fleet.columns.find((column) => column.id === "idle" && column.sessions.some((session) => session.id === detailId))
     : undefined;
   const idleSectionRows = useMemo(() => idleColumn && idleRailSections(idleColumn), [idleColumn]);
@@ -4063,8 +4052,8 @@ export function App(): React.JSX.Element {
     // The whole list, unnarrowed - the conversation replays RESOLVED reviews, which every
     // other consumer here filters out. See `SessionViewProps.reviews`.
     reviews,
-    // Agent reports' conversation entries, behind the `inbox` flag like the inbox's section.
-    reports: inboxNames ? reports : [],
+    // Agent reports' conversation entries.
+    reports,
     reportControls: reportEntryControls,
     onEditTask: openTaskEditor,
     workflowRunsBySession,
@@ -4080,7 +4069,6 @@ export function App(): React.JSX.Element {
     pipelineRunByKey,
     pipelineCommissionById,
     cardShortcutBySession: cardShortcuts,
-    cardCallSignBySession: cardCallSigns,
     cardCallSignElementBySession: cardCallSignElements,
     residentBySession,
     residentLoopFeedbackFor: (runId) => ({
@@ -4110,12 +4098,12 @@ export function App(): React.JSX.Element {
       if (bound.sessionId && !sessions.some((s) => s.id === bound.sessionId)) bound.close();
     }
     for (const id of Object.keys(files.sessions)) {
-      if (!sessions.some((session) => session.id === id)) files.drop(id);
+      if (!sessions.some((session) => session.id === id)) dropFiles(id);
     }
     if (renamingId && renamingId !== detailSession?.id && !visible.some((s) => s.id === renamingId)) {
       setRenamingId(null);
     }
-  }, [sessions, visible, detailSession, sessionBoundOverlays, renamingId, files.sessions, files.drop]);
+  }, [sessions, visible, detailSession, sessionBoundOverlays, renamingId, files.sessions, dropFiles]);
 
   useEffect(() => {
     if (latestSessionTransfer?.state === "adopted" && selectedId === latestSessionTransfer.sourceSessionId
@@ -4208,6 +4196,12 @@ export function App(): React.JSX.Element {
   // (see useKeybindings): a keydown is normalized to a canonical chord and matched
   // against them. Esc and the arrow keys stay fixed as structural navigation.
   // Typing fields and the overlays keep their own keys.
+  //
+  // Read through effect events rather than listed below: `boardColumns` is rebuilt on every
+  // session event and `focusSession` on every render, so listing either would re-install the
+  // listener for each, and the key handler only needs their values at the moment a key lands.
+  const currentBoardColumns = useEffectEvent((): string[][] => boardColumns);
+  const focusSessionFromKey = useEffectEvent((sessionId: string): void => focusSession(sessionId));
   useEffect(() => {
     function onKey(e: KeyboardEvent): void {
       const target = e.target as HTMLElement | null;
@@ -4699,7 +4693,7 @@ export function App(): React.JSX.Element {
             key: e.key as ArrowKey,
             ids,
             currentId: selectedId,
-            columns: boardColumns,
+            columns: currentBoardColumns(),
           });
           if (nextId) {
             setSelectedId(nextId);
@@ -4829,7 +4823,7 @@ export function App(): React.JSX.Element {
         const sel = selected;
         if (!sel?.cwd) return;
         e.preventDefault();
-        files.ensure(sel.id);
+        ensureFiles(sel.id);
         setFilePickerSessionId(sel.id);
         return;
       }
@@ -4866,7 +4860,7 @@ export function App(): React.JSX.Element {
           return;
         }
         if (target.kind === "resident") setResidentDrawerSelected(target.sessionId);
-        else if (target.refocus) focusSession(target.sessionId);
+        else if (target.refocus) focusSessionFromKey(target.sessionId);
         setReviewSessionId(target.sessionId);
         return;
       }
@@ -4969,11 +4963,8 @@ export function App(): React.JSX.Element {
     // is a fresh Map on every board reflow, so listing it re-installed this listener on every
     // session event AND left the handler a paint behind the keycaps it has to agree with. The
     // jump arm reads `cardShortcutsRef`, which a layout effect keeps in step with the commit.
-    // No `focusSession` entry: it is a plain function, so listing it would re-subscribe on
-    // every render. It is safe to close over because everything it reads that can go stale
-    // - `navigate` and `layout` - is already a dependency here, so the copy this listener
-    // holds is rebuilt whenever either of them moves.
-  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, files.ensure, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems]);
+    // No `focusSession` or `boardColumns` entry: both are read through the effect events above.
+  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems]);
 
   // Run the chord the board's overview had to open a detail for. Deferred for the same
   // reason as the reply focus below - the action bar it drives mounts on the render this

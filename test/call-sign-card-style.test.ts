@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 /**
  * The call sign on an Always-on card (Settings > Display > Board card > Call sign): the card
  * keeps the session's title and draws the call sign beside it, in one of four styles or not at
- * all. Subtitle line is the default. Push-to-talk still titles the card by its call sign.
+ * all. Subtitle line is the default. A held Push-to-talk shortcut draws it the same way.
  *
  * `createElement` rather than JSX because the runner's glob only matches .test.ts.
  */
@@ -34,7 +34,7 @@ const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
 const { DISPLAY_CHOICES } = await import("../src/web/lib/board-card.ts");
 const { updateUiConfig } = await import("../src/web/lib/uiConfig.ts");
 const { CALL_SIGN_CARD_STYLES, UI_CONFIG_DEFAULTS, UiConfigPatchSchema, UiConfigSchema } = await import("../src/shared/protocol.ts");
-const { voiceCardCallSignMode } = await import("../src/shared/voice.ts");
+const { voiceCardsShowCallSigns } = await import("../src/shared/voice.ts");
 const { PREVIEW_CALL_SIGN } = await import("../src/web/lib/board-card-preview.ts");
 const { mkSession, mkTaskSummary } = await import("./helpers/session-fixture.ts");
 
@@ -55,7 +55,7 @@ async function withStyle<T>(style: Style, fn: () => T): Promise<T> {
   }
 }
 
-function tile(props: { callSign?: string; callSignElement?: string }): string {
+function tile(props: { callSignElement?: string }): string {
   return renderToStaticMarkup(createElement(SessionTile, {
     session: session(), onOpen: () => {}, draggingRepo: null, onDropped: () => {}, onDropError: () => {}, onDropConfirm: () => {}, ...props,
   }));
@@ -65,14 +65,15 @@ function name(html: string): string {
   return /<span class="tile-name"[^>]*>([^<]*)<\/span>/.exec(html)?.[1] ?? "";
 }
 
-test("Always-on draws the call sign beside the title; Push-to-talk makes it the title; otherwise neither", () => {
-  assert.equal(voiceCardCallSignMode({ mode: "listening" }), "element");
-  assert.equal(voiceCardCallSignMode({ mode: "waiting-for-key", pushToTalkSession: "p" }), "title");
-  assert.equal(voiceCardCallSignMode({ mode: "push-to-talk", pushToTalkSession: "p" }), "title");
+test("Always-on and a held Push-to-talk shortcut draw the call sign beside the title; otherwise nothing", () => {
+  assert.equal(voiceCardsShowCallSigns({ mode: "listening" }), true);
+  assert.equal(voiceCardsShowCallSigns({ mode: "push-to-talk", pushToTalkSession: "p" }), true, "Push-to-talk held");
+  assert.equal(voiceCardsShowCallSigns({ mode: "waiting-for-key", pushToTalkSession: "p" }), false, "Push-to-talk between holds");
   for (const mode of ["muted", "auto-muted", "off", "unavailable"] as const) {
-    assert.equal(voiceCardCallSignMode({ mode }), null, mode);
+    assert.equal(voiceCardsShowCallSigns({ mode }), false, mode);
   }
-  assert.equal(voiceCardCallSignMode({ mode: "push-to-talk" }), null, "a hold during an Always-on auto-mute is not the dedicated mode");
+  assert.equal(voiceCardsShowCallSigns({ mode: "push-to-talk" }), false, "a hold during an Always-on auto-mute is not the dedicated mode");
+  assert.equal(voiceCardsShowCallSigns(null), false, "no voice state yet");
 });
 
 test("Subtitle line is the default, stored and read leniently, and written strictly", () => {
@@ -104,11 +105,11 @@ test("every style keeps the session title and draws the call sign in its own pla
   }
 });
 
-test("Push-to-talk's title is the call sign whatever the style, and draws no second copy", async () => {
+test("without a call sign to draw, the card is titled by the session and draws no mark", async () => {
   for (const style of CALL_SIGN_CARD_STYLES) {
-    const html = await withStyle(style, () => tile({ callSign: "Juniper" }));
-    assert.equal(name(html), "Juniper", style);
-    assert.doesNotMatch(html, /cs-mark/, style);
+    const html = await withStyle(style, () => tile({}));
+    assert.equal(name(html), TITLE, style);
+    assert.doesNotMatch(html, /cs-mark|Juniper/, style);
   }
 });
 

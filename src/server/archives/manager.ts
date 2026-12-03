@@ -86,6 +86,8 @@ export interface CheckoutPreservation {
   /** The commit the files were compared with, recorded as the repository head. */
   commit: string | null;
   files: readonly { path: string; sha256: string; bytes: number }[];
+  /** Recorded as the archive's provenance. Absent means an orphaned checkout. */
+  source?: string;
 }
 
 export class ArchiveError extends Error {
@@ -487,7 +489,7 @@ export class ArchiveManager {
         title: input.title,
         question: null,
         prompts: null,
-        origin: { agent: null, model: null, source: "orphaned-checkout" },
+        origin: { agent: null, model: null, source: input.source ?? "orphaned-checkout" },
         repos: [{ slot, label: input.repoLabel, root: input.checkout, head: input.commit, primary: true }],
         scope: { slot, directory: ".", files },
       });

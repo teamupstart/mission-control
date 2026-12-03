@@ -31,7 +31,7 @@ const { WorkflowEngine } = await import("../src/server/workflows/engine.ts");
 const { WorkflowCommandManager } = await import("../src/server/workflows/commands.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { getInspectorConfig, setInspectorConfig } = await import("../src/server/inspector/config.ts");
-const { InspectorConfigPatchSchema } = await import("../src/shared/protocol.ts");
+const { InspectorConfigPatchSchema, WorkflowCheckOutcomeSchema } = await import("../src/shared/protocol.ts");
 const { seed, repository: createRepository, capture, audit, clean, usage, enableLocalInspector, localExecutor } =
   await import("./helpers/local-inspector-accounting-fixture.ts");
 type Provider = import("./helpers/local-inspector-accounting-fixture.ts").Provider;
@@ -45,7 +45,7 @@ assert.ok(saved.ok);
 after(() => {
   catalog.replace("inspector", { ...command, expectedRevision: saved.ok ? saved.view.revision : command.revision });
   setInspectorConfig(prior);
-  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector", enabled: false });
+  applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
 });
 
 function repository(t: TestContext) {
@@ -229,13 +229,21 @@ test("Local Inspector refunds a failure before the provider is launched", { time
   assert.match(h.latest("inspect-again")?.error ?? "", /allowance is exhausted \(1\/1\)/);
 });
 
-test("Local Inspector charges a healthy review once and refuses the next call on the same Command", { timeout: 30_000 }, async t => {
-  const h = await harness(t, "healthy", async launch => { await audit(launch); return { verdict: clean, usage }; });
+test("Local Inspector gives a healthy review 20 minutes by default and charges it once", { timeout: 30_000 }, async t => {
+  let remainingMs = 0;
+  const h = await harness(t, "healthy", async launch => {
+    remainingMs = launch.request.deadline - Date.now();
+    await audit(launch);
+    return { verdict: clean, usage };
+  });
   h.start();
   await waitFor(() => h.latest("inspect-again")?.state === "error", 10_000);
-  report("healthy review", { maxRuns: 1, providerCalls: h.providerCalls, spent: h.spent(),
+  const outcome = WorkflowCheckOutcomeSchema.parse(h.latest()?.output);
+  report("healthy review", { timeoutMs: outcome.timeoutMs, remainingMs, maxRuns: 1, providerCalls: h.providerCalls, spent: h.spent(),
     firstGate: h.latest()?.state, secondGate: h.latest("inspect-again")?.error?.slice(0, 120) });
-  assert.match(JSON.stringify(h.latest()?.output), /"status":"passed"/);
+  assert.equal(outcome.status, "passed");
+  assert.equal(outcome.timeoutMs, 1_200_000);
+  assert.ok(remainingMs > 1_170_000 && remainingMs <= 1_200_000, `Provider received ${remainingMs} ms`);
   assert.equal(h.spent(), 1);
   assert.equal(h.providerCalls, 1);
   assert.match(h.latest("inspect-again")?.error ?? "", /allowance is exhausted \(1\/1\)/);

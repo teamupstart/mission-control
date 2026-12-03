@@ -337,6 +337,9 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
           ? hashProse(record.text.trim()) + "/" + record.id : null;
         continue;
       }
+      // A modern exact-prose final must identify the proposal's native turn. An
+      // unattributed copy of the same words also leaves the owning cursor intact.
+      if (record.final && row.proposed_final_hash && !row.receipt && record.turnId !== turnId) continue;
       evidence = record.final ? proseEvidence(record.text) : null;
       if (record.final) endOwnedTurn(record.turnId);
       if (!record.final || !record.id) continue;

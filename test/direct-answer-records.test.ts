@@ -575,6 +575,36 @@ test("only the owning Codex turn can spend a work reply's exact-prose completion
   assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), [[`final:session:${session.id}:${id}`, "My reply is ready."]]);
 });
 
+for (const source of ["foreign", "untagged", "owning"] as const) {
+  test(`legacy Codex completion after an intervening ${source} assistant message`, async t => {
+    const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+    const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, observed } = await nativeWorkPlayback(t);
+    setVoiceConfig({ spokenReplies: { directAnswers: false, completionAcknowledgment: true } });
+    const id = "legacy-work-" + source;
+    const owner = "turn-" + id;
+    const prompt = deliver(id, null, "Fix CI");
+    const event = (payload: object) => append({ type: "event_msg", payload: { thread_id: session.agentSessionId, ...payload } });
+    event({ type: "task_started", turn_id: owner });
+    event({ type: "user_message", turn_id: owner, message: prompt });
+    const prose = "CI is still running.";
+    assert.deepEqual(stage(id, undefined, prose, "work"), { instruction: "exact-prose", receipt: null });
+    const onFinal = admitWrittenAnswer.bind(null, registry);
+    event({ type: "agent_message", turn_id: owner, message: prose });
+    scan(onFinal);
+    const turnIds = { foreign: "another-turn", untagged: undefined, owning: owner };
+    event({ type: "agent_message", turn_id: turnIds[source], message: "Checking the logs." });
+    scan(onFinal);
+    assert.deepEqual(observed, []);
+    assert.equal(jobs.length, 0);
+    event({ type: "task_complete", turn_id: owner, last_agent_message: prose });
+    scan(onFinal);
+    scan(onFinal);
+    assert.deepEqual(observed, source === "owning" ? [] : [id]);
+    assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), source === "owning" ? []
+      : [[`final:session:${session.id}:${id}`, "My reply is ready."]]);
+  });
+}
+
 test("work without an answer policy uses one generic completion when both final settings are on", async t => {
   const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
   const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, observed } = await nativeWorkPlayback(t);

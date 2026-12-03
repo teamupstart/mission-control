@@ -646,6 +646,7 @@ export function VoiceSettingsPanel({
           </Tooltip>
         </div>
       </div>
+      <SeparatorWordRow state={state} dedicated={dedicated} roster={voice?.roster} />
       <div className="kb-row" data-anchor="voice/capture-duration">
         <div className="kb-row-text">
           <label className="kb-row-label" htmlFor="voice-capture-duration">Maximum message duration</label>
@@ -664,7 +665,6 @@ export function VoiceSettingsPanel({
           </Tooltip>
         </div>
       </div>
-      <SeparatorWordRow state={state} dedicated={dedicated} roster={voice?.roster} />
       <div className="kb-row" data-anchor="voice/cancel-window">
         <div className="kb-row-text">
           <span className="kb-row-label">Cancel window</span>

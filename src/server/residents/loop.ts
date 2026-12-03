@@ -210,6 +210,7 @@ export class ResidentLoop {
   async runNow(id: string): Promise<"started" | "queued"> {
     const run = liveRun(id);
     if (this.stopped) throw new ResidentLoopRefusal("The resident loop is restoring or shutting down.");
+    if (!instanceRun.allowsStart()) throw new ResidentLoopRefusal(new LiveRunDraining().message);
     const session = this.session(run);
     if (!session) throw new ResidentLoopRefusal("The resident session is unavailable.");
     const busy = session.state !== "idle" || !!session.workCycle?.active || session.pendingTurns.length > 0 ||
@@ -287,7 +288,10 @@ export class ResidentLoop {
     // A human turn that takes over during an await below gets priority, not the request: it
     // is put back, so the run still follows that turn. Pausing paths drop it, as a pause does.
     const queuedAt = getResidentRun(id)?.run.runRequestedAt ?? null;
-    const restore = () => { if (queuedAt !== null) { requestResidentRun(id, queuedAt); this.publish(id); } };
+    const restore = (forDrain = false) => {
+      const requestedAt = queuedAt ?? (forDrain && trigger === "run_now" ? this.now() : null);
+      if (requestedAt !== null) { requestResidentRun(id, requestedAt); this.publish(id); }
+    };
     if (clearResidentRunRequest(id)) this.publish(id);
     const cap = residentGuardrail(run, this.now());
     if (cap) { this.pause(id, cap); return; }
@@ -310,7 +314,7 @@ export class ResidentLoop {
             generation: session.workCycle?.generation ?? null,
             idle: session.state === "idle" && !session.workCycle?.active,
           });
-          restore();
+          restore(true);
           this.publish(id);
           return;
         }
@@ -340,7 +344,7 @@ export class ResidentLoop {
       }
       completeResidentCompaction(id, current.workCycle?.generation ?? null);
     }
-    if (!instanceRun.allowsStart()) { restore(); this.publish(id); return; }
+    if (!instanceRun.allowsStart()) { restore(true); this.publish(id); return; }
     const blockedAfterCompaction = this.blocker(run, session);
     if (blockedAfterCompaction) { if (blockedAfterCompaction === BUSY_BLOCKER) restore(); return; }
     // The window can close while a compaction runs: recheck before the wake is claimed, so the
@@ -376,9 +380,10 @@ export class ResidentLoop {
       settleResidentClaim(claim, accepted === null ? "released" : "sent", this.now());
       if (accepted) recordInjection(session.id, text, "resident");
       else releaseInjection(session.id, text);
-    } catch {
+    } catch (error) {
       settleResidentClaim(claim, crossed ? "unconfirmed" : "released", this.now());
       if (reserved && !crossed) releaseInjection(session.id, text);
+      if (!crossed && error instanceof LiveRunDraining) restore(true);
     }
     this.publish(id);
   }

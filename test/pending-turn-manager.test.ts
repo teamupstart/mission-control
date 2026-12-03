@@ -2569,6 +2569,20 @@ test("a timed steer refused by a newly opened review resumes automatically after
   assert.equal(f.sends.length, 1, "accepted steering is never replayed");
 });
 
+test("a serialized interruption refused at live expiry leaves the replacement queued", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = steeringFixture("draining-interrupt", { beforeInterrupt: async () => { admitting = false; } });
+  t.after(() => f.manager.stop());
+  const row = f.manager.submit(f.id, "replacement").pendingTurn!;
+  assert.ok(f.manager.expedite(f.id, row.id, row.revision, "interrupt"));
+  await until(() => !admitting && f.registry.getSession(f.id)?.pendingTurns[0]?.state === "queued", "the replacement to be released");
+  assert.equal(f.interrupts(), 0);
+  assert.deepEqual(f.sends, []);
+  assert.equal(f.registry.getSession(f.id)?.pendingTurns[0]?.id, row.id);
+});
+
 test("a serialized interruption that outlives its watchdog cannot stop a later turn", async () => {
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });

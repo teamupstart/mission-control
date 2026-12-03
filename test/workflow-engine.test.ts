@@ -4166,3 +4166,30 @@ test("a Persona claimed before expiry returns to its original queued state when 
     assert.equal(attempt.error, null);
   }
 });
+
+test("a Persona refused after its call record was created is interrupted, not a failed execution", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const submissionId = "submission-duration-call";
+  const store = seedSubmission("duration-call", graph);
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 1,
+    runnerFor: () => ({ ...claudeRunner, run: async () => {
+      admitting = false;
+      throw new LiveRunDraining();
+    } }),
+    resolveExecution: () => ({
+      runner: { id: "claude", source: "config", unknown: null },
+      model: { id: "fake-model", source: "config", unknown: null },
+    }),
+  });
+  t.after(() => engine.stop());
+  engine.start();
+  engine.activateSubmission(submissionId);
+  await waitFor(() => !admitting && !engine.hasInFlightWork());
+  const call = openDb().prepare("SELECT state, error_code FROM workflow_llm_calls WHERE submission_id = ?").get(submissionId);
+  assert.equal(call?.state, "interrupted");
+  assert.equal(call?.error_code, "live_run_draining");
+  assert.ok(store.listAttempts(submissionId).filter(attempt => attempt.persona).every(attempt => attempt.state === "queued"));
+});

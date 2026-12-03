@@ -1787,6 +1787,7 @@ export class PendingTurnManager {
       const interrupt = async (): Promise<void> => {
         try {
           const beforeInterrupt = (): string | null => {
+            if (!liveRun.allowsStart()) return new LiveRunDraining().message;
             const blocker = guard();
             if (blocker) return blocker;
             const current = this.registry.getSession(session.id)!;

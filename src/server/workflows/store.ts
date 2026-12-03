@@ -10346,10 +10346,11 @@ export class WorkflowStore {
     this.mutate(() => {
       this.db.prepare(`UPDATE workflow_node_attempts
         SET state = ?, retry_at = ?, started_at = ?, finished_at = ?, error = ?,
-            runner_id = ?, model_id = ?, effort = ?, effort_unsupported = ?
+            runner_id = ?, model_id = ?, effort = ?, effort_unsupported = ?, operator_directive_json = ?
         WHERE id = ? AND state = 'running'`).run(
         previous.state, previous.retryAt, previous.startedAt, previous.finishedAt, previous.error,
-        previous.runner, previous.model, previous.effort ?? null, previous.effortUnsupported ?? null, id,
+        previous.runner, previous.model, previous.effort ?? null, previous.effortUnsupported ?? null,
+        previous.operatorDirective ? JSON.stringify(previous.operatorDirective) : null, id,
       );
     }, () => ({ kind: "attempt", id, now: Date.now() }));
   }
@@ -11328,14 +11329,15 @@ export class WorkflowStore {
 
   /**
    * Provider refusals have their own elapsed retry window, not a correction execution, and a
-   * call the host slept through is not evidence about the call at all.
+   * call the host slept through or refused at live drain does not spend an execution.
    */
   personaOperationCorrectionCalls(operationId: string): number {
     return (this.db.prepare(`SELECT count(*) AS n FROM workflow_llm_calls c
       JOIN workflow_node_attempts a ON a.id = c.node_attempt_id
       WHERE c.purpose = 'persona_review' AND json_extract(a.review_input_json, '$.operationId') = ?
         AND c.error_code IS NOT 'persona_provider_retryable'
-        AND c.error_code IS NOT 'persona_host_suspended'`)
+        AND c.error_code IS NOT 'persona_host_suspended'
+        AND c.error_code IS NOT 'live_run_draining'`)
       .get(operationId) as { n: number }).n;
   }
 

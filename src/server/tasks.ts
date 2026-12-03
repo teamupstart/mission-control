@@ -5939,7 +5939,9 @@ export class TaskManager {
           this.registry.getSession(s.id) ?? s,
           withTaskContext(unshapedTurn, shaping.section),
           undefined,
-          () => (!liveRun.allowsStart() ? new LiveRunDraining().message : null)
+          // Once pasted, complete that admitted write; refusing its Enter would leave a
+          // backlog task liable to paste the same prompt a second time on the next startup.
+          (phase) => (phase !== "submit" && !liveRun.allowsStart() ? new LiveRunDraining().message : null)
             ?? taskPlanInputProblem(ready) ?? this.registry.promptResourceBlockerForSession(s.id) ?? sessionChanged(),
         );
       } catch (err) {

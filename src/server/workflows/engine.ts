@@ -1283,6 +1283,10 @@ export class WorkflowEngine {
       finish: (attempt, callResult) => {
         const id = callIds.get(attempt);
         if (!id) return;
+        if (deferred) {
+          this.store.finishLlmCall(id, "interrupted", 0, "live_run_draining", this.now());
+          return;
+        }
         const mark = callMarks.get(attempt);
         // A token limit is the provider's answer and stands whenever it arrives. Any other
         // failure of a call the host slept through is evidence about the host.

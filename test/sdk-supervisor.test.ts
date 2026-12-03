@@ -2244,6 +2244,34 @@ test("a deferral interrupted by shutdown is not counted toward the bound", async
   }
 });
 
+test("live expiry before a restore launches does not spend its last allowed deferral", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const id = "sdk:resume-live-drain";
+  upsertSdkSession({
+    id, agent: "claude", agentSessionId: "agent-live-drain", cwd: "/repo/live-drain", taskId: null,
+    model: null, effort: null, permissionMode: null, status: "suspended", turnInProgress: true,
+  });
+  openDb().prepare("UPDATE sdk_sessions SET resume_deferrals = ? WHERE id = ?").run(MAX_RESUME_DEFERRALS - 1, id);
+  const fake = withFakeDriver(async () => assert.fail("the restore must not launch during drain"));
+  t.after(fake.restore);
+  const registry = new Registry();
+  await new SdkSupervisor(registry, {
+    ...MISSION_TEST_MCP_DEPS,
+    verifyMissionMcpTools: async () => {
+      admitting = false;
+      return MISSION_TEST_MCP_DEPS.verifyMissionMcpTools();
+    },
+  }).restore();
+  assert.equal(admitting, false, "the restore reached its asynchronous preparation");
+  assert.equal(fake.calls.length, 0);
+  assert.equal(getSdkSession(id)?.status, "suspended");
+  assert.equal(getSdkSession(id)?.turnInProgress, true);
+  assert.equal(openDb().prepare("SELECT resume_deferrals FROM sdk_sessions WHERE id = ?").get(id)?.resume_deferrals,
+    MAX_RESUME_DEFERRALS - 1);
+});
+
 test("a resume that goes through starts the count of deferrals over", async () => {
   const id = "sdk:resume-decisions-reset";
   upsertSdkSession({
@@ -3747,6 +3775,29 @@ test("drain holds capacity retries for next startup and lets an active SDK resul
   t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
   await drain();
   assert.equal(handle.sent.length, sends, "deadline blocks the retry's send");
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+});
+
+test("live expiry at the serialized capacity retry send leaves the original turn unfinished", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start(START);
+  handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+  await drain();
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  let checks = 0;
+  t.mock.method(liveRun, "allowsStart", () => ++checks === 1);
+  const sends = handle.sent.length;
+  t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+  await drain();
+  assert.ok(checks >= 2, "the retry reached the serialized admission gate");
+  assert.equal(handle.sent.length, sends);
   assert.equal(getSdkSession(session.id)?.turnInProgress, true);
 });
 

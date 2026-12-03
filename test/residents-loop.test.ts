@@ -1079,6 +1079,16 @@ test("a window that closes while a compaction runs sends no wake after it; the w
   assert.match(f.calls.at(-1)!, /mission-resident:run:2/, "the held wake goes out when Monday's window opens");
 });
 
+test("an idle resident refuses a new Run now request during live drain", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const f = fixture();
+  const loop = f.loop();
+  t.mock.method(liveRun, "allowsStart", () => false);
+  await assert.rejects(loop.runNow("run"), /draining/);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.run().runRequestedAt, null);
+});
+
 test("a resident compaction refused at the live deadline remains owed without a failure or pause", async (t) => {
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
   let admitting = true;

@@ -1,4 +1,4 @@
-import { liveRun } from "../live-run.ts";
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import { ResumeDeferred } from "../harness/restore-deferred.ts";
 import { OPERATOR_INPUT_TOOLS } from "../ask-channel-prompt.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
@@ -445,9 +445,10 @@ export class SdkSupervisor {
           // bundle is mid-rebuild - would otherwise spend the whole bound without the bundle
           // ever being checked in a calm restore. That row is simply left live, as shutdown
           // leaves every row it does not finish.
+          const draining = err instanceof LiveRunDraining;
           const counted = err instanceof ResumeDeferred && !this.shuttingDown;
           const deferrals = counted ? noteSdkSessionResumeDeferred(row.id) : 0;
-          const deferred = err instanceof ResumeDeferred && (this.shuttingDown || deferrals < MAX_RESUME_DEFERRALS);
+          const deferred = draining || (err instanceof ResumeDeferred && (this.shuttingDown || deferrals < MAX_RESUME_DEFERRALS));
           const why = err instanceof ResumeDeferred && !deferred ? `${reason} (after ${deferrals} restores)` : reason;
           if (!deferred) console.error(`[sdk] could not resume ${row.id}: ${why}`);
           observeSessionRestore({
@@ -458,7 +459,7 @@ export class SdkSupervisor {
             // failed - and `claude` is the catalog's fallback rather than a claim about
             // which harness it was; the outcome is what the fact is for.
             agent: row.agent ?? "claude",
-            outcome: "failed",
+            outcome: draining ? "interrupted" : "failed",
             durationMs: Date.now() - restoreStartedAt,
             turnInProgress: row.turnInProgress,
             workUnitId,
@@ -468,7 +469,7 @@ export class SdkSupervisor {
             // same treatment a row shutdown interrupted gets, rather than lose the conversation.
             setSdkSessionStatus(row.id, "suspended");
             console.warn(
-              `[sdk] left ${row.id} suspended for the next restore (${counted ? `${deferrals} of ${MAX_RESUME_DEFERRALS}` : "shutting down, not counted"}): ${why}`,
+              `[sdk] left ${row.id} suspended for the next restore (${counted ? `${deferrals} of ${MAX_RESUME_DEFERRALS}` : draining ? "draining, not counted" : "shutting down, not counted"}): ${why}`,
             );
           } else if (!this.shuttingDown) {
             // A deferral that has not cleared in `MAX_RESUME_DEFERRALS` restores is no longer
@@ -1804,7 +1805,7 @@ export class SdkSupervisor {
       const residentStateDir = await residentStateForTask(row.taskId);
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
       const residentCompaction = await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit);
-      if (!liveRun.allowsStart()) throw new ResumeDeferred("The instance is draining; resume on the next startup.");
+      liveRun.assertCanStart();
       const handle = await spec.launch({
         namedEnvironment,
         cwd: row.cwd,
@@ -2255,6 +2256,8 @@ export class SdkSupervisor {
       // when its guard or the driver refused the turn, and null is the driver declining an
       // idle-only turn because one was already running.
       releaseInjection(id, CAPACITY_CONTINUATION_PROMPT);
+      // No new turn started. Keep the previous turn's persisted continuation for restore.
+      if (err instanceof LiveRunDraining) return;
       // That already-running turn continues the work and its own completion settles the
       // card, so there is nothing left to retry.
       if (err === busy) return;

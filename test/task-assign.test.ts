@@ -1937,6 +1937,27 @@ test("a turn that starts during the handover's last pane probe is caught by the 
   }
 });
 
+test("live expiry after a task prompt paste does not refuse its Enter", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-draining-submit-");
+  r.upsertTask(mkTask({ repoRoot: clone }));
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const res = await tasks.assign("t1", sessionId, {
+    paneReady,
+    reset: cleanReset,
+    inject: async (_session, _text, _deps, beforeWrite) => {
+      assert.equal(beforeWrite?.("preflight"), null);
+      admitting = false;
+      const refused = beforeWrite?.("submit");
+      return refused ? { ok: false, pasted: true, submitVerified: false, error: refused }
+        : { ok: true, pasted: true, submitVerified: true };
+    },
+  });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(r.getTask("t1")?.status, "running");
+});
+
 test("an edit that lands during the handover's last pane probe is caught by the guard at delivery", async () => {
   setShaping(true);
   try {

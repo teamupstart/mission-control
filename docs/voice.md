@@ -1196,9 +1196,12 @@ With **Work started** enabled, the recipient reports taking a delivered task thr
 questions stay quiet. For a request anchored to a native transcript, the daemon waits for
 the matching user record before accepting the start. For a steer sent to a busy session,
 the native receipt must show that the agent read that input. Its final reply still requires
-separate verification. The daemon checks the transcript again before
-handing the cue to the listener. If another input takes over the turn, the queued start stays silent. An ended turn also silences its start
-even if the written reply cannot produce a completion cue. A verified final also withdraws an unplayed start.
+separate verification. The daemon rechecks turn ownership before handing the cue to the listener
+and again when the listener first fetches its audio. If another input takes over the turn,
+the queued start stays silent. When the turn ends normally, the daemon withdraws the cue if
+the listener has yet to receive its audio. A listener that already received the audio can finish
+playing it. A matching native abort can stop a cue already playing. A verified final also
+withdraws an unplayed start.
 **Completion acknowledgment** says “My reply is ready.” even when the final describes a blocker
 or a PR waiting for CI. Turn off Direct answers and leave Completion acknowledgment on to hear
 when a work reply arrives without speaking its contents. If you turn off Direct answers while

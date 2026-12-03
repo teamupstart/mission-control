@@ -62,12 +62,12 @@ export function recordWorkStart(session: Session, identity: string, requestId: s
   if (delivery) {
     const ready = checkWorkStartTranscript(session, delivery);
     if (ready !== true) return ready === "pending" ? "pending" : null;
+    const row = d.prepare(`UPDATE operator_request_deliveries SET work_started_at = ?
+      WHERE request_id = ? AND session_id = ? AND caller_identity = ? AND ${awaitingStart}
+      RETURNING resident_run_id, caller_identity`)
+      .get(Date.now(), requestId, session.id, identity) as { resident_run_id: string | null; caller_identity: string } | undefined;
+    if (row) return row;
   }
-  const row = d.prepare(`UPDATE operator_request_deliveries SET work_started_at = ?
-    WHERE request_id = ? AND session_id = ? AND caller_identity = ? AND ${awaitingStart}
-    RETURNING resident_run_id, caller_identity`)
-    .get(Date.now(), requestId, session.id, identity) as { resident_run_id: string | null; caller_identity: string } | undefined;
-  if (row) return row;
   const previous = d.prepare(`SELECT 1 FROM operator_request_deliveries WHERE request_id = ?
     AND session_id = ? AND caller_identity = ? AND work_started_at IS NOT NULL AND ${currentResidentRun}`)
     .get(requestId, session.id, identity);

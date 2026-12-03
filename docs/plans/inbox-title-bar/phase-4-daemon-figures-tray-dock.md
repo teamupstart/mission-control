@@ -76,7 +76,16 @@ dismissal keys and the flag.
    - report events;
    - `attention_dismissals_changed`;
    - UI config changes;
-   - the flag's change.
+   - the flag's change;
+   - **snooze expiry.** No event marks the moment a snooze ends, so a persisting stall whose
+     Stuck snooze expires would otherwise leave the tray and dock on the old figure. The
+     daemon arms one timer, `unref(setTimeout(...))` as the registry does elsewhere
+     (`src/server/registry.ts:5814`), for the earliest future return time across active
+     Stuck snoozes (`attention_snoozes.until`) and snoozed questions
+     (`reviews.snoozed_until`, `src/server/db.ts:5229`). When it fires it invalidates the
+     counts. It is re-armed after every recomputation, so a snooze that is added, replaced or
+     shown early moves it, and with no snooze active no timer is armed. It runs in the
+     daemon, so the figure updates with no dashboard window open.
 
    Recompute at most once per tick: memoize until the next invalidation.
 4. **Capability.** Add `inbox-figures` to `DAEMON_PROTOCOL_CAPABILITIES`.
@@ -110,6 +119,10 @@ dismissal keys and the flag.
     builds its input.
   - `reportCountsNow()` omits `inbox` with the flag off.
   - Invalidation fires on a review event.
+  - Under a fake clock, with a persisting stall and nothing else changing, the expiry of its
+    Stuck snooze fires the invalidation and `inbox.asks` rises by one. The same holds for a
+    snoozed question. The timer re-arms for the next return time, and none is armed with no
+    snooze active.
   - `tray-counts` parses counts with and without `inbox`.
   - The tray title logic, through the existing tray unit seam if present; otherwise extract
     the pure title and tooltip function and test it.
@@ -127,6 +140,7 @@ dismissal keys and the flag.
 - All gates pass.
 - With the flag on, `/api/report/counts` carries `inbox`, and the tray title and dock badge
   show `asks`.
+- When a snooze expires, the figure rises without any other event.
 - With the flag off, or with an older daemon, the tray is unchanged.
 
 ## 9. Downstream handoff

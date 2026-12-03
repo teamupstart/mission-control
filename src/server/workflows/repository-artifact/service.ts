@@ -317,7 +317,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   private readonly readerDigests = new Map<string, string>();
   private readonly removals = new Map<string, Promise<boolean>>();
   private readonly scheduledCleanup = new Set<string>();
-  private stagingCleanup: Promise<void> = Promise.resolve();
+  private cleanupGate: Promise<void> = Promise.resolve();
   private finalizing: Promise<void> = Promise.resolve();
   private started = false;
   private failures = 0;
@@ -390,7 +390,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   private async allocate(kind: Marker["kind"]) {
     const marker: Marker = { kind, id: randomUUID(), nonce: randomUUID(), createdAt: Date.now() };
     const parent = await this.namespace(kind);
-    await cleanupBinding().checkCleanupAccess(parent);
+    await this.withCleanupGate(() => cleanupBinding().checkCleanupAccess(parent));
     const path = join(parent, marker.id);
     mkdirSync(path, { mode: 0o700 });
     try {
@@ -476,12 +476,15 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     await verifyAllocation();
     return verifyAllocation;
   }
-  private removeDirectory(owned: MarkedDirectory, mode: "issue" | "replay" = "issue", nonce?: string, confirm?: () => void) {
-    // Each namespace has one native custody gate. Independent digest retirement
-    // jobs can reach it concurrently even while foreground publication is serialized.
-    const work = this.stagingCleanup.then(() => this.finishDirectory(owned, mode, nonce, confirm));
-    this.stagingCleanup = work.catch(() => {});
+  // Admission probes and staging or lease removal use the same nonblocking native
+  // lock under this storage root. Queue our own callers before taking that lock.
+  private withCleanupGate(operation: () => Promise<void>) {
+    const work = this.cleanupGate.then(operation);
+    this.cleanupGate = work.catch(() => {});
     return work;
+  }
+  private removeDirectory(owned: MarkedDirectory, mode: "issue" | "replay" = "issue", nonce?: string, confirm?: () => void) {
+    return this.withCleanupGate(() => this.finishDirectory(owned, mode, nonce, confirm));
   }
   private async finishDirectory({ path, ticket }: MarkedDirectory, mode: "issue" | "replay" = "issue", nonce?: string,
     confirm?: () => void) {
@@ -980,7 +983,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       this.measured("repository_promote", async () => {
         if (this.candidates.get(candidate.id) !== candidate) unavailable();
         const { path: pending } = await this.marked("pending", candidate.id, candidate.nonce);
-        await cleanupBinding().checkCleanupAccess(dirname(pending));
+        await this.withCleanupGate(() => cleanupBinding().checkCleanupAccess(dirname(pending)));
         const sealed = this.sealed.get(candidate) ?? unavailable();
         const { manifest, publish, prior } = await this.preparePublication(pending, candidate.digest, true);
         let disposal: DigestRemoval | undefined;

@@ -2416,13 +2416,14 @@ test("a second missing file occupied during in-place repair survives EEXIST and 
 test("restart completes an interrupted in-place repair from the sealed candidate", async t => {
   const f = fixture(t);
   f.write("file", "surviving snapshot data");
+  f.write("other", "another snapshot object");
   const holder = await f.service.promote(await f.prepare(), f.submission());
   f.activate(holder);
   const charge = f.service.status().bytes;
   const published = join(f.root, "digests", holder.digest);
   const original = lstatSync(published, { bigint: true }).ino;
-  const object = f.git("hash-object", "file");
-  rmSync(join(published, object));
+  const objects = ["file", "other"].map(name => f.git("hash-object", name));
+  for (const object of objects) rmSync(join(published, object));
   rmSync(join(published, "manifest.json"));
   const incoming = f.submission();
   // Interrupt after a real link and before the restored directory is ready.
@@ -2443,12 +2444,14 @@ test("restart completes an interrupted in-place repair from the sealed candidate
     throw Error("repair never installed a missing file");
   `, f.root, f.checkout, incoming, nativeAddon], { encoding: "utf8" });
 
-  assert.ok(existsSync(join(published, object)));
+  assert.equal(objects.filter(object => existsSync(join(published, object))).length, 1);
   assert.equal(existsSync(join(published, "manifest.json")), false);
   assert.equal(f.service.status().bytes, charge);
   assert.equal((await f.service.reconcile()).orphans, 0);
   assert.equal((await f.service.reconcile()).deleted, 0);
   assert.equal(lstatSync(published, { bigint: true }).ino, original);
+  assert.ok(objects.every(object => existsSync(join(published, object))));
+  assert.ok(f.service.activeSnapshot(holder.submissionId));
   assert.ok(await f.service.verify(holder, signal));
   assert.equal(f.db.prepare("SELECT state FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(incoming), undefined);
   assert.equal(f.service.status().bytes, charge);
@@ -6857,6 +6860,43 @@ async function expectNativeWorkPending(work: Promise<void>) {
   const pending = Symbol("pending");
   assert.equal(await Promise.race([work, Promise.resolve(pending)]), pending);
   await work;
+}
+
+for (const operation of ["prepare", "promote"] as const) {
+  test(`${operation} waits for background cleanup to release the admission gate`, { timeout: 10_000 }, async t => {
+    const f = fixture(t);
+    const background = await f.prepare();
+    const incoming = operation === "promote" ? await f.prepare() : undefined;
+    const entered = deferred(), resume = deferred();
+    const finish = cleanup.finalizeCleanupReceipt, check = cleanup.checkCleanupAccess;
+    let held = false;
+    t.mock.method(cleanup, "finalizeCleanupReceipt", async (...args: Parameters<typeof finish>) => {
+      if (args[1].startsWith(background.id + ".") && args[6] === "prepared") {
+        held = true;
+        entered.resolve();
+        try { await resume.promise; } finally { held = false; }
+      }
+      return finish(...args);
+    });
+    t.mock.method(cleanup, "checkCleanupAccess", async (parent: string) => {
+      if (held) throw Object.assign(new Error("cleanup gate already locked"), { code: "EAGAIN" });
+      return check(parent);
+    });
+    await f.service.discard(background);
+    await entered.promise;
+    const timer = setTimeout(resume.resolve, 100);
+    try {
+      if (incoming) {
+        const snapshot = await f.service.promote(incoming, f.submission());
+        await f.service.release(snapshot.submissionId);
+      } else await f.discardAndWait(await f.prepare());
+    } finally {
+      resume.resolve();
+      clearTimeout(timer);
+      await f.service.reconcile();
+    }
+    assert.deepEqual(readdirSync(join(f.root, "pending")), []);
+  });
 }
 
 test("cleanup withdraws an empty read-only payload directory before releasing its charge", async t => {

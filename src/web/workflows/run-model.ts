@@ -49,7 +49,7 @@ import {
   sessionActionContinuationReachesOnlyEnd,
 } from "@shared/workflow.ts";
 import type { WorkflowCaptureFailure } from "@shared/workflow-lifecycle.ts";
-import { blockedPhaseClause, workflowCaptureFailure, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
+import { blockedPhaseClause, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
 import {
   ciStrictnessLabel,
   quotedNames,
@@ -1283,7 +1283,8 @@ const GATE_WAIT_SENTENCES: Record<WorkflowGateWaitReason, string> = {
   unadopted_pr: "A pull request exists, but GitHub Inspector has not adopted it as one we opened.",
   inspector_disabled: "GitHub Inspector is switched off, so the gate cannot be evaluated.",
   awaiting_fresh_observation: "Waiting for GitHub Inspector's next sweep to observe the pushed head.",
-  working_tree_not_pushed: "The captured working tree has changes that were never committed and pushed.",
+  reviewed_tree_changed: "The pushed PR contains changes made after workflow review. Pushing again will not resolve this hold. Review the pushed head to continue.",
+  working_tree_not_pushed: "Required publication content is missing, differs from the PR, or lacks retained artifact evidence. Check the evidence snapshot, then commit and push the required changes and resubmit.",
   head_mismatch: "The pull request's head is not the commit this submission reviewed.",
   review_pending: "GitHub Inspector has the pull request and has not finished reviewing it.",
   clean_review_pending: "Inspector has no open findings and is waiting to confirm its final clean review on GitHub.",
@@ -1427,6 +1428,10 @@ export function inspectorGateHeadLabel(detail: WorkflowRunDetail): string | null
   if (!state) return null;
   const submission = selectedSubmission(detail, null);
   const context = submission?.context as { evidence?: { headSha?: string | null } } | undefined;
+  if (state.waitReason === "reviewed_tree_changed" && state.reviewedContent) {
+    const reviewed = state.reviewedContent;
+    return `reviewed ${shortSha(reviewed.headSha) ?? "unknown"} (tree ${shortSha(reviewed.treeOid)}), published ${shortSha(state.observedHeadSha) ?? "unknown"} (tree ${shortSha(reviewed.publishedTreeOid)})`;
+  }
   const expected = state.targetHeadSha ?? submission?.prHeadSha ?? context?.evidence?.headSha;
   if (state.waitReason === "head_mismatch") {
     return `expected ${shortSha(expected) ?? "unknown"}, PR at ${shortSha(state.observedHeadSha) ?? "unknown"}`;
@@ -1435,10 +1440,34 @@ export function inspectorGateHeadLabel(detail: WorkflowRunDetail): string | null
   return head ? `head ${shortSha(head)}` : null;
 }
 
+/**
+ * The Local Inspector review a gate completed on, with the attempt's recorded outcome, or
+ * null when the gate took - or is still on - the GitHub path.
+ */
+export function localReviewGate(detail: WorkflowRunDetail): {
+  headSha: string;
+  treeOid: string;
+  outcome: WorkflowCheckOutcome | null;
+} | null {
+  const local = detail.inspectorGate?.state.localReview;
+  if (!local) return null;
+  const attempt = detail.attempts.find((row) => row.id === local.attemptId);
+  return { headSha: local.headSha, treeOid: local.treeOid, outcome: attempt ? checkOutcomeOf(attempt) : null };
+}
+
 /** The current-truth sentence for a spent gate, with live-gate wording left unchanged. */
 export function inspectorGateSentence(detail: WorkflowRunDetail): string {
+  const local = localReviewGate(detail);
+  if (local) {
+    return `Reviewed locally: pull request head ${shortSha(local.headSha) ?? local.headSha} has the tree `
+      + `${shortSha(local.treeOid) ?? local.treeOid} the Local Inspector passed before the pull request opened, `
+      + "so no GitHub review ran and nothing was posted.";
+  }
   const condition = spentInspectorGateCondition(detail);
   if (!condition) {
+    if (detail.inspectorGate?.state.waitReason === "reviewed_tree_changed") {
+      return `${gateWaitSentence("reviewed_tree_changed")} Versions: ${inspectorGateHeadLabel(detail)}.`;
+    }
     if (detail.inspectorGate?.state.waitReason === "head_mismatch") {
       return `Inspector gate is waiting: ${inspectorGateHeadLabel(detail)}. Submit the current work for review to continue.`;
     }
@@ -1838,7 +1867,6 @@ function runRecordCompletionSummary(detail: WorkflowRunDetail): RunRecordComplet
   };
 }
 
-
 /**
  * Whether the run is standing still on THIS submission's readiness result.
  *
@@ -2032,6 +2060,7 @@ function criterionVerdict(
   criterion: WorkflowEvidenceReadinessCriterion,
   claimed: boolean,
 ): Pick<RunEvidenceCriterionRow, "label" | "tone"> {
+  if (criterion.deferredToAction === "pull_request") return { label: "deferred to Pull Request", tone: "waiting" };
   if (criterion.gaps.length > 0) return { label: "gaps", tone: "failed" };
   if (!claimed) return { label: "no author claim", tone: "waiting" };
   if (criterion.matchedClientCriterionId === null) return { label: "contested", tone: "waiting" };
@@ -2310,7 +2339,6 @@ export function readinessActionLabel(
   return busy === "override" ? "Continuing…" : "Continue to review";
 }
 
-
 /**
  * How many decisions, and how much prose, the collapsed list is standing in for.
  *
@@ -2539,11 +2567,31 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
         ?? "This review is standing still. The path forward is yours to pick.");
     }
     case "blocked": {
+      const cleanup = workflowCheckCleanupBlock({ status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null });
+      if (cleanup?.attention) {
+        // The one cleanup that cannot clear itself: the reclamation pass refused to delete a
+        // directory it could not prove was the check's, and says what a person has to do.
+        // The request last: it can end in a command on its own line, copied as it reads.
+        return yoursPosture("Worktree cleanup needs you. The check can retry in this round once cleanup is"
+          + ` confirmed. ${cleanup.attention}`);
+      }
+      if (cleanup) {
+        return autoPosture("Mission Control retries worktree cleanup automatically."
+          + " The check can retry in this round once cleanup is confirmed.");
+      }
       const preparation = preparationRecoverySentence(detail);
       if (preparation) {
         const recovery = workflowPreparationRecovery({ status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null });
         return recovery?.state === "pending" && detail.binding.state === "active" && detail.binding.deliveryMode === "live"
           ? autoPosture(preparation) : yoursPosture(preparation);
+      }
+      // A session action blocked only because its session was away is NOT stopped for good:
+      // the daemon re-checks it when the session is running again, and offers the same
+      // re-check now as a round-free `retry`. Saying "will not restart on its own" over it is
+      // the false instruction that gets a recoverable run cancelled.
+      if (sessionActionRecheckOffered(detail)) {
+        return yoursPosture("This action stopped because its session was away. It is checked again"
+          + " on its own when the session is running, or check it again now. No repair round was spent.");
       }
       return yoursPosture("This review is stopped and will not restart on its own."
         + " The path forward is yours to pick.");
@@ -2776,8 +2824,24 @@ const ACTION_WAIT_SENTENCES: Record<SessionActionWaitReason, string> = {
     + "session's turn. It goes out on its own; nothing is needed from you.",
 };
 
+/** The next actor is explicit even when the session is idle after its action turn. */
+const ACTION_WAIT_NEXT: Record<SessionActionWaitReason, string> = {
+  preparing: "Next: Mission Control prepares the instruction.",
+  awaiting_send: "Next: Mission Control sends the authorized instruction; in Preview, you send it from the run's delivery controls.",
+  awaiting_pickup: "Next: the session must pick up the delivered instruction.",
+  working: "Next: the session must finish the instruction.",
+  needs_operator: "Next: you must answer the session's question.",
+  awaiting_proof: "Next: the session must supply the required proof for Mission Control to verify.",
+  capturing: "Next: Mission Control captures the evidence and advances the run.",
+  awaiting_pull_request: "Next: the session must open or identify the pull request.",
+  awaiting_pushed_head: "Next: the session must push the reviewed commit.",
+  pull_request_wrong_repository: "Next: the session must publish in the reviewed repository, or you can recover the run.",
+  pull_request_wrong_branch: "Next: the session must publish from the reviewed branch, or you can recover the run.",
+  queued_for_conversation: "Next: Mission Control sends this instruction when the other run releases the session.",
+};
+
 export function actionWaitSentence(reason: SessionActionWaitReason): string {
-  return ACTION_WAIT_SENTENCES[reason];
+  return `${ACTION_WAIT_SENTENCES[reason]} ${ACTION_WAIT_NEXT[reason]}`;
 }
 
 /**
@@ -2878,8 +2942,35 @@ const ACTION_BLOCK_SENTENCES: Record<SessionActionBlockCode, string> = {
     + "finish against it.",
 };
 
-export function actionBlockSentence(code: SessionActionBlockCode): string {
-  return ACTION_BLOCK_SENTENCES[code];
+/**
+ * The sentence for a blocked action, with the recovery clause only when the daemon offers it.
+ *
+ * `recheckOffered` must come from `sessionActionRecheckOffered`, never from the block code
+ * alone: a `session_lost` block whose binding was orphaned is not re-checked on its own, and
+ * promising that it is leaves an operator waiting instead of reattaching or cancelling.
+ */
+export function actionBlockSentence(code: SessionActionBlockCode, recheckOffered = false): string {
+  return code === "session_lost" && recheckOffered
+    ? "The bound session was away before the turn finished. It is checked again when the session"
+      + " is running, without spending a repair round."
+    : ACTION_BLOCK_SENTENCES[code];
+}
+
+/**
+ * Whether the daemon offers the round-free re-check for this blocked action attempt.
+ *
+ * The one reading of the projected capability the banner, the ladder and the tile peek share:
+ * the run is blocked on THIS attempt as `session_lost`, and the daemon's recovery projection
+ * (`recoverableLostSessionAction`, which requires an active binding that still reaches the
+ * delivery's session) lists `retry`.
+ */
+export function sessionActionRecheckOffered(detail: WorkflowRunDetail, attemptId?: string | null): boolean {
+  const gate = detail.run.gateState as { code?: unknown; attemptId?: unknown } | null | undefined;
+  return detail.run.status === "blocked"
+    && detail.run.currentPhase === "session_action_blocked"
+    && gate?.code === "session_lost"
+    && (attemptId == null || gate.attemptId === attemptId)
+    && detail.summary.recovery?.operations.includes("retry") === true;
 }
 
 /**
@@ -3669,7 +3760,7 @@ export function eventLine(
     if (typeof value === "boolean" && !value) continue;
     const text = typeof value === "boolean"
       ? key.replaceAll("_", " ")
-      : /Sha$/.test(key) && typeof value === "string"
+      : key.endsWith('Sha') && typeof value === "string"
         ? `${label(key)} ${shortSha(value)}`
         : `${label(key)} ${String(value).replaceAll("_", " ")}`;
     facts.push(text.slice(0, 160));
@@ -3967,12 +4058,13 @@ export function runRemedy(
     };
   }
 
-
   if (recovery.triage === "retry") {
     return {
       kind: "retry",
       label: "Retry",
-      tooltip: "Run the failed provider call again from where it stopped",
+      tooltip: run.phase === "session_action_blocked"
+        ? "Check the session action again now that its session is back - no repair round is spent"
+        : "Run the failed provider call again from where it stopped",
       path: runPath("retry"),
       body: {},
       confirm: null,

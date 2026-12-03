@@ -14,15 +14,15 @@
  */
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tempDir } from "./temp-root.mjs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-const home = mkdtempSync(join(tmpdir(), "mission-wait-for-ci-"));
+const home = tempDir("mission-wait-for-ci-");
 process.env.MISSION_HOME = home;
 // The fake `gh`: prints whatever the test last wrote, and records the query it was asked.
-const ghDir = mkdtempSync(join(tmpdir(), "mission-wait-for-ci-gh-"));
+const ghDir = tempDir("mission-wait-for-ci-gh-");
 const ghBin = join(ghDir, "gh");
 writeFileSync(ghBin, `#!/bin/sh\nprintf '%s' "$@" > "${ghDir}/args"\ncat "${ghDir}/response.json"\n`);
 chmodSync(ghBin, 0o755);
@@ -154,7 +154,7 @@ test("the PR query asks for isRequired on both check shapes and the total count,
   await fetchPr(null, "owner", "repo", 7);
   const args = readFileSync(join(ghDir, "args"), "utf8");
   const query = args.slice(args.indexOf("query="), args.indexOf("owner=owner"));
-  assert.match(query, /contexts\(first:100\)\{ totalCount nodes\{/);
+  assert.match(query, /contexts\(first:100\)\{\s*totalCount\s+pageInfo\{ hasNextPage \}\s+nodes\{/);
   assert.match(query, /\.\.\. on CheckRun\{[^}]*\bisRequired\(pullRequestNumber:\$number\)/);
   assert.match(query, /\.\.\. on StatusContext\{[^}]*\bisRequired\(pullRequestNumber:\$number\)/);
   // Still the one PR query: the head, CI, threads and reviews all come back together.
@@ -958,9 +958,12 @@ test("the PR card and Wait for CI classify a check by one shared rule", async ()
   assert.equal(classifyCheckEntry({ state: "EXPECTED" }), "pending");
   assert.equal(classifyCheckEntry({ state: "ERROR" }), "failing");
   assert.equal(classifyCheckEntry({ other: 1 }), null);
-  for (const path of ["../src/server/pr.ts", "../src/shared/wait-for-ci.ts"]) {
+  for (const [path, classifier] of [
+    ["../src/server/github/check-rollup.ts", /readCheckState\(/],
+    ["../src/shared/wait-for-ci.ts", /classifyCheckEntry\(/],
+  ] as const) {
     const source = readFileSync(new URL(path, import.meta.url), "utf8");
-    assert.match(source, /classifyCheckEntry\(/, path);
+    assert.match(source, classifier, path);
     assert.doesNotMatch(source, /FAIL_CONCLUSIONS/, `${path} keeps its own copy of the rule`);
   }
 });

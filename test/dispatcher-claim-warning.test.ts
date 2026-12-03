@@ -1,18 +1,24 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { seedGitRepo } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // A dispatched task whose pool claim fails still launches, and its agent is told which step
 // failed and what it printed. Real Git and a real pooled slot; only the SDK supervisor is fake.
 
-const home = mkdtempSync(join(tmpdir(), "mission-dispatch-claim-"));
+const home = tempDir("mission-dispatch-claim-");
 process.env.HARNESS_HOME = home;
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
-process.env.MISSION_MCP_SERVER = join(home, "no-such-mcp-bundle.mjs");
+// A stand-in bundle: the ask channel only checks that the path EXISTS, and every
+// Claude and Codex launch now requires `request_input`, so a launch with no bundle at all
+// is refused. What it publishes is answered by the `verifyMissionMcpTools` stub.
+process.env.MISSION_MCP_SERVER = join(home, "server.mjs");
+writeFileSync(process.env.MISSION_MCP_SERVER, "// not executed by this test\n");
+/** The Mission Control MCP server every Claude and Codex launch is now handed. */
+const MISSION_DESCRIPTOR = { serverName: "mission-control", command: "/usr/bin/node", args: ["/m.mjs"], env: {} };
 
 const { Registry } = await import("../src/server/registry.ts");
 const { Dispatcher } = await import("../src/server/dispatcher.ts");
@@ -33,14 +39,8 @@ after(() => {
 
 function seedRepo(name: string): { repo: string; sha: string } {
   const repo = join(home, name);
-  mkdirSync(repo, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
-  execFileSync("git", ["-C", repo, "config", "user.email", "t@test"]);
-  execFileSync("git", ["-C", repo, "config", "user.name", "t"]);
-  writeFileSync(join(repo, "file.txt"), "base\n");
-  execFileSync("git", ["-C", repo, "add", "-A"]);
-  execFileSync("git", ["-C", repo, "commit", "-qm", "base"]);
-  return { repo, sha: execFileSync("git", ["-C", repo, "rev-parse", "HEAD"]).toString().trim() };
+  const sha = seedGitRepo(repo, { branch: "main", files: { "file.txt": "base\n" } });
+  return { repo, sha };
 }
 
 function fakeSupervisor(registry: InstanceType<typeof Registry>) {
@@ -75,7 +75,8 @@ function dispatcherFor(
   return new Dispatcher(registry, async () => {}, {
     supervisor,
     worktrees,
-    missionMcpDescriptor: async () => null,
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpTools: async () => ({ ok: true }),
     resolveBases: async () => ({ primary: sha, extras: [] }),
     inject: async () => {
       throw new Error("an embedded dispatch must never type at a pane");

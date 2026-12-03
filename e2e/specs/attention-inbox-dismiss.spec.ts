@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { ATTENTION_DISMISSAL_LIMITS } from "../../src/shared/protocol.ts";
+import { CONDUCTOR_INTEGRATION_ENABLED } from "../../src/shared/conductor-integration.ts";
 import { writeConductorProjects } from "../fixtures/conductor.ts";
 import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
@@ -34,7 +34,6 @@ async function shoot(page: Page, name: string, target?: Locator): Promise<void> 
   // Off every control first: `Tooltip` portals a bubble under a resting pointer.
   await page.mouse.move(0, 0);
   await (target ?? page).screenshot({ path: `${EVIDENCE}${name}.png` });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/attention-inbox-dismiss/${name}.png`);
 }
 
@@ -238,47 +237,6 @@ async function pendingQuestions(daemon: DaemonHandle): Promise<number> {
 }
 
 /**
- * Dispatch a session and give it one question more than one dismissal request may carry, so its
- * row has to be dismissed in more than one. The browser is parked off the dashboard while they
- * are raised, so it loads them once from the snapshot instead of one frame at a time.
- */
-async function askMoreThanOneRequestCarries(
-  dashboard: Page,
-  daemon: DaemonHandle,
-): Promise<{ beforeOwed: number; ids: string[] }> {
-  await dispatchASession(dashboard, daemon);
-  const beforeOwed = await pulseCount(dashboard, "to answer");
-  const cwd = await dispatchedCheckout(daemon);
-  const over = ATTENTION_DISMISSAL_LIMITS.keysPerRequest + 1;
-  const dashboardUrl = dashboard.url();
-  await dashboard.goto("about:blank");
-  const ids = await askQuestions(daemon, cwd, Array.from({ length: over }, (_, i) => `Question ${i + 1}?`), 25);
-  await dashboard.goto(dashboardUrl);
-  await expectDashboardReady(dashboard);
-  await expectToAnswer(dashboard, beforeOwed + over);
-  return { beforeOwed, ids };
-}
-
-/** How many keys each dismissal write the page sends carries, in the order they are sent. */
-function trackDismissalWrites(page: Page): number[] {
-  const writes: number[] = [];
-  page.on("request", (req) => {
-    if (req.method() === "POST" && new URL(req.url()).pathname === "/api/attention/dismissals") {
-      writes.push((req.postDataJSON() as { items: unknown[] }).items.length);
-    }
-  });
-  return writes;
-}
-
-/** Every item id the daemon has stored as dismissed, sorted. */
-async function storedDismissals(daemon: DaemonHandle): Promise<string[]> {
-  const body = await (await request(daemon, "/api/attention/dismissals")).json() as {
-    dismissals: { itemId: string }[];
-  };
-  return body.dismissals.map((entry) => entry.itemId).sort();
-}
-
-/**
  * Dispatch a session and park it on a permission prompt through the real Notification hook,
  * so the inbox holds one more `Waiting on you` row. Returns both figures as they stood before
  * the prompt: deltas, not absolutes, because process discovery is machine-wide and a developer
@@ -299,6 +257,7 @@ async function parkASession(
 }
 
 test.describe("a Pipeline lifecycle row", () => {
+  test.skip(!CONDUCTOR_INTEGRATION_ENABLED, "the ai-conductor integration is temporarily hidden");
   test.use({ daemonEnv: BLOCKED_PIPELINE_ENV });
 
   test("is dismissed without being resolved, and stays dismissed across a reload", async ({
@@ -377,12 +336,19 @@ test.describe("a blocked session row", () => {
     await expectToAnswer(other, beforeOwed + 1);
 
     const inbox = await openInbox(dashboard);
-    await expect(inbox.getByRole("heading", { name: "Waiting on you" })).toBeVisible();
-    const row = inbox.locator(".inbox-blocked").filter({ hasText: "Check the Linter Config" });
+    // Listed among the rows answered elsewhere, and drawn in the pane once selected.
+    const listed = inbox.getByRole("listbox", { name: "Inbox items" })
+      .getByRole("group", { name: "Opens elsewhere" })
+      .getByRole("option")
+      .filter({ hasText: "Claude needs your permission to use Bash" });
+    await expect(listed).toContainText("Waiting on you");
+    await listed.click();
+    const row = inbox.getByRole("region", { name: "Selected item" }).locator(".inbox-blocked").filter({ hasText: "Check the Linter Config" });
     await expect(row.getByText("Waiting on you: Claude needs your permission to use Bash")).toBeVisible();
     await shoot(dashboard, "blocked-row-before-dismiss", inbox);
     await row.getByRole("button", { name: "Dismiss Check the Linter Config from the inbox" }).click();
     await expect(row).toHaveCount(0);
+    await expect(listed).toHaveCount(0);
 
     await expectToAnswer(dashboard, beforeOwed);
     await expectToAnswer(other, beforeOwed);
@@ -478,10 +444,18 @@ test.describe("a blocked session row", () => {
     // After the reload the snapshot arrives at once, but the dashboard's first three reads of the
     // stored dismissals fail. Until one succeeds the dashboard does not know the row is dismissed,
     // and must not count it - nor give up after the first failure.
+    //
+    // The reads keep failing until this spec has SEEN that held state, rather than for a fixed
+    // three. Retries back off at half a second, one and two, so three fixed failures were over
+    // in about three and a half seconds - and on a loaded runner the reload's own readiness
+    // wait could outlast them, leaving the unavailable pulse already gone by the time it was
+    // looked for. The state was right; the spec just arrived after it.
     let reads = 0;
+    let failing = true;
     await dashboard.route("**/api/attention/dismissals", async (route) => {
       if (route.request().method() !== "GET") return route.continue();
-      if (++reads <= 3) {
+      reads++;
+      if (failing) {
         await route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"not yet"}' });
         return;
       }
@@ -494,14 +468,19 @@ test.describe("a blocked session row", () => {
     // so an empty pulse is never mistaken for nothing waiting.
     const unavailable = dashboard.locator(".pulse-seg", { hasText: "inbox unavailable" });
     await expect(unavailable).toBeVisible();
+    // ...and it does not give up after the first failure.
+    await expect.poll(() => reads, { message: "the dashboard retried a failed read" }).toBeGreaterThanOrEqual(3);
     await shoot(dashboard, "inbox-unavailable-while-retrying", dashboard.locator(".pulse"));
+    let counted = (await pulseCount(dashboard, "to answer")) === beforeOwed + 1;
+    const failedReads = reads;
+    failing = false;
 
-    let counted = false;
+    // The next retry is the first read allowed through; until it lands the row stays uncounted.
     await expect.poll(async () => {
       if ((await pulseCount(dashboard, "to answer")) === beforeOwed + 1) counted = true;
       return reads;
     }, { intervals: [100], timeout: 30_000, message: "the dashboard retried until a read succeeded" })
-      .toBeGreaterThanOrEqual(4);
+      .toBeGreaterThan(failedReads);
     expect(counted, "the dismissed row was counted while its dismissal was unknown").toBe(false);
     await expect(unavailable).toHaveCount(0);
     await holdsSteady(
@@ -759,6 +738,9 @@ test.describe("one row dismissed from two windows", () => {
 });
 
 test.describe("two rows dismissed back to back", () => {
+  // One of the two rows is a Pipeline lifecycle row, which needs the hidden ai-conductor
+  // integration to commission.
+  test.skip(!CONDUCTOR_INTEGRATION_ENABLED, "the ai-conductor integration is temporarily hidden");
   test.use({ daemonEnv: { ...BLOCKED_PIPELINE_ENV, MC_E2E_HOLD_FIRST_TURN: "1" } });
 
   test("both stay dismissed when the first dismissal's answer arrives last", async ({
@@ -819,10 +801,10 @@ test.describe("two rows dismissed back to back", () => {
   });
 });
 
-test.describe("a row of agent questions", () => {
+test.describe("a session's agent questions", () => {
   test.use({ daemonEnv: { MC_E2E_HOLD_FIRST_TURN: "1" } });
 
-  test("its one Dismiss hides every question, leaves them unanswered, and keeps them out after a reload", async ({
+  test("each question's Dismiss hides it, leaves it unanswered, and keeps it out after a reload", async ({
     dashboard,
     daemon,
   }) => {
@@ -833,18 +815,26 @@ test.describe("a row of agent questions", () => {
       "Which lexer should I use?",
       "Which printer should I use?",
     ]);
-    // A row of questions counts every question it holds.
+    // A session's questions count one each.
     await expectToAnswer(dashboard, beforeOwed + 3);
 
     const inbox = await openInbox(dashboard);
-    const row = inbox.locator(".inbox-reviews").filter({ hasText: "Check the Linter Config" });
-    await expect(row.locator("section.review")).toHaveCount(3);
-    // The row's own Dismiss, named for the row - not a question card's Dismiss, which answers.
-    await row.getByRole("button", { name: "Dismiss Check the Linter Config from the inbox" }).click();
-
-    await expect(row).toHaveCount(0);
-    await expectToAnswer(dashboard, beforeOwed);
-    // One key per question, all stored by that one click.
+    // Each question is its own row, and the pane draws the selected one alone.
+    const questions = inbox.getByRole("listbox", { name: "Inbox items" })
+      .getByRole("group", { name: "Questions from agents" })
+      .getByRole("option");
+    await expect(questions).toHaveCount(3);
+    const card = inbox.getByRole("region", { name: "Selected item" }).locator(".inbox-reviews").filter({ hasText: "Check the Linter Config" });
+    await expect(card.locator("section.review")).toHaveCount(1);
+    for (let left = 3; left > 0; left--) {
+      // The card's own Dismiss, named for the session - not the question's Dismiss, which answers.
+      // The pane moves on to the next question each time.
+      await card.getByRole("button", { name: "Dismiss Check the Linter Config from the inbox" }).click();
+      await expect(questions).toHaveCount(left - 1);
+      await expectToAnswer(dashboard, beforeOwed + left - 1);
+    }
+    await expect(card).toHaveCount(0);
+    // One key per question, each stored by its own click.
     await expect.poll(async () =>
       ((await (await request(daemon, "/api/attention/dismissals")).json()) as { dismissals: { itemId: string }[] })
         .dismissals.map((entry) => entry.itemId).sort(),
@@ -860,89 +850,5 @@ test.describe("a row of agent questions", () => {
       "a dismissed question came back after the reload",
     );
     expect(await pendingQuestions(daemon)).toBe(3);
-  });
-
-  test("a row of more questions than one request may carry is dismissed whole, in bounded requests, and stays out", async ({
-    dashboard,
-    daemon,
-  }) => {
-    test.setTimeout(240_000);
-    const { beforeOwed, ids } = await askMoreThanOneRequestCarries(dashboard, daemon);
-    const writes = trackDismissalWrites(dashboard);
-    const inbox = await openInbox(dashboard);
-    const row = inbox.locator(".inbox-reviews").filter({ hasText: "Check the Linter Config" });
-    await row.getByRole("button", { name: "Dismiss Check the Linter Config from the inbox" }).click();
-
-    // The one click takes the whole row, and every question it held off the count.
-    await expect(row).toHaveCount(0);
-    await expectToAnswer(dashboard, beforeOwed);
-    await expect(inbox.getByRole("alert")).toHaveCount(0);
-    await shoot(dashboard, "over-limit-row-dismissed", inbox);
-    // Every question stored, across requests each within the bound.
-    await expect.poll(() => storedDismissals(daemon), { timeout: 30_000 })
-      .toEqual(ids.map((id) => `review:${id}`).sort());
-    expect([...writes].sort((a, b) => b - a), "one full request and one for the rest")
-      .toEqual([ATTENTION_DISMISSAL_LIMITS.keysPerRequest, 1]);
-    // Hidden, not answered: the agent is still waiting on every one of them.
-    expect(await pendingQuestions(daemon)).toBe(ids.length);
-
-    await dashboard.keyboard.press("Escape");
-    await dashboard.reload();
-    await expectDashboardReady(dashboard);
-    await holdsSteady(
-      async () => (await pulseCount(dashboard, "to answer")) === beforeOwed,
-      "a dismissed question came back after the reload",
-    );
-    expect(await pendingQuestions(daemon)).toBe(ids.length);
-  });
-
-  test("when one of those requests is refused, only its questions come back, with the reason, and Dismiss finishes the row", async ({
-    dashboard,
-    daemon,
-  }) => {
-    test.setTimeout(240_000);
-    const { beforeOwed, ids } = await askMoreThanOneRequestCarries(dashboard, daemon);
-    const writes = trackDismissalWrites(dashboard);
-    // The daemon takes the full request and refuses the one carrying the rest - which question
-    // that is depends on the row's order, so it is read off the request itself.
-    let refusedKey: string | null = null;
-    await dashboard.route("**/api/attention/dismissals", async (route) => {
-      const req = route.request();
-      const items = req.method() === "POST" ? (req.postDataJSON() as { items: { itemId: string }[] }).items : [];
-      if (items.length !== 1) return route.continue();
-      refusedKey = items[0]!.itemId;
-      await route.fulfill({
-        status: 503,
-        contentType: "application/json",
-        body: JSON.stringify({ error: "attention dismissals are unavailable" }),
-      });
-    });
-
-    const inbox = await openInbox(dashboard);
-    const row = inbox.locator(".inbox-reviews").filter({ hasText: "Check the Linter Config" });
-    const dismiss = row.getByRole("button", { name: "Dismiss Check the Linter Config from the inbox" });
-    await dismiss.click();
-
-    // The row is back holding the one refused question, and says why beneath it.
-    await expect(row.locator("section.review")).toHaveCount(1);
-    expect(refusedKey).not.toBeNull();
-    const refusedIndex = ids.findIndex((id) => `review:${id}` === refusedKey);
-    await expect(row.getByText(`Question ${refusedIndex + 1}?`).first()).toBeVisible();
-    await expect(inbox.getByRole("alert")).toHaveText("Could not dismiss: attention dismissals are unavailable");
-    await expectToAnswer(dashboard, beforeOwed + 1);
-    await shoot(dashboard, "over-limit-row-partly-refused", inbox);
-    // The stored request stays stored: every question but the refused one.
-    const allButRefused = ids.map((id) => `review:${id}`).filter((key) => key !== refusedKey).sort();
-    await expect.poll(() => storedDismissals(daemon), { timeout: 30_000 }).toEqual(allButRefused);
-
-    // Once the daemon accepts, the same Dismiss sends only what is left, and the row is gone.
-    await dashboard.unroute("**/api/attention/dismissals");
-    await dismiss.click();
-    await expect(row).toHaveCount(0);
-    await expect(inbox.getByRole("alert")).toHaveCount(0);
-    await expectToAnswer(dashboard, beforeOwed);
-    await expect.poll(() => storedDismissals(daemon)).toEqual(ids.map((id) => `review:${id}`).sort());
-    expect(writes.at(-1), "the retry carried only the refused question").toBe(1);
-    expect(await pendingQuestions(daemon)).toBe(ids.length);
   });
 });

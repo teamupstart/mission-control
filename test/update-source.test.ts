@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { appSourceCommit } from "../src/main/bundle-version.ts";
@@ -9,9 +8,10 @@ import { packagedSourceCommit } from "../scripts/install-app.mjs";
 import { bundleSourceCommit } from "../scripts/apply-update.mjs";
 import { isCommitSha, sourceCommitProblem } from "../src/shared/update-source.mjs";
 import { validateReceipt } from "../src/shared/install-receipt-schema.mjs";
+import { tempDir } from "./temp-root.mjs";
 
 test("all source identity readers agree on packaged metadata and reject missing or malformed identity", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "mission-source-identity-"));
+  const dir = tempDir("mission-source-identity-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const appRoot = join(dir, "Contents", "Resources", "app");
   mkdirSync(appRoot, { recursive: true });
@@ -31,7 +31,7 @@ test("all source identity readers agree on packaged metadata and reject missing 
 test("the real installer rejects the wrong same-version commit and records the exact installed SHA", {
   skip: process.platform !== "darwin" || process.arch !== "arm64",
 }, (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "mission-alpha-install-"));
+  const dir = tempDir("mission-alpha-install-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bundle = join(dir, "staged.app");
   const appRoot = join(bundle, "Contents", "Resources", "app");
@@ -47,7 +47,7 @@ test("the real installer rejects the wrong same-version commit and records the e
     assert.equal(git.status, 0, git.stderr);
   }
   const install = (ref: string) => spawnSync(process.execPath, ["scripts/install-app.mjs", "--from-staged", bundle,
-    "--ref", ref, "--apps-dir", apps], { encoding: "utf8", env: { ...process.env, GIT_DIR: join(repo, ".git"), MISSION_HOME: state } });
+    "--ref", ref, "--apps-dir", apps], { encoding: "utf8", env: { ...process.env, GIT_DIR: join(repo, ".git"), MISSION_HOME: state, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
   const refused = install("b".repeat(40));
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /requested source commit/);

@@ -1,22 +1,23 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
-import { SessionControlActionSchema, type SessionControlAction } from "../src/shared/protocol.ts";
+import { CONVERSATION_TEXT_MAX_LENGTH, SessionControlActionSchema, type SessionControlAction } from "../src/shared/protocol.ts";
 import type { SessionQueue } from "../src/shared/types.ts";
 import type { SessionRequestAnswer } from "../src/server/harness/types.ts";
 import { unexpectedActiveSdkDelivery } from "./helpers/pending-turn-sender.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-session-control-"));
+const home = tempDir("mission-session-control-");
 process.env.MISSION_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+const { TaskKillReceipts } = await import("../src/server/task-kill-receipts.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
@@ -66,7 +67,11 @@ const cleanups: Array<() => void> = [];
 after(() => { for (const cleanup of cleanups) cleanup(); rmSync(home, { recursive: true, force: true }); });
 let serial = 0;
 
-function fixture(authorizeOverride?: import("../src/server/session-control-authorization.ts").AuthorizeSessionControl, idleSettleMs = 60_000) {
+function fixture(
+  authorizeOverride?: import("../src/server/session-control-authorization.ts").AuthorizeSessionControl,
+  idleSettleMs = 60_000,
+  tasks = {} as import("../src/server/tasks.ts").TaskManager,
+) {
   const registry = new Registry();
   cleanups.push(maintainScoutSessionCredentials(registry));
   const make = () => registry.registerSdkSession({ id: `sdk:control-${++serial}`, name: `Session ${serial}`, agent: "claude", cwd: home, agentSessionId: `native-${serial}` });
@@ -80,6 +85,10 @@ function fixture(authorizeOverride?: import("../src/server/session-control-autho
   const models: Array<{ id: string; model: string }> = [];
   const efforts: Array<{ id: string; effort: string }> = [];
   const answers: Array<{ id: string; requestId: string; answer: SessionRequestAnswer }> = [];
+  const stops: string[] = [];
+  /** Completions and stops in the order they happened, for ordering assertions across both. */
+  const events: string[] = [];
+  let stopAccepted = true;
   const sdk = {
     ...unexpectedActiveSdkDelivery,
     send: async (id: string, input: { text: string }, guard?: () => string | null) => {
@@ -88,6 +97,7 @@ function fixture(authorizeOverride?: import("../src/server/session-control-autho
     },
     sendWhenIdle: async () => "started" as const,
     interrupt: async (id: string) => { interrupts.push(id); return "interrupted"; },
+    requestStop: (id: string) => { stops.push(id); events.push(`stop:${id}`); return stopAccepted; },
     setPermissionMode: async (_id: string, mode: string) => { modes.push(mode); },
     setModel: async (id: string, model: string) => { models.push({ id, model }); },
     setEffort: async (id: string, effort: string) => { efforts.push({ id, effort }); },
@@ -106,7 +116,7 @@ function fixture(authorizeOverride?: import("../src/server/session-control-autho
     const click = clicks.get(input.requestId); clicks.delete(input.requestId);
     return click?.sessionId === input.sessionId && click?.enabled === input.enabled;
   });
-  const app = buildApp({ registry, reviews, queues, tasks: {} as import("../src/server/tasks.ts").TaskManager, sdkSessions: sdk, pendingTurns: pending, authorizeSessionControl });
+  const app = buildApp({ registry, reviews, queues, tasks, sdkSessions: sdk, pendingTurns: pending, authorizeSessionControl });
   const headers = { host: "localhost", "content-type": "application/json" };
   const agentHeaders = { ...headers, "x-harness-token": ensureToken(), "x-mission-scout-credential": credential };
   const request = (path: string, body: unknown, auth: Record<string, string> = agentHeaders, method = "POST") => app.request(path, { method, headers: auth, body: JSON.stringify(body) });
@@ -115,8 +125,21 @@ function fixture(authorizeOverride?: import("../src/server/session-control-autho
     return request(`/api/sessions/${caller.id}/session-control`, { enabled, requestId }, headers, "PUT");
   };
   const act = (command: SessionControlAction, sessionId = target.id) => request("/mcp/session-control/act", { sessionId, command });
-  return { registry, caller, target, other, credential, messages, interrupts, modes, models, efforts, answers, sdk, reviews, pending, request, grant, act, headers, agentHeaders, clicks };
+  const refuseStops = () => { stopAccepted = false; };
+  return { registry, caller, target, other, credential, messages, interrupts, modes, models, efforts, answers, stops, events, refuseStops, sdk, reviews, pending, request, grant, act, headers, agentHeaders, clicks };
 }
+
+test("read-only grant permits session inspection but refuses mutations and can be revoked", async () => {
+  const f = fixture();
+  f.registry.setSessionControlEnabled(f.caller.id, true, "read");
+  assert.equal((await f.request("/mcp/session-control/read", { sessionId: f.target.id })).status, 200);
+  assert.equal((await f.act({ action: "message", text: "must not send" })).status, 403);
+  assert.deepEqual(f.messages, []);
+  await f.grant(false);
+  const denied = await f.request("/mcp/session-control/read", {});
+  assert.equal(denied.status, 403);
+  assert.match((await denied.json()).error, /grant read-only access/);
+});
 
 test("a headerless local caller cannot enable its own session-control grant", async () => {
   const f = fixture();
@@ -502,6 +525,49 @@ test("optional transcript reads return the target's opening turns and bounded re
   assert.deepEqual(transcript.messages.map((m: { text: string }) => m.text), expected.map(textFor));
   assert.equal(transcript.truncated, true);
   assert.equal(transcript.headCount, 12);
+});
+
+test("read-only history pages recover turns displaced during an outage and identify unavailable session listings and ended sessions", async () => {
+  const f = fixture();
+  f.registry.setSessionControlEnabled(f.caller.id, true, "read");
+  const t = realTranscript(f);
+  const text = "x".repeat(1024);
+  for (let i = 0; i < 1200; i++) t.append(`outage-${i}`, text, 1000 * (i + 1));
+  const read = (args: object) => f.request("/mcp/session-control/read", args);
+  const list = await (await read({ history: "latest" })).json();
+  assert.equal(list.history.reason, "historical_session_list_unavailable");
+  assert.ok(list.sessions.some((session: { id: string }) => session.id === f.target.id));
+
+  const ids: string[] = [];
+  let history: unknown = "latest";
+  let pages = 0;
+  do {
+    const response = await read({ sessionId: f.target.id, history });
+    assert.equal(response.status, 200);
+    const page = (await response.json()).history;
+    assert.equal(page.status, "page");
+    assert.ok(page.messages.length <= 20);
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) < 26 * 1024);
+    ids.unshift(...page.messages.map((m: { id: string }) => m.id));
+    history = page.next;
+    pages++;
+    assert.ok(pages <= 1200, "every page advances");
+  } while (history !== null);
+  assert.ok(pages >= 60);
+  assert.deepEqual(ids, Array.from({ length: 1200 }, (_, i) => `outage-${i}`));
+
+  t.append("oversized", "x".repeat(65_536), 1_300_000);
+  const current = await (await read({ sessionId: f.target.id, history: "latest" })).json();
+  assert.equal(current.history.messages[0].truncated, true);
+  assert.ok(current.history.next);
+  const stale = await read({ sessionId: f.target.id, history: { ...current.history.next, conversationId: "previous-conversation" } });
+  assert.deepEqual((await stale.json()).history, { status: "unavailable", reason: "transcript_replaced" });
+  f.registry.applyDriverEvent(f.target.id, { kind: "exited", reason: "finished", resumable: false });
+  const ended = await read({ sessionId: f.target.id, history: current.history.next });
+  assert.equal(ended.status, 404);
+  assert.deepEqual(await ended.json(), { history: { status: "unavailable", reason: "no_live_session" } });
+  await f.grant(false);
+  assert.equal((await read({ sessionId: f.other.id, history: "latest" })).status, 403);
 });
 
 test("review answers preserve delegation, ownership, structured choices and continuation delivery", async () => {
@@ -1036,4 +1102,402 @@ test("residents list blocked sessions, flag a reply without clearing, and clear 
   const actions = kinds.filter((e) => e.kind === "session_control_action").map((e) => JSON.parse(e.payload).action);
   // The refused stale clear is logged too, like every delegated action.
   assert.deepEqual(actions.slice(-3), ["flag_blocker_reply", "clear_blocker", "clear_blocker"]);
+});
+
+test("residents list sessions awaiting a background process, overdue ones included, and clear one through the dashboard route", async (t) => {
+  const f = fixture(); await f.grant(true);
+  const now = Date.now();
+  const wait = (what: string, expectedBy: number) => ({
+    what, wakeSource: "command" as const, expectedBy, referenceUrl: null, details: "Long **notes**",
+  });
+  assert.equal(f.registry.reportAwaiting(f.target.id, wait("CI checks on PR #7", now + 20 * 60_000), now).ok, true);
+  // Declared twenty minutes ago with a ten-minute deadline: overdue now.
+  const past = now - 20 * 60_000;
+  assert.equal(f.registry.reportAwaiting(f.other.id, wait("Staging deploy", past + 10 * 60_000), past).ok, true);
+
+  // The list form carries a compact summary on every row, and `awaiting: true` narrows to the
+  // sessions with a declared wait, the overdue one included.
+  const filtered = await (await f.request("/mcp/session-control/read", { awaiting: true })).json() as {
+    sessions: Array<{ id: string; awaiting: { what: string; overdue: boolean } & Record<string, unknown> }>;
+  };
+  assert.deepEqual(filtered.sessions.map((s) => s.id).sort(), [f.target.id, f.other.id].sort());
+  const target = filtered.sessions.find((s) => s.id === f.target.id)!.awaiting;
+  assert.deepEqual(Object.keys(target).sort(), ["expectedBy", "id", "overdue", "referenceUrl", "startedAt", "wakeSource", "what"]);
+  assert.equal(target.what, "CI checks on PR #7");
+  assert.equal(target.overdue, false);
+  const other = filtered.sessions.find((s) => s.id === f.other.id)!.awaiting;
+  assert.equal(other.what, "Staging deploy");
+  assert.equal(other.overdue, true);
+
+  // clear_awaiting maps onto the dashboard route: a stale id is refused, the current one clears
+  // the target's wait, sends the session nothing and leaves the other session's wait alone.
+  const shown = f.registry.getSession(f.target.id)!.awaiting!.id;
+  // Watched directly: `f.messages` records `send` only, and a clear must use neither path.
+  const sends = t.mock.method(f.sdk, "send");
+  const idleSends = t.mock.method(f.sdk, "sendWhenIdle");
+  assert.equal((await f.act({ action: "clear_awaiting", awaitingId: "a-wait-that-was-replaced" })).status, 409);
+  assert.ok(f.registry.getSession(f.target.id)!.awaiting, "a stale resident clear removed the wait");
+  const cleared = await f.act({ action: "clear_awaiting", awaitingId: shown, resolution: "CI was cancelled" });
+  assert.equal(cleared.status, 200);
+  assert.deepEqual(await cleared.json(), { ok: true, cleared: true });
+  assert.equal(f.registry.getSession(f.target.id)!.awaiting, null);
+  assert.ok(f.registry.getSession(f.other.id)!.awaiting, "clearing one session's wait touched another's");
+  assert.equal(f.messages.length, 0, "a clear sends nothing to the session");
+  assert.equal(sends.mock.callCount(), 0, "a clear called send");
+  assert.equal(idleSends.mock.callCount(), 0, "a clear called sendWhenIdle");
+  const after = await (await f.request("/mcp/session-control/read", { awaiting: true })).json() as { sessions: Array<{ id: string }> };
+  assert.deepEqual(after.sessions.map((s) => s.id), [f.other.id]);
+
+  const { openDb } = await import("../src/server/db.ts");
+  const events = openDb().prepare(`SELECT kind, payload FROM session_events WHERE session_id = ? ORDER BY id`).all(f.target.id) as Array<{ kind: string; payload: string }>;
+  const clearedEvent = events.filter((e) => e.kind === "session_awaiting_cleared").at(-1)!;
+  assert.equal(JSON.parse(clearedEvent.payload).actor, `session:${f.caller.id}`);
+  assert.equal(JSON.parse(clearedEvent.payload).resolution, "CI was cancelled");
+});
+
+test("a granted controller cannot choose Remind me later for the operator", async () => {
+  const f = fixture(); await f.grant(true);
+  const question = "Which linter should this repo use?";
+  const review = f.reviews.create(f.target.id, "input", question, question, null, { snoozable: true });
+
+  // Session control has no snooze command: the controller's only reach is refused outright.
+  const refused = await f.act({ action: "snooze_review", reviewId: review.id, delay: "1h" } as unknown as SessionControlAction);
+  assert.equal(refused.status, 400);
+  // Nor can a delegated resolution be bent into one: its action is the resolve route's, which
+  // answers, approves, rejects or dismisses and never parks.
+  const bent = await f.act({
+    action: "resolve_review", reviewId: review.id, resolution: { action: "snooze", response: null, selections: null, by: "human" },
+  } as unknown as SessionControlAction);
+  assert.equal(bent.status, 400);
+  assert.equal(f.registry.getReview(review.id)?.status, "pending", "the question stays open for the operator");
+
+  // The operator's own route still parks it.
+  const parked = await f.request(`/api/reviews/${review.id}/snooze`, { delay: "1h" }, f.headers);
+  assert.equal(parked.status, 200);
+  assert.equal(f.registry.getReview(review.id)?.status, "snoozed");
+});
+
+/** A task service that records each completion the delegated Complete makes, as the route passes it. */
+function completionTasks(refuse?: (call: CompletionCall) => Error | null) {
+  const calls: CompletionCall[] = [];
+  const tasks = {
+    taskKills: new TaskKillReceipts(() => assert.fail("the completion fixture has no quarantined lease")),
+    async complete(id: string, outcome: string, outcomeUrl?: string, satisfyDependents = false, requireStopped = false, confirmIncompleteScout = false) {
+      const call = { id, outcome, outcomeUrl, satisfyDependents, requireStopped, confirmIncompleteScout };
+      calls.push(call);
+      eventsFor.get(tasks)?.push(`complete:${id}`);
+      const refusal = refuse?.(call);
+      if (refusal) throw refusal;
+      const current = registryFor.get(tasks)!.getTask(id)!;
+      return { ...current, status: "done", outcome };
+    },
+  } as unknown as import("../src/server/tasks.ts").TaskManager;
+  const registryFor = new Map<unknown, import("../src/server/registry.ts").Registry>();
+  const eventsFor = new Map<unknown, string[]>();
+  return {
+    tasks, calls,
+    bind: (registry: import("../src/server/registry.ts").Registry, events: string[]) => {
+      registryFor.set(tasks, registry);
+      eventsFor.set(tasks, events);
+    },
+  };
+}
+interface CompletionCall {
+  id: string; outcome: string; outcomeUrl?: string; satisfyDependents: boolean; requireStopped: boolean; confirmIncompleteScout: boolean;
+}
+
+function completionFixture(refuse?: (call: CompletionCall) => Error | null) {
+  const service = completionTasks(refuse);
+  const f = fixture(undefined, undefined, service.tasks);
+  service.bind(f.registry, f.events);
+  return { ...f, calls: service.calls };
+}
+
+test("completing another session requires the controller grant and touches nothing without it", async () => {
+  const f = completionFixture();
+  f.registry.upsertTask(mkTask({ id: `complete-ungranted-${serial}`, sessionId: f.target.id, status: "running", repoRoot: home }));
+  const refused = await f.act({ action: "complete", outcome: "done" });
+  assert.equal(refused.status, 403);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.stops, []);
+
+  await f.grant(true);
+  await f.grant(false);
+  assert.equal((await f.act({ action: "complete" })).status, 403);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.stops, []);
+});
+
+test("a controller completes another session the way the Complete dialog does: task first, then the stop", async () => {
+  const f = completionFixture(); await f.grant(true);
+  const taskId = `complete-dialog-${serial}`;
+  f.registry.upsertTask(mkTask({ id: taskId, sessionId: f.target.id, status: "running", repoRoot: home }));
+  const response = await f.act({ action: "complete" });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, taskId, taskStatus: "done", session: "closing" });
+  // The dialog's own fallback outcome, and neither confirmation implied.
+  assert.deepEqual(f.calls, [{ id: taskId, outcome: "completed", outcomeUrl: undefined, satisfyDependents: false, requireStopped: false, confirmIncompleteScout: false }]);
+  assert.deepEqual(f.stops, [f.target.id]);
+  assert.deepEqual(f.interrupts, []);
+});
+
+test("delegated completion records the task before it asks the session to stop", async () => {
+  const f = completionFixture(); await f.grant(true);
+  const taskId = `complete-order-${serial}`;
+  f.registry.upsertTask(mkTask({ id: taskId, sessionId: f.target.id, status: "running", repoRoot: home }));
+  assert.equal((await f.act({ action: "complete", outcome: "done" })).status, 200);
+  // One shared record of both side effects: the Complete dialog's order, never the reverse.
+  assert.deepEqual(f.events, [`complete:${taskId}`, `stop:${f.target.id}`]);
+});
+
+test("a target that leaves while its task completes is reported closed and is not asked to stop", async (t) => {
+  // Runs inside the task completion, after it was recorded and before the route decides on a stop.
+  let leaveDuringCompletion = () => {};
+  const f = completionFixture(() => { leaveDuringCompletion(); return null; });
+  await f.grant(true);
+  const taskId = `complete-left-${serial}`;
+  f.registry.upsertTask(mkTask({ id: taskId, sessionId: f.target.id, status: "running", repoRoot: home }));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  leaveDuringCompletion = () => {
+    // The ordinary way an SDK session goes: exited, then evicted once its linger elapses.
+    f.registry.applyDriverEvent(f.target.id, { kind: "exited", reason: "finished", resumable: false });
+    t.mock.timers.tick(60_000);
+    assert.equal(f.registry.getSession(f.target.id), undefined, "the target was evicted during completion");
+  };
+  const response = await f.act({ action: "complete", outcome: "done" });
+  t.mock.timers.reset();
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, taskId, taskStatus: "done", session: "closed" });
+  assert.deepEqual(f.calls.map((call) => call.id), [taskId]);
+  assert.deepEqual(f.stops, []);
+  assert.deepEqual(f.events, [`complete:${taskId}`]);
+});
+
+test("delegated completion forwards the outcome and explicit confirmations, and sends no second stop when completion closes the session", async () => {
+  const f = completionFixture(); await f.grant(true);
+  const taskId = `complete-worktree-${serial}`;
+  // A task with its own worktree: completion itself requests the session's closure.
+  f.registry.upsertTask(mkTask({ id: taskId, sessionId: f.target.id, status: "running", repoRoot: home, worktreePath: home }));
+  const response = await f.act({ action: "complete", outcome: "  Fix merged in #42  ", satisfyDependents: true });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, taskId, taskStatus: "done", session: "closing" });
+  assert.deepEqual(f.calls, [{ id: taskId, outcome: "Fix merged in #42", outcomeUrl: undefined, satisfyDependents: true, requireStopped: false, confirmIncompleteScout: false }]);
+  assert.deepEqual(f.stops, []);
+});
+
+test("an unarchived scout is refused with its problems until the controller confirms, and nothing is stopped meanwhile", async () => {
+  const { ScoutArchiveNotReadyError } = await import("../src/server/tasks.ts");
+  const f = completionFixture((call) => call.confirmIncompleteScout ? null : new ScoutArchiveNotReadyError(["report.html was never submitted"]));
+  await f.grant(true);
+  const taskId = `complete-scout-${serial}`;
+  f.registry.upsertTask(mkTask({ id: taskId, kind: "scout", sessionId: f.target.id, status: "running", repoRoot: home }));
+  const refused = await f.act({ action: "complete", outcome: "answered" });
+  assert.equal(refused.status, 409);
+  assert.deepEqual(await refused.json(), {
+    error: "report.html was never submitted", problems: ["report.html was never submitted"], confirmIncompleteScout: true,
+  });
+  assert.deepEqual(f.stops, []);
+  const confirmed = await f.act({ action: "complete", outcome: "answered", confirmIncompleteScout: true });
+  assert.equal(confirmed.status, 200);
+  assert.equal(f.calls.at(-1)?.confirmIncompleteScout, true);
+  assert.deepEqual(f.stops, [f.target.id]);
+});
+
+test("delegated completion refuses a target without a task, the controller itself, and reports a stop that failed after the task was recorded", async () => {
+  const f = completionFixture(); await f.grant(true);
+  const none = await f.act({ action: "complete" });
+  assert.equal(none.status, 409);
+  assert.deepEqual(await none.json(), { error: "Target session has no task to complete" });
+  assert.equal((await f.act({ action: "complete" }, f.caller.id)).status, 404);
+  assert.deepEqual(f.calls, []);
+
+  const taskId = `complete-stop-refused-${serial}`;
+  f.registry.upsertTask(mkTask({ id: taskId, sessionId: f.target.id, status: "running", repoRoot: home }));
+  f.refuseStops();
+  const failed = await f.act({ action: "complete", outcome: "done" });
+  assert.equal(failed.status, 500);
+  assert.deepEqual(await failed.json(), {
+    ok: false, taskId, taskStatus: "done",
+    error: "task marked done, but the session could not be closed: this session has no live embedded driver",
+  });
+  assert.equal(f.calls.length, 1);
+});
+
+test("the complete action schema bounds and trims its outcome and rejects unknown fields", () => {
+  const parse = (command: unknown) => SessionControlActionSchema.safeParse(command);
+  assert.deepEqual(parse({ action: "complete", outcome: "  shipped  " }).data, { action: "complete", outcome: "shipped" });
+  assert.equal(parse({ action: "complete", taskId: "someone-else" }).success, false);
+  assert.equal(parse({ action: "complete", requireStopped: true }).success, false);
+  // Both sides of the limit, so lowering it by accident fails here as surely as raising it.
+  const atLimit = parse({ action: "complete", outcome: "x".repeat(CONVERSATION_TEXT_MAX_LENGTH) });
+  assert.equal(atLimit.success, true);
+  assert.equal(atLimit.data?.action === "complete" && atLimit.data.outcome?.length, CONVERSATION_TEXT_MAX_LENGTH);
+  assert.equal(parse({ action: "complete", outcome: "x".repeat(CONVERSATION_TEXT_MAX_LENGTH + 1) }).success, false);
+});
+
+test("authenticated spoken replies reject premature, unrelated and non-work starts, wait for the matching native record at EOF before playback and bind finals to the signed recipient", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { openDb } = await import("../src/server/db.ts");
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  for (const flag of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: false }));
+  }
+  const before = getVoiceConfig().spokenReplies;
+  t.after(() => setVoiceConfig({ spokenReplies: before }));
+  setVoiceConfig({ spokenReplies: { workStarted: true } });
+  t.mock.method(voiceStateStore, "speakerUnavailable", () => null);
+  const { VoiceSpeechManager } = await import("../src/server/voice/speech.ts");
+  const { announcementClaims } = await import("../src/server/voice/announcement-claims.ts");
+  const { fixtureVoiceSupervisor } = await import("./helpers/voice-supervisor.ts");
+  const { instance } = fixtureVoiceSupervisor("dev");
+  const speech = new VoiceSpeechManager({ directory: join(home, "binding-listener"), now: Date.now, changed() {},
+    claims: announcementClaims, target: (_purpose, voice) => voice ? { instance, voice } : null,
+    synthesizer: { warm() {}, stop() {}, async synthesize() { return { wav: new Uint8Array([1]), durationMs: 30 }; } } });
+  speech.announced.add(instance);
+  t.after(() => speech.dispose());
+  t.mock.getter(voiceStateStore, "speech", () => speech);
+  const open = t.mock.method(speech, "open");
+  const f = fixture(undefined, 0);
+  const path = join(home, "binding-at-eof.jsonl");
+  writeFileSync(path, "");
+  f.registry.applyDriverEvent(f.caller.id, { kind: "bound", agentSessionId: f.caller.agentSessionId!, transcriptPath: path, modelId: null, pid: null });
+  const credentialPath = sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(f.caller.id)}`);
+  f.agentHeaders["x-mission-scout-credential"] = readFileSync(credentialPath, "utf8").trim();
+  f.registry.applyDriverEvent(f.caller.id, { kind: "state", state: "idle", activity: null });
+  let received: string | undefined;
+  let confirm!: () => void;
+  const acceptance = new Promise<void>(resolve => { confirm = resolve; });
+  f.sdk.sendWhenIdle = async (_session, turn, guard) => {
+    assert.equal(guard?.() ?? null, null);
+    received = turn.text;
+    await acceptance;
+    return "started";
+  };
+  const queued = await f.request(`/api/sessions/${f.caller.id}/send`, { text: "Fix CI", origin: "human", submit: true }, f.headers);
+  assert.equal(queued.status, 200);
+  const { pendingTurn } = await queued.json();
+  const input = { requestId: pendingTurn.id, kind: "work", final: true };
+  const post = (headers: Record<string, string>) => f.request("/mcp/spoken-reply", input, headers);
+  for (let i = 0; i < 100 && !received; i++) await delay(5);
+  assert.ok(received?.includes(pendingTurn.id));
+  assert.equal((await post({ ...f.agentHeaders, "x-mission-scout-credential": "" })).status, 403);
+  const foreign = readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(f.other.id)}`), "utf8").trim();
+  assert.equal((await post({ ...f.agentHeaders, "x-mission-scout-credential": foreign })).status, 409);
+  assert.equal((await post(f.agentHeaders)).status, 425, "only the matching in-flight caller may retry");
+  const start = (requestId: string, kind: "work" | "information") =>
+    f.request("/mcp/spoken-reply", { requestId, kind, final: false }, f.agentHeaders);
+  assert.equal((await start(pendingTurn.id, "work")).status, 425);
+  assert.equal((await start(pendingTurn.id, "information")).status, 409);
+  assert.equal((await start(randomUUID(), "work")).status, 409);
+  assert.equal(open.mock.callCount(), 0);
+  confirm();
+  await delay(0);
+  const delivery = () => openDb().prepare("SELECT work_started_at, request_record_id FROM operator_request_deliveries WHERE request_id = ?")
+    .get(pendingTurn.id);
+  assert.equal(delivery()?.work_started_at, null, "delivery confirmed without a start");
+  assert.equal((await start(pendingTurn.id, "information")).status, 409);
+  assert.equal(delivery()?.work_started_at, null);
+  assert.equal(open.mock.callCount(), 0);
+  const key = `start:session:${f.caller.id}:${pendingTurn.id}`;
+  const appendUser = (uuid: string, content: string) => appendFileSync(path,
+    JSON.stringify({ type: "user", uuid, parentUuid: null, message: { role: "user", content } }) + "\n");
+  // Check both an unchanged EOF and one reached after an unrelated input.
+  for (const unrelated of [false, true]) {
+    if (unrelated) appendUser(randomUUID(), "Fix CI");
+    assert.equal((await start(pendingTurn.id, "work")).status, 425);
+    assert.equal(delivery()?.request_record_id, null);
+    assert.equal(delivery()?.work_started_at, null);
+    assert.equal(open.mock.callCount(), 0);
+    assert.equal(announcementClaims.handedOff(key), false);
+    assert.equal(speech.speak(instance), null);
+  }
+  const nativeUser = randomUUID();
+  appendUser(nativeUser, received!);
+  assert.equal((await start(pendingTurn.id, "work")).status, 200);
+  assert.equal(delivery()?.request_record_id, nativeUser);
+  assert.equal(announcementClaims.handedOff(key), true);
+  const directive = speech.speak(instance);
+  assert.ok(directive && "kind" in directive && directive.kind === "audio");
+  assert.deepEqual(speech.audio(directive.id, instance), new Uint8Array([1]));
+  assert.equal(speech.event(directive.id, instance, "ended"), "accepted");
+  assert.equal((await start(pendingTurn.id, "work")).status, 200);
+  assert.ok(delivery()?.work_started_at);
+  assert.equal(open.mock.callCount(), 1);
+  // Another input breaks the native parent chain, so the final needs a signed receipt.
+  appendUser(randomUUID(), "One more question.");
+  const staged = await post(f.agentHeaders);
+  assert.equal(staged.status, 200);
+  const receipt = (await staged.json()).receipt;
+  assert.ok(receipt);
+  assert.equal((await (await post(f.agentHeaders)).json()).receipt, receipt);
+  f.registry.applyDriverEvent(f.caller.id, { kind: "bound", agentSessionId: f.caller.agentSessionId!, transcriptPath: null, modelId: null, pid: 12001 });
+  assert.equal((await post(f.agentHeaders)).status, 403, "the previous process credential cannot retry a proposal");
+  const renewed = readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(f.caller.id)}`), "utf8").trim();
+  const resumed = await post({ ...f.agentHeaders, "x-mission-scout-credential": renewed });
+  assert.equal(resumed.status, 200);
+  assert.equal((await resumed.json()).receipt, receipt, "fresh authentication keeps the same conversation receipt");
+});
+
+test("a late first authenticated work start checks the bound transcript before any listener handoff", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
+  const { anchorOperatorRequest, openDb, retireDeliveredPendingTurnKey } = await import("../src/server/db.ts");
+  const { injectionFingerprint } = await import("../src/server/injections.ts");
+  const { withRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+  for (const flag of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: false }));
+  }
+  const before = getVoiceConfig().spokenReplies;
+  t.after(() => setVoiceConfig({ spokenReplies: before }));
+  setVoiceConfig({ spokenReplies: { workStarted: true } });
+  t.mock.method(voiceStateStore, "speakerUnavailable", () => null);
+  const open = t.mock.method(voiceStateStore.speech, "open");
+  const f = fixture();
+  const path = join(home, "late-work-start.jsonl");
+  writeFileSync(path, "");
+  f.registry.applyDriverEvent(f.caller.id, { kind: "bound", agentSessionId: f.caller.agentSessionId!, transcriptPath: path, modelId: null, pid: null });
+  const caller = f.registry.getSession(f.caller.id)!;
+  const auth = { ...f.agentHeaders, "x-mission-scout-credential": readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(caller.id)}`), "utf8").trim() };
+  for (const progressRecords of [0, 80]) {
+    const requestId = randomUUID();
+    const prompt = withRequestLine("Fix CI", requestId, null);
+    createPendingTurn({ noteKey: caller.id, id: requestId, text: "Fix CI", now: 1, operatorTarget: { sessionId: caller.id } });
+    const turn = claimNextPendingTurn(caller.id, 2)!;
+    const transcript = sessionMessages(caller)!;
+    const snapshot = transcript.read.snapshot!(path)!;
+    anchorOperatorRequest(requestId, turn.revision, snapshot.fileId!, snapshot.size, injectionFingerprint(prompt));
+    retireDeliveredPendingTurnKey(requestId, turn.revision, 3, null, caller.id, f.registry.operatorReplyIdentity(caller.id)!);
+    const userId = randomUUID();
+    const append = (record: object) => appendFileSync(path, JSON.stringify(record) + "\n");
+    append({ type: "user", uuid: userId, parentUuid: null, message: { role: "user", content: prompt } });
+    const delivery = () => openDb().prepare("SELECT request_record_id, work_started_at, work_turn_ended_at FROM operator_request_deliveries WHERE request_id = ?").get(requestId)!;
+    scanWrittenReplies(f.registry, () => assert.fail("no final was staged"));
+    assert.equal(delivery().request_record_id, userId);
+    // The longer transcript needs a second bounded read to reach its terminal record.
+    let parentUuid = userId;
+    for (let i = 0; i < progressRecords; i++) {
+      const uuid = randomUUID();
+      append({ type: "assistant", uuid, parentUuid, message: { role: "assistant", content: "x".repeat(8192) } });
+      parentUuid = uuid;
+    }
+    append({ type: "assistant", uuid: randomUUID(), parentUuid, message: { role: "assistant", stop_reason: "end_turn", content: "CI passed." } });
+    assert.equal(delivery().work_turn_ended_at, null);
+    const start = () => f.request("/mcp/spoken-reply", { requestId, kind: "work", final: false }, auth);
+    if (progressRecords) {
+      assert.equal((await start()).status, 425);
+      assert.equal(delivery().work_started_at, null);
+      assert.equal(open.mock.callCount(), 0);
+    }
+    assert.equal((await start()).status, 409);
+    assert.ok(delivery().work_turn_ended_at);
+    assert.equal(delivery().work_started_at, null);
+    assert.equal((await start()).status, 409);
+    assert.equal(open.mock.callCount(), 0);
+    assert.equal(voiceStateStore.speech.speak("fixture-listener"), null);
+  }
 });

@@ -31,7 +31,7 @@ import type {
   WorkflowRunStatus,
   WorkflowVersion,
 } from "../src/shared/workflow.ts";
-import { WORKFLOW_RUN_STATUSES } from "../src/shared/workflow.ts";
+import { WORKFLOW_LIMITS, WORKFLOW_RUN_STATUSES } from "../src/shared/workflow.ts";
 import {
   manualWorkflowTriggerKey,
   manualWorkflowTriggerRequestId,
@@ -716,14 +716,17 @@ test("a run already at the repair ceiling is not offered a grant it cannot take"
   const move = runNextMove(detailFor({
     status: "blocked",
     phase: "round_limit",
-    round: 21,
-    maxRepairRounds: 20,
+    round: WORKFLOW_LIMITS.repairRoundsMax + 1,
+    maxRepairRounds: WORKFLOW_LIMITS.repairRoundsMax,
   }));
   assert.notEqual(move?.kind, "grant-rounds", "a button that can only answer 409");
 });
 
 test("a clean spent gate at the repair ceiling explains current truth instead of historical findings", () => {
-  const detail = spentInspectorDetail({ round: 21, maxRepairRounds: 20 });
+  const detail = spentInspectorDetail({
+    round: WORKFLOW_LIMITS.repairRoundsMax + 1,
+    maxRepairRounds: WORKFLOW_LIMITS.repairRoundsMax,
+  });
   assert.equal(runNextMove(detail), null);
   const reason = runNoMoveReason(detail);
   assert.match(reason?.cause ?? "", /Current Inspector reviewed the exact open pull-request head/);
@@ -1105,7 +1108,49 @@ test("posture: gate waits follow who actually moves them", () => {
   assert.equal(runPosture(detailFor({ status: "waiting_for_pr" }))?.tone, "yours");
 });
 
-test("posture: blocked is yours, and a terminal run has no posture at all", () => {
+test("posture: unresolved check cleanup waits for automatic reclamation", () => {
+  const posture = runPosture(detailFor({
+    status: "blocked",
+    phase: "check_cleanup_unresolved",
+    gateState: { nodeId: "check", attempts: 1, error: "git ls-remote was stopped" },
+  }));
+  assert.equal(posture?.tone, "auto");
+  assert.match(posture?.sentence ?? "", /retries worktree cleanup automatically/);
+});
+
+test("posture: a cleanup that needs a person says so, and says what to do", () => {
+  const posture = runPosture(detailFor({
+    status: "blocked",
+    phase: "check_cleanup_unresolved",
+    gateState: {
+      nodeId: "check",
+      attempts: 1,
+      error: "the worktree could not be handed back",
+      attention: "Move it out of /tmp/check-1; the next reclamation pass then settles the lease.",
+    },
+  }));
+  assert.equal(posture?.tone, "yours");
+  assert.match(posture?.sentence ?? "", /^Worktree cleanup needs you\. /);
+  assert.ok(posture?.sentence.endsWith(" Move it out of /tmp/check-1; the next reclamation pass then settles the lease."));
+  assert.doesNotMatch(posture?.sentence ?? "", /retries worktree cleanup automatically/);
+});
+
+test("posture: a cleanup request that ends in a command keeps that command as its own last line", () => {
+  const command = "git -C '/repo' worktree unlock '/tmp/check-1'";
+  const posture = runPosture(detailFor({
+    status: "blocked",
+    phase: "check_cleanup_unresolved",
+    gateState: {
+      nodeId: "check",
+      attempts: 1,
+      error: "the worktree could not be handed back",
+      attention: `Its Git worktree registration is locked. Unlock it with this command:\n${command}`,
+    },
+  }));
+  assert.equal(posture?.sentence.split("\n").at(-1), command);
+});
+
+test("posture: an operator block is yours, and a terminal run has no posture at all", () => {
   assert.equal(runPosture(detailFor({ status: "blocked" }))?.tone, "yours");
   for (const status of WORKFLOW_RUN_STATUSES) {
     const posture = runPosture(detailFor({ status }));

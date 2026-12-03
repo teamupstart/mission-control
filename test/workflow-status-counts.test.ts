@@ -19,11 +19,10 @@
  */
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-workflow-status-counts-"));
+const home = tempDir("mission-workflow-status-counts-");
 process.env.MISSION_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -131,6 +130,7 @@ test("delivered deliveries still count after retention has compacted their paylo
   assert.equal(store.workflowStatusCounts().deliveredDeliveries, 1);
 
   const result = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 1_000,
     // Far enough in the past that nothing is deletable: this is the COMPACTION stage's
     // effect being measured, not a row quietly disappearing.
@@ -161,6 +161,7 @@ test("delivered deliveries leave the count when retention deletes their run fami
   assert.equal(store.workflowStatusCounts().deliveredDeliveries, 1);
 
   const result = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 0,
     completedRunsBefore: 150,
     maxCompletedRuns: 1,

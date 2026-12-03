@@ -1,3 +1,4 @@
+import { OPERATOR_INPUT_TOOLS } from "./ask-channel-prompt.ts";
 import { resolveOwnedRuntime } from "../shared/owned-runtime.mjs";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -10,8 +11,9 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Task, TaskKind } from "@shared/types.ts";
+import { taskGrillsFirst } from "@shared/task.ts";
 import {
   PRODUCT_ISSUE_CLIENT_ENV,
   type ProductIssueClient,
@@ -59,6 +61,9 @@ export const MISSION_MCP_SERVER_NAME = "mission-control";
  * reads the server's own `registerTool` calls and fails if the two drift.
  */
 export const MISSION_MCP_TOOLS = [
+  "create_schedule",
+  "preview_schedule",
+  "list_schedules",
   "list_workflow_runs",
   "get_workflow_run",
   "read_workflow_command_output",
@@ -66,6 +71,7 @@ export const MISSION_MCP_TOOLS = [
   "trigger_workflow_action",
   "read_sessions",
   "control_session",
+  "request_session_control",
   PLAN_DECISIONS_TOOL,
   "request_review",
   PLAN_SCHEDULING_TOOL,
@@ -73,6 +79,7 @@ export const MISSION_MCP_TOOLS = [
   "list_tasks",
   "get_task",
   "update_task",
+  "cancel_task",
   "delete_task",
   PLAN_PUBLICATION_TOOL,
   PLAN_CONTEXT_TOOL,
@@ -81,10 +88,17 @@ export const MISSION_MCP_TOOLS = [
   "publish_plan",
   "get_pull_request_policy",
   "request_input",
+  "list_open_questions",
+  "withdraw_question",
+  "post_report",
+  "spoken_reply",
   "report_product_issue",
   "report_status",
   "report_blocker",
   "clear_blocker",
+  "mission_settings",
+  "report_awaiting",
+  "clear_awaiting",
   // A bare literal rather than a constant, like its neighbours above: `mission-mcp.test.ts`
   // scrapes `registerTool("...")` out of the server and compares the two lists by value, and
   // `scripts/smoke-bundles.mjs` resolves any CONSTANT here through a hand-written name-to-module
@@ -97,6 +111,8 @@ export const MISSION_MCP_TOOLS = [
   SUBMIT_WORKFLOW_EVIDENCE_TOOL,
   COMPLETE_RETRO_NO_CHANGE_TOOL,
   "schedule_next_iteration",
+  "get_resident_instructions",
+  "propose_resident_instruction_changes",
 ] as const;
 
 export type MissionMcpTool = (typeof MISSION_MCP_TOOLS)[number];
@@ -146,8 +162,21 @@ const KIND_MISSION_MCP_TOOLS: Record<TaskKind, readonly MissionMcpTool[]> = {
   plan: [PLAN_DECISIONS_TOOL, PLAN_SCHEDULING_TOOL, PLAN_PUBLICATION_TOOL, PLAN_CONTEXT_TOOL, PLAN_SAVE_TOOL, PLAN_READ_TOOL, "publish_plan"],
   pipeline: [],
   chat: [PLAN_SCHEDULING_TOOL, "dispatch_task"],
-  resident: ["schedule_next_iteration"],
+  resident: ["schedule_next_iteration", "get_resident_instructions", "propose_resident_instruction_changes"],
 };
+
+/**
+ * The Mission tools Grill me first needs, whatever the task's kind: the interview asks every
+ * round with `request_plan_decisions`. THE one statement of that rule - a fresh launch reads it
+ * through `kindMissionMcpRequirement`, and assigning to a live session asks that session's
+ * bundle for the same list - so the two paths cannot disagree about what the interview needs.
+ * Empty for a task that does not grill first.
+ */
+export function grillFirstMissionMcpTools(
+  task: Pick<Task, "kind" | "grillFirst">,
+): readonly MissionMcpTool[] {
+  return taskGrillsFirst(task) ? [PLAN_DECISIONS_TOOL] : [];
+}
 
 /**
  * The requirement a task's KIND imposes, unioned with whatever its caller asked for.
@@ -160,17 +189,28 @@ const KIND_MISSION_MCP_TOOLS: Record<TaskKind, readonly MissionMcpTool[]> = {
  * same object, `null` included - so every existing ship dispatch's argv stays byte-identical.
  */
 export function kindMissionMcpRequirement(
-  task: Pick<Task, "kind" | "workflowId" | "planInputs">,
+  task: Pick<Task, "kind" | "workflowId" | "planInputs" | "grillFirst">,
   requested: MissionMcpRequirement | null,
   workflowEvidence = false,
 ): MissionMcpRequirement | null {
   const required = KIND_MISSION_MCP_TOOLS[task.kind];
-  if (required.length === 0 && !workflowEvidence && !task.planInputs?.length) return requested;
+  const grillFirst = grillFirstMissionMcpTools(task);
+  if (required.length === 0 && !workflowEvidence && !task.planInputs?.length && grillFirst.length === 0) return requested;
   const tools = new Set<MissionMcpTool>(requested?.tools ?? []);
   for (const tool of required) tools.add(tool);
+  for (const tool of grillFirst) tools.add(tool);
   if (workflowEvidence) tools.add(SUBMIT_WORKFLOW_EVIDENCE_TOOL);
   if (task.planInputs?.length) tools.add(PLAN_READ_TOOL);
   return { tools: [...tools] };
+}
+
+/** Add the tools named by the operator input guidance to MCP-client launches. */
+export function withOperatorInputTools(
+  requirement: MissionMcpRequirement | null,
+  mechanism: "mcp-client" | "installed-extension" | null | undefined,
+): MissionMcpRequirement | null {
+  if (mechanism !== "mcp-client") return requirement;
+  return { tools: [...new Set([...OPERATOR_INPUT_TOOLS, ...(requirement?.tools ?? [])])] };
 }
 
 /**
@@ -714,7 +754,17 @@ async function publishedTools(descriptor: MissionMcpDescriptor): Promise<Publish
 }
 
 /** Whether the bundle a launch is about to register can actually serve what that launch declares. */
-export type MissionMcpToolCheck = { ok: true } | { ok: false; reason: string };
+/**
+ * `cause` separates a VERDICT from a non-answer. `missing-tools` means the bundle was asked and
+ * answered without the tool - only a rebuild changes that. `unbuilt` (no bundle where one is
+ * expected) and `unreachable` (no handshake completed) say nothing about what a working bundle
+ * publishes, and can clear on their own: a rebuild in progress, a slow start under load.
+ * Optional so a stand-in that only answers `ok` and `reason` still type-checks; a caller that
+ * acts on the difference treats an absent cause as no verdict.
+ */
+export type MissionMcpToolCheck =
+  | { ok: true }
+  | { ok: false; reason: string; cause?: "unbuilt" | "unreachable" | "missing-tools" };
 
 /**
  * Assert that every tool a launch DECLARES is one the resolved bundle actually publishes.
@@ -755,6 +805,7 @@ export async function verifyMissionMcpTools(
     if (!descriptor) {
       return {
         ok: false,
+        cause: "unbuilt",
         reason: `Mission Control's MCP server is not built at ${mcpServerPath()} - run: npm run build`,
       };
     }
@@ -762,6 +813,7 @@ export async function verifyMissionMcpTools(
     if (!published.ok) {
       return {
         ok: false,
+        cause: "unreachable",
         reason:
           `Mission Control's MCP server at ${descriptor.args[0]} could not be interrogated: ` +
           `${published.reason}. Rebuild it with: npm run build`,
@@ -771,6 +823,7 @@ export async function verifyMissionMcpTools(
     if (missing.length === 0) return { ok: true };
     return {
       ok: false,
+      cause: "missing-tools",
       reason:
         `Mission Control's MCP server at ${descriptor.args[0]} does not publish ` +
         `${missing.join(", ")} (it publishes ${[...published.tools].sort().join(", ") || "nothing"}). ` +

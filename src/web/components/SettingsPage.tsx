@@ -1,4 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { FeatureFlagsPanel } from "./FeatureFlagsPanel.tsx";
+import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
+import { FeatureFlagsContext } from "../useFeatureFlag.ts";
+import { TaskShapingPanel } from "./TaskShapingPanel.tsx";
+import { ReportsSettingsPanel } from "./ReportsSettingsPanel.tsx";
+import type { ReportMute } from "@shared/reports.ts";
+import { VoiceSettingsPanel } from "./VoiceSettingsPanel.tsx";
+import type { VoiceConfigState } from "../useVoiceConfig.ts";
+import type { VoiceState } from "@shared/voice.ts";
+import type { ResidentProfile } from "@shared/residents.ts";
+
+const NO_SESSIONS: readonly Session[] = [];
+const NO_RESIDENT_PROFILES: readonly ResidentProfile[] = [];
+import type { ShapingSettings } from "../useShapingSettings.ts";
+import type { ShapingSignInView } from "@shared/shaping.ts";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { PauseControlsPanel } from "./PauseControlsPanel.tsx";
 import { KeyboardPanel } from "./KeyboardPanel.tsx";
 import { SkillsPanel } from "./SkillsPanel.tsx";
 import { useSkills } from "../useSkills.ts";
@@ -15,7 +31,6 @@ import { ShippingSettingsPanel } from "./ShippingSettingsPanel.tsx";
 import { useShipping } from "../useShipping.ts";
 import { HarnessesPanel } from "./HarnessesPanel.tsx";
 import { WorktreeSettingsPanel } from "./WorktreeSettingsPanel.tsx";
-import { RepositoriesPanel } from "./RepositoriesPanel.tsx";
 import { TaskSourcesPanel } from "./TaskSourcesPanel.tsx";
 import { StandingInstructionsPanel } from "./StandingInstructionsPanel.tsx";
 import { ConductorPanel } from "./ConductorPanel.tsx";
@@ -26,6 +41,7 @@ import { TaskSettingsPanel } from "./TaskSettingsPanel.tsx";
 import { useWorkflowSettings } from "../useWorkflowSettings.ts";
 import type { WorkflowRunFilters } from "../workflows/useWorkflowRoute.ts";
 import { ResidentPlacementPanel } from "./ResidentPlacementPanel.tsx";
+import { BlockedPlacementPanel } from "./BlockedPlacementPanel.tsx";
 import { LayoutPanel } from "./LayoutPanel.tsx";
 import { ConversationViewPanel } from "./ConversationViewPanel.tsx";
 import { BoardCardPanel } from "./BoardCardPanel.tsx";
@@ -37,7 +53,6 @@ import { SetupPanel } from "./SetupPanel.tsx";
 import type { SetupChecksState } from "../useSetupChecks.ts";
 import { useHarnesses } from "../useHarnesses.ts";
 import { useWorktrees } from "../useWorktrees.ts";
-import { useRepoIndex } from "../useRepoIndex.ts";
 import { useTaskSources } from "../useTaskSources.ts";
 import { useStandingInstructions } from "../useStandingInstructions.ts";
 import { useConductor } from "../useConductor.ts";
@@ -46,19 +61,21 @@ import type { LayoutMode } from "../lib/layout.ts";
 import type { ForemanState } from "../useForeman.ts";
 import type { CostState } from "../useCost.ts";
 import type { LlmState } from "../useLlm.ts";
-import type { SettingsStatus } from "@shared/types.ts";
+import type { Session, SettingsStatus } from "@shared/types.ts";
 import type { StorageHealth } from "@shared/storage-health.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
 import { repoAllowlisted } from "@shared/allowlist.ts";
 import {
-  SETTINGS_CATEGORIES,
+  visibleSettingsCategories,
   SETTINGS_GROUPS,
   SETTINGS_SCOPES,
+  DEFAULT_SETTINGS_CATEGORY,
   settingsCategoriesIn,
+  settingsCategoryAvailable,
   settingsCategory,
   type SettingsCategoryId,
 } from "../lib/settings-registry.ts";
-import { settingsRailDot, type SettingsDotTone } from "../lib/settings-dots.ts";
+import { settingsRailDot, storageDotTone, type SettingsDotTone } from "../lib/settings-dots.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import type { TourId } from "../tour/contracts.ts";
 import { TOUR_ENTRIES } from "../tour/entries.ts";
@@ -126,10 +143,12 @@ function dotLabel(
       return "GitHub Inspector is live - reviews post to GitHub";
     }
     case "armed":
+      if (category === "storage") return "Mission Control is near its storage limit";
       return category === "trust"
         ? "Trust needs a look - a repository grant is armed"
         : "YOLO mode is armed - clean pull requests may merge themselves";
     case "failing": {
+      if (category === "storage") return "Storage needs attention: free space is low or a backup failed";
       if (category === "telemetry") {
         return "A telemetry destination stopped or is not getting through";
       }
@@ -217,8 +236,30 @@ export function SettingsPage({
   onStartTour,
   onBrowseTours,
   onOpenForemanProfile,
+  featureFlagsSettings,
+  shapingSettings,
+  shapingSignIns,
+  reportMutes = [],
+  voice = null,
+  voiceConfig,
+  sessions = NO_SESSIONS,
+  residentProfiles = NO_RESIDENT_PROFILES,
   jump = null,
 }: {
+  /** Settings > Reports' muted agents, App's because the event stream holds them (`report_mutes`). */
+  reportMutes?: readonly ReportMute[];
+  featureFlagsSettings?: FeatureFlagsSettings;
+  /** Settings > Task shaping's state, App's because its confirmed config is the event stream's. */
+  shapingSettings?: ShapingSettings;
+  /** Shaper sign-in's list, the event stream's, which Settings > Task shaping's marked rows show. */
+  shapingSignIns?: readonly ShapingSignInView[];
+  /** `MissionState.voice`, which Settings > Voice's mode line and roster draw. */
+  voice?: VoiceState | null;
+  voiceConfig: VoiceConfigState;
+  /** The live sessions, which Settings > Voice counts when no spoken name reaches them. */
+  sessions?: readonly Session[];
+  /** The live resident profiles, which name Settings > Voice's roster rows. */
+  residentProfiles?: readonly ResidentProfile[];
   /** Which category is showing, from the route. The page holds no copy of it. */
   category: SettingsCategoryId;
   /** Move to another category - a hash navigation, so back/forward walk the categories. */
@@ -310,7 +351,12 @@ export function SettingsPage({
    */
   jump?: { anchor: string; nonce: number } | null;
 }): React.JSX.Element {
-  const shown = category;
+  // A category this build does not offer (Conductor, while the ai-conductor integration is
+  // hidden), or one whose feature flag is off, renders the default panel, so no caller can
+  // mount it by naming it directly. The flags are the event stream's, so a category behind one
+  // appears and disappears here the moment it changes in any window.
+  const flags = useContext(FeatureFlagsContext);
+  const shown = settingsCategoryAvailable(category, flags) ? category : DEFAULT_SETTINGS_CATEGORY;
   // The Setup rail row, for the tour that teaches where Setup is. One row of the same
   // registry-driven loop below, so it is registered from that loop's ref callback rather
   // than by lifting Setup out of the list it belongs to.
@@ -324,7 +370,6 @@ export function SettingsPage({
   // harnesses config, so it polls only while the page is open.
   const harnesses = useHarnesses(harnessesRevision);
   const worktrees = useWorktrees(worktreesRevision, shown === "worktrees");
-  const repoIndex = useRepoIndex(shown === "repositories");
   // Owned here rather than by App, like `skills` and `harnesses`: nothing outside this
   // page reads the Inspector config, so it polls only while the page is open.
   const inspector = useInspector();
@@ -524,8 +569,8 @@ export function SettingsPage({
   // the FLAT registry, which is why the registry's order has to match the grouped render
   // order (see `SETTINGS_CATEGORIES`) - otherwise Down moves the selection somewhere the
   // eye is not. The stopPropagation keeps these keys inside the rail.
-  function onTablistKey(e: React.KeyboardEvent<HTMLDivElement>): void {
-    const walk = SETTINGS_CATEGORIES;
+  function onTablistKey(e: React.KeyboardEvent<HTMLButtonElement>): void {
+    const walk = visibleSettingsCategories(flags);
     const last = walk.length - 1;
     const idx = walk.findIndex((c) => c.id === shown);
     let next: number;
@@ -575,6 +620,7 @@ export function SettingsPage({
             <LayoutPanel layout={layout} onLayoutChange={onLayoutChange} />
             {/* Beside Layout: where residents are drawn is part of how sessions are arranged. */}
             <ResidentPlacementPanel />
+            <BlockedPlacementPanel />
             <ConversationViewPanel />
             <AppearancePanel />
             {/* Last, and inside out like the three above it: having chosen an arrangement,
@@ -583,6 +629,9 @@ export function SettingsPage({
                 live card, so it belongs at the bottom of the scroll rather than pushing
                 the three one-line choices below the fold. */}
             <BoardCardPanel />
+            {/* Beside the card panel: which pause controls those cards and the console draw,
+                each with its own preview. */}
+            <PauseControlsPanel />
             {/* After the card, because it is the one panel here about the chrome around every
                 page rather than about sessions - and it carries a whole bar as its preview. */}
             <TopbarPanel />
@@ -602,15 +651,21 @@ export function SettingsPage({
         // link to a row in an unselected family has to move the rail before this page's
         // flash observer can ever find that row in the DOM.
         return (
-          <>
-            <UpdateSettingsPanel />
+          <UpdateSettingsPanel>
             <SetupPanel
               state={setup}
+              voice={voice}
               jumpAnchor={unhandledJump?.anchor ?? null}
               jumpRequestId={unhandledJump?.id ?? null}
             />
-          </>
+          </UpdateSettingsPanel>
         );
+      case "feature-flags":
+        return <FeatureFlagsPanel state={featureFlagsSettings} jumpAnchor={unhandledJump?.anchor} />;
+      case "task-shaping":
+        return <TaskShapingPanel state={shapingSettings} signIns={shapingSignIns} />;
+      case "reports":
+        return <ReportsSettingsPanel mutes={reportMutes} />;
       case "skills":
         return <SkillsPanel state={skills} />;
       case "harnesses":
@@ -621,16 +676,27 @@ export function SettingsPage({
             state={workflowSettings}
             workflows={workflowSummaries}
             foremanEnabled={foreman.config?.enabled ?? false}
+            skills={skills}
           />
         );
       case "worktrees":
         return <WorktreeSettingsPanel state={worktrees} />;
-      case "repositories":
-        return <RepositoriesPanel state={repoIndex} />;
       case "task-sources":
         return <TaskSourcesPanel state={taskSources} />;
       case "standing-instructions":
         return <StandingInstructionsPanel state={standingInstructions} />;
+      case "voice":
+        return (
+          <VoiceSettingsPanel
+            state={voiceConfig}
+            voice={voice}
+            sessions={sessions}
+            residentProfiles={residentProfiles}
+            onNavigate={navigateWithAnchor}
+            jumpAnchor={unhandledJump?.anchor ?? null}
+            jumpRequestId={unhandledJump?.id ?? null}
+          />
+        );
       case "conductor":
         return <ConductorPanel state={conductor} onOpenPipelines={onOpenPipelines} />;
       case "models":
@@ -673,7 +739,10 @@ export function SettingsPage({
           <StorageSettingsPanel
             health={storageHealth}
             configRevision={storageConfigRevision}
+            worktreesRevision={worktreesRevision}
             onNavigate={navigateWithAnchor}
+            jumpAnchor={unhandledJump?.anchor ?? null}
+            jumpRequestId={unhandledJump?.id ?? null}
           />
         );
       case "restore":
@@ -755,7 +824,6 @@ export function SettingsPage({
           role="tablist"
           aria-orientation="vertical"
           aria-label="Settings categories"
-          onKeyDown={onTablistKey}
         >
           {SETTINGS_GROUPS.map((group) => (
             <div className="settings-nav-group" key={group.id}>
@@ -763,7 +831,7 @@ export function SettingsPage({
                 {group.label}
                 <ScopeBadge scope={group.scope} />
               </p>
-              {settingsCategoriesIn(group.id).map((c) => (
+              {settingsCategoriesIn(group.id, flags).map((c) => (
                 <Tooltip key={c.id} label={c.blurb}>
                   <button
                     id={tabDomId(c.id)}
@@ -780,6 +848,8 @@ export function SettingsPage({
                       if (c.id === "trust") trustTabTourRef(el);
                     }}
                     onClick={() => onNavigate(c.id)}
+                    // On each tab rather than the tablist: only a tab holds focus here.
+                    onKeyDown={onTablistKey}
                   >
                     <span className="settings-nav-icon" aria-hidden>
                       {c.icon}
@@ -791,6 +861,7 @@ export function SettingsPage({
                         foremanEnabled,
                         trustBlindSpot,
                         trustCheckExecution,
+                        storageTone: storageDotTone(storageHealth),
                       })}
                       status={settingsStatus}
                       category={c.id}

@@ -26,12 +26,14 @@ export type WorktreeRiskKey =
   | "quarantined"
   | "over-capacity"
   | "legacy-unverifiable"
-  | "foreign";
+  | "foreign"
+  /** Git no longer recognizes the slot, so nothing in it can be checked before deletion. */
+  | "unverifiable";
 
 /**
  * Who may hold a native slot's lease: the one list the allocator validates against, the slot
  * row's owner is read back through, and Settings names. `warm` is maintenance holding the slot
- * for a moment, such as a seed copying from it, and is never a task.
+ * for a moment, and is never a task.
  */
 export const WORKTREE_OWNER_KINDS = ["task", "check", "manual", "warm"] as const;
 export type WorktreeOwnerKind = (typeof WORKTREE_OWNER_KINDS)[number];
@@ -41,6 +43,8 @@ export function isWorktreeOwnerKind(value: unknown): value is WorktreeOwnerKind 
 }
 
 export interface WorktreeOwnerView {
+  /** Persisted task retention deadline, when a matching activity clock exists. */
+  cleanupDueAt?: number;
   kind: WorktreeOwnerKind;
   key: string;
   label: string;
@@ -159,8 +163,28 @@ export interface NativeWorktreeSlotView {
   processes: WorktreeProcessSummary;
   diskBytes: number | null;
   quarantineReason: string | null;
+  /**
+   * When the slot entered quarantine. Null when it is not quarantined, or when it was
+   * quarantined by a build that did not record the time.
+   */
+  quarantinedAt: number | null;
+  /**
+   * Whether Reconcile returns this quarantined slot to available once every safety fact is
+   * proven again (a failed observation, holding no lease), or it stays until an operator acts:
+   * a positively bad fact, an unproven mutation, or any quarantine that still holds a lease,
+   * which recovery never releases. Null when the slot is not quarantined.
+   */
+  quarantineRecoverable: boolean | null;
   diagnostic: string | null;
-  actions: Array<"return" | "destroy">;
+  /**
+   * Git no longer recognizes this slot: the repository's worktree list does not name it, and
+   * what is on disk is provably not a worktree (or nothing is). A re-cloned or moved main
+   * checkout leaves every slot like this. Recovery can never prove such a slot through Git,
+   * so Destroy is its only way out, and its preview asks the operator to accept that the
+   * files cannot be checked first.
+   */
+  orphaned: boolean;
+  actions: Array<"return" | "destroy" | "recover">;
   /** Null when the pool has no dependency claim configured. */
   dependencies: WorktreeSlotDependenciesView | null;
 }
@@ -174,6 +198,7 @@ export interface WorktreeRepositoryView {
   policy: {
     enabled: boolean;
     maxSlots: number;
+    preservePaths?: string[];
     setupArgv: string[] | null;
     claim: WorktreeClaim | null;
   };
@@ -238,6 +263,7 @@ export interface WorktreeInventory {
 }
 
 export type WorktreeActionRequest =
+  | { action: "recover"; slotId: string }
   | { action: "return"; slotId: string }
   | { action: "prune"; poolId: string; mode: "safe" | "rightSize" }
   | { action: "reconcile"; poolId: string }
@@ -251,7 +277,13 @@ export type WorktreeActionRequest =
   | {
       action: "legacyReturn";
       owner: { kind: "task" | "check"; id: string; position?: number };
-    };
+    }
+  /**
+   * Remove exactly these idle slots, the set Settings > Storage's idle-cache budget chose.
+   * Every one must still be a safe prune candidate when the preview is built and again when
+   * it runs; one that is not blocks the preview rather than being dropped from it.
+   */
+  | { action: "trimIdle"; slotIds: string[] };
 
 export interface WorktreeActionRisk {
   key: WorktreeRiskKey;
@@ -270,7 +302,19 @@ export interface WorktreeActionAffected {
   diskBytes: number | null;
 }
 
+export interface WorktreeRecoveryCheck {
+  label: string;
+  status: "passed" | "failed" | "unavailable";
+  detail: string;
+}
+
 export interface WorktreeActionPreview {
+  recovery?: {
+    reason: string | null;
+    category: string | null;
+    quarantinedAt: number | null;
+    checks: WorktreeRecoveryCheck[];
+  };
   token: string;
   request: WorktreeActionRequest;
   inventoryRevision: string;
@@ -331,8 +375,12 @@ export interface WorktreeOperationView {
  */
 export function worktreeRetryRequest(operation: WorktreeOperationView): WorktreeActionRequest | null {
   const request = operation.request;
-  if (request.action !== "destroy") return request;
   const removed = new Set(operation.completed.map((target) => target.id));
+  if (request.action === "trimIdle") {
+    const remaining = request.slotIds.filter((id) => !removed.has(id));
+    return remaining.length === 0 ? null : { action: "trimIdle", slotIds: remaining };
+  }
+  if (request.action !== "destroy") return request;
   if (request.target.kind === "slot") return removed.has(request.target.slotId) ? null : request;
   const original = request.target.kind === "slots"
     ? request.target.slotIds

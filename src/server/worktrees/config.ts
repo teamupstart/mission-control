@@ -1,3 +1,4 @@
+import { normalizeTaskRetentionDays } from "@shared/worktree-retention.ts";
 import {
   WorktreesConfigSchema,
   type WorktreeClaim,
@@ -13,6 +14,7 @@ const CONFIG_ENTRY = APP_CONFIG_ENTRIES.worktrees;
 export interface WorktreePolicy {
   enabled: boolean;
   maxSlots: number;
+  preservePaths?: readonly string[];
   setupArgv: readonly string[] | null;
   /**
    * The pool's dependency claim, or null when none is configured. Optional so a focused
@@ -23,7 +25,11 @@ export interface WorktreePolicy {
 
 /** The current policy, with default-on and max-16 defaults applied on every read. */
 export function getWorktreesConfig(): WorktreesConfig {
-  return WorktreesConfigSchema.parse(getAppConfig(CONFIG_ENTRY) ?? {});
+  const stored = getAppConfig(CONFIG_ENTRY);
+  return WorktreesConfigSchema.parse({
+    ...stored,
+    taskRetentionDays: normalizeTaskRetentionDays(stored?.taskRetentionDays),
+  });
 }
 
 /**
@@ -67,6 +73,7 @@ export function resolveWorktreePolicy(
     enabled: override?.enabled ?? config.enabled,
     maxSlots: override?.maxSlots ?? config.maxSlots,
     setupArgv: override?.setupArgv ?? null,
+    ...(override?.preservePaths && { preservePaths: override.preservePaths }),
     claim: override?.claim ?? null,
   };
 }

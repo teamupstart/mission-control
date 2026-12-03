@@ -65,6 +65,7 @@ export function previewSession(now: number): Session {
     lastSeen: 0,
     lastActivity: now - 42_000,
     pendingReviews: 0,
+    openQuestions: 0,
     // A task, so the Task type picker governs something the preview can draw. Named after
     // the session the way a dispatch names one, so the card's task pill stays silent and
     // the kind mark is the only thing the task adds.
@@ -136,6 +137,8 @@ export function previewSession(now: number): Session {
       checkedAt: null,
       reply: { flaggedAt: now - 600_000, flaggedBy: "operator", note: null, referenceUrl: null },
     },
+    // A session stands on a blocker OR a declared wait, never both, so the preview shows none.
+    awaiting: null,
     pendingTurns: [],
     orphanedQueue: null,
     inspector: null,
@@ -150,6 +153,53 @@ export function previewSession(now: number): Session {
       step: "stories",
     },
     paneDialog: null,
+    // Background agents, so the Background sub-agents picker governs something the preview
+    // draws: sub-cards under the card, or a chip in its flags. The plan's own sample - two
+    // running, one finished a minute ago - so both treatments show every state they mark.
+    subagents: {
+      agents: [
+        {
+          id: "board-card-preview-agent-map",
+          type: "Explore",
+          description: "Map every offset-pagination call site",
+          state: "running",
+          startedAt: now - 134_000,
+          endedAt: null,
+          toolUses: 18,
+          tokens: 41_000,
+          lastTool: "Grep",
+          summary: null,
+          launchTurnId: null,
+        },
+        {
+          id: "board-card-preview-agent-billing",
+          type: "general-purpose",
+          description: "Convert billing report queries",
+          state: "running",
+          startedAt: now - 48_000,
+          endedAt: null,
+          toolUses: 6,
+          tokens: 12_000,
+          lastTool: "Edit",
+          summary: null,
+          launchTurnId: null,
+        },
+        {
+          id: "board-card-preview-agent-contracts",
+          type: "Explore",
+          description: "Find contract tests for /ledger",
+          state: "completed",
+          startedAt: now - 125_000,
+          endedAt: now - 60_000,
+          toolUses: 9,
+          tokens: 22_000,
+          lastTool: null,
+          summary: null,
+          launchTurnId: null,
+        },
+      ],
+      finishedFolded: 0,
+    },
   };
 }
 
@@ -261,3 +311,15 @@ export const PREVIEW_RESIDENT: ResidentSessionMark = {
   changedTo: null,
   controlOtherSessions: false,
 };
+
+export const PREVIEW_RESIDENT_WITH_CALL_SIGN: ResidentSessionMark = {
+  ...PREVIEW_RESIDENT,
+  listeningTitle: '"Scout"',
+};
+
+/**
+ * The call sign the Display panel's second preview card draws beside its title, as an
+ * Always-on card would, in whichever Call sign style is chosen. A dictionary name, so the
+ * picture shows the kind of name a dispatched task is given.
+ */
+export const PREVIEW_CALL_SIGN = "Juniper";

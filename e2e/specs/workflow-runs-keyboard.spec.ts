@@ -154,6 +154,40 @@ async function completedRun(
   return { runId: submitted.run.id, bindingId: binding.id };
 }
 
+test("a run with no captured task name leads with the workflow and draws no subheading", async ({
+  dashboard,
+  daemon,
+}) => {
+  test.setTimeout(180_000);
+  const sessionId = await dispatch(dashboard, daemon);
+  const persona = async (name: string): Promise<string> => (
+    await api<{ id: string }>(daemon, "/api/personas", {
+      name,
+      guidanceMarkdown: `# ${name}\n\nE2E_PASS_VERDICT`,
+    })
+  ).id;
+  await completedRun(
+    daemon,
+    sessionId,
+    [await persona("Untitled first reviewer"), await persona("Untitled second reviewer")],
+    "E2E untitled run",
+    "e2e-untitled-run",
+  );
+  // An older binding carries no title: strip it from the list payload the rail renders.
+  await dashboard.route("**/api/workflow-runs?*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json() as { items: Array<Record<string, unknown>> };
+    for (const item of body.items) delete item.sessionName;
+    await route.fulfill({ response, json: body });
+  });
+  await dashboard.goto(`${daemon.baseURL}/#/runs`);
+  const list = dashboard.getByRole("list", { name: "Workflow runs" });
+  const row = list.getByRole("button", { name: /E2E untitled run/ });
+  await expect(row.locator("strong")).toHaveText("E2E untitled run");
+  await expect(row.locator(".wf-run-row-workflow")).toHaveCount(0);
+  await expect(row).toHaveAccessibleDescription(/^Open this E2E untitled run run - Completed/);
+});
+
 test("keyboard moves from runs into stages and loads completed stage detail", async ({
   dashboard,
   daemon,
@@ -187,7 +221,7 @@ test("keyboard moves from runs into stages and loads completed stage detail", as
   );
 
   const history = await api<{
-    items: Array<{ id: string; workflowName: string }>;
+    items: Array<{ id: string; workflowName: string; sessionName?: string }>;
   }>(daemon, "/api/workflow-runs?limit=50");
   expect(history.items).toHaveLength(2);
   const [first, second] = history.items;
@@ -198,10 +232,23 @@ test("keyboard moves from runs into stages and loads completed stage detail", as
   const list = dashboard.getByRole("list", { name: "Workflow runs" });
   const firstRow = list.getByRole("button", { name: new RegExp(first!.workflowName) });
   const secondRow = list.getByRole("button", { name: new RegExp(second!.workflowName) });
+  expect(first!.sessionName, "the binding captures the session title").toBeTruthy();
+  {
+    await expect(firstRow.locator("strong")).toHaveText(first!.sessionName!);
+    await expect(firstRow.locator(".wf-run-row-workflow")).toHaveText(first!.workflowName);
+    await expect(firstRow).toHaveAccessibleDescription(
+      `Open ${first!.sessionName} (${first!.workflowName}) run - Completed`,
+    );
+  }
   await expect(firstRow).toHaveAttribute("aria-current", "true");
   await expect(dashboard.locator(".wf-run-reader").getByRole("heading", {
     name: first!.workflowName,
   })).toBeVisible();
+  if (process.env.MC_E2E_EVIDENCE) {
+    const dir = artifactsDir("workflow-runs-keyboard");
+    mkdirSync(dir, { recursive: true });
+    await list.screenshot({ path: `${dir}run-rail-task-title.png` });
+  }
 
   await dashboard.keyboard.press("ArrowDown");
 

@@ -79,8 +79,11 @@ async function openDispatchedSession(page: Page): Promise<ReturnType<Page["locat
     .getByRole("navigation", { name: "Sessions" })
     .locator("button.rail-row")
     .filter({ hasText: TASK });
-  await expect(row).toBeVisible();
+  // The initial SDK turn moves the row from Working to Idle. Wait for that move
+  // before clicking so the button stays mounted throughout the pointer action.
+  await expect(row).toHaveClass(/\btone-idle\b/);
   await row.click();
+  await expect(row).toHaveAttribute("aria-current", "true");
   return page.locator(".console-detail");
 }
 
@@ -122,7 +125,10 @@ async function shoot(page: Page, name: string): Promise<void> {
 }
 
 test.describe("compatible stable Herdr", () => {
-  test.use({ daemonEnv: { MC_E2E_HERDR: "1", MISSION_POLL_MS: "100" } });
+  // The fake Herdr server starts its own agent under `script` when the pane is created and
+  // never runs the wrapper command Mission Control types in, so that agent is an outside
+  // session here. A real Herdr pane runs the typed wrapper, which discovery recognizes.
+  test.use({ daemonEnv: { MC_E2E_HERDR: "1", MISSION_POLL_MS: "100" }, outsideSessions: true });
 
   test("launches, discovers, and focuses a default-server Herdr session including after shell exec", async ({
     dashboard,
@@ -143,7 +149,7 @@ test.describe("compatible stable Herdr", () => {
           .find((node) => node.nodeType === Node.TEXT_NODE)
           ?.textContent?.trim() ?? ""),
     );
-    expect(labels).toEqual(["tmux", "Herdr", "cmux", "WezTerm", "Ghostty", "iTerm2"]);
+    expect(labels).toEqual(["tmux", "Herdr", "cmux", "WezTerm", "Ghostty", "iTerm2", "macOS Terminal"]);
 
     const herdr = menu.getByRole("menuitem").filter({ hasText: "Herdr" });
     await expect(herdr).toBeEnabled();
@@ -381,6 +387,8 @@ test.describe("a Herdr launch the shell never runs", () => {
 test.describe("stable Herdr on a newer protocol generation", () => {
   test.use({
     daemonEnv: { MC_E2E_HERDR: "1", MC_E2E_HERDR_MODE: "newer", MISSION_POLL_MS: "100" },
+    // As in "compatible stable Herdr": the fake server's agent never runs Mission's wrapper.
+    outsideSessions: true,
   });
 
   test("opens a workspace and adopts the discovered pane", async ({ dashboard, daemon }) => {

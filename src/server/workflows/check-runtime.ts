@@ -1,5 +1,5 @@
-import { CodeRabbitResultParser, CODERABBIT_RESULT_LIMITS, type CodeRabbitChangedPaths } from "./coderabbit-result.ts";
-import { codeRabbitChangedPaths } from "./coderabbit.ts";
+import { CodeRabbitResultParser, CODERABBIT_RESULT_LIMITS } from "./coderabbit-result.ts";
+import { reviewChangedPaths, type ReviewChangedPaths } from "./review-comparison.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { WORKFLOW_COMMAND_INTERPRETERS, type WorkflowCommandArtifactDescriptor } from "@shared/workflow.ts";
 import type {
@@ -20,7 +20,7 @@ import {
 } from "./check-lease.ts";
 import type { CheckGroupEmptiness, CheckGroupTeardownOptions } from "./check-group.ts";
 import { checkRuntimeSupport, type CheckRuntimeSupport } from "./check-identity.ts";
-import { resolveCapturedCommit } from "./commit-id.ts";
+import { resolveCapturedCommit, resolveCommitTree } from "./commit-id.ts";
 import {
   createCheckGroupRecovery,
   DEFAULT_CHECK_TIMEOUT_MS,
@@ -149,8 +149,8 @@ export interface CheckRuntimeDeps {
   db?: DatabaseSync;
   /** Defaults to asking git. See `resolveCapturedCommit`. */
   resolveCommit?: (repoRoot: string, headSha: string) => Promise<string>;
-  /** Defaults to asking git. See `codeRabbitChangedPaths`. */
-  changedPaths?: (repoRoot: string, mergeBase: string, head: string) => Promise<CodeRabbitChangedPaths>;
+  /** Defaults to asking git. See `reviewChangedPaths`. */
+  changedPaths?: (repoRoot: string, mergeBase: string, head: string) => Promise<ReviewChangedPaths>;
   artifacts?: WorkflowCommandArtifactService;
   /** Defaults to `claimInputsChangedSinceMergeBase`. Asked only after a failed dependency claim. */
   claimInputsChanged?: typeof claimInputsChangedSinceMergeBase;
@@ -168,7 +168,7 @@ export class CheckRuntime {
   private readonly timeoutMs: number | undefined;
   private readonly teardown: CheckGroupTeardownOptions | undefined;
   private readonly resolveCommit: (repoRoot: string, headSha: string) => Promise<string>;
-  private readonly changedPaths: (repoRoot: string, mergeBase: string, head: string) => Promise<CodeRabbitChangedPaths>;
+  private readonly changedPaths: (repoRoot: string, mergeBase: string, head: string) => Promise<ReviewChangedPaths>;
   private readonly artifacts: WorkflowCommandArtifactService;
   private readonly claimInputsChanged: typeof claimInputsChangedSinceMergeBase;
 
@@ -192,7 +192,7 @@ export class CheckRuntime {
     this.timeoutMs = deps.timeoutMs;
     this.teardown = deps.teardown;
     this.resolveCommit = deps.resolveCommit ?? resolveCapturedCommit;
-    this.changedPaths = deps.changedPaths ?? codeRabbitChangedPaths;
+    this.changedPaths = deps.changedPaths ?? reviewChangedPaths;
     this.artifacts = deps.artifacts ?? new WorkflowCommandArtifactService(deps.db);
     this.claimInputsChanged = deps.claimInputsChanged ?? claimInputsChangedSinceMergeBase;
     const store = deps.leaseStore ?? new CheckLeaseStore(deps.db);
@@ -216,6 +216,11 @@ export class CheckRuntime {
    */
   unresolvedLeaseForNode(submissionId: string, nodeId: string): boolean {
     return this.leases.unresolvedLeaseForNode(submissionId, nodeId);
+  }
+
+  /** Contract R's companion: what a person must do before that lease can settle, if anything. */
+  cleanupAttentionForNode(submissionId: string, nodeId: string): string | null {
+    return this.leases.cleanupAttentionForNode(submissionId, nodeId);
   }
 
   private async execute(
@@ -247,7 +252,7 @@ export class CheckRuntime {
 
     // Resolved before a tree is leased, so a failure costs nothing to unwind. A CLI that
     // reports `reviewedFiles` is checked against these rather than trusted.
-    let changedPaths: CodeRabbitChangedPaths | null = null;
+    let changedPaths: ReviewChangedPaths | null = null;
     if (request.coderabbit) {
       const { mergeBase, head } = request.coderabbit;
       try {
@@ -280,6 +285,10 @@ export class CheckRuntime {
       // that turns one into the other. See `resolveCapturedCommit`: without it every check on
       // every real submission failed here, before a tree was ever leased.
       headSha = await this.resolveCommit(request.repoRoot, request.headSha);
+      if (request.publicationTreeOid
+        && await resolveCommitTree(request.repoRoot, headSha) !== request.publicationTreeOid) {
+        return { kind: "infrastructure", reason: "Commit the required deliverables and resubmit: the check commit does not match the reviewed publication tree" };
+      }
       leasePath = await this.leases.acquireForAttempt({
         attemptId: attempt.attemptId,
         submissionId: attempt.submissionId,
@@ -411,7 +420,7 @@ export class CheckRuntime {
     const review = this.retainReview(attempt, request, parser, artifacts, cleanup.ok,
       outcome.result.kind === "exited" ? outcome.result.exitCode : 1);
     if (!cleanup.ok) {
-      return { kind: "infrastructure",
+      return { kind: "infrastructure", cleanupFailed: true,
         reason: `the ${request.slot} check ran and ${describeResult(outcome.result)}, but its result is withheld because its pooled worktree could not be accounted for: ${cleanup.reason}`,
         artifacts, review };
     }
@@ -440,6 +449,7 @@ export class CheckRuntime {
     return { comparison: request.coderabbit,
       status: lost || !complete ? "incomplete" : semantic.status === "skipped" ? "skipped" : "complete",
       counts: semantic.counts, titles: semantic.titles,
+      ...(!lost && cleanupComplete && semantic.retryableConnection ? { retryableConnection: true as const } : {}),
       ...(semantic.retryAt ? { retryAt: semantic.retryAt } : {}),
       ...(semantic.expectedDuration ? { expectedDuration: semantic.expectedDuration } : {}),
       diagnostic: lost ? "CodeRabbit findings could not be durably retained" : semantic.diagnostic };
@@ -547,9 +557,10 @@ export class CheckRuntime {
           + "handed back, so what the command was standing in cannot be established",
       };
     }
+    // The reason last and unwrapped: a request for a person can end in a command to copy.
     return {
       ok: false,
-      reason: `the worktree could not be handed back (${released.reason}), and the lease is kept`,
+      reason: `the worktree could not be handed back, and the lease is kept: ${released.reason}`,
     };
   }
 }

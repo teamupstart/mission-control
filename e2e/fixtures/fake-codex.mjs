@@ -1,4 +1,11 @@
 #!/usr/bin/env node
+if (process.env.CODEX_HOME?.endsWith("/credentials") && process.env.CODEX_HOME.includes("/mission-repository-workload-")) {
+  const { runFakeRepositoryReview } = await import("./fake-repository-review.mjs");
+  await runFakeRepositoryReview("codex", process.argv.slice(2));
+  await new Promise(resolve => process.stdout.write("", resolve));
+  process.exit(0);
+}
+
 /**
  * A stand-in for the `codex` binary, speaking enough of `codex app-server` for the daemon's
  * Codex SDK driver to bind a thread, run turns, and go idle.
@@ -27,18 +34,19 @@
  * WHAT THE DRIVER ACTUALLY READS
  *   - `initialize`            -> handshake, result ignored
  *   - `thread/start`          -> binds: thread.id becomes agentSessionId, thread.path the rollout
- *   - `turn/start`            -> the response's turn.id is recorded BEFORE any notification
+ *   - `turn/start`            -> the response's turn.id is recorded BEFORE its root-turn notifications
  *   - `turn/started`          -> card goes working
  *   - `turn/completed`        -> `turn_done`, card goes idle
  *   - `thread/status/changed` -> the idle backstop, redundant with turn/completed by design
  * Every notification is matched on `params.threadId` (`isCurrentThread`), so all of them
  * carry it.
  */
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { fixtureSplitAnswer } from "./voice-split-answer.ts";
 
 /** Stable per fake process, so one spec can hold two independent Codex sessions at once. */
 const DEFAULT_THREAD_ID = `01999999-0000-7000-8000-${String(process.pid).padStart(12, "0").slice(-12)}`;
@@ -55,6 +63,9 @@ const FINAL_ANSWER_HELD_TURN = "hold the current turn open and finish with only 
  * see three of them and still finish. Every other spec keeps the shipped value.
  */
 const HELD_TURN_MS = Number(process.env.MC_E2E_CODEX_HELD_TURN_MS ?? 5_000);
+/** A longer hold, for a spec that queues two messages behind a busy turn. */
+const REVIEW_HELD_TURN = "hold the current turn open for queued review setup";
+const REVIEW_HELD_TURN_MS = 15_000;
 /**
  * Hold only the native resume handshake, so a restart spec can observe the daemon while
  * the driver is genuinely not yet adoptable. The default is zero and leaves every other
@@ -142,7 +153,16 @@ if (recordDir) {
   mkdirSync(join(recordDir, "codex"), { recursive: true });
   writeFileSync(
     join(recordDir, "codex", `invocation-${Date.now()}-${process.pid}.json`),
-    JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), residentStateDir: process.env.RESIDENT_STATE_DIR ?? null }, null, 2),
+    JSON.stringify({
+      argv: process.argv.slice(2),
+      cwd: process.cwd(),
+      residentStateDir: process.env.RESIDENT_STATE_DIR ?? null,
+      // The variable a real `codex app-server` turns into the header of an MCP server whose
+      // config maps one to it (`env_http_headers`).
+      listedEnvironmentMatches: process.env.E2E_LISTED_TOKEN === "synthetic-profile-credential",
+      unlistedEnvironmentAbsent: process.env.E2E_UNLISTED_TOKEN === undefined,
+      workUnitId: process.env.WORK_UNIT_ID ?? null,
+    }, null, 2),
   );
 }
 
@@ -254,7 +274,32 @@ function rasterMimeType(bytes) {
   return null;
 }
 
+/**
+ * The voice-routing job (voice Phase 4): every question answered, deterministically. A split
+ * question is "split" when the speech turns to the second name with a comma ("…, and Alice,
+ * review the PR"), else "mention"; any other question is "not sure".
+ */
+function voiceRoutingAnswer(prompt) {
+  const answers = {};
+  const speech = new Map();
+  for (const [, names, text] of prompt.matchAll(/^Speech for (q\d+(?:, q\d+)*): (".*")$/gm)) {
+    for (const id of names.split(", ")) speech.set(id, JSON.parse(text));
+  }
+  for (const block of prompt.split(/\n(?=Question q\d+ \()/)) {
+    const head = /^Question (q\d+) \((who|split|option)\):/m.exec(block);
+    if (!head) continue;
+    const text = speech.get(head[1]) ?? "";
+    const choice = head[2] === "split" ? fixtureSplitAnswer(block, text, prompt, head[1]) : "not sure";
+    answers[head[1]] = { choice, confidence: choice === "not sure" ? 0 : 0.99 };
+  }
+  return JSON.stringify({ answers });
+}
+
 function codexWorkflowAnswer(prompt) {
+  if (prompt.includes("You settle doubts in voice commands")) return voiceRoutingAnswer(prompt);
+  if (process.env.MC_E2E_BACKGROUND_EFFORT === "1" && prompt.startsWith("You name coding tasks")) {
+    return JSON.stringify({ title: "Verify background reasoning" });
+  }
   if (prompt.includes("E2E_FAIL_VERDICT")) {
     return JSON.stringify({
       verdict: "fail",
@@ -330,6 +375,11 @@ if (process.argv[2] === "exec") {
     process.stdin.resume();
   });
   process.exit(process.exitCode ?? 0);
+}
+
+if (process.env.MC_E2E_CODEX_OAUTH_MCP === "1" && process.argv.slice(2).join(" ") === "mcp list --json") {
+  process.stdout.write(JSON.stringify([{ name: "glean", auth_status: "o_auth" }]));
+  process.exit(0);
 }
 
 // `spawnAppServer` is the only caller and it always leads with this word. Failing loudly
@@ -557,6 +607,9 @@ function runTurn(turnId, input, effort, model) {
   // before its first item. `effort` is what THIS turn was started with, so a level chosen
   // while the previous turn was running first appears here.
   if (RECORDED_EFFORT) appendTurnContext(effort ?? RECORDED_EFFORT, model);
+  if (prompt.includes("spoken adapter probe") || prompt.startsWith("Wait for the probe steer")) {
+    appendRolloutEvent({ type: "task_started", turn_id: turnId });
+  }
   appendRollout("user_message", prompt);
   notify("turn/started", { threadId: THREAD_ID, turn: turnOf(turnId, "inProgress") });
   notify("thread/status/changed", {
@@ -608,6 +661,62 @@ function runTurn(turnId, input, effort, model) {
     // `finishTurn` is idempotent.
     notify("thread/status/changed", { threadId: THREAD_ID, status: { type: "idle" } });
   };
+  const probeReply = (words, waitForInput) => {
+    void (async () => {
+      const { probeFinal, stdioBridge, codexDescriptor } = await import("./spoken-reply-probe.mjs");
+      const text = await probeFinal(words, stdioBridge(codexDescriptor()), waitForInput);
+      appendRolloutEvent({ type: "agent_message", message: text });
+      appendRolloutEvent({ type: "task_complete", turn_id: turnId, last_agent_message: text });
+      finish([]);
+    })().catch(error => { appendRollout("agent_message", "Probe failed: " + error.message); finish([]); });
+  };
+  if (prompt.startsWith("Hold the spoken adapter probe")) {
+    const input = Promise.withResolvers();
+    const buffered = prompt.includes("with the next steer buffered");
+    openTurn = { prompts: [], probeReply: buffered ? undefined : () => input.resolve() };
+    probeReply(prompt, async instruction => {
+      writeFileSync(join(recordDir, "codex", "before-late-steer.txt"), instruction);
+      if (buffered) {
+        // The app-server records and acknowledges turn/steer normally. This inference
+        // finishes using only its original input once the test observes that delivery.
+        while (!existsSync(join(recordDir, "codex", "release-first-final"))) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        return false;
+      }
+      await input.promise;
+      return true;
+    });
+    return;
+  }
+  if (prompt.startsWith("Wait for the probe steer")) {
+    openTurn = { prompts: [], probeReply };
+    return;
+  }
+  if (prompt.includes("spoken adapter probe")) {
+    probeReply(prompt);
+    return;
+  }
+
+
+  if (prompt.includes("E2E_CODEX_BACKGROUND_AGENTS")) {
+    const children = ["e2e-scout", "e2e-reviewer"];
+    for (const [index, child] of children.entries()) {
+      notify("item/completed", { threadId: THREAD_ID, turnId, completedAtMs: Date.now(), item: {
+        type: "collabAgentToolCall", id: `spawn-${child}`, tool: "spawnAgent", status: "completed",
+        senderThreadId: THREAD_ID, receiverThreadIds: [child],
+        prompt: index === 0 ? "Map the ledger" : "Review ledger tests", agentsStates: {},
+      } });
+      notify("thread/started", { thread: { ...thread(), id: child, parentThreadId: THREAD_ID,
+        agentRole: index === 0 ? "explorer" : "reviewer", preview: "" } });
+    }
+    finish([prompt]);
+    setTimeout(() => notify("item/completed", { threadId: THREAD_ID, turnId, completedAtMs: Date.now(), item: {
+      type: "subAgentActivity", id: "review-done", kind: "completed",
+      agentThreadId: children[1], agentPath: "/reviewer",
+    } }), 1500);
+    return;
+  }
 
   if (prompt === FAILING_TURN) {
     appendRolloutEvent({
@@ -725,8 +834,88 @@ function runTurn(turnId, input, effort, model) {
     setTimeout(() => finish(turnState.prompts, true), HELD_TURN_MS);
     return;
   }
+  // The longer busy window `fake-claude.mjs` keeps for the same prompt: long enough to queue
+  // two messages under contention before the turn ends.
+  if (prompt === REVIEW_HELD_TURN) {
+    const turnState = { prompts: [prompt] };
+    turnState.timer = setTimeout(() => finish(turnState.prompts), REVIEW_HELD_TURN_MS);
+    turnState.interrupt = () => {
+      clearTimeout(turnState.timer);
+      finish([], false, true);
+    };
+    openTurn = turnState;
+    return;
+  }
+  // Codex's own question tool, blocking the turn on a human: the native driver form, which a
+  // dispatched Claude task no longer reaches (it asks through `request_input`), so this is
+  // the harness that keeps the form reachable in a browser spec.
+  if (prompt === ASK_TURN) {
+    const requestId = `ask-${turnId}`;
+    const turnState = { prompts: [prompt] };
+    turnState.interrupt = () => {
+      asked.delete(requestId);
+      finish([], false, true);
+    };
+    openTurn = turnState;
+    asked.set(requestId, () => {
+      asked.delete(requestId);
+      // No narration of the answer: the conversation's account of it must come from the
+      // review the daemon records, not from this fake's prose.
+      finish(turnState.prompts);
+    });
+    write({
+      jsonrpc: "2.0",
+      id: requestId,
+      method: "item/tool/requestUserInput",
+      params: {
+        threadId: THREAD_ID,
+        turnId,
+        itemId: `ask-item-${turnId}`,
+        questions: ASK_QUESTIONS,
+        isBlocking: true,
+        autoResolutionMs: null,
+      },
+    });
+    return;
+  }
   finish([prompt]);
 }
+
+/**
+ * The prompt this app-server answers by asking the operator through `request_user_input` and
+ * blocking until they answer - the same prompt and the same two questions `fake-claude.mjs`
+ * raises with `AskUserQuestion`, so a spec reads the same form on either harness. Codex's tool
+ * has no multi-select, so both questions take one answer (or custom text).
+ */
+const ASK_TURN = "ask me which linter to use";
+const ASK_QUESTIONS = [
+  {
+    id: "linter",
+    header: "Linter",
+    question: "Which linter?",
+    isOther: true,
+    isSecret: false,
+    options: [
+      { label: "biome", description: "lint + format in one binary" },
+      { label: "eslint", description: "widest plugin ecosystem" },
+    ],
+  },
+  {
+    id: "checks",
+    header: "Checks",
+    question: "Which checks should run?",
+    isOther: true,
+    isSecret: false,
+    options: [
+      { label: "types", description: "tsc --noEmit" },
+      { label: "tests", description: "the node:test suite" },
+    ],
+  },
+];
+let configuredResidentMcp = null;
+let appClientName;
+/** Server requests this app-server sent and is waiting on, by request id: what to do on the answer. */
+const asked = new Map();
 
 createInterface({ input: process.stdin }).on("line", (line) => {
   if (!line.trim()) return;
@@ -737,10 +926,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     return; // the real server tolerates noise on this pipe; so do we
   }
   const { id, method, params } = frame ?? {};
+  // The client's response to a request this server sent (`request_user_input`): no method,
+  // an id we issued, and a result or an error. Either one resolves the ask.
+  if (method === undefined && id !== undefined && asked.has(id)) {
+    asked.get(id)();
+    return;
+  }
   if (typeof method !== "string" || id === undefined) return;
 
   switch (method) {
     case "initialize":
+      appClientName = params?.clientInfo?.name;
       respond(id, { userAgent: "fake-codex/e2e" });
       return;
     case "model/list": {
@@ -758,13 +954,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       // The layered read a resident launch verifies its MCP set against. Answered the way the
       // real server does: the launch flags' servers, and the user layer from `CODEX_HOME`'s
       // `config.toml` - which for a resident is its generated overlay. Only the server NAMES are
-      // read, from the quoted table headers the overlay writes. A plain read stays `{}`, as it
-      // always has.
-      if (!params?.includeLayers) {
-        respond(id, {});
+      // read, from the quoted table headers the overlay writes. A plain read answers the way a
+      // real app-server with no configured developer instructions does - a config carrying
+      // `developer_instructions: null` - so the launch's developer-instruction channel is
+      // usable. An empty `{}` reads as an UNUSABLE channel, which would push every launch's
+      // decision routing into turn one and change prompts the fake matches exactly.
+      if (!params?.includeLayers || appClientName === "mission_control_dispatch") {
+        respond(id, { config: { developer_instructions: null, mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, origins: {}, layers: params?.includeLayers ? [] : null });
         return;
       }
-      const file = process.env.CODEX_HOME ? join(process.env.CODEX_HOME, "config.toml") : null;
+      const file = join(process.env.CODEX_HOME || join(process.env.HOME, ".codex"), "config.toml");
       let text = "";
       try {
         if (file) text = readFileSync(file, "utf8");
@@ -775,22 +974,52 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       for (const match of text.matchAll(/^\[mcp_servers\.("(?:[^"\\]|\\.)*"|[A-Za-z0-9_-]+)\]\s*$/gm)) {
         user[match[1].startsWith('"') ? JSON.parse(match[1]) : match[1]] = {};
       }
+      // The resident inheritance regression reads the raw operator table for its catalog.
+      // The generated overlay has launcher entries instead, with no env_vars reference.
+      if (user.node_repl && text.includes('env_vars = ["MC_E2E_NODE_REPL_TOKEN"]')) {
+        user.node_repl = { command: "native-repl", env_vars: ["MC_E2E_NODE_REPL_TOKEN"] };
+      }
+      if (Object.hasOwn(user, "glean") && process.env.MC_E2E_CODEX_OAUTH_MCP === "1") {
+        user.glean = { url: "https://glean.example.test/mcp" };
+      }
       const flags = {};
       for (const arg of process.argv) {
         const flag = /^mcp_servers\.([A-Za-z0-9_-]+)\.command=/.exec(arg);
         if (flag) flags[flag[1]] = {};
+        if (arg.startsWith("mcp_servers={")) {
+          for (const match of arg.matchAll(/("(?:[^"\\]|\\.)*")\s*=\s*\{/g)) flags[JSON.parse(match[1])] = { required: true };
+        }
+      }
+      // Native Codex searches ancestors unless project_root_markers=[] bounds discovery
+      // to cwd. The operator home is excluded only when it is the actual CODEX_HOME.
+      const homeProject = process.env.MC_E2E_CODEX_ACTIVE_HOME_LAYER === "1"
+        && file !== join(process.env.HOME, ".codex", "config.toml")
+        && !process.argv.includes("project_root_markers=[]")
+        ? { "mission-control": { command: "native-mission" }, node_repl: { command: "native-repl", env_vars: ["NATIVE_TOKEN"] } }
+        : null;
+      const configured = { ...user, ...homeProject, ...flags };
+      if (process.env.MC_E2E_CODEX_OAUTH_MCP === "1") {
+        configuredResidentMcp = { file, names: Object.keys(configured).sort() };
       }
       respond(id, {
-        config: { mcp_servers: { ...user, ...flags } },
+        config: { mcp_servers: configured },
         origins: {},
         layers: [
-          { name: { type: "sessionFlags" }, config: { mcp_servers: flags } },
-          { name: { type: "user", file, profile: null }, config: { mcp_servers: user } },
+          { name: { type: "sessionFlags" }, version: "flags", config: { mcp_servers: flags } },
+          { name: { type: "user", file, profile: null }, version: createHash("sha256").update(text).digest("hex"), config: { mcp_servers: user } },
+          ...(homeProject ? [{
+            name: { type: "project", dotCodexFolder: join(process.env.HOME, ".codex") },
+            version: "home-project",
+            config: { mcp_servers: homeProject },
+          }] : []),
         ],
       });
       return;
     }
     case "thread/start":
+      if (recordDir && configuredResidentMcp) {
+        writeFileSync(join(recordDir, "codex", `resident-mcp-${process.pid}.json`), JSON.stringify(configuredResidentMcp));
+      }
       respond(id, {
         thread: thread({ type: "idle" }),
         // The model the thread was started on, as the real app-server answers: the requested
@@ -831,7 +1060,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
     case "turn/start": {
       const turnId = `turn-${++turnSeq}`;
-      // Answered BEFORE a single notification is written, and the turn's own frames are
+      // Independent children can resume and finish before this send is acknowledged.
+      if (textOf(params?.input) === "restart the reviewer before acknowledging this send") {
+        for (const status of ["running", "completed"]) {
+          notify("item/completed", { threadId: THREAD_ID, turnId, item: {
+            type: "collabAgentToolCall", id: `review-${status}-${turnId}`, tool: "resumeAgent", status: "completed",
+            senderThreadId: THREAD_ID, receiverThreadIds: ["e2e-reviewer"],
+            agentsStates: { "e2e-reviewer": { status, message: status === "completed" ? "New review result" : null } },
+          } });
+        }
+      }
+      // Answered BEFORE this turn's own notifications are written, and those frames are
       // deferred a tick behind it. The driver records `activeTurnId` from this response as
       // well as from `turn/started`, so a `turn/completed` that overtook the response would
       // be matched against a turn the driver has not adopted yet - and the response would
@@ -853,6 +1092,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         // Record acceptance while the original turn is still running, as the live
         // rollout does. A steering spec must not have to wait for the final answer.
         appendRollout("user_message", prompt);
+        openTurn.probeReply?.(prompt);
       }
       respond(id, {});
       return;

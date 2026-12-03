@@ -1,6 +1,10 @@
+import { InboxReplyBoxesContext } from "../../lib/inbox-reply-boxes.ts";
 import { SessionControlToggle } from "../SessionControlToggle.tsx";
+import { SpeakerToggle } from "../SpeakerToggle.tsx";
+import { BadgePauseHalf, PausedBand, PauseToolbarButton } from "../PauseControls.tsx";
+import { usePauseConsoleControls } from "../../lib/pause-controls.ts";
 import { featureVisit } from "../../lib/experience.ts";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ForemanEpisode, Session, SessionGoal } from "@shared/types.ts";
 import { foremanAllowlisted } from "@shared/foreman.ts";
 import { activePaneDialog, sessionWorkspaceRoot } from "@shared/session.ts";
@@ -18,12 +22,16 @@ import { ActionBar } from "../ActionBar.tsx";
 import { Keycap } from "../Keycap.tsx";
 import { ModePicker } from "../ModePicker.tsx";
 import { StandingInstructionsChip } from "../StandingInstructionsChip.tsx";
+import { ShapingChip } from "../ShapingChip.tsx";
 import { SessionScoutsPane } from "../scouts/SessionScoutsPane.tsx";
 import { SessionWorkflowsPane } from "../SessionWorkflowsPane.tsx";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { PaneDialogPrompt } from "../PaneDialogPrompt.tsx";
 import { ForemanStrip } from "../ForemanStrip.tsx";
 import { SessionBlockerBand } from "../SessionBlockerBand.tsx";
+import { SessionAwaitingBand } from "../SessionAwaiting.tsx";
+import { StalledBand } from "../StalledTileFacts.tsx";
+import type { Stall } from "@shared/stall.ts";
 import { ForemanDrawer, openEpisodeCount } from "../ForemanDrawer.tsx";
 import { WorkQueue } from "../WorkQueue.tsx";
 import {
@@ -53,6 +61,7 @@ import {
   StateBadge,
   TaskClaimWarnings,
   TaskRepoPrs,
+  PrBranchUpdateDetails,
   WorkflowChips,
   EnsembleChip,
   PipelineChip,
@@ -64,6 +73,7 @@ import { canRenameSession } from "../../lib/format.ts";
 import { api } from "../../lib/api.ts";
 import { useComposerFocusRequest } from "../../lib/composer-focus.ts";
 import { useTimelineReviews } from "../../lib/timelineReviews.ts";
+import { useSessionReports } from "../../lib/sessionReports.ts";
 import { foremanNoteCompanionsOpenAsk, visibleForemanEpisodes } from "../../lib/foreman-review.ts";
 import {
   ensembleSummaryFor,
@@ -167,7 +177,9 @@ function useIntent(
   useEffect(() => {
     if (!open) return;
     const mine = ++generation.current;
-    const current = () => generation.current === mine;
+    // Torn down means stale too: a reply for a closed drawer or a previous session never lands.
+    let live = true;
+    const current = () => live && generation.current === mine;
     setIntent(null);
     void api
       .goal(sessionId)
@@ -178,7 +190,7 @@ function useIntent(
         if (current()) setIntent(null);
       });
     return () => {
-      if (current()) generation.current++;
+      live = false;
     };
   }, [sessionId, refreshStamp, open]);
   const applyWritten = useCallback((goal: SessionGoal) => {
@@ -207,9 +219,16 @@ export function ConsoleDetail({
   view,
   session,
   onBack,
+  stall = null,
 }: {
   view: SessionViewProps;
   session: Session;
+  /**
+   * The idle stall this session sits under Idle's Stalled rule for, or null. The
+   * view passes it only for a session its ordering drew in that section, as it does for the card,
+   * so the detail offers the same facts and fixes the Board card does.
+   */
+  stall?: Stall | null;
   /**
    * The Board's way back, drawn at the head's leading edge. Given only when the rail head's back
    * button is not on screen to do the job: the Board opened this session with no rail beside it
@@ -249,14 +268,17 @@ export function ConsoleDetail({
     requestNonce: undefined,
   });
   const [hasReply, setHasReply] = useState(false);
+  // A Stuck row's message box in the attention inbox is this session's reply box too.
+  const inboxReplyBox = useContext(InboxReplyBoxesContext).has(session.id);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [inviteBusy, setInviteBusy] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
   const transcriptRef = useRef<TranscriptHandle>(null);
   const filesRef = useRef<FileWorkspaceHandle>(null);
+  const { onOpenFiles, registerDetailScroll, onQueueTabOpened, registerReaderTab } = view;
   const extractFiles = useCallback(
-    () => view.onOpenFiles(session.id),
-    [session.id, view.onOpenFiles],
+    () => onOpenFiles(session.id),
+    [session.id, onOpenFiles],
   );
   const paneRef = useRef<HTMLDivElement>(null);
   const headRef = useRef<HTMLElement>(null);
@@ -274,6 +296,9 @@ export function ConsoleDetail({
   const episodes = useEpisodes(session.id, session.note?.updatedAt ?? 0);
   const [intent, setIntent] = useIntent(session.id, intentRefreshStamp(session.goal), drawerOpen);
   const timelineReviews = useTimelineReviews(session.id, view.reviews);
+  // Agent reports this session posted, every version, where each was posted.
+  const reportsOn = view.reportControls !== undefined;
+  const sessionReports = useSessionReports(session.id, view.reports ?? [], reportsOn);
   const noteCompanionsOpenAsk = foremanNoteCompanionsOpenAsk({
     dialog: activePaneDialog(session),
     note: session.note,
@@ -332,9 +357,9 @@ export function ConsoleDetail({
       }
       return true;
     };
-    view.registerDetailScroll(session.id, scroll);
-    return () => view.registerDetailScroll(session.id, null);
-  }, [session.id, tab, view.registerDetailScroll]);
+    registerDetailScroll(session.id, scroll);
+    return () => registerDetailScroll(session.id, null);
+  }, [session.id, tab, registerDetailScroll]);
 
   // Console and Board have a session-owned Diff tab. An action-bar
   // shortcut or a commit-specific request therefore lands here instead of opening a modal.
@@ -460,6 +485,13 @@ export function ConsoleDetail({
   const canRename = canRenameSession(session);
   const dialog = activePaneDialog(session);
   const allowlisted = foremanAllowlisted(session.cwd, session.repoRoot, view.foremanAllowlist ?? []);
+  useEffect(() => {
+    if (view.queueTabSession === session.id) {
+      setTab("queue");
+      onQueueTabOpened?.();
+    }
+  }, [view.queueTabSession, onQueueTabOpened, session.id]);
+
   const queueCount = session.queue?.openCount ?? 0;
   const invited = session.foremanInvite !== null;
   // The shared reduction keeps the task title rule consistent across surfaces.
@@ -486,7 +518,9 @@ export function ConsoleDetail({
   // border, so an empty one is a visible bar of chrome saying nothing - the same reasoning
   // the task chip below already applies to itself - and `:empty` would be defeated anyway
   // by the whitespace JSX leaves between children.
-  const bandHasContent = showPath || showBranch || showTaskChip || showRepoPrs;
+  // Dependency install warnings render inside the band, so they keep it mounted on their own.
+  const showClaimWarnings = (session.task?.claimWarnings?.length ?? 0) > 0;
+  const bandHasContent = showPath || showBranch || showTaskChip || showRepoPrs || showClaimWarnings;
 
   // The Files pip. Derived from the same durable threads the tab itself renders, so the
   // integrated tab and the extracted Files window agree about what is unread.
@@ -517,9 +551,9 @@ export function ConsoleDetail({
       setTab(nextTab);
       return "moved";
     };
-    view.registerReaderTab(session.id, nav);
-    return () => view.registerReaderTab(session.id, null);
-  }, [session.id, tab, tabs, view.registerReaderTab]);
+    registerReaderTab(session.id, nav);
+    return () => registerReaderTab(session.id, null);
+  }, [session.id, tab, tabs, registerReaderTab]);
 
   // Fit the tab strip to one row. After EVERY render, not once on mount, for the reason
   // App's topbar fit gives: this row's width requirement is a function of its content, and
@@ -544,6 +578,8 @@ export function ConsoleDetail({
   });
 
   useEffect(() => (headRef.current ? observeDetailHead(headRef.current) : undefined), []);
+  // The pause controls the operator chose for the console (Settings > Display > Pause controls).
+  const pauseControls = usePauseConsoleControls();
 
   return (
     <div className={`cdetail tone-${st.tone}`}>
@@ -600,6 +636,7 @@ export function ConsoleDetail({
             chip that re-resolved would quote it text it never saw the moment the operator
             edits the rule, which is exactly when they are most likely to be reading it. */}
         <StandingInstructionsChip sessionId={session.id} />
+        <ShapingChip session={session} />
         {/* One chip per review: a multi-repo task's session
             names each repository, a single-repo one is unchanged. */}
         <WorkflowChips runs={workflowRuns} onOpen={view.onOpenWorkflowRun} />
@@ -680,6 +717,12 @@ export function ConsoleDetail({
           onOpenReviews={() => view.onOpenReviews(session.id)}
           display={st}
         />
+        {/* The pause half sits flush against the state badge: pausing is an action on the
+            state, so it lives on the badge that names it (Pause controls > State badge). Its
+            own child of the header, never wrapped with the badge: the deepest rung's allowlist
+            keeps `.badge` and sheds everything else, so it takes the half and never the review
+            button. */}
+        {pauseControls.has("badge") && <BadgePauseHalf session={session} />}
         <span className="detail-head-spacer" />
         {/* Leads the runtime cluster - mode, model, context, cost - because the posture
             governs the session while the other three are consequences of running under
@@ -693,6 +736,12 @@ export function ConsoleDetail({
         <RuntimeMetaRow meta={session.meta} session={session} />
         <CostChip cost={session.cost} />
       </header>
+      <PrBranchUpdateDetails session={session} />
+
+      {/* Paused, or the priority session: a band of its own under the header, the way the
+          resident and blocker bands sit, with the way back in it. Part of the State badge
+          placement; the other placements carry their own resume. */}
+      {pauseControls.has("badge") && <PausedBand session={session} />}
 
       {/* The resident this session is, under the header rather than in it: the header's
           one-row fit already has a give-way order to keep, and the band is the surface the
@@ -769,21 +818,31 @@ export function ConsoleDetail({
                 </Tooltip>
               ) : (
                 // The outcome ellipsises, so the hover is the only place a long one is whole.
-                <Tooltip label={`Outcome: ${session.task.outcome}`}>
-                  <span className="task-outcome" tabIndex={0}>{session.task.outcome}</span>
+                <Tooltip label={`Outcome: ${session.task.outcome}`} focusable>
+                  <span className="task-outcome">{session.task.outcome}</span>
                 </Tooltip>
               ))}
           </div>
           )}
           {/* The shared leaf is served by two layouts, so a private copy misses one of them.
               Renders nothing at all for a single-repo task. */}
-          <TaskRepoPrs repoPrs={session.task.repoPrs} />
+          <TaskRepoPrs repoPrs={session.task.repoPrs} session={session} />
           <TaskClaimWarnings warnings={session.task.claimWarnings} />
           </>
         )}
       </dl>
       )}
 
+      {!!session.missingEnvironment?.length && (
+        <p className="settings-error" role="status">
+          Missing agent environment variables at launch: {session.missingEnvironment.join(", ")}
+        </p>
+      )}
+      {!!session.unreadEnvironment?.length && (
+        <p className="settings-error" role="status">
+          Could not read your login shell at launch to resolve {session.unreadEnvironment.join(", ")}.
+        </p>
+      )}
       {/* Gated on the invite, not just on `drawerOpen`: this is Foreman's record of a
           session it is in, and the header's one action is to leave. A session it has been
           removed from renders the invite affordance alone (the rail below), so the slot
@@ -842,20 +901,26 @@ export function ConsoleDetail({
           session={session}
           registerLaunchers={view.registerLaunchers}
           leading={
-            // Only on Conversation, because unlike the launchers this control is about the
-            // pane you are reading rather than about somewhere else to open the session.
-            // On Files or Diff it would choose a rendering for a surface that is
-            // not on screen, changing nothing a reader can see.
-            tab === "conversation" ? (
-              <>
-                <SessionControlToggle key={session.id} session={session} />
-                <ConversationViewToggle
-                  terminal={conversationView.view === "terminal"}
-                  overridden={conversationView.overridden}
-                  onChange={conversationView.setView}
-                />
-              </>
-            ) : null
+            <>
+              {/* On every tab, unlike the two below: pausing is about the session, not about
+                  the pane you are reading. */}
+              {pauseControls.has("toolbar") && <PauseToolbarButton session={session} />}
+              {/* Only on Conversation, because unlike the launchers this control is about the
+                  pane you are reading rather than about somewhere else to open the session.
+                  On Files or Diff it would choose a rendering for a surface that is
+                  not on screen, changing nothing a reader can see. */}
+              {tab === "conversation" ? (
+                <>
+                  <SessionControlToggle key={session.id} session={session} />
+                  <SpeakerToggle key={`speaker-${session.id}`} session={session} />
+                  <ConversationViewToggle
+                    terminal={conversationView.view === "terminal"}
+                    overridden={conversationView.overridden}
+                    onChange={conversationView.setView}
+                  />
+                </>
+              ) : null}
+            </>
           }
         />
 
@@ -901,6 +966,23 @@ export function ConsoleDetail({
                 and scrolls past that (`.detail-conv > .blocker-band`), so long details
                 cannot push the transcript or the reply box out of view. */}
             <SessionBlockerBand session={session} />
+            {/* A declared wait on a background process. Never beside the blocker band: a
+                blocker replaces a wait. Capped like it (`.detail-conv > .awaiting-band`). */}
+            <SessionAwaitingBand session={session} />
+            {/* An idle stall the Stalled section draws: the card's facts and fixes, here because
+                the rail row has room only for its mark and the inbox no longer lists it. Capped
+                like the bands above (`.detail-conv > .stalled-band`). */}
+            {stall && (
+              <StalledBand
+                session={session}
+                stall={stall}
+                onMessage={focusReply}
+                onOpenQueue={() => setTab("queue")}
+                onComplete={() => view.onComplete(session.id)}
+                onOpenRun={view.onOpenWorkflowRun}
+                onDismiss={view.onDismissStall ? () => view.onDismissStall!(session.id, stall) : undefined}
+              />
+            )}
             {dialog && <PaneDialogPrompt sessionId={session.id} dialog={dialog} note={session.note} />}
             {session.note && !noteCompanionsOpenAsk && (
               <ForemanStrip
@@ -920,7 +1002,11 @@ export function ConsoleDetail({
               canSend={canSend}
               dialogOpen={Boolean(dialog)}
               episodes={visibleEpisodes}
-              reviews={timelineReviews}
+              reviews={timelineReviews.reviews}
+              reviewHistory={{ loaded: timelineReviews.loaded, failed: timelineReviews.failed, lineage: timelineReviews.lineage }}
+              reports={sessionReports}
+              reportControls={reportsOn ? view.reportControls : undefined}
+              onAnswerQuestion={() => view.onOpenReviews(session.id)}
               onReplyBox={setHasReply}
               onOpenFile={(href, probe) => view.onOpenFile(session.id, href, probe)}
               onCommentInFiles={view.onCommentInFiles
@@ -1051,7 +1137,7 @@ export function ConsoleDetail({
         {live && (
           <ActionBar
             session={session}
-            hasReply={hasReply}
+            hasReply={hasReply || inboxReplyBox}
             onToggleQueue={() => setTab((t) => (t === "queue" ? "conversation" : "queue"))}
             onFocusReply={focusReply}
             registerActions={view.registerActions}

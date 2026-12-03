@@ -1,12 +1,13 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { Task, TaskRepoEntry } from "../src/shared/types.ts";
-import type { WorkflowBinding, WorkflowContextSnapshot } from "../src/shared/workflow.ts";
+import type { WorkflowBinding, WorkflowContextSnapshot, WorkflowInspectorGateState } from "../src/shared/workflow.ts";
+import { WorkflowInspectorGateStateSchema } from "../src/shared/protocol.ts";
 import { mkTask, mkMuxHandle } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
+import { PNG_IMAGE } from "./helpers/llm-image-fixtures.ts";
 
 // One workflow run is one repository.
 //
@@ -21,12 +22,13 @@ import { mkTask, mkMuxHandle } from "./helpers/session-fixture.ts";
 // gate vocabulary. That is the design constraint, and the last test in this file is the one
 // that says so - a single-repo session must come out of every rule here unchanged.
 
-const home = mkdtempSync(join(tmpdir(), "mission-per-repo-runs-"));
+const home = tempDir("mission-per-repo-runs-");
 process.env.MISSION_HOME = home;
 process.env.HARNESS_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
 const { openDb, adoptInspectorPr } = await import("../src/server/db.ts");
+const { saveImageUpload } = await import("../src/server/uploads.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
@@ -87,6 +89,7 @@ function snapshot(cwd: string, headSha: string): WorkflowContextSnapshot {
 }
 
 interface SeedOptions {
+  acceptsImages?: boolean;
   /** Attached repos on the task. Empty means a single-repo task. */
   extras?: TaskRepoEntry[];
   /**
@@ -129,6 +132,10 @@ function seed(over: SeedOptions = {}) {
   const graph = {
     nodes: [
       { id: "session", kind: "session", position: { x: 0, y: 0 } },
+      ...(over.acceptsImages ? [{ id: "review", kind: "persona", position: { x: 100, y: 0 },
+        persona: { sourcePersonaId: "review", sourceRevision: 1, name: "Review", description: "",
+          guidanceMarkdown: "Review the evidence.", runner: "claude", model: "fake" },
+      }] : []),
       { id: "end", kind: "end", outcome: "Complete", position: { x: 200, y: 0 } },
     ],
     edges: [],
@@ -539,6 +546,127 @@ test("submitting to an attached repo's own binding reviews that repo and nothing
   assert.deepEqual(reviewedRepos(f), [SECOND_ROOT]);
 });
 
+test("an expired manual request cannot recreate its review and can still review a newly changed sibling", async () => {
+  const second = tempDir("second-checkout-");
+  const third = tempDir("third-checkout-");
+  const f = seed({ acceptsImages: true, extras: [entry({ worktreePath: second }), entry({ repoRoot: "/third", worktreePath: third })] });
+  f.registry.recordWorktreeHeads(new Map([
+    [f.primaryCwd, PRIMARY_BASE], [second, MOVED], [third, SECOND_BASE],
+  ]));
+  const request = { requestId: "expired-retry" };
+  const first = await f.manager.submit(f.anchor.id, request);
+  assert.ok(first.ok);
+  const run = first.value.run;
+  const now = Date.now();
+  f.store.setRunState(run.id, "completed", "complete", null, now);
+  assert.deepEqual(f.store.runRetention({
+    mode: "age-only", completedRunsBefore: now, rawEvidenceBefore: 0, maxCompletedRuns: 1000, now,
+  }).deletedRunIds, [run.id]);
+
+  const reopened = new WorkflowManager(f.registry, new WorkflowStore(db));
+  const { uploadId } = saveImageUpload(PNG_IMAGE, "sibling-proof.png");
+  const image = { kind: "upload" as const, repositoryScope: "repo-03" as const, clientItemId: "proof", caption: "Third checkout", uploadId };
+  const withUpload = { ...request, evidence: [image] };
+  try {
+    const before = reopened.stagedEvidence(f.anchor.id);
+    for (const bindingId of [run.bindingId, f.anchor.id]) {
+      const retry = reopened.enqueueSubmit(bindingId, withUpload);
+      assert.ok(!retry.ok);
+      assert.equal(retry.reason, "conflict");
+      assert.match(retry.message, /history has expired/);
+      assert.deepEqual(reopened.stagedEvidence(f.anchor.id), before);
+    }
+    assert.deepEqual(reviewedRepos(f), []);
+  } finally { await reopened.stop(); }
+  f.registry.recordWorktreeHeads(new Map([[third, MOVED]]));
+  const accepted = await f.manager.submit(f.anchor.id, withUpload);
+  assert.ok(accepted.ok);
+  assert.equal(f.store.listSubmissionImages(accepted.value.submission.id).length, 1);
+  assert.deepEqual(reviewedRepos(f), ["/third"]);
+  const tray = f.manager.stagedEvidence(f.anchor.id);
+  const busy = f.manager.enqueueSubmit(f.anchor.id, { ...request, evidence: [{ ...image, clientItemId: "unused" }] });
+  assert.ok(!busy.ok);
+  assert.equal(busy.reason, "run_active");
+  assert.deepEqual(f.manager.stagedEvidence(f.anchor.id), tray);
+  assert.ok((await f.manager.submit(run.bindingId, { requestId: "new-review" })).ok);
+  await f.manager.stop();
+  assert.deepEqual(reviewedRepos(f), [SECOND_ROOT, "/third"]);
+});
+
+test("manual fan-out reserves the original repositories before publishing even if a subscriber throws", async t => {
+  const f = seed({ extraRoots: [SECOND_ROOT, "/third"] });
+  t.after(() => f.manager.stop());
+  f.registry.recordWorktreeHeads(new Map([
+    [f.primaryCwd, MOVED], [f.secondCwd, MOVED], [f.extraCwd(1), SECOND_BASE],
+  ]));
+  let reservedAtPublication: string[] = [];
+  const publish = t.mock.method(f.registry, "upsertWorkflowRun");
+  publish.mock.mockImplementationOnce(() => {
+    reservedAtPublication = reviewedRepos(f);
+    throw new Error("subscriber disconnected");
+  });
+  const request = { requestId: "interrupted-fan-out" };
+  const first = await f.manager.submit(f.anchor.id, request);
+  assert.ok(first.ok);
+  await f.manager.settleBackgroundWork();
+  assert.deepEqual(reservedAtPublication, [PRIMARY_ROOT, SECOND_ROOT]);
+  f.registry.recordWorktreeHeads(new Map([[f.extraCwd(1), MOVED]]));
+  const retry = f.manager.enqueueSubmit(f.anchor.id, request);
+  assert.ok(retry.ok && retry.idempotent);
+  assert.deepEqual(reviewedRepos(f), [PRIMARY_ROOT, SECOND_ROOT]);
+  for (const run of f.store.listRuns()) assert.notEqual(run.status, "capturing");
+});
+
+for (const leadSource of ["primary", "sibling", "detached sibling"] as const) {
+  test(`replaying an expired ${leadSource} review resumes retained sibling captures in their original submissions`, async () => {
+    const primaryChanged = leadSource === "primary";
+    const f = seed({ extraRoots: [SECOND_ROOT, "/third"] });
+    f.registry.recordWorktreeHeads(new Map([
+      [f.primaryCwd, primaryChanged ? MOVED : PRIMARY_BASE], [f.secondCwd, MOVED], [f.extraCwd(1), MOVED],
+    ]));
+    const request = { requestId: "retry-interrupted-siblings" };
+    const first = await f.manager.submit(f.anchor.id, request);
+    assert.ok(first.ok);
+    await f.manager.stop();
+    const lead = first.value.run;
+    assert.equal(lead.bindingId === f.anchor.id, primaryChanged);
+    const now = Date.now();
+    const siblings = f.store.listRuns().filter(run => run.id !== lead.id)
+      .map(run => f.store.latestSubmission(run.id)!);
+    assert.equal(siblings.length, primaryChanged ? 2 : 1);
+    for (const sibling of siblings) {
+      db.prepare("UPDATE workflow_submissions SET status = 'failed' WHERE id = ?").run(sibling.id);
+      f.store.setRunState(sibling.runId, "blocked", "capture_interrupted", { error: "interrupted" }, now);
+    }
+    f.store.setRunState(lead.id, "completed", "complete", null, now);
+    assert.deepEqual(f.store.runRetention({
+      mode: "age-only", completedRunsBefore: now, rawEvidenceBefore: 0, maxCompletedRuns: 1000, now,
+    }).deletedRunIds, [lead.id]);
+
+    if (leadSource === "detached sibling") {
+      const task = f.registry.getTask(f.taskId)!;
+      f.registry.upsertTask({ ...task, extraRepos: task.extraRepos.filter(repo => repo.repoRoot !== SECOND_ROOT) });
+      assert.deepEqual(f.registry.getTask(f.taskId)?.extraRepos.map(repo => repo.repoRoot), ["/third"]);
+    }
+    f.captures.length = 0;
+    const replay = f.manager.enqueueSubmit(f.anchor.id, request);
+    assert.ok(replay.ok);
+    assert.ok(siblings.some(sibling => sibling.id === replay.value.submission.id));
+    await f.manager.stop();
+    const retainedRepos = primaryChanged ? [SECOND_ROOT, "/third"].sort() : ["/third"];
+    assert.deepEqual(f.captures.map(binding => binding.repoRoot).sort(), retainedRepos);
+    for (const sibling of siblings) {
+      assert.deepEqual(f.store.listSubmissions(sibling.runId).map(sub => sub.id), [sibling.id]);
+      assert.equal(f.store.listEvents(sibling.runId).filter(event => event.kind === "capture_resumed").length, 1);
+    }
+    const repeat = f.manager.enqueueSubmit(f.anchor.id, request);
+    assert.ok(!repeat.ok);
+    assert.equal(repeat.reason, primaryChanged ? "conflict" : "run_active");
+    assert.deepEqual(reviewedRepos(f), retainedRepos);
+    assert.equal(f.store.getRun(lead.id), null);
+  });
+}
+
 test("a retry that finds a NEW repo changed still captures it, idempotent lead or not", async () => {
   // The lead's idempotency is the LEAD's answer and says nothing about its siblings, which are
   // only ever runs this call freshly created. Returning early on it stranded a genuinely new
@@ -594,6 +722,26 @@ test("a retry that finds a NEW repo changed still captures it, idempotent lead o
 });
 
 // ---- the Foreman completion boundary ----------------------------------------------------
+
+test("a refused lead completion leaves every sibling unclaimed", async t => {
+  const f = seed({ triggerMode: "foreman_complete" });
+  t.after(() => f.manager.stop());
+  f.registry.recordWorktreeHeads(new Map([[f.primaryCwd, MOVED], [f.secondCwd, MOVED]]));
+  const calls: string[] = [];
+  t.mock.method(f.store, "claimForemanCompletion", (input: Parameters<typeof f.store.claimForemanCompletion>[0]) => {
+    calls.push(input.binding.id);
+    return { result: { claimed: false, reason: "no_binding" }, binding: input.binding,
+      run: null, submission: null, created: false, previousFingerprint: undefined };
+  });
+  const result = await f.manager.claimCompletion(f.sessionId, {
+    completionKind: "drain", marker: "b".repeat(64), summary: "work complete",
+    expectedWorkCycle: null, evidenceFingerprint: "fp", expectedIntent: null,
+  });
+  assert.deepEqual(result, { claimed: false, reason: "no_binding" });
+  assert.deepEqual(calls, [f.anchor.id]);
+  assert.equal(f.store.listRuns().length, 0);
+  assert.equal(f.captures.length, 0);
+});
 
 test("one settled turn spends ONE completion episode and starts a run per changed repo", async () => {
   const f = seed({ triggerMode: "foreman_complete" });
@@ -916,6 +1064,97 @@ test("two repositories' packets never type into one pane at once", async () => {
     .scheduleQueuedDeliveries(f.agentSessionId);
   await f.manager.stop();
   assert.equal(f.store.getDelivery(second.delivery.id)?.state, "delivered");
+});
+
+for (const advance of ["unchanged", "observed-head", "target-head", "submission"] as const) {
+  test(`queued Inspector feedback revalidates its gate: ${advance}`, async () => {
+    const { f, runs } = await twoLiveRuns();
+    const [first, second] = runs;
+    assert.ok(first && second);
+    const now = Date.now();
+    const oldHead = second.submission.prHeadSha ?? PRIMARY_BASE;
+    const newHead = "d".repeat(40);
+    const gate = WorkflowInspectorGateStateSchema.parse({
+      prKey: "owner/second#2", prUrl: "https://github.com/owner/second/pull/2",
+      targetHeadSha: oldHead, failedHeadSha: oldHead,
+      observedHeadSha: oldHead, enteredAt: now, lastObservedAt: now,
+      reviewPosture: "live", waitReason: "findings", findingFingerprints: ["queued-finding"],
+    });
+    db.prepare("UPDATE workflow_versions SET completion_policy_json = json_set(completion_policy_json, '$.onFindings', 'inspector_only') WHERE id = ?")
+      .run(f.versionId);
+    db.prepare("UPDATE workflow_deliveries SET kind = 'inspector_feedback' WHERE id = ?")
+      .run(second.delivery.id);
+    f.store.setRunState(second.run.id, "waiting_for_new_head", "inspector_findings", workflowJson(gate), now);
+    const manager = f.manager as unknown as {
+      deliverPrepared(id: string, retry: boolean): Promise<void>;
+      scheduleQueuedDeliveries(noteKey: string): void;
+    };
+    await manager.deliverPrepared(first.delivery.id, false);
+    await manager.deliverPrepared(second.delivery.id, false);
+    assert.equal(f.store.getDelivery(second.delivery.id)?.state, "prepared");
+    assert.equal(f.store.listEvents(second.run.id).filter(e => e.kind === "delivery_queued").length, 1);
+    if (advance === "observed-head") {
+      f.store.setRunState(second.run.id, "waiting_for_new_head", "inspector_findings",
+        workflowJson({ ...gate, observedHeadSha: newHead }), now + 1);
+    } else if (advance !== "unchanged") {
+      const next: WorkflowInspectorGateState = {
+        ...gate, targetHeadSha: newHead, observedHeadSha: newHead, waitReason: "review_pending",
+      };
+      if (advance === "submission") {
+        assert.ok(f.store.createInspectorOnlySubmission({
+          id: `queued-new-submission-${serial}`, runId: second.run.id,
+          triggerKey: `queued-new-submission-${serial}`, newHeadSha: newHead,
+          failedHeadSha: oldHead, priorFindingFingerprints: gate.findingFingerprints,
+          bypassReason: "Inspector-only fixture", expectedState: gate, state: next, now: now + 1,
+        }));
+      } else f.store.setRunState(second.run.id, "waiting_for_inspector", "inspector_review", workflowJson(next), now + 1);
+    }
+    const before = f.store.getRun(second.run.id);
+    f.store.setRunState(first.run.id, "capturing", "capturing", null, now + 2);
+    manager.scheduleQueuedDeliveries(f.agentSessionId);
+    await f.manager.stop();
+    const packet = f.store.getDelivery(second.delivery.id)!;
+    assert.equal(packet.state, advance === "unchanged" ? "delivered" : "prepared");
+    if (advance !== "unchanged") {
+      assert.equal(packet.deliveredAt, null);
+      assert.deepEqual(f.store.getRun(second.run.id), before, "stale feedback must not block the newer review");
+      assert.equal(f.store.listEvents(second.run.id).filter(e => e.kind === "delivery_sending").length, 0);
+    }
+  });
+}
+
+test("Inspector feedback revalidates again at the terminal write boundary", async () => {
+  const { f, runs } = await twoLiveRuns();
+  const target = runs[1]!;
+  const now = Date.now();
+  const gate = WorkflowInspectorGateStateSchema.parse({
+    prKey: "owner/second#2", prUrl: "https://github.com/owner/second/pull/2",
+    targetHeadSha: PRIMARY_BASE, failedHeadSha: PRIMARY_BASE,
+    observedHeadSha: PRIMARY_BASE, enteredAt: now, lastObservedAt: now,
+    reviewPosture: "live", waitReason: "findings", findingFingerprints: ["late-finding"],
+  });
+  db.prepare("UPDATE workflow_deliveries SET kind = 'inspector_feedback' WHERE id = ?").run(target.delivery.id);
+  f.store.setRunState(target.run.id, "waiting_for_session", "inspector_findings", workflowJson(gate), now);
+  let attempts = 0;
+  const manager = new WorkflowManager(f.registry, f.store, {
+    inject: async (_session, _payload, _options, guard) => {
+      attempts += 1;
+      f.store.setRunState(target.run.id, "waiting_for_inspector", "inspector_review", workflowJson({
+        ...gate, targetHeadSha: MOVED, observedHeadSha: MOVED, waitReason: "review_pending",
+      }), now + 1);
+      const error = guard?.();
+      assert.equal(error, "inspector_feedback_superseded");
+      return { ok: false, pasted: false, submitVerified: false, error };
+    },
+    recordInjection: () => {},
+  });
+  await (manager as unknown as { deliverPrepared(id: string, retry: boolean): Promise<void> })
+    .deliverPrepared(target.delivery.id, false);
+  await manager.stop();
+  assert.equal(attempts, 1);
+  assert.equal(f.store.getDelivery(target.delivery.id)?.state, "prepared");
+  assert.equal(f.store.getDelivery(target.delivery.id)?.deliveredAt, null);
+  assert.equal(f.store.getRun(target.run.id)?.currentPhase, "inspector_review");
 });
 
 test("a sibling evidence-readiness hold is visible until a new submission releases the queue", async () => {

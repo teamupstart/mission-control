@@ -26,11 +26,18 @@
   --dim: #6c5f4a;
 
   /* Session states and the tones that ride on them, in muted inks rather than screen hues. */
+  --voice-listening: #3a7334;
+  --voice-muted: #6c5f4a;
+  --voice-call: #9a5300;
+  --voice-talk: #2c5c99;
+
   --working: #2c5c99;
   --idle: #3a7334;
   --attention: #9a5300;
   --danger: #ad2a1f;
   --exited: #7d7262;
+  --paused: #55627a;
+  --hibernated: #525d9a;
   --neutral: #6e6352;
   --select: #3a7334;
   --find: #c9971f;

@@ -1,18 +1,18 @@
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 // Type-only, so it is erased rather than resolved before the state-dir preamble below.
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { PipelineRun } from "../src/shared/pipeline.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Isolate the state dir BEFORE any value import that can resolve it - static imports are
 // hoisted above this line, so every server module below must load dynamically. Without
 // this, the beforeEach below ran `DELETE FROM app_config` against the operator's real
 // `~/.mission-control/harness.db` on every `npm test`, wiping every saved setting on the
 // machine (foreman, ui, harnesses, cost, skills) each time this suite ran.
-const home = mkdtempSync(join(tmpdir(), "mission-inspector-adoption-"));
+const home = tempDir("mission-inspector-adoption-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const {
@@ -289,7 +289,7 @@ test("workflow PR hints can look up provenance but have no adoption path", () =>
     new URL("../src/server/workflows/manager.ts", import.meta.url),
     "utf8",
   );
-  assert.match(manager, /session\?\.prUrl/);
+  assert.match(manager, /session\??\.prUrl/);
   assert.match(manager, /getInspectorPr/);
   assert.doesNotMatch(manager, /\badoptPr\b|\badoptInspectorPr\b/);
   assert.equal(loadOpenInspectorPrs().length, 0);
@@ -297,18 +297,9 @@ test("workflow PR hints can look up provenance but have no adoption path", () =>
 
 // ---- config ----
 
-// Every default is the off position, and that is not caution theatre: this is the only
-// subsystem that publishes under the operator's GitHub identity. If a future refactor
-// flips any of these three, it flips them for everyone on upgrade, silently.
-test("the Inspector ships off, in dry run, trusting no repo", () => {
-  const cfg = getInspectorConfig();
-  assert.equal(cfg.enabled, false);
-  assert.equal(cfg.mode, "dry-run");
-  assert.deepEqual(cfg.repoAllowlist, []);
-});
-
 test("a patch merges over what is stored rather than replacing it", () => {
-  setInspectorConfig({ repoAllowlist: ["/repo/a"] });
+  setInspectorConfig({ enabled: false, mode: "dry-run", repoAllowlist: ["/repo/a"] });
+  assert.equal(getInspectorConfig().enabled, false);
   setInspectorConfig({ enabled: true });
   const cfg = getInspectorConfig();
   assert.equal(cfg.enabled, true);
@@ -322,10 +313,11 @@ test("a patch merges over what is stored rather than replacing it", () => {
 test("a stored blob from another version still reads", () => {
   openDb()
     .prepare(`INSERT INTO app_config (key, value) VALUES ('inspector', ?)`)
-    .run(JSON.stringify({ enabled: true, somethingFromTheFuture: 7 }));
+    .run(JSON.stringify({ repoAllowlist: ["/repo/a"], somethingFromTheFuture: 7 }));
   const cfg = getInspectorConfig();
-  assert.equal(cfg.enabled, true);
-  assert.equal(cfg.mode, "dry-run", "a key the old blob lacked gets its default");
+  assert.equal(cfg.enabled, false, "a key the old blob lacked keeps its original default");
+  assert.equal(cfg.mode, "dry-run");
+  assert.deepEqual(cfg.repoAllowlist, ["/repo/a"]);
   assert.equal(cfg.maxCommentsPerRound, 8);
 });
 

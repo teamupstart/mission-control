@@ -1,10 +1,13 @@
-import { lstat, mkdir, realpath } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { createSweepBudget, DependencyInventoryError, outgoingIgnoredPaths, overlappingEntries, type sweepIgnored, untrackedDependencyInventory, verifyArchiveOmissions } from "./ignored-sweep.ts";
 import { remoteDefaultRef } from "../actions.ts";
 import { resetWorktreeToCommit } from "../git/ensemble-snapshot.ts";
 import { freshRemoteDefaultSha } from "../git/remote-default.ts";
+import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { isConductorScratchPath } from "../pipelines/conductor/scratch.ts";
-import { describeCommandFailure, run, type RunResult } from "../util/exec.ts";
+import { describeCommandFailure, prepareRun, run, type RunResult } from "../util/exec.ts";
 import {
   bothAttempts,
   OBSERVATION_RETRY_DELAY_MS,
@@ -26,11 +29,22 @@ export interface WorktreeRegistration {
   prunable: boolean;
 }
 
+type InventoryFailure = { ok: false; kind: "inventoryFailure"; reason: string; outcomeUnknown: true };
+
+function inventoryFailure(reason: string): InventoryFailure {
+  return { ok: false, kind: "inventoryFailure", reason, outcomeUnknown: true };
+}
+
 export type GitResult<T> =
   | { ok: true; value: T }
-  | { ok: false; reason: string; outcomeUnknown: boolean };
+  | InventoryFailure
+  | { ok: false; kind?: never; reason: string; outcomeUnknown: boolean };
+
+type ReturnedInstall = { capture: true } | { expected: string };
 
 export interface WorktreeInspection {
+  returnedInstallProof?: string;
+  hasUntrackedDependencies?: boolean;
   path: string;
   head: string;
   dirty: boolean;
@@ -53,15 +67,51 @@ export interface WorktreeInspection {
   detached: boolean;
 }
 
+export type PreparedWorktreeRemoval = () => Promise<GitResult<void>>;
+
+type SweepResult = Awaited<ReturnType<typeof sweepIgnored>>;
+class ResetSweepRefusal extends Error {
+  constructor(readonly sweep: SweepResult) {
+    super(sweep.ok ? "Report-only sweep found output that lost its ignore rule. Cleanup deferred." : sweep.reason);
+  }
+}
+type ResetResult = GitResult<void> | { ok: false; kind: "sweepRefused"; sweep: SweepResult; reason: string; outcomeUnknown: true };
+
+export interface SelectiveReset {
+  preserveBeforeClean?: (entries: string[]) => Promise<SweepResult>;
+  preservePaths: readonly string[];
+  omittedPaths?: readonly string[];
+  installedProof?: string | null;
+  invalidateClaim?: () => void;
+}
+
+type ResetOptions = SelectiveReset | { invalidateLegacyClaim: () => void };
+
 export interface WorktreeGit {
   list(identity: WorktreeRepositoryIdentity): Promise<GitResult<WorktreeRegistration[]>>;
-  inspect(path: string): Promise<GitResult<WorktreeInspection>>;
+  inspect(path: string, preservePaths?: readonly string[], returnedInstall?: ReturnedInstall): Promise<GitResult<WorktreeInspection>>;
   add(identity: WorktreeRepositoryIdentity, path: string, commit: string): Promise<GitResult<void>>;
-  reset(path: string, commit: string): Promise<GitResult<void>>;
+  reset(path: string, commit: string, options?: ResetOptions): Promise<ResetResult>;
   observedDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   fetchDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
-  mergedInto(path: string, targetSha: string): Promise<GitResult<boolean>>;
+  mergedInto(path: string, targetSha: string, commitSha?: string): Promise<GitResult<boolean>>;
+  prepareTerminalRemoval(identity: WorktreeRepositoryIdentity, path: string, dirty: boolean,
+    registrationCurrent: () => boolean): Promise<GitResult<PreparedWorktreeRemoval>>;
   remove(identity: WorktreeRepositoryIdentity, path: string, force: boolean): Promise<GitResult<void>>;
+}
+
+// A prior return can vouch only for the exact ordinary files it left at this HEAD.
+// Git collapses nested repositories even with -uall. Their contents are unobserved.
+async function ordinaryInstallProof(path: string, head: string, entries: string[]): Promise<string | undefined> {
+  const hash = createHash("sha256").update(head);
+  const budget = createSweepBudget();
+  for (const entry of entries) {
+    budget();
+    const info = await lstat(join(path, entry), { bigint: true });
+    if (!info.isFile() && !info.isSymbolicLink()) return undefined;
+    hash.update(JSON.stringify([entry, String(info.dev), String(info.ino), String(info.size), String(info.ctimeNs)]));
+  }
+  return hash.digest("hex");
 }
 
 function failure(step: string, result: RunResult): GitResult<never> {
@@ -111,16 +161,53 @@ export function parseWorktreePorcelain(stdout: string): WorktreeRegistration[] {
   return registrations;
 }
 
+/** Where a reftable repository's HEAD file points, whatever HEAD really is. */
+const REFTABLE_HEAD_TARGET = "refs/heads/.invalid";
+
+/** `headFile`'s answer for a HEAD that is a symbolic link: its contents say nothing either. */
+const SYMLINK_HEAD = "(symbolic link)";
+
+/**
+ * The trimmed contents of the checkout's own HEAD file, or null when it cannot be read. A
+ * linked worktree's `.git` is a file naming its private git dir, relative paths included.
+ */
+async function headFile(path: string): Promise<string | null> {
+  try {
+    const dotGit = join(path, ".git");
+    let gitDir = dotGit;
+    // `stat`, not `lstat`: git accepts a `.git` that is a symbolic link to a gitfile, and reads
+    // through it as a gitfile.
+    if ((await stat(dotGit)).isFile()) {
+      const pointer = (await readFile(dotGit, "utf8")).trim();
+      if (!pointer.startsWith("gitdir: ")) return null;
+      gitDir = resolve(path, pointer.slice("gitdir: ".length));
+    }
+    const head = join(gitDir, "HEAD");
+    // Git's symbolic-link form of HEAD (`core.preferSymlinkRefs`) names a branch by linking to
+    // it, and reading through the link yields that branch's commit - a detached HEAD's shape.
+    if ((await lstat(head)).isSymbolicLink()) return SYMLINK_HEAD;
+    return (await readFile(head, "utf8")).trim();
+  } catch {
+    return null;
+  }
+}
+
 /** Production Git operations for the native allocator. */
 export class NativeWorktreeGit implements WorktreeGit {
   private readonly execute: typeof run;
+  private readonly prepare?: typeof prepareRun;
   private readonly pause: (ms: number) => Promise<void>;
 
   /**
    * Every command is recorded while it runs, so occupancy never counts our own Git. `pause`
    * is the wait before an observation read's one retry, injected so a test need not wait.
    */
-  constructor(execute: typeof run = run, pause: (ms: number) => Promise<void> = pauseFor) {
+  constructor(executor: typeof run | { run: typeof run; prepare: typeof prepareRun } = { run, prepare: prepareRun },
+    pause: (ms: number) => Promise<void> = pauseFor) {
+    // A run-only adapter supports ordinary operations. Terminal removal requires an
+    // explicit prepare/start contract from the same executor.
+    const execute = typeof executor === "function" ? executor : executor.run;
+    this.prepare = typeof executor === "function" ? undefined : executor.prepare;
     this.execute = (bin, args, opts = {}) =>
       trackOwnWorktreeProcess((onSpawn) => execute(bin, args, { ...opts, onSpawn }));
     this.pause = pause;
@@ -129,8 +216,8 @@ export class NativeWorktreeGit implements WorktreeGit {
   /**
    * One observation read, retried once (see `observation-retry.ts`). `interpret` turns a
    * command result into the read's answer. Only a failure whose outcome is unknown - a child
-   * killed at its timeout or by a signal - is retried; a Git that exited with its own error
-   * ("not a git repository", a corrupt index) would say the same again, so it is answered at
+   * killed at its timeout or by a signal, or a malformed HEAD - is retried. A Git that
+   * exited with its own error ("not a git repository", a corrupt index) is answered at
    * once rather than adding 2 s to every status read of a broken slot. One that fails twice
    * names both attempts. Mutations never come through here.
    */
@@ -139,15 +226,18 @@ export class NativeWorktreeGit implements WorktreeGit {
     timeoutMs: number,
     interpret: (result: RunResult) => GitResult<T> | Promise<GitResult<T>>,
   ): Promise<GitResult<T>> {
-    const first = await interpret(await this.execute("git", args, { timeoutMs }));
+    // -C does not override inherited repository selectors. Every observation must read
+    // the checkout named by the allocator, including both attempts of a retry.
+    const env = isolatedGitEnvironment();
+    const first = await interpret(await this.execute("git", args, { timeoutMs, env }));
     if (first.ok || !first.outcomeUnknown) return first;
     await this.pause(OBSERVATION_RETRY_DELAY_MS);
     const second = await interpret(
-      await this.execute("git", args, { timeoutMs: timeoutMs * OBSERVATION_RETRY_TIMEOUT_SCALE }),
+      await this.execute("git", args, { timeoutMs: timeoutMs * OBSERVATION_RETRY_TIMEOUT_SCALE, env }),
     );
     if (second.ok) return second;
     return {
-      ok: false,
+      ...second,
       reason: bothAttempts(first.reason, second.reason),
       outcomeUnknown: first.outcomeUnknown || second.outcomeUnknown,
     };
@@ -200,17 +290,32 @@ export class NativeWorktreeGit implements WorktreeGit {
     path: string,
     status: RunResult,
   ): Promise<GitResult<{ dirty: boolean; scratch: string[] }>> {
-    const dirty: GitResult<{ dirty: boolean; scratch: string[] }> = {
-      ok: true, value: { dirty: true, scratch: [] },
-    };
     if (status.stdout === "") return { ok: true, value: { dirty: false, scratch: [] } };
     // NUL records keep quoted, non-ASCII and newline-bearing filenames unambiguous.
     // Any tracked record (including a rename's first record) blocks before path filtering.
-    if (!status.stdout.endsWith("\0")) return dirty;
-    const scratch: string[] = [];
+    if (!status.stdout.endsWith("\0")) return { ok: true, value: { dirty: true, scratch: [] } };
+    const untracked: string[] = [];
     for (const record of status.stdout.slice(0, -1).split("\0")) {
-      const relative = record.slice(3);
-      if (!record.startsWith("?? ") || !isConductorScratchPath(relative)) return dirty;
+      if (!record.startsWith("?? ")) return { ok: true, value: { dirty: true, scratch: [] } };
+      untracked.push(record.slice(3));
+    }
+    return this.scratchOnly(path, untracked);
+  }
+
+  /**
+   * Clean unless an untracked path is anything but disposable scratch. Every path listed is
+   * untracked; the caller has already answered "dirty" for any tracked change.
+   */
+  private async scratchOnly(
+    path: string,
+    untracked: readonly string[],
+  ): Promise<GitResult<{ dirty: boolean; scratch: string[] }>> {
+    const dirty: GitResult<{ dirty: boolean; scratch: string[] }> = {
+      ok: true, value: { dirty: true, scratch: [] },
+    };
+    const scratch: string[] = [];
+    for (const relative of untracked) {
+      if (!isConductorScratchPath(relative)) return dirty;
       // Never treat symlinks, directories named like files, or unreadable entries as scratch.
       const parts = relative.split("/");
       let current = path;
@@ -228,31 +333,135 @@ export class NativeWorktreeGit implements WorktreeGit {
     return { ok: true, value: { dirty: false, scratch } };
   }
 
-  async inspect(path: string): Promise<GitResult<WorktreeInspection>> {
+  async inspect(path: string, preservePaths?: readonly string[], returnedInstall?: ReturnedInstall): Promise<GitResult<WorktreeInspection>> {
     const identity = worktreeRepositoryIdentity(path);
     if (!identity) {
       return { ok: false, reason: `${path} is not a provable linked worktree`, outcomeUnknown: false };
     }
-    const [head, status, detached] = await Promise.all([
-      this.observe(["-C", path, "rev-parse", "HEAD"], 15_000, (result): GitResult<string> =>
-        commandFailed(result)
-          ? failure("git rev-parse HEAD", result)
-          : { ok: true, value: result.stdout.trim() }),
-      this.status(path),
-      this.detachedAt(path),
-    ]);
-    if (!head.ok) return head;
-    if (!status.ok) return status;
-    if (!detached.ok) return detached;
+    // One read answers all three questions. Every pool observation inspects every slot, so
+    // this used to be three git processes per slot per refresh - `rev-parse HEAD`,
+    // `symbolic-ref --quiet HEAD` and `status` - for answers `status --branch` already carries.
+    // `--no-ahead-behind` keeps it from walking history toward an upstream it does not need.
+    const read = await this.observe(
+      ["-C", path, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all"],
+      15_000,
+      (status) => commandFailed(status) ? failure("git status", status) : this.inspectionOf(path, status.stdout, preservePaths, returnedInstall),
+    );
+    if (!read.ok) return read;
     return {
       ok: true,
       value: {
+        ...read.value,
         path: await canonical(path),
-        head: head.value,
-        dirty: status.value.dirty,
         commonDirectory: identity.gitCommonDirectory,
-        detached: detached.value,
       },
+    };
+  }
+
+  /**
+   * HEAD's commit, whether HEAD is detached, and whether the tree is dirty, from one
+   * `status --porcelain=v2 --branch -z`.
+   *
+   * The headers carry what the two separate probes used to: `# branch.oid` is the commit
+   * (`(initial)` on an unborn branch, which names none - a refusal, as `rev-parse HEAD`
+   * was), and `# branch.head` is the branch or `(detached)`. Both gate a destructive or
+   * granting transition, so a header that is missing or malformed is Git not having
+   * answered - unknown, never read as "detached" or as a commit - exactly the line the
+   * symbolic-ref probe drew. Entries follow: `?` is untracked; any other record (`1`, `2`,
+   * `u`) is a tracked change and makes the tree dirty before any path is considered.
+   */
+  private async inspectionOf(
+    path: string,
+    stdout: string,
+    preservePaths?: readonly string[],
+    returnedInstall?: ReturnedInstall,
+  ): Promise<GitResult<Omit<WorktreeInspection, "path" | "commonDirectory">>> {
+    const unanswered = (what: string): GitResult<never> => ({
+      ok: false,
+      reason: `git status --branch did not report ${what}`,
+      outcomeUnknown: true,
+    });
+    if (!stdout.endsWith("\0")) return unanswered("a complete record");
+    let oid: string | null = null;
+    let branch: string | null = null;
+    let tracked = false;
+    const untracked: string[] = [];
+    const records = stdout.slice(0, -1).split("\0");
+    for (let index = 0; index < records.length; index++) {
+      const record = records[index]!;
+      if (record.startsWith("# branch.oid ")) oid = record.slice("# branch.oid ".length);
+      else if (record.startsWith("# branch.head ")) branch = record.slice("# branch.head ".length);
+      else if (record.startsWith("# ")) continue;
+      else if (record.startsWith("? ")) untracked.push(record.slice(2));
+      else {
+        tracked = true;
+        // A rename's original path is the record after it; it is not an entry of its own.
+        if (record.startsWith("2 ")) index++;
+      }
+    }
+    if (oid === null) return unanswered("HEAD's commit");
+    if (branch === null || branch === "") return unanswered("whether HEAD is detached");
+    if (oid === "(initial)") {
+      return { ok: false, reason: "git status: HEAD names no commit yet", outcomeUnknown: false };
+    }
+    if (!/^[0-9a-f]{40}$/.test(oid)) return unanswered("HEAD as a full commit id");
+    // `(detached)` is also a legal branch name, and status prints it identically. With the
+    // files ref backend the HEAD file settles it without another process: a detached HEAD
+    // holds a commit, a branch a ref. A reftable repository keeps only a fixed stub there
+    // (`ref: refs/heads/.invalid`), and a symbolic-link HEAD reads as its branch's commit;
+    // neither says anything, so both ask git instead.
+    if (branch === "(detached)") {
+      const head = await headFile(path);
+      if (head === null) return unanswered("whether HEAD is detached");
+      // Git reads `ref:` followed by any ASCII whitespace as a symbolic ref, not just one space.
+      const symbolic = /^ref:[ \t\n\v\f\r]*(.+)$/.exec(head);
+      if (head === SYMLINK_HEAD || symbolic?.[1] === REFTABLE_HEAD_TARGET) {
+        const detached = await this.detachedAt(path);
+        if (!detached.ok) return detached;
+        if (!detached.value) branch = "(a branch named (detached))";
+      } else if (symbolic) {
+        branch = symbolic[1]!;
+      } else if (head !== oid) {
+        // A direct HEAD is the commit itself. One that is not the commit status just reported
+        // means HEAD moved between the two reads, and neither answer can be trusted alone.
+        return unanswered("one HEAD: it moved during the inspection");
+      }
+    }
+    // Only untracked entries can be part of a warm install. Tracked changes
+    // inside those same directories still make a checkout dirty.
+    let ordinary = untracked;
+    let hasUntrackedDependencies = false;
+    let returnedInstallProof: string | undefined;
+    if (!tracked && untracked.length && (preservePaths || (returnedInstall && "expected" in returnedInstall))) {
+      try {
+        const inventory = await untrackedDependencyInventory(path, oid, preservePaths, false);
+        if (preservePaths) {
+          ordinary = inventory.cleanable;
+          const cleanable = new Set(ordinary);
+          hasUntrackedDependencies = inventory.ordinary.some(entry => !cleanable.has(entry.replace(/\/$/, "")));
+        }
+        if (returnedInstall && inventory.ordinary.length) {
+          if ("capture" in returnedInstall && !ordinary.length) {
+            returnedInstallProof = await ordinaryInstallProof(path, oid, inventory.ordinary);
+          } else if ("expected" in returnedInstall && ordinary.length &&
+              await ordinaryInstallProof(path, oid, inventory.ordinary) === returnedInstall.expected) {
+            const verified = new Set(inventory.ordinary);
+            ordinary = ordinary.filter(entry => !verified.has(entry));
+          }
+        }
+      } catch (error) {
+        return inventoryFailure(`Could not verify untracked dependencies: ${String(error)}`);
+      }
+    }
+    const status = tracked
+      ? { ok: true as const, value: { dirty: true, scratch: [] } }
+      : await this.scratchOnly(path, ordinary);
+    if (!status.ok) return status;
+    return {
+      ok: true,
+      value: { head: oid, detached: branch === "(detached)", dirty: status.value.dirty,
+        ...(hasUntrackedDependencies && { hasUntrackedDependencies }),
+        ...(returnedInstallProof && { returnedInstallProof }) },
     };
   }
 
@@ -280,7 +489,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     return { ok: true, value: undefined };
   }
 
-  async reset(path: string, commit: string): Promise<GitResult<void>> {
+  async reset(path: string, commit: string, options?: ResetOptions): Promise<ResetResult> {
     try {
       const [stat, physical] = await Promise.all([lstat(path), realpath(path)]);
       if (!stat.isDirectory() || stat.isSymbolicLink() || physical !== resolve(path)) {
@@ -312,6 +521,24 @@ export class NativeWorktreeGit implements WorktreeGit {
     // move the failure one line later. The branch REF is left exactly where it was: the
     // commits under it are somebody's finished work, and dropping the name here would be a
     // deletion nothing asked for and nothing recorded.
+    const selective = options && "preservePaths" in options ? options : undefined;
+    const legacy = options && "invalidateLegacyClaim" in options ? options : undefined;
+    let outgoingIgnored: string[] = [];
+    if (legacy || selective?.preserveBeforeClean) {
+      try { outgoingIgnored = await outgoingIgnoredPaths(path); }
+      catch (error) {
+        if (!legacy) return inventoryFailure(String(error));
+        legacy.invalidateLegacyClaim();
+      }
+    }
+    const omittedPaths = selective?.omittedPaths;
+    if (omittedPaths?.length) {
+      try {
+        await verifyArchiveOmissions(path, commit, omittedPaths);
+      } catch (error) {
+        return inventoryFailure(String(error));
+      }
+    }
     const detach = await this.execute("git", ["-C", path, "checkout", "--force", "--detach", commit], {
       timeoutMs: 60_000,
     });
@@ -326,11 +553,60 @@ export class NativeWorktreeGit implements WorktreeGit {
       };
     }
     try {
+      if (legacy && outgoingIgnored.length) {
+        // Forced checkout has installed the target ignore rules. Retire the warm
+        // claim before legacy clean can remove any previously ignored install.
+        let atRisk = true;
+        try {
+          const { ordinary } = await untrackedDependencyInventory(path, commit, undefined);
+          atRisk = ordinary.length > 0 && (await overlappingEntries(path, outgoingIgnored, ordinary)).length > 0;
+        } catch { /* A partial inventory cannot establish a warm cache hit. */ }
+        if (atRisk) legacy.invalidateLegacyClaim();
+      }
       // The shared helper is the one owner of reset --hard plus clean -fd and exact HEAD.
       // Deliberately NOT taught to detach: `restoreSnapshotIntoWorktree` puts an ensemble
       // artifact back into a live session's checkout, which is not pool lifecycle policy
       // and must not have its branch yanked out from under it.
-      await resetWorktreeToCommit(path, commit);
+      const cleanable = selective && (async () => {
+        const inventory = async () => {
+          const result = await untrackedDependencyInventory(path, commit, selective.preservePaths, true, selective.installedProof);
+          const paths = result.cleanable;
+          if (omittedPaths?.length && paths.length) {
+            // Git cleans whole directories. Check both a cleanable parent of an
+            // omitted file and a cleanable child of an omitted nested repository.
+            const removed = new Set(paths);
+            const kept = new Set(omittedPaths.map(entry => entry.replace(/\/$/, "")));
+            const overlaps = (entry: string, other: Set<string>) => {
+              for (let part = entry; part !== "."; part = dirname(part)) {
+                if (other.has(part)) return true;
+              }
+              return false;
+            };
+            const conflict = [...kept].find(entry => overlaps(entry, removed)) ?? paths.find(entry => overlaps(entry, kept));
+            if (conflict) throw new DependencyInventoryError(`Selective clean overlaps a dependency omitted from the archive: ${conflict}`);
+          }
+          return result;
+        };
+        let { cleanable: paths, displacesInstall } = await inventory();
+        if (selective.preserveBeforeClean && outgoingIgnored.length && paths.length) {
+          const stillAtRisk = (cleanable: string[]) =>
+            overlappingEntries(path, outgoingIgnored, cleanable).catch(error => { throw new DependencyInventoryError(String(error)); });
+          const previouslyIgnored = await stillAtRisk(paths);
+          if (previouslyIgnored.length) {
+            const sweep = await selective.preserveBeforeClean(previouslyIgnored);
+            if (!sweep.ok || "wouldSweep" in sweep) throw new ResetSweepRefusal(sweep);
+            // A rename can change Git's collapsed directory listing. Only clean
+            // the paths still eligible after preservation has completed.
+            ({ cleanable: paths, displacesInstall } = await inventory());
+            if ((await stillAtRisk(paths)).length) {
+              throw new DependencyInventoryError("Previously ignored output remains eligible for selective clean");
+            }
+          }
+        }
+        if (paths.length && displacesInstall) selective.invalidateClaim?.();
+        return paths;
+      });
+      await resetWorktreeToCommit(path, commit, cleanable);
       // Independent of the checkout above having reported success: the shared helper runs
       // its own Git mutations in between, and this slot is about to be leased on the
       // strength of this result.
@@ -345,6 +621,12 @@ export class NativeWorktreeGit implements WorktreeGit {
       }
       return { ok: true, value: undefined };
     } catch (error) {
+      if (error instanceof ResetSweepRefusal) {
+        return { ok: false, kind: "sweepRefused", sweep: error.sweep, reason: error.message, outcomeUnknown: true };
+      }
+      if (error instanceof DependencyInventoryError) {
+        return inventoryFailure(error.message);
+      }
       // The shared helper deliberately exposes one error rather than subprocess health.
       // Classify the mutation conservatively: Git may have reset before a later clean or
       // verification failed, so callers must reconcile instead of double-acquiring.
@@ -384,10 +666,10 @@ export class NativeWorktreeGit implements WorktreeGit {
     return freshRemoteDefaultSha(identity.mainCheckoutRoot, this.execute);
   }
 
-  async mergedInto(path: string, targetSha: string): Promise<GitResult<boolean>> {
+  async mergedInto(path: string, targetSha: string, commitSha = "HEAD"): Promise<GitResult<boolean>> {
     const result = await this.execute(
       "git",
-      ["-C", path, "merge-base", "--is-ancestor", "HEAD", targetSha],
+      ["-C", path, "merge-base", "--is-ancestor", commitSha, targetSha],
       { timeoutMs: 15_000 },
     );
     if (result.outcomeUnknown || result.overflowed) {
@@ -396,6 +678,36 @@ export class NativeWorktreeGit implements WorktreeGit {
     if (result.code === 0) return { ok: true, value: true };
     if (result.code === 1) return { ok: true, value: false };
     return failure("git merge-base --is-ancestor", result);
+  }
+
+  /** Complete every asynchronous Git preflight before the manager checks for users and
+   * commits the handoff. The returned operation starts one Git command without yielding. */
+  async prepareTerminalRemoval(identity: WorktreeRepositoryIdentity, path: string, dirty: boolean,
+    registrationCurrent: () => boolean): Promise<GitResult<PreparedWorktreeRemoval>> {
+    let force = dirty;
+    if (!dirty) {
+      const status = await this.status(path);
+      if (!status.ok) return status;
+      if (status.value.dirty) {
+        return { ok: false, reason: "checkout changed during removal preflight", outcomeUnknown: false };
+      }
+      // The terminal policy authorizes discarding these files. Remove scratch with the
+      // checkout in one command, so no asynchronous git clean separates the guards and removal.
+      // Git also requires force for a clean initialized submodule. The checkout
+      // manifest suffices to select the authorized form; registration is checked again at start.
+      force = status.value.scratch.length > 0 || (await lstat(join(path, ".gitmodules")).catch(error => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      })) !== null;
+    }
+    if (!this.prepare) return { ok: false, reason: "Git executor cannot prepare removal", outcomeUnknown: false };
+    const start = await this.prepare("git", this.removeArgs(identity, path, force),
+      { timeoutMs: 60_000, env: isolatedGitEnvironment() });
+    if (!start) return { ok: false, reason: "git executable is unavailable", outcomeUnknown: false };
+    return { ok: true, value: async () => {
+      if (!registrationCurrent()) return { ok: false, reason: "checkout registration changed", outcomeUnknown: false };
+      return this.removalResult(await trackOwnWorktreeProcess(start));
+    } };
   }
 
   async remove(
@@ -420,11 +732,14 @@ export class NativeWorktreeGit implements WorktreeGit {
         if (commandFailed(cleaned)) return failure("git clean scratch", cleaned);
       }
     }
-    // Keep Git's final dirty check: newly arrived work must still prevent safe removal.
-    const args = ["-C", identity.mainCheckoutRoot, "worktree", "remove"];
-    if (force) args.push("--force");
-    args.push(path);
-    const result = await this.execute("git", args, { timeoutMs: 60_000 });
+    return this.removalResult(await this.execute("git", this.removeArgs(identity, path, force), { timeoutMs: 60_000 }));
+  }
+
+  private removeArgs(identity: WorktreeRepositoryIdentity, path: string, force: boolean): string[] {
+    return ["-C", identity.mainCheckoutRoot, "worktree", "remove", ...(force ? ["--force"] : []), path];
+  }
+
+  private removalResult(result: RunResult): GitResult<void> {
     if (commandFailed(result)) return failure("git worktree remove", result);
     return { ok: true, value: undefined };
   }

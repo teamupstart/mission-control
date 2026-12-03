@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
+import { tempDir } from "./temp-root.mjs";
 
 /**
  * Every collection a request can make Zod parse carries an upper bound.
@@ -27,7 +27,7 @@ import { z } from "zod";
  */
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const home = mkdtempSync(join(tmpdir(), "request-collection-bounds-"));
+const home = tempDir("request-collection-bounds-");
 process.env.HARNESS_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -101,7 +101,11 @@ function moduleUrl(fromFile: string, specifier: string): string {
 const ROUTE_FILES = [
   "src/server/routes.ts",
   "src/server/session-control.ts",
+  "src/server/session-settings.ts",
+  "src/server/report-routes.ts",
   "src/server/residents/routes.ts",
+  "src/server/shaping/routes.ts",
+  "src/server/shaping/sign-in/routes.ts",
   "src/server/workflows/mcp.ts",
   "src/server/telemetry/primary-actions.ts",
   "src/server/telemetry/workflow-actions.ts",
@@ -178,9 +182,11 @@ test("external model replies and backup JSON also bound every collection", async
   const { VerdictSchema } = await import("../src/server/foreman/verdict.ts");
   const { SettingsBackupJsonValueSchema } = await import("../src/shared/settings-backups.ts");
   const { SETTINGS_BACKUP_CATALOGS } = await import("../src/server/settings-backups/catalogs.ts");
+  const { ShapingConfigSchema, ShapingResultSchema } = await import("../src/shared/shaping.ts");
   const schemas: [string, Schema][] = [
     ["backlog reply", BacklogReportSchema], ["queue reply", QueueVerdictSchema],
     ["Foreman reply", VerdictSchema], ["backup JSON", SettingsBackupJsonValueSchema],
+    ["shaper reply", ShapingResultSchema], ["stored shaping config", ShapingConfigSchema],
     ...SETTINGS_BACKUP_CATALOGS.map((entry): [string, Schema] => [`backup ${entry.domain}`, entry.schema]),
   ];
   assert.deepEqual(schemas.flatMap(([name, schema]) => unboundedCollections(schema).map(at => `${name}: ${at}`)), []);

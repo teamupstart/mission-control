@@ -1,3 +1,5 @@
+import type { NamedAgentEnvironment } from "../../executables/named-variable.ts";
+import type { SdkLaunchOptions } from "../types.ts";
 import type { PiHostUI } from "./sdk-ui.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
 
@@ -167,15 +169,10 @@ export interface PiRuntimeOptions {
   signal?: AbortSignal;
   /** Refuse launch or replacement rather than drop tools required by a managed task. */
   readonly missionToolsRequired?: boolean;
+  readonly missionToolCaller?: SdkLaunchOptions["missionToolCaller"];
   /**
-   * The operator's REPOSITORY STANDING INSTRUCTIONS, as Pi's own system-prompt append.
-   *
-   * The same channel `pi --append-system-prompt <value>` spends on the terminal runtime:
-   * the flag is the CLI spelling of the resource loader's `appendSystemPrompt`, so the two
-   * runtimes deliver one operator instruction the same way rather than one out of band and
-   * one as turn-one prose.
-   *
-   * Empty means send nothing, which is what a launch with no standing instructions gets.
+   * Mission Control's inbox guidance and pinned standing instructions. These follow the
+   * native system-prompt appendix Pi discovers. An empty list leaves that appendix alone.
    */
   appendSystemPrompt: readonly string[];
   /**
@@ -210,5 +207,5 @@ export interface PiSdkDeps {
   /** Configured GitHub remotes of this checkout, read without contacting GitHub. */
   repositories(cwd: string): Promise<string[]>;
   /** The environment Pi's in-process shell tools should run under. */
-  toolEnv(cwd: string, stateHome: string): Record<string, string>;
+  toolEnv(cwd: string, stateHome: string, namedEnvironment?: NamedAgentEnvironment): Record<string, string>;
 }

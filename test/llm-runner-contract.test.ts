@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync } from "node:fs";
-import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import childProcess, { execFileSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { z } from "zod";
 import { assertStrictJsonSchema } from "./helpers/strict-json-schema.ts";
@@ -12,6 +12,7 @@ import type {
   ClaudeSdkOneShotDeps,
   ClaudeSdkOneShotQueryOptions,
 } from "../src/server/harness/claude/sdk-types.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // What is at stake here is the CONTRACT, not the call shape. `LlmRunner` exists so the
 // app's offline work - Foreman's verdicts, the goal refiner, the titler, the digest, the
@@ -32,7 +33,7 @@ import type {
 //
 // The fake bin records the argv, the cwd and the env it was handed - which is exactly what
 // a provider, and a hook underneath it, would see.
-const home = mkdtempSync(join(tmpdir(), "llm-runner-"));
+const home = tempDir("llm-runner-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const RUN_ARGS = join(home, "args");
@@ -68,6 +69,16 @@ process.env.RUN_ORPHAN_READY = RUN_ORPHAN_READY;
 process.env.RUN_HOLD_FIFO = RUN_HOLD_FIFO;
 
 const fakeBin = join(home, "fake-claude.sh");
+const claudeSessionId = "f675775f-5fb5-40ce-be51-4f9e37750ad3";
+const codexThreadId = "a11d3d71-e24f-44ca-ab55-7b40a4a47686";
+function claudeReviewResult(sessionId: string, resumed: boolean) {
+  return {
+    type: "result", subtype: "success", is_error: false, session_id: sessionId, result: "the model text",
+    usage: { input_tokens: resumed ? 50 : 100, output_tokens: resumed ? 5 : 20 },
+    modelUsage: { opus: { inputTokens: resumed ? 150 : 100, outputTokens: resumed ? 25 : 20, costUSD: resumed ? 0.375 : 0.25 } },
+    total_cost_usd: resumed ? 0.375 : 0.25,
+  };
+}
 writeFileSync(
   fakeBin,
   `#!/bin/sh
@@ -80,7 +91,17 @@ if [ "$RUN_CLAUDE_PROVIDER_FAIL" = "1" ]; then
   printf '%s\\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"prompt_too_long","errors":["prompt exceeds model token limit"]}'
   exit 1
 fi
-printf '{"result":"the model text"}'
+case " $* " in
+  *" --output-format stream-json "*) printf '{"type":"system","subtype":"init","claude_code_version":"%s"}\\n' "\${RUN_CLAUDE_VERSION:-2.1.277}" ;;
+esac
+if [ -n "$RUN_CLAUDE_PRINT_REPLY" ]; then
+  printf '%s' "$RUN_CLAUDE_PRINT_REPLY"
+  exit 0
+fi
+case " $* " in
+  *" --resume "*) printf '%s' '${JSON.stringify(claudeReviewResult(claudeSessionId, true))}' ;;
+  *) printf '%s' '${JSON.stringify(claudeReviewResult(claudeSessionId, false))}' ;;
+esac
 `,
 );
 chmodSync(fakeBin, 0o755);
@@ -94,8 +115,10 @@ writeFileSync(
 cat > "$RUN_STDIN"
 : > "$RUN_ARGS"
 want_schema=0
+input_tokens=1200
 for a in "$@"; do
   printf '%s\\n' "$a" >> "$RUN_ARGS"
+  if [ "$a" = "resume" ]; then input_tokens=450; fi
   if [ "$want_schema" = "1" ]; then
     printf '%s\\n' "$a" > "$RUN_SCHEMA_PATH"
     cp "$a" "$RUN_SCHEMA"
@@ -131,11 +154,11 @@ if [ "$RUN_CODEX_WAIT" = "1" ]; then
   read _ < "$RUN_HOLD_FIFO"
   exit 97
 fi
-printf '%s\\n' '{"type":"thread.started","thread_id":"thread-abc"}'
+printf '%s\\n' '{"type":"thread.started","thread_id":"${codexThreadId}"}'
 printf '%s\\n' '{"type":"turn.started"}'
 printf '%s\\n' '{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"ignore me"}}'
 printf '%s\\n' '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"the codex text"}}'
-printf '%s\\n' '{"type":"turn.completed","usage":{"input_tokens":1200,"cached_input_tokens":200,"cache_write_input_tokens":100,"output_tokens":40,"reasoning_output_tokens":10}}'
+printf '{"type":"turn.completed","usage":{"input_tokens":%s,"cached_input_tokens":200,"cache_write_input_tokens":100,"output_tokens":40,"reasoning_output_tokens":10}}\\n' "$input_tokens"
 `,
 );
 chmodSync(fakeCodexBin, 0o755);
@@ -151,7 +174,7 @@ const {
   claudeSpendReport,
   configureClaudeRunnerTransport,
 } = await import("../src/server/llm/claude.ts");
-const { codexRunner } = await import("../src/server/llm/codex.ts");
+const { codexRunner, configureCodexRunnerTransport } = await import("../src/server/llm/codex.ts");
 const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
 type LlmSpendReport = import("../src/shared/llm-spend.ts").LlmSpendReport;
 const { HEADLESS_CWD } = await import("../src/server/claude-cli.ts");
@@ -214,7 +237,7 @@ async function assertSoon(predicate: () => boolean, timeoutMs = 2_000): Promise<
   }
 }
 
-function fakeClaudeSdk(): {
+function fakeClaudeSdk(result?: (options: ClaudeSdkOneShotQueryOptions) => ClaudeSdkMessage): {
   deps: ClaudeSdkOneShotDeps;
   calls(): number;
   options(): ClaudeSdkOneShotQueryOptions | null;
@@ -232,7 +255,8 @@ function fakeClaudeSdk(): {
         options = params.options;
         return {
           async *[Symbol.asyncIterator]() {
-            yield {
+            yield { type: "system", subtype: "init", claude_code_version: "2.1.277" };
+            yield result?.(params.options) ?? {
               type: "result",
               subtype: "success",
               is_error: false,
@@ -269,8 +293,11 @@ test("the registry answers for every declared runner", () => {
 });
 
 test("a run carries no way to see a previous one", async () => {
+  // This first real subprocess can wait behind the full suite's process startup load.
+  // Context isolation is the assertion, not five-second throughput; keep a bounded
+  // startup allowance without changing the separate shutdown timing assertions below.
   await withPrintTransport(() =>
-    claudeRunner.run("summarise this session", { model: "claude-haiku-4-5", timeoutMs: 5000 })
+    claudeRunner.run("summarise this session", { model: "claude-haiku-4-5", timeoutMs: 30_000 })
   );
   const args = argv();
   // Absence is the guarantee, so absence is what is asserted. Without one of these three
@@ -285,6 +312,33 @@ test("a run carries no way to see a previous one", async () => {
   assert.equal(flag("--model"), "claude-haiku-4-5", "the caller's model did not reach the provider");
 });
 
+test("Claude print decodes the outer reply once for session identity, spend and text", async t => {
+  t.after(configureClaudeRunnerTransport(() => "print"));
+  t.after(() => { delete process.env.RUN_CLAUDE_PRINT_REPLY; });
+  const reports: LlmSpendReport[] = [];
+  const previousSink = setLlmSpendSink(report => reports.push(report));
+  t.after(() => { setLlmSpendSink(previousSink); });
+  const modelText = JSON.stringify({ type: "result", session_id: codexThreadId, result: "nested model text" });
+  const envelope = { ...claudeReviewResult(claudeSessionId, false), result: modelText };
+  const parse = t.mock.method(JSON, "parse");
+  for (const [raw, text, session, spend] of [
+    [JSON.stringify(envelope), modelText, claudeSessionId, true],
+    [JSON.stringify({ result: modelText, session_id: codexThreadId }), modelText, undefined, false],
+    ["  bare model text  ", "bare model text", undefined, false],
+  ] as const) {
+    process.env.RUN_CLAUDE_PRINT_REPLY = raw;
+    parse.mock.resetCalls();
+    reports.length = 0;
+    let captured: string | undefined;
+    const actual = await claudeRunner.run("Review", { role: "inspector:review", model: "opus",
+      reviewConversation: { capture(id) { captured = id; } } });
+    assert.equal(actual, text);
+    assert.equal(captured, session);
+    assert.deepEqual(reports.map(report => [report.runId, report.models[0]?.output]), spend ? [[session, 20]] : []);
+    assert.equal(parse.mock.calls.filter(call => call.arguments[0].trim() === raw.trim()).length, 1);
+  }
+});
+
 test("Claude print marks an explicit provider token refusal without retrying locally", async () => {
   process.env.RUN_CLAUDE_PROVIDER_FAIL = "1";
   try {
@@ -295,6 +349,54 @@ test("Claude print marks an explicit provider token refusal without retrying loc
   } finally {
     delete process.env.RUN_CLAUDE_PROVIDER_FAIL;
   }
+});
+
+test("both direct CLIs capture a fresh review and resume only its explicit provider ID", async () => {
+  await withPrintTransport(async () => {
+    for (const [runner, flagName, expected] of [
+      [claudeRunner, "--resume", claudeSessionId],
+      [codexRunner, "resume", codexThreadId],
+    ] as const) {
+      let id: string | undefined;
+      await runner.run("first frozen prompt", { reviewConversation: { capture(value) { id = value; } } });
+      assert.equal(id, expected);
+      assert.ok(!argv().includes(flagName) && !argv().includes("--ephemeral"));
+      await runner.run("correct the prior citations", { reviewConversation: { resume: id } });
+      assert.equal(flag(flagName), expected);
+      assert.equal(readFileSync(RUN_STDIN, "utf8"), "correct the prior citations");
+      await assert.rejects(runner.run("another review", { reviewConversation: { resume: "2115d611-b9c9-43ce-a148-583b777d7a57" } }),
+        /did not resume the frozen Persona review/);
+    }
+  });
+});
+
+test("the Codex CLI checks the resume callback once before spawn and skips launch on refusal", async t => {
+  t.after(configureCodexRunnerTransport(() => "exec"));
+  // Observe the synchronous spawn call. A child can write its first file after
+  // the callback even if the parent launched it too early.
+  const spawn = t.mock.method(childProcess, "spawn");
+  syncBuiltinESMExports();
+  t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
+  const launches = () => spawn.mock.calls.filter(call => call.arguments[0] === fakeCodexBin).length;
+  assert.ok(codexRunner.withReviewResumeStart);
+  const options = { reviewConversation: { resume: codexThreadId }, timeoutMs: 5_000 };
+  const launchesAtCallback: number[] = [];
+  const allowed = codexRunner.withReviewResumeStart(() => { launchesAtCallback.push(launches()); });
+  assert.equal(await allowed("accepted correction", options), "the codex text");
+  assert.deepEqual(launchesAtCallback, [0]);
+  assert.equal(launches(), 1);
+  assert.equal(flag("resume"), codexThreadId);
+  assert.equal(readFileSync(RUN_STDIN, "utf8"), "accepted correction");
+
+  const refusal = new Error("review cancelled before launch");
+  const cancelled = codexRunner.withReviewResumeStart(() => {
+    launchesAtCallback.push(launches());
+    throw refusal;
+  });
+  await assert.rejects(cancelled("cancelled correction", options), error => error === refusal);
+  assert.deepEqual(launchesAtCallback, [0, 1]);
+  assert.equal(launches(), 1);
+  assert.equal(readFileSync(RUN_STDIN, "utf8"), "accepted correction");
 });
 
 test("the Claude runner routes an sdk transport choice through the SDK one-shot", async () => {
@@ -316,7 +418,7 @@ test("the Claude runner routes an sdk transport choice through the SDK one-shot"
 test("a grant follows the configured SDK transport with the Inspector's exact sandbox", async () => {
   clearRecording();
   const fake = fakeClaudeSdk();
-  const dir = mkdtempSync(join(tmpdir(), "llm-sdk-grant-"));
+  const dir = tempDir("llm-sdk-grant-");
   const restore = configureClaudeRunnerTransport(() => "sdk", fake.deps);
   try {
     const text = await claudeRunner.run("review this diff", {
@@ -689,9 +791,8 @@ test("a Codex run reports what it spent, under the role that asked for it", asyn
   const report = seen[0]!;
   assert.equal(report.role, "foreman:verify");
   assert.equal(report.runner, "codex");
-  // The thread id is the dedup identity: a retried report must replace its own row rather
-  // than add a second one.
-  assert.equal(report.runId, "thread-abc");
+  // A fresh turn keeps the historical thread-based ledger key.
+  assert.equal(report.runId, codexThreadId);
   // Codex reports `input_tokens` INCLUSIVE of both cache tiers; the ledger stores them
   // disjoint. 1200 - 200 - 100 = 900 is that subtraction, and getting it wrong would
   // inflate every headless row by the cached tier forever.
@@ -704,6 +805,151 @@ test("a Codex run reports what it spent, under the role that asked for it", asyn
     cacheWrite: 100,
     reportedCostUsd: null,
   }]);
+});
+
+test("a resumed Codex review counts both turns in the spend ledger and deduplicates each report", async t => {
+  const { recordSpendReport } = await import("../src/server/spend-ledger.ts");
+  const { automationSpendSince } = await import("../src/server/db.ts");
+  const reports: LlmSpendReport[] = [];
+  const previous = setLlmSpendSink(report => reports.push(report));
+  t.after(() => { setLlmSpendSink(previous); });
+  const options = { model: "gpt-5.6-terra", role: "inspector:review" } as const;
+  let threadId: string | undefined;
+  await codexRunner.run("review", { ...options, reviewConversation: { capture(id) { threadId = id; } } });
+  assert.equal(threadId, codexThreadId);
+  await codexRunner.run("correct the citation", { ...options, reviewConversation: { resume: threadId } });
+  assert.deepEqual(reports.map(report => report.models[0]!.input), [900, 150]);
+
+  for (const report of reports) assert.equal(recordSpendReport(report).kind, "recorded");
+  const total = () => automationSpendSince(0).find(row => row.role === options.role);
+  const expected = {
+    role: options.role, runs: 2, tokens: (1200 + 40) + (450 + 40),
+    costUsd: reports.reduce((sum, report) => sum + codexRunner.price(report.models[0]!)!.costUsd, 0),
+  };
+  assert.deepEqual(total(), expected);
+  for (const report of reports) assert.equal(recordSpendReport(report).kind, "recorded");
+  assert.deepEqual(total(), expected);
+});
+
+for (const transport of ["print", "sdk"] as const) test(`a resumed Claude ${transport} review records both turns once and excludes the session's OTel spend`, async t => {
+  const { recordSpendReport } = await import("../src/server/spend-ledger.ts");
+  const { SpendReportSchema } = await import("../src/shared/protocol.ts");
+  const { automationSpendSince, fleetEstimatedCostSince, upsertUsageCell } = await import("../src/server/db.ts");
+  const id = transport === "print" ? claudeSessionId : "9b8bb5df-ea51-46a1-9042-0f8708a8f105";
+  const role = transport === "print" ? "foreman:review" : "foreman:verify";
+  const reports: LlmSpendReport[] = [];
+  const previousSink = setLlmSpendSink(report => reports.push(report));
+  t.after(() => { setLlmSpendSink(previousSink); });
+  const sdk = fakeClaudeSdk(options => claudeReviewResult(id, options.resume === id));
+  t.after(configureClaudeRunnerTransport(() => transport, sdk.deps));
+
+  let captured: string | undefined;
+  let openingUsage: LlmSpendReport["models"] | undefined;
+  await claudeRunner.run("frozen review", { model: "opus", role, reviewConversation: { capture(value, usage) { captured = value; openingUsage = usage; } } });
+  assert.equal(captured, id);
+  await claudeRunner.run("correct the citation", { model: "opus", role, reviewConversation: { resume: captured, openingUsage } });
+  assert.deepEqual(reports.map(r => r.models[0]!.input), [100, 50]);
+  const [first, correction] = reports.map(r => SpendReportSchema.parse(r));
+  assert.equal(first!.runId, id);
+  assert.notEqual(correction!.runId, first!.runId);
+  assert.equal(SpendReportSchema.safeParse({ ...first, otelSessionId: id }).success, false);
+
+  const baseline = fleetEstimatedCostSince(0);
+  upsertUsageCell({ noteKey: id, sessionId: null, agent: "claude", modelId: "opus", querySource: "main",
+    windowEndNs: "1700000000000000002", ts: Date.now() }, "costUsd", 0.375);
+  assert.equal(fleetEstimatedCostSince(0), (baseline ?? 0) + 0.375);
+  // Delivery can race. The correction alone must identify the OTel session.
+  assert.equal(recordSpendReport(correction!).kind, "recorded");
+  assert.equal(fleetEstimatedCostSince(0), baseline ?? 0);
+  assert.equal(recordSpendReport(first!).kind, "recorded");
+  const total = () => automationSpendSince(0).find(entry => entry.role === role);
+  const expected = { role, runs: 2, tokens: 175, costUsd: 0.375 };
+  assert.deepEqual(total(), expected);
+  for (const report of reports) assert.equal(recordSpendReport(report).kind, "recorded");
+  assert.deepEqual(total(), expected);
+  assert.equal(fleetEstimatedCostSince(0), baseline ?? 0);
+});
+
+test("the Claude SDK counts a rejected correction once when its returned session already has a charge", async t => {
+  const { recordSpendReport } = await import("../src/server/spend-ledger.ts");
+  const { SpendReportSchema } = await import("../src/shared/protocol.ts");
+  const { automationSpendSince, openDb } = await import("../src/server/db.ts");
+  const reports: LlmSpendReport[] = [];
+  const previousSink = setLlmSpendSink(report => reports.push(report));
+  t.after(() => { setLlmSpendSink(previousSink); });
+  const options = { role: "inspector:reply", model: "opus" } as const;
+  const otherSession = "9b8bb5df-ea51-46a1-9042-0f8708a8f105";
+  const verdict = JSON.stringify({ verdict: "pass", summary: "Verified", confidence: 1,
+    approvalDetails: { reason: "Reviewed", evidence: [{ kind: "artifact", path: "A1", quote: "ok" }] } });
+  const sdk = fakeClaudeSdk(options => {
+    if (!options.resume) return claudeReviewResult(claudeSessionId, false);
+    assert.equal(options.resume, claudeSessionId);
+    return { ...claudeReviewResult(otherSession, true), result: verdict };
+  });
+  t.after(configureClaudeRunnerTransport(() => "sdk", sdk.deps));
+  let captured: string | undefined;
+  let openingUsage: LlmSpendReport["models"] | undefined;
+  await claudeRunner.run("frozen review", { ...options, reviewConversation: { capture(id, usage) { captured = id; openingUsage = usage; } } });
+  assert.equal(captured, claudeSessionId);
+  const otherTurn = { ...reports[0]!, runId: otherSession };
+  assert.equal(recordSpendReport(otherTurn).kind, "recorded");
+  await assert.rejects(claudeRunner.run("correct the citation", { ...options, reviewConversation: { resume: captured, openingUsage } }),
+    { message: "The provider did not resume the frozen Persona review conversation" });
+  assert.equal(sdk.calls(), 2);
+  assert.equal(sdk.options()?.resume, captured);
+  assert.deepEqual(reports.map(r => [r.models[0]!.input, r.models[0]!.output, r.models[0]!.reportedCostUsd]), [
+    [100, 20, 0.25], [50, 5, null],
+  ]);
+  for (const report of reports) assert.equal(recordSpendReport(SpendReportSchema.parse(report)).kind, "recorded");
+  const total = () => automationSpendSince(0).find(row => row.role === options.role);
+  const expected = { role: options.role, runs: 3, tokens: 295, costUsd: null };
+  assert.deepEqual(total(), expected);
+  const correction = reports[1]!;
+  assert.equal(correction.runId, captured + ":correction");
+  assert.equal(correction.otelSessionId, otherSession);
+  const charge = openDb().prepare("SELECT otel_session_id FROM usage_ledger WHERE note_key = ? AND window_end_ns = ?")
+    .get(options.role, correction.runId);
+  assert.equal(charge?.otel_session_id, otherSession);
+  assert.equal(SpendReportSchema.safeParse({ ...correction, runId: "invalid:correction" }).success, false);
+  assert.equal(SpendReportSchema.safeParse({ ...correction, runner: "codex" }).success, false);
+  assert.equal(recordSpendReport(correction).kind, "recorded");
+  assert.deepEqual(total(), expected);
+});
+
+test("Claude print before 2.1.277 records a larger correction as turn-local usage", async t => {
+  t.after(configureClaudeRunnerTransport(() => "print"));
+  const reports: LlmSpendReport[] = [];
+  const previous = setLlmSpendSink(report => reports.push(report));
+  t.after(() => {
+    setLlmSpendSink(previous);
+    delete process.env.RUN_CLAUDE_VERSION;
+  });
+  process.env.RUN_CLAUDE_VERSION = "2.1.276";
+  const options = { model: "opus", role: "workflow:persona" } as const;
+  let openingUsage: LlmSpendReport["models"] | undefined;
+  await claudeRunner.run("frozen review", { ...options, reviewConversation: { capture(_id, models) { openingUsage = models; } } });
+  await claudeRunner.run("correction", { ...options, reviewConversation: { resume: claudeSessionId, openingUsage } });
+  assert.deepEqual(reports.map(report => [report.models[0]!.input, report.models[0]!.reportedCostUsd]), [[100, 0.25], [150, 0.375]]);
+});
+
+test("a flat Claude correction envelope has per-turn tokens and session-wide cost", () => {
+  const { modelUsage: _breakdown, ...flat } = claudeReviewResult(claudeSessionId, true);
+  const opening = claudeSpendReport(claudeReviewResult(claudeSessionId, false), "workflow:persona", "opus", 1)!;
+  const correction = (openingUsage?: LlmSpendReport["models"]) =>
+    claudeSpendReport(flat, "workflow:persona", "opus", 2, { resume: claudeSessionId, openingUsage }, "2.1.277")?.models[0];
+  assert.deepEqual(correction(opening.models), { modelId: "opus", input: 50, output: 5,
+    cacheRead: 0, cacheWrite: 0, reasoningOutput: 0, reportedCostUsd: 0.125 });
+  assert.equal(correction()?.reportedCostUsd, null);
+});
+
+test("Claude keeps the frozen correction key when the envelope has no usable OTel session ID", () => {
+  for (const session_id of [undefined, "malformed"]) {
+    const raw = JSON.stringify({ ...claudeReviewResult(claudeSessionId, true), session_id });
+    const report = claudeSpendReport(raw, "inspector:reply", "opus", 1, { resume: claudeSessionId });
+    assert.ok(report);
+    assert.equal(report.runId, claudeSessionId + ":correction");
+    assert.equal(report.otelSessionId, undefined);
+  }
 });
 
 test("a Claude envelope is read for the run's own id, models and reported cost", () => {
@@ -756,7 +1002,7 @@ test("a Claude envelope is read for the run's own id, models and reported cost",
 });
 
 test("an envelope that states no usage produces no report", () => {
-  // The fake claude bin returns exactly this shape, and a failed run returns it for real -
+  // A failed run can return this shape -
   // an auth fast-fail reports zeroes. A $0 row for a call that never reached the model
   // would put a fictitious run in the automation line.
   assert.equal(
@@ -839,7 +1085,7 @@ test("a tool grant renders exactly the deny rules the Inspector ships today", ()
 });
 
 test("a granted run is scoped to the grant's directory", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "llm-grant-"));
+  const dir = tempDir("llm-grant-");
   await withPrintTransport(() =>
     claudeRunner.run("review this diff", {
       timeoutMs: 5000,

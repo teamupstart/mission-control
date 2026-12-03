@@ -2,11 +2,15 @@
 
 # GitHub Inspector (automated PR review)
 
-GitHub Inspector is the optional remote reviewer. It is separate from the local Personas
+GitHub Inspector is the remote reviewer. It is separate from the local Personas
 in [No-Mistakes Review](workflows.md#built-in-personas). No-Mistakes versions 9 through 17
 completed after verified PR publication; versions 18 and 19 include the final Inspector gate.
 A published workflow keeps its own completion policy. Installing that gate does not enable
 Inspector globally or grant posting permission.
+
+Saving Inspector settings refreshes session summaries and wakes active workflow gates
+against the adopted PR ledger. Each gate keeps its pinned workflow version. A settings
+change supplies no fresh GitHub observation to a gate waiting for a push or a repair grant.
 
 The GitHub Inspector reviews the pull requests **Mission Control opened** - and only those -
 against the reviewed repo's [`INSPECTOR.md`](#inspectormd), leaves inline review comments for what it finds,
@@ -22,6 +26,20 @@ Inspector finding to be resolved. Captured short commit IDs are resolved in the 
 before comparison with GitHub's full ID. A genuinely different PR head requires a fresh workflow
 submission; the gate shows both expected and observed commits instead of implying a review is
 still running. Existing waiting gates use the same normalization after restart.
+When a PR action publishes repairs made after review, the gate reports `reviewed_tree_changed`
+if the published tree matches the captured shipping result but differs from the reviewed tree.
+It shows the reviewed and published commits and trees. **Review pushed head** captures the
+current checkout and starts a fresh full review, spending one repair round. It does not require
+another edit or push, and passes earned before this review cannot be reused. Missing publication
+proof, unpublished deliverables, and missing retained artifact evidence still hold publication.
+The fresh-review requirement survives disabling Inspector or exhausting the repair budget.
+The earlier review never approves the changed tree. If Inspector has reviewed that published
+head and has unresolved posted findings, the gate prepares its repair packet and Live delivery sends
+it to the owning session even while full review is still owed. The packet asks the agent to
+address the GitHub threads, including evidence-only replies. This case always returns through
+full workflow review, including under an Inspector-only findings policy. Resolving a thread
+without changing the head does not waive that review, and earlier passes cannot be reused.
+
 If an older binding lacks a repository root, normalization uses the pinned adopted PR's
 repository provenance. Missing provenance still blocks the gate.
 
@@ -44,11 +62,51 @@ not itself certify CI or authorize a merge.
 If Inspector's reply was posted but resolving its thread failed, that resolution is retried without
 another reply. An operator resolving local ledger findings does not authorize closing GitHub threads.
 
-It ships **off**, in **dry run**, trusting **no repositories**. Turning it on is three
-separate acts in Settings → GitHub Inspector, and the first two are reversible without anyone
-else seeing anything. Enabling and mode live on the GitHub Inspector panel; which repos it may post
-in is a column of **Settings → [Trust](skills-and-settings.md#trust-who-may-act-in-which-repository)** now (the
-panel shows the count and links there), the same list `mode` is checked against below.
+Fresh installations start with the GitHub Inspector **enabled** in **Live** mode and with
+**no repository grants**. It can publish only in repositories granted access in
+**Settings → [Trust](skills-and-settings.md#trust-who-may-act-in-which-repository)**. The
+**Settings → GitHub Inspector** panel shows the grant count and lets you switch the reviewer off
+or select Dry run. Saved settings carry forward on upgrade. Existing installations that never
+saved Inspector settings keep the prior defaults: off and Dry run.
+
+### Recover an exhausted review allowance (preview)
+
+Inspector stops starting new full reviews after **100 completed reviews per pull request**.
+Enable **Inspector review recovery** in **Settings → Feature flags** to grant an exhausted PR
+**1–10 more completed reviews**, once in that PR's lifetime. Enable all leaves this preview off.
+The existing review count and finding history carry forward. Reply limits, finding adjudication,
+and workflow repair allowances are independent.
+
+Use the [local daemon API](configuration.md) from the operator's machine. Read the allowance
+using the adopted PR's exact `owner/repo#number` key. The response reports the completed count,
+limit, remaining reviews, last observed head and PR state, and any prior grant receipt.
+
+```sh
+curl --get --data-urlencode 'pr=owner/repo#123' \
+  http://127.0.0.1:7317/api/inspector/review-allowance
+```
+
+Submit the exact key and observed head, a new UUID, an integer allowance, and a reason. Use
+the daemon's configured port if it differs from the example. The endpoint uses the local
+operator boundary and refuses agent credentials. Keep the request body so you can retry it
+unchanged if the response is lost.
+
+```sh
+curl --request POST --header 'Content-Type: application/json' \
+  --data '{"prKey":"owner/repo#123","expectedHeadSha":"1111111111111111111111111111111111111111","requestId":"6c42ecdd-c4dc-491b-9c15-e6a39ed9ccc2","additionalReviews":2,"reason":"Review the completed repair"}' \
+  http://127.0.0.1:7317/api/inspector/review-allowance
+```
+
+The daemon checks that the adopted PR is open on GitHub, its current head matches the request,
+and Inspector has Live consent for its repository. A changed head requires a fresh observation
+before granting. A successful response includes the durable receipt with the operator attribution
+and grant time. Repeating the same request returns that receipt with `idempotent: true`. Reusing
+its UUID for different details or requesting a second grant for the PR returns a conflict.
+
+The next eligible sweep reviews the head it observes then. New pushes can use the remaining
+allowance, and disabling the preview or withdrawing Live consent pauses those extra reviews.
+The grant itself records no review result. Inspector still evaluates head, base, and findings
+through its normal review path, and workflow and Shipping gates still apply.
 
 ### Only our pull requests
 
@@ -176,6 +234,17 @@ A repo with neither is reviewed against a built-in default brief instead - gener
 judgement, with the same insistence on a low noise floor - so the GitHub Inspector still works on a
 repo nobody has configured. It's read fresh each round, so editing it changes the next review.
 
+Every round sends the whole diff, so the review prompt tells a round after the first which
+round it is and raises its bar. A later round checks the repair: it raises a new finding only
+for a blocker or major on a path people ordinarily hit, or for a fix that broke something, and
+it leaves out narrower variants of an issue already fixed and cases that need unlikely timing,
+malformed input or a local machine failure unless the consequence cannot be undone. The first
+round is asked for every finding that clears the brief's bar at once, because one it holds
+back returns on a later push. The bar itself is "How far to dig", in this repository's brief
+and in the built-in default: judge likelihood against the kind of system the code belongs to,
+and raise an unlikely case only when its consequence cannot be undone. Neither names a
+product or a language.
+
 The repo's `CLAUDE.md` / `AGENTS.md` are loaded alongside it, so the GitHub Inspector judges a PR
 against the contract the repo actually asserts. Both names are consulted, at the repo root
 and in any directory the PR touched, but a document is loaded **once**: repos commonly ship
@@ -246,6 +315,22 @@ tier at roughly $2 a round - and nothing in the app recorded it or could show it
 A model is a **cost** choice here, not a latency one. The same 10KB PR measured 225s on
 Opus and 272s on Sonnet: the cheaper model read more files to reach the same verdict. See
 `MISSION_INSPECTOR_TIMEOUT_MS` for the ceiling those numbers set.
+
+A full review runs at `xhigh` reasoning effort unless you choose otherwise, wherever the
+provider offers that level for the resolved model. It is the one thorough read a pull request
+gets: the first round is asked for every finding that clears the bar, and later rounds only
+check the repair. Follow-up replies keep the provider's default. The
+[Reasoning effort setting](models.md#reasoning-effort-for-background-work) overrides both. The
+timings above were measured at default effort, so a review now takes longer than they show,
+and the review timeout is 1200 seconds to allow for it.
+
+Inspector answers waiting follow-ups in order before reviewing the PR. A failed reply ends
+work on that PR for the sweep, so Inspector can observe and process the next PR. Unanswered
+questions stay pending, and the retry wait starts when the failure occurs. Inspector keeps
+observing the PR during backoff, including checking whether a new head can end the wait.
+Waiting questions and pending thread resolutions share one queue. Work carried over from the
+previous sweep runs before newly discovered work. A failed operation moves behind the other
+queued work.
 
 ### Whether a finding reached GitHub
 
@@ -411,6 +496,39 @@ which also shows its fingerprint and timestamps. The modal reads
 stays open. It has no Resolve: that stays on the row, and closes every finding on the pull
 request at once.
 
+## Local Inspector (preview)
+
+**Review in the workflow before the pull request opens** runs the Inspector's review when a
+workflow reaches a [Local Inspector Command](workflows.md#local-inspector-command-preview).
+Inspector must be on. Both Dry run and Live support local review. Findings go to the author's
+session, and enabled reviews require a verified read-only workload on the submitted checkout.
+Tune the blocking severity, timeout and allowance in **Library > Commands > Local Inspector**.
+
+With Local review on, a workflow that runs the Local Inspector last before its Pull Request
+action (No-Mistakes Review version 23) skips the GitHub review round only for a pushed head that
+matches a passed Local Inspector attempt. A skipped or failed attempt and a head whose content or
+base differs still get the GitHub review:
+
+| Setting | Before the pull request | After the pull request |
+| --- | --- | --- |
+| Local review off | Nothing | Every pushed head is reviewed on GitHub. Live posts, Dry run records |
+| Local review on, Dry run | Local Inspector rounds | Heads matching a local pass: nothing. Other heads: reviewed, never posted |
+| Local review on, Live | Local Inspector rounds | Heads matching a local pass: nothing. Other heads: reviewed and posted as before |
+
+A head matches when its Git tree and base branch equal what a passed (not skipped) Local
+Inspector attempt read. For a matched head the worker keeps observing the pull request (state,
+checks, CodeRabbit follow-up, stack lifecycle and the merge check) but starts no review,
+answers no thread and posts nothing. It records the head with review posture `local` under a
+Live Inspector, and with the current posture (`dry-run` or `not-allowlisted`) otherwise. The
+session chip shows a check mark and says the head was reviewed locally. Existing Inspector
+threads on the pull request are left as they are. See
+[Local review replaces the GitHub round](workflows.md#local-review-replaces-the-github-round)
+for the fallbacks.
+
+Shipping accepts a matched head recorded `local` as merge provenance, in a repository holding the
+**merge grant** as anywhere else. See
+[It needs the GitHub Inspector, fully on](#it-needs-the-github-inspector-fully-on) for the rules.
+
 ## Shipping (YOLO mode)
 
 **Settings → Shipping** is where you decide what lands without you. **YOLO mode** merges
@@ -421,8 +539,9 @@ It ships **off**, trusting **no repositories**, with a **10 minute** soak.
 
 ### CodeRabbit follow-up
 
-**Follow up on CodeRabbit comments** is a separate Shipping setting, off by default and
-included in settings snapshots. It works while Inspector reviews and YOLO are off. The existing
+**Follow up on CodeRabbit comments** is a separate Shipping setting, on by default and
+included in settings snapshots. Upgrading turns it on once for an install that had it off; an
+operator who turns it off afterwards keeps that choice. It works while Inspector reviews and YOLO are off. The existing
 daemon poll observes only adopted PRs, including attached repositories, normally every 90 seconds.
 It reads GitHub but neither calls a review model nor replies to or resolves threads itself.
 
@@ -467,8 +586,8 @@ Every one of these, on the same read of the pull request:
 
 | Gate | Why |
 |---|---|
-| The GitHub Inspector reviewed **this** push, against **this** base | a review of the previous head is not a review of what would land, and the same head against another base is a different diff |
-| The GitHub Inspector **published** that review | on, **live**, and the repo on *its* allowlist - see below |
+| The GitHub Inspector reviewed **this** push, against **this** base | a review of the previous head is not a review of what would land, and the same head against another base is a different diff. A head the worker recorded from a [local match](#local-inspector-preview) counts, with no GitHub round |
+| The GitHub Inspector **published** that review (`review-unpublished`), or a Local Inspector review still matches it (`local-review-missing`) | on, **live**, and the repo on *its* allowlist - see below. A `local` head also needs Local review on and the workflow manager to report the match for this exact head on the same sweep |
 | The pull request targets the repository's **default branch** (`base-not-default`) | YOLO mode lands work on the default branch and nowhere else, whoever chose the base. A base or default branch GitHub did not report fails closed. Stacked pull requests answer this through the next two gates instead |
 | A [stacked pull request](#stacked-pull-requests) targets the **default branch** (`stacked-base`) | merging a child into its parent's branch would fold it into the parent's pull request and skip its own review. Only a pull request with stack lineage is evaluated |
 | A stacked pull request has been **released** for its current head (`stack-hold`) | a base change alone proves nothing: GitHub retargets a child by itself when the parent's branch is deleted. Only a pull request with stack lineage is evaluated |
@@ -476,7 +595,7 @@ Every one of these, on the same read of the pull request:
 | No open GitHub Inspector findings | posted or previewed in dry run - a finding is a finding. [Three ways one closes](#how-a-finding-gets-closed) |
 | No unresolved review threads | stricter than the above on purpose: not merging over a colleague's unanswered question, whoever asked it |
 | Nobody requested changes, no required review outstanding | a human veto outranks a clean automated review |
-| **CI passing** on the head commit | a commit with **no** checks does not pass this: it has never been asked |
+| **CI passing** on the head commit | a commit with **no** checks does not pass this: it has never been asked. GitHub's own verdict stands, with one exception: GitHub keeps counting a failed run after a later run of the same check passed, so a failure a later run of that check has re-checked reads as the re-run's result. The same check means a GitHub Actions run of the same workflow file, triggering event and name, so a passing `pull_request` run never clears a failed `push` run, and neither another app's failed check nor a failed commit status is ever cleared. That holds only when GitHub returned every check on one page and each check still counting has a result Mission Control recognises |
 | GitHub says it merges cleanly | `CONFLICTING` blocks, and so does mergeability it has not computed yet |
 | Open for the **soak** | the window in which somebody can look and say no |
 | The repo holds the **merge grant** | its own column in [Trust](skills-and-settings.md#trust-who-may-act-in-which-repository), not the GitHub Inspector's |
@@ -510,13 +629,15 @@ never published is not a review anything may act on:
 | on, but **dry run** | it reviews and publishes nothing - no merge |
 | on and live, repo **not on the GitHub Inspector's allowlist** | same: it reviews, publishes nothing - no merge |
 | on, live, repo on **both** allowlists | the gates above decide |
+| on, live, **Local review** on, repo on both allowlists | a head recorded `local` stands in for the published review - see below |
 
 The middle two are worth stating plainly because they are not obvious: dry run still
 *reviews*, and it advances the reviewed head exactly as a live round does. Only the
 publishing stops. So "the GitHub Inspector reviewed this push" is true in dry run, and it is not
 sufficient - **dry run means dry for the merge too**. While YOLO mode is armed, Shipping's
 **Prerequisites** card names whichever of the three is in the way and links to the control
-that fixes it; each reason also appears per pull request in the *Merge queue*. The session detail
+that fixes it, and with Local review on its Dry run line says locally reviewed pull requests wait
+too; each reason also appears per pull request in the *Merge queue*. The session detail
 says so only while something is genuinely unmet - a checklist of green ticks is one nobody
 reads on the day a tick turns red.
 
@@ -524,6 +645,30 @@ Switching from dry run to live does not promote the review that already ran. The
 head records the GitHub Inspector posture that produced it; once live, the GitHub Inspector reviews that
 same head again, and only the new live result can authorize a later merge. Rows created by
 an older build have no recorded posture and fail closed through the same re-review path.
+
+**A matching Local Inspector review is the one other review a merge may rest on.** With
+[Local review](#local-inspector-preview) on, the worker records a head whose Git tree and base a
+passed Local Inspector attempt read as `local`, and records it only while the GitHub Inspector is
+Live. The merge predicate accepts that record only while all of these hold, read on every sweep:
+
+- the GitHub Inspector's current posture is **live**. This is the first gate above and it is
+  unchanged, so while the GitHub Inspector is off, in **Dry run**, or the repository is not on
+  its list, nothing merges, a matching local pass included;
+- Local review is still on;
+- the recorded head is the observed head, against the same base;
+- the workflow manager still reports the match for that exact head.
+
+The block reason says which condition failed. With the GitHub Inspector off, in Dry run, or the
+repository off its list, the first gate refuses as `inspector-off`, `inspector-dry-run` or
+`inspector-not-allowlisted`. A recorded head that is not this push, or was recorded against
+another base, is `not-reviewed`. `local-review-missing` applies only to a head recorded `local` on
+this push and base whose backing is gone - Local review switched off, or the manager no longer
+reporting the match - and holds it until the worker's GitHub review of the head replaces the local
+record. A push that changes the tree no longer matches, so it needs a GitHub review like any other
+head. A later commit with the same tree and base still matches: the worker
+records it as `local` on its next sweep, and until then the predicate holds it as `not-reviewed`
+because the recorded head is another commit. CI, the soak, threads, requested changes, the
+default-branch rule, the stack release and the merge grant all still apply.
 
 The two allowlists stay separate: letting the GitHub Inspector comment on a repo is a smaller
 grant than letting it merge there, so a repo has to be on both. Shipping's list does not
@@ -557,7 +702,7 @@ because the [stack lifecycle](#the-stack-lifecycle) catches a stacked child up, 
 restacks it, and holds it with a named reason and a fix when its stack breaks. It lands a stack
 automatically when the conditions in [when a stack lands by itself](#the-stack-lifecycle) hold;
 that section also lists what needs an operator. An install that never chose a value follows the shipped default,
-and only an explicit choice is stored, so an explicit *Wait for merge* is kept. **Maximum stack depth** (1 to 5, default 3) caps how many stacked pull requests may
+and only an explicit choice is stored, so an explicit *Wait for merge* is kept. **Maximum stack depth** (1 to 10, default 3) caps how many stacked pull requests may
 sit above one that targets the default branch. Each dependency can override the default from
 its chip in the dispatch form and the backlog editor: **Stack** or **After merge**.
 
@@ -651,15 +796,28 @@ commit, the pull request neither merges nor reuses the review on that sweep. Thi
 pull request with stack lineage or a known base other than the default branch.
 Workflow Personas and the CodeRabbit merge base use the same base for a stacked task: the
 pull request's current base, read from GitHub for each review rather than taken from the last
-poll (a pull request adopted moments ago has not been polled yet), or the parent branch before
-a pull request exists. Because the parent keeps moving after dispatch, every review diff first
+poll (a pull request adopted moments ago has not been polled yet). Before a child pull request
+exists, each capture reads the parent's current state: its head branch while open, or the
+repository's current default branch once merged or closed. A parent squash merge with branch
+deletion therefore does not strand capture or its resubmit probe, even before the dependency
+watcher records satisfaction. The dispatch-time stack fields remain as lineage provenance.
+When no parent PR URL has been recorded yet, capture uses the recorded parent branch and
+still refreshes and verifies its remote tip. A recorded PR that cannot be read remains an
+error rather than taking this branch-only path.
+If the selected base branch is confirmed absent by a successful remote listing, capture
+instead fetches and verifies the current default branch, including while the parent still
+appears open or an adopted child PR still names the deleted base. Network failures, denied
+access, timeouts and unverifiable defaults remain errors; they do not establish deletion.
+Capture does not restack the child's work; after a squash merge, the session still needs to
+merge the default branch in to remove the parent's changes from the review diff.
+Because the base keeps moving after dispatch, every review diff first
 fetches that branch at the repository root and checks the fetched commit against what origin
 advertises. The child's head is read from the repository root too (`git worktree list`), the
 merge base the diff starts from is computed there from explicit commit ids, and the diff is
 read from the repository root as well, naming the child's checkout explicitly (`--git-dir`,
 `--work-tree`) and staging its working tree into a temporary index and object directory, so
-the child's own index is never written. Either half can fail, and neither falls back to
-another base or to an ordinary diff:
+the child's own index is never written. Apart from the confirmed-deletion recovery above,
+either half can fail without falling back to another base or to an ordinary diff:
 
 - **Resolving the base** (reading the pull request's current base, fetching and verifying the
   branch, reading the child's head, computing the merge base) fails with *stacked base could
@@ -689,30 +847,55 @@ that advanced and then merged or closed never gets a catch-up prompt:
 
 | State | When | What happens |
 |---|---|---|
-| Released | the release check passed for the child's current head | nothing: an ordinary pull request against the default branch, merged by the ordinary gates |
-| Broken | the parent closed without merging, the parent task was cancelled, failed or rescheduled back into the backlog while its pull request was open, or GitHub closed the child | held, with a named reason and the actions below |
+| Released | the release check passed for the child's current head, or the child merged into the default branch | nothing: an ordinary pull request against the default branch, merged by the ordinary gates |
+| Merge unconfirmed | the child merged, but GitHub has not reported both the branch it merged into and the default branch | nothing completes; the child is read again every sweep until both are known |
+| Broken | the parent closed without merging, the parent task was cancelled, failed or rescheduled back into the backlog while its pull request was open, GitHub closed the child, the child merged into a branch other than the default branch (its parent's, or any other), or the parent itself merged into a branch other than the default branch | held, with a named reason and the actions below |
 | Parent merged, needs retarget | the parent merged and the child's base is not yet the default branch | the base is retargeted on this tick |
 | Restack needed | the parent merged, the child is on the default branch, and the release check has not passed for its head (including a head moved by an unrelated push) | the **restack** prompt |
 | Parent moved | the parent is open and its head is not in the child's history | the **catch-up** prompt |
 | Current | none of the above | nothing |
 
-**Base reconciliation.** Every tick compares the child's base with the branch it belongs on
-(the parent's branch while it is open, the default branch once it merged or closed) and
+**Base reconciliation.** It also runs the moment the parent's merge is seen. The pull-request
+poller (every 20 seconds) observes merges sooner than the Inspector tick (every 90 seconds),
+and this repository keeps merged branches, so GitHub does not retarget a child when its parent
+merges. When the poller records a merged pull request, every open stacked child whose current
+parent it is is retargeted right then, through the same single-flight base edit the adoption
+correction uses. That happens once per child and parent. A refused or unreadable attempt is
+left to the tick, which retries it and shows *Retarget failed:* as below. A parent whose own
+merge went into a branch other than the default branch (the middle of a three-pull-request
+stack merged into its own parent's branch) moves none of its children, here or on the tick: its
+work is not on the default branch, so a child retargeted there could merge and complete without
+it. Those children read *Stack broken: #A merged into `<branch>`, not main*, even one whose
+release was recorded earlier: the release check withdraws it, so the merge gates hold the child
+again.
+
+Every tick compares the child's base with the branch it belongs on
+(the parent's branch while it is open, the default branch once it merged into the default branch
+or closed) and
 retargets it through GitHub's API when they differ. It is skipped when they already match,
 which covers GitHub's own retarget after an auto-deleted branch. A refused retarget is tried
 again on the next tick, and until it succeeds the merge queue reads *Retarget failed:* with
 GitHub's reason. The base-aware review record forces a re-review after a retarget, and
 `stack-hold` keeps the child held until the restack is verified.
 
-**Prompts.** Two prompts go to the child's session, both through Foreman's review follow-up,
+**Prompts.** Three prompts go to the child's session, all through Foreman's review follow-up,
 the same path and rules as the CodeRabbit follow-up:
 
 - *catch up*: merge the parent branch in, resolve conflicts, run focused checks, push;
-- *restack*: merge `origin/<default branch>` in, resolve conflicts, run focused checks, push.
+- *restack*: merge `origin/<default branch>` in, resolve conflicts, run focused checks, push;
+- *recover*: for a child merged into its parent's branch after that parent had already merged
+  (see [a merge into the parent's branch](#a-merge-into-the-parents-branch)). Branch from
+  `origin/<default branch>`, bring over the changes the stray merge introduced, resolve
+  conflicts, run focused checks, and open a new pull request against the default branch. The
+  changes are applied with `gh pr diff <pull request> | git apply --3way`: the pull request's
+  whole diff. For a merge or squash commit that is the diff between the merge commit and its
+  first parent. For GitHub's *Rebase and merge* it spans every rebased commit, where the
+  reported merge commit's first-parent diff would hold only the last one.
 
-Both say never to force-push or rebase. Each is claimed before it is typed, keyed to the pull
-request, the prompt kind and the tip that made it necessary (the parent's head for a catch-up,
-the parent's merge commit for a restack), never to the child's head. An unrelated push to the
+All say never to force-push or rebase, and the recovery also says never to rewrite either merged
+branch. Each is claimed before it is typed, keyed to the pull request, the prompt kind and the
+tip that made it necessary (the parent's head for a catch-up, the parent's merge commit for a
+restack, the child's own merge commit for a recovery), never to the child's head. An unrelated push to the
 child therefore sends nothing new, while the parent pushing again, or a different parent
 merging after a replacement, re-arms it. A restart, a push or a setting toggle never re-arms a
 claim. Foreman types one only into the child's single live owning session, while it is idle with
@@ -748,6 +931,10 @@ lifecycle as its detail, which never becomes a gate value:
 | *Stack broken: this pull request was closed while #A is still open* | the child was closed (by hand, say) while its parent is open | **Reopen on #A's branch** |
 | *Stack broken: #A's task was cancelled* (or *failed*) | the parent task stopped while its pull request is open | **Reschedule #A's task** |
 | *Stack broken: #A's task was rescheduled* | the parent task is back in the backlog and has not started again | **Start #A's task** |
+| *Merged - checking on GitHub whether it reached main* | the child merged, and the branch it merged into or the default branch is not known yet (counted with **waiting**) | none; read again every sweep |
+| *Stack broken: merged into `<branch>`, not main* | the child merged into a branch that is neither the default branch nor its parent's (its base was changed by hand, say) | none: the parent-branch recovery does not describe it |
+| *Stack broken: #A merged into `<branch>`, not main* | the parent itself merged into a branch other than the default branch, so this child is not retargeted onto the default branch | none: #A's work has to reach the default branch first (its own recovery) |
+| *Stack broken: merged into #A's branch, not main* | the child merged into its parent's branch, not the default branch. Followed by the recovery prompt's status when one is needed: *- Recovery needed: Foreman is off*, *- Recovery needed: Foreman can't send it - <reason>*, *- Recovery needed: no session*, *- Recovery prompt delivery uncertain*, *- recovery prompt on its way*, or *- recovering* once it is delivered | **Send recovery prompt** when Foreman will not send it or its delivery is uncertain; nothing when #A was still open when the child merged |
 
 The child's board tile shows the same label and buttons. The manual sends use the same inject
 route and guards as Foreman, minus Foreman's own switches: the session must still be idle with
@@ -807,6 +994,59 @@ A stacked child is running while its parent's pull request is open, so it is nev
 backlog; the stopped parent is named on the child's own tile and merge-queue row. Flipping an edge to *After merge*, or the Shipping default to *Wait for merge*, after
 the child started changes nothing for it.
 
+#### A merge into the parent's branch
+
+Mission Control's own merge never merges a child whose base is not the default branch
+(`stacked-base`, `stack-hold`). A person merging on GitHub bypasses that. If the parent has just
+merged and the child has not been retargeted yet, the child merges into a branch that is
+finished with, and none of its code reaches the default branch.
+
+The merge is not the task's outcome. The poller reads a stacked pull request's base and the
+repository's default branch whenever it sees one merged, and a merge whose base is not the default
+branch, or cannot be read yet, is treated like a merge GitHub reported with no merge time: not a
+merge. It does not mark the work episode merged, complete the task, upgrade a cancelled or
+failed one, or satisfy any dependency edge, so the task's dependents stay blocked. Once GitHub
+confirms the base, the session keeps the pull request as its own unfinished one: its chip reads it
+as open and its work episode records it unmerged, even when the poller never saw it open, which is
+what the Broken label, Foreman's recovery and the task's recovery branch read. While the base
+cannot be read, the session's chip is left as it was. Ordinary pull requests, secondary repositories and the
+multi-repo quorum are unchanged, and only a merge into the default branch settles anything, as
+in [When a task's pull request merges](#when-a-tasks-pull-request-merges).
+
+The Inspector tick records the merge on the row, with its merge commit and when each pull request
+merged, and the stack reads *Stack broken: merged into #A's branch, not main*. A merge into some
+third branch reads *Stack broken: merged into `<branch>`, not main* instead and is offered no
+recovery. Until GitHub has reported both the branch a child merged into and the default branch,
+the stack reads *Merged - checking on GitHub whether it reached main*, never Released, and the
+closed child is read again every sweep until it can tell. The recovery prompt is offered only when
+the child merged after #A had already merged, judged by the two merge times GitHub reports: the
+child's must be strictly later, so two equal times offer nothing (with
+either time or the child's merge commit unknown, nothing is offered yet, and the merged child is
+read again every sweep until GitHub reports them). A child that merged while #A was still open, or
+at the same reported time, is offered no prompt, because #A's merge may have carried its changes
+to the default branch.
+Mission Control does not check that it did: the task stays open, and whether its work reached the
+default branch is for the operator to confirm before marking it done by hand. A child that merged
+after #A had already merged gets the
+**recovery** prompt above, delivered like a catch-up or restack: Foreman types it into the one
+idle owning session, the merge queue offers **Send recovery prompt** when Foreman cannot, and with
+no live session it waits for **Resume**. It is claimed once per pull request and merge commit. If
+the session's card no longer shows the merged pull request (after a restart, say), Foreman's
+follow-up cannot see it, and the row says so and offers the manual send.
+
+The session then leaves the merged branch for a new one. That would ordinarily end its claim on
+the task. Leaving a branch whose stacked pull request merged into its parent's branch instead
+rolls the task onto a new work episode with the session, as after any merge. Either the
+poller's own verdict or the Inspector's observation of the merge is enough, so a session that
+starts its recovery before the next Inspector tick keeps its task too. The pull request it
+opens there is the task's, and the task completes, releasing its dependents, when that pull
+request merges into the default branch. Once that pull request is adopted, the stray row reads
+*Replaced by #N*.
+
+Turning on GitHub's *Automatically delete head branches* closes the window at its source, because
+GitHub then retargets a child itself when its parent's branch is deleted. That is a repository
+setting for the operator to decide, and Mission Control does not change it.
+
 **When a stack lands by itself.** With YOLO mode on, a two-pull-request stack lands bottom-up
 with no human step except conflicts - the parent merges, the child is retargeted, restacked,
 released, reviewed clean and merged - when all of these hold:
@@ -832,8 +1072,16 @@ holds any pull request.
 
 ### When a task's pull request merges
 
-A task whose pull request merged ends as **done**, with that pull request as its outcome,
-instead of as `failed`. This is **not tied to YOLO mode** - a pull request you merged
+**Chat tasks are exempt from merge-driven completion.** A merged pull request stays recorded
+on the session and in its repository PR history, and still satisfies matching dependencies.
+The chat stays running with the same conversation and checkout when a pull request merges or
+closes without merging, even while idle and regardless of the Shipping close-session setting.
+Use **Complete & close** when the conversation is over.
+If its agent disappears, normal failure and worktree retention rules apply; a later merge does
+not upgrade a failed or cancelled chat to done.
+
+For other task kinds, a task whose pull request merged ends as **done**, with that pull request
+as its outcome, instead of as `failed`. This is **not tied to YOLO mode** - a pull request you merged
 yourself on GitHub lands its task exactly the same way.
 
 Everything in this section is written about the task's pull request, singular, which is what
@@ -899,17 +1147,21 @@ had already been written off:
 | `backlog` | untouched: a rescheduled task is being re-run, so its previous attempt's merge is not this run's result |
 
 Only a **merged** pull request does this. One that was closed without merging changes
-nothing, and neither does one still open. An upgrade records the merged outcome, releases
-dependents, and starts final completion cleanup for task-owned worktrees. Required archives
-are saved before those worktrees are reset and returned.
+nothing, and neither does one still open. A stacked pull request also has to have merged into
+the repository's default branch: one merged into its parent's branch is
+[not a merge here](#a-merge-into-the-parents-branch). An upgrade records the merged outcome
+and releases dependents.
 
-Final completion of a task with owned worktrees closes its agent and resets and returns those
-worktrees, including residual local changes, regardless of the Shipping setting. An agent that
-is still working, awaiting input or review, or carrying queued work is not completed from an
-intermediate merge. Its episode must first finish idle with an empty queue.
+Final completion of a task with owned worktrees closes its agent and leaves those worktrees
+under background retention, regardless of the Shipping setting. The grace period begins
+once the daemon confirms the last tracked user has left. When retention cleanup can proceed,
+the daemon saves required archives before it resets or removes the worktrees.
 
-**Settings > Shipping > Close assigned sessions after their pull requests merge** controls
-agents without task-owned worktrees:
+An agent that is still working, awaiting input or review, or carrying queued work is not
+completed from an intermediate merge. Its episode must first finish idle with an empty queue.
+
+**Settings > Shipping > Auto-complete tasks** controls whether to close an assigned agent
+without task-owned worktrees when its merged task completes.
 
 | Setting | Assigned-session behavior |
 |---|---|
@@ -917,5 +1169,39 @@ agents without task-owned worktrees:
 | **on** | Close the idle completed agent to free fleet capacity |
 
 Provider or archive failures preserve the unreturned resource records. See
-[task worktree retention](worktrees-and-checks.md#task-worktree-retention) for safe Kill returns,
-manual reconciliation, quarantine, and the unchanged 30-day fallback.
+[task worktree retention](worktrees-and-checks.md#task-worktree-retention) for the grace period,
+automatic return requirements, and manual reconciliation.
+
+## Automatic PR branch updates
+
+The daemon's PR poller updates an open, non-draft PR only when GitHub reports `BEHIND` and its
+checks and required reviews are ready. This works with Inspector and automatic shipping
+disabled, including PRs you intend to merge by hand. It never grants merge permission.
+
+The PR link shows **Updating branch** until GitHub reports a new head, then **Waiting for
+checks** or **Waiting for review** as that commit is evaluated. A refusal shows GitHub's
+reason. Conflicts offer **Send to session to resolve** when the owning session can receive
+messages; that action asks the agent to resolve and push, explicitly without merging the PR.
+
+Each PR/head/target-commit pair is attempted at most once, including across daemon restarts
+and lost responses. A changed head or target commit is read again before
+another attempt. GitHub's expected-head guard protects the write. The update happens on
+GitHub, without editing the agent's local worktree. The poller follows
+PRs associated with live sessions and their attached repositories.
+
+## Reading CI warnings
+
+The warning beside a pull request opens its reported check results. Each result shows the
+check name and actual conclusion, including cancelled jobs and successful reruns. When GitHub
+supplies a job or status URL, the result links directly there; results without a usable URL
+remain plain text. The pull request overview has its own separate link.
+
+A blocking CI category is not itself evidence that a job failed. Failure wording requires an
+individual `FAILURE` or `ERROR` result. A cancellation-only warning names the cancellations
+and says no failures appear in the reported results. Missing details and possibly truncated
+lists are identified explicitly. The display retains up to 100 results from the current PR
+observation and does not alter review or merge gates, including retry handling.
+
+The workflow run separately shows its recorded wait reason. For example,
+`working_tree_not_pushed` describes publication evidence, even when the same pull request
+also has cancelled checks. The CI warning does not replace that reason.

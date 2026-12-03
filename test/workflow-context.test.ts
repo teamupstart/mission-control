@@ -1,16 +1,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after } from "node:test";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { WorkflowBinding } from "../src/shared/workflow.ts";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
+import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-workflow-context-"));
+ensureNativeStateLockAddon();
+const home = tempDir("mission-workflow-context-");
 process.env.MISSION_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
+
+// A checkout of its own for the cases that only need a session to stand somewhere. Reading
+// workflow context diffs the session's tree, and `process.cwd()` is the developer's checkout:
+// one git process per file it happens to have untracked, and a diff of whatever branch it is on.
+const checkout = join(home, "checkout");
+seedGitRepo(checkout, { branch: "main" });
 
 const {
   boundedWorkflowTranscript,
@@ -33,7 +43,100 @@ const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { BUILTIN_WORKFLOWS } = await import("../src/server/workflows/builtin-workflows.ts");
 const { forgetInjections, recordInjection } = await import("../src/server/injections.ts");
 const { WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
-const { evaluateWorkflowEvidenceReadiness } = await import("../src/shared/workflow.ts");
+const { evaluateWorkflowEvidenceReadiness, WORKFLOW_TEXT_EVIDENCE_LIMITS } = await import("../src/shared/workflow.ts");
+
+test("a publication checkout revision detects content, inventory, index and HEAD changes", async () => {
+  const { publicationCheckoutRevision } = await import("../src/server/workflows/publication-revision.ts");
+  const dir = join(home, "publication-revision");
+  seedGitRepo(dir);
+  const stamp = () => publicationCheckoutRevision(dir, []);
+  const clean = stamp();
+  assert.ok(clean);
+  assert.equal(stamp(), clean);
+  writeFileSync(join(dir, "keep.txt"), "edit\n");
+  const edited = stamp();
+  assert.ok(edited && edited !== clean);
+  writeFileSync(join(dir, "keep.txt"), "next\n");
+  assert.notEqual(stamp(), edited, "same-size tracked edit");
+  const unstaged = stamp();
+  execFileSync("git", ["-C", dir, "add", "keep.txt"]);
+  assert.notEqual(stamp(), unstaged, "staging changes the index identity");
+  const staged = stamp();
+  writeFileSync(join(dir, "untracked"), "one");
+  const added = stamp();
+  assert.ok(added && added !== staged);
+  writeFileSync(join(dir, "untracked"), "two");
+  assert.notEqual(stamp(), added, "same-size untracked edit");
+  const beforeCommit = stamp();
+  execFileSync("git", ["-C", dir, "commit", "-qm", "edit"]);
+  assert.notEqual(stamp(), beforeCommit);
+  assert.equal(publicationCheckoutRevision(join(home, "absent"), []), null);
+});
+
+test("a publication checkout revision requires the reviewed commit even when two commits share a tree", async () => {
+  const { publicationCheckoutRevision } = await import("../src/server/workflows/publication-revision.ts");
+  const dir = join(home, "same-tree-publication");
+  seedGitRepo(dir);
+  const reviewed = gitIn(dir, "rev-parse", "HEAD");
+  const stamp = () => publicationCheckoutRevision(dir, [], undefined, reviewed);
+  assert.ok(stamp());
+  gitIn(dir, "commit", "--allow-empty", "-qm", "same content, different commit");
+  assert.notEqual(gitIn(dir, "rev-parse", "HEAD"), reviewed);
+  assert.equal(gitIn(dir, "rev-parse", "HEAD^{tree}"), gitIn(dir, "rev-parse", `${reviewed}^{tree}`));
+  assert.equal(stamp(), null);
+});
+
+test("a publication checkout revision refuses HEAD drift during sampling", async (t) => {
+  const { publicationCheckoutRevision } = await import("../src/server/workflows/publication-revision.ts");
+  const dir = join(home, "publication-revision-drift");
+  seedGitRepo(dir);
+  assert.ok(publicationCheckoutRevision(dir, []));
+  const children = createRequire(import.meta.url)("node:child_process") as typeof import("node:child_process");
+  const run = children.execFileSync.bind(children);
+  let factsReads = 0;
+  let changed = false;
+  const intercepted = t.mock.method(children, "execFileSync", (...args: Parameters<typeof run>) => {
+    const gitArgs = args[1];
+    if (Array.isArray(gitArgs) && gitArgs.includes("ls-files") && !changed) {
+      assert.equal(factsReads, 1);
+      gitIn(dir, "commit", "--allow-empty", "-qm", "HEAD changed during sampling");
+      changed = true;
+    }
+    const result = run(...args);
+    if (Array.isArray(gitArgs) && gitArgs.includes("--absolute-git-dir")) factsReads++;
+    return result;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(publicationCheckoutRevision(dir, [], performance.now() + 2_000), null);
+  } finally {
+    intercepted.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(changed, true);
+  assert.equal(factsReads, 2);
+});
+
+test("a clean submodule publication revision refuses tracked or untracked nested edits", async () => {
+  const { publicationCheckoutRevision } = await import("../src/server/workflows/publication-revision.ts");
+  const parent = join(home, "submodule-parent");
+  const source = join(home, "submodule-source");
+  const nested = join(parent, "nested");
+  seedGitRepo(parent);
+  seedGitRepo(source);
+  gitIn(parent, "-c", "protocol.file.allow=always", "submodule", "add", source, "nested");
+  gitIn(parent, "commit", "-qm", "add nested checkout");
+  const revision = () => publicationCheckoutRevision(parent, []);
+  assert.ok(revision());
+  const head = gitIn(nested, "rev-parse", "HEAD");
+  writeFileSync(join(nested, "keep.txt"), "edit\n");
+  assert.equal(gitIn(nested, "rev-parse", "HEAD"), head);
+  assert.equal(revision(), null);
+  gitIn(nested, "restore", "keep.txt");
+  assert.ok(revision());
+  writeFileSync(join(nested, "untracked"), "new");
+  assert.equal(revision(), null);
+});
 
 const raw = {
   primaryGoal: { rawPrompt: "goal", refined: "refined", sourceNoteKey: "n1" },
@@ -100,7 +203,7 @@ test("workflow context preserves raw goal and excludes every attributed non-huma
   assert.deepEqual(context.acceptanceCriteria, []);
 });
 
-test("workflow context excludes a delivered workflow packet after live attribution is lost", async () => {
+for (const beforeSend of [false, true]) test(`workflow context excludes the delivered packet and keeps a human repeat, pre-send anchor=${beforeSend}`, async () => {
   const transcriptPath = join(home, "workflow-attribution.jsonl");
   const humanDecision = "Keep the public API stable";
   const workflowPacket = "# Evidence preflight needs repair\n\nCapture the rendered result.";
@@ -133,10 +236,10 @@ test("workflow context excludes a delivered workflow packet after live attributi
     agent: "claude",
     name: "workflow attribution",
     nameSource: "process",
-    cwd: process.cwd(),
+    cwd: checkout,
     gitBranch: "feature",
-    gitRoot: process.cwd(),
-    repoRoot: process.cwd(),
+    gitRoot: checkout,
+    repoRoot: checkout,
     pid: 7,
     tty: "ttys-workflow-attribution",
     terminals: [],
@@ -154,7 +257,9 @@ test("workflow context excludes a delivered workflow packet after live attributi
   forgetInjections(session.id);
   const captured = await readWorkflowContextRaw(registry, binding, [], [{
     payload: workflowPacket,
-    transcriptAnchor: deliveryAnchor,
+    transcriptPath,
+    transcriptAnchor: beforeSend ? Buffer.byteLength(records[0]!) : deliveryAnchor,
+    ...(beforeSend ? { beforeSend: true as const } : {}),
   }]);
 
   assert.deepEqual(captured.raw.humanDecisions, [
@@ -173,13 +278,20 @@ test("workflow context excludes a delivered workflow packet after live attributi
     captured.raw.evidence.transcript.map((message) => message.content),
     [humanDecision, workflowPacket],
   );
+  if (!beforeSend) {
+    const ambiguous = await readWorkflowContextRaw(registry, binding, [], [{
+      payload: workflowPacket, transcriptPath, transcriptAnchor: Buffer.byteLength(records.join("")),
+    }]);
+    assert.deepEqual(ambiguous.raw.humanDecisions.map(d => d.source.id),
+      ["human-decision", "workflow-repair", "human-repetition"], "an ambiguous legacy end offset cannot remove the human copy");
+  }
 });
 
 test("bounded feedback keeps recent entries in chronological order and marks the oldest boundary", async () => {
   const registry = new Registry();
   registry.applyDiscovery([{
     syntheticId: "feedback-order", agent: "claude", name: "feedback", nameSource: "process",
-    cwd: process.cwd(), gitBranch: "feature", gitRoot: process.cwd(), repoRoot: process.cwd(),
+    cwd: checkout, gitBranch: "feature", gitRoot: checkout, repoRoot: checkout,
     pid: 8, tty: "ttys-feedback", terminals: [], startedAt: 1,
   } as DiscoveredSession]);
   const session = registry.getSession("feedback-order")!;
@@ -559,6 +671,24 @@ test("only the pinned CodeRabbit graph captures ignored YAML and includes it in 
   const refreshedOld = await readWorkflowContextRaw(registry, binding, [], [], null, oldGraph);
   assert.equal(refreshedOld.boundary.repositoryFingerprint, old.boundary.repositoryFingerprint);
   assert.equal(refreshedOld.context.evidence.contentTreeOid, enabled.context.evidence.contentTreeOid);
+
+  // The pinned graph and reserved retention budget are independent capture inputs.
+  const report = "docs/reports/combined-capture/report.html";
+  mkdirSync(join(repo, "docs/reports/combined-capture"), { recursive: true });
+  writeFileSync(join(repo, report), "<!doctype html><title>Proof</title><p>Retained locally.</p>");
+  const available = await readWorkflowContextRaw(registry, binding, [], [], null, codeRabbitGraph);
+  const reserved = await readWorkflowContextRaw(registry, binding, [], [], null, codeRabbitGraph,
+    [{ bytes: WORKFLOW_TEXT_EVIDENCE_LIMITS.maxAggregateBytes }]);
+  assert.equal(available.context.evidence.publication!.localArtifacts.length, 1);
+  assert.equal(reserved.context.evidence.publication!.localArtifacts.length, 0);
+  assert.ok(reserved.context.evidence.publication!.unpublishedPaths.includes(report));
+  assert.deepEqual(reserved.context.evidence.coderabbit, available.context.evidence.coderabbit);
+  assert.equal(git("rev-parse", `${available.context.evidence.reviewCommit}^{tree}`).trim(),
+    available.context.evidence.publication!.treeOid);
+  assert.equal(git("rev-parse", `${reserved.context.evidence.reviewCommit}^{tree}`).trim(),
+    reserved.context.evidence.publication!.treeOid);
+  assert.equal(git("show", `${reserved.context.evidence.reviewCommit}:${report}`).trim(),
+    "<!doctype html><title>Proof</title><p>Retained locally.</p>");
 });
 
 test("an uncommitted submission with Commands pins them to a review snapshot of exactly that content", async () => {
@@ -583,6 +713,14 @@ test("an uncommitted submission with Commands pins them to a review snapshot of 
   const clean = await readWorkflowContextRaw(registry, binding, [], [], null, codeRabbitGraph);
   assert.equal(clean.context.evidence.reviewCommit, head);
 
+  const report = "docs/reports/review-snapshot/report.html";
+  mkdirSync(join(repo, "docs/reports/review-snapshot"), { recursive: true });
+  writeFileSync(join(repo, report), "<!doctype html><title>Proof</title><p>Local evidence.</p>");
+  const reportOnly = await readWorkflowContextRaw(registry, binding, [], [], null, codeRabbitGraph);
+  assert.equal(reportOnly.context.evidence.reviewCommit, head);
+  assert.equal(reportOnly.context.evidence.publication!.localArtifacts.length, 1);
+  assert.notEqual(reportOnly.context.evidence.contentTreeOid, reportOnly.context.evidence.publication!.treeOid);
+
   writeFileSync(join(repo, "app.txt"), "the task's work\n");
   writeFileSync(join(repo, "new.txt"), "untracked\n");
   writeFileSync(join(repo, ".coderabbit.yaml"), "reviews: {auto_review: {enabled: true}}\n");
@@ -592,7 +730,9 @@ test("an uncommitted submission with Commands pins them to a review snapshot of 
   assert.match(snapshot, /^[0-9a-f]{40}$/);
   assert.notEqual(snapshot, head);
   assert.equal(git("rev-parse", `${snapshot}^`), head);
-  assert.equal(git("rev-parse", `${snapshot}^{tree}`), dirty.context.evidence.contentTreeOid);
+  assert.equal(git("rev-parse", `${snapshot}^{tree}`), dirty.context.evidence.publication!.treeOid);
+  assert.notEqual(dirty.context.evidence.contentTreeOid, dirty.context.evidence.publication!.treeOid);
+  assert.equal(git("ls-tree", "-r", "--name-only", snapshot, "--", report), "");
   assert.equal(git("show", `${snapshot}:app.txt`), "the task's work");
   assert.equal(git("show", `${snapshot}:new.txt`), "untracked");
   assert.equal(git("rev-parse", `refs/mission-control/workflow-reviews/${snapshot}`), snapshot);
@@ -601,17 +741,43 @@ test("an uncommitted submission with Commands pins them to a review snapshot of 
   // The checkout is untouched and the boundary re-read, which writes no snapshot, agrees.
   assert.equal(git("rev-parse", "HEAD"), head);
   assert.equal(git("diff", "--cached", "--name-only"), "");
-  assert.deepEqual(git("status", "--porcelain").split("\n").map(line => line.trim()).sort(), ["?? .coderabbit.yaml", "?? new.txt", "M app.txt"]);
+  assert.deepEqual(git("status", "--porcelain").split("\n").map(line => line.trim()).sort(),
+    ["?? .coderabbit.yaml", "?? docs/", "?? new.txt", "M app.txt"]);
   assert.equal(await captureBoundaryChanged(registry, binding, dirty.boundary), false);
 
-  // A graph with no Command has nothing to pin and writes no snapshot.
+  // The layered capture includes local evidence that the publication tree intentionally excludes.
   const before = git("for-each-ref", "refs/mission-control/workflow-reviews/");
+  const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
+  const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+  const root = join(home, "artifact-store");
+  const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+  const signal = new AbortController().signal;
+  const sealed = await captureStableWorkflowContext(async () => dirty,
+    captured => captureBoundaryChanged(registry, binding, captured.boundary), {
+      sampleBoundary: () => service.sampleBoundary(repo, signal),
+      prepare: captured => service.prepare(captured.repositoryCapture!, signal),
+      stillCurrent: candidate => service.stillCurrent(candidate, signal),
+      discard: candidate => service.discard(candidate),
+    });
+  assert.ok(sealed);
+  try {
+    const manifest = JSON.parse(readFileSync(join(root, "pending", sealed.candidate.id, "artifact", "manifest.json"), "utf8"));
+    assert.equal(manifest.view.head, head);
+    assert.equal(manifest.view.base, head);
+    assert.equal(manifest.view.indexTree, git("rev-parse", "HEAD^{tree}"));
+    assert.equal(manifest.view.worktreeTree, dirty.context.evidence.contentTreeOid);
+    assert.notEqual(manifest.view.worktreeTree, dirty.context.evidence.publication!.treeOid);
+    assert.equal(sealed.captured.context.evidence.reviewCommit, snapshot);
+    assert.equal(git("for-each-ref", "refs/mission-control/workflow-reviews/"), before);
+  } finally { await service.discard(sealed.candidate); }
+
+  // A graph with no Command has nothing to pin and writes no snapshot.
   const withoutCommands = await readWorkflowContextRaw(registry, binding, [], [], null);
   assert.equal(withoutCommands.context.evidence.reviewCommit, null);
   assert.equal(git("for-each-ref", "refs/mission-control/workflow-reviews/"), before);
 });
 
-test("repository capture fails closed and detects worktree evidence changes", async () => {
+test("repository capture fails closed and detects worktree evidence changes", async (t) => {
   const repo = join(home, "evidence-repo");
   mkdirSync(repo);
   const git = (...args: string[]): void => {
@@ -648,6 +814,12 @@ test("repository capture fails closed and detects worktree evidence changes", as
   const captured = await readWorkflowContextRaw(registry, binding);
   assert.equal(await captureBoundaryChanged(registry, binding, captured.boundary), false);
 
+  const { publicationCheckoutRevision } = await import("../src/server/workflows/publication-revision.ts");
+  const beforeProbe = publicationCheckoutRevision(repo, []);
+  assert.ok(beforeProbe);
+  await readWorkflowEvidenceProbe(registry, binding);
+  assert.equal(publicationCheckoutRevision(repo, []), beforeProbe, "the probe changed its own checkout revision");
+
   writeFileSync(join(repo, "file.txt"), "two\n");
 
   assert.equal(await captureBoundaryChanged(registry, binding, captured.boundary), true);
@@ -665,6 +837,84 @@ test("repository capture fails closed and detects worktree evidence changes", as
   assert.equal(repairedProbe.headSha, dirtyProbe.headSha);
   assert.notEqual(repairedProbe.diffFingerprint, dirtyProbe.diffFingerprint);
   assert.equal(probeMatchesEvidence(repairedProbe, dirtyCapture.context.evidence), false);
+
+  await t.test("edits beyond the bounded untracked diff still wake review", async () => {
+    const directory = join(repo, "untracked-probe");
+    mkdirSync(directory);
+    try {
+      for (let index = 0; index < 101; index++) {
+        writeFileSync(join(directory, `${String(index).padStart(3, "0")}.txt`), "first\n");
+      }
+      const before = (await readWorkflowContextRaw(registry, binding)).context.evidence;
+      assert.equal(before.diffTruncated, true);
+      writeFileSync(join(directory, "100.txt"), "other\n");
+      const after = await readWorkflowEvidenceProbe(registry, binding);
+      assert.equal(after.headSha, before.headSha);
+      assert.deepEqual(after.workingTreeStatus, before.workingTreeStatus);
+      assert.equal(after.diffFingerprint, before.diffFingerprint);
+      assert.notEqual(after.contentTreeOid, before.contentTreeOid);
+      assert.equal(probeMatchesEvidence(after, before), false,
+        "status and the bounded diff alone must not suppress a real repair");
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  const reportPath = join(repo, "docs/reports/probe/report.html");
+  mkdirSync(join(repo, "docs/reports/probe"), { recursive: true });
+  writeFileSync(reportPath, "<!doctype html><title>Probe</title><p>First proof.</p>");
+  const reportCapture = await readWorkflowContextRaw(registry, binding);
+  const reportProbe = await readWorkflowEvidenceProbe(registry, binding, reportCapture.context.evidence.publication?.localArtifacts);
+  assert.equal(probeMatchesEvidence(reportProbe, reportCapture.context.evidence), true);
+  assert.equal(reportProbe.publicationVersion, 1);
+  assert.notEqual(reportProbe.contentTreeOid, reportCapture.context.evidence.publication?.treeOid,
+    "the probe must include reports in full content identity");
+  writeFileSync(reportPath, "<!doctype html><title>Probe</title><p>Other proof.</p>");
+  assert.equal(probeMatchesEvidence(await readWorkflowEvidenceProbe(registry, binding), reportCapture.context.evidence), false);
+  for (const filter of ["CRLF normalization", "clean filter"]) {
+    await t.test(`raw retained report edits remain visible through ${filter}`, async () => {
+      git("config", "core.autocrlf", filter === "CRLF normalization" ? "true" : "false");
+      git("config", "filter.report.clean", "sed -e s/First/Normalized/g -e s/Other/Normalized/g");
+      writeFileSync(join(repo, ".gitattributes"), filter === "CRLF normalization"
+        ? "*.html text\n" : "*.html filter=report\n");
+      git("add", ".gitattributes");
+      git("commit", "-m", filter);
+      const original = "<!doctype html><title>Probe</title><p>First proof.</p>\r\n";
+      writeFileSync(reportPath, original);
+      const baseline = (await readWorkflowContextRaw(registry, binding)).context.evidence;
+      const receipts = baseline.publication!.localArtifacts;
+      assert.equal(receipts.length, 1);
+      const unchanged = await readWorkflowEvidenceProbe(registry, binding, receipts);
+      assert.equal(probeMatchesEvidence(unchanged, baseline), true, filter);
+      assert.equal(probeMatchesEvidence({ ...unchanged, localArtifactHashes: undefined }, baseline), false,
+        "retained reports cannot be declared unchanged without reading their raw bytes");
+      writeFileSync(reportPath, filter === "CRLF normalization"
+        ? original.replace(/\r\n/g, "\n") : original.replace("First", "Other"));
+      const changed = await readWorkflowEvidenceProbe(registry, binding, receipts);
+      assert.equal(changed.contentTreeOid, unchanged.contentTreeOid, filter);
+      assert.equal(changed.diffFingerprint, unchanged.diffFingerprint, filter);
+      assert.deepEqual(changed.workingTreeStatus, unchanged.workingTreeStatus, filter);
+      assert.equal(probeMatchesEvidence(changed, baseline), false,
+        `${filter} must not hide changes to retained report bytes`);
+      rmSync(reportPath);
+      assert.equal(probeMatchesEvidence(await readWorkflowEvidenceProbe(registry, binding, receipts), baseline), false,
+        "a missing receipt source must count as changed rather than aborting the probe");
+      writeFileSync(reportPath, original);
+    });
+  }
+  for (const extension of ["txt", "log", "csv", "json"]) {
+    const companion = `docs/reports/probe/empty.${extension}`;
+    writeFileSync(join(repo, companion), "");
+    const emptyCompanion = await readWorkflowContextRaw(registry, binding);
+    // Empty text is rejected before selecting the report group for retention. The entire
+    // group stays required, and the real snapshot still parses rather than failing capture.
+    const parsed = WorkflowContextSnapshotSchema.parse(emptyCompanion.context);
+    assert.equal(parsed.evidence.publication?.localArtifacts.length, 0);
+    assert.equal(parsed.evidence.artifacts?.length, 0);
+    assert.ok(parsed.evidence.publication?.unpublishedPaths.includes(companion));
+    assert.ok(parsed.evidence.publication?.unpublishedPaths.includes("docs/reports/probe/report.html"));
+    assert.match(parsed.evidence.publication?.artifactProblems.join("\n") ?? "", /between 1 and/);
+    rmSync(join(repo, companion));
+  }
+  rmSync(join(repo, "docs"), { recursive: true });
 
   writeFileSync(join(repo, "file.txt"), "one\n");
   for (let index = 0; index <= 500; index++) {

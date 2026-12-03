@@ -1,10 +1,10 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mkTask } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Stacked pull requests: the review diff of a stacked child is read WITHOUT running git
 // inside the child's worktree. The operator's boundary is literal - "never run git inside a
@@ -13,7 +13,7 @@ import { mkTask } from "./helpers/session-fixture.ts";
 // override, `MISSION_GIT_BIN`), which records the directory it ran in and its arguments,
 // and the test asserts on that record.
 
-const home = mkdtempSync(join(tmpdir(), "mission-stacking-boundary-"));
+const home = tempDir("mission-stacking-boundary-");
 process.env.HARNESS_HOME = home;
 const realGit = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
 const log = join(home, "git-calls.log");
@@ -23,6 +23,7 @@ chmodSync(shim, 0o755);
 process.env.MISSION_GIT_BIN = shim;
 
 const { resolveStackDiffBase } = await import("../src/server/stacking/diff-base.ts");
+const { defaultStackGitHub } = await import("../src/server/stacking/github.ts");
 const { computeStackedDiff } = await import("../src/server/diff.ts");
 const { openDb } = await import("../src/server/db.ts");
 openDb();
@@ -91,7 +92,11 @@ test("a stacked child's review diff never runs git inside the child's worktree, 
   writeFileSync(log, "");
   // The daemon's own path, end to end: refresh the parent at the root, read the child's head,
   // compute the merge base, and capture the diff - every git process through the shim.
-  const base = await resolveStackDiffBase(registry, { id: "s1", cwd: worktree }, null, undefined, worktree);
+  const base = await resolveStackDiffBase(registry, { id: "s1", cwd: worktree }, null, {
+    ...defaultStackGitHub,
+    prRefs: async () => ({ ok: true, value: { state: "OPEN", isDraft: false, headSha: repaired,
+      headRefName: "feat/parent", baseRefName: "main", defaultBranch: "main", mergeCommitSha: null } }),
+  }, worktree);
   assert.ok(base);
   assert.equal(base.sha, repaired, "the moved parent was refreshed");
   const diff = await computeStackedDiff({

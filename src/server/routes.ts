@@ -1,5 +1,36 @@
+import { admitWorkStart } from "./voice/direct-answer-playback.ts";
+import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
+import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { episodeForTask, episodeHistory } from "./managed-episodes.ts";
+import { resumeManagedEpisode } from "./managed-episode-resume.ts";
+import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environment.ts";
+import { isDeepStrictEqual } from "node:util";
+import { disposableWorktreeCensus } from "./worktrees/disposable-census.ts";
+import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
+import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
+import { taskSourceSettings } from "./session-settings-task-sources.ts";
+import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { decisionLead, formatResponse } from "@shared/review-item.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
+import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
+import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
+import { decideWaitMode } from "@shared/async-input.ts";
+import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
+import { registerShapingRoutes } from "./shaping/routes.ts";
+import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/routes.ts";
+import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
+import type { VoiceDecider } from "./voice/decide.ts";
+import { VOICE_FLAG } from "@shared/voice.ts";
+import { taskShapingForReads } from "./shaping/reads.ts";
 import { ensureResidentState, readResidentStateFile } from "./residents/state.ts";
-import { getResidentProfile as stateProfile } from "./residents/store.ts";
+import { PAUSED_SESSION_REASON } from "@shared/pause.ts";
+import type { PauseManager } from "./pause/manager.ts";
+import { registerPauseRoutes } from "./pause/routes.ts";
+import { HibernationManager } from "./hibernation/manager.ts";
+import { registerHibernationRoutes } from "./hibernation/routes.ts";
+import { getAvailableResidentProfile as stateProfile } from "./residents/store.ts";
 import { InvalidTaskCursorError, readTaskPage, taskReadSnapshot } from "./mcp-task-reads.ts";
 import {
   CreateResidentMcpServerSchema,
@@ -10,41 +41,49 @@ import {
 } from "@shared/resident-mcp.ts";
 import { ResidentMcpServerError } from "./residents/mcp-store.ts";
 import { redeemResidentMcpTicket } from "./residents/mcp-launch.ts";
-import { registerResidentLoopRoutes } from "./residents/routes.ts";
+import { registerResidentInstructionRoutes, registerResidentLoopRoutes } from "./residents/routes.ts";
+import { createReviewResolver } from "./resolve-review.ts";
+import { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
 import type { ResidentLoop } from "./residents/loop.ts";
 import { UpdateResidentSkillSourcesSchema, RescanResidentSkillsSchema } from "@shared/protocol.ts";
 import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldownError, ResidentSkillSourcesConflictError, saveResidentSkillSources } from "./residents/skill-index.ts";
-import { paneToken } from "@shared/pane.ts";
+import { canMessage, paneToken } from "@shared/pane.ts";
 import { codeRabbitCandidate, codeRabbitStanding } from "./inspector/code-rabbit-delivery.ts";
-import { claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, setStackAwaitReplacement } from "./db.ts";
+import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, setStackAwaitReplacement } from "./db.ts";
 import { recheckStackParent, stackParentDiffers, stackPromptCandidate, stackStandingFor } from "./stacking/delivery.ts";
 import type { PrRefs } from "./inspector/github.ts";
 import { activeStackGitHub } from "./stacking/github.ts";
+import { isStackPromptKind } from "@shared/stacking.ts";
 import { StackAwaitReplacementSchema } from "@shared/protocol.ts";
 import { isTerminalState as codeRabbitTerminalItem } from "@shared/queue.ts";
-import { registerSessionControlRoutes, sessionControlActor, sessionControlCallerRefusal } from "./session-control.ts";
+import {
+  registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
+} from "./session-control.ts";
+import { registerReportRoutes } from "./report-routes.ts";
+import { getVoiceConfig } from "./voice/config.ts";
+import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, followUpIntent, followUpKind, followUpTitle } from "@shared/reports.ts";
+import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
-import type { AuthorizeSessionControl } from "./session-control-authorization.ts";
+import type { AuthorizeSessionControl, AuthorizeSessionSettings } from "./session-control-authorization.ts";
+import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
 import {
   localPlanAuthorityContext,
   validatePlanReview,
   bindPlanReview,
   finalBundleDecision,
-  assertStandingApprovalGrantable,
-  grantStandingBundleApproval,
   hasStandingBundleApproval,
-  isStandingFollowUp,
   recordStandingFollowUp,
   reusableStandingApproval,
   standingBundleAnswer,
-  STANDING_FOLLOW_UP_NOTE,
+  unbindPlanReview,
+  filedPlanIdentityNote,
 } from "./plans/publication.ts";
 import { validatePlanInputs, taskPlanDependencyRequirements } from "./plans/inputs.ts";
-import { PlanReviewInputSchema, PLAN_APPROVAL_DECISION, approvesFinalBundle } from "@shared/managed-plans.ts";
+import { PlanReviewInputSchema, PLAN_APPROVAL_DECISION } from "@shared/managed-plans.ts";
 import { SessionTransferCoordinator } from "./session-transfers/coordinator.ts";
-import { getSessionTransfer, latestTransferForSource, sessionTransferPage, transferSummary, transferForNote, transferForSource, transferRetiredSource } from "./session-transfers/store.ts";
+import { getSessionTransfer, latestTransferForSource, runtimeTransferPredecessors, sessionTransferPage, transferSummary, transferForNote, transferForSource, transferRetiredSource } from "./session-transfers/store.ts";
 import { InspectorPrsStateSchema, RecheckSessionTransferSchema, ResolveSessionTransferSchema, SessionTransferQuerySchema } from "@shared/protocol.ts";
 import { taskHasWorktrees } from "@shared/task-repos.ts";
 import { ResolveSourceSyncSchema } from "@shared/task-source-sync.ts";
@@ -57,13 +96,13 @@ import {
   HARNESS_LAUNCHED_TASK_KINDS,
   TASK_KIND_BEHAVIOR,
   TASK_KIND_INFO,
-  isShippingTaskKind,
   kindsDefaultingToWorkflow,
   taskHasRepository,
-  taskKindAllowsBacklog,
+  taskAllowsBacklog,
   taskKindCreator,
 } from "@shared/task.ts";
 import { launchFailureGroupKey, launchFailureOutcome, launchWorkKey } from "@shared/launch-failure.ts";
+import { heldGapRecoveryApplies, planStartsWorkflowOnCompletion } from "@shared/plan-publication.ts";
 import {
   dismissLaunchFailures,
   launchFailureGroupFor,
@@ -76,6 +115,10 @@ import { dismissAttentionItems, listAttentionDismissals } from "./attention-dism
 import { ForemanHealthDismissSchema, ForemanHealthReportSchema } from "@shared/foreman-health.ts";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { settingsRefreshDomain } from "@shared/session-settings-metadata.ts";
+import { typedSettings, type SettingsOwners } from "./session-settings-owners.ts";
+import { InvalidSettingValue } from "./settings-dispatcher.ts";
+import { registerSessionSettingsRoutes } from "./session-settings.ts";
 import type { Context, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { TypeOf, ZodTypeAny } from "zod";
@@ -101,6 +144,8 @@ import {
   CostConfigPatchSchema,
   CreateReviewSchema,
   DetachReviewWaitSchema,
+  ListOpenQuestionsSchema,
+  WithdrawQuestionSchema,
   DispatchBacklogTaskSchema,
   DispatchSchema,
   DismissLaunchFailuresSchema,
@@ -143,6 +188,7 @@ import {
   type McpCreateTaskV3,
   McpUpdateTaskSchema,
   McpDeleteTaskSchema,
+  McpCancelTaskSchema,
   McpListTasksSchema,
   McpGetTaskSchema,
   type UpdateTask,
@@ -151,6 +197,7 @@ import {
   McpProductIssuePreviewRequestSchema,
   McpProductIssueSubmitRequestSchema,
   INSPECTOR_PR_KEY_PATTERN,
+  GrantInspectorReviewsSchema,
   ResolveFindingsSchema,
   SetupBannerDismissRequestSchema,
   ShippingConfigPatchSchema,
@@ -173,6 +220,7 @@ import {
   ReorderQueueSchema,
   ResetSchema,
   ResolveReviewSchema,
+  SnoozeReviewSchema,
   ArchiveScheduleSchema,
   CreateScheduleSchema,
   CreateResidentProfileSchema,
@@ -187,11 +235,13 @@ import {
   UpdateScheduleSchema,
   SelectOptionSchema,
   SendTextSchema,
+  InboxMessageSchema,
   OpenSessionFileSchema,
   ArchiveSearchQuerySchema,
   RenameArchiveSchema,
   DeleteArchiveSchema,
   OpenArchiveArtifactSchema,
+  EndManagedEpisodeSchema,
   LaunchSessionTerminalSchema,
   SaveSessionFileSchema,
   AppendFileCommentMessageSchema,
@@ -228,9 +278,11 @@ import {
   SetupInstallerLaunchSchema,
   SetupServiceStartSchema,
   PipelineRepoRegistrationSchema,
+  PipelineRuntimePatchSchema,
   PipelinesConfigPatchSchema,
   SkillsConfigPatchSchema,
-  TaskSourcesConfigPatchSchema,
+  TaskSourcesUpdateSchema,
+  type TaskSourcesConfigPatch,
   TaskSourceWritebackRetrySchema,
   SpendReportSchema,
   StandardsRequestSchema,
@@ -238,6 +290,9 @@ import {
   StatusSchema,
   McpReportBlockerSchema,
   McpClearBlockerSchema,
+  McpClearAwaitingSchema,
+  McpReportAwaitingSchema,
+  ClearAwaitingSchema,
   FlagBlockerReplySchema,
   ClearBlockerSchema,
   TRANSCRIPT_DEFAULT_TAIL_TURNS,
@@ -246,6 +301,7 @@ import {
   BulkUpdateTasksSchema,
   BulkDeleteTasksSchema,
   UpdatePersonaSchema,
+  UpdatePersonaRepositoryAccessSchema,
   ArchivePersonaSchema,
   CreateWorkflowSchema,
   UpdateWorkflowSchema,
@@ -258,6 +314,7 @@ import {
   ArchiveWorkflowBindingSchema,
   CancelWorkflowRunSchema,
   GrantWorkflowRepairRoundsSchema,
+  RecheckWorkflowInspectorSchema,
   CreateWorkflowBindingSchema,
   ReattachWorkflowBindingSchema,
   RestartFullWorkflowSchema,
@@ -273,7 +330,9 @@ import {
   WorkflowCompletionClaimSchema,
   UpdateWorkflowCommandSchema,
   ReadWorkflowCommandOutputSchema,
-  WorkflowConfigSchema,
+  WorkflowConfigWriteSchema,
+  WorkflowSettingsPatchSchema,
+  type WorkflowSettingsPatch,
   WorkflowRunActionSchema,
   WorktreeActionExecuteSchema,
   WorktreeActionRequestSchema,
@@ -285,7 +344,10 @@ import {
   UpdateWorkflowBindingSchema,
   WrapupSchema,
 } from "@shared/protocol.ts";
-import { DAEMON_PROTOCOL_CAPABILITIES } from "@shared/daemon-protocol.ts";
+import { advertisedDaemonCapabilities } from "@shared/daemon-protocol.ts";
+import {
+  HEADLESS_MODE_FLAG_ID,
+} from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
 import type {
   ForemanInstructionsConflict,
@@ -298,6 +360,7 @@ import {
   type ProductIssueSubmitResult,
 } from "@shared/product-issues.ts";
 import { capturePaneText } from "./discovery/pane-capture.ts";
+import { deliveredReviewIds } from "./review-deliveries.ts";
 import { noteKeyFor } from "./registry.ts";
 import type { Registry } from "./registry.ts";
 import { ComposerActivityTracker } from "./composer-activity.ts";
@@ -305,15 +368,18 @@ import type { QueueManager } from "./queue.ts";
 import type {
   InspectorInspection,
   InspectorStatus,
+  KeepAwakeStatus,
   LlmStatus,
   ReviewActor,
+  ReviewItem,
   Session,
   SessionBlocker,
   SkillsView,
   Task,
   WorkItem,
 } from "@shared/types.ts";
-import { ReviewResolutionError, type ReviewManager } from "./reviews.ts";
+import { ReviewResolutionError, SnoozeActorRefusal, type ReviewManager } from "./reviews.ts";
+import { reviewSnoozeDelay } from "@shared/review-snooze.ts";
 import {
   MANUAL_DISPATCH_TASK_CREATE,
   ScoutArchiveNotReadyError,
@@ -322,30 +388,38 @@ import {
   TaskPersonaError,
   TaskStatusConflictError,
   type TaskManager,
+  type TaskWorkUnitSource,
 } from "./tasks.ts";
+import { mcpCreateWorkUnitSource } from "./work-unit.ts";
 import { serverTour, tourRecipeFor, type TourOperation } from "./tours.ts";
 import { sseHandler } from "./sse.ts";
 import { openEndedRequests } from "./http-shutdown.ts";
-import type { KeepAwakeManager } from "./keep-awake.ts";
+import { KeepAwakeSaveError, type KeepAwakeManager } from "./keep-awake.ts";
 import { archiveErrorStatus, type ArchiveManager } from "./archives/manager.ts";
 import { planDispatchBlock } from "./plans/skills.ts";
+import { grillFirstDispatchBlock } from "./grill-first.ts";
 import { verifyScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import { SCOUT_SUBMISSION_CREDENTIAL_HEADER } from "@shared/harness-runtime.mjs";
 import { ARCHIVE_SEARCH_LIMITS } from "@shared/archives.ts";
 import {
   confirmReservedInjection,
+  notePersonDelivery,
   releaseInjection,
   reserveInjection,
+  AutomatedAttributionError,
+  PersonAttributionError,
+  type PersonDelivery,
+  withdrawPersonDelivery,
 } from "./injections.ts";
 import { runRetro } from "./retro.ts";
-import { harnessFor, sessionMessages } from "./harness/index.ts";
+import { harnessFor, sessionMessages, transcriptFor } from "./harness/index.ts";
 import { prepareTerminalResume, recheckManagedResumes, resumeConversation, type PreparedResume } from "./harness/resume.ts";
 import { resumeContext } from "./resume-context.ts";
 import { TerminalLaunchError } from "./terminal/launch-error.ts";
 import { resumeLeaseDiagnostic } from "./terminal/resume-lease.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
-import { activePaneDialog, hasBlocker, reportBucket, sessionWorkspaceRoot } from "@shared/session.ts";
-import { resolvedSessionIntent } from "@shared/goal.ts";
+import { activePaneDialog, hasBlocker, isAwaiting, reportBucket, sessionWorkspaceRoot } from "@shared/session.ts";
+import { isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import {
   harnessOffersRuntime,
   interruptUnsupportedWhy,
@@ -356,7 +430,7 @@ import {
   STANDING_INSTRUCTIONS_MAX_KEY_LENGTH,
   STANDING_INSTRUCTIONS_MAX_LENGTH,
   STANDING_INSTRUCTIONS_MAX_REPOSITORIES,
-  type StandingInstructionsDelivery,
+  type StandingInstructionsResponse,
 } from "@shared/standing-instructions.ts";
 import {
   standingInstructionsConfig,
@@ -367,7 +441,7 @@ import { composeStandingInstructions } from "./instructions/compose.ts";
 import { pipelineHostStanding, resolveTaskPersona, withTaskPersona } from "./instructions/persona.ts";
 import { canonicalRepoPath } from "./instructions/resolve.ts";
 import { transcriptStreamHandler } from "./transcript-stream.ts";
-import { attributeTranscript } from "./transcript-attribution.ts";
+import { attributeTranscriptPage } from "./transcript-attribution.ts";
 import { taskTitlePresenter } from "./task-titles.ts";
 import { bindLaunchTurnMessage, resolveLaunchMarker } from "./launch-presentation.ts";
 import {
@@ -400,11 +474,19 @@ import {
   getTerminalsConfig,
   setTerminalsConfig,
 } from "./terminals-config.ts";
-import { getDatabaseBackupsConfig, setDatabaseBackupsConfig } from "./database-backups/config.ts";
+import {
+  getDatabaseBackupsConfig,
+  setDatabaseBackupsConfig,
+  StaleBackupPreviewError,
+} from "./database-backups/config.ts";
 import type { DatabaseBackupService } from "./database-backups/service.ts";
 import type { StorageHealthService } from "./storage-health.ts";
-import type { StorageView } from "@shared/storage-health.ts";
-import { DatabaseBackupsConfigPatchSchema } from "@shared/database-backups.ts";
+import type { IdleCachePlanUnavailable, StorageView } from "@shared/storage-health.ts";
+import { StorageLimitsConfigPatchSchema } from "@shared/storage-limits.ts";
+import { getStorageLimitsConfig, setStorageLimitsConfig } from "./storage-limits.ts";
+import { planIdleCache } from "./storage-pools.ts";
+import type { StorageUsageMonitor } from "./storage-usage.ts";
+import { DatabaseBackupsSaveRequestSchema } from "@shared/database-backups.ts";
 import type { SdkSupervisor } from "./sdk/supervisor.ts";
 import type { HarnessModelCatalogService } from "./harness/model-catalog-service.ts";
 import { FileCommentError, type FileCommentManager } from "./file-comments.ts";
@@ -441,7 +523,7 @@ import { clearSdkSessionTask } from "./sdk/store.ts";
 import { deliverToDriver, injectPromptForRuntime } from "./sdk/deliver.ts";
 import { renameDriverSession } from "./sdk/rename.ts";
 import { interruptSession, requestSessionStop } from "./sdk/control.ts";
-import { spawnManagedResume } from "./dispatcher.ts";
+import { spawnManagedResume, worktreeSlotPath } from "./dispatcher.ts";
 import { getTaskSourcesConfig, setTaskSourcesConfig, taskSourceById } from "./task-sources/config.ts";
 import { taskSourceKinds } from "./task-sources/index.ts";
 import { pushTask } from "./task-sources/push.ts";
@@ -469,9 +551,12 @@ import {
   type PipelineConsoleResult,
   type PipelineForemanView,
   type PipelineInstallerLaunchResult,
+  type PipelineLaunchRuntime,
   type PipelinesView,
 } from "@shared/pipeline.ts";
 import { schedulePipelineRefresh } from "./pipelines/index.ts";
+import { conductorIntegrationEnabled } from "./pipelines/availability.ts";
+import { CONDUCTOR_UNAVAILABLE_DETAIL } from "@shared/conductor-integration.ts";
 import {
   pipelineEpisodeKey,
   pipelineEpisodeWrite,
@@ -479,11 +564,17 @@ import {
 } from "./foreman/pipeline-triage.ts";
 import { ingestConductorEvents, MAX_INGEST_BYTES } from "./pipelines/ingest.ts";
 import { shellCommand } from "./terminal/shell.ts";
-import { setUiConfig, uiConfigView } from "./ui-config.ts";
+import { getUiConfig, setUiConfig, uiConfigView } from "./ui-config.ts";
 import { environmentCheckViews } from "./environment/index.ts";
 import type { EnvironmentChecksView } from "@shared/environment-checks.ts";
-import { RepoIndexConfigPatchSchema } from "@shared/repo-index.ts";
+import {
+  REPO_INDEX_IDENTITY_HEADER,
+  REPO_INDEX_IDENTITY_UNKNOWN,
+  REPOS_SCANNED_AT_HEADER,
+  RepoIndexUpdateSchema,
+} from "@shared/repo-index.ts";
 import { defaultSetupDeps, setupChecksView } from "./setup/index.ts";
+import { registerHeadlessSetupRoutes } from "./headless-setup.ts";
 import { currentOwnedRuntime } from "./owned-runtime.ts";
 import type { SetupDeps } from "./setup/types.ts";
 import {
@@ -534,10 +625,11 @@ import {
 } from "@shared/organizations.ts";
 import {
   getInspectorConfig,
-  inspectorModel,
-  inspectorRunner,
+  inspectorExecution,
   setInspectorConfig,
 } from "./inspector/config.ts";
+import { grantInspectorReviews, inspectorReviewAllowance } from "./inspector/review-allowance.ts";
+import { LLM_JOB_IDS, LLM_JOB_SPECS } from "@shared/llm-jobs.ts";
 import { getLlmConfig, setLlmConfig } from "./llm/config.ts";
 import { llmStatus } from "./llm/status.ts";
 import { getShippingConfig, setShippingConfig } from "./shipping/config.ts";
@@ -578,6 +670,9 @@ import {
   retryWritebacks,
   getSkillsAcks,
   loadConversationResolvedReviews,
+  loadReviewsByIds,
+  blockReviewVoiceConversion,
+  loadReview,
   loadInspectionsAdoptedSince,
   loadInspectorInspections,
   loadOpenInspectorInspections,
@@ -616,6 +711,7 @@ import {
   formDelivered,
   type PaneDeps,
   submitPaneForm,
+  writeHold,
   validateSessionName,
   validateSessionNameAgainstTasks,
 } from "./actions.ts";
@@ -624,6 +720,9 @@ import { buildReport, renderReportMarkdown } from "./report.ts";
 import {
   invalidateReposCache,
   listRepos,
+  isScanUnavailable,
+  listReposScan,
+  repoIndexIdentity,
   resolveRepoPath,
   resolveRepoRoot,
   resolveTaskExtraRepoRoots,
@@ -647,6 +746,8 @@ import {
 } from "./session-files.ts";
 import { openFile, openTargetViews } from "./open-targets/index.ts";
 import { terminalTargetViews, launchManagedAgentTerminal, launchTerminal } from "./terminal/targets.ts";
+import { systemDefaultEmulator } from "./terminal/system-default.ts";
+import type { EmulatorId } from "@shared/terminal.ts";
 import {
   agentLaunchAction,
   agentLaunchBlockedReason,
@@ -673,6 +774,7 @@ import {
   WORKFLOW_RUN_STATUSES,
   WORKFLOW_TEXT_EVIDENCE_LIMITS,
   legacyCheckCommands,
+  retentionShortens,
 } from "@shared/workflow.ts";
 import type {
   Persona,
@@ -687,6 +789,10 @@ import type { WorkflowCommandMutation } from "./workflows/commands.ts";
 import { CommandArtifactReadError } from "./workflows/command-artifacts.ts";
 import {
   getWorkflowPolicy,
+  getWorkflowRetentionForSweep,
+  legacyWorkflowRetention,
+  workflowHistoryMode,
+  patchWorkflowPolicy,
   setWorkflowPolicy,
 } from "./workflows/config.ts";
 import { decodeWorkflowRunCursor } from "./workflows/store.ts";
@@ -973,6 +1079,7 @@ function safeStackStanding(...args: Parameters<typeof stackStandingFor>): Return
 }
 
 function foremanWriteRefusal(
+  registry: Registry,
   activity: ComposerActivityTracker,
   session: Session,
   by: ReviewActor | "workflow" | "session",
@@ -985,6 +1092,7 @@ function foremanWriteRefusal(
 ): ForemanWriteRefusal | null {
   if (by !== "foreman") return null;
   if (session.foremanInvite === null) return { error: FOREMAN_UNINVITED, status: 403 };
+  if (registry.voiceHold(session.id)) return { error: "voice-message-pending", status: 409 };
   if (activity.blocksForeman(session.id)) return { error: FOREMAN_COMPOSER_BUSY, status: 409 };
   // The daemon's half of the blocker hold, for a worker that predates it and outlives a
   // daemon restart. Free text from Foreman (wrap-up, recovery, follow-up, queue sends) never
@@ -994,6 +1102,9 @@ function foremanWriteRefusal(
   if (!structuredAnswer && hasBlocker(session)) {
     return { error: FOREMAN_SESSION_BLOCKED, status: 409 };
   }
+  // No structured-answer exemption here: a paused session is the operator's to resume, and
+  // Foreman answering its menu would start the very turn the pause is holding back.
+  if (session.pause) return { error: PAUSED_SESSION_REASON, status: 409 };
   return null;
 }
 
@@ -1017,6 +1128,7 @@ function staleBlockerRefusal(current: SessionBlocker | null, expectedId: string 
  */
 export function foremanBlockedNow(registry: Registry, sessionId: string, origin: string | undefined): string | null {
   if (origin !== "foreman") return null;
+  if (registry.voiceHold(sessionId)) return "voice-message-pending";
   const live = registry.getSession(sessionId);
   return live && hasBlocker(live) ? FOREMAN_SESSION_BLOCKED : null;
 }
@@ -1294,6 +1406,7 @@ export interface RouteDeps {
   sdkSessions?: SdkSupervisor;
   /** Private desktop authorization; defaults to the owning utility-process channel. */
   authorizeSessionControl?: AuthorizeSessionControl;
+  authorizeSessionSettings?: AuthorizeSessionSettings;
   /**
    * How a handed-off session's terminal home is opened. Injected so the handoff route is
    * testable on a machine with no tmux - the `HomeDeps` seam, one level up.
@@ -1318,11 +1431,16 @@ export interface RouteDeps {
    */
   paneDeps?: PaneDeps;
   /**
-   * The transient Keep Awake owner. The keep-awake routes answer 503 when it is absent rather
+   * The Keep Awake owner. The keep-awake routes answer 503 when it is absent rather
    * than constructing a second owner here - the manager owns exactly one OS child, and a
    * route-built twin would be a second claimant on host power state.
    */
   keepAwake?: KeepAwakeManager;
+  /**
+   * The one owner of pausing (`src/server/pause/manager.ts`). Absent, the pause routes answer
+   * 503 rather than building a second owner of the same frozen processes.
+   */
+  pauses?: PauseManager;
   /**
    * The archive library owner. Absent means the archive routes answer 503 rather than
    * constructing a manager here. A route-built twin would be a second owner of one filesystem
@@ -1353,12 +1471,21 @@ export interface RouteDeps {
   fileComments?: FileCommentManager;
   /** The walkthrough. Absent for the same reason `fileComments` is; its routes answer 503. */
   fileCommentWalkthrough?: FileCommentWalkthrough;
+  /**
+   * The owner of the `reports` table. Absent means the report routes answer 503 rather than
+   * constructing a second writer of the table and a second emitter of `report_upsert`.
+   */
+  reports?: ReportManager;
   /** The daemon's singleton snapshot/restore owner. Its loopback routes return 503 without it. */
   settingsBackups?: SettingsBackupService;
   /** The daemon's full-database backup owner. Its routes return 503 without it. */
   databaseBackups?: DatabaseBackupService;
   /** The storage aggregate behind Settings > Storage. `GET /api/storage` returns 503 without it. */
   storageHealth?: StorageHealthService;
+  /**
+   * The state directory's measurer. Measure now and the pool-cache plan return 503 without it.
+   */
+  storageUsage?: StorageUsageMonitor;
   /** Read-only setup probe seams. */
   setupDeps?: SetupDeps;
   /** Visible-terminal setup execution seams. Browser input never enters these values. */
@@ -1373,6 +1500,17 @@ export interface RouteDeps {
    * preference is read through the real composition.
    */
   focusTerminals?: TerminalDeps;
+  /**
+   * The emulator macOS hands a shell to, which terminal pickers start on. Injected so a route
+   * test does not read the machine's own LaunchServices preferences.
+   */
+  systemDefaultTerminal?: () => Promise<EmulatorId | null>;
+  /**
+   * The voice model step (contract E). Defaults to the daemon's: the saved and environment
+   * decision-model keys, both providers and the `voice-routing` job. Injected so a route test
+   * routes an ambiguous sentence without reaching a provider or spawning a model.
+   */
+  voiceDecider?: VoiceDecider;
 }
 
 /**
@@ -1399,12 +1537,14 @@ export const ROUTE_DEP_NAMES = [
   "ensembles",
   "sdkSessions",
   "authorizeSessionControl",
+  "authorizeSessionSettings",
   "handoffDeps",
   "launchSessionTerminal",
   "sessionActions",
   "pendingTurns",
   "paneDeps",
   "keepAwake",
+  "pauses",
   "archives",
   "workflowCommands",
   "worktrees",
@@ -1413,12 +1553,16 @@ export const ROUTE_DEP_NAMES = [
   "productIssues",
   "fileComments",
   "fileCommentWalkthrough",
+  "reports",
   "settingsBackups",
   "databaseBackups",
   "storageHealth",
+  "storageUsage",
   "setupDeps",
   "setupInstallDeps",
   "focusTerminals",
+  "systemDefaultTerminal",
+  "voiceDecider",
 ] as const satisfies readonly (keyof RouteDeps)[];
 
 export type RouteDepName = (typeof ROUTE_DEP_NAMES)[number];
@@ -1669,6 +1813,44 @@ export function resolveRouteDeps(deps: RouteDeps): RouteDeps {
  * Named only. See `resolveRouteDeps` for why the 27-argument positional form was removed
  * rather than kept for compatibility.
  */
+/**
+ * The answer for a route that needed a workspace scan and could not get one: the walk timed
+ * out or is refused over one still stuck (a stalled mount), and no earlier scan of these
+ * directories is held to answer from. 503 with the reason, rather than a bare 500 - the
+ * operator's fix is to remove the stalled directory in Settings, which still opens. Any other
+ * error is not this and is rethrown.
+ */
+/**
+ * Tell every window the indexed directories changed, after a save that already succeeded.
+ *
+ * Never throws: the write is persisted, and a failure here must not be reported to the caller
+ * as a failed save. If the new identity cannot be computed, windows are told it is unknown -
+ * which still makes them drop their lists, the point of the event - and the cause is logged.
+ */
+function announceRepoIndexChanged(registry: Registry): void {
+  let identity: string;
+  try {
+    identity = repoIndexIdentity();
+  } catch (error) {
+    console.warn(
+      `[repos] saved the repository index but could not compute its identity; telling windows it is unknown: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    identity = REPO_INDEX_IDENTITY_UNKNOWN;
+  }
+  try {
+    registry.emitRepoIndexChanged(identity);
+  } catch (error) {
+    console.warn(
+      `[repos] saved the repository index but could not announce it to open windows: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+function scanUnavailableAnswer(c: Context, error: unknown): Response {
+  if (!isScanUnavailable(error)) throw error;
+  return c.json({ error: `workspace scan unavailable: ${error.message}` }, 503);
+}
+
 export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // JavaScript would discard these in silence. The count is named because it is what locates
   // the mistake for the caller.
@@ -1694,12 +1876,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     ensembles,
     sdkSessions,
     authorizeSessionControl,
+    authorizeSessionSettings,
     handoffDeps,
     launchSessionTerminal,
     sessionActions,
     pendingTurns,
     paneDeps,
     keepAwake,
+    pauses,
     archives,
     workflowCommands,
     worktrees,
@@ -1708,12 +1892,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     productIssues,
     fileComments,
     fileCommentWalkthrough,
+    reports,
     settingsBackups,
     databaseBackups,
     storageHealth,
+    storageUsage,
     setupDeps,
     setupInstallDeps,
     focusTerminals,
+    systemDefaultTerminal,
+    voiceDecider,
   } = resolveRouteDeps(deps);
   const app = new Hono();
   const composerActivity = new ComposerActivityTracker();
@@ -1748,6 +1936,30 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   registry.subscribe?.((e) => {
     if (e.type === "session_remove") agentResumeClaims.delete(e.id);
   });
+  // A resident's proposed changes to its own standing instructions. Built from the managers
+  // already here: the review it opens is an ordinary review, and the human's answer to it is
+  // applied by the resolve route below, inside the transaction that records the answer.
+  // Guarded because route tests build the app with a null or stub `reviews`, as the
+  // `registry.subscribe?.` call above documents for the registry.
+  const residentInstructions = personas && reviews
+    ? new ResidentInstructionChanges({
+      registry,
+      reviews,
+      persona: (id) => personas.store.getPersona(id),
+      writePersonaGuidance: (id, expectedRevision, guidance, at) =>
+        personas.writeGuidance(id, expectedRevision, guidance, at),
+      publishPersona: (persona) => {
+        personas.announce(persona);
+        workflows?.refreshSummaries();
+      },
+    })
+    : null;
+  // A resident whose proposal call timed out learns what the answer applied in the continuation.
+  if (residentInstructions) {
+    reviews?.addContinuationAddendum?.((review) => residentInstructions.continuationNote(review.id));
+  }
+  // A filed plan form's answer names the managed plan and revision it approved or did not.
+  reviews?.addContinuationAddendum?.(filedPlanIdentityNote);
 
   // The daemon binds to loopback, but that alone doesn't stop a web page the user
   // visits from reaching here via DNS-rebinding (the browser sends the *attacker's*
@@ -1762,8 +1974,33 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.use("/api/*", requireLoopback);
   app.use("/events", requireLoopback);
 
+  // Headless mode (FR-05): every `/dispatch/*` route, gated by the `headless-mode` flag.
+  registerHomeDispatchRoutes(app, deps, requireLoopback);
+  // Headless setup for the desktop app: one readiness read and the setup actions, gated by the same flag.
+  registerHeadlessSetupRoutes(app);
+
   app.use("/api/*", primaryActionTelemetry());
   app.use("/mcp/*", primaryActionTelemetry());
+
+  // The ai-conductor integration is hidden (`shared/conductor-integration.ts`). While it is,
+  // nothing here may reach the engine: no probe, registration, installer, control verb,
+  // console, run-detail read, plugin push, or Engineer host callback. The two reads a live
+  // surface polls answer "nothing is observed" instead of an error - the Dispatch form and the
+  // Runs page ask for the observed repositories, and the Foreman worker asks for halts - so
+  // neither logs a failure every cycle for a feature nobody can see.
+  const conductorHidden: MiddlewareHandler = async (c, next) => {
+    if (conductorIntegrationEnabled()) return next();
+    if (c.req.method === "GET" && c.req.path === "/api/pipelines/repos") {
+      return c.json({ repos: [], launchRuntime: getPipelinesConfig().launchRuntime });
+    }
+    if (c.req.method === "GET" && c.req.path === "/api/pipelines/foreman") {
+      return c.json({ enabled: false, items: [] } satisfies PipelineForemanView);
+    }
+    return c.json({ error: CONDUCTOR_UNAVAILABLE_DETAIL }, 404);
+  };
+  app.use("/api/pipelines/*", conductorHidden);
+  app.use("/ingest/conductor", conductorHidden);
+  app.use("/mcp/pipelines/*", conductorHidden);
 
   app.get("/api/health", (c) =>
     c.json({
@@ -1771,7 +2008,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       service: "mission-control",
       version: SERVICE_VERSION,
       pid: process.pid,
-      capabilities: Object.values(DAEMON_PROTOCOL_CAPABILITIES),
+      capabilities: advertisedDaemonCapabilities({ headlessMode: featureEnabled(HEADLESS_MODE_FLAG_ID) }),
     }),
   );
 
@@ -1977,7 +2214,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.get("/api/worktrees", async (c) => {
     if (!worktreeOperations) return c.json({ error: "worktree operations unavailable" }, 503);
     try {
-      return c.json(await worktreeOperations.inventory());
+      const taskRows = registry.listTasks();
+      const [inventory, disposable] = await Promise.all([
+        worktreeOperations.inventory(), disposableWorktreeCensus(taskRows),
+      ]);
+      return c.json({ ...inventory, retention: await backgroundWorktreeRetentionStatus(taskRows, worktreeSlotPath), disposable });
     } catch (error) {
       const failure = worktreeFailure(error);
       return c.json(failure.body, failure.status);
@@ -2086,10 +2327,75 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   registerSessionControlRoutes(app, registry, authorizeSessionControl, (sessionId) => {
     residents?.sessionControlRevoked(sessionId);
   });
+  // Agent reports: the tool's post, the operator's opened and read, and a
+  // session's history.
+  registerReportRoutes(app, registry, reports, {
+    // The composer's Send for a human, exactly: a reply is an ordinary operator turn.
+    submit: pendingTurns
+      ? (sessionId, text) => {
+        const result = pendingTurns.submit(sessionId, text);
+        if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, { kind: "human", origin: "dashboard", basis: "declared" });
+        return result;
+      }
+      : undefined,
+    followUpTasks: {
+      create: async (report, words, record) => {
+        // The agent and model the report's own task ran on, when that task is still known; the
+        // kind too when it is one a follow-up can be filed as. Everything else is the Dispatch
+        // form's default, so a follow-up is reviewed like any other dispatched work.
+        const original = report.taskId ? registry.getTask(report.taskId) ?? getDurableTaskRow(report.taskId) : undefined;
+        const input = DispatchSchema.safeParse({
+          repoRoot: report.repository,
+          intent: followUpIntent(report, words),
+          title: followUpTitle(report),
+          kind: followUpKind(original?.kind),
+          ...(original ? { agent: original.agent } : {}),
+          ...(original?.model ? { model: original.model } : {}),
+          // Filed to the backlog and dispatched as a second, recorded step, so a dispatch that
+          // fails leaves one task to retry rather than none or two.
+          backlog: true,
+        });
+        if (!input.success) return { ok: false, status: 400, error: input.error.issues[0]?.message ?? "invalid follow-up" };
+        const created = await createTaskFromDispatch(input.data, undefined, (task) => record(task.id));
+        if (!created.ok) return { ok: false, status: created.status, error: String(created.body.error ?? "could not create the follow-up task") };
+        return { ok: true, taskId: created.task.id };
+      },
+      exists: (taskId) => {
+        const task = tasks.get(taskId);
+        return task !== undefined && task.status !== "cancelled";
+      },
+      dispatch: async (taskId) => {
+        // A retry after a launch that failed with no session, as the launch-failure Retry does: a
+        // failure that kept its worktree is re-filed first, which reclaims that tree.
+        const task = tasks.get(taskId);
+        if (task && launchFailureOutcome(task) === "not-started" && task.worktreePath) {
+          const filed = await tasks.reschedule(taskId);
+          if (!filed.ok) return { ok: false, error: filed.error ?? "the follow-up task could not be filed again" };
+        }
+        const result = await tasks.dispatch(taskId, {});
+        return result.ok ? { ok: true } : { ok: false, error: result.error ?? "the follow-up task could not be dispatched" };
+      },
+    },
+    // Publish as scout: the archive's one operator-initiated capture.
+    publisher: archives
+      ? { publish: (input) => archives.publishReportPage(input), exists: (key) => archives.archivePresent(key) }
+      : undefined,
+  });
 
-  app.get("/api/sessions", (c) => c.json(registry.snapshot().sessions));
+  app.get("/api/sessions", (c) => c.json(registry.sessionList()));
 
-  // --- Keep Awake: the transient idle-sleep inhibitor ---
+  // --- Pausing sessions: one session, Pause all, and the priority session ---
+  registerPauseRoutes(app, pauses);
+
+  // --- Hibernating a task's Agent SDK session, and resuming its conversation ---
+  const hibernation = new HibernationManager(registry, sdkSessions ?? null, {
+    workflows,
+    pause: pauses,
+    ensembleMember: (taskId) => Boolean(ensembles?.store.memberForTask(taskId)),
+  });
+  registerHibernationRoutes(app, hibernation);
+
+  // --- Keep Awake: the idle-sleep inhibitor ---
   //
   // Reads and writes go to the injected manager; convergence goes over SSE. The route
   // answers the CALLER with the settled transition, and the Registry event answers every
@@ -2121,7 +2427,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // Waits for the manager's CONFIRMED transition - the response describes observed
     // state, never the request. A failed OS transition reports 502 with the observed
     // error status so the caller can render it without waiting for SSE.
-    const status = await keepAwake.setEnabled(parsed.data.enabled);
+    let status: KeepAwakeStatus;
+    try {
+      status = await keepAwake.setEnabled(parsed.data.enabled);
+    } catch (err) {
+      if (!(err instanceof KeepAwakeSaveError)) throw err;
+      // The daemon's own storage refused the choice, which makes this a 500 and not a 502: the
+      // OS did nothing wrong. The manager has already undone the request, so `err.status` is
+      // the state a restart will agree with - the caller draws it beside the error.
+      return c.json({ error: err.message, code: "keep_awake_not_saved", status: err.status }, 500);
+    }
     const settled = parsed.data.enabled ? status.state === "on" : status.state === "off";
     if (!settled) {
       return c.json(
@@ -2328,6 +2643,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Persona manager unavailable" }, 503);
     const parsed = await parseBody(c, CreatePersonaSchema);
     if (!parsed.ok) return parsed.res;
+    if (parsed.data.repositoryAccess === "read" && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access preview is off" }, 403);
     const result = manager.create(parsed.data);
     if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona, 201) : personaFailure(c, result);
@@ -2380,6 +2696,19 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     } catch (cause) {
       return personaSourceFailure(c, cause);
     }
+    if (result.ok) workflows?.refreshSummaries();
+    return result.ok ? c.json(result.persona) : personaFailure(c, result);
+  });
+  app.patch("/api/personas/:id/repository-access", bodyLimit({
+    maxSize: PERSONA_BODY_MAX_BYTES,
+    onError: (c) => c.json({ error: "Persona request is too large" }, 413),
+  }), async (c) => {
+    const manager = personaManager();
+    if (!manager) return c.json({ error: "Persona manager unavailable" }, 503);
+    const parsed = await parseBody(c, UpdatePersonaRepositoryAccessSchema);
+    if (!parsed.ok) return parsed.res;
+    if (!featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access preview is off" }, 403);
+    const result = manager.setRepositoryAccess(c.req.param("id"), parsed.data);
     if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona) : personaFailure(c, result);
   });
@@ -2486,6 +2815,19 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.action) : sessionActionFailure(c, result);
   });
+  // Reset an editable built-in (the Grill action) to its shipped instruction.
+  app.post("/api/session-actions/:id/reset", bodyLimit({
+    maxSize: REVISION_ONLY_BODY_MAX_BYTES,
+    onError: (c) => c.json({ error: "session action request is too large" }, 413),
+  }), async (c) => {
+    const manager = sessionActionManager();
+    if (!manager) return c.json({ error: "session action manager unavailable" }, 503);
+    const parsed = await parseBody(c, ArchiveSessionActionSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = manager.reset(c.req.param("id"), parsed.data.expectedRevision);
+    if (result.ok) workflows?.refreshSummaries();
+    return result.ok ? c.json(result.action) : sessionActionFailure(c, result);
+  });
   app.delete("/api/session-actions/:id", bodyLimit({
     maxSize: REVISION_ONLY_BODY_MAX_BYTES,
     onError: (c) => c.json({ error: "session action request is too large" }, 413),
@@ -2565,9 +2907,62 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    */
   const legacyWorkflowConfig = (): WorkflowConfig => ({
     ...getWorkflowPolicy(),
+    retentionMode: workflowHistoryMode(),
+    ...(getWorkflowRetentionForSweep() === null && { retentionNeedsRepair: true }),
     checkCommands: legacyCheckCommands(workflowCommandManager()?.list() ?? []),
   });
+  const workflowDefaultError = (defaults: WorkflowConfig["kindWorkflowDefaults"]): string | null => {
+    for (const kind of HARNESS_LAUNCHED_TASK_KINDS) {
+      const workflowId = defaults[kind];
+      if (!workflowId) continue;
+      const detail = workflowManager()?.get(workflowId) ?? null;
+      if (!detail || detail.workflow.archivedAt !== null || detail.workflow.currentVersionId === null) {
+        return `The ${TASK_KIND_INFO[kind].label} dispatch default must be an active published workflow`;
+      }
+    }
+    return null;
+  };
+  const retentionNeedsConfirmation = (
+    patch: WorkflowSettingsPatch["retention"],
+    confirmation?: WorkflowSettingsPatch["retentionConfirmation"],
+  ): boolean => {
+    if (!patch) return false;
+    const current = getWorkflowPolicy().retention;
+    const mode = workflowHistoryMode();
+    if (!retentionShortens(patch, current, mode)) return false;
+    // Older clients have only seen the legacy warning about blocked runs.
+    if (!confirmation || (confirmation.mode ?? "legacy") !== mode) return true;
+    const proposed = { ...current, ...patch };
+    return !isDeepStrictEqual(confirmation.current, current) || !isDeepStrictEqual(confirmation.proposed, proposed);
+  };
+  const retentionConfirmationError =
+    "Workflow retention would shorten. Review the current limits and confirm this change in Workflow settings.";
+
+  const applyWorkflowPreferences = (
+    patch: Parameters<SettingsOwners["workflows"]>[0],
+    confirmation?: WorkflowSettingsPatch["retentionConfirmation"],
+  ) => {
+    if (retentionNeedsConfirmation(patch.retention, confirmation)) throw new InvalidSettingValue(retentionConfirmationError);
+    const error = patch.kindWorkflowDefaults && workflowDefaultError(patch.kindWorkflowDefaults);
+    if (error) throw new InvalidSettingValue(error);
+    return patchWorkflowPolicy(patch);
+  };
   app.get("/api/workflows/config", (c) => c.json(legacyWorkflowConfig()));
+  app.patch("/api/workflows/config", async c => {
+    const parsed = await parseBody(c, WorkflowSettingsPatchSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    const { retentionConfirmation, retentionRepairFrom, ...patch } = parsed.data;
+    if (retentionRepairFrom && (getWorkflowRetentionForSweep() !== null || retentionRepairFrom.mode !== workflowHistoryMode()
+      || !isDeepStrictEqual(retentionRepairFrom.limits, getWorkflowPolicy().retention))) {
+      return c.json({ error: "Retention settings changed. Reload Workflow settings before repairing them." }, 409);
+    }
+    try { applyWorkflowPreferences(patch, retentionConfirmation); }
+    catch (error) {
+      if (error instanceof InvalidSettingValue) return c.json({ error: error.message }, 409);
+      throw error;
+    }
+    return c.json(legacyWorkflowConfig());
+  });
   app.get("/api/workflows/status", (c) => {
     const manager = workflowManager();
     return manager
@@ -2589,22 +2984,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(manager.testEvidenceAudit(limit) satisfies TestEvidenceAuditAggregate);
   });
   app.put("/api/workflows/config", async (c) => {
-    const parsed = await parseBody(c, WorkflowConfigSchema);
+    const parsed = await parseBody(c, WorkflowConfigWriteSchema);
     if (!parsed.ok) return parsed.res;
-    for (const kind of HARNESS_LAUNCHED_TASK_KINDS) {
-      const workflowId = parsed.data.kindWorkflowDefaults[kind];
-      if (!workflowId) continue;
-      const detail = workflowManager()?.get(workflowId) ?? null;
-      if (
-        !detail
-        || detail.workflow.archivedAt !== null
-        || detail.workflow.currentVersionId === null
-      ) {
-        return c.json({
-          error: `The ${TASK_KIND_INFO[kind].label} dispatch default must be an active published workflow`,
-        }, 409);
-      }
+    let retention;
+    try { retention = legacyWorkflowRetention(parsed.data.retention); }
+    catch (error) {
+      if (error instanceof InvalidSettingValue) return c.json({ error: error.message }, 409);
+      throw error;
     }
+    if (retentionNeedsConfirmation(retention)) return c.json({ error: retentionConfirmationError }, 409);
+    const error = workflowDefaultError(parsed.data.kindWorkflowDefaults);
+    if (error) return c.json({ error }, 409);
     // ONE transaction over both halves, because the old route's contract is that its body is
     // one object. `checkCommands` belongs to the Command catalog now and everything else to
     // the config blob, and committing the catalog while the policy write failed would answer
@@ -2617,10 +3007,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (parsed.data.checkCommands.length > 0) {
         return c.json({ error: "Command catalog unavailable" }, 503);
       }
-      setWorkflowPolicy(parsed.data);
+      setWorkflowPolicy({ ...parsed.data, retention });
       return c.json(legacyWorkflowConfig());
     }
-    commands.saveLegacyConfig(parsed.data.checkCommands, () => setWorkflowPolicy(parsed.data));
+    commands.saveLegacyConfig(parsed.data.checkCommands, () => setWorkflowPolicy({ ...parsed.data, retention }));
     return c.json(legacyWorkflowConfig());
   });
 
@@ -2636,7 +3026,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   ) => {
     const code = `workflow_command_${result.reason}`;
     if (result.reason === "invalid_recipe") return c.json({ error: c.req.param("slot") === "coderabbit"
-      ? "CodeRabbit requires typed repository-root tuning and no arbitrary argv"
+      ? "CodeRabbit requires repository-root tuning and a supported coderabbit review command"
+      : c.req.param("slot") === "inspector" ? "Local Inspector accepts a severity, timeout and run allowance without an argv recipe"
       : `${c.req.param("slot")} requires nonempty argv overrides without review tuning`, code, current: result.current }, 400);
     if (result.reason === "not_found") {
       return c.json({ error: "no such command slot", code }, 404);
@@ -2649,6 +3040,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(manager.list());
   });
   app.get("/api/workflow-commands/:slot", (c) => {
+    if (c.req.param("slot") === "inspector" && !featureEnabled(LOCAL_INSPECTOR_FLAG_ID)) {
+      return c.json({ error: "Local Inspector preview is off" }, 404);
+    }
     const manager = workflowCommandManager();
     if (!manager) return c.json({ error: "Command catalog unavailable" }, 503);
     const view = manager.get(c.req.param("slot"));
@@ -2658,6 +3052,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     maxSize: WORKFLOW_COMMAND_BODY_MAX_BYTES,
     onError: (c) => c.json({ error: "Command request is too large" }, 413),
   }), async (c) => {
+    if (c.req.param("slot") === "inspector" && !featureEnabled(LOCAL_INSPECTOR_FLAG_ID)) {
+      return c.json({ error: "Local Inspector preview is off" }, 404);
+    }
     const manager = workflowCommandManager();
     if (!manager) return c.json({ error: "Command catalog unavailable" }, 503);
     const parsed = await parseBody(c, UpdateWorkflowCommandSchema);
@@ -2792,7 +3189,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, PublishWorkflowSchema);
     if (!parsed.ok) return parsed.res;
-    const result = manager.publish(c.req.param("id"), parsed.data.expectedDraftRevision);
+    const result = manager.publish(c.req.param("id"), parsed.data.expectedDraftRevision, undefined, parsed.data.requestId);
     if (!result.ok && result.reason === "validation") {
       return c.json({ error: "workflow validation failed", code: "workflow_validation", diagnostics: result.diagnostics ?? [] }, 422);
     }
@@ -2912,10 +3309,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return workflowImageFailure(c, error, "Remove criterion links before removing evidence");
     }
   });
-  app.get("/api/sessions/:id/workflow-evidence", (c) => {
+  app.get("/api/sessions/:id/workflow-evidence", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const staged = manager.stagedEvidenceForSession(c.req.param("id"));
+    const view = c.req.query("view") === "registered" ? "registered" : "staged";
+    const id = c.req.param("id");
+    const staged = view === "registered" && c.req.query("continuation") === "check"
+      ? await manager.completionEvidence(id)
+      : manager.stagedEvidenceForSession(id, view);
     return staged ? c.json(staged) : c.json({ error: "no such live workflow session" }, 404);
   });
   app.post(
@@ -3041,6 +3442,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       workflowId,
       session,
     }));
+  });
+  app.get("/api/workflow-runs/:id/repository-queries", (c) => {
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const rawAfter = c.req.query("after");
+    const after = rawAfter === undefined ? 0 : Number(rawAfter);
+    const rawLimit = c.req.query("limit");
+    const limit = rawLimit === undefined ? 20 : Number(rawLimit);
+    if (!Number.isSafeInteger(after) || after < 0) {
+      return c.json({ error: "after must be a non-negative event id" }, 400);
+    }
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20) {
+      return c.json({ error: "limit must be an integer from 1 through 20" }, 400);
+    }
+    const page = manager.store.repositoryQueries(c.req.param("id"), after, limit);
+    return page ? c.json(page) : c.json({ error: "no such workflow run" }, 404);
   });
   app.get("/api/workflow-runs/:id/events", (c) => {
     const manager = workflowManager();
@@ -3294,9 +3711,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/workflow-runs/:id/recheck-inspector", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
-    const parsed = await parseBody(c, WorkflowRunActionSchema);
+    const parsed = await parseBody(c, RecheckWorkflowInspectorSchema);
     if (!parsed.ok) return parsed.res;
-    const result = manager.recheckInspector(c.req.param("id"), parsed.data.requestId);
+    const result = parsed.data.recoverStaleGrant
+      ? await manager.recoverStaleInspectorGrant(c.req.param("id"), parsed.data.requestId, parsed.data.recoverStaleGrant)
+      : manager.recheckInspector(c.req.param("id"), parsed.data.requestId);
     return result.ok
       ? c.json({ run: manager.presentRun(result.value), idempotent: result.idempotent ?? false })
       : workflowRuntimeFailure(c, result);
@@ -3993,10 +4412,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!library) return c.json({ error: "archive library unavailable" }, 503);
     const parsed = await parseBody(c, DeleteArchiveSchema);
     if (!parsed.ok) return parsed.res;
+    // A report published under this archive no longer has one once its bundle is gone: its card
+    // offers Publish as scout again rather than an Open archive that leads nowhere. Checked after
+    // every attempt, including one that failed after the bundle was already moved to the trash
+    // (a cleanup failure), and conditional and queued with that report's Publish: a bundle still
+    // present, or one a publish recreated meanwhile, keeps its key. A failure of this check is
+    // healed at the next startup and never replaces the delete's own answer.
+    const reconcileReport = () => reports?.reconcilePublishedArchives((key) => library.archivePresent(key), [c.req.param("archiveKey")])
+      .catch((error: unknown) => console.warn("[mission-control] could not update reports for a deleted archive:", error));
     try {
       const result = await library.delete(c.req.param("archiveKey"), parsed.data.confirmArchiveKey);
+      await reconcileReport();
       return c.json(result);
     } catch (error) {
+      await reconcileReport();
       const failure = archiveErrorStatus(error);
       return c.json({ ok: false, error: failure.message }, failure.status);
     }
@@ -4006,8 +4435,25 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // it is a question about the daemon's machine, not about the one the dashboard is being
   // viewed from, and unavailable backends are RETURNED with their sentence rather than
   // filtered out - an empty menu cannot distinguish "none installed" from "did not look".
-  app.get("/api/terminal-targets", (c) =>
-    c.json({ targets: terminalTargetViews(configuredTerminalTargetDeps) }));
+  const readSystemDefaultTerminal = systemDefaultTerminal ?? (() => systemDefaultEmulator({
+    platform: process.platform,
+    home: process.env.HOME || homedir(),
+    run: (bin, args, opts) => runCommand(bin, args, opts),
+    emulators: configuredTerminalTargetDeps.emulators,
+  }));
+  app.get("/api/terminal-targets", async (c) => {
+    // try/await, not `.catch`: a reader that throws before returning a promise must still
+    // leave the catalog answering, just without a default marked.
+    let systemDefault: EmulatorId | null = null;
+    try {
+      systemDefault = await readSystemDefaultTerminal();
+    } catch {
+      systemDefault = null;
+    }
+    const targets = terminalTargetViews(configuredTerminalTargetDeps).map((view) =>
+      view.id === systemDefault ? { ...view, systemDefault: true } : view);
+    return c.json({ targets });
+  });
   // Non-spawning recheck. Resource ownership is independent of task/workflow continuity.
   app.get("/api/sessions/:id/launch", (c) => {
     const session = registry.getSession(c.req.param("id"));
@@ -4031,6 +4477,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const { backend, payload } = parsed.data;
 
     if (payload === "agent") {
+      if (session.managedEpisode?.disposition) return c.json({ok:false,error:"The episode is ending"},409);
       const reserved = transferForNote(noteKeyFor(session));
       if (reserved) return c.json({ ok: false, error: "This conversation is already being handed over. Check its transfer in Sitrep", transfer: transferSummary(reserved) }, 409);
       if (transferRetiredSource(session.id)) return c.json({ ok: false, error: "This source has already continued in terminal. Focus its successor or check the transfer in Sitrep" }, 409);
@@ -4210,17 +4657,43 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     };
     return result.ok ? c.json(body) : c.json(body, result.status as 404 | 409 | 502 | 504);
   });
-  app.get("/api/reviews", (c) => c.json(registry.snapshot().reviews));
-  app.get("/api/tasks", (c) => c.json(tasks.list()));
+  app.get("/api/reviews", (c) => c.json(registry.reviewList()));
+  // One review by id, settled or not: the earlier version of a revised plan form, which leaves
+  // the live snapshot at the next restart. The registry copy first, for what it derives.
+  app.get("/api/reviews/:id", (c) => {
+    const id = c.req.param("id");
+    const review = registry.getReview(id) ?? loadReview(id);
+    return review ? c.json(review) : c.json({ error: "no such review" }, 404);
+  });
+  // Every task read applies the one shaping reader rule: a record left by an earlier launch
+  // describes another session and is not returned.
+  app.get("/api/tasks", (c) => c.json(tasks.list().map(taskShapingForReads)));
   app.get("/api/tasks/:id/plan-dependencies", (c) => {
     const task = tasks.get(c.req.param("id"));
     return task ? c.json(taskPlanDependencyRequirements(task)) : c.json({ error: "no such task" }, 404);
   });
-  // Git repos under the workspace roots - the pickable bases for a new dispatch.
-  app.get("/api/repos", async (c) => c.json(await listRepos()));
+  // Git repos under the workspace roots - the pickable bases for a new dispatch. Answers
+  // from the last scan and rescans behind it; `?rescan=1` waits for a scan started after the
+  // request instead. The header orders scans, so a browser holding two answers keeps the
+  // newer one rather than whichever arrived last.
+  app.get("/api/repos", async (c) => {
+    try {
+      const { repos, scannedAt, identity } = await listReposScan({ rescan: c.req.query("rescan") === "1" });
+      c.header(REPOS_SCANNED_AT_HEADER, String(scannedAt));
+      c.header(REPO_INDEX_IDENTITY_HEADER, identity);
+      return c.json(repos);
+    } catch (error) {
+      return scanUnavailableAnswer(c, error);
+    }
+  });
 
   // The machine-local source of those workspace roots. The environment remains the
   // launch-time authority; when present, the view says so and the saved list is read-only.
+  const applyRepoIndexSettings: typeof setRepoIndexConfig = patch => {
+    const result = setRepoIndexConfig(patch);
+    announceRepoIndexChanged(registry);
+    return result;
+  };
   app.get("/api/repo-index", async (c) => c.json(await repoIndexView()));
   app.put("/api/repo-index", async (c) => {
     const override = repositoryIndexEnvironmentOverride();
@@ -4229,17 +4702,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         error: `Repository index directories are read-only while ${override.variable} is set.`,
       }, 409);
     }
-    const parsed = await parseBody(c, RepoIndexConfigPatchSchema);
+    const parsed = await parseBody(c, RepoIndexUpdateSchema);
     if (!parsed.ok) return parsed.res;
+    const { revision, ...patch } = parsed.data;
+    if (revision !== appConfigRevision(APP_CONFIG_ENTRIES.repoIndex)) {
+      return c.json({ error: "Repository index changed. Review the current directories and try again." }, 409);
+    }
     try {
-      setRepoIndexConfig(parsed.data);
-      return c.json(await repoIndexView());
+      applyRepoIndexSettings(patch);
     } catch (error) {
       if (error instanceof RepoIndexConfigError) {
         return c.json({ error: error.message }, 400);
       }
       throw error;
     }
+    // The save is persisted from here on, so nothing below may answer as if it failed - a
+    // client told "rejected" would keep showing the directories it just replaced.
+    return c.json(await repoIndexView());
   });
   app.post("/api/repo-index/rescan", async (c) => {
     invalidateReposCache();
@@ -4259,13 +4738,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!resolved) return c.json({ error: `not a git repository: ${parsed.data.path}` }, 400);
     return c.json(resolved);
   });
-  // Roundup report (/bearings): a projection of the live snapshot, as JSON or a
-  // copy-pasteable markdown digest. Localhost reads, like /api/sessions.
-  // Read by a person, so built from the snapshot as the dashboard sees it: agent-written
-  // lines with task ids shown as titles (`task-titles.ts`).
-  const reportSnapshot = () => taskTitlePresenter(registry).snapshot(registry.snapshot());
-  app.get("/api/report", (c) => c.json(buildReport(reportSnapshot())));
-  app.get("/api/report.md", (c) => c.text(renderReportMarkdown(buildReport(reportSnapshot()))));
+  // Roundup report (/bearings). The registry readers supply just the data the report folds.
+  // Resolve task references in activity and reasons as each report item is built.
+  const roundup = () => {
+    const presenter = taskTitlePresenter(registry);
+    return buildReport({
+      sessions: registry.sessionList(),
+      tasks: registry.listTasks(),
+      pipelineRuns: registry.listPipelineRuns(),
+      pipelineCommissions: registry.listPipelineCommissions(),
+    }, Date.now(), (text) => presenter.text(text));
+  };
+  app.get("/api/report/counts", (c) => c.json(registry.reportCountsNow()));
+  app.get("/api/report", (c) => c.json(roundup()));
+  app.get("/api/report.md", (c) => c.text(renderReportMarkdown(roundup())));
 
   const backupUnavailable = (c: Context) => c.json({
     error: "service_unavailable" as const,
@@ -4449,7 +4935,29 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // reason, and it chains: each page reports the `start` the next call passes back. The
   // panel is the only caller, but it belongs on this route rather than the SSE stream
   // because it is a request for history, not a subscription to new turns.
-  app.get("/api/sessions/:id/transcript", (c) => {
+  /**
+   * The tool call that launched one of this session's background sub-agents, as its
+   * transcript file records it: `{ toolUseId }`, null when it records none.
+   *
+   * Asked by "Jump to launch" for an agent whose source did not name its launching call. The
+   * answer comes from the file because only the file always holds both halves of a launch -
+   * the call and the result naming its agent are written apart, so the dashboard can receive
+   * them in separate appends or on separate pages. The browser then finds the call by its id
+   * among the turns it holds, paging older ones in, exactly as for an agent the source named.
+   */
+  app.get("/api/sessions/:id/subagents/:agentId/launch", async (c) => {
+    const session = registry.getSession(c.req.param("id"));
+    if (!session) return c.json({ error: "no such session" }, 404);
+    const agentId = c.req.param("agentId");
+    if (!agentId || agentId.length > 256) return c.json({ error: "agentId must be a sub-agent id" }, 400);
+    const spec = transcriptFor(session);
+    // A harness whose transcript ties no call to its agents answers "none", as does a file
+    // that has not appeared yet: both read as a launch this transcript does not record.
+    const path = spec?.subagentLaunch ? spec.locate(session) : null;
+    return c.json({ toolUseId: path && spec?.subagentLaunch ? await spec.subagentLaunch(path, agentId) : null });
+  });
+
+  app.get("/api/sessions/:id/transcript", async (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
     // `unavailable` covers every reason there are no turns to serve - a harness declares
@@ -4469,21 +4977,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
       const turns = Number(c.req.query("turns"));
       const want = Number.isFinite(turns) && turns > 0 ? Math.min(turns, 200) : undefined;
+      const version = featureEnabled("voice") ? t.read.snapshot?.(t.path)?.version : undefined;
       const page = t.read.before(t.path, before, want);
       // The panel's own history pages, so they carry the same launch presentation the stream
       // put on `init` - decorated here rather than in the reader, because paging back far
       // enough to reach the launch turn must not make it reappear in full.
-      return c.json({
-        ...page,
-        // The same task-title projection the live stream applies (`task-titles.ts`).
-        messages: taskTitlePresenter(registry).transcript(attributeTranscript(
-          session.id,
-          page.messages,
-          resolveLaunchMarker(registry, session.id),
-          (messageId) => bindLaunchTurnMessage(registry, session.id, messageId),
-          { key: noteKeyFor(session), transcript: t },
-        )),
-      });
+      const projected = await attributeTranscriptPage(
+        session.id, page.messages, resolveLaunchMarker(registry, session.id),
+        (messageId) => bindLaunchTurnMessage(registry, session.id, messageId),
+        { key: noteKeyFor(session), transcript: t },
+        { end: page.end, version, reread: () => t.read.before(t.path, page.end, want).messages },
+      );
+      return c.json({ ...page, ...projected, messages: taskTitlePresenter(registry).transcript(projected.messages) });
     }
     const since = Number(c.req.query("since"));
     if (Number.isFinite(since) && since >= 0) return c.json(t.read.since(t.path, since));
@@ -4743,7 +5248,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       text: snapshot.text,
       mechanism: snapshot.mechanism,
       sources: snapshot.sources,
-    } satisfies StandingInstructionsDelivery);
+      // Present only for a launch that included or skipped a repository task skill, so a
+      // session without one answers exactly as it did before.
+      ...(snapshot.repoTaskSkills ? { repoTaskSkills: snapshot.repoTaskSkills } : {}),
+    } satisfies StandingInstructionsResponse);
   });
 
   // Diff of a session's worktree/branch vs its source branch (localhost read).
@@ -4789,6 +5297,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // --- hook ingest (token-guarded) ---
   app.post("/hooks/:event", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    // oxlint-disable-next-line repository/parse-request-body -- Hook ingest preserves its JSON error and adds the event from the path before validation.
     const body = await c.req.json().catch(() => null);
     if (!body) return c.json({ error: "invalid json" }, 400);
     const parsed = HookIngestSchema.safeParse({ ...(body as object), event: c.req.param("event") });
@@ -4947,9 +5456,34 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, CreateReviewSchema);
     if (!parsed.ok) return parsed.res;
-    const { env, sessionId, cwd, kind, title, body, decisions } = parsed.data;
+    const { env, sessionId, cwd, kind, title, body, decisions, snoozable, revises } = parsed.data;
     const session = registry.findSessionByEnv(env, sessionId, cwd);
     if (!session) return c.json({ error: "no matching session" }, 404);
+    // How this ask waits, decided once here and said in the response. `call` is the long poll;
+    // `message` returns the receipt for the MCP child to hand the agent at once.
+    const wait = decideWaitMode({
+      kind,
+      snoozable: snoozable === true,
+      asyncCapable: parsed.data.asyncCapable === true,
+      messageable: canMessage(session),
+    });
+    // `revises` rides with the wait: every branch below that files a form passes it, and the
+    // review manager validates it and withdraws an open target with the insert.
+    const waitOptions = {
+      ...(wait === "message" ? { waitMode: "message" as const } : {}),
+      callerPolls: parsed.data.asyncCapable !== true,
+      convertible: parsed.data.convertible === true,
+      ...(revises !== undefined ? { revises } : {}),
+    };
+    // An exact duplicate re-attaches to the open row, whichever way that row waits, so the
+    // answer names the row's own mode rather than the one this ask would have had.
+    const created = (review: ReviewItem) => {
+      if (review.waitMode !== "message") {
+        if (parsed.data.convertible !== true) blockReviewVoiceConversion(review.id);
+        return c.json({ id: review.id, sessionId: session.id, wait: "call" });
+      }
+      return c.json({ id: review.id, sessionId: session.id, wait: "message", receipt: filedReviewReceipt(review) });
+    };
     try {
       const target = parsed.data.managedPlan;
       if (target) {
@@ -4969,31 +5503,56 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         if (hasStandingBundleApproval(authority.taskId)) {
           // A retried identical ask reuses its approval rather than logging a second one.
           let approvedId = reusableStandingApproval(authority, input, manager);
+          const remaining = allDecisions.filter((d) => d.id !== PLAN_APPROVAL_DECISION);
+          // With nothing else to ask, the recorded approval is the revision. A reused approval
+          // answers a revision request only when it is that same revision (a retry); any other is
+          // set aside, so `revises` is checked and applied below.
+          if (approvedId && revises !== undefined && remaining.length === 0
+            && loadReview(approvedId)?.revision?.previousId !== revises) approvedId = null;
           if (!approvedId) {
+            // Refused before the binding, so an invalid `revises` leaves no approval behind. With
+            // nothing else to ask, the recorded approval is the revision and carries the link.
+            if (revises !== undefined) reviews.assertRevisable(session.id, kind, revises);
             approvedId = randomUUID();
             bindPlanReview(authority, input, approvedId, manager);
-            reviews.record({
-              id: approvedId, sessionId: session.id, kind, title, body: fullBody,
-              ...standingBundleAnswer(), resolvedBy: "standing-approval", at: Date.now(),
-            });
+            // The binding and the record cannot share a transaction, so a failed record takes its
+            // binding back rather than leaving one that names no review.
+            try {
+              reviews.record({
+                id: approvedId, sessionId: session.id, kind, title, body: fullBody,
+                ...standingBundleAnswer(), resolvedBy: "standing-approval", at: Date.now(),
+                ...(revises !== undefined && remaining.length === 0 ? { revises } : {}),
+              });
+            } catch (error) {
+              unbindPlanReview(approvedId);
+              throw error;
+            }
           }
-          const remaining = allDecisions.filter((d) => d.id !== PLAN_APPROVAL_DECISION);
-          if (remaining.length === 0) return c.json({ id: approvedId, sessionId: session.id });
+          // Born settled: said as `call` even to a capable child, whose one poll returns the
+          // recorded approval as the tool result. Nothing is filed, so nothing is waited on.
+          if (remaining.length === 0) return c.json({ id: approvedId, sessionId: session.id, wait: "call" });
           const followUp = reviews.create(session.id, kind, title,
             `${fullBody}\n\nThis final bundle was approved automatically by your standing approval for this task. Only the remaining decisions need your answer.`,
-            remaining);
+            remaining, waitOptions);
           recordStandingFollowUp(followUp.id, approvedId);
-          return c.json({ id: followUp.id, sessionId: session.id });
+          return created(followUp);
         }
-        const review = reviews.create(session.id, kind, title, fullBody, allDecisions);
+        const review = reviews.create(session.id, kind, title, fullBody, allDecisions, waitOptions);
         bindPlanReview(authority, input, review.id, manager);
         // Offer "approve all future bundles" only where the resolve route can keep it.
         if (authority.taskId && !review.standingApprovalEligible) registry.upsertReview({ ...review, standingApprovalEligible: true });
-        return c.json({ id: review.id, sessionId: session.id });
+        return created(review);
       }
-      const review = reviews.create(session.id, kind, title, body, decisions ?? null);
-      return c.json({ id: review.id, sessionId: session.id });
-    } catch (error) { return planFailure(c, error); }
+      const review = reviews.create(session.id, kind, title, body, decisions ?? null, {
+        snoozable,
+        ...waitOptions,
+        meanwhile: parsed.data.meanwhile || null,
+      });
+      return created(review);
+    } catch (error) {
+      if (error instanceof OpenQuestionLimitError || error instanceof RevisionRefusal || error instanceof ReviewResolutionError) return c.json({ error: error.message }, 409);
+      return planFailure(c, error);
+    }
   }
   app.post("/mcp/reviews", (c) => createMcpReview(c, false));
   app.post("/mcp/v2/reviews", (c) => createMcpReview(c, true));
@@ -5074,6 +5633,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const blocked = manager.workflowSelectionBlock(workflowId);
       if (blocked) return c.json(workflowLaunchRefusal(blocked), 409);
     }
+    // Resolved on every call, not only for plan inputs: a plan task's session shares its work
+    // unit with the tasks it creates (decision D1). A caller that resolves to no session is not
+    // an error unless it asked to inherit.
+    const caller = registry.findSessionByEnv(env, sessionId, cwd);
+    const callerTask = caller ? registry.taskForSession(caller.id, caller.cwd) ?? null : null;
+    const workUnit = mcpCreateWorkUnitSource(data.workUnit, callerTask);
+    if (!workUnit.ok) return c.json({ error: workUnit.error }, 409);
 
     try {
       const task = tasks.create({
@@ -5087,13 +5653,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         agent: prepared.agent,
         model: data.model ?? undefined,
         effort: data.effort ?? undefined,
+        callSign: data.callSign ?? undefined,
         workflowId,
         enabled: data.enabled,
         priority: data.priority,
         labels: data.labels,
         backlog: true,
         dependencies, planInputs,
-      }, undefined, undefined, creationPolicy);
+      }, undefined, undefined, creationPolicy, workUnit.source);
       return c.json(task);
     } catch (error) {
       if (error instanceof TaskDependencyError || error instanceof PlanStoreError) return c.json({ error: error.message }, 409);
@@ -5193,6 +5760,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return updateTask(c, id, validated.data, true);
   });
 
+  app.post("/mcp/tasks/cancel", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, McpCancelTaskSchema);
+    if (!parsed.ok) return parsed.res;
+    const r = await tasks.cancel(parsed.data.taskId);
+    return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
+  });
+
   app.post("/mcp/tasks/delete", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, McpDeleteTaskSchema);
@@ -5204,7 +5779,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Same task authority as creation/update. The dashboard and MCP share every launch gate.
   app.post("/mcp/tasks/:id/dispatch", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
-    return dispatchSavedTask(c, c.req.param("id"));
+    return dispatchSavedTask(c, c.req.param("id"), "agent");
   });
 
   app.post("/mcp/retros/no-change", async (c) => {
@@ -5219,14 +5794,50 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ task: result.task, sourceTaskId: result.sourceTaskId, replayed: result.replayed });
   });
 
+  app.post("/mcp/questions/list", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, ListOpenQuestionsSchema);
+    if (!parsed.ok) return parsed.res;
+    const { env, sessionId, cwd } = parsed.data;
+    const session = registry.findSessionByEnv(env, sessionId, cwd);
+    if (!session) return c.json({ error: "no matching session" }, 404);
+    // Filed plan forms too (`openAsks`), each with its kind so the agent can tell the two apart.
+    return c.json({ questions: reviews.openAsks(session.id).map(({ id, kind, title, createdAt, meanwhile, status }) =>
+      ({ id, kind, title, createdAt, meanwhile: meanwhile ?? null, status })) });
+  });
+
+  app.post("/mcp/questions/:id/withdraw", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, WithdrawQuestionSchema);
+    if (!parsed.ok) return parsed.res;
+    const { env, sessionId, cwd, reason } = parsed.data;
+    const session = registry.findSessionByEnv(env, sessionId, cwd);
+    if (!session) return c.json({ error: "no matching session" }, 404);
+    try {
+      const review = reviews.withdrawQuestion(session.id, c.req.param("id"), reason);
+      return c.json({ id: review.id, status: review.status });
+    } catch (error) {
+      if (error instanceof ReviewResolutionError) return c.json({ error: error.message }, 409);
+      throw error;
+    }
+  });
+
   app.get("/mcp/reviews/:id/wait", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     // Answered as a timeout when the daemon stops, so the caller long-polls the next daemon.
     const ended = new AbortController();
     const release = openEndedRequests.add(() => ended.abort());
-    const review = await reviews.wait(c.req.param("id"), WAIT_TIMEOUT_MS, ended.signal).finally(release);
-    if (!review) return c.json({ error: "no such review" }, 404);
-    return c.json(review);
+    try {
+      const review = await reviews.wait(c.req.param("id"), WAIT_TIMEOUT_MS,
+        AbortSignal.any([ended.signal, c.req.raw.signal]), c.req.query("convertible") === "1");
+      if (!review) return c.json({ error: "no such review" }, 404);
+      return c.json(review);
+    } catch (error) {
+      if (error instanceof ReviewResolutionError) return c.json({ error: error.message }, 409);
+      throw error;
+    } finally {
+      release();
+    }
   });
 
   app.post("/mcp/reviews/:id/detach", async (c) => {
@@ -5292,6 +5903,30 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.body(null, 204);
   });
 
+  app.post("/mcp/spoken-reply", requireFeature(VOICE_SPOKEN_REPLIES_FLAG), async c => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, SpokenReplyInputSchema);
+    if (!parsed.ok) return parsed.res;
+    const caller = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
+    const identity = caller && registry.operatorReplyIdentity(caller);
+    if (!caller || !identity) return c.json({ error: "A live registered caller is required." }, 403);
+    if (!parsed.data.final && parsed.data.kind !== "work") return c.json({ error: "Only work can announce a start." }, 409);
+    const session = registry.getSession(caller);
+    if (!parsed.data.final) {
+      const start = admitWorkStart(registry, caller, identity, parsed.data.requestId);
+      if (start === "pending") return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
+      if (start) return c.json({ instruction: "work-started", receipt: null });
+    }
+    const proposal = stageWrittenReply(caller, identity, parsed.data, session && sessionMessages(session), session?.agentSessionId);
+    if (proposal && "pending" in proposal) return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
+    if (proposal && "needsWrittenAnswer" in proposal) return c.json({ error: "Call spoken_reply again with writtenAnswer set to the exact full final you will write." }, 409);
+    if (proposal) return c.json(proposal);
+    if (session && operatorDeliveryPending(caller, registry.taskForSession(caller, session.cwd)?.id ?? null, parsed.data.requestId)) {
+      return c.json({ error: "This request is awaiting delivery confirmation." }, 425);
+    }
+    return c.json({ error: "No matching delivered request awaiting a final." }, 409);
+  });
+
   // The blocked session's own report: bound to the caller like `/mcp/status` (pane key or
   // Mission session id), never to a body-named target. Refused while the session has a pending
   // `request_input` of its own - it is already waiting on the operator.
@@ -5305,6 +5940,48 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = registry.reportBlocker(session.id, body);
     if (!result.ok) return c.json({ error: result.error }, result.status);
     return c.json({ sessionId: session.id, created: result.created, blocker: result.blocker });
+  });
+
+  // The session a declared-wait call is about: the one its signed Registry credential names,
+  // never the body's `env` or `sessionId`, which any holder of the machine token can write. A
+  // body naming a different session is refused rather than silently retargeted.
+  const awaitingCaller = (
+    c: Context,
+    env: Parameters<Registry["findSessionByEnv"]>[0],
+    sessionId: string | null,
+  ): { ok: true; sessionId: string } | { ok: false; status: 403; error: string } => {
+    const caller = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
+    if (!caller) return { ok: false, status: 403, error: "Only a live session Mission Control registered can declare or clear its own wait." };
+    const named = registry.findSessionByEnv(env, sessionId);
+    if (named && named.id !== caller) return { ok: false, status: 403, error: "A session can only declare or clear its own wait." };
+    return { ok: true, sessionId: caller };
+  };
+
+  // A session declaring it is idle on purpose while a background process finishes. Bound to the
+  // caller by its signed credential (`awaitingCaller`), and refused while the session has a
+  // `request_input` pending or stands on a blocker.
+  app.post("/mcp/awaiting", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, McpReportAwaitingSchema);
+    if (!parsed.ok) return parsed.res;
+    const { env, sessionId, ...body } = parsed.data;
+    const caller = awaitingCaller(c, env, sessionId);
+    if (!caller.ok) return c.json({ error: caller.error }, caller.status);
+    const result = registry.reportAwaiting(caller.sessionId, body);
+    if (!result.ok) return c.json({ error: result.error }, result.status);
+    return c.json({ sessionId: caller.sessionId, created: result.created, awaiting: result.awaiting });
+  });
+
+  // The session ending its own wait. Not gated on the preview, so a session can always end a
+  // wait it declared; with none it is a no-op success.
+  app.post("/mcp/awaiting/clear", async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, McpClearAwaitingSchema);
+    if (!parsed.ok) return parsed.res;
+    const caller = awaitingCaller(c, parsed.data.env, parsed.data.sessionId);
+    if (!caller.ok) return c.json({ error: caller.error }, caller.status);
+    const cleared = registry.clearAwaiting(caller.sessionId, "session", parsed.data.resolution);
+    return c.json({ sessionId: caller.sessionId, cleared });
   });
 
   // The session clearing its own blocker. Clearing a session with none is a no-op success.
@@ -5410,7 +6087,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(manager.planPublicationContext(session.id));
   });
 
-  const planFailure = (c: Context, error: unknown) => c.json({ error: error instanceof Error ? error.message : "Plan operation failed" }, error instanceof PlanStoreError ? error.status : 409);
+  const planFailureResult = (error: unknown) => ({
+    body: { error: error instanceof Error ? error.message : "Plan operation failed" },
+    status: error instanceof PlanStoreError ? error.status : 409 as const,
+  });
+  const planFailure = (c: Context, error: unknown) => {
+    const result = planFailureResult(error);
+    return c.json(result.body, result.status);
+  };
   app.post("/mcp/plans/context", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, McpPlanPublicationSchema.merge(PlanContextInputSchema));
@@ -5767,63 +6451,75 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(response.body, response.status);
   });
 
-  // --- review resolution (from the dashboard, localhost) ---
+  const resolveReview = createReviewResolver(registry, reviews, residentInstructions,
+    (session, by) => foremanWriteRefusal(registry, composerActivity, session, by, true));
   app.post("/api/reviews/:id/resolve", async (c) => {
     const parsed = await parseBody(c, ResolveReviewSchema);
     if (!parsed.ok) return parsed.res;
     const by = sessionControlActor(c.req.raw) ?? parsed.data.by;
-    // The fourth Foreman-marked write, and the one the phase plan left as a judgment call
-    // on whether its session could be resolved cheaply. It can: a review record names its
-    // `sessionId`, so this is two map lookups and no I/O.
-    //
-    // Refused only on a POSITIVE answer - the session is here and uninvited. A review
-    // whose session has been evicted resolves normally: there is no pane left to type
-    // into, so this stops being a typing act and becomes the bookkeeping that settles a
-    // dangling row, and refusing it would strand the review instead of protecting anyone.
-    const owner = registry.getReview(c.req.param("id"))?.sessionId;
-    const ownerSession = owner ? registry.getSession(owner) : undefined;
-    const refusal = ownerSession
-      ? foremanWriteRefusal(composerActivity, ownerSession, by, true)
-      : null;
-    if (refusal) {
-      return c.json({ error: refusal.error }, refusal.status);
+    const id = c.req.param("id");
+    if (parsed.data.voiceSubmitId) {
+      const review = registry.getReview(id);
+      if (!featureEnabled(VOICE_FLAG) || !getVoiceConfig().planFormsByVoice || by !== "human" ||
+          parsed.data.action !== "answer" || review?.kind !== "plan-decisions" || review.status !== "pending" ||
+          !registry.voiceRouter?.forms.take(parsed.data.voiceSubmitId, id)) {
+        return c.json({ error: "The voice submit request expired." }, 409);
+      }
+      const complete = review.decisions?.every(d => {
+        const answer = parsed.data.selections?.find(s => s.decisionId === d.id);
+        return answer && (answer.chat || (d.allowOther && answer.other?.trim()) || answer.selected.some(id => d.options.some(o => o.id === id)));
+      });
+      if (!complete) return c.json({ error: "Answer every decision first." }, 400);
     }
-    // "Approve all future bundles for this task" is the operator's standing grant. Checked
-    // before resolving, so a grant that cannot be kept leaves the question open to retry.
-    // Only an answer that approves this bundle grants it: "Needs revision" with the box ticked
-    // must not approve the next one.
-    const grant = parsed.data.action === "answer" && parsed.data.approveFutureBundles === true
-      && approvesFinalBundle(parsed.data.selections);
-    if (grant) {
-      if (by !== "human") return c.json({ error: "Only the operator can approve future plan bundles" }, 403);
-      if (registry.getReview(c.req.param("id"))?.status !== "pending") return c.json({ error: "This review is already settled" }, 409);
-      try {
-        assertStandingApprovalGrantable(c.req.param("id"));
-      } catch (error) { return planFailure(c, error); }
-    }
+    const result = resolveReview(id, parsed.data, by);
+    return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
+  });
+
+  // Who is asking to snooze or wake a question: the operator, a session acting through session
+  // control, or null for a caller that is neither. "Human" is never the default. It is granted
+  // only when the request carries none of the marks of an agent - the machine token, a signed
+  // agent credential, an agent-labelled operation, a page from another origin - which is the
+  // same test that guards the operator's session-control grant (`sessionControlCallerRefusal`).
+  const reviewOperatorActor = (c: Context): ReviewActor | null =>
+    sessionControlActor(c.req.raw) ?? (sessionControlCallerRefusal(c) === null ? "human" : null);
+  const ONLY_THE_OPERATOR = "Only the operator can choose Remind me later";
+
+  // "Remind me later" on a request_input question. The operator's alone: a session driving
+  // another through session control may answer its questions, but parking one tells its agent
+  // to carry on without a person, which is not a call one agent makes for another. Session
+  // control offers no snooze command today; the manager refuses any other actor regardless.
+  app.post("/api/reviews/:id/snooze", async (c) => {
+    const parsed = await parseBody(c, SnoozeReviewSchema);
+    if (!parsed.ok) return parsed.res;
+    const by = reviewOperatorActor(c);
+    if (!by) return c.json({ error: ONLY_THE_OPERATOR }, 403);
     try {
-      // An answer to the questions left beside an auto-approved bundle tells the agent the
-      // bundle is already approved, because this form no longer asked about it.
-      // Every answer gets the note, including one sent with selections and no response text.
-      const response = parsed.data.action === "answer" && isStandingFollowUp(c.req.param("id"))
-        ? [STANDING_FOLLOW_UP_NOTE, parsed.data.response].filter(Boolean).join("\n\n")
-        : parsed.data.response;
-      const updated = reviews.resolve(
+      const updated = reviews.snooze(
         c.req.param("id"),
-        parsed.data.action,
-        response,
+        reviewSnoozeDelay(parsed.data.delay).ms,
+        parsed.data.meanwhile,
+        Date.now(),
         by,
-        parsed.data.selections,
-        // Committed with the answer, so a failed grant leaves the review pending to retry.
-        grant ? () => grantStandingBundleApproval(c.req.param("id")) : undefined,
       );
       if (!updated) return c.json({ error: "no such review" }, 404);
       return c.json(updated);
     } catch (error) {
-      if (error instanceof ReviewResolutionError) return c.json({ error: error.message }, 400);
-      if (error instanceof PlanStoreError) return planFailure(c, error);
+      if (error instanceof SnoozeActorRefusal) return c.json({ error: error.message }, 403);
+      if (error instanceof ReviewResolutionError) return c.json({ error: error.message }, 409);
       throw error;
     }
+  });
+
+  // Answer now: bring a snoozed question back to the operator before its time. The operator's
+  // too, by the same test: it reopens a question the operator chose to set aside.
+  app.post("/api/reviews/:id/wake", (c) => {
+    if (reviewOperatorActor(c) !== "human") return c.json({ error: "Only the operator can bring back a snoozed question" }, 403);
+    const current = registry.getReview(c.req.param("id"));
+    if (!current) return c.json({ error: "no such review" }, 404);
+    if (current.status !== "snoozed") return c.json({ error: "This question is not snoozed" }, 409);
+    const updated = reviews.wake(current.id);
+    if (!updated) return c.json({ error: "This question is not snoozed" }, 409);
+    return c.json(updated);
   });
 
   // --- session actions (localhost only) ---
@@ -5848,12 +6544,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // leave in the composer - through here. Gating only the submitted half would leave
     // text appearing in an uninvited session's composer, which is the same intrusion
     // arriving one Enter short.
-    const refusal = foremanWriteRefusal(composerActivity, registry.getSession(session.id) ?? session, origin);
+    const refusal = foremanWriteRefusal(registry, composerActivity, registry.getSession(session.id) ?? session, origin);
     if (refusal) {
       return c.json({ error: refusal.error }, refusal.status);
     }
     if (origin === "human" && parsed.data.submit && pendingTurns) {
-      const result = pendingTurns.submit(session.id, parsed.data.text);
+      const result = pendingTurns.submit(session.id, parsed.data.text, sessionControlCallerRefusal(c) === null, parsed.data.answerAloud, parsed.data.answerCommand);
       if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor(origin, c.req.raw.headers));
       return c.json(result, result.ok ? 200 : 409);
     }
@@ -5861,6 +6557,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // An unsubmitted draft counts too: the operator's Enter turns it into a message outside
     // Mission Control, so it stays in flight until the race window closes.
     const otherSend = noteOtherSend({ key: noteKeyFor(session), transcript: sessionMessages(session) }, parsed.data.text);
+    // A person's words (the operator's, or a controlling session's) are always the session's
+    // wake, even when they repeat an automated delivery still on its way, so say so first.
+    // Taken back only on positive evidence that nothing landed, below; an unknown outcome keeps
+    // it, since the person's turn may still start.
+    let personSend: PersonDelivery | null = null;
+    if (origin === "human" || origin === "session") {
+      try {
+        personSend = notePersonDelivery(session.id, parsed.data.text);
+      } catch (error) {
+        if (!(error instanceof PersonAttributionError)) throw error;
+        // Refused before anything is written: what these words are could not be stored on the
+        // waiting session's wait. Nothing landed, so it races nothing either.
+        if (otherSend) withdrawOtherSend(otherSend);
+        return c.json({ ok: false, error: error.message, pasted: false }, 500);
+      }
+    }
     // An embedded session has no composer to type into, and `submit` has no meaning for it:
     // a turn is one acked call, not a paste followed by an Enter that may or may not land.
     // `canMessage` is what the Send box asks, so this arm is what makes that button honest.
@@ -5873,7 +6585,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         origin,
       );
       // A driver refusal is positive evidence nothing landed, so it races nothing after all.
-      if (otherSend && sent.pasted === false) withdrawOtherSend(otherSend);
+      if (sent.pasted === false) {
+        if (otherSend) withdrawOtherSend(otherSend);
+        withdrawPersonDelivery(personSend);
+      }
       // AFTER the delivery, because "delivered" is the only fact worth recording and it is
       // not known before. No text, no length and no draft content travels with it: the
       // question this answers is how often conversation operations land, not what they said.
@@ -5900,6 +6615,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       undefined,
       () => foremanBlockedNow(registry, session.id, origin) ?? registry.promptResourceBlockerForSession(session.id),
     );
+    // Refused before anything reached the pane (no handle, the pane lock held, a guard): the
+    // person's words never landed. A write that was attempted, even one whose Enter failed and
+    // left a draft, keeps the announcement.
+    if (!r.ok && r.pasted === false) withdrawPersonDelivery(personSend);
     observeSessionOperation({
       session,
       // An unsubmitted write leaves a draft in somebody's composer and starts no turn, which
@@ -5910,6 +6629,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       operationId: resolveOperationContext(c.req.raw.headers).operationId ?? undefined,
     });
     return c.json(r, r.ok ? 200 : 500);
+  });
+
+  // A Stuck row's fixed message, or a Stalled card's in Idle: Nudge, Continue or Tell it to push.
+  // The request names a kind; the outbox picks the words and records them as daemon-written, so
+  // the agent's prompt hook never takes them for the operator's Goal. A free-form reply from the
+  // same row goes through /send like any other message.
+  app.post("/api/sessions/:id/inbox-message", async (c) => {
+    const session = registry.getSession(c.req.param("id"));
+    if (!session) return c.json({ ok: false, error: "no such session" }, 404);
+    const parsed = await parseBody(c, InboxMessageSchema);
+    if (!parsed.ok) return parsed.res;
+    if (!pendingTurns) return c.json({ ok: false, error: "pending turns are unavailable" }, 503);
+    const result = pendingTurns.submitInboxMessage(session.id, parsed.data.kind);
+    if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor("human", c.req.raw.headers));
+    return c.json(result, result.ok ? 200 : 409);
   });
 
   // Answer the option menu a session is showing by selecting a row.
@@ -5928,7 +6662,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // An absent invite stays 403 because it will not change when the pane settles. Active
     // human composition is 409 because retrying after the quiet period is expected.
     // Nothing is typed and no ask is retired in either case.
-    const refusal = foremanWriteRefusal(composerActivity, session, by, true);
+    const refusal = foremanWriteRefusal(registry, composerActivity, session, by, true);
     if (refusal) {
       return c.json({ ok: false as const, error: refusal.error }, refusal.status);
     }
@@ -5951,7 +6685,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       observeQuestionResponse(session, r.ok, by, c.req.raw.headers);
       return c.json(r, r.ok ? 200 : 409);
     }
-    const r = await selectPaneOption(session, parsed.data, panes);
+    // Re-read at the Enter: the walk to the row takes captures, and a pause can freeze the
+    // agent in between. `session` is the snapshot from before it.
+    const r = await selectPaneOption(session, parsed.data, panes, () => writeHold(registry.getSession(session.id) ?? session));
     if (r.ok) retireForemanNoteForDialog(registry, session, asked, by);
     observeQuestionResponse(session, r.ok, by, c.req.raw.headers);
     return c.json(r, r.ok ? 200 : 409);
@@ -5970,7 +6706,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     const by = sessionControlActor(c.req.raw) ?? parsed.data.by;
     // See `/select-option`: refuse before the shape check and before anything is ticked.
-    const refusal = foremanWriteRefusal(composerActivity, session, by, true);
+    const refusal = foremanWriteRefusal(registry, composerActivity, session, by, true);
     if (refusal) {
       return c.json({ ok: false as const, error: refusal.error }, refusal.status);
     }
@@ -6005,7 +6741,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         409,
       );
     }
-    const r = await submitPaneForm(session, options, panes);
+    const r = await submitPaneForm(session, options, panes, () => writeHold(registry.getSession(session.id) ?? session));
     // `formDelivered`, not `ok`: a pane form reports `ok` for two states that sent the child
     // nothing, and retiring on either drops a decision that is still owed.
     if (formDelivered(r)) retireForemanNoteForDialog(registry, session, asked, by);
@@ -6045,6 +6781,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const blocker = registry.flagBlockerReply(session.id, actor, parsed.data);
     if (!blocker) return c.json({ error: "this session has no blocker" }, 409);
     return c.json({ ok: true, blocker });
+  });
+
+  // End this session's declared wait, from the dashboard's Clear or `control_session
+  // clear_awaiting`. Not gated on the preview: ending a hold is always allowed. The caller must
+  // name the wait it saw (`awaitingId`, required by the schema), and a stale one (the session
+  // re-declared since the caller looked) is refused rather than ending a wait it never saw.
+  app.post("/api/sessions/:id/awaiting/clear", async (c) => {
+    const session = registry.getSession(c.req.param("id"));
+    if (!session) return c.json({ error: "no such session" }, 404);
+    const parsed = await parseBody(c, ClearAwaitingSchema);
+    if (!parsed.ok) return parsed.res;
+    const current = registry.getAwaiting(session.id);
+    if (current && current.id !== parsed.data.awaitingId) {
+      return c.json({ error: "This session declared a different wait since you looked. Read it again before clearing." }, 409);
+    }
+    const actor = sessionControlActor(c.req.raw) ?? "operator";
+    const cleared = registry.clearAwaiting(session.id, actor, parsed.data.resolution);
+    return c.json({ ok: true, cleared });
   });
 
   // Clear this session's blocker, from the dashboard or `control_session clear_blocker`.
@@ -6117,13 +6871,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // Before any delivery path, and carrying `pasted` for the same reason the 400 above
     // does: a refusal here is positive evidence that nothing reached the pane, which is
     // the one state the worker may cleanly re-queue from rather than escalate.
-    const refusal = foremanWriteRefusal(composerActivity, registry.getSession(session.id) ?? session, origin);
+    const refusal = foremanWriteRefusal(registry, composerActivity, registry.getSession(session.id) ?? session, origin);
     if (refusal) {
       return c.json({ error: refusal.error, pasted: false }, refusal.status);
     }
     // A stack prompt is never buffered: its claim settles on THIS delivery's outcome.
     if (origin === "human" && parsed.data.buffer && pendingTurns && !parsed.data.stack) {
-      const result = pendingTurns.submit(session.id, parsed.data.text);
+      const result = pendingTurns.submit(session.id, parsed.data.text, sessionControlCallerRefusal(c) === null, parsed.data.answerAloud, parsed.data.answerCommand);
       // Retained for the delivery seam, exactly as /send does: the row reaches the agent later,
       // through `onTurnDelivered`, and without this that `send` is recorded with no actor.
       if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor(origin, c.req.raw.headers));
@@ -6150,7 +6904,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         if (candidate.error !== undefined) return candidate.error;
         if (candidate.session.runtime !== session.runtime || paneToken(candidate.session) !== paneToken(session)) return "CodeRabbit delivery channel changed";
         if (claim && (candidate.owner.noteKey !== claim.noteKey || candidate.owner.episodeKey !== claim.episodeKey || candidate.checkout !== claim.checkout)) return "CodeRabbit owner changed";
-        const refusal = foremanWriteRefusal(composerActivity, candidate.session, origin);
+        const refusal = foremanWriteRefusal(registry, composerActivity, candidate.session, origin);
         if (refusal) return refusal.error;
         const queue = queues.get(session.id);
         if (queue?.items.some((item) => !codeRabbitTerminalItem(item.state))) return "Queued work owns this session";
@@ -6174,7 +6928,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const stackGuard = (): string | null => {
       if (!stackRequest) return null;
       try {
-        if (stackParentRead && stackRequest.kind !== "catch-up" && stackRequest.kind !== "restack") {
+        if (stackParentRead && !isStackPromptKind(stackRequest.kind)) {
           const changed = stackParentDiffers(getInspectorPr(stackRequest.prKey)?.stack?.observation, stackParentRead, stackRequest.kind);
           if (changed) return changed;
         }
@@ -6183,7 +6937,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           getInspectorPr(stackRequest.prKey), getForemanConfig(), stackClaim !== null);
         if (candidate.error !== undefined) return candidate.error;
         if (candidate.session.runtime !== session.runtime || paneToken(candidate.session) !== paneToken(session)) return "Stack prompt delivery channel changed";
-        const refusal = foremanWriteRefusal(composerActivity, candidate.session, origin);
+        const refusal = foremanWriteRefusal(registry, composerActivity, candidate.session, origin);
         if (refusal) return refusal.error;
         const queue = queues.get(session.id);
         if (queue?.items.some((item) => !codeRabbitTerminalItem(item.state))) return "Queued work owns this session";
@@ -6196,7 +6950,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (request) return c.json({ error: "One follow-up per delivery", pasted: false }, 400);
       // A recovery action was chosen from the parent's last observed state; read it again
       // before typing, so a parent that merged or closed since never gets a stale instruction.
-      if (stackRequest.kind !== "catch-up" && stackRequest.kind !== "restack") {
+      if (!isStackPromptKind(stackRequest.kind)) {
         const recheck = await recheckStackParent(getInspectorPr(stackRequest.prKey), stackRequest.kind, activeStackGitHub());
         if (recheck.error !== undefined) return c.json({ error: recheck.error, pasted: false }, 409);
         stackParentRead = recheck.parent;
@@ -6237,7 +6991,33 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // Narrowed once into a value rather than re-tested, so the reservation and its release
     // cannot drift apart on which origins they consider ours.
     const daemonOrigin = origin === "human" ? null : origin;
-    if (daemonOrigin) reserveInjection(session.id, text, daemonOrigin);
+    // Refused when its attribution could not be stored on a waiting session's wait, an automated
+    // delivery's or a person's: nothing is typed, and the delivery settles below as one that
+    // never reached the pane.
+    let attributionRefused: string | null = null;
+    // Whether this call's own reservation was made: only that one is released below, since a
+    // refused one recorded nothing and releasing would give back an earlier one of the same text.
+    let reserved = false;
+    if (daemonOrigin) {
+      try {
+        reserveInjection(session.id, text, daemonOrigin);
+        reserved = true;
+      } catch (error) {
+        if (!(error instanceof AutomatedAttributionError)) throw error;
+        attributionRefused = error.message;
+      }
+    }
+    // A person's words, the operator's or a controller's, announced as such before the write,
+    // for the reason `/send` gives.
+    let personSend: PersonDelivery | null = null;
+    if (origin === "human" || origin === "session") {
+      try {
+        personSend = notePersonDelivery(session.id, text);
+      } catch (error) {
+        if (!(error instanceof PersonAttributionError)) throw error;
+        attributionRefused = error.message;
+      }
+    }
     // The durable sender, reserved on the same terms. Named as the controller is now, so the
     // target's log still says who sent it after that session ends or the daemon restarts.
     // Any other sender of these words is reported first, so a race leaves both unattributed.
@@ -6254,14 +7034,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // can release it, so a reservation failure cannot strand this conversation's lock.
     if (claim) codeRabbitSending.add(claim.noteKey);
     if (stackRequest) stackSending.add(stackRequest.prKey);
-    const r = await injectPromptForRuntime(
-      sdkSessions,
-      session,
-      text,
-      undefined,
-      () => codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
-        ?? registry.promptResourceBlockerForSession(session.id),
-      origin,
+    const r = await (attributionRefused !== null
+      ? Promise.resolve({ ok: false, error: attributionRefused, pasted: false })
+      : injectPromptForRuntime(
+        sdkSessions,
+        session,
+        text,
+        undefined,
+        () => codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
+          ?? registry.promptResourceBlockerForSession(session.id),
+        origin,
+      )
     ).catch((error: unknown) => ({ ok: false, error: String(error), pasted: undefined }))
       .finally(() => {
         if (claim) codeRabbitSending.delete(claim.noteKey);
@@ -6287,7 +7070,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         console.warn(`[mission-control] CodeRabbit delivery bookkeeping failed for ${request.prKey}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    if (daemonOrigin) {
+    if (reserved && daemonOrigin) {
       // Landed: confirmed rather than recorded afresh, or the reservation and the confirmation
       // would each owe an echo for one delivery.
       if (r.ok) confirmReservedInjection(session.id, text, daemonOrigin);
@@ -6301,6 +7084,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     if (delegatedTurn && !r.ok && r.pasted === false) releaseDelegatedTurn(delegatedKey, delegatedTurn);
     if (otherSend && !r.ok && r.pasted === false) withdrawOtherSend(otherSend);
+    if (!r.ok && r.pasted === false) withdrawPersonDelivery(personSend);
     // The dashboard composer's real route, and the one the fleet's automation shares. Recorded
     // here rather than at the button for the reason this whole route exists: `ok` is the only
     // place delivery is actually known, and on the pane arm it is genuinely different from
@@ -6380,7 +7164,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       ...(turn ? { identity: c.req.param("turnId") } : {}),
     });
     return turn
-      ? c.json({ ok: true as const, text: turn.text })
+      ? c.json({ ok: true as const, text: turn.spokenWords ?? turn.text })
       : c.json({ ok: false as const, error: "that queued message is no longer editable" }, 409);
   });
 
@@ -6473,15 +7257,34 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(r, r.ok ? 200 : 500);
   });
 
+  app.get("/api/managed-episodes", (c) => c.json(episodeHistory()));
+  app.post("/api/managed-episodes/:id/end", async (c) => {
+    const parsed = await parseBody(c, EndManagedEpisodeSchema);
+    if (!parsed.ok) return parsed.res;
+    try {
+      const result = await tasks.completeManagedEpisode(c.req.param("id"), parsed.data, workflows?.cancel.bind(workflows));
+      if (!result.ok) return c.json({ok: false, error: result.error}, result.reason === "missing" ? 404 : 409);
+      return c.json(result);
+    } catch (err) { return c.json({ok:false,error:String(err)},409); }
+  });
+  app.post("/api/managed-episodes/:id/resume", async (c) => {
+    const parsed = await parseBody(c, LaunchSessionTerminalSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = await resumeManagedEpisode(c.req.param("id"), parsed.data,
+      {registry, tasks, terminalLauncher, workflows, ensembles, sdkSessions});
+    return c.json(result, result.ok ? 200 : "missing" in result ? 404 : 409);
+  });
+
   app.post("/api/sessions/:id/kill", async (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
-    const acceptReturn = tasks.prepareKilledSessionReturn(session);
+    // Retention observes the normal session eviction after either Kill or unrequested loss.
     // SDK teardown may spend seconds flushing its subprocess and event stream. Interactive
     // Kill and Complete need only the supervisor's accepted stop; terminal handoff and
     // daemon shutdown keep using the blocking `stopSession`/`SdkSupervisor.stop` contract.
-    const r = await requestSessionStop(session, sdkSessions);
-    if (r.ok) acceptReturn();
+    const boundTask = registry.taskForSession(session.id, session.cwd);
+    using request = boundTask ? tasks.taskKills.begin(boundTask, session) : null;
+    const r = await requestSessionStop(session, sdkSessions, undefined, pauses);
     // The INTENT, recorded whether or not an ending follows. P2 requires the two stay
     // orthogonal: a kill the agent survives and a session that vanishes with no request are
     // both real, and neither implies the other.
@@ -6492,6 +7295,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       actor: resolveOperationContext(c.req.raw.headers).actor,
       operationId: resolveOperationContext(c.req.raw.headers).operationId ?? undefined,
     });
+    if (r.ok && request) {
+      try {
+        tasks.taskKills.accept(request.attempt, registry.getSession(session.id));
+      } catch (error) {
+        console.warn(`[mission-control] could not record quarantine cleanup proof for accepted Kill of ${session.id}:`, error);
+      }
+    }
     return c.json(r, r.ok ? 200 : 500);
   });
 
@@ -6518,7 +7328,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!session) return c.json({ error: "no such session" }, 404);
     const unsupported = interruptUnsupportedWhy(session.agent, session.runtime);
     if (unsupported) return c.json({ error: unsupported }, 400);
-    const r = await interruptSession(session, sdkSessions, pendingTurns, panes);
+    const r = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses);
     observeSessionOperation({
       session,
       operation: "interrupt",
@@ -6749,6 +7559,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       undefined,
       driverClearFor(sdkSessions),
       pendingTurns,
+      pauses,
     );
     return c.json(r, r.ok ? 200 : 500);
   });
@@ -6856,7 +7667,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.get("/api/sessions/:id/resolved-reviews", (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
-    return c.json(loadConversationResolvedReviews(session.id));
+    // `?lineage=1`: the same history for the sessions this conversation was transferred from,
+    // never this one's own. The dashboard reads it only to draw an answer delivered here whose
+    // question a predecessor asked (`mergeConversation`), never as entries of this session.
+    const lineage = c.req.query("lineage") === "1";
+    const owners = lineage
+      ? runtimeTransferPredecessors(session.id, noteKeyFor(session)).filter((id) => id !== session.id)
+      : [session.id];
+    const history = owners.flatMap((id) => loadConversationResolvedReviews(id));
+    // The history is capped to its newest rows. A review an answer delivered into this
+    // conversation names is added whatever its age, so the delivered turn can always draw its
+    // card rather than "no longer available" while the review still exists.
+    const present = new Set(history.map((review) => review.id));
+    const owned = new Set(owners);
+    const delivered = loadReviewsByIds(deliveredReviewIds(noteKeyFor(session)).filter((id) => !present.has(id)))
+      .filter((review) => owned.has(review.sessionId));
+    return c.json([...history, ...delivered]);
   });
 
   // --- Foreman session work queues (localhost only) ---
@@ -6982,8 +7808,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // work, decide to ask, and then silently drop the question. Creating the row is not a
   // side effect being smuggled in: `ensureQueue` writes cwd/branch and nothing else, an
   // itemless queue renders no item list, and `addItem` already creates one this way.
-  app.post("/api/sessions/:id/queue/wrapup/asked", async (c) => {
-    const session = registry.getSession(c.req.param("id"));
+  const recordWrapupAsk = async (c: Context, sessionId: string, guardedDrain: boolean) => {
+    const session = registry.getSession(sessionId);
     if (!session) return c.json({ error: "no such session" }, 404);
     const parsed = await parseBody(c, WrapupAskedSchema);
     if (!parsed.ok) return parsed.res;
@@ -6994,11 +7820,32 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (hasBlocker(registry.getSession(session.id) ?? session) && !parsed.data.clearAnswer) {
       return c.json({ error: FOREMAN_SESSION_BLOCKED }, 409);
     }
+    // Nor is one awaiting its own background process inside the deadline it declared.
+    if (isAwaiting(registry.getSession(session.id) ?? session) && !parsed.data.clearAnswer) {
+      return c.json({ error: "This session is awaiting a background process, so it is not finished yet." }, 409);
+    }
+    const expected = parsed.data.expectedIntent;
+    if (guardedDrain !== (expected !== undefined) || (guardedDrain ? parsed.data.clearAnswer : parsed.data.retire)) {
+      return c.json({ error: "Wrap-up mode does not match its route" }, 400);
+    }
+    const current = registry.getGoal(session.id);
+    if (expected !== undefined && (expected
+      ? !sessionIntentMatches(current, expected)
+      : current !== null && !isHandoffReleaseOnlyGoal(current))) {
+      return c.json({ error: "Queue completion intent changed" }, 409);
+    }
     const key = registry.ensureQueue(session.id);
     if (!key) return c.json({ error: "no queue for this session" }, 404);
-    queues.markWrapupAsked(key, undefined, { clearAnswer: parsed.data.clearAnswer });
+    if (parsed.data.retire) {
+      queues.setWrapupAnswer(key, "foreman:automatic-wrapup-skipped", Date.now(), true);
+    } else {
+      queues.markWrapupAsked(key, undefined, { clearAnswer: parsed.data.clearAnswer });
+    }
     return c.json(queues.get(session.id));
-  });
+  };
+  app.post("/api/sessions/:id/queue/wrapup/asked", (c) => recordWrapupAsk(c, c.req.param("id"), false));
+  // A worker talking to an older daemon gets a 404, never an unguarded ask.
+  app.post("/api/sessions/:id/queue/wrapup/drain", (c) => recordWrapupAsk(c, c.req.param("id"), true));
 
   // Consume one durable prompted work-cycle generation. `ask` atomically raises the
   // matching Ship it? card too; splitting those writes can spend a verified generation
@@ -7081,11 +7928,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const queue = queues.get(session.id);
     const task = registry.getTask(parsed.data.taskId);
+    // The same live publication read the worker made: a plan is claimable only while its
+    // `foreman_complete` workflow still waits on Foreman's completion claim.
+    const planStartsWorkflow = task?.kind === "plan"
+      && planStartsWorkflowOnCompletion(task, manager.planPublicationContext(session.id));
     if (
       !queue
       || !task
       || session.task?.id !== task.id
-      || !isShippingTaskKind(task.kind)
+      || !heldGapRecoveryApplies(task.kind, planStartsWorkflow)
       || !isActiveTask(task.status)
     ) {
       return c.json({ error: "the managed task is no longer current" }, 409);
@@ -7094,7 +7945,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!diff.ok) return c.json({ error: "the current checkout diff is unavailable" }, 409);
     // The session can report a blocker while the diff runs; the decision below reads the
     // object taken before the await, so ask the live one first.
-    if (hasBlocker(registry.getSession(session.id) ?? session)) {
+    const live = registry.getSession(session.id) ?? session;
+    if (hasBlocker(live) || isAwaiting(live)) {
+      return c.json({ error: "the ship recovery attempt is no longer eligible" }, 409);
+    }
+    // A binding can be replaced or switched to Manual while the diff runs too. Re-read plan
+    // ownership so a stale foreman_complete answer cannot authorize this attempt.
+    const livePlanStartsWorkflow = task.kind === "plan"
+      && planStartsWorkflowOnCompletion(task, manager.planPublicationContext(session.id));
+    if (!heldGapRecoveryApplies(task.kind, livePlanStartsWorkflow)) {
       return c.json({ error: "the ship recovery attempt is no longer eligible" }, 409);
     }
     const cfg = getForemanConfig();
@@ -7106,11 +7965,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       queue,
       episodeKey: resolvedSessionIntent(registry.getGoal(session.id))?.episodeKey ?? null,
       humanOwnsSession:
-        reportBucket(session, registry.snapshot().sessions) === "needs-you"
+        reportBucket(session, registry.sessionList()) === "needs-you"
         || Boolean(session.note && noteAwaitsYou(session.note.disposition)),
       workflowOwnsSession: activeWorkflowOwnsSession(runs),
       workflowEvidenceEligible: manager.agentEvidenceBinding(session.id) !== null,
       hasTaskOwnedOpenPr: followupPrs(session).length > 0,
+      planStartsWorkflowOnCompletion: livePlanStartsWorkflow,
       diffHasChanges: diff.filesChanged > 0 || diff.insertions > 0 || diff.deletions > 0,
       featureEnabled: cfg.keepShipTasksMoving,
       mayActLive: foremanMayActLive(cfg, session.cwd, session.repoRoot),
@@ -7170,6 +8030,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = registry.acceptGoalObjective(c.req.param("id"));
     if (!result) return c.json({ error: "no goal for this session" }, 404);
     if (!result.accepted) {
+      if (result.reason === "handoff_pending") {
+        return c.json({ error: "The operator's handoff instruction is still being reconciled." }, 409);
+      }
       return c.json({ error: "this session has no objective to accept yet" }, 409);
     }
     return c.json(result.goal);
@@ -7222,18 +8085,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // --- Foreman config + status (localhost only) ---
-  app.get("/api/foreman/config", (c) => c.json(getForemanConfig()));
-  app.put("/api/foreman/config", async (c) => {
-    const parsed = await parseBody(c, ForemanConfigPatchSchema);
-    if (!parsed.ok) return parsed.res;
-    const config = setForemanConfig(parsed.data);
+  const applyForemanSettings: SettingsOwners["foreman"] = patch => {
+    const before = getForemanConfig();
+    const config = setForemanConfig(patch);
     // Stacked pull requests: every cached stack standing says whether Foreman will send its
     // prompt, so a change to Foreman's switches has to reach them now rather than at the next
     // Inspector sweep - or Foreman reads "pending" on a session it may no longer drive, and the
     // merge queue hides the manual send it now needs.
-    registry.refreshInspections();
+    if (before.enabled !== config.enabled || before.mode !== config.mode
+      || !isDeepStrictEqual(before.repoAllowlist, config.repoAllowlist)) registry.refreshInspections();
     if (config.enabled) workflowManager()?.reconcileDispatchedTaskWorkflows();
-    return c.json(config);
+    return config;
+  };
+  app.get("/api/foreman/config", (c) => c.json(getForemanConfig()));
+  app.put("/api/foreman/config", async (c) => {
+    const parsed = await parseBody(c, ForemanConfigPatchSchema);
+    if (!parsed.ok) return parsed.res;
+    return c.json(applyForemanSettings(parsed.data));
   });
   app.get("/api/foreman/status", (c) => c.json(foremanStatus(registry)));
   app.post("/api/foreman/health", async (c) => {
@@ -7318,14 +8186,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // --- Away mode (localhost only) ---
+  const applyAwayPreferences = (patch: Parameters<typeof setAwayConfig>[0]) => {
+    const next = setAwayConfig(patch);
+    // Close a return window before the operator's follow-up digest read.
+    if (!next.away) away?.flush();
+    return next;
+  };
   app.get("/api/away", (c) => c.json(getAwayConfig()));
   app.put("/api/away", async (c) => {
     const parsed = await parseBody(c, AwayConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
-    const next = setAwayConfig(parsed.data);
-    // Close the window synchronously on return: the poll tick is up to AWAY_POLL_MS
-    // behind, and the client's follow-up digest read would otherwise beat it.
-    if (!next.away) away?.flush();
+    const next = applyAwayPreferences(parsed.data);
+    registry.emitSettingsConfigChanged("away");
     return c.json(next);
   });
 
@@ -7429,8 +8301,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       commitPlanHtml: cfg.commitPlanHtml,
       alwaysDraftPr: cfg.alwaysDraftPr,
       planStorage: cfg.planStorage,
+      grillFirstKinds: cfg.grillFirstKinds,
       skills: catalog.skills.map((s) => ({ ...s, enabled: skillEnabled(cfg, s.id) })),
-      pending: pendingReloads(registry.snapshot().sessions, getSkillsAcks(), cfg),
+      pending: pendingReloads(registry.sessionList(), getSkillsAcks(), cfg),
       // Catalog problems plus a fresh look at the DISK. The drift check is what keeps a
       // failed STARTUP reconcile from being invisible: its problems had no PUT to answer,
       // so they went to a console nobody reads, and every toggle would render on while
@@ -7484,22 +8357,27 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
     // --- Inspector: automated review of the PRs Mission Control opened ---
-  app.get("/api/inspector/config", (c) => c.json(getInspectorConfig()));
-  app.put("/api/inspector/config", async (c) => {
-    const parsed = await parseBody(c, InspectorConfigPatchSchema);
-    if (!parsed.ok) return parsed.res;
-    const next = setInspectorConfig(parsed.data);
+  const applyInspectorSettings: SettingsOwners["inspector"] = patch => {
+    const next = setInspectorConfig(patch);
     // The per-session chip bakes `mode` in when the summary is resolved, and the tick
     // that would otherwise re-resolve it only runs while the feature is ENABLED. Without
     // this, flipping live -> dry-run leaves every card claiming the last review was
     // posted publicly, and flipping enabled -> off freezes the chips in whatever mode
     // was in force, indefinitely. This chip's whole job is that distinction.
-    registry.refreshInspections();
     registry.inspectorConfigChanged();
     // The rail dots and gear read Inspector enabled+mode off the live channel, so a write
     // that could move either has to push the new tuple (dropped downstream if unchanged).
     publishSettingsStatus(registry);
-    return c.json(next);
+    return next;
+  };
+  app.get("/api/inspector/config", (c) => c.json(getInspectorConfig()));
+  app.put("/api/inspector/config", async (c) => {
+    const parsed = await parseBody(c, InspectorConfigPatchSchema);
+    if (!parsed.ok) return parsed.res;
+    if (parsed.data.localReview !== undefined && !featureEnabled(LOCAL_INSPECTOR_FLAG_ID)) {
+      return c.json({ error: "This feature is disabled.", feature: LOCAL_INSPECTOR_FLAG_ID }, 404);
+    }
+    return c.json(applyInspectorSettings(parsed.data));
   });
   // The ledger. This is what makes dry-run legible: without somewhere to read what it
   // WOULD have said, a preview mode is indistinguishable from a broken one.
@@ -7579,8 +8457,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   /**
    * Close the findings the Inspector is carrying on one pull request.
    *
-   * The one mutating verb on this subsystem that is not a config change, and it exists
-   * because a finding that has genuinely been addressed could otherwise hold
+   * A finding that has genuinely been addressed could otherwise hold
    * `mergeBlock: findings` forever - see `resolveInspectorFindings` for the mechanism and
    * for what this pointedly does not loosen.
    *
@@ -7614,6 +8491,27 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     setStackAwaitReplacement(pr.key, parsed.data.wait ? Date.now() : null, Date.now());
     registry.refreshInspections();
     return c.json({ ok: true });
+  });
+
+  app.get("/api/inspector/review-allowance", (c) => {
+    const prKey = c.req.query("pr");
+    if (!prKey || !INSPECTOR_PR_KEY_PATTERN.test(prKey)) {
+      return c.json({ error: "pr must be a pull request key like owner/repo#123" }, 400);
+    }
+    const allowance = inspectorReviewAllowance(prKey);
+    return allowance ? c.json(allowance) : c.json({ error: "No adopted pull request with that key" }, 404);
+  });
+
+  app.post("/api/inspector/review-allowance", async (c) => {
+    if (!trustedLoopbackJsonRequest(c) || sessionControlActor(c.req.raw) || sessionControlCallerRefusal(c)) {
+      return c.json({ error: "Only the operator can grant additional Inspector reviews" }, 403);
+    }
+    const parsed = await parseBody(c, GrantInspectorReviewsSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = await grantInspectorReviews(parsed.data);
+    return result.ok
+      ? c.json({ grant: result.grant, idempotent: result.idempotent })
+      : c.json({ error: result.error }, result.status);
   });
 
   app.post("/api/inspector/resolve-findings", async (c) => {
@@ -7658,9 +8556,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // for the reason `ForemanStatus.models` documents: the env layer is invisible to the
   // browser, so a panel showing `config || default` would confidently print a model a
   // `MISSION_INSPECTOR_MODEL` in the daemon's environment is overriding.
-  app.get("/api/inspector/status", (c) =>
-    c.json({ model: inspectorModel(), runner: inspectorRunner() } satisfies InspectorStatus),
-  );
+  app.get("/api/inspector/status", (c) => {
+    const { model, runner } = inspectorExecution();
+    return c.json({ model, runner } satisfies InspectorStatus);
+  });
 
   // --- LLM: which provider does the app's own offline work, and on which model ---
   //
@@ -7668,15 +8567,47 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // four roles and the Inspector's one keep their own routes and their own blobs, because
   // each is edited by the panel that owns that subsystem - a second writer would turn a
   // per-key merge into a lost update.
-  app.get("/api/llm/config", (c) => c.json(getLlmConfig()));
+  const hiddenLlmJobs = () => LLM_JOB_IDS.filter((job) => {
+    const flag = LLM_JOB_SPECS[job].previewFlag;
+    return flag && !featureEnabled(flag);
+  });
+  const visibleLlmConfig = (config: ReturnType<typeof getLlmConfig>) => {
+    const models = { ...config.models };
+    const runners = { ...config.runners };
+    const efforts = { ...config.efforts };
+    for (const job of hiddenLlmJobs()) {
+      delete models[job];
+      delete runners[job];
+      delete efforts[job];
+    }
+    return { ...config, models, runners, ...(config.efforts && { efforts }) };
+  };
+  const applyLlmSettings: SettingsOwners["llm"] = patch => {
+    const previousRunner = getLlmConfig().runner;
+    const config = visibleLlmConfig(setLlmConfig(patch));
+    // Personas without a provider override follow this setting. Refresh their top-level SSE
+    // projections in the same mutation so the editor never advertises a stale effective model.
+    if (previousRunner !== config.runner) personas?.refreshExecution();
+    return config;
+  };
+  app.get("/api/llm/config", (c) => c.json(visibleLlmConfig(getLlmConfig())));
   app.put("/api/llm/config", async (c) => {
     const parsed = await parseBody(c, LlmConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
-    const config = setLlmConfig(parsed.data);
-    // Personas without a provider override follow this setting. Refresh their top-level SSE
-    // projections in the same mutation so the editor never advertises a stale effective model.
-    if ("runner" in parsed.data) personas?.refreshExecution();
-    return c.json(config);
+    for (const job of hiddenLlmJobs()) {
+      if (parsed.data.runners?.[job] !== undefined || parsed.data.models?.[job] !== undefined || parsed.data.efforts?.[job] !== undefined) {
+        return c.json({ error: "This feature is disabled.", feature: LLM_JOB_SPECS[job].previewFlag }, 404);
+      }
+    }
+    for (const job of LLM_JOB_IDS) {
+      if (LLM_JOB_SPECS[job].fixedThinking && parsed.data.efforts?.[job]) {
+        return c.json({ error: "Thinking is fixed for this job." }, 400);
+      }
+      if (LLM_JOB_SPECS[job].fixedModels && parsed.data.models?.[job]) {
+        return c.json({ error: "This job uses a fixed model for each provider." }, 400);
+      }
+    }
+    return c.json(applyLlmSettings(parsed.data));
   });
   // Resolved HERE rather than in the panel, for the reason `ForemanStatus.models` documents:
   // the env layer is invisible to the browser, so a panel showing `config || default` would
@@ -7690,20 +8621,33 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // The ledger this panel reads is the Inspector's (`/api/inspector/prs` above), because
   // it is the same ledger: a PR's merge block lives on the row that says we opened it.
   // Only the config is separate, and it is separate because the grant is.
+  const applyShippingSettings: SettingsOwners["shipping"] = patch => {
+    const before = getShippingConfig();
+    const next = setShippingConfig(patch);
+    // The Stacked pull requests default decides which readiness stamps still stand, so a
+    // dependent that would now wait for merge stops reading as ready at once.
+    if (before.stacking !== next.stacking || before.maxStackDepth !== next.maxStackDepth) tasks.reconcileStackReadiness();
+    // YOLO's armed state is an amber dot; a toggle here has to reach the rail and gear.
+    publishSettingsStatus(registry);
+    return next;
+  };
   app.get("/api/shipping/config", (c) => c.json(getShippingConfig()));
   app.put("/api/shipping/config", async (c) => {
     const parsed = await parseBody(c, ShippingConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
-    const next = setShippingConfig(parsed.data);
-    // The Stacked pull requests default decides which readiness stamps still stand, so a
-    // dependent that would now wait for merge stops reading as ready at once.
-    tasks.reconcileStackReadiness();
-    // YOLO's armed state is an amber dot; a toggle here has to reach the rail and gear.
-    publishSettingsStatus(registry);
-    return c.json(next);
+    return c.json(applyShippingSettings(parsed.data));
   });
 
   // --- Harnesses: dispatch-time defaults for launched sessions (localhost only) ---
+  const applyHarnessesSettings: SettingsOwners["harnesses"] = patch => {
+    const next = setHarnessesConfig(patch);
+    // Announced like every sibling settings route publishes its own change. Without this the
+    // settings panel learned of another tab's edit only on its next poll, and an already-open
+    // dispatch modal - which reads these defaults once, when it opens - never learned at all
+    // and went on naming a model that was no longer the default.
+    registry.emitHarnessesConfigChanged();
+    return next;
+  };
   app.get("/api/harnesses/config", (c) => c.json(getHarnessesConfig()));
   // What each harness's own settings say about its advisor, so the panel can tell the
   // operator whether a dispatched session will consult one. Read-only and read fresh: the
@@ -7728,18 +8672,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     let next;
     try {
-      next = setHarnessesConfig(parsed.data);
+      next = applyHarnessesSettings(parsed.data);
     } catch (error) {
       // A pair only the merge can judge - a model landing on a row that inherits its agent.
       // A refusal the panel can print, not a 500.
       if (error instanceof HarnessesConfigError) return c.json({ error: error.message }, 400);
       throw error;
     }
-    // Announced like every sibling settings route publishes its own change. Without this the
-    // settings panel learned of another tab's edit only on its next poll, and an already-open
-    // dispatch modal - which reads these defaults once, when it opens - never learned at all
-    // and went on naming a model that was no longer the default.
-    registry.emitHarnessesConfigChanged();
     return c.json(next);
   });
 
@@ -7762,6 +8701,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const taskSourcesView = (): TaskSourcesView => {
     const cfg = getTaskSourcesConfig();
     return {
+      revision: appConfigRevision(APP_CONFIG_ENTRIES.taskSources),
       sources: cfg.sources,
       status: taskSourceStatuses(cfg.sources),
       sync: sourceSyncReviews(cfg.sources),
@@ -7777,6 +8717,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     };
   };
 
+  const applyTaskSourceSettings = (patch: TaskSourcesConfigPatch) => {
+    const before = getTaskSourcesConfig();
+    const saved = setTaskSourcesConfig(patch);
+    noteTaskSourceConfigChange(before.sources, saved.sources);
+    publishSettingsStatus(registry);
+    return saved;
+  };
   app.get("/api/task-sources/config", (c) => c.json(taskSourcesView()));
 
   app.post("/api/task-sources/:id/sync/:taskId/resolve", async (c) => {
@@ -7798,8 +8745,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * `resolveTaskRepoRoot` before filing any task and reports that stricter refusal there.
    */
   app.put("/api/task-sources/config", async (c) => {
-    const parsed = await parseBody(c, TaskSourcesConfigPatchSchema);
+    const parsed = await parseBody(c, TaskSourcesUpdateSchema);
     if (!parsed.ok) return parsed.res;
+    const staleSources = () => c.json({ error: "Task sources changed. Review the current settings and try again." }, 409);
+    const { revision } = parsed.data;
+    if (revision !== appConfigRevision(APP_CONFIG_ENTRIES.taskSources)) return staleSources();
     const before = getTaskSourcesConfig();
     const beforeById = new Map(before.sources.map((source) => [source.id, source]));
     const sources = [];
@@ -7820,12 +8770,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
       sources.push({ ...s, repoRoot });
     }
-    setTaskSourcesConfig({ sources });
-    noteTaskSourceConfigChange(before.sources, sources);
-    // Removing a failing source, or pausing one, changes the failing count the red dot
-    // reads. `noteTaskSourceConfigChange` has already cleared health for a just-paused
-    // source, so this recompose sees the new count.
-    publishSettingsStatus(registry);
+    if (revision !== appConfigRevision(APP_CONFIG_ENTRIES.taskSources)) {
+      return staleSources();
+    }
+    applyTaskSourceSettings({ sources });
     return c.json(taskSourcesView());
   });
 
@@ -7954,7 +8902,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!isPipelineProviderId(provider)) {
       return c.json({ error: "no such pipeline provider" }, 400);
     }
-    return c.json(await pipelineInstallerCandidates(provider, await listRepos()));
+    try {
+      return c.json(await pipelineInstallerCandidates(provider, await listRepos()));
+    } catch (error) {
+      return scanUnavailableAnswer(c, error);
+    }
   });
 
   /**
@@ -7968,7 +8920,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, PipelineInstallerLaunchSchema);
     if (!parsed.ok) return parsed.res;
     const body = parsed.data;
-    const launch = await pipelineInstallerLaunch(body.provider, body.checkout, await listRepos());
+    // `fresh`: the launch re-verifies the checkout against the catalog, and must not accept one
+    // from a scan that predates a removal. The candidate list above is a picker and stays instant.
+    let catalog: string[];
+    try {
+      catalog = await listRepos({ fresh: true });
+    } catch (error) {
+      return scanUnavailableAnswer(c, error);
+    }
+    const launch = await pipelineInstallerLaunch(body.provider, body.checkout, catalog);
     if (!launch.ok) {
       const answer: PipelineInstallerLaunchResult = {
         ok: false,
@@ -8064,6 +9024,25 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * operator who switches a repository off and keeps looking at the page is entitled to
    * see it happen.
    */
+  const applyPipelineSettings: typeof setPipelinesConfig = config => {
+    const saved = setPipelinesConfig(config);
+    reconcilePipelineConsent(registry);
+    publishSettingsStatus(registry);
+    return saved;
+  };
+  const applyPipelineLaunchRuntime = (launchRuntime: PipelineLaunchRuntime): PipelineLaunchRuntime => {
+    const current = getPipelinesConfig();
+    if (current.launchRuntime === launchRuntime) return launchRuntime;
+    const saved = applyPipelineSettings({ ...current, launchRuntime });
+    settingsChanged("pipelines.launchRuntime");
+    return saved.launchRuntime;
+  };
+  app.patch("/api/pipelines/config", async (c) => {
+    const parsed = await parseBody(c, PipelineRuntimePatchSchema);
+    if (!parsed.ok) return parsed.res;
+    applyPipelineLaunchRuntime(parsed.data.launchRuntime);
+    return c.json(await pipelinesView(false));
+  });
   app.put("/api/pipelines/config", async (c) => {
     const parsed = await parseBody(c, PipelinesConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
@@ -8084,19 +9063,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       seen.add(key);
       repos.push({ ...repo, repoRoot });
     }
-    setPipelinesConfig({
+    applyPipelineSettings({
       enabled: parsed.data.enabled,
-      launchRuntime: parsed.data.launchRuntime,
+      launchRuntime: parsed.data.launchRuntime ?? getPipelinesConfig().launchRuntime,
       foremanMechanicalTriage: parsed.data.foremanMechanicalTriage,
       repos,
     });
-    reconcilePipelineConsent(registry);
-    // The tuple carries how many repositories are being observed, and the Runs page draws
-    // its Pipelines tab from that. Published here rather than waited for on the watcher's
-    // once-a-minute presence check, for the same reason the reconciliation above is not
-    // deferred to the next tick: an operator who switches a repository on is entitled to
-    // see the surface it produces without wondering whether they mis-clicked.
-    publishSettingsStatus(registry);
     return c.json(await pipelinesView(false));
   });
 
@@ -8278,6 +9250,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.ok ? c.json(answer) : c.json(answer, result.status as 404 | 409 | 502 | 504);
   });
 
+
+
   // --- Dashboard UI preferences (localhost only) ---
   //
   // Layout, keybindings, alert delivery, rich text. The daemon only stores these; nothing
@@ -8288,9 +9262,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // defaults, and the dashboard's one-time adoption of pre-rename `localStorage` MUST NOT
   // fire against a config the operator already has.
   app.get("/api/ui/config", (c) => c.json(uiConfigView()));
+  // Skin invalidations and reconnects only need this scalar. Keep the separate voice revisions
+  // and full config hydration on their existing read path.
+  app.get("/api/ui/skin", (c) => c.json({ skin: getUiConfig(false).skin }));
   app.put("/api/ui/config", async (c) => {
     const parsed = await parseBody(c, UiConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
+    // `ui.voice` is behind its flag like the voice routes: with it off a write is refused, and
+    // nothing in the patch is saved.
+    if (parsed.data.voice !== undefined && !featureEnabled(VOICE_FLAG)) {
+      return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
+    }
     setUiConfig(parsed.data);
     return c.json(uiConfigView());
   });
@@ -8541,33 +9523,287 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }, 503);
   // Recomputed on read, so a copy written or removed behind the daemon's back shows at once
   // and reaches every open dashboard through the same `storage_health` event.
+  const storageUnavailable = (c: Context) => c.json({
+    error: "service_unavailable" as const,
+    message: "Storage health service is unavailable",
+  }, 503);
   app.get("/api/storage", (c) => {
-    if (!storageHealth) {
-      return c.json({
-        error: "service_unavailable" as const,
-        message: "Storage health service is unavailable",
-      }, 503);
-    }
+    if (!storageHealth) return storageUnavailable(c);
     const view: StorageView = { health: storageHealth.recompute(), config: getDatabaseBackupsConfig() };
     return c.json(view);
   });
+  const saveBackupSettings = (patch: Parameters<typeof setDatabaseBackupsConfig>[0], expectRemove: string[]) => {
+    if (!databaseBackups) throw new Error("Database backup service is unavailable");
+    const saved = setDatabaseBackupsConfig(patch, databaseBackups, expectRemove);
+    registry.emitStorageConfigChanged();
+    return saved;
+  };
   app.put("/api/storage/backups/config", async (c) => {
     if (!databaseBackups) return databaseBackupsUnavailable(c);
-    const parsed = await parseBody(c, DatabaseBackupsConfigPatchSchema);
+    const parsed = await parseBody(c, DatabaseBackupsSaveRequestSchema);
     if (!parsed.ok) return parsed.res;
-    // The validated patch always parses, so what throws here is SQLite, as with a full disk.
+    const { expectRemove, ...patch } = parsed.data;
+    // No save deletes a copy its caller did not name. A request without `expectRemove` is taken
+    // to expect no deletions: one that deletes nothing (an interval, a raised count) goes through
+    // as before, and one that would delete copies is refused with the exact list, which the
+    // caller confirms by sending it back. That refusal is the preview for any API caller.
+    // The validated patch always parses, so what throws here is SQLite, as with a full disk, or
+    // a list the copies no longer match.
     let saved;
     try {
-      saved = setDatabaseBackupsConfig(parsed.data, databaseBackups);
+      saved = saveBackupSettings(patch, expectRemove ?? []);
+    } catch (error) {
+      if (error instanceof StaleBackupPreviewError) {
+        return c.json(expectRemove === undefined
+          ? {
+              error: "preview_required" as const,
+              message: `Saving these limits deletes ${error.remove.length} ${error.remove.length === 1 ? "copy" : "copies"}. Nothing was saved or deleted; send them as expectRemove to confirm.`,
+              remove: error.remove,
+            }
+          : { error: "stale_preview" as const, message: error.message, remove: error.remove }, 409);
+      }
+      return c.json({
+        error: "save_failed" as const,
+        message: error instanceof Error ? error.message : String(error),
+      }, 500);
+    }
+    return c.json(saved);
+  });
+
+  app.get("/api/agent-environment", async (c) => {
+    const view = await agentEnvironmentPresence();
+    return c.json(view, view.variables === null ? 409 : 200);
+  });
+  app.put("/api/agent-environment", async (c) => {
+    const parsed = await parseBody(c, AgentEnvironmentSaveSchema);
+    if (!parsed.ok) return c.json({ error: "Enter up to 32 unique, non-reserved variable names." }, 400);
+    const saved = saveAgentEnvironment(parsed.data.names, parsed.data.expectedRevision);
+    if (!saved.ok) return c.json({ ...saved.selection, variables: null }, 409);
+    const view = await agentEnvironmentPresence(saved.selection);
+    return c.json(view, view.variables === null ? 409 : 200);
+  });
+  app.get("/api/feature-flags", (c) => c.json({ config: getFeatureFlagsConfig() }));
+  app.put("/api/feature-flags", async (c) => {
+    const parsed = await parseBody(c, FeatureFlagIntentSchema);
+    if (!parsed.ok) return parsed.res;
+    try {
+      const result = applyFeatureFlagIntent(parsed.data);
+      if (!result.ok) return c.json({ error: result.error }, 400);
+      return c.json({ config: result.config });
+    } catch (error) {
+      return c.json({ error: "save_failed", message: error instanceof Error ? error.message : String(error) }, 500);
+    }
+  });
+
+  // Task shaping, behind its preview flag. See docs/task-shaping.md.
+  registerShapingRoutes(app, { taskById: (id) => tasks.get(id) ?? tasks.getDurable(id) });
+
+  // Voice addressing, behind its preview flag. See docs/voice.md.
+  const voiceQuestion = (q: ReviewItem) => q.kind === "input" && (q.decisions?.length ?? 0) <= 1;
+  registerVoiceRoutes(app);
+  registerSpeakerRoutes(app, registry);
+  const voiceResumes = new Map<string, {
+    active: Set<() => boolean>;
+    result: Promise<Awaited<ReturnType<typeof hibernation.resume>> | null>;
+  }>();
+  function resumeForVoice(taskId: string, active: () => boolean) {
+    const pending = voiceResumes.get(taskId);
+    if (pending) {
+      pending.active.add(active);
+      return pending.result;
+    }
+    const waiters = new Set([active]);
+    const result = (async () => {
+      const record = registry.getTask(taskId)?.hibernation;
+      if (record?.runtime === "sdk") await registry.waitForPendingEviction(record.sessionId);
+      if (!featureEnabled(VOICE_FLAG) || ![...waiters].some(stillActive => stillActive())) return null;
+      return hibernation.resume(taskId);
+    })().finally(() => voiceResumes.delete(taskId));
+    voiceResumes.set(taskId, { active: waiters, result });
+    return result;
+  }
+  registry.voiceRouter = registerVoiceUtteranceRoutes(app, {
+    available(sessionId) {
+      const session = registry.getSession(sessionId);
+      return !!session && session.state !== "exited";
+    },
+    openQuestions: sessionId => reviews.openAsks(sessionId).length,
+    async deliver(target, text, utteranceId, command, active, onQueued) {
+      if (target.state === "not-running") return "not-running";
+      let sessionId = target.sessionId;
+      if (target.state === "hibernated") {
+        if (command === "stop" || !target.taskId) return "not-running";
+        if (!active?.()) return { outcome: "failed", detail: "Voice delivery cancelled." };
+        const resumed = await resumeForVoice(target.taskId, active);
+        if (!resumed || !active() || !featureEnabled(VOICE_FLAG)) return { outcome: "failed", detail: "Voice delivery cancelled." };
+        if (!resumed.ok) return { outcome: "failed", detail: resumed.error };
+        sessionId = resumed.task.sessionId;
+      }
+      const session = sessionId && registry.getSession(sessionId);
+      if (!session || session.state === "exited" || session.state === "stopping") return "not-running";
+      if (command === "stop") {
+        const unsupported = interruptUnsupportedWhy(session.agent, session.runtime);
+        if (unsupported) return { outcome: "failed", detail: unsupported };
+        const result = await interruptSession(session, sdkSessions, pendingTurns, panes, pauses);
+        return result.ok ? "sent" : { outcome: "failed", detail: result.error || "Interrupt refused." };
+      }
+      if (!pendingTurns) return { outcome: "failed", detail: "Pending turns are unavailable." };
+      const result = pendingTurns.submitSpoken(session.id, text, utteranceId, onQueued);
+      const turn = result.pendingTurn;
+      if (!turn) return { outcome: "failed", detail: result.error || "Queue refused the message." };
+      reviews.tryFileForQueuedSpeech(session.id);
+      const held = registry.hasPendingReviewCall(session.id);
+      return { outcome: held ? "held" : "queued", turnId: turn.id };
+    },
+  }, (card) => registry.emitVoiceCard(card), voiceDecider, {
+    inbox: {
+      forms: () => registry.pendingReviews().filter(q => q.kind === "plan-decisions"),
+      formsEnabled: () => getVoiceConfig().planFormsByVoice,
+      emit: event => registry.emitQuestionEvent(event),
+      markReadTarget: (target, openId) => {
+        if (!reports) return undefined;
+        const key = target.kind === "resident" ? target.key : target.sessionId && sessionAuthorKey(target.sessionId);
+        if (openId !== null) {
+          const report = reports.get(openId);
+          if (!report || !reportToRead(report)) return undefined;
+          // A task keeps its call sign when redispatched under a new session author.
+          const sameTask = target.kind === "session" && target.taskId !== null && target.taskId === report.taskId;
+          return report.author.key === key || sameTask ? report.id : undefined;
+        }
+        return key ? resolveMarkReadTarget(key, reports.openReportsBy(key), null)?.id : undefined;
+      },
+      markUndrawnReportRead: async id => (await markReportRead(id, path =>
+        app.request(path, { method: "POST", headers: { host: "localhost" } }))).ok,
+    },
+    pending: () => registry.pendingReviews().filter(voiceQuestion),
+    forSession: sessionId => registry.reviewsFor(sessionId).filter(voiceQuestion),
+    publish: (reviewId, answer) => registry.emitQuestionEvent({ type: "voice_answer", reviewId, answer }),
+    removeCompanion: id => registry.emitQuestionEvent({ type: "voice_card_remove", id }),
+    open: (windowId, review) => registry.emitQuestionEvent({ type: "voice_open_question", windowId, sessionId: review.sessionId, reviewId: review.id }),
+    dictate: (windowId, target, text, capture, interim) => registry.emitQuestionEvent({ type: "voice_dictation", windowId, target, text, capture, interim }),
+    probeDictation: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_dictation_probe", windowId, sequence }),
+    confirmFocus: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_confirm_focus", windowId, sequence }),
+    async resolve(answer) {
+      const review = registry.getReview(answer.reviewId);
+      if (!featureEnabled(VOICE_FLAG) || review?.kind !== "input" || review.status !== "pending") return false;
+      const response = answer.selections ? formatResponse(review.decisions!, answer.selections, decisionLead("input")) : answer.text;
+      const resolution = ResolveReviewSchema.safeParse({ action: "answer", by: "human", response, selections: answer.selections });
+      return resolution.success && resolveReview(review.id, resolution.data, "human").kind === "committed";
+    },
+  });
+
+  // Settings > Storage's own limits. Saving never deletes anything: the limits warn, and the
+  // idle-cache budget only chooses what a cleanup preview offers.
+  const saveStorageLimits: NonNullable<SettingsOwners["storageLimits"]> = patch => {
+    const limits = setStorageLimitsConfig(patch);
+    // The aggregate publishes the new limits and any warning they start or end.
+    storageHealth?.recompute();
+    return limits;
+  };
+  app.put("/api/storage/limits", async (c) => {
+    if (!storageHealth) return storageUnavailable(c);
+    const parsed = await parseBody(c, StorageLimitsConfigPatchSchema);
+    if (!parsed.ok) return parsed.res;
+    let limits;
+    try {
+      limits = saveStorageLimits(parsed.data);
     } catch (error) {
       return c.json({
         error: "save_failed" as const,
         message: error instanceof Error ? error.message : String(error),
       }, 500);
     }
-    // A save that prunes nothing publishes no `storage_health`, so other windows learn here.
-    registry.emitStorageConfigChanged();
-    return c.json(saved);
+    return c.json({ limits });
+  });
+
+  // Measure now. The walk runs in the background and can take minutes; the answer is the state
+  // it started, and the finished measurement arrives through `storage_health`.
+  const settingsChanged = (key: string) => {
+    const domain = settingsRefreshDomain(key);
+    if (domain) registry.emitSettingsConfigChanged(domain);
+  };
+  const getTypedSettings = typedSettings({
+    advisorModelIds: agent => modelCatalogs?.cachedModelIds(agent) ?? [],
+    worktreePoolRoots: () => worktreeOperations?.manager?.store.pools().map(pool => pool.gitCommonDirectory) ?? [],
+    workflows: applyWorkflowPreferences,
+    harnesses: patch => {
+      try { return applyHarnessesSettings(patch); }
+      catch (error) {
+        if (error instanceof HarnessesConfigError) throw new InvalidSettingValue();
+        throw error;
+      }
+    },
+    foreman: applyForemanSettings,
+    inspector: applyInspectorSettings,
+    llm: applyLlmSettings,
+    shipping: applyShippingSettings,
+    cost: setCostConfig,
+    skills: patch => {
+      const result = applySkillsConfig(patch);
+      if (result.refused.length) throw new InvalidSettingValue();
+      return result.config;
+    },
+    worktrees: worktreeOperations ? patch => worktreeOperations.setConfig(patch) : undefined,
+    storageLimits: storageHealth ? saveStorageLimits : undefined,
+    backups: databaseBackups ? patch => {
+      try { return saveBackupSettings(patch, []); }
+      catch (error) {
+        if (error instanceof StaleBackupPreviewError) throw new InvalidSettingValue();
+        throw error;
+      }
+    } : undefined,
+  }, settingsChanged);
+  const specialized = specializedSettings({
+    away: applyAwayPreferences,
+    repoIndex: patch => {
+      if (repositoryIndexEnvironmentOverride()) throw new InvalidSettingValue();
+      try { return applyRepoIndexSettings(patch); }
+      catch (error) {
+        if (error instanceof RepoIndexConfigError) throw new InvalidSettingValue();
+        throw error;
+      }
+    },
+  }, settingsChanged);
+  const workflowDefaults = workflowDefaultSettings(workflowManager, applyWorkflowPreferences, settingsChanged);
+  const pipelineRuntime = pipelineRuntimeSetting(applyPipelineLaunchRuntime);
+  registerSessionSettingsRoutes(app, registry, authorizeSessionSettings, () => [
+    ...getTypedSettings(), ...specialized, ...workflowDefaults, pipelineRuntime,
+    ...taskSourceSettings({ read: getTaskSourcesConfig, apply: applyTaskSourceSettings, changed: settingsChanged }),
+  ]);
+
+  app.post("/api/storage/usage/measure", (c) => {
+    if (!storageUsage || !storageHealth) return storageUnavailable(c);
+    void storageUsage.measure();
+    void storageUsage.checkVolume();
+    return c.json({ usage: storageUsage.usage() }, 202);
+  });
+
+  // What the idle-cache budget would remove right now. On demand rather than in the aggregate,
+  // because it observes every native slot through Git.
+  app.get("/api/storage/pool-caches", async (c) => {
+    if (!storageUsage || !worktreeOperations) {
+      return c.json({
+        error: "worktrees_unavailable",
+        message: "Native worktree pools are unavailable",
+      } satisfies IdleCachePlanUnavailable, 503);
+    }
+    const limits = getStorageLimitsConfig();
+    try {
+      const status = await worktreeOperations.manager.status();
+      return c.json(planIdleCache({
+        status,
+        slotBytes: (path) => storageUsage.slotBytes(path),
+        sizesMeasuredAt: storageUsage.measurement()?.measuredAt ?? null,
+        budgetBytes: limits.poolIdleBudgetBytes,
+        keepWarm: limits.poolKeepWarm,
+        now: Date.now(),
+      }));
+    } catch (error) {
+      return c.json({
+        error: "worktrees_unavailable",
+        message: error instanceof Error ? error.message : String(error),
+      } satisfies IdleCachePlanUnavailable, 503);
+    }
   });
 
   // Back up now: a `manual` copy through the same single-flight capture as the hourly one.
@@ -8639,18 +9875,30 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const result = await (setupInstallDeps?.installPiExtension ?? installPiExtensionFromSetup)();
       return c.json({ ...result, id: "pi-integration" }, result.ok ? 200 : result.status);
     }
-    const result = await executeSetupInstall(parsed.data, {
-      catalog: setupInstallDeps?.catalog ?? DEFAULT_SETUP_INSTALL_CATALOG,
-      homeDir: setupInstallDeps?.homeDir ?? homedir(),
-      listRepoRoots: setupInstallDeps?.listRepoRoots ?? listRepos,
-      listProviderInstallers:
-        setupInstallDeps?.listProviderInstallers ?? pipelineInstallerCandidates,
-      prepareProviderInstaller:
-        setupInstallDeps?.prepareProviderInstaller ?? pipelineInstallerLaunch,
-      resolveExecutable:
-        setupInstallDeps?.resolveExecutable ?? (async (id) => (await locateExecutable(id))?.path ?? null),
-      launchTerminal: terminalLauncher,
-    });
+    let result: Awaited<ReturnType<typeof executeSetupInstall>>;
+    try {
+      result = await executeSetupInstall(parsed.data, {
+        catalog: setupInstallDeps?.catalog ?? DEFAULT_SETUP_INSTALL_CATALOG,
+        // `homedir()` reads this process's HOME, the same effective home the daemon's own
+        // probes run under, so a sign-in pinned to it stores credentials where they are read.
+        homeDir: setupInstallDeps?.homeDir ?? homedir(),
+        // `fresh`: this picks the one verified installer checkout and launches it, so it acts on
+        // the catalog rather than offering it.
+        listRepoRoots: setupInstallDeps?.listRepoRoots ?? (() => listRepos({ fresh: true })),
+        listProviderInstallers:
+          setupInstallDeps?.listProviderInstallers ?? pipelineInstallerCandidates,
+        prepareProviderInstaller:
+          setupInstallDeps?.prepareProviderInstaller ?? pipelineInstallerLaunch,
+        resolveExecutable:
+          setupInstallDeps?.resolveExecutable ?? (async (id) => (await locateExecutable(id))?.path ?? null),
+        ...(setupInstallDeps?.conductorIntegration
+          ? { conductorIntegration: setupInstallDeps.conductorIntegration }
+          : {}),
+        launchTerminal: terminalLauncher,
+      });
+    } catch (error) {
+      return scanUnavailableAnswer(c, error);
+    }
     return c.json(result.body, result.status as ContentfulStatusCode);
   });
 
@@ -8676,9 +9924,46 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * refusals. The one path a route takes to file a task, so a report session or a retried chat
    * cannot become a task the form would have refused.
    */
+  /**
+   * `create` and `alongside` in one transaction. A rollback (a throw from `create` after it
+   * published the task, from `alongside`, or a failed COMMIT) leaves no registry entry: every
+   * task that appeared in the registry during the attempt and has no durable row is removed,
+   * which also tells every window it is gone. Found by comparison rather than from `create`'s
+   * return, so a throw inside `create` (a `task_upsert` listener, say) is cleaned up too. The
+   * attempt is synchronous, so nothing else can add a task meanwhile. The task is a backlog task,
+   * so nothing was launched.
+   */
+  function createWithin(create: () => Task, alongside: (task: Task) => void): Task {
+    const before = new Set(registry.listTasks().map((task) => task.id));
+    try {
+      return inTransaction(() => {
+        const created = create();
+        alongside(created);
+        return created;
+      });
+    } catch (error) {
+      for (const task of registry.listTasks()) {
+        if (!before.has(task.id) && !getDurableTaskRow(task.id)) registry.removeTask(task.id);
+      }
+      throw error;
+    }
+  }
+
   async function createTaskFromDispatch(
     data: TypeOf<typeof DispatchSchema>,
+    workUnit?: TaskWorkUnitSource,
+    /**
+     * A write that must land with the task row or not at all: run inside the transaction that
+     * creates the task, and a throw from it rolls the task back. Only for a backlog task, so
+     * nothing is launched before the transaction commits; `tasks.create` does publish the task
+     * to the registry inside it, so a rolled-back creation removes that entry again.
+     */
+    alongside?: (task: Task) => void,
+    operatorRequest = false,
   ): Promise<{ ok: true; task: Task } | { ok: false; status: 400 | 404 | 409 | 503; body: Record<string, unknown> }> {
+    if (alongside && !data.backlog) {
+      throw new Error("createTaskFromDispatch: a write alongside the task row needs a backlog task, so nothing launches before it commits");
+    }
     const prepared = await prepareTaskRepositories({
       primary: data.repoRoot,
       extras: data.extraRepoRoots,
@@ -8695,7 +9980,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (error instanceof PlanStoreError) return { ok: false, status: 409, body: { error: error.message } };
       throw error;
     }
-    const { workflowId } = creationPolicy;
+    const { workflowId, grillFirst } = creationPolicy;
     // Resolved HERE rather than left to `TaskManager.create`, because the checks below
     // - the multi-repo capability, the Workflow dispatch block, and the plan-skill block -
     // are all questions about the harness this task will actually get, and an omitted agent
@@ -8716,18 +10001,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // up. Only when it would DISPATCH: backlogging is not dispatching, the toggle can be
     // flipped before the task launches, and `TaskManager.dispatch` asks again at that moment.
     if (!data.backlog) {
-      const planBlock = planDispatchBlock({ ...data, agent });
+      const planBlock = planDispatchBlock({ ...data, agent })
+        ?? grillFirstDispatchBlock({ kind: data.kind, agent, grillFirst });
       if (planBlock) return { ok: false, status: 409, body: { error: planBlock } };
     }
     try {
+      const create = () => tasks.create(
+        { ...data, agent, repoRoot, extraRepoRoots, workflowId },
+        undefined,
+        MANUAL_DISPATCH_TASK_CREATE,
+        creationPolicy,
+        workUnit,
+        operatorRequest,
+      );
       return {
         ok: true,
-        task: tasks.create(
-          { ...data, agent, repoRoot, extraRepoRoots, workflowId },
-          undefined,
-          MANUAL_DISPATCH_TASK_CREATE,
-          creationPolicy,
-        ),
+        task: alongside ? createWithin(create, alongside) : create(),
       };
     } catch (error) {
       if (error instanceof TaskDependencyError || error instanceof PlanStoreError) {
@@ -8745,7 +10034,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/tasks", async (c) => {
     const parsed = await parseBody(c, DispatchSchema);
     if (!parsed.ok) return parsed.res;
-    const created = await createTaskFromDispatch(parsed.data);
+    const created = await createTaskFromDispatch(parsed.data, undefined, undefined, sessionControlCallerRefusal(c) === null);
     return created.ok ? c.json(created.task) : c.json(created.body, created.status);
   });
 
@@ -8879,7 +10168,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (taskKindCreator(task.kind) === "resident-launch") {
       return c.json({ error: "launch this resident again from its profile" }, 409);
     }
-    if (taskKindAllowsBacklog(task.kind)) {
+    if (taskAllowsBacklog(task)) {
       const refused = taskWorkflowDispatchRefusal(task);
       if (refused) return c.json(refused.body, refused.status);
       // A failure that kept a worktree cannot be dispatched over it; re-file it first, which
@@ -8888,7 +10177,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         const filed = await tasks.reschedule(task.id);
         if (!filed.ok) return c.json({ error: filed.error }, 409);
       }
-      const r = await tasks.dispatch(task.id, { overrideDisabled: true });
+      // The operator's own retry of a failed launch: it is neither held as parked nor by a pause.
+      // Only the operator's: an agent calling this route is held like any other launch.
+      const r = await tasks.dispatch(task.id, {
+        overrideDisabled: true,
+        overridePauseHold: mayOverridePauseHold(c),
+        operatorRequest: sessionControlCallerRefusal(c) === null,
+      });
       return r.ok ? c.json({ ok: true, task: r.task }) : c.json({ error: r.error }, 409);
     }
     const workKey = launchWorkKey(task);
@@ -8917,12 +10212,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       model: task.model ?? undefined,
       effort: task.effort ?? undefined,
       personaId: task.personaId ?? undefined,
+      // The same agent tried again answers to the same name.
+      callSign: task.callSign ?? undefined,
       workflowId: task.workflowId,
+      grillFirst: task.grillFirst ?? false,
       priority: task.priority,
       labels: task.labels,
     });
     if (!input.success) return c.json({ error: input.error.issues[0]?.message ?? "this task cannot be filed again" }, 400);
-    const created = await createTaskFromDispatch(input.data);
+    // The same piece of work tried again, so the same work unit.
+    const created = await createTaskFromDispatch(input.data, { inherit: [task.id] }, undefined, sessionControlCallerRefusal(c) === null);
     if (!created.ok) return c.json(created.body, created.status);
     // A report session filed again is still a report session.
     const filed = task.launchReportFor
@@ -8932,6 +10231,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }
 
   if (residents && residentLoop) registerResidentLoopRoutes(app, { registry, loop: residentLoop, residents });
+  if (residentInstructions) registerResidentInstructionRoutes(app, { registry, changes: residentInstructions });
   app.get("/api/residents/skills", (c) => c.json(residentSkillIndex()));
   app.put("/api/residents/skill-sources", async (c) => {
     const parsed = await parseBody(c, UpdateResidentSkillSourcesSchema);
@@ -9129,6 +10429,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!recipe.dispatch) return c.json({ ok: true, task });
     const launched = await tasks.dispatch(task.id, {
       overrideDisabled: recipe.dispatch.overrideDisabled,
+      // A tour the operator started: theirs to launch whatever is paused. Not a token caller's.
+      overridePauseHold: mayOverridePauseHold(c),
       missionMcp: recipe.dispatch.missionMcp,
     });
     if (!launched.ok) {
@@ -9203,7 +10505,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           resumable: false,
         });
       } else {
-        const stopped = await requestSessionStop(session, sdkSessions);
+        const stopped = await requestSessionStop(session, sdkSessions, undefined, pauses);
         if (!stopped.ok) {
           return c.json(
             { ok: false, error: `task marked done, but the session could not be closed: ${stopped.error ?? "failed"}`, task: completed },
@@ -9345,12 +10647,26 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
   });
 
-  async function dispatchSavedTask(c: Context, id: string) {
+  /**
+   * Whether this request may lift the operator's launch hold (`overridePauseHold`): only the
+   * operator's own, by the same test the pause routes apply. An agent holding the daemon token
+   * can call any of these routes directly, so a flag in the body is never trusted on its own.
+   */
+  const mayOverridePauseHold = (c: Context): boolean => sessionControlCallerRefusal(c) === null;
+
+  async function dispatchSavedTask(c: Context, id: string, caller: "dashboard" | "agent" = "dashboard") {
     const parsed = await parseBody(c, DispatchBacklogTaskSchema);
     if (!parsed.ok) return parsed.res;
     const refused = taskWorkflowDispatchRefusal(tasks.get(id));
     if (refused) return c.json(refused.body, refused.status);
-    const r = await tasks.dispatch(id, parsed.data);
+    // An agent may not lift the operator's launch hold for itself: the pause is the operator's,
+    // unlike `overrideDisabled`, which the MCP tool documents as the agent's to set. Checked at
+    // this boundary, not only on the MCP route: the dashboard route is reachable with the token.
+    const r = await tasks.dispatch(id, {
+      ...parsed.data,
+      overridePauseHold: parsed.data.overridePauseHold && caller === "dashboard" && mayOverridePauseHold(c),
+      operatorRequest: caller === "dashboard" && sessionControlCallerRefusal(c) === null,
+    });
     if (!r.ok) {
       return c.json({ error: r.error }, r.error === "no such task" ? 404 : 409);
     }
@@ -9466,6 +10782,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     const r = await tasks.assign(id, parsed.data.sessionId, {
       overrideDisabled: parsed.data.overrideDisabled,
+      overridePauseHold: parsed.data.overridePauseHold === true && mayOverridePauseHold(c),
       confirmReset: parsed.data.confirmReset,
     });
     return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
@@ -9556,7 +10873,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       throw error;
     }
     if (!t) return c.json({ error: "no such task" }, 404);
-    return c.json({ ...t, sessionClosureRequested: taskHasWorktrees(t) && t.sessionId !== null });
+    return c.json({ ...t, sessionClosureRequested: !episodeForTask(t) && taskHasWorktrees(t) && t.sessionId !== null });
   });
 
   app.delete("/api/tasks/:id", async (c) => {
@@ -9576,19 +10893,29 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const scheduleValidationFailure = (c: Context, error: ScheduleValidationError) =>
     c.json({ error: error.message, field: error.field }, 400);
 
-  app.get("/api/schedules", (c) => {
+  // MCP aliases share the dashboard handlers and daemon-owned validation.
+  const scheduleMcpAuth: MiddlewareHandler = async (c, next) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    await next();
+  };
+  app.use("/mcp/schedules", scheduleMcpAuth);
+  app.use("/mcp/schedules/*", scheduleMcpAuth);
+
+  const listScheduleCatalog = (c: Context) => {
     const svc = scheduleService();
     if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
     // Served from the Registry, the SAME live collection the SSE snapshot carries, so a GET
     // and a reconnect return byte-identical catalogs. Non-archived schedules only.
     return c.json(registry.listSchedules());
-  });
+  };
+  app.get("/api/schedules", listScheduleCatalog);
+  app.get("/mcp/schedules", listScheduleCatalog);
 
   // Preview is a READ: no schedule, revision, occurrence, or task is written and no
   // ServerEvent is emitted. It forwards the WHOLE definition and the service runs the same
   // validation save does - cadence, name, title, intent, and repo-root resolution - so the
   // browser can never preview a definition the save route would then refuse.
-  app.post("/api/schedules/preview", async (c) => {
+  const previewScheduleDefinition = async (c: Context) => {
     const svc = scheduleService();
     if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
     const parsed = await parseBody(c, SchedulePreviewSchema);
@@ -9612,9 +10939,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // sub-hour interval, a non-repository root) returns `ok:false` with the offending field -
     // a 400, not a 500.
     return result.ok ? c.json(result) : scheduleValidationFailure(c, result.error);
-  });
+  };
+  app.post("/api/schedules/preview", previewScheduleDefinition);
+  app.post("/mcp/schedules/preview", previewScheduleDefinition);
 
-  app.post("/api/schedules", async (c) => {
+  const createScheduleDefinition = async (c: Context) => {
     const svc = scheduleService();
     if (!svc) return c.json({ error: "Schedule service unavailable" }, 503);
     const parsed = await parseBody(c, CreateScheduleSchema);
@@ -9633,7 +10962,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       enabled: d.enabled,
     });
     return result.ok ? c.json(result.schedule, 201) : scheduleValidationFailure(c, result.error);
-  });
+  };
+  app.post("/api/schedules", createScheduleDefinition);
+  app.post("/mcp/schedules", createScheduleDefinition);
 
   app.post("/api/schedules/:id/update", async (c) => {
     const svc = scheduleService();
@@ -9726,29 +11057,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   return app;
 }
 
-/** True when the Host header names a loopback address (defeats DNS-rebinding). */
-export function hostIsLoopback(host: string | undefined): boolean {
-  if (!host) return false;
-  // Strip a trailing :port and any [] IPv6 brackets, then match loopback names.
-  const h = host.replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
-  return h === "127.0.0.1" || h === "localhost" || h === "::1";
-}
-
-/** Guard browser-write routes that accept an otherwise empty JSON object. */
-function trustedLoopbackJsonRequest(c: Context): boolean {
-  if (c.req.header("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
-    return false;
-  }
-  const origin = c.req.header("origin");
-  if (!origin) return true;
-  try {
-    const url = new URL(origin);
-    return url.origin === origin && url.protocol === "http:" && hostIsLoopback(url.hostname);
-  } catch {
-    return false;
-  }
-}
-
+export { hostIsLoopback } from "./loopback.ts";
 
 /**
  * What a write into somebody's session is attributed to.

@@ -4,7 +4,6 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -12,10 +11,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
-import { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
+import { onlineDatabaseBackup } from "../src/server/database-backups/online.ts";
 import {
   DATABASE_BACKUP_RETENTION,
   DatabaseBackupService,
@@ -27,9 +26,10 @@ import {
 } from "../src/server/database-backups/loop.ts";
 import { verifyDatabaseBackupForRestore } from "../src/server/database-backups/restore.ts";
 import { CURRENT_DATABASE_SCHEMA_VERSION } from "../src/server/db.ts";
+import { tempDir } from "./temp-root.mjs";
 
 function fixture(prefix: string): string {
-  const root = mkdtempSync(join(tmpdir(), prefix));
+  const root = tempDir(prefix);
   return root;
 }
 
@@ -222,7 +222,7 @@ test("the startup sweep removes leftover temp files and sidecars and nothing els
   const published = await service.captureScheduled();
 
   const nonce = "0123456789abcdef0123456789abcdef";
-  const leftovers = ["", "-wal", "-shm", "-journal"].map(
+  const leftovers = ["", "-wal", "-shm", "-journal", ".vacuum", ".vacuum-journal", ".vacuum-wal", ".vacuum-shm"].map(
     (suffix) => `.database-backup-${nonce}.tmp${suffix}`,
   );
   for (const name of leftovers) writeFileSync(join(backups, name), "partial");
@@ -431,6 +431,8 @@ test("startup captures the WAL-consistent database before schema creation and mi
   const sourcePath = join(home, "harness.db");
   const source = openWalDatabase(sourcePath);
   t.after(() => source.close());
+  // The last version before repository removal journals and released summaries.
+  source.exec("PRAGMA user_version=84");
 
   const openArgs = [
     "--import",
@@ -462,6 +464,7 @@ test("startup captures the WAL-consistent database before schema creation and mi
     0,
     "the recovery point must precede current schema creation",
   );
+  assert.equal(recovery.prepare("PRAGMA user_version").get()?.user_version, 84);
   recovery.close();
 
   const migrated = new DatabaseSync(sourcePath, { readOnly: true });
@@ -653,7 +656,7 @@ function wallClockLoop(t: test.TestContext, options: { intervalHours?: number } 
     onlineBackup: async (db, destination) => {
       state.attempts.push(state.clock);
       if (state.failing) throw new Error("ENOSPC: no space left on device");
-      await sqliteBackup(db, destination);
+      await onlineDatabaseBackup(db, destination);
     },
   });
   let service = newService();
@@ -808,7 +811,7 @@ test("a status write that fails never turns a capture's own outcome around", asy
     root: backupRoot,
     onlineBackup: async (db, destination) => {
       if (failing) throw new Error("ENOSPC: no space left on device");
-      await sqliteBackup(db, destination);
+      await onlineDatabaseBackup(db, destination);
     },
   });
   source.exec(`
@@ -998,7 +1001,7 @@ test("captures are single-flight: the same kind joins, the other kind waits its 
       running += 1;
       overlapped ||= running > 1;
       await new Promise<void>((resolve) => releases.push(resolve));
-      await sqliteBackup(db, destination);
+      await onlineDatabaseBackup(db, destination);
       running -= 1;
     },
   });
@@ -1147,7 +1150,7 @@ test("a second Back up now joins the one running even with a scheduled capture q
     onlineBackup: async (db, destination) => {
       captures += 1;
       await new Promise<void>((resolve) => releases.push(resolve));
-      await sqliteBackup(db, destination);
+      await onlineDatabaseBackup(db, destination);
     },
   });
 
@@ -1177,7 +1180,7 @@ test("stop waits for a Back up now and the capture queued behind it, then refuse
     root: join(root, "backups"),
     onlineBackup: async (db, destination) => {
       await new Promise<void>((resolve) => releases.push(resolve));
-      await sqliteBackup(db, destination);
+      await onlineDatabaseBackup(db, destination);
     },
   });
 

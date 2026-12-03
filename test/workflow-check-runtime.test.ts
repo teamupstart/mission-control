@@ -15,21 +15,24 @@ import { after, afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gitIn, originAndCloneAt, seedGitRepo } from "./helpers/git-fixture.ts";
 import type { PublishedWorkflowGraph, WorkflowCheckSlot, WorkflowContextSnapshot } from "../src/shared/workflow.ts";
 import { emptyWorkflowCommandView, WORKFLOW_COMMAND_OUTPUT_LIMITS } from "../src/shared/workflow.ts";
+import { workflowCheckCleanupBlock } from "../src/shared/workflow-lifecycle.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
+import { tempDir } from "./temp-root.mjs";
+import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 
 // A fresh state dir BEFORE anything that resolves it is imported - static imports hoist above
 // assignments, so every module below arrives through a dynamic import (see db-isolation.test.ts).
 // `realpathSync` because $TMPDIR is a symlink into /private on macOS and every path this
 // subsystem stores is canonicalized.
-const home = realpathSync(mkdtempSync(join(tmpdir(), "mission-check-runtime-")));
+const home = realpathSync(tempDir("mission-check-runtime-"));
 process.env.HARNESS_HOME = home;
 
 const { openDb } = await import("../src/server/db.ts");
-const { CheckLeaseManager, CheckLeaseStore } =
+const { CheckLeaseManager, CheckLeaseStore, GitCheckTreeProvider } =
   await import("../src/server/workflows/check-lease.ts");
 const { CheckRuntime } = await import("../src/server/workflows/check-runtime.ts");
 const { WorkflowCommandArtifactService } =
@@ -40,9 +43,14 @@ const { ModeledCheckTreeProvider, checkHolderToken, pinModeledWorktree } =
   await import("./helpers/modeled-check-provider.ts");
 const { verifyPinnedBase } = await import("../src/server/dispatcher.ts");
 const { processStartIdentity, checkRuntimeSupport } = await import("../src/server/workflows/check-identity.ts");
-const { stubRun } = await import("../src/server/util/exec.ts");
+const { run: runCommand, stubRun } = await import("../src/server/util/exec.ts");
+const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
+const { NativeWorktreeGit } = await import("../src/server/worktrees/git.ts");
+// The Git provider's interrupted-removal repair writes through the anchored native addon.
+ensureNativeStateLockAddon();
 
 type TreehouseCli = import("./helpers/modeled-check-provider.ts").TreehouseCli;
+type CheckTreeProvider = import("../src/server/workflows/check-lease.ts").CheckTreeProvider;
 type CheckSpawnOutcome = import("../src/server/workflows/check-supervisor.ts").CheckSpawnOutcome;
 type ArtifactService = InstanceType<typeof WorkflowCommandArtifactService>;
 
@@ -92,18 +100,14 @@ let seq = 0;
 /** A real git repository with one commit and a nested package, so a subpath has somewhere to go. */
 function gitRepo(): { repoRoot: string; headSha: string } {
   const repoRoot = realpathSync(mkdtempSync(join(home, `repo-${seq++}-`)));
-  const git = (...args: string[]): string =>
-    execFileSync("git", ["-C", repoRoot, ...args], { stdio: "pipe" }).toString();
-  execFileSync("git", ["init", "-q", "-b", "main", repoRoot], { stdio: "pipe" });
-  git("config", "user.email", "checks@example.com");
-  git("config", "user.name", "Check Fixture");
-  git("config", "commit.gpgsign", "false");
-  mkdirSync(join(repoRoot, "packages", "web"), { recursive: true });
-  writeFileSync(join(repoRoot, "packages", "web", "marker.txt"), "web\n");
-  writeFileSync(join(repoRoot, "root.txt"), "root\n");
-  git("add", "-A");
-  git("commit", "-qm", "base");
-  return { repoRoot, headSha: git("rev-parse", "HEAD").trim() };
+  const headSha = seedGitRepo(repoRoot, {
+    branch: "main",
+    files: { "packages/web/marker.txt": "web\n", "root.txt": "root\n" },
+    email: "checks@example.com",
+    name: "Check Fixture",
+    config: { "commit.gpgsign": "false" },
+  });
+  return { repoRoot, headSha };
 }
 
 interface FakeTree {
@@ -874,6 +878,7 @@ test("a worktree that could not be handed back withholds the verdict too", async
 
   assert.equal(outcome.kind, "infrastructure");
   assert.match(outcome.kind === "infrastructure" ? outcome.reason : "", /could not be handed back/);
+  assert.equal(outcome.kind === "infrastructure" && outcome.cleanupFailed, true);
   // `returning` means AUTHORISED and failed: the row and the pin are retained and reclamation
   // retries, and no second lease is possible for this attempt in the meantime.
   assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returning");
@@ -1192,6 +1197,109 @@ test("engine shutdown refuses a check released after lease acquisition", { skip:
   }
 });
 
+test("a second CodeRabbit hand-back probe timeout keeps the lease pinned and the run blocked", async () => {
+  const { clone: repoRoot } = originAndCloneAt(mkdtempSync(join(home, "hand-back-probe-")));
+  writeFileSync(join(repoRoot, "keep.txt"), "reviewed change\n");
+  gitIn(repoRoot, "-c", "commit.gpgsign=false", "commit", "-qam", "Change under review");
+  const headSha = gitIn(repoRoot, "rev-parse", "HEAD");
+  const store = seedCheckRun("hand-back-probe", repoRoot, headSha, "coderabbit");
+  const runId = "run-hand-back-probe";
+  const submissionId = "submission-hand-back-probe";
+  const captured = contextAt(headSha);
+  captured.evidence.coderabbit = {
+    source: ".coderabbit.yaml", digest: "a".repeat(64), enabled: true, state: "enabled", diagnostic: "enabled",
+  };
+  store.updateSubmissionCapture(submissionId, {
+    context: workflowJson(captured), evidence: workflowJson(captured.evidence),
+    fingerprint: submissionId, status: "running",
+  }, Date.now());
+
+  let now = Date.now();
+  let executions = 0;
+  let timedOutProbes = 0;
+  let failProbe = true;
+  const pool = new WorktreeManager(db, {
+    occupancy: async paths => new Map(paths.map(path => [path, { status: "known", occupants: [] }])),
+    git: new NativeWorktreeGit(async (bin, args, options) => {
+      if (failProbe && executions > 0 && args.slice(2).join(" ") === "ls-remote --symref origin HEAD") {
+        assert.equal(options?.timeoutMs, 30_000);
+        timedOutProbes++;
+        return { ...stubRun({ code: 1, stdout: "", stderr: "" }), outcomeUnknown: true, timedOut: true };
+      }
+      return runCommand(bin, args, options);
+    }),
+  });
+  const leases = new CheckLeaseManager(db, { manager: pool, now: () => now });
+  const runtime = new CheckRuntime(leases, {
+    leaseStore: leaseRows,
+    platform: () => ({ supported: true, note: "" }),
+    supervise: async () => {
+      executions++;
+      return { result: { kind: "exited", exitCode: 2, output: "", truncatedBytes: 0 }, emptiness: "empty", supervisor: null };
+    },
+  });
+  const engine = new WorkflowEngine(store, () => {}, {
+    workflowPolicy: () => ({
+      liveEnabled: false, repoAllowlist: [repoRoot], kindWorkflowDefaults: {},
+      retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
+      checksEnabled: true, skipPassedJudges: true,
+    }),
+    workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), maxRuns: 1 }),
+    checkDeps: attempt => ({
+      codeRabbitProbe: async () => ({ command: "/fake/coderabbit", env: {}, error: null }),
+      execute: runtime.executorFor(attempt),
+    }),
+    unresolvedCheckLease: (submission, node) => leases.unresolvedLeaseForNode(submission, node),
+  });
+  engine.start();
+  try {
+    engine.activateSubmission(submissionId);
+    await waitFor(() => store.getRun(runId)?.status === "blocked", "CodeRabbit never blocked on hand-back", 60_000);
+    const first = store.latestAttemptForNode(submissionId, "gate")!;
+    assert.match(first.error ?? "", /network probe timeout: git ls-remote --symref origin HEAD timed out after 30 s/);
+    assert.equal(timedOutProbes, 1);
+    const lease = leaseRows.get(first.id)!;
+    assert.equal(lease.cleanupState, "returning");
+    assert.equal(lease.provider, "mission");
+    assert.ok(lease.leaseId);
+    const lookup = () => pool.lookupLease({ path: lease.leasePath, leaseId: lease.leaseId!, owner: { kind: "check", key: first.id } });
+    const before = lookup();
+    assert.equal(before.state, "active");
+
+    now += 60_000;
+    await leases.reclaimLeaked(runtime.groupRecovery);
+    engine.resumeClearedCheckCleanup();
+
+    assert.equal(timedOutProbes, 2, "reclamation did not retry the timed-out probe");
+    assert.equal(leaseRows.get(first.id)?.cleanupState, "returning");
+    assert.deepEqual(lookup(), before, "the failed probe changed native lease ownership");
+    assert.ok(leases.pinnedPaths().includes(lease.leasePath));
+    assert.equal(store.getRun(runId)?.currentPhase, "check_cleanup_unresolved");
+    assert.equal(store.getRun(runId)?.status, "blocked");
+    assert.equal(store.getSubmission(submissionId)?.status, "failed");
+    const checkAttempts = store.listAttempts(submissionId).filter(attempt => attempt.nodeId === first.nodeId);
+    assert.deepEqual(checkAttempts.map(attempt => attempt.id), [first.id]);
+    assert.equal(executions, 1);
+    assert.equal(store.checkRunsSpent(runId, "coderabbit", null), 0);
+    assert.ok(!store.listEvents(runId).some(event =>
+      event.kind === "check_cleanup_resolved" || event.kind === "command_action_required"));
+  } finally {
+    await engine.stop();
+    failProbe = false;
+    now += 120_000;
+    await leases.reclaimLeaked(runtime.groupRecovery);
+    await pool.stop();
+  }
+  const returned = leaseRows.get(store.latestAttemptForNode(submissionId, "gate")!.id)!;
+  assert.equal(returned.cleanupState, "returned");
+  assert.equal(pool.lookupLease({
+    path: returned.leasePath,
+    leaseId: returned.leaseId!,
+    owner: { kind: "check", key: returned.attemptId },
+  }).state, "released");
+  assert.equal(gitIn(returned.leasePath, "rev-parse", "HEAD"), gitIn(repoRoot, "rev-parse", "origin/main"));
+});
+
 /**
  * The defect this gate exists for is invisible without this test, because the happy path and
  * the broken path both end with "the check eventually finished".
@@ -1306,6 +1414,243 @@ test("an unresolved lease blocks the retry instead of taking a second tree", asy
     1,
   );
   store.cancelRun("run-gate-block", "test_cleanup", 99);
+});
+
+
+/**
+ * Issue #1854 end to end: a passing check whose Git worktree hand-back was killed part-way, after
+ * git had deleted the tree's `.git` file. The run blocks at `check_cleanup_unresolved`; the
+ * reclamation pass has to account for the half-removed tree, and the workflow sweep has to carry
+ * the run past the block to the check's real result.
+ *
+ * Every hand-back after the first is the real `GitCheckTreeProvider`, so the repair under test
+ * is the shipped one. Only the first is replaced, by what a removal killed by its timeout leaves.
+ */
+test("a half-removed check worktree is reclaimed and the blocked run completes on the check's result", async () => {
+  const { repoRoot, headSha } = gitRepo();
+  const git = new GitCheckTreeProvider();
+  let killedPath: string | null = null;
+  const killedOnce: CheckTreeProvider = {
+    kind: "mission",
+    acquire: (input) => git.acquire(input),
+    pin: (input) => git.pin(input),
+    ownership: (ref) => git.ownership(ref),
+    withLock: (root, fn) => git.withLock(root, fn),
+    handBack: async (ref) => {
+      if (killedPath !== null) return git.handBack(ref);
+      killedPath = ref.leasePath;
+      // `.git` and every entry except `packages/` are gone; the registration remains.
+      for (const entry of readdirSync(ref.leasePath)) {
+        if (entry !== "packages") rmSync(join(ref.leasePath, entry), { recursive: true, force: true });
+      }
+      return { ...stubRun({ code: 1, stdout: "", stderr: "" }), outcomeUnknown: true, timedOut: true };
+    },
+  };
+  const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: killedOnce });
+  const runtime = new CheckRuntime(leases, {
+    leaseStore: leaseRows,
+    platform: () => ({ supported: true, note: "" }),
+    supervise: fixedSupervisor({
+      result: { kind: "exited", exitCode: 0, output: "42 passing\n", truncatedBytes: 0 },
+      emptiness: "empty",
+      supervisor: null,
+    }),
+  });
+  const store = seedCheckRun("half-removed", repoRoot, headSha);
+  const engineFor = () => new WorkflowEngine(store, () => {}, {
+    retryBaseMs: 1,
+    workflowPolicy: () => ({
+      liveEnabled: false,
+      repoAllowlist: [repoRoot],
+      kindWorkflowDefaults: { ship: null },
+      retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
+      checksEnabled: true,
+      skipPassedJudges: true,
+    }),
+    workflowCommand: (slot) => ({
+      ...emptyWorkflowCommandView(slot),
+      overrides: slot === "test" ? [{ repoRoot, command: PASSES }] : [],
+    }),
+    checkDeps: (attempt) => ({ execute: runtime.executorFor(attempt) }),
+    unresolvedCheckLease: (submissionId, nodeId) => leases.unresolvedLeaseForNode(submissionId, nodeId),
+  });
+
+  const blocking = engineFor();
+  blocking.start();
+  blocking.activateSubmission("submission-half-removed");
+  await waitFor(() => store.getRun("run-half-removed")?.status === "blocked", "the run never blocked");
+  await blocking.stop();
+  assert.equal(store.getRun("run-half-removed")?.currentPhase, "check_cleanup_unresolved");
+  const first = store.latestAttemptForNode("submission-half-removed", "gate")!;
+  assert.equal(leaseRows.get(first.id)?.cleanupState, "returning");
+  const path = killedPath as unknown as string;
+  assert.ok(existsSync(join(path, "packages")), "the fixture left no remnant");
+  assert.equal(existsSync(join(path, ".git")), false);
+  assert.match(gitIn(repoRoot, "worktree", "list", "--porcelain"), /prunable gitdir file points to non-existent location/);
+
+  // A restarted daemon's reclamation pass, then the workflow sweep, then the retry runs.
+  await new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: killedOnce }).reclaimLeaked();
+  assert.equal(leaseRows.get(first.id)?.cleanupState, "returned");
+  assert.equal(existsSync(path), false, "the half-removed tree was left on disk");
+  assert.ok(!gitIn(repoRoot, "worktree", "list", "--porcelain").includes(path), "the registration was left");
+
+  const resuming = engineFor();
+  resuming.start();
+  try {
+    resuming.resumeClearedCheckCleanup();
+    assert.notEqual(store.getRun("run-half-removed")?.currentPhase, "check_cleanup_unresolved");
+    await waitFor(
+      () => store.getRun("run-half-removed")?.status === "completed",
+      "the run did not proceed to the retried check's result",
+    );
+  } finally {
+    await resuming.stop();
+  }
+  const attempts = store.listAttempts("submission-half-removed").filter((a) => a.nodeId === "gate");
+  assert.deepEqual(attempts.map((a) => [a.attempt, a.state]), [[1, "error"], [2, "completed"]]);
+  assert.ok(store.listEvents("run-half-removed").some((e) => e.kind === "check_cleanup_resolved"));
+});
+
+/**
+ * The same block on a lease recorded before tree identities, whose remnant still holds the
+ * checkout's files. Its directory cannot be proven to be the check's, so the run must not read
+ * as self-clearing: it stays blocked, and its block says what a person has to do. Once they
+ * have, the next reclamation pass and the next sweep carry the run on to its result.
+ */
+test("a pre-upgrade lease that cannot be proven keeps the run blocked and tells a person what to do", async () => {
+  const { repoRoot, headSha } = gitRepo();
+  const git = new GitCheckTreeProvider();
+  let killedPath: string | null = null;
+  const killedOnce: CheckTreeProvider = {
+    kind: "mission",
+    acquire: (input) => git.acquire(input),
+    pin: (input) => git.pin(input),
+    ownership: (ref) => git.ownership(ref),
+    withLock: (root, fn) => git.withLock(root, fn),
+    handBack: async (ref) => {
+      if (killedPath !== null) return git.handBack(ref);
+      killedPath = ref.leasePath;
+      // The removal is killed after deleting `.git`; the checkout's own files remain.
+      rmSync(join(ref.leasePath, ".git"));
+      return { ...stubRun({ code: 1, stdout: "", stderr: "" }), outcomeUnknown: true, timedOut: true };
+    },
+  };
+  const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: killedOnce });
+  const runtime = new CheckRuntime(leases, {
+    leaseStore: leaseRows,
+    platform: () => ({ supported: true, note: "" }),
+    supervise: fixedSupervisor({
+      result: { kind: "exited", exitCode: 0, output: "42 passing\n", truncatedBytes: 0 },
+      emptiness: "empty",
+      supervisor: null,
+    }),
+  });
+  const store = seedCheckRun("legacy-unproven", repoRoot, headSha);
+  const engineFor = () => new WorkflowEngine(store, () => {}, {
+    retryBaseMs: 1,
+    workflowPolicy: () => ({
+      liveEnabled: false,
+      repoAllowlist: [repoRoot],
+      kindWorkflowDefaults: { ship: null },
+      retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
+      checksEnabled: true,
+      skipPassedJudges: true,
+    }),
+    workflowCommand: (slot) => ({
+      ...emptyWorkflowCommandView(slot),
+      overrides: slot === "test" ? [{ repoRoot, command: PASSES }] : [],
+    }),
+    checkDeps: (attempt) => ({ execute: runtime.executorFor(attempt) }),
+    unresolvedCheckLease: (submissionId, nodeId) => runtime.unresolvedLeaseForNode(submissionId, nodeId),
+    checkCleanupAttention: (submissionId, nodeId) => runtime.cleanupAttentionForNode(submissionId, nodeId),
+  });
+
+  const blocking = engineFor();
+  blocking.start();
+  blocking.activateSubmission("submission-legacy-unproven");
+  await waitFor(() => store.getRun("run-legacy-unproven")?.status === "blocked", "the run never blocked");
+  await blocking.stop();
+  const first = store.latestAttemptForNode("submission-legacy-unproven", "gate")!;
+  // What a row from an earlier build looks like: no recorded tree identity.
+  db.prepare("UPDATE workflow_check_leases SET tree_identity = NULL WHERE attempt_id = ?").run(first.id);
+  const path = killedPath as unknown as string;
+  const remnant = readdirSync(path).sort();
+  assert.ok(remnant.length > 0, "the fixture left no remnant");
+
+  await new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: killedOnce }).reclaimLeaked();
+  assert.equal(leaseRows.get(first.id)?.cleanupState, "returning");
+  assert.deepEqual(readdirSync(path).sort(), remnant, "an unproven remnant lost files");
+
+  const sweeping = engineFor();
+  sweeping.resumeClearedCheckCleanup();
+  const blocked = store.getRun("run-legacy-unproven")!;
+  assert.equal(blocked.status, "blocked");
+  assert.equal(blocked.currentPhase, "check_cleanup_unresolved");
+  const block = workflowCheckCleanupBlock({ status: blocked.status, phase: blocked.currentPhase, gateState: blocked.gateState });
+  assert.match(block?.attention ?? "", /it holds files Git checked out for this attempt, but the directory itself cannot be proven/);
+  assert.ok(block?.attention?.includes(`delete ${path}`), block?.attention ?? "");
+  assert.equal(block?.nodeId, "gate");
+
+  // The person deletes the leftover; reclamation settles the lease and the run goes on.
+  rmSync(path, { recursive: true, force: true });
+  await new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: killedOnce }).reclaimLeaked();
+  assert.equal(leaseRows.get(first.id)?.cleanupState, "returned");
+  sweeping.start();
+  try {
+    sweeping.resumeClearedCheckCleanup();
+    await waitFor(
+      () => store.getRun("run-legacy-unproven")?.status === "completed",
+      "the run did not proceed once the person had acted",
+    );
+  } finally {
+    await sweeping.stop();
+  }
+});
+
+test("checks require the reviewed publication tree and cannot depend on a local report", { skip: !SUPPORTED }, async () => {
+  const { captureWorkflowPublication } = await import("../src/server/workflows/publication.ts");
+  const f = fixture();
+  mkdirSync(join(f.repoRoot, "docs/reports/result"), { recursive: true });
+  writeFileSync(join(f.repoRoot, "docs/reports/result/report.html"), "<!doctype html><title>Result</title><p>Local evidence</p>");
+  const captured = await captureWorkflowPublication(f.repoRoot);
+  const request = {
+    slot: "test" as const, repoRoot: f.repoRoot, headSha: f.headSha, workingSubpath: "",
+    publicationTreeOid: captured.publication.treeOid,
+    command: [process.execPath, "-e", "require('node:fs').accessSync('docs/reports/result/report.html')"],
+  };
+  const dependent = await f.runtime.executorFor(attemptRef())(request);
+  assert.equal(dependent.kind, "exited");
+  assert.notEqual(dependent.kind === "exited" && dependent.exitCode, 0,
+    "a check cannot pass by reading an excluded local fixture");
+  const success = await f.runtime.executorFor(attemptRef())({ ...request, command: PASSES });
+  assert.equal(success.kind, "exited");
+  assert.equal(success.kind === "exited" && success.exitCode, 0);
+  writeFileSync(join(f.repoRoot, "required-source.ts"), "export {};\n");
+  const changed = await captureWorkflowPublication(f.repoRoot);
+  const poolCallsBeforeMismatch = f.pool.calls.length;
+  const mismatch = await f.runtime.executorFor(attemptRef())({
+    ...request, command: PASSES, publicationTreeOid: changed.publication.treeOid,
+  });
+  assert.equal(mismatch.kind, "infrastructure");
+  assert.match(mismatch.kind === "infrastructure" ? mismatch.reason : "", /Commit the required deliverables/);
+  assert.equal(f.pool.calls.length, poolCallsBeforeMismatch,
+    "a publication mismatch must not acquire a worktree or begin its dependency claim");
+
+  // A pre-commit review runs the required source from its publication snapshot. Retained
+  // report bytes remain available to Personas, but can never become a Command's fixture.
+  const { captureReviewSnapshot } = await import("../src/server/git/review-snapshot.ts");
+  const persisted = await captureWorkflowPublication(f.repoRoot, [], { objectStorage: "repository" });
+  const snapshot = await captureReviewSnapshot(f.repoRoot, Date.now(), {
+    treeOid: persisted.publication.treeOid, headOid: persisted.headOid,
+  });
+  const reviewed = await f.runtime.executorFor(attemptRef())({
+    ...request,
+    headSha: snapshot.commitOid,
+    publicationTreeOid: persisted.publication.treeOid,
+    command: [process.execPath, "-e", "const fs = require('node:fs'); require('node:assert/strict').equal(fs.readFileSync('required-source.ts', 'utf8'), 'export {};\\n'); if (fs.existsSync('docs/reports/result/report.html')) process.exit(1)"],
+  });
+  assert.equal(reviewed.kind, "exited");
+  assert.equal(reviewed.kind === "exited" && reviewed.exitCode, 0);
 });
 
 // ---- CodeRabbit coverage is checked against the pinned diff ----------------

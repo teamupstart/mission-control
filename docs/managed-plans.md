@@ -1,5 +1,13 @@
 # Managed plans
 
+These requirements apply when `html-plans` is explicitly invoked or the active workflow
+requires Mission Control-managed planning, including Mission Control plan tasks and
+`phased-plan`. Installing the skill or running a session in Mission Control does not make
+unrelated planning workflows managed. An explicitly selected repository-native workflow
+keeps its artifact locations, Git-tracked files, and approval and publication contracts
+unless it explicitly opts into managed plans. Missing Mission Control tools do not block
+that workflow; they still block managed planning, with no unmanaged Git fallback.
+
 Mission Control's daemon saves complete plan revisions. Settings > Skills > **Plan storage**
 defaults to repository mode, where Markdown in `docs/plans/<slug>/` is the source of truth.
 Local mode keeps the entire bundle beneath the repository-scoped Mission state store and
@@ -216,6 +224,17 @@ The latest human resolution for that revision, writer episode and binding contro
 A later **Needs revision** answer or dismissal blocks publication until another approval;
 conflicting resolutions at the same timestamp also block. Renewed approval needs its own
 workflow validation when a workflow is bound.
+
+A final-bundle form that needs the operator's answer is
+[filed](sessions.md#filed-plan-decisions) rather than held in the call when the agent's MCP child
+is new enough to accept a receipt and the session can receive a message. Otherwise it waits in
+the call. A standing approval that covers the bundle with no other
+decision left is never filed: it still returns the approval as the tool result. With other
+decisions left, only those are asked, as their own form, which is filed under the same conditions.
+A filed form is bound to the revision at filing exactly as a blocking form is, and approval reads
+only the settled answer, so `publish_plan`, the workflow freeze and Local Plan Validation are
+unchanged. The receipt is not approval: the agent ends its turn, and the answer message names the
+plan and revision it approved or did not. A withdrawn or dismissed form never approves.
 
 The final-bundle form also offers **Approve all future bundles for this task** beside
 Submit. When the operator approves the bundle with it checked, the daemon records a standing

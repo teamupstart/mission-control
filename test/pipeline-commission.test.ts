@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import test, { after } from "node:test";
 
@@ -9,8 +8,9 @@ import type {
   PipelineCommission,
   PipelineEngineerCapabilities,
 } from "../src/shared/pipeline.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-pipeline-commission-"));
+const home = tempDir("mission-pipeline-commission-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const {
@@ -54,6 +54,10 @@ const { adoptPipelineSuccessor, pipelineRecoveryGuard, preparePipelineRetry } = 
 );
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
+// This file exercises the hidden ai-conductor integration itself, so it runs with the
+// switch on. `test/conductor-integration-switch.test.ts` pins the shipped, hidden state.
+const { overrideConductorIntegrationForTests } = await import("../src/server/pipelines/availability.ts");
+overrideConductorIntegrationForTests(true);
 
 const db = openDb();
 after(() => rmSync(home, { recursive: true, force: true }));

@@ -1,18 +1,27 @@
+import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
+import { gitIn, originAndCloneAt, seedGitRepo } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-dispatch-cleanup-"));
+const home = tempDir("mission-dispatch-cleanup-");
 process.env.HARNESS_HOME = home;
+// A stand-in bundle: the terminal ask channel only checks that the path EXISTS, and every
+// Claude launch now requires `request_input`, so with no bundle at all (CI runs `npm test`
+// before `npm run build`) the launch is refused. What it publishes is answered by
+// `MISSION_TEST_MCP_DEPS`.
+process.env.MISSION_MCP_SERVER = join(home, "mission-mcp-stand-in.mjs");
+writeFileSync(process.env.MISSION_MCP_SERVER, "// not executed by this test\n");
 // A binary that exists, so bin resolution cannot be what fails below. The dispatch under
 // test never reaches a spawn.
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 const { Registry } = await import("../src/server/registry.ts");
-const { Dispatcher, teardownWorktree } = await import("../src/server/dispatcher.ts");
+const { Dispatcher, inactiveTerminalCheckoutBlocker, teardownWorktree } = await import("../src/server/dispatcher.ts");
 const { MULTIPLEXERS } = await import("../src/server/terminal/registry.ts");
 const { fakeMultiplexer, muxPane, FAIL, OK } = await import("./helpers/terminal-fakes.ts");
 const { WORKTREES_DIR } = await import("../src/server/config.ts");
@@ -56,13 +65,7 @@ test("a pinned base this repo does not have fails the task and provisions nothin
   // rather than a worktree, a terminal home and an agent that has to be torn down again.
   // Getting that ordering wrong is not visible in the happy path at all.
   const repo = join(home, "pinned-repo");
-  mkdirSync(repo, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
-  execFileSync("git", ["-C", repo, "config", "user.email", "t@test"]);
-  execFileSync("git", ["-C", repo, "config", "user.name", "t"]);
-  writeFileSync(join(repo, "file.txt"), "base\n");
-  execFileSync("git", ["-C", repo, "add", "-A"]);
-  execFileSync("git", ["-C", repo, "commit", "-qm", "base"]);
+  seedGitRepo(repo, { branch: "main", files: { "file.txt": "base\n" } });
 
   const registry = new Registry();
   registry.upsertTask(mkTask({
@@ -87,14 +90,7 @@ test("a pinned base this repo does not have fails the task and provisions nothin
 
 test("cancellation before discovery retains the identity captured by terminal launch", async () => {
   const repo = join(home, "capture-before-discovery");
-  mkdirSync(repo);
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
-  execFileSync("git", ["-C", repo, "config", "user.email", "t@test"]);
-  execFileSync("git", ["-C", repo, "config", "user.name", "t"]);
-  writeFileSync(join(repo, "file.txt"), "base\n");
-  execFileSync("git", ["-C", repo, "add", "-A"]);
-  execFileSync("git", ["-C", repo, "commit", "-qm", "base"]);
-  const base = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const base = seedGitRepo(repo, { branch: "main", files: { "file.txt": "base\n" } });
   const registry = new Registry();
   const id = "capture-before-discovery";
   registry.upsertTask(mkTask({ id, status: "dispatching", repoRoot: repo }));
@@ -107,7 +103,7 @@ test("cancellation before discovery retains the identity captured by terminal la
   }, {
     resolveRuntime: () => "terminal",
     resolveBases: async () => ({ primary: base, extras: [] }),
-    missionMcpDescriptor: async () => null,
+    ...MISSION_TEST_MCP_DEPS,
     spawn: async () => {
       registry.upsertTask({ ...registry.getTask(id)!, status: "cancelled" });
       return captured;
@@ -232,3 +228,60 @@ test("a renamed legacy cmux home keeps its worktree when cleanup has no captured
     MULTIPLEXERS.cmux = original;
   }
 });
+
+for (const afterFetch of ["occupied", "unknown", "empty"] as const) {
+  test(`fallback removal after an inactive terminal observes ${afterFetch} occupancy after the fetch`, async () => {
+    const { clone } = originAndCloneAt(join(home, `fallback-${afterFetch}`));
+    const tree = join(home, `checkout-${afterFetch}`);
+    const branch = `harness/cleanup-${afterFetch}`;
+    gitIn(clone, "worktree", "add", "-qb", branch, tree);
+    const fetched = gitIn(tree, "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD");
+    rmSync(fetched, { force: true });
+    const remove = teardownWorktree({ repoRoot: clone, worktreePath: tree, branch, provider: "git", homeName: null },
+      undefined, "foreground", undefined, (path) => inactiveTerminalCheckoutBlocker(path, "git", async () => {
+        // The first occupancy snapshot would be empty. Model a process entering the
+        // checkout (or an unreadable scan) while the real fetch is in progress.
+        let occupancy: WorktreeOccupancy = { status: "known", occupants: [] };
+        if (existsSync(fetched)) {
+          if (afterFetch === "unknown") occupancy = { status: "unknown", reason: "fixture process scan unavailable" };
+          else if (afterFetch === "occupied") occupancy.occupants.push({
+            pid: 123, ppid: 1, startMs: 1, startRaw: "fixture", command: "editor", cwd: path, knownOwner: null,
+          });
+        }
+        return new Map([[path, occupancy]]);
+      }));
+    if (afterFetch === "empty") {
+      await remove;
+      assert.equal(existsSync(tree), false);
+    } else {
+      await assert.rejects(remove, /occupied or occupancy is unknown/);
+      assert.ok(existsSync(fetched), "the remote was refreshed");
+      assert.ok(existsSync(tree), "the checkout remains available to its occupant");
+    }
+  });
+}
+
+for (const change of ["edit", "commit"] as const) {
+  test(`late terminal cleanup retains a checkout after an editor leaves a new ${change} during the occupancy scan`, async () => {
+    const { clone } = originAndCloneAt(join(home, `late-${change}`));
+    const tree = join(home, `edited-${change}`);
+    const branch = `harness/late-${change}`;
+    gitIn(clone, "worktree", "add", "-qb", branch, tree);
+    const file = join(tree, "unfinished.txt");
+    const fetched = gitIn(tree, "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD");
+    rmSync(fetched, { force: true });
+    const remove = teardownWorktree({ repoRoot: clone, worktreePath: tree, branch, provider: "git", homeName: null },
+      undefined, "foreground", undefined, (path) => inactiveTerminalCheckoutBlocker(path, "git", async () => {
+        assert.ok(existsSync(fetched), "origin was refreshed before checking occupants");
+        writeFileSync(file, "keep this work");
+        if (change === "commit") {
+          gitIn(tree, "add", "unfinished.txt");
+          gitIn(tree, "commit", "-qm", "local work");
+        }
+        return new Map([[path, { status: "known", occupants: [] }]]);
+      }));
+    await assert.rejects(remove, change === "commit" ? /unpublished commits/ : /uncommitted, untracked or ignored work/);
+    assert.equal(readFileSync(file, "utf8"), "keep this work");
+    assert.equal(gitIn(tree, "branch", "--show-current"), branch);
+  });
+}

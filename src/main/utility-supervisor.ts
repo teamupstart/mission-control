@@ -4,7 +4,8 @@ import type { UtilityProcess } from "electron";
 import {
   attachUtilityProcessOutput,
   endUtilityProcessLog,
-  openPrivateUtilityLog,
+  openUtilityLog,
+  type UtilityLog,
   utilityProcessStdio,
 } from "./utility-log.ts";
 import {
@@ -52,9 +53,9 @@ export function superviseUtilityProcess(opts: UtilityProcessOptions): UtilityPro
     restartTimer = null;
     if (stopped) return;
 
-    let log: ReturnType<typeof openPrivateUtilityLog>;
+    let log: UtilityLog;
     try {
-      log = openPrivateUtilityLog(opts.logPath);
+      log = openUtilityLog(opts.logPath, opts.captureChildOutput);
     } catch {
       scheduleRestart();
       return;
@@ -65,7 +66,9 @@ export function superviseUtilityProcess(opts: UtilityProcessOptions): UtilityPro
           utilityProcess.fork(opts.entry, [], {
             serviceName: opts.serviceName,
             stdio: utilityProcessStdio(opts.captureChildOutput),
-            env: opts.env,
+            // Electron requires string values even for optional launch variables.
+            // An absent override must reach the child as an absent key.
+            env: Object.fromEntries(Object.entries(opts.env).filter(([, value]) => value !== undefined)),
             cwd: opts.cwd,
           }),
         (spawned) => {

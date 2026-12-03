@@ -8,10 +8,11 @@ import type {
   WorkItem,
   WorkItemState,
 } from "@shared/types.ts";
-import { hasBlocker, reportBucket, settledIdle } from "@shared/session.ts";
+import { isPaused } from "@shared/pause.ts";
+import { hasBlocker, isAwaiting, reportBucket, settledIdle } from "@shared/session.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { canMessage } from "@shared/pane.ts";
-import { resolvedSessionIntent } from "@shared/goal.ts";
+import { hasOperatorHandoffHold, isHandoffReleaseOnlyGoal, resolvedSessionIntent } from "@shared/goal.ts";
 import { foremanTriageAuthorized } from "./authorization.ts";
 import type { ReportBucket } from "@shared/session.ts";
 import {
@@ -22,6 +23,7 @@ import {
 } from "@shared/queue.ts";
 import type { WrapupMode, WrapupTrigger } from "@shared/queue.ts";
 import { automaticWrapupBlock } from "./wrapup-eligibility.ts";
+import { explicitHandoffRestriction, withoutHandoffRestrictions } from "../goal/handoff-restrictions.ts";
 
 // The lifecycle predicates are defined in @shared/queue.ts, not here: the DB's
 // partial unique index is built from the same constant, so the set of in-flight
@@ -209,8 +211,9 @@ export function tickTargets(
   // require an invite - Foreman only looks at sessions it was asked into. Needs-you
   // additionally requires the authorization promised by that harness's hook scope, which
   // `foremanTriageAuthorized` folds together with the invite check.
+  // A paused session is out of both halves: Foreman answers nothing and sends nothing there.
   const needsYou = sessions
-    .filter((s) => foremanTriageAuthorized(s, sessions) && reportBucket(s, sessions) === "needs-you")
+    .filter((s) => !isPaused(s) && foremanTriageAuthorized(s, sessions) && reportBucket(s, sessions) === "needs-you")
     .sort((a, b) => waitedSince(a) - waitedSince(b));
   const seen = new Set(needsYou.map((s) => s.id));
   const rest = sessions.filter(
@@ -224,6 +227,7 @@ export function tickTargets(
       // hook half is not.
       s.foremanInvite !== null &&
       s.state !== "exited" &&
+      !isPaused(s) &&
       !seen.has(s.id) &&
       (queueWantsATick(s, triggers) || promptedWantsATick(s, triggers)),
   );
@@ -334,6 +338,12 @@ export function decideQueueTick(input: QueueTickInput): QueueAction {
     return { kind: "none" };
   }
 
+  // Paused: hold the queue and triage where they are. A send now would spend an attempt and
+  // escalate an item that is only waiting for the operator to resume this session, and a
+  // triage would run a review whose answer the paused session refuses. Above triage for that
+  // reason: a session read as needing you after the pause began is still paused.
+  if (isPaused(session)) return { kind: "none" };
+
   // 2. An unanswered question blocks the item anyway, so let triage own that
   //    episode. This sits above the in-flight branch on purpose: an item in
   //    `in_progress` whose agent is asking something must not be "verified" as
@@ -343,6 +353,10 @@ export function decideQueueTick(input: QueueTickInput): QueueAction {
   // 2b. A durable blocker holds the queue whole: no next item, no in-flight verdict and no
   //     wrap-up. Items stay queued exactly as they are until the blocker is cleared.
   if (hasBlocker(session)) return { kind: "none" };
+  // 2c. A declared wait on a background process holds it the same way until its deadline: the
+  //     session resumes on its own, and draining the next item or asking to wrap up would
+  //     interrupt work that is not finished, only waiting.
+  if (isAwaiting(session, now)) return { kind: "none" };
 
   // 3. No hooks means no pickup signal and no completion signal - the queue has
   //    nothing to gate on, so it can never advance. Say so rather than stalling.
@@ -390,19 +404,33 @@ export function decideQueueTick(input: QueueTickInput): QueueAction {
 
     const payload = autoWrapupPayload(cfg.wrapup);
     const intentGuard = resolvedSessionIntent(intent);
-    const block = automaticWrapupBlock({
+    if (intent && !intentGuard && !isHandoffReleaseOnlyGoal(intent)) return { kind: "none" };
+    // Work items can reserve publication until a later explicit release. A
+    // different Goal by itself cannot lift that restriction.
+    if (items.some((item) => (item.firstDeliveredAt ?? item.sentAt ?? item.createdAt) >= (intent?.handoffReleasedAt ?? 0) &&
+      (hasOperatorHandoffHold(item.intent) || explicitHandoffRestriction(item.intent)))) {
+      return { kind: "none" };
+    }
+    const eligibility = {
       taskKind: session.task?.kind ?? null,
       workflowId: session.task?.workflowId ?? null,
-      // Queue items are completion contracts too. Include them beside the durable session
-      // objective so `Output: mockups` cannot disappear merely because it was added as an
-      // item rather than as the session's opening prompt. A task title is the last compact
-      // clue available when a source filed a terse structured task.
-      objective: [intentGuard?.objective, session.task?.title, ...items.map((item) => item.intent)]
-        .filter((part): part is string => Boolean(part?.trim()))
-        .join("\n\n") || null,
       skipScoutWrapup: cfg.skipScoutWrapup,
       skipReviewArtifactWrapup: cfg.skipReviewArtifactWrapup,
-    });
+    };
+    // A resolved Goal supersedes earlier item deliverables. Later items still
+    // declare their own outputs, independently of code left by earlier work.
+    const laterItems = intentGuard && intent ? items.filter((item) =>
+      (item.firstDeliveredAt ?? item.sentAt ?? item.createdAt) > (intent.deliverableUpdatedAt ?? intent.updatedAt)) : [];
+    const block = automaticWrapupBlock({
+      ...eligibility,
+      objective: intentGuard?.objective ?? (
+        [session.task?.title, ...items.map((item) => withoutHandoffRestrictions(item.intent))].filter(Boolean).join("\n\n") || null
+      ),
+    }) ?? (laterItems.length ? automaticWrapupBlock({
+      ...eligibility,
+      objective: laterItems.map((item) => withoutHandoffRestrictions(item.intent)).join("\n\n"),
+    }) : null);
+    if (block?.kind === "operator_hold") return { kind: "none" };
     const blockedAction: QueueAction | null = block
       ? { kind: "skip-wrapup", queue, reason: block.reason }
       : null;
@@ -510,13 +538,18 @@ function decideInFlight(
 
     case "awaiting_pickup": {
       const sentAt = item.sentAt ?? item.updatedAt;
+      // The pickup window opens at the later of the send and the session's last resume. Time
+      // the agent spent frozen is not time it spent ignoring the prompt: measured from the
+      // send alone, the first tick after a long pause would resend (or escalate) a prompt the
+      // agent has not yet had a chance to read. Activity is still judged against the send.
+      const windowFrom = Math.max(sentAt, session.resumedAt ?? 0);
       // THE critical race. After delivery the session is still `idle` from its
       // previous Stop until UserPromptSubmit flips it to `working`. Without
       // `lastActivity > sentAt` the next tick would "verify" an untouched item,
       // find nothing, and open a feedback loop against an agent that never saw
       // the prompt.
       if ((session.lastActivity ?? 0) > sentAt) return { kind: "picked-up", item };
-      if (now - sentAt < cfg.pickupTimeoutMs) return { kind: "none" };
+      if (now - windowFrom < cfg.pickupTimeoutMs) return { kind: "none" };
       // The window expired with no activity at all. If the session isn't even idle
       // any more we can't call it undelivered - wait for the next tick.
       if (session.state !== "idle") return { kind: "none" };

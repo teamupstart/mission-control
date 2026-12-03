@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { CONDUCTOR_INTEGRATION_ENABLED } from "../../src/shared/conductor-integration.ts";
 import {
   seedConductorDaemon,
   seedConductorRun,
@@ -124,7 +125,6 @@ async function seedRun(page: Page, daemon: DaemonHandle): Promise<string> {
     { message: "round 1 should settle completed", timeout: 40_000 }).toBe("completed");
   } catch (caught) {
     // The seeding failure that matters here is server-side and invisible to a browser trace.
-    // eslint-disable-next-line no-console
     console.log(`DAEMON LOG TAIL:\n${daemon.readLog().split("\n").slice(-60).join("\n")}`);
     throw caught;
   }
@@ -176,6 +176,7 @@ test("the Workflows tab renders today's rail and reader with pipelines enabled b
   dashboard,
   daemon,
 }) => {
+  test.skip(!CONDUCTOR_INTEGRATION_ENABLED, "the ai-conductor integration is temporarily hidden");
   const runId = await seedRun(dashboard, daemon);
   await observePipelines(daemon);
 

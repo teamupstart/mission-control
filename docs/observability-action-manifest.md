@@ -135,6 +135,8 @@ Each public callable below either reaches the method-specific owner above, reads
 | [`api.submitAnswers`](../src/web/lib/api.ts#L1741) | `/api/sessions/:id/submit-options` |
 | [`api.handoff`](../src/web/lib/api.ts#L1754) | `/api/sessions/:id/handoff` |
 | [`api.resolveReview`](../src/web/lib/api.ts#L1764) | `/api/reviews/:id/resolve` |
+| [`api.snoozeReview`](../src/web/lib/api.ts#L2109) | `/api/reviews/:id/snooze` |
+| [`api.wakeReview`](../src/web/lib/api.ts#L2112) | `/api/reviews/:id/wake` |
 | [`api.dispatch`](../src/web/lib/api.ts#L1772) | `/api/tasks` |
 | [`api.startTourDemo`](../src/web/lib/api.ts#L1780) | `/api/tours/:id/dispatch` |
 | [`api.startTourPreview`](../src/web/lib/api.ts#L1786) | `/api/tours/:id/preview` |
@@ -247,11 +249,16 @@ The MCP `http` boundary supplies declared agent provenance and an operation ID. 
 | `request_plan_decisions` | Review creation, `attention.request`; subsequent polling excluded |
 | `request_review` | Review creation, `attention.request`; subsequent polling excluded |
 | `create_task` | Task owner, `task.create`; dispatch remains Phase 3 |
+| `list_open_questions` | Read-only outstanding-question query, explicitly excluded |
+| `withdraw_question` | Review owner, `attention.withdraw` |
 | `request_input` | Review creation, `attention.request`; subsequent polling excluded |
+| `post_report` | Report owner (`ReportManager.post`), `/mcp/reports`; never a review |
 | `report_product_issue` | Product-issue submission owner, `task.issue_submit` |
 | `report_status` | Explicitly excluded liveness/status update |
 | `report_blocker` | Session blocker owner, `session.blocker_report` |
 | `clear_blocker` | Session blocker owner, `session.blocker_clear` |
+| `report_awaiting` | Session awaiting owner, `session.awaiting_report` |
+| `clear_awaiting` | Session awaiting owner, `session.awaiting_clear` |
 | `respond_to_file_comments` | File-comment owner, `file.comment_reply` |
 | `adopt_pipeline_run` | Pipeline owner, `pipeline.adopt` |
 | `report_pipeline_workspace` | Pinned workspace owner, `pipeline.workspace` |

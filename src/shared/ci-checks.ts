@@ -29,17 +29,24 @@ export type CiCheckEntryState = "pending" | "passing" | "failing";
  * raises a false alarm. Null for a shape that is neither.
  */
 export function classifyCheckEntry(entry: unknown): CiCheckEntryState | null {
+  const state = readCheckState(entry);
+  return state === "unknown" ? "passing" : state;
+}
+
+const PASS_CONCLUSIONS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+
+export function readCheckState(entry: unknown): CiCheckEntryState | "unknown" | null {
   const o = (entry ?? {}) as { status?: unknown; conclusion?: unknown; state?: unknown };
   if (typeof o.status === "string") {
     if (o.status.toUpperCase() !== "COMPLETED") return "pending";
     const conclusion = typeof o.conclusion === "string" ? o.conclusion.toUpperCase() : "";
-    return FAIL_CONCLUSIONS.has(conclusion) ? "failing" : "passing";
+    return FAIL_CONCLUSIONS.has(conclusion) ? "failing" : PASS_CONCLUSIONS.has(conclusion) ? "passing" : "unknown";
   }
   if (typeof o.state === "string") {
     const state = o.state.toUpperCase();
     if (FAIL_STATES.has(state)) return "failing";
     if (PENDING_STATES.has(state)) return "pending";
-    return "passing";
+    return state === "SUCCESS" ? "passing" : "unknown";
   }
   return null;
 }

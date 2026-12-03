@@ -1,4 +1,9 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { withoutRequestLine, parseWrittenReply } from "@shared/voice-direct-answers.ts";
+import { AnswerAloud, useAnswerAvailability } from "./AnswerAloud.tsx";
+import { VoiceIndicator, useVoiceComposerHint } from "./VoiceIndicators.tsx";
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ComposerPauseButton, ComposerPausedBand } from "./PauseControls.tsx";
+import { usePauseConsoleControls } from "../lib/pause-controls.ts";
 import type {
   ForemanEpisode,
   PendingTurn,
@@ -10,7 +15,9 @@ import type {
   TranscriptStreamMsg,
   TurnOriginSession,
   Session,
+  SubagentEntry,
 } from "@shared/types.ts";
+import { isFrozen, pausedAt } from "@shared/pause.ts";
 import type { ConversationView } from "@shared/protocol.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { withAttachments } from "@shared/attachments.ts";
@@ -18,8 +25,9 @@ import { messageBlockReason } from "@shared/pane.ts";
 import { pipelineDrivenSentence } from "@shared/pipeline.ts";
 import { liveActivity } from "@shared/session.ts";
 import { pipelineRunHash } from "../workflows/useWorkflowRoute.ts";
-import { api, fetchTranscriptBefore } from "../lib/api.ts";
-import { clearDraft, readDraft, writeDraft } from "../lib/drafts.ts";
+import { api, fetchSubagentLaunch, fetchTranscriptBefore } from "../lib/api.ts";
+import { composerAnswerCommand, inputCommandDraft, pastedCommandDraft, recalledCommandDraft, type CommandDraft } from "../lib/answer-command-draft.ts";
+import { clearDraft, draftAnswerChecked, readDraft, readDraftPaste, writeDraft } from "../lib/drafts.ts";
 import { useComposerActivity } from "../lib/composer-activity.ts";
 import { composerEditorRequested, composerKeysHint } from "../lib/composer-editor.ts";
 import { chordFromEvent, formatChord, useKeybindings } from "../lib/keybindings.ts";
@@ -42,7 +50,9 @@ import {
 import {
   appendLive,
   backAnchor,
+  dropHistory,
   flattenHistory,
+  markVoiceRefresh,
   prependPage,
   readHistory,
   resumeAnchor,
@@ -51,7 +61,11 @@ import {
 } from "../lib/transcript-history.ts";
 import { toolChip, toolLineTarget, transcriptRows } from "../lib/tools.ts";
 import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
-import { mergeConversation } from "../lib/episodes.ts";
+import { mergeConversation, type ConversationRow, type ReviewHistory, type ReviewRowDelivery } from "../lib/episodes.ts";
+import type { ReportItem } from "@shared/reports.ts";
+import type { ReportEntryControls } from "../lib/sessionReports.ts";
+import { ReportEntryCard } from "./ReportEntryCard.tsx";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { projectLaunchPresentation } from "../lib/launch-presentation.ts";
 import { collapseSteerEchoes } from "@shared/message-delivery.ts";
 import { parseForemanTerminalReview } from "../lib/foreman-terminal.ts";
@@ -68,7 +82,9 @@ import {
   type FindHit,
   type FindScope,
 } from "../lib/find.ts";
-import { ConversationActivity, type ActivityTab } from "./ConversationActivity.tsx";
+import { ConversationActivity, useRailTab } from "./ConversationActivity.tsx";
+import { BackgroundAgentsTray, type LaunchSearch } from "./BackgroundAgentsTray.tsx";
+import { launchStep, pagingStalled } from "../lib/launch-lookup.ts";
 import { ConversationFindBar, ConversationFindRail } from "./ConversationFind.tsx";
 import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
 import { TerminalStatusLine, TerminalTitlebar } from "./ConversationTerminal.tsx";
@@ -76,7 +92,9 @@ import { SessionToolbarIcon, SessionToolbarMenu } from "./SessionToolbarMenu.tsx
 import { CONVERSATION_VIEW_OPTIONS, useSessionConversationView } from "../lib/conversation-view.ts";
 import { duration, promptPath } from "../lib/format.ts";
 import { ForemanEpisodeCard } from "./ForemanEpisodeCard.tsx";
-import { ReviewAnswerCard } from "./ReviewAnswer.tsx";
+import { ReceivedMessage, ReviewAnswerCard, UnavailableReviewCard, type ReviewCardDelivery } from "./ReviewAnswer.tsx";
+import { AskedQuestionCard, ClosedQuestionCard } from "./AskedQuestion.tsx";
+import { SnoozedReviewCard } from "./ReviewSnooze.tsx";
 import { useRichText } from "../lib/rich-text.ts";
 import { updateUiConfig, useUiConfig } from "../lib/uiConfig.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -93,12 +111,14 @@ import { Tooltip } from "./Tooltip.tsx";
 import { ConversationArtifacts } from "./ConversationArtifacts.tsx";
 import { AdvisorNote } from "./AdvisorNote.tsx";
 import { InProgressRow } from "./InProgressRow.tsx";
-import { useDisplayItems } from "../lib/board-card.ts";
+import { useDisplayChoice, useDisplayItems } from "../lib/board-card.ts";
+import { hasSubagents } from "@shared/subagents.ts";
 import { currentTurnStartedAt } from "../lib/working-indicator.ts";
 import { ComposerEditorModal } from "./ComposerEditorModal.tsx";
 import {
   conversationArtifacts,
   retainDiscoveredArtifacts,
+  unlistedArtifactTurn,
 } from "../lib/conversationArtifacts.ts";
 
 /**
@@ -219,6 +239,7 @@ function useOffscreenInFlight(
 ): boolean {
   const [offscreen, setOffscreen] = useState(false);
   const watching = useRef<{ observer: IntersectionObserver; rows: Element[] } | null>(null);
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- Runs after every render on purpose (see above): row elements change without any dep changing. Its one direct setState writes false, which React bails out of once held, so it cannot loop.
   useEffect(() => {
     const root = logRef.current;
     const rows = root
@@ -311,6 +332,10 @@ export function TranscriptPanel({
   dialogOpen = false,
   episodes = [],
   reviews = [],
+  reviewHistory,
+  reports = [],
+  reportControls,
+  onAnswerQuestion,
   onReplyBox,
   onOpenFile,
   onCommentInFiles,
@@ -364,6 +389,24 @@ export function TranscriptPanel({
    */
   reviews?: ReviewItem[];
   /**
+   * Whether the review history behind `reviews` has loaded, and the reviews a runtime-transfer
+   * predecessor asked (`useTimelineReviews`). Read only to draw delivered answers: while the
+   * history is loading, an answer whose review is not in hand is drawn as loading, not as gone.
+   */
+  reviewHistory?: ReviewHistory;
+  /**
+   * Every report this session posted, every version, each
+   * drawn where it was posted (`useSessionReports`).
+   */
+  reports?: ReportItem[];
+  /** Opening an entry and marking it read. Without them report entries are not drawn. */
+  reportControls?: ReportEntryControls;
+  /**
+   * Open the card that answers this session's open questions, from an Asked entry
+   *. Without it an open Asked entry has no Answer button.
+   */
+  onAnswerQuestion?: () => void;
+  /**
    * Bumped whenever this session is reset. The reply box is uncontrolled - its text
    * lives in the draft map, re-read only on mount - so a reset that clears the draft
    * wouldn't empty a box that's open on screen. Keying the textarea on this remounts
@@ -394,6 +437,8 @@ export function TranscriptPanel({
 }): React.JSX.Element {
   // The body below was written against these two names and still is; only the PROP changed.
   const sessionId = session.id;
+  const voiceHint = useVoiceComposerHint(sessionId);
+  const voiceHintId = useId();
   const agent = session.agent;
   const { bindings } = useKeybindings();
   const sendChord = formatChord(bindings.send);
@@ -437,14 +482,25 @@ export function TranscriptPanel({
   // listing; without both, a path in the prose stays the text the agent typed. Keyed on the
   // newest message once the session is between turns, so a file written while you watch
   // links in the turn that names it - even when the turn was too quick to be seen working.
+  // Mid-turn it is keyed on a turn presenting a page the listing lacks, because a turn that
+  // presents mock-ups and then blocks on `request_input` stays working for as long as the
+  // operator is deciding between them.
+  const working = session.state === "working";
+  const presenting = useMemo(
+    () => (working ? unlistedArtifactTurn(messages, files?.pathIndex?.[sessionId] ?? null) : null),
+    [files?.pathIndex, messages, sessionId, working],
+  );
   const filePaths = useWorkspacePaths(
     files,
     sessionId,
     Boolean(session.cwd && onOpenFile),
-    session.state === "working" ? null : (messages.at(-1)?.id ?? ""),
+    working ? null : (messages.at(-1)?.id ?? ""),
+    presenting,
   );
   const [canLoadOlder, setCanLoadOlder] = useState(() => backAnchor(readHistory(sessionId)) !== null);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const retrySpokenPage = useRef<((end: number) => void) | null>(null);
+  const voiceHistoryRestore = useRef<{ to: number; askedFrom: number | null } | null>(null);
   const [olderError, setOlderError] = useState<string | null>(null);
   const [status, setStatus] = useState<"connecting" | "live" | "unavailable">("connecting");
   const [note, setNote] = useState("");
@@ -465,15 +521,26 @@ export function TranscriptPanel({
    * stylesheet shows the list and hides the toggle above the container breakpoint.
    */
   const [activityOpen, setActivityOpen] = useState(false);
-  /**
-   * Which of the secondary rail's two tabs is up. Held HERE rather than in the rail so
-   * it survives find: find unmounts the rail entirely while it owns the column, and a
-   * reader who was working through their own messages should get that list back when
-   * they close it, not be silently returned to Activity.
-   */
-  const [railTab, setRailTab] = useState<ActivityTab>("activity");
   /** A per-machine preference rather than local state, so one fold holds for every session. */
   const railCollapsed = useUiConfig().conversationRailCollapsed;
+  /**
+   * The conversation half of the background sub-agent treatment the operator chose: the
+   * Background agents tray above the reply box (Nested sub-cards), or the rail's Agents tab
+   * (Chip and popover). The tab is offered only while there are agents to list, like the tray.
+   */
+  const agentsChip = useDisplayChoice("backgroundAgentsStyle") === "chip";
+  // The console's pause controls the operator chose; this panel draws the composer's.
+  const pauseControls = usePauseConsoleControls();
+  const railAgents = agentsChip && hasSubagents(session.subagents) ? session.subagents : null;
+  /**
+   * Which of the secondary rail's tabs is up. Held HERE rather than in the rail so
+   * it survives find: find unmounts the rail entirely while it owns the column, and a
+   * reader who was working through their own messages should get that list back when
+   * they close it, not be silently returned to Activity. `useRailTab` also leaves Agents
+   * for good once it stops being offered, so its coming back does not pull the rail off
+   * Activity.
+   */
+  const [railTab, setRailTab] = useRailTab(railAgents !== null);
   /**
    * The turn the "Yours" rail last jumped to.
    *
@@ -493,6 +560,45 @@ export function TranscriptPanel({
    */
   const [flashedTurnId, setFlashedTurnId] = useState<string | null>(null);
   const turnFlashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /**
+   * The background agent whose launch is being looked for, and the call id that launched it.
+   *
+   * `toolUseId` is null while the daemon is still being asked which call the transcript file
+   * records for an agent its source did not name (`fetchSubagentLaunch`). A launch can be
+   * older than the loaded window, so finding it may then take several pages; `launchStep`
+   * decides each step. The nonce tells a reply apart from a later click on the same agent.
+   */
+  const [launchSearch, setLaunchSearch] = useState<{ agentId: string; toolUseId: string | null; nonce: number } | null>(
+    null,
+  );
+  /**
+   * The back anchor (byte offset) the current search last asked for an older page from, or
+   * null before it has asked. A page that lands without moving the anchor means paging has
+   * stopped advancing, which is the one thing that ends a search short of the start - a page
+   * that moves it while adding no turn is progress (`pagingStalled`).
+   */
+  const launchAskedAt = useRef<number | null>(null);
+  /** The search and the session as of this render, for a daemon reply to check it still applies. */
+  const launchSearchRef = useRef(launchSearch);
+  launchSearchRef.current = launchSearch;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  /** Searches that ended without a turn, by agent id, so their row can say so. Cleared by a retry. */
+  const [launchMisses, setLaunchMisses] = useState<ReadonlyMap<string, LaunchSearch>>(() => new Map());
+  /**
+   * The session the launch-search state above belongs to. Today's hosts remount this panel
+   * per session, but the panel itself follows a `sessionId` change (its stream and paging
+   * reset on one), so a search started for one session must not run against the next: it
+   * would page through the new transcript for the old session's call id. Reset during
+   * render, not in an effect, so no effect of the new session ever sees the old search.
+   */
+  const [launchSession, setLaunchSession] = useState(sessionId);
+  if (launchSession !== sessionId) {
+    setLaunchSession(sessionId);
+    setLaunchSearch(null);
+    setLaunchMisses(new Map());
+    launchAskedAt.current = null;
+  }
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composerActivity = useComposerActivity(sessionId);
@@ -545,13 +651,37 @@ export function TranscriptPanel({
    * than inside the turn component. It also draws once a steer the agent recorded twice
    * (`collapseSteerEchoes`).
    */
-  const visible = useMemo(() => collapseSteerEchoes(projectLaunchPresentation(messages)), [messages]);
+  const voiceEnabled = useFeatureFlag("voice");
+  const { visible: showAnswerControl, unavailable } = useAnswerAvailability(sessionId, canSend);
+  const [answerFor, setAnswerFor] = useState<string | null>(null);
+  useEffect(() => { setAnswerFor(draftAnswerChecked(sessionId, "reply") ? sessionId : null); }, [sessionId, resetNonce, showAnswerControl]);
+  const answerAloud = showAnswerControl && !unavailable && answerFor === sessionId;
+  const visible = useMemo(() => collapseSteerEchoes(projectLaunchPresentation(messages, voiceEnabled)).map(message => {
+    if (message.verifiedReplyReceipt) {
+      const final = parseWrittenReply(message.text);
+      if (final?.receipt === message.verifiedReplyReceipt) return { ...message, text: final.answer };
+    }
+    if (message.verifiedRequestId && !message.presentation) {
+      return { ...message, text: withoutRequestLine(message.text, message.verifiedRequestId) };
+    }
+    return message;
+  }), [messages, voiceEnabled]);
   /**
    * The conversation as rows, computed once and shared by the renderer and the
    * search. Both MUST walk the same list: hits are addressed by row id and offset,
    * so a search over a differently-folded list would highlight the wrong span.
    */
-  const rows = mergeConversation(transcriptRows(visible), episodes, reviews);
+  const rows = mergeConversation(
+    transcriptRows(visible),
+    episodes,
+    reviews,
+    session.pendingTurns,
+    reviewHistory,
+    reportControls ? reports : [],
+  );
+  // Report rows exist only when the controls do (above), so the entries below are always drawn
+  // with real callbacks: a missing one is a wiring error to surface, never a card that does nothing.
+  const entryControls = reportControls as ReportEntryControls;
   const agentLabel = AGENT_IDENTITY[agent].speaker;
   /**
    * What the turn currently arriving is doing, or null when nothing is arriving.
@@ -591,6 +721,10 @@ export function TranscriptPanel({
    */
   const { view } = useSessionConversationView(sessionId);
   const terminal = view === "terminal";
+  const replyPrompt = terminal
+    ? "Send the next instruction to this process…"
+    : "Reply to this session…  (Enter to send, Shift+Enter for newline, drop or paste images)";
+  const composerVoiceHint = canSend && !dialogOpen ? voiceHint : null;
   // The prompt's `~/leaf`, not the whole checkout: a worktree path is 60 characters of
   // pool bookkeeping and the strip directly above already prints it in full. `promptPath`
   // owns the whole displayed string, prefix included - see its note on why a leaf plus a
@@ -644,8 +778,15 @@ export function TranscriptPanel({
    */
   useEffect(() => {
     if (!jump) return;
-    const el = logRef.current?.querySelector(`[data-turn-id="${CSS.escape(jump.id)}"]`);
-    el?.scrollIntoView({ block: "center" });
+    const log = logRef.current;
+    const target = turnElement(log, jump.id);
+    if (!log || !target) return;
+    target.scrollIntoView({ block: "center" });
+    // Say where the reader now is at once, not when the scroll event arrives a frame later.
+    // A session upsert landing in between - background agents send them steadily - re-runs
+    // the tail-follow layout effect, which would read the stale "at the bottom" and snap the
+    // log straight back down past the turn the reader just asked to see.
+    atBottom.current = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
   }, [jump, terminal]);
 
   /**
@@ -667,7 +808,7 @@ export function TranscriptPanel({
    */
   useEffect(() => {
     if (!jump) return;
-    const el = logRef.current?.querySelector(`[data-turn-id="${CSS.escape(jump.id)}"]`);
+    const el = turnElement(logRef.current, jump.id);
     for (const animation of el?.getAnimations() ?? []) animation.currentTime = 0;
     setFlashedTurnId(jump.id);
     if (turnFlashTimer.current) clearTimeout(turnFlashTimer.current);
@@ -797,8 +938,12 @@ export function TranscriptPanel({
     historyEpoch.current += 1;
     // Show whatever this session already has while the stream connects, instead of
     // clearing to "Loading…" and throwing away scroll-back the map still holds.
-    setMessages(flattenHistory(readHistory(sessionId)));
-    setCanLoadOlder(backAnchor(readHistory(sessionId)) !== null);
+    const held = readHistory(sessionId);
+    let refreshFrom = held && (held.spokenDeferred || (voiceEnabled && held.voiceRefreshFrom !== undefined)) ? markVoiceRefresh(held) : undefined;
+    if (held && !voiceEnabled) markVoiceRefresh(held);
+    setMessages(flattenHistory(held));
+    setCanLoadOlder(backAnchor(held) !== null);
+    voiceHistoryRestore.current = null;
     setLoadingOlder(false);
     setOlderError(null);
     setStatus("connecting");
@@ -815,15 +960,57 @@ export function TranscriptPanel({
     let delay = RECONNECT_MIN_MS;
     let closed = false;
 
+    let proofRetry: ReturnType<typeof setTimeout> | undefined;
+    let proofDelay = RECONNECT_MIN_MS;
+    const proofAbort = new AbortController();
+    const retryDisclosure = (end: number) => {
+      const heldPage = readHistory(sessionId);
+      if (!heldPage || closed) return;
+      heldPage.spokenDeferred = true;
+      if (proofRetry !== undefined) return;
+      // Probe in the background. The existing stream keeps advancing while proof is
+      // unavailable. Once readable, reseed and restore the full range the operator held.
+      proofRetry = setTimeout(async () => {
+        const probe = await fetchTranscriptBefore(sessionId, end, proofAbort.signal);
+        proofRetry = undefined;
+        if (closed) return;
+        if (!probe.ok || probe.spokenDeferred) {
+          retryDisclosure(end);
+          return;
+        }
+        const history = readHistory(sessionId);
+        if (!history?.spokenDeferred) return;
+        refreshFrom = markVoiceRefresh(history);
+        historyEpoch.current += 1;
+        setLoadingOlder(false);
+        if (retry) clearTimeout(retry);
+        es?.close();
+        connect();
+      }, proofDelay);
+      proofDelay = Math.min(proofDelay * 2, RECONNECT_MAX_MS);
+    };
+    retrySpokenPage.current = retryDisclosure;
+
     const connect = (): void => {
       if (closed) return;
-      const from = resumeAnchor(sessionId);
+      // A byte resume only returns new turns. Refresh the held range to acquire spoken attribution.
+      const cached = readHistory(sessionId);
+      if (cached?.spokenDeferred) refreshFrom = markVoiceRefresh(cached);
+      const from = refreshFrom === undefined ? resumeAnchor(sessionId) : null;
       const base = `/api/sessions/${encodeURIComponent(sessionId)}/transcript/stream`;
-      es = new EventSource(from === null ? base : `${base}?from=${encodeURIComponent(String(from))}`);
+      const params = new URLSearchParams();
+      if (from !== null) {
+        params.set("from", String(from));
+        const history = readHistory(sessionId);
+        if (voiceEnabled && history?.spokenReceipt) params.set("spokenReceipt", history.spokenReceipt);
+        if (voiceEnabled && history?.spokenCursor) params.set("spokenCursor", history.spokenCursor);
+      }
+      es = new EventSource(from === null ? base : `${base}?${params}`);
       es.onopen = () => {
         delay = RECONNECT_MIN_MS;
       };
       es.onmessage = (ev) => {
+        if (closed) return;
         let msg: TranscriptStreamMsg;
         try {
           msg = JSON.parse(ev.data) as TranscriptStreamMsg;
@@ -834,7 +1021,23 @@ export function TranscriptPanel({
           // The start-over path: a first connect, or a resume the server refused because
           // the file moved or too much was written to bridge. `seedTail` keeps whatever
           // pages still abut this window and reports what survived.
+          const previous = readHistory(sessionId);
+          if (msg.refreshSpoken && previous) {
+            refreshFrom = markVoiceRefresh(previous);
+            historyEpoch.current += 1;
+            setLoadingOlder(false);
+            setOlderError(null);
+          }
+          if (refreshFrom !== undefined) dropHistory(sessionId);
           const next = seedTail(sessionId, msg);
+          next.spokenReceipt = msg.spokenReceipt;
+          next.spokenCursor = msg.spokenCursor;
+          if (!voiceEnabled) markVoiceRefresh(next);
+          if (refreshFrom !== undefined) {
+            next.voiceRefreshFrom = refreshFrom;
+            voiceHistoryRestore.current = { to: refreshFrom, askedFrom: null };
+            refreshFrom = undefined;
+          }
           setMessages(flattenHistory(next));
           setCanLoadOlder(backAnchor(next) !== null);
           setStatus("live");
@@ -844,6 +1047,7 @@ export function TranscriptPanel({
           // reset, an eviction) leaves nothing to continue, so fall back to seeding.
           const next = resumeTail(sessionId, msg);
           if (next) {
+            next.spokenCursor = msg.spokenCursor;
             setMessages(flattenHistory(next));
             setCanLoadOlder(backAnchor(next) !== null);
           } else {
@@ -852,12 +1056,15 @@ export function TranscriptPanel({
           setStatus("live");
         } else if (msg.type === "append") {
           const next = appendLive(sessionId, msg.messages, msg.pos);
-          if (next) setMessages(flattenHistory(next));
-          else setMessages((prev) => mergeById(prev, msg.messages));
+          if (next) {
+            next.spokenCursor = msg.spokenCursor;
+            setMessages(flattenHistory(next));
+          } else setMessages((prev) => mergeById(prev, msg.messages));
         } else if (msg.type === "unavailable") {
           setStatus("unavailable");
           setNote(msg.reason);
         }
+        if (msg.type !== "unavailable" && msg.spokenDeferred) retryDisclosure(msg.pos);
       };
       es.onerror = () => {
         // Close before retrying: left open, the browser starts its own reconnect against
@@ -875,9 +1082,12 @@ export function TranscriptPanel({
       closed = true;
       historyEpoch.current += 1;
       if (retry) clearTimeout(retry);
+      clearTimeout(proofRetry);
+      proofAbort.abort();
+      retrySpokenPage.current = null;
       es?.close();
     };
-  }, [resetNonce, sessionId]);
+  }, [resetNonce, sessionId, voiceEnabled]);
 
   /**
    * Fetch the page above what we hold and splice it in.
@@ -909,6 +1119,7 @@ export function TranscriptPanel({
     pendingRestore.current = logRef.current?.scrollHeight ?? null;
     const next = prependPage(sessionId, res);
     if (next) {
+      if (res.spokenDeferred) retrySpokenPage.current?.(res.end);
       setMessages(flattenHistory(next));
       setCanLoadOlder(backAnchor(next) !== null);
     } else {
@@ -919,6 +1130,98 @@ export function TranscriptPanel({
     }
     setLoadingOlder(false);
   }, [loadingOlder, sessionId]);
+
+  // A fresh tail can be shorter than the range the operator already loaded. Reuse ordinary
+  // scrollback paging, including its scroll anchoring, cancellation and retry controls.
+  useEffect(() => {
+    const restore = voiceHistoryRestore.current;
+    if (!restore) return;
+    const held = readHistory(sessionId);
+    if (!held) return;
+    const anchor = backAnchor(held);
+    if (anchor === null || anchor <= restore.to) {
+      if (voiceEnabled) delete held.voiceRefreshFrom;
+      voiceHistoryRestore.current = null;
+    } else if (!loadingOlder && !olderError && !pagingStalled(restore.askedFrom, anchor, loadingOlder)) {
+      restore.askedFrom = anchor;
+      void loadOlder();
+    }
+  }, [voiceEnabled, sessionId, messages, loadingOlder, olderError, loadOlder]);
+
+  /**
+   * Run "Jump to launch" one step at a time: jump when the launching turn is loaded, page
+   * older turns in while it is not and the transcript has more, and record a miss once the
+   * start is reached or a page fails. Re-run by every page that lands, through `visible` and
+   * the paging state, so a launch any number of pages back is found without the reader
+   * scrolling.
+   *
+   * Searched in `visible` - the turns the log draws - because the jump below lands on a drawn
+   * element; `messages` holds the same calls, but a turn the projection replaced has no row.
+   */
+  useEffect(() => {
+    // Nothing to search for until the daemon has said which call launched the agent.
+    if (!launchSearch?.toolUseId) return;
+    const step = launchStep(visible, launchSearch.toolUseId, {
+      canLoadOlder,
+      loadingOlder,
+      failed: olderError !== null,
+      stalled: pagingStalled(launchAskedAt.current, backAnchor(readHistory(sessionId)), loadingOlder),
+    });
+    switch (step.kind) {
+      case "found":
+        setLaunchSearch(null);
+        setJump((j) => ({ id: step.turnId, nonce: (j?.nonce ?? 0) + 1 }));
+        break;
+      case "load":
+        launchAskedAt.current = backAnchor(readHistory(sessionId));
+        void loadOlder();
+        break;
+      case "wait":
+        break;
+      case "miss":
+        setLaunchSearch(null);
+        setLaunchMisses((prev) => new Map(prev).set(launchSearch.agentId, step.reason));
+        break;
+      default: {
+        const exhaustive: never = step;
+        return exhaustive;
+      }
+    }
+  }, [launchSearch, visible, messages, canLoadOlder, loadingOlder, olderError, loadOlder, sessionId]);
+
+  function jumpToLaunch(agent: SubagentEntry): void {
+    launchAskedAt.current = null;
+    // A failure from before this search is not this search's failure.
+    setOlderError(null);
+    setLaunchMisses((prev) => {
+      if (!prev.has(agent.id)) return prev;
+      const next = new Map(prev);
+      next.delete(agent.id);
+      return next;
+    });
+    const nonce = (launchSearch?.nonce ?? 0) + 1;
+    setLaunchSearch({ agentId: agent.id, toolUseId: agent.launchTurnId, nonce });
+    if (agent.launchTurnId) return;
+    // The source named no launching call: ask which call the transcript file records as
+    // launching this agent, then search for it like any other. A reply that arrives after
+    // another click, or after this panel moved to another session, is dropped.
+    const asked = sessionId;
+    void fetchSubagentLaunch(sessionId, agent.id).then((res) => {
+      const current = launchSearchRef.current;
+      if (asked !== sessionIdRef.current || current?.nonce !== nonce || current.agentId !== agent.id) return;
+      if (res.ok && res.toolUseId) {
+        setLaunchSearch({ ...current, toolUseId: res.toolUseId });
+        return;
+      }
+      setLaunchSearch(null);
+      setLaunchMisses((prev) => new Map(prev).set(agent.id, res.ok ? "missing" : "error"));
+    });
+  }
+
+  /** What each tray row's link says: a search under way, or one that ended without a turn. */
+  const launches: ReadonlyMap<string, LaunchSearch> = launchSearch
+    ? new Map(launchMisses).set(launchSearch.agentId, "searching")
+    : launchMisses;
 
   /**
    * Keep the reader's place across both kinds of list growth.
@@ -953,6 +1256,26 @@ export function TranscriptPanel({
     }
     if (atBottom.current) el.scrollTop = el.scrollHeight;
   }, [messages, session.pendingTurns, inProgress]);
+
+  /**
+   * Keep a reader at the tail there when the LOG itself changes height.
+   *
+   * The effect above follows the content. This follows the box: the Background agents tray
+   * appears, grows a row, folds or goes between the log and the composer, and the composer
+   * grows as a reply is typed. Each takes height from the log without moving `scrollTop` and
+   * without a scroll event, so a pinned reader's last lines would slide under the tray and
+   * `atBottom` would still claim they were in view.
+   */
+  useEffect(() => {
+    const el = logRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (atBottom.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+    // The terminal frame wraps the log in a different parent, so switching view remounts it.
+  }, [terminal]);
 
   // Deliberately don't grab focus when the panel opens. Focus mode is opened with
   // `e` and closed with `e`, and the app's global keys (including that toggle)
@@ -989,9 +1312,12 @@ export function TranscriptPanel({
     // this guard is a nuisance if it slips; this one silently answers a question.
     if (dialogOpen || drop.uploading || sending || (!text && ready.length === 0)) return;
     setSending(true);
-    const r = await api.injectPrompt(sessionId, withAttachments(text, ready));
+    const delivered = withAttachments(text, ready);
+    const command = composerAnswerCommand(inputRef.current?.value ?? "", readDraftPaste(sessionId, "reply"), delivered);
+    const r = await api.injectPrompt(sessionId, delivered, true, answerAloud || undefined, command);
     setSending(false);
     if (r.ok) {
+      setAnswerFor(null);
       const confirmation = sdkDeliveryConfirmation(r.delivery);
       if (confirmation) {
         showFlash({ text: confirmation, ok: true }, 5000);
@@ -1014,9 +1340,9 @@ export function TranscriptPanel({
    * uncontrolled, so React will not push this value in, and the draft is what re-hydrates it
    * on the next mount. Updating only one would look right until the card was collapsed.
    */
-  function stageComposerText(next: string): void {
+  function stageComposerText(next: string, paste?: CommandDraft): void {
     const el = inputRef.current;
-    writeDraft(sessionId, "reply", next);
+    writeDraft(sessionId, "reply", next, paste ?? null);
     setComposerEditorText(null);
     if (!el) return;
     el.value = next;
@@ -1041,7 +1367,8 @@ export function TranscriptPanel({
       turn,
       restore: (text) => {
         input.value = text;
-        writeDraft(sessionId, "reply", text);
+        setAnswerFor(turn.answerChoice === true ? sessionId : null);
+        writeDraft(sessionId, "reply", text, recalledCommandDraft(text, turn.answerCommand ?? (turn.answerChoice === false ? false : undefined)) ?? null, turn.answerChoice === true);
         input.focus();
         input.setSelectionRange(text.length, text.length);
       },
@@ -1098,7 +1425,7 @@ export function TranscriptPanel({
   const received = useSteerReceipts(session.steerReceipts ?? NO_STEER_RECEIPTS, messages);
   const sendingRows = outboxRows.filter((turn) => turn.state === "sending");
   const inFlight = [
-    ...steered.map((turn) => ({ id: turn.id, label: "Steered", text: turn.text, since: turn.acceptedAt })),
+    ...steered.map((turn) => ({ id: turn.id, label: "Steered", text: turn.operatorWords ?? turn.text, since: turn.acceptedAt })),
     ...sendingRows.map((turn) => ({ id: turn.id, label: "Sent", text: turn.text, since: turn.claimedAt ?? turn.updatedAt })),
   ];
   const inFlightPill = inFlight[0] ? { ...inFlight[0], more: inFlight.length - 1 } : null;
@@ -1184,8 +1511,41 @@ export function TranscriptPanel({
                 >
                   <ForemanEpisodeCard episode={row.episode} absoluteTime />
                 </div>
+              ) : row.kind === "asked" ? (
+                <AskedQuestionCard key={`ask-${row.review.id}`} review={row.review} session={session} onAnswer={onAnswerQuestion} />
+              ) : row.kind === "closed" ? (
+                <ClosedQuestionCard key={`closed-${row.review.id}`} review={row.review} />
+              ) : row.kind === "report" ? (
+                <ReportEntryCard
+                  key={`report-${row.report.id}`}
+                  report={row.report}
+                  open={entryControls.openReportId === row.report.id}
+                  onToggle={() => entryControls.onToggle(row.report)}
+                  onMarkRead={() => entryControls.onMarkRead(row.report)}
+                  onOpenDocument={() => entryControls.onOpenDocument(row.report)}
+                />
               ) : row.kind === "review" ? (
-                <ReviewAnswerCard key={`rv-${row.review.id}`} review={row.review} />
+                (row.delivery ? row.delivery.envelope === "remind-later" : row.review.status === "snoozed") ? (
+                  <SnoozedReviewCard
+                    key={`rv-${row.review.id}-${row.delivery?.turnId ?? "entry"}`}
+                    review={row.review}
+                    delivery={reviewCardDelivery(row, hits, find?.query ?? "", currentKey)}
+                  />
+                ) : (
+                  <ReviewAnswerCard
+                    key={`rv-${row.review.id}-${row.delivery?.turnId ?? "entry"}`}
+                    review={row.review}
+                    delivery={reviewCardDelivery(row, hits, find?.query ?? "", currentKey)}
+                  />
+                )
+              ) : row.kind === "delivered" ? (
+                <UnavailableReviewCard
+                  key={`rv-gone-${row.reviewId}-${row.delivery.turnId}`}
+                  envelope={row.delivery.envelope}
+                  loading={row.loading}
+                  unreadable={row.unreadable}
+                  delivery={deliveredCard(row.delivery, hits, find?.query ?? "", currentKey)}
+                />
               ) : row.kind === "tools" ? (
                 terminal ? (
                   <TerminalToolRun
@@ -1195,6 +1555,8 @@ export function TranscriptPanel({
                     endTs={row.endTs}
                     agentLabel={agentLabel}
                     find={findFor(hits, row.id, find?.query ?? "", currentKey)}
+                    turnIds={row.turnIds}
+                    flashed={flashedTurnId !== null && row.turnIds.includes(flashedTurnId)}
                   />
                 ) : (
                   <ToolRun
@@ -1203,6 +1565,8 @@ export function TranscriptPanel({
                     ts={row.ts}
                     agentLabel={agentLabel}
                     find={findFor(hits, row.id, find?.query ?? "", currentKey)}
+                    turnIds={row.turnIds}
+                    flashed={flashedTurnId !== null && row.turnIds.includes(flashedTurnId)}
                   />
                 )
               ) : terminal ? (
@@ -1243,6 +1607,7 @@ export function TranscriptPanel({
             terminal={terminal}
             startedAt={turnStartedAt}
             pinned={workingPinned}
+            frozenAt={isFrozen(session) ? pausedAt(session.pause!) : null}
           />
         )}
         {/* AFTER the in-progress row, and the order is the conversation's own. A pending
@@ -1327,9 +1692,17 @@ export function TranscriptPanel({
             onSelectTurn={(id) => setJump((j) => ({ id, nonce: (j?.nonce ?? 0) + 1 }))}
             collapsed={railCollapsed}
             onCollapsed={(next) => void updateUiConfig({ conversationRailCollapsed: next })}
+            subagents={railAgents}
           />
         )}
       </div>
+
+      {/* Between the split and the composer, as a sibling of both: inside `.find-split` it
+          would share the rail's column and vanish with it, and inside `.transcript-compose`
+          it would sit under that box's image-drop handlers. Here it stays in view whatever
+          the rail shows and wherever the log is scrolled. Draws nothing without agents. */}
+      {/* Only under Nested sub-cards: Chip and popover lists the agents on the rail's Agents tab. */}
+      {!agentsChip && <BackgroundAgentsTray session={session} launches={launches} onJumpToLaunch={jumpToLaunch} />}
 
       {/*
         An engine-driven session gets a SENTENCE where the box would be, not a disabled box.
@@ -1356,13 +1729,13 @@ export function TranscriptPanel({
         </div>
       ) : (
       <div className="transcript-compose" {...drop.dropProps}>
+        {/* What pausing means for what you type, above the box it is about. */}
+        {pauseControls.has("composer") && <ComposerPausedBand session={session} />}
         <AttachmentStrip attachments={attachments} onRemove={drop.remove} />
+        {composerVoiceHint && <span className="vi-composer-hint" id={voiceHintId}>{composerVoiceHint}</span>}
         <div className="compose-row">
-          {/* Decorative, and marked as such: the box's accessible name stays its
-              placeholder, which says what typing here does. A real `<label>` reading
-              "mission (s) >" would replace that sentence with a prompt. The key is the
-              resolved Send binding, not its default, so rebinding the focus action also
-              updates this cue. */}
+          <VoiceIndicator id="composer" />
+          {/* The decorative prompt shows the resolved Send binding. */}
           <span className="pty-prompt" aria-hidden="true">
             {`mission${sendChord ? ` (${sendChord})` : ""} >`}
           </span>
@@ -1372,18 +1745,14 @@ export function TranscriptPanel({
             key={resetNonce}
             ref={inputRef}
             className={workingProgressBar ? "transcript-input has-progress-bar" : "transcript-input"}
+            aria-label={composerVoiceHint ? replyPrompt : undefined}
+            aria-describedby={composerVoiceHint ? voiceHintId : undefined}
             placeholder={
               !canSend
                 ? "No pane to send to"
                 : dialogOpen
                   ? "Waiting on a menu - pick an option above to answer it"
-                  : terminal
-                    ? // The prompt metaphor, with the keys moved out to the hint beside the
-                      // box the way a shell's own footer carries them. The two BLOCKED
-                      // placeholders above are deliberately identical in both renderings:
-                      // they are the reason you cannot type, and that reason is the same.
-                      "Send the next instruction to this process…"
-                    : "Reply to this session…  (Enter to send, Shift+Enter for newline, drop or paste images)"
+                  : replyPrompt
             }
             rows={terminal ? 1 : 2}
             disabled={!canSend || dialogOpen}
@@ -1396,10 +1765,15 @@ export function TranscriptPanel({
             onFocus={composerActivity.onFocus}
             onBlur={composerActivity.onBlur}
             onChange={(e) => {
-              writeDraft(sessionId, "reply", e.currentTarget.value);
+              writeDraft(sessionId, "reply", e.currentTarget.value, inputCommandDraft(readDraftPaste(sessionId, "reply"), e.currentTarget, e.nativeEvent) ?? null);
               composerActivity.onInput();
             }}
-            onPaste={drop.onPaste}
+            onPaste={event => {
+              drop.onPaste(event);
+              if (event.defaultPrevented) return;
+              const paste = pastedCommandDraft(readDraftPaste(sessionId, "reply"), event.currentTarget, event.clipboardData.getData("text/plain"));
+              if (paste) writeDraft(sessionId, "reply", paste.text, paste);
+            }}
             onKeyDown={(e) => {
               if (
                 latestEditable &&
@@ -1451,6 +1825,7 @@ export function TranscriptPanel({
               name the expand chord simply dragged Send inward off that edge, and giving the
               legend the full row width instead pushed it under the box and cost the
               transcript a line. Inside this column the legend wraps. */}
+          {pauseControls.has("composer") && <ComposerPauseButton session={session} />}
           <Tooltip
             label={
               !canSend
@@ -1459,15 +1834,19 @@ export function TranscriptPanel({
                   ? "Answer the prompt above first"
                   : drop.uploading
                     ? "Waiting for the attachments to finish uploading"
-                    : "Send this reply to the agent's prompt (Enter)"
+                    : session.pause
+                      ? "Queue this reply - it is delivered when the session resumes (Enter)"
+                      : "Send this reply to the agent's prompt (Enter)"
             }
           >
             <button
-              className="btn btn-send"
+              className={`btn btn-send${session.pause ? " is-queue" : ""}`}
               disabled={!canSend || dialogOpen || sending || drop.uploading}
               onClick={() => void send()}
             >
-              {drop.uploading ? "Uploading…" : "Send"}
+              {/* A paused session holds what you send in its queue, so the button says what
+                  pressing it will actually do. */}
+              {drop.uploading ? "Uploading…" : session.pause ? "Queue" : "Send"}
             </button>
           </Tooltip>
           {/* One row, two columns, matching the conversation above it: the box and Send are
@@ -1484,6 +1863,11 @@ export function TranscriptPanel({
             <span className="pty-sendkey">{composerKeysHint(expandChord)}</span>
           )}
         </div>
+        {showAnswerControl && <AnswerAloud checked={answerAloud} unavailable={unavailable} busy={dialogOpen || sending}
+          onChange={checked => {
+            setAnswerFor(checked ? sessionId : null);
+            writeDraft(sessionId, "reply", inputRef.current?.value ?? "", readDraftPaste(sessionId, "reply"), checked);
+          }} />}
         {flash && (
           <span className={`action-flash${flash.ok ? " is-ok" : ""}`} role="status">
             {flash.text}
@@ -1498,6 +1882,7 @@ export function TranscriptPanel({
       {composerEditorText !== null && (
         <ComposerEditorModal
           text={composerEditorText}
+          paste={readDraftPaste(sessionId, "reply")}
           reopenHint={formatChord(expandChord)}
           // This panel's own handle, not a second one: one client id, one lease, one
           // heartbeat across both boxes. See the prop's note.
@@ -1520,6 +1905,7 @@ export function TranscriptPanel({
     // the same harness, and the stylesheet then names no agent to colour them.
     <div
       className="transcript"
+      role="presentation"
       data-view={view}
       style={agentAccentStyle(agent)}
       onClick={(e) => e.stopPropagation()}
@@ -1596,6 +1982,42 @@ function findFor(
 }
 
 /**
+ * How one review row's card says it reached the agent, when it went as a message: still in the
+ * outbox, or delivered at the turn it is drawn at. The delivered text is disclosed on the last
+ * card of its delivery, highlighted for an open find, and held open while it has the current
+ * match so a jump lands on something visible.
+ */
+function reviewCardDelivery(
+  row: Extract<ConversationRow, { kind: "review" }>,
+  scoped: FindHit[],
+  query: string,
+  currentKey: string | null,
+): ReviewCardDelivery | undefined {
+  if (row.queued) return { state: "queued" };
+  return row.delivery ? deliveredCard(row.delivery, scoped, query, currentKey) : undefined;
+}
+
+/** A card's "Delivered to the agent" line, and on the last card of its turn the disclosure. */
+function deliveredCard(
+  delivery: ReviewRowDelivery,
+  scoped: FindHit[],
+  query: string,
+  currentKey: string | null,
+): Extract<ReviewCardDelivery, { state: "delivered" }> {
+  if (!delivery.last) return { state: "delivered", turnId: delivery.turnId, at: delivery.at };
+  const hits = findFor(scoped, delivery.turnId, query, currentKey)?.hits ?? [];
+  return {
+    state: "delivered",
+    turnId: delivery.turnId,
+    at: delivery.at,
+    received: {
+      text: hits.length ? <Highlighted text={delivery.text} hits={hits} currentKey={currentKey} /> : delivery.text,
+      open: hits.some((hit) => hit.key === currentKey),
+    },
+  };
+}
+
+/**
  * Text with its matches wrapped in `<mark>`.
  *
  * Rendered as React children rather than by injecting elements into the DOM. The
@@ -1669,6 +2091,7 @@ export function PendingTurnView({
 }): React.JSX.Element {
   // Crossed the boundary and waiting for pickup: the same claim a steered row makes, drawn
   // the same way, so a terminal delivery and a steer read alike while they are on their way.
+  const voiceEnabled = useFeatureFlag("voice");
   const inFlight = turn.state === "sending" && !hold;
   return (
     <div
@@ -1679,6 +2102,7 @@ export function PendingTurnView({
     >
       <div className="turn-role pending-turn-role">
         <span>You</span>
+        {voiceEnabled && turn.spokenWords !== undefined && <small className="turn-spoken">Spoken</small>}
         {inFlight && <span className="in-flight-pulse" aria-hidden />}
         <span className="pending-turn-state" role="status">
           {hold
@@ -1688,7 +2112,7 @@ export function PendingTurnView({
             : pendingTurnStatus(turn)}
         </span>
       </div>
-      <div className="turn-text">{turn.text}</div>
+      <div className="turn-text">{turn.spokenWords ?? turn.text}</div>
       <div className="pending-turn-actions">
         {inFlight && now !== undefined && (
           <span className="in-flight-age">Sent {sentAgo(turn.claimedAt ?? turn.updatedAt, now)} ago</span>
@@ -1859,6 +2283,7 @@ function Turn({
           "you" would match the label above every message the human ever sent. */}
       <div className="turn-role">
         {m.origin === "session" && m.originSession ? <DelegatedByline source={m.originSession} /> : who}
+        {m.presentation?.kind === "spoken" && <small className="turn-spoken">Spoken</small>}
         {receivedBy && <span className="turn-received" role="status">✓ received by {receivedBy}</span>}
         <ConversationTimestamp at={m.ts} className="turn-time" />
       </div>
@@ -1877,6 +2302,7 @@ function Turn({
           />
         </div>
       )}
+      {m.presentation?.kind === "spoken" && <ReceivedMessage text={m.presentation.received} />}
       {m.advisor && <AdvisorNote advisor={m.advisor} />}
       {m.tools.length > 0 && <ToolChips tools={m.tools} find={find} />}
       <ConversationArtifacts
@@ -1943,6 +2369,19 @@ function TurnProse({
 }
 
 /**
+ * The element a turn id lands on: the turn's own root, or the folded tool row that holds it.
+ *
+ * A tool-only turn that joined a run has no element of its own - the run keeps its first
+ * turn's id - so a jump keyed on the others would find nothing. Real Claude transcripts write
+ * each tool call as its own record, so a launch is usually one of those joined turns. Rows
+ * list every turn they hold in `data-turn-ids`, and `~=` matches one entry of that list.
+ */
+function turnElement(log: HTMLElement | null, id: string): Element | null {
+  const quoted = CSS.escape(id);
+  return log?.querySelector(`[data-turn-id="${quoted}"], [data-turn-ids~="${quoted}"]`) ?? null;
+}
+
+/**
  * A run of back-to-back tool-only turns, on one line. Reads as a single sentence -
  * "claude executed  bash ls  bash wc" - because to the person watching, that's what
  * it was: one stretch of the agent working, not a dozen turns worth a header each.
@@ -1952,15 +2391,20 @@ function ToolRun({
   ts,
   agentLabel,
   find,
+  turnIds,
+  flashed,
 }: {
   tools: ToolCall[];
   /** Start of the folded run: transcriptRows deliberately keeps its first turn's time. */
   ts: number;
   agentLabel: string;
   find?: RowFind | null;
+  /** Every turn folded into this row, so a jump to any of them lands here (`turnElement`). */
+  turnIds: readonly string[];
+  flashed?: boolean;
 }): React.JSX.Element {
   return (
-    <div className="turn turn-assistant turn-toolrun">
+    <div className={`turn turn-assistant turn-toolrun${flashed ? " is-flashed" : ""}`} data-turn-ids={turnIds.join(" ")}>
       <div className="turn-role">{agentLabel} executed</div>
       <ToolChips tools={tools} find={find} />
       {/* The same byline time as a prose turn, but a child of the row rather than of the
@@ -2070,8 +2514,10 @@ function TerminalTurn({
               )}
             </span>
           )}
+          {m.presentation?.kind === "spoken" && <small className="turn-spoken">Spoken</small>}
           {!foreman && <ConversationTimestamp at={m.ts} className="pty-time" />}
         </p>
+        {m.presentation?.kind === "spoken" && <ReceivedMessage text={m.presentation.received} />}
         {foreman && (
           <ForemanTerminalMessage
             text={m.text}
@@ -2222,12 +2668,16 @@ function TerminalToolRun({
   endTs,
   agentLabel,
   find,
+  turnIds,
+  flashed,
 }: {
   tools: ToolCall[];
   ts: number;
   endTs: number;
   agentLabel: string;
   find?: RowFind | null;
+  turnIds: readonly string[];
+  flashed?: boolean;
 }): React.JSX.Element {
   const span = endTs > ts && ts > 0 ? endTs - ts : 0;
   // Open when it holds a match, because a closed record is not on screen: find counts a
@@ -2235,7 +2685,11 @@ function TerminalToolRun({
   // otherwise - `open` as a starting state, so the reader's own click still wins.
   const hasHit = (find?.hits.length ?? 0) > 0;
   return (
-    <details className="pty-toolrun" open={hasHit || undefined}>
+    <details
+      className={`pty-toolrun${flashed ? " is-flashed" : ""}`}
+      open={hasHit || undefined}
+      data-turn-ids={turnIds.join(" ")}
+    >
       {/* One tooltip on the row rather than one per part: the span needs a sentence saying
           which of the two times it is, and a second bubble nested inside this one would
           fire under the same pointer. */}

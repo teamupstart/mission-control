@@ -39,6 +39,10 @@ request as that first turn and leaves the platform-owned context out. See
 [the first turn of a dispatched session](sessions.md#the-first-turn-of-a-dispatched-session-shows-your-request-not-the-whole-launch-prompt)
 for what is and is not covered by that, and for why no evidence path is affected.
 
+The **pipeline** kind is temporarily unavailable while the ai-conductor integration is rebuilt:
+Dispatch does not offer it, and a stored Pipeline task refuses to dispatch with that reason. The
+rest of this section describes it as it returns.
+
 An enabled conductor repository offers one different launch owner: **pipeline**. It creates
 the ordinary durable task row plus one durable commission. Before the configured Engineer host
 starts, Mission Control reserves the provider Engineer run with the commission correlation and
@@ -194,6 +198,80 @@ A [resident](residents.md) takes its Persona from its profile and never from thi
 `create_task` and `update_task` do not accept a Persona yet; `get_task` reports a task's
 `personaId`.
 
+## A call sign for the task
+
+With the **Voice addressing** preview on, **Advanced** also offers a **Call sign**: a short name
+you can say to address the task's session by [voice](voice.md#spoken-names). It is optional, 1 to
+40 characters, and every kind offers it. Under the field, the sentence you would say ("**Alice,**
+check the build") sits above a four-step meter that loses a step for each warning: an everyday
+word, a name that sounds like another agent's, one short syllable, or a voice command. The
+warnings explain and never block; **Dispatch** stays enabled whatever they say. Closed, the fold's
+summary names the call sign beside the Persona.
+
+Left blank, the task is given a call sign as it launches when a safe one is free: a distinctive
+name no other agent is heard as, from a short built-in list. If every safe name is taken, it
+launches without one. Your own call sign is always kept. See
+[Automatic call signs](voice.md#automatic-call-signs).
+
+A call sign is not the title and changes nothing the launch provisions. It is annotation, like
+priority: an update may set or clear it while the agent runs (a resident's task takes none; see
+[Call signs](voice.md#call-signs)), and with the
+[inbox](attention-and-alerts.md) naming rule and voice both on it is the name the review modal,
+question cards outside the inbox and alerts print for the session. The inbox prints it in quotes
+beside the title instead; see [One name for an agent](attention-and-alerts.md#one-name-for-an-agent). [Call signs](voice.md#call-signs) covers
+when it also titles the session's card.
+
+A task in the backlog answers to its call sign only once it launches. From then on it is listed
+while it runs and while it is hibernated, however long it sleeps. Once it stops it stays listed
+for a while, marked not running, and leaves at once if another agent takes the name first;
+[who can be addressed](voice.md#who-can-be-addressed) has the rules, including its 24 hours and how
+a daemon restart changes them. A call sign already
+saved is kept, and read back by the editor, while the preview is off, but names nothing until it
+is on again; the field is drawn only while it is on, so a save while it is off leaves the saved one
+as it is, even one edited before the preview was turned off.
+
+MCP `create_task` and `update_task` accept `callSign` (null clears it on update), and `get_task`
+and `list_tasks` report it.
+
+## Grill me first
+
+**Grill me first** makes a task interview you before it starts its work. It is offered for every
+kind this app launches: ship, bugfix, document, plan, scout and chat. When it is on, the task's
+intent is delivered with the Library's built-in **Grill** session action in front of the kind's
+own contract: the agent asks in rounds, each one `request_plan_decisions` form holding every
+question that can be asked so far, with its recommended option listed first and a free-text
+**Other**. Facts the agent can look up itself, with its subagents, are never put to you; only
+decisions are. There is always at least one round, rounds continue until nothing is left to ask, and
+dismissing a round stops the session before the work starts. A round may open with nothing
+selected, so an answer is only what you selected or wrote. Grilling rounds are not the review of
+anything the task delivers: a plan's review and phased follow-up still come afterwards. Once the
+interview is done the task carries on exactly as it would have, with the settled decisions as
+part of its request. When it is off, a task is delivered exactly as it always was.
+
+- **Where it is set.** Each kind's default is its chip in the **Grill me first** card on
+  **Settings → Tasks**, and every kind starts off. The dispatch form shows a **Grill me first**
+  chip in the bar under the **Task** box for every kind that offers it, so one task can differ
+  from its kind's default, and the backlog editor can change it while the task is shelved. The
+  text opposite the chip says where its value came from: **Follows the ship default**, or
+  **Off for this task** with a dot on the chip and a **Reset** that returns it to the default.
+  In the backlog editor it reads as the task's own pin, with no Reset. What it does is the
+  chip's tooltip.
+- **Pinned when filed.** The choice is stored on the task when it is created, so changing a
+  default later moves no existing task. A task filed by a task source, a recurring mission or
+  MCP `create_task` takes its kind's default. Switching a shelved task between two kinds that
+  offer it keeps its choice; switching it in from a kind without it takes the new kind's default.
+- **Editing the interview.** The Grill action is the one built-in session action edited in
+  place: open it under **Library → Actions**, change its instruction and **Save**, and every later
+  grill-first task is sent your text. **Reset to built-in**, in its `⋯` menu, restores the shipped
+  instruction. Its name, required skill and completion stay as shipped.
+- **It needs the Grill skill.** With Grill me first on, the bundled
+  [Grill skill](skills-and-settings.md) must be switched on as well, or the dispatch is refused on
+  the form naming it, and a launch that reaches the daemon anyway fails rather than starting an
+  interview the agent cannot load. A grill-first task of any kind is granted
+  `request_plan_decisions`. Handing one to an agent that is already running is refused before
+  its checkout is reset when Mission Control's MCP server is not built, or does not publish
+  `request_plan_decisions`.
+
 ## Attaching more than one repository
 
 Claude Code and Codex receive launch-time grants for secondary worktrees. Pi is also offered:
@@ -203,6 +281,9 @@ terminal-only; this does not introduce an embedded Pi runtime.
 Some work does not fit in one repo: a contract change and its consumers, a lockstep API
 migration, an integration that has to land on both sides at once. **+ Add another repo**
 under the Repo field attaches secondary repositories to the task.
+
+A [resident profile](residents.md#attaching-more-than-one-repository) can attach the same kind
+of repository set to every launch, and Dispatch > Resident can change it for one run.
 
 Mission MCP agents can create the same repository set with `create_task`. Omitting repository
 selectors keeps the caller's main checkout as primary. `repository` selects another primary and
@@ -314,9 +395,10 @@ selection and add the task to the backlog while Foreman is off. When the task is
 Foreman must be enabled and the selected harness must support its completion boundary; the
 Workflow is then bound to the session and starts when Foreman reports **Complete**.
 
-**Settings → Tasks → Dispatch defaults** holds one row per task kind Mission Control
-launches: ship, bugfix, document, plan, scout and chat. Pipeline has none, because Conductor
-owns what runs after its work. Each row holds one of three answers:
+**Settings → Tasks** has an **After work** card with one row per task kind Mission Control
+launches: ship, bugfix, document, plan, scout and chat. Each row picks that kind's Workflow.
+Pipeline has none, because Conductor owns what runs after its work. Each row holds one of three
+answers:
 
 | Row | What a new task of that kind arms |
 | --- | --- |
@@ -362,8 +444,10 @@ diff is not suppressed as an incidental review artifact.
 **chat** starts a conversation rather than a delivery. The task box becomes **What would you
 like to talk about?**, and that opener is required and delivered exactly as written. A chat
 launches immediately from the manual single-agent Dispatch form. It cannot be added to the
-backlog, carry dependencies, be created by a Recurring Mission or task source, or be selected
-for an Ensemble member. Mission Control adds no task-kind prompt appendix, artifact, or archive
+backlog, carry dependencies, be created by a task source, or be selected for an Ensemble
+member. The one exception is a [Recurring Mission](recurring-missions.md#chat-missions): a
+mission may name **chat**, and each run files a chat into the backlog that Foreman launches in a
+fresh session like any other run. Mission Control adds no task-kind prompt appendix, artifact, or archive
 contract. Chat agents can still schedule separate work with Mission MCP's `create_task` and
 launch it with `dispatch_task`; both tools are pre-approved on chat launches. These tasks use
 the ordinary backlog and dispatch checks while the original conversation stays a chat.
@@ -416,6 +500,9 @@ toggle and where to find it, rather than launching an agent that would improvise
 asked for. Backlogging a plan task is always allowed - the check is asked again at the moment
 it launches.
 
+With [Grill me first](#grill-me-first) on, a plan task interviews you before it drafts. The
+plan contract above follows the interview unchanged, review and phased follow-up included.
+
 A repository plan with a bound workflow finishes its approved artifacts and requested scheduling, then
 ends its planning turn before creating a PR. Foreman judges that planning boundary and starts
 the automatic workflow; its PR action owns publication. With no workflow bound, Phased Plan
@@ -458,17 +545,28 @@ Internal Ensemble member and replacement tasks opt out because an Ensemble's opt
 Workflow belongs only at its final N-to-one handoff.
 
 The repo picker is a **searchable index of your workspace** - the daemon scans the directories
-listed in **Settings → Repositories**, seeded with `~/workspace`, `~/code`, `~/dev`, and
+listed in the **Repositories** family of **Settings → Setup**, seeded with `~/workspace`, `~/code`, `~/dev`, and
 `~/upstart`, for git checkouts. `MISSION_WORKSPACE_DIRS` remains the colon-separated launch-time
 override. Select the repo to base the task on rather than typing a path. Type to filter;
 arrow/enter to pick.
 
-The Settings panel is also where the index is maintained. Any directory can be removed, including
-a seeded default, and **Restore defaults** adds back only seeded directories that are missing while
-leaving operator-added rows alone. Each row reports a missing, non-directory, unreadable, or unsafe
-path instead of silently omitting it. **Rescan now** clears the discovery cache so a newly cloned
-checkout appears immediately. While `MISSION_WORKSPACE_DIRS` is set, the panel names the override
-and keeps the saved list read-only. This same repository picker is reused by Dispatch,
+The picker never waits on a rescan it does not need. The daemon answers from its last scan of
+the same directories to the same depth - kept in `repo-index-cache.json` in the state directory,
+so it survives a restart - and walks the disk again behind that answer once the scan is older
+than `MISSION_REPOS_CACHE_MS` (30 seconds by default). Walks of the same directories never overlap: readers share the
+walk in progress, and every Dispatch open that arrives during one shares a single walk queued
+behind it. The form opens on the newest list this window has received, and on every open it also
+asks for a scan that starts after the request. When that answer arrives it replaces the list, so a checkout you
+cloned a moment ago is offered without waiting out the cache. Lists are ordered by when their
+scan started, not by when they arrived, so a slow answer from an older scan never puts a
+repository back or takes one away. Saving a change to the indexed directories, or
+restoring settings, makes every open window forget its list - including a Dispatch form already
+on screen, and a window that was disconnected at the time, which catches up when it reconnects -
+so no picker offers a repository from a directory you just removed. The field reads **indexing workspace…** only when the window holds
+no list and no scan has answered yet.
+
+That Setup family is also where the index is maintained; see
+[Repositories in the setup guide](setup.md#repositories). This same repository picker is reused by Dispatch,
 **Settings → Trust**, **Standing instructions**, and **Task sources**.
 
 Each row is the checkout's **directory name**, not its path: every repo under one workspace
@@ -621,7 +719,9 @@ Changing the setting later moves every chip you never set. Set a chip, or the se
 
 A stacked dependency releases only the dependent's **start**. The edge stays unsatisfied
 until the prerequisite's pull request merges, so completion, **Mark done** and **Unblock
-dependents** behave exactly as above. A released card reads *Stacked on #N*. A card whose
+dependents** behave exactly as above. A released card and its editor both show *Stacked on #N*. In the editor,
+**Dispatch now** saves edits and launches from the prerequisite branch. Changing the primary
+repository, dependency set, or a dependency mode invalidates that release for the draft. A card whose
 dependency stacks, because its chip is set to Stack or it inherits a Stack default, but that
 cannot stack yet says why in place of *after X*. The usual reasons are two unmerged
 prerequisites in one repository, a prerequisite in another repository, or a stack at the
@@ -644,7 +744,14 @@ The prompts go through Foreman; when it cannot send one, the merge queue says wh
 send it by hand. If the task's session is gone the prompt waits for **Resume**, which gives it an
 owner again. If the prerequisite's pull
 request closes without merging, or its task is cancelled or rescheduled, the stacked pull
-request is held as *Stack broken* with an action that fixes it. Flipping the dependency to
+request is held as *Stack broken* with an action that fixes it. If someone merges the stacked
+pull request on GitHub into its prerequisite's branch instead of the default branch, nothing is
+completed: the task stays open and its own dependents stay blocked. When that merge came after the
+prerequisite's pull request had already merged, the session is asked to carry the work onto the
+default branch in a new pull request, whose merge completes it. When the prerequisite was still
+open, no prompt is sent, and the operator confirms whether the work reached the default branch. See
+[a merge into the parent's branch](inspector-and-shipping.md#a-merge-into-the-parents-branch).
+Flipping the dependency to
 *After merge* after the task started changes nothing for it.
 
 Closing the dispatch form (<kbd>Esc</kbd>, a backdrop click, **Cancel**, or the ✕) **keeps
@@ -744,6 +851,15 @@ the name is already spoken for) the old name simply stands. It applies to [the b
 autopilot's](work-queues.md#backlog-autopilot-foreman-schedules-the-fleet) assignments too, which
 is where a stale name is most confusing - nobody watched that handover happen.
 
+### Work units
+
+Every task has a [work unit](work-units.md) id, `workUnitId`, except a resident run's. A plan
+task and the phase tasks its session files through MCP `create_task` share one. Which other
+tasks share a work unit and which get their own is set out in
+[Which tasks share one](work-units.md#which-tasks-share-one). A task shelved before work units
+existed gets its id when it is next dispatched or assigned. `list_tasks` can list the tasks of
+one work unit.
+
 ### One agent, one task at a time - but not one task per agent
 
 **An agent runs tasks one after another, for as long as it's alive.** Finish one, take the
@@ -756,6 +872,17 @@ recorded finished, which for shipped work is when [its pull request
 merges](inspector-and-shipping.md#when-a-tasks-pull-request-merges) - not when you get round to clicking anything.
 Whether that agent is then *closed* is a separate preference (**Settings → Shipping**); by
 default it stays, ready for the next drop.
+
+**An agent stays in the work unit it was started for.** An agent started with a
+[work unit](work-units.md#the-launch-environment) has `WORK_UNIT_ID` in its environment for as
+long as it runs, and a drop starts no process, so its MCP calls would tag the next task with the
+first one's work unit. The daemon therefore refuses a drop onto an agent that was started for
+another work unit - "that agent was started for other work, so its MCP calls would be
+attributed to that work" - and the backlog autopilot does not offer it that task; the task can still be
+dispatched to a new agent. An agent started for the task's own work unit takes it, which is how
+a plan's phase tasks can follow one another on one agent. An agent started with none takes any
+task, and that task emits no work unit until the agent's next start. The rule reads only what
+the agent was started with.
 
 **Each task keeps its own record.** The card shows the task the agent is executing, or the
 one it most recently finished until it takes another; the previous task keeps its own
@@ -818,11 +945,32 @@ remote-default fetch, including broken Git or SSH authentication to `origin`, is
 and retried from the Board instead of disappearing into terminal history. Its next launch starts
 with a new dispatch timestamp. While the card carries that error, it is excluded from Foreman's
 ready list and is not marked `next up`, so unattended scheduling cannot retry a persistent Git or
-SSH failure in a loop. A manual launch clears the error as the new dispatch starts. A task kind
-that cannot appear in Backlog remains failed even in this resource-free state. Deterministic
+SSH failure in a loop. A manual launch clears the error as the new dispatch starts. A task that
+cannot appear in Backlog, such as a chat no Recurring Mission filed, remains failed even in this
+resource-free state. Deterministic
 launch refusals outside that resource phase also remain failed, and once any launch resource
 exists recovery keeps the conservative behavior below instead of assuming whether an agent or
 checkout survived.
+
+Live dispatch failures also write a single-line `dispatch_failed` JSON record to the daemon
+log, prefixed with `[dispatch]`. It includes an ISO timestamp, task ID, dispatch phase,
+repository path, and error text. A remote-default base-freeze failure includes the last Git
+command as an argv array, measured elapsed milliseconds, timeout budget, exit code or signal,
+and timeout, unknown-outcome, and output-overflow flags. A killed child has a null exit code
+rather than the executor's synthetic exit 1. If an attached repository fails, the record names
+that repository. These local diagnostics do not require telemetry to be enabled.
+
+The fetch budget remains 30 seconds. Timeouts, signals, and ordinary remote refusals are not
+automatically retried; only the existing bounded retry for a remote-tracking ref update race
+applies. A failed base freeze still provisions nothing and can be retried manually.
+
+### Hibernated tasks wait at the top of the backlog
+
+A task whose agent you [hibernated](sessions.md#hibernate-a-task-and-resume-it-later) leaves the
+board and waits in a **Hibernated** section above the queued cards, in the Board's Backlog column
+and in the Line's **Backlog** drawer. Each row has **Resume**. These rows are not backlog work:
+they are never ordered, selected, filtered by the column's own search or taken by the backlog
+autopilot. The column's count includes them, and the fleet filter narrows them like any card.
 
 ### Search and filter the backlog
 
@@ -917,7 +1065,7 @@ or kept failure whose card is hidden - a folded Backlog column, a fleet filter -
 tile instead.
 
 Each one offers the way back in for its kind - **Retry**, for a launch that kept nothing,
-dispatches a Backlog kind again as the same task and files a chat again as a new one; a resident offers **Launch again** and
+dispatches a Backlog kind, or a chat a Recurring Mission filed, again as the same task and files any other chat again as a new one; a resident offers **Launch again** and
 **Open profile**; a kept failure bound to its session offers **Open** - plus **Dismiss** on every
 failure, and **Report bug** on every failure except a report session's own (see below). The
 top bar counts open failures as **N did not start**, and a toast appears the moment one
@@ -967,11 +1115,14 @@ handoff to a workflow keeps those resources until final completion. **Clean up**
 explicit way to discard a retained checkout. A task assigned to an existing agent without
 an owned worktree has no task checkout to collect.
 
-That reprieve is not indefinite. A terminal task's checkouts are removed automatically once
-**30 days pass without a Git-visible change** in any of them - see
-[task worktree retention](worktrees-and-checks.md#task-worktree-retention). Uncommitted,
-untracked and unpushed work is deleted at that boundary, and any change to a tree resets the
-clock for the whole task. **Clean up** works exactly as before throughout the window, and when
+That reprieve is not indefinite. A terminal task's checkouts are removed automatically once the
+[retention window](configuration.md#task-worktree-retention), **7 days** by default, passes
+**without a Git-visible change** in any of them - see
+[task worktree retention](worktrees-and-checks.md#task-worktree-retention). Local files and
+unpublished commits hold an ordinary checkout rather than being deleted. A native pool slot's
+local work and an orphaned checkout's local-only files are archived before the return, and a
+slot's unpublished commits stay on their branch. Any change to a tree resets the clock for the
+whole task. **Clean up** works exactly as before throughout the window, and when
 the automatic cleanup succeeds the row's cleanup control simply disappears from every open
 dashboard. If a due cleanup cannot finish - a provider refuses, a process still holds the
 tree, a checkout cannot be read - the resources stay recorded, the row says the cleanup is
@@ -993,6 +1144,12 @@ evidence that anybody is finished with the work in a tree. The retention clock a
 already had survives the settlement rather than restarting, so a daemon restarted every day
 cannot postpone cleanup forever.
 
+Before sending a command to a terminal backend, the daemon records the launch receipt on the task.
+If it restarts while waiting for a reply or after a timeout, it uses that receipt to check the
+wrapper's start and exit records. A confirmed inactive terminal is shown as ended. Its checkouts
+keep their existing retention deadline, and retry stays blocked while any checkout is retained.
+An unverifiable launch keeps its uncertain status.
+
 ### Send a dispatched task back to the backlog
 
 When a dispatched task should run *later* rather than now, press **backlog** (<kbd>b</kbd>)
@@ -1011,8 +1168,14 @@ difference from Kill: Kill keeps the tree and settles the task `failed`. An agen
 it keeps running; only the task leaves it.
 
 The control is disabled, with the reason in its tooltip, on a session with no task, a done
-task, a chat task (chat never sits in the backlog), and a Pipeline commission, which has a
-lifecycle of its own and is restarted by filing a new Pipeline task.
+task, any chat task, and a Pipeline commission, which has a lifecycle of its own and is
+restarted by filing a new Pipeline task. A chat's session is a conversation, so it is never
+sent back from there - that holds for a chat a Recurring Mission filed, too. A mission-filed
+chat returns to its Backlog card on its own when its launch fails while freezing its base or
+cutting its worktree, before anything was provisioned, the way other backlog work does. A
+refusal before that phase leaves it failed instead. When a failed launch kept no session,
+**Retry** dispatches that same chat again; one that kept its session offers **Open**, not
+Retry. Its mission's next run files a new chat rather than returning this one.
 
 A task that has already stopped - `cancelled` or `failed`, including one whose agent you
 killed - no longer has a session to press this from. It is re-filed from its own row in
@@ -1045,7 +1208,12 @@ buttons do, and Foreman never does.
 An agent calling Mission MCP's `dispatch_task` can also explicitly set `overrideDisabled: true`
 to launch a parked task. Chat pre-approves this tool, including that option: the disabled switch
 is an autopilot hold, not a human approval or permission boundary against the calling agent.
-Dependencies, workflow readiness, and the remaining launch checks still apply.
+Dependencies, workflow readiness, and the remaining launch checks still apply. The operator's
+launch hold is different: while Pause all holds launches or a priority session runs, an agent's
+`dispatch_task` is refused, and the tool offers no override for it. Nor does any other route:
+the daemon honours the override only on the operator's own request, never on one carrying the
+daemon token, so an agent calling the dashboard's dispatch or assign route directly is held too. See
+[Pause and resume a session](sessions.md#pause-and-resume-a-session).
 
 The refusing default is the point. The Foreman worker is a separate process you start by
 hand, so it can outlive a daemon restart; one that predates this feature sends no override
@@ -1835,9 +2003,10 @@ a self-hosted Jira reached through the CLI needs no allowlist entry at all.
 
 Two operational notes. The environment is the **daemon's**, read when it sweeps - exporting
 the variables in a shell after the daemon started does not reach it, so restart the daemon
-(`make restart`) after adding them. And behind a TLS-inspecting VPN the REST rung needs the
-proxy's CA in `NODE_EXTRA_CA_CERTS` in that same environment; certificate verification is
-never disabled to work around it.
+(`make restart`) after adding them. Behind a TLS-inspecting VPN the REST rung trusts the
+proxy's CA when it is in the operating system's certificate store (the macOS keychain), which the
+daemon adds to Node's roots at start, or in `NODE_EXTRA_CA_CERTS` in that same environment;
+certificate verification is never disabled to work around it.
 
 **A broken credential never reads as "no issues".** That is the whole reason `preflight`
 exists, and **Check it works** distinguishes, each naming one thing to go and do:
@@ -1852,7 +2021,7 @@ exists, and **Check it works** distinguishes, each naming one thing to go and do
 | `the jira CLI is installed but not configured … run jira init` | installed, never pointed at a site |
 | `the jira CLI is not authenticated` / `Jira rejected the JIRA_API_TOKEN / JIRA_EMAIL credential (HTTP 401)` | the credential is wrong or expired |
 | `Jira could not run this query (HTTP 400) - <what Jira said>` | the JQL is the problem, not the credential |
-| `could not reach Jira at <host> (ECONNREFUSED)` | wrong host, or the VPN/CA above. The code in brackets is the cause - `ENOTFOUND` is a typo'd host, a certificate error is `NODE_EXTRA_CA_CERTS` |
+| `could not reach Jira at <host> (ECONNREFUSED)` | wrong host, or the VPN/CA above. The code in brackets is the cause - `ENOTFOUND` is a typo'd host, a certificate error is the proxy's CA missing from the system store and `NODE_EXTRA_CA_CERTS` |
 | `the jira CLI did not answer within 20s - it may be waiting for input` | the CLI is prompting, which a background sweep cannot answer. Run it once by hand to see what it wants |
 | `the Jira site must be a host, not a URL carrying a credential` | the site names one server and would send the token to another - set it to the host on its own |
 | `refusing to send JIRA_API_TOKEN to <host>` | that host is not Jira Cloud and is not in `JIRA_ALLOWED_HOSTS`. Name it there if it really is your Jira; the CLI rung keeps working regardless |
@@ -2116,3 +2285,31 @@ publication prerequisite plus direct implementation task merge dependencies. Art
 never satisfies those ordinary edges. Repository plans and mixed code-and-plan sources continue
 using their ordinary planning-task merge dependency. See [managed plans](managed-plans.md) for
 the versioned tool contract, validation compatibility, retention and recovery.
+
+### Change a pinned plan revision
+
+In a backlog task's Dependencies section, choose **Change pinned revision**, enter the exact plan ID, revision,
+and comma-separated Markdown filenames, then choose **Preview revision change**. The preview
+shows the old and new pins and the prerequisites it will remove, add, and retain. Save applies
+the input and originating prerequisite together; Cancel revision change leaves them untouched.
+Save any separate dependency edits before using this action.
+Dependency editing stays disabled while the revision editor is open; cancel the revision change
+to edit prerequisites separately.
+Dispatch availability follows the validated preview's prerequisites. **Dispatch now** saves the
+selected pin and prerequisites before requesting launch.
+
+Only the superseded pin's prerequisites are removed. An origin still required by another pin
+stays, as do unrelated implementation dependencies and recorded merge evidence. A completed
+replacement origin can be added only with merge proof for the exact saved work episode.
+Missing files, revisions from another repository, stale previews, and invalid dependencies
+are refused without saving either half. No newer revision is selected automatically.
+
+The MCP **update_task** tool accepts the same action as
+`planInputChange: { from, to, expectedUpdatedAt? }`, where both inputs contain
+`repoKey`, `planId`, `revision`, and `files`. Use `previewOnly: true` to inspect
+`before` and `after` without writing, then repeat with `previewOnly: false` to save.
+The optional timestamp binds the preview to the task configuration you read.
+MCP `update_task` also accepts explicit `planInputs` and `dependencies` array edits, the raw
+atomic edit the dashboard endpoint supports. MCP requests remain authenticated and use existing
+task, repository, and dependency validation. Do not combine those arrays with `planInputChange`.
+Omitted fields keep their saved values.

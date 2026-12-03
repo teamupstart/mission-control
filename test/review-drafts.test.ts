@@ -72,6 +72,16 @@ test("clearing one review's draft leaves the others", () => {
   assert.equal(readReviewDraft("r2").note, "keep me");
 });
 
+test("a cleared plan choice retains its manual edit time across a reload until the review settles", () => {
+  const decision = { selected: [], other: "", note: "", manualChoiceAt: 12345 };
+  writeReviewDraft("plan", { ...EMPTY_REVIEW_DRAFT, decisions: { first: decision } });
+  reloadReviewDraftsFromStorage();
+  assert.deepEqual(readReviewDraft("plan").decisions.first, decision);
+  clearReviewDraft("plan");
+  reloadReviewDraftsFromStorage();
+  assert.equal(readReviewDraft("plan"), EMPTY_REVIEW_DRAFT);
+});
+
 test("a malformed stored entry is dropped instead of crashing a card", () => {
   backing.set(
     "mission.reviewDrafts",
@@ -108,6 +118,13 @@ test("a review the daemon reports resolved takes its draft with it", () => {
   reloadReviewDraftsFromStorage();
   assert.equal(readReviewDraft("answered"), EMPTY_REVIEW_DRAFT);
   assert.deepEqual(readReviewDraft("still-open"), typed);
+});
+
+test("a snoozed review keeps its draft for when it comes back", () => {
+  writeReviewDraft("snoozed", typed);
+  settleReviewDrafts({ type: "review_upsert", review: review("snoozed", "snoozed") } as ServerEvent);
+  settleReviewDrafts({ type: "snapshot", reviews: [review("snoozed", "snoozed")] } as unknown as ServerEvent);
+  assert.deepEqual(readReviewDraft("snoozed"), typed);
 });
 
 test("a removed review takes its draft with it", () => {

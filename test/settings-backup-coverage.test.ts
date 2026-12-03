@@ -18,14 +18,18 @@ import {
   settingPayloadForEntry,
 } from "../src/server/settings-backups/config-registry.ts";
 import {
-  SETTINGS_CONTROLS,
+  ALL_SETTINGS_CONTROLS,
+  settingsControls,
   type SettingsControl,
 } from "../src/web/lib/settings-search.ts";
 import { ACTIONS } from "../src/web/lib/keybindings.ts";
 import { AGENT_TYPES } from "../src/shared/types.ts";
 
+// Every preview on: a control behind a flag is a Settings control all the same.
+const SETTINGS_CONTROLS = settingsControls({ enableAll: true, overrides: {} });
+
 test("every Settings control declares backup coverage or an explicit reason", () => {
-  for (const control of SETTINGS_CONTROLS) {
+  for (const control of ALL_SETTINGS_CONTROLS) {
     if (control.backup.kind === "domain") {
       assert.ok(control.backup.domains.length > 0, `${control.id} has no backup domain`);
       for (const domain of control.backup.domains) {
@@ -38,7 +42,9 @@ test("every Settings control declares backup coverage or an explicit reason", ()
 });
 
 test("Settings, runtime config, and Library domains have exactly one registered owner", () => {
-  const settingsReferences = SETTINGS_CONTROLS.flatMap((control) =>
+  // The whole registry: a domain owned by a withheld category (Conductor's `pipelines`, while
+  // the ai-conductor integration is hidden) is still backed up and still has its owner.
+  const settingsReferences = ALL_SETTINGS_CONTROLS.flatMap((control) =>
     control.backup.kind === "domain" ? control.backup.domains : []);
   const settingsDomains = SETTINGS_BACKUP_DOMAINS
     .filter((domain) => domain.surface === "settings")
@@ -94,6 +100,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
   assert.deepEqual(
     APP_CONFIG_ENTRY_LIST.map((entry) => entry.key).sort(),
     [
+      "agentEnvironment",
       "away",
       "backlog.plan",
       "backups",
@@ -103,20 +110,43 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "cost",
       "costOtelLastSeen",
       "costTelemetryEnabledAt",
+      // Headless mode's launcher prompt. `operational` with NO backup domain, so a restore never
+      // changes it and the settings backup contract stays as it was.
+      "dispatch.launcher.prompt",
+      "featureFlags",
       "foreman",
       "foreman.instructions",
       "foreman.lease",
       "harnesses",
       "inspector",
       "instructions.standing",
+      // Whether this Mac should be kept awake. `operational` with NO backup domain: a snapshot
+      // restored from another installation must not hold a laptop awake.
+      "keepAwake",
       "llm",
+      // Paused sessions by pid, Pause all and the priority session. `operational`, never
+      // restored: it names this machine's live processes.
+      "pause.state",
       "pipelines",
       "repoIndex",
+      // Settings > Reports' guidance for when an agent posts a report (`inbox` flag).
+      "reports",
       "residents.mcpServers",
       "residents.skillSources",
+      "sessionSettings.access",
       "setup.banner",
+      // Task shaping's registered shapers and settings, edited in Settings > Task shaping.
+      "shaping",
+      // Shaper sign-in's client registrations. `operational` with NO backup domain: they name
+      // this daemon's loopback redirect URI, and they hold no token.
+      "shaping.signIn",
       "shipping",
       "skills",
+      // When each storage warning's occurrence began. `operational`, never restored: it dates
+      // warnings about this machine's disk.
+      "storage.alerts",
+      // Settings > Storage's size limit, free-space floor and idle-cache budget.
+      "storage.limits",
       "taskSources",
       // Telemetry consent and the installation pseudonym. Both are `operational` with NO backup
       // domain: restoring either from another installation, or from before a withdrawal, could
@@ -129,6 +159,8 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "telemetry.runtime",
       "terminals",
       "ui",
+      // Voice settings, edited in Settings > Voice. `muted` is operational and never restored.
+      "voice",
       "workflows",
       "worktrees",
     ],
@@ -151,6 +183,8 @@ test("the initial app_config key and value-class partition is pinned", () => {
     APP_CONFIG_ENTRIES.residentMcpServers,
     APP_CONFIG_ENTRIES.terminals,
     APP_CONFIG_ENTRIES.backups,
+    APP_CONFIG_ENTRIES.storageLimits,
+    APP_CONFIG_ENTRIES.reports,
     APP_CONFIG_ENTRIES.ui,
   ]) {
     assert.equal(entry.classification.kind, "fields");
@@ -164,6 +198,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
     defaultSkillEnabled: "setting",
     commitPlanHtml: "setting",
     planStorage: "setting",
+    grillFirstKinds: "setting",
     skills: "setting",
     generation: "derived",
     generationAt: "derived",
@@ -180,11 +215,48 @@ test("the initial app_config key and value-class partition is pinned", () => {
   assert.equal(APP_CONFIG_ENTRIES.foremanLease.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.backupsStatus.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.backupsStatus.backupDomain, null);
+  assert.equal(APP_CONFIG_ENTRIES.sessionSettingsAccess.classification.valueClass, "operational");
+  assert.equal(APP_CONFIG_ENTRIES.sessionSettingsAccess.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.backlogPlan.classification.valueClass, "derived");
   assert.equal(APP_CONFIG_ENTRIES.costTelemetryEnabledAt.classification.valueClass, "derived");
   assert.equal(APP_CONFIG_ENTRIES.costOtelLastSeen.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.setupBanner.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.setupBanner.backupDomain, null);
+  assert.equal(APP_CONFIG_ENTRIES.keepAwake.classification.valueClass, "operational");
+  assert.equal(APP_CONFIG_ENTRIES.keepAwake.backupDomain, null);
+  assert.equal(APP_CONFIG_ENTRIES.shapingSignIn.classification.valueClass, "operational");
+  assert.equal(APP_CONFIG_ENTRIES.shapingSignIn.backupDomain, null);
+  assert.equal(
+    SETTINGS_CONFIG_BACKUP_ENTRIES.some((entry) => entry.key === "shaping.signIn"),
+    false,
+    "a settings backup must never capture or restore shaper sign-in's client registrations",
+  );
+  assert.equal(
+    SETTINGS_CONFIG_BACKUP_ENTRIES.some((entry) => entry.key === "keepAwake"),
+    false,
+    "a settings backup must never capture or restore the Keep awake choice",
+  );
+  assert.deepEqual(APP_CONFIG_ENTRIES.voice.classification.fields, {
+    muted: "operational",
+    listeningMode: "setting",
+    hotkey: "setting",
+    autoMuteDuringCalls: "setting",
+    captureSeconds: "setting",
+    endOfSpeechMs: "setting",
+    separatorWord: "setting",
+    showTranscript: "setting",
+    transcriptStyle: "setting",
+    transcriptCorner: "setting",
+    transcriptWords: "setting",
+    cancelWindow: "setting",
+    whenUnsure: "setting",
+    speech: "setting",
+    spokenReplies: "setting",
+    planFormsByVoice: "setting",
+    inputDevice: "setting",
+    decisionProvider: "setting",
+    backend: "setting",
+  });
 });
 
 test("mixed config snapshots include settings and exclude derived or operational state", () => {
@@ -194,6 +266,7 @@ test("mixed config snapshots include settings and exclude derived or operational
     alwaysDraftPr: true,
     commitPlanHtml: true,
     planStorage: "local",
+    grillFirstKinds: ["plan"],
     skills: { retro: true },
     generation: 42,
     generationAt: 1234,
@@ -204,6 +277,7 @@ test("mixed config snapshots include settings and exclude derived or operational
     alwaysDraftPr: true,
     commitPlanHtml: true,
     planStorage: "local",
+    grillFirstKinds: ["plan"],
     skills: { retro: true },
   });
 
@@ -227,6 +301,20 @@ test("generated Settings controls inherit backup coverage in their generators", 
     const control = SETTINGS_CONTROLS.find((candidate) => candidate.id === `harness-${agent}`);
     assert.deepEqual(control?.backup, { kind: "domain", domains: ["harnesses"] });
   }
+});
+
+test("Task shaping's domain is on the settings surface, named by its own panel's controls", () => {
+  assert.deepEqual(SETTINGS_BACKUP_DOMAINS.find((domain) => domain.id === "shaping"), { id: "shaping", surface: "settings" });
+  const owners = (controls: readonly SettingsControl[]) => controls
+    .filter((control) => control.backup.kind === "domain" && control.backup.domains.includes("shaping"))
+    .map((control) => control.id);
+  const expected = ["task-shaping-shapers", "task-shaping-import", "task-shaping-identity", "task-shaping-limits"];
+  // The registry owns the domain whatever the flag says, so a backup always has its owner.
+  assert.deepEqual(owners(ALL_SETTINGS_CONTROLS), expected);
+  assert.ok(ALL_SETTINGS_CONTROLS.filter((control) => expected.includes(control.id)).every((control) => control.category === "task-shaping"));
+  // Search offers them only while the flag is on.
+  assert.deepEqual(owners(settingsControls({ enableAll: false, overrides: {} })), []);
+  assert.deepEqual(owners(settingsControls({ enableAll: false, overrides: { "task-shaping": true } })), expected);
 });
 
 test("the Trust matrix declares every persisted grant source", () => {

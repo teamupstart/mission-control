@@ -34,21 +34,27 @@ const SCAN_CAP = 400;
 const FALLBACK_START_SLOP_MS = 30 * 1000;
 
 /**
- * Retain a turn only alongside the byte boundary through which it was verified.
- * A later turn can leave the tail between polls, so an uncovered gap must be read
- * before reusing this identity. File replacement/truncation invalidates the cache.
+ * Retain a turn and the newest context reading only alongside the byte boundary
+ * through which they were verified. Either can leave the tail between polls (one
+ * large tool result is enough), so an uncovered gap must be read before reusing
+ * them. File replacement/truncation invalidates the cache.
  */
 type TurnMeta = Pick<RuntimeMetaRead, "modelId" | "thinkingLevel" | "effortRevision">;
+/** The newest `token_count` reading, before it is reduced to a percentage. */
+interface TokenReading { contextTokens: number | null; contextWindow: number | null }
 interface TurnRecordProof { offset: number; length: number; digest: string }
 interface RolloutTurnCache {
   fileId: string;
   size: number;
   mtimeMs: number;
-  /** End of verified records, or a discarded oversized record prefix with a null turn. */
+  /** End of verified records, or a discarded oversized record prefix with nothing found. */
   checkedThrough: number;
   turn: TurnMeta | null;
   /** Recheck the source record before reusing a turn across file growth. */
   source: TurnRecordProof | null;
+  tokens: TokenReading | null;
+  /** Recheck the `token_count` record before reusing its reading across file growth. */
+  tokenSource: TurnRecordProof | null;
 }
 const rolloutTurnMeta = new Map<string, RolloutTurnCache>();
 
@@ -129,7 +135,7 @@ export function parseSessionMeta(headLine: string | null): CodexSessionMeta | nu
   return { cwd, start: Number.isNaN(start) ? 0 : start, sessionId, subagent };
 }
 
-export function rolloutBelongsToSession(path: string, session: Session): boolean {
+export function rolloutBelongsToSession(path: string, session: Pick<Session, "agentSessionId" | "cwd">): boolean {
   const meta = parseSessionMeta(readHeadLine(path));
   if (!meta || meta.subagent) return false;
   if (session.cwd && meta.cwd !== session.cwd) return false;
@@ -153,7 +159,7 @@ export function rolloutBelongsToSession(path: string, session: Session): boolean
  * the hardcode the capability replaced.
  */
 export function findRolloutForSession(
-  session: Session,
+  session: Pick<Session, "agentSessionId" | "cwd" | "startedAt">,
   sessionsDir: string = codexSessionsDir(),
 ): string | null {
   if (!session.cwd) return null;
@@ -226,10 +232,35 @@ function normalizeEffort(effort: unknown): ThinkingLevel | null {
  * Returns null when neither is present. Pure, for testing.
  */
 export function parseRolloutMeta(lines: string[]): RuntimeMetaRead | null {
-  return parseRolloutRecords(lines)?.meta ?? null;
+  const { meta, tokens } = parseRolloutRecords(lines);
+  return meta.modelId || (tokens?.contextTokens ?? null) !== null || meta.thinkingLevel ? meta : null;
 }
 
-function parseRolloutRecords(lines: string[]): { meta: RuntimeMetaRead; turnLine: number } | null {
+/** Context numbers from a token reading; a percentage needs both a count and a window. */
+function contextMeta(tokens: TokenReading | null): Pick<RuntimeMetaRead, "contextTokens" | "contextWindow" | "contextPct" | "longContext"> {
+  const contextTokens = tokens?.contextTokens ?? null;
+  const contextWindow = tokens?.contextWindow ?? null;
+  const contextPct =
+    contextTokens !== null && contextWindow && contextWindow > 0
+      ? Math.round(Math.min(100, (contextTokens / contextWindow) * 100))
+      : null;
+  return {
+    contextTokens: contextPct !== null ? contextTokens : null,
+    contextWindow: contextPct !== null ? contextWindow : null,
+    contextPct,
+    longContext: isLongContext(contextWindow),
+  };
+}
+
+interface RolloutRecords {
+  meta: RuntimeMetaRead;
+  turnLine: number;
+  /** The newest `token_count` record's reading and line, or null when the lines hold none. */
+  tokens: TokenReading | null;
+  tokenLine: number;
+}
+
+function parseRolloutRecords(lines: string[]): RolloutRecords {
   let modelId: string | null = null;
   let thinkingLevel: ThinkingLevel | null = null;
   let effortRevision: string | null = null;
@@ -238,6 +269,7 @@ function parseRolloutRecords(lines: string[]): { meta: RuntimeMetaRead; turnLine
   let haveTurn = false;
   let haveTokens = false;
   let turnLine = -1;
+  let tokenLine = -1;
 
   for (let i = lines.length - 1; i >= 0 && (!haveTurn || !haveTokens); i--) {
     const line = lines[i]!.trim();
@@ -264,26 +296,16 @@ function parseRolloutRecords(lines: string[]): { meta: RuntimeMetaRead; turnLine
       if (typeof usage.total_tokens === "number") contextTokens = usage.total_tokens;
       if (typeof info.model_context_window === "number") contextWindow = info.model_context_window;
       haveTokens = true;
+      tokenLine = i;
     }
   }
 
-  if (!modelId && contextTokens === null && !thinkingLevel) return null;
-
-  const contextPct =
-    contextTokens !== null && contextWindow && contextWindow > 0
-      ? Math.round(Math.min(100, (contextTokens / contextWindow) * 100))
-      : null;
+  const tokens = haveTokens ? { contextTokens, contextWindow } : null;
   return {
     turnLine,
-    meta: {
-      modelId,
-      contextTokens: contextPct !== null ? contextTokens : null,
-      contextWindow: contextPct !== null ? contextWindow : null,
-      contextPct,
-      longContext: isLongContext(contextWindow),
-      thinkingLevel,
-      effortRevision,
-    },
+    tokens,
+    tokenLine,
+    meta: { modelId, ...contextMeta(tokens), thinkingLevel, effortRevision },
   };
 }
 
@@ -298,18 +320,26 @@ function turnRecordProof(window: Buffer, offset: number, line: number): TurnReco
   return { offset: offset + start, length: record.length, digest: createHash("sha256").update(record).digest("hex") };
 }
 
+/** The retained model/effort and context reading a window read settled on. */
+interface RolloutWindow { lines: string[]; turn: TurnMeta | null; tokens: TokenReading | null }
+
 /**
- * Read a stable file window and find the newest turn, growing backwards only when
- * the tail leaves a gap since the last read. The head is never evidence of the
- * current model. If the scan ceiling is reached, leave identity unknown instead.
+ * Read a stable file window and find the newest turn and the newest `token_count`,
+ * growing backwards only when the tail leaves a gap since the last read. The head is
+ * never evidence of the current model. If the scan ceiling is reached, leave whatever
+ * is still missing unknown instead.
+ *
+ * The context reading has to grow with the model: one iteration's large tool results can
+ * push every `token_count` out of the tail, and nothing writes a fresh one until another
+ * turn runs. A resident that cannot read its context will not start that turn.
  */
-function readRolloutWindow(path: string): { lines: string[]; turn: TurnMeta | null } {
+function readRolloutWindow(path: string): RolloutWindow {
   let fd: number;
   try {
     fd = openSync(path, "r");
   } catch {
     rolloutTurnMeta.delete(path);
-    return { lines: [], turn: null };
+    return { lines: [], turn: null, tokens: null };
   }
   try {
     const stat = fstatSync(fd);
@@ -328,32 +358,45 @@ function readRolloutWindow(path: string): { lines: string[]; turn: TurnMeta | nu
     const lines = completeLines(tail, bytes < size, false);
     // An unchanged tail need not include the newline found by the previous wider
     // scan. Preserve that retry boundary along with the retained result.
-    if (cached && size === cached.size) return { lines, turn: cached.turn };
+    if (cached && size === cached.size) return { lines, turn: cached.turn, tokens: cached.tokens };
     let scanned = tail;
     let window = lines;
     let turn: TurnMeta | null = null;
     let source: TurnRecordProof | null = null;
+    let haveTurn = false;
+    let tokens: TokenReading | null = null;
+    let tokenSource: TurnRecordProof | null = null;
+    let haveTokens = false;
+    // Size and inode alone cannot distinguish an append from a growing in-place
+    // rewrite. Validate a retained record itself, even if both end windows match.
+    const verified = (proof: TurnRecordProof | null): boolean => {
+      if (!proof) return true;
+      const record = proof.offset >= size - bytes
+        ? scanned.subarray(proof.offset - (size - bytes), proof.offset - (size - bytes) + proof.length)
+        : read(proof.length, proof.offset);
+      return createHash("sha256").update(record).digest("hex") === proof.digest;
+    };
     for (;;) {
       const parsed = parseRolloutRecords(window);
-      const found = parsed?.meta;
-      if (found?.modelId) {
+      const found = parsed.meta;
+      if (!haveTurn && found.modelId) {
         turn = { modelId: found.modelId, thinkingLevel: found.thinkingLevel, effortRevision: found.effortRevision };
-        source = turnRecordProof(scanned, size - bytes, parsed!.turnLine);
-        break;
+        source = turnRecordProof(scanned, size - bytes, parsed.turnLine);
+        haveTurn = true;
       }
-      // An overlap with the last verified boundary proves there
-      // is no unseen turn between this window and the retained result, even when
-      // that result is unknown because an earlier scan reached the ceiling.
+      if (!haveTokens && parsed.tokens) {
+        tokens = parsed.tokens;
+        tokenSource = turnRecordProof(scanned, size - bytes, parsed.tokenLine);
+        haveTokens = true;
+      }
+      if (haveTurn && haveTokens) break;
+      // An overlap with the last verified boundary proves there is no unseen turn or
+      // reading between this window and the retained result, even when that result is
+      // unknown because an earlier scan reached the ceiling.
       if (cached && size - bytes < cached.checkedThrough) {
-        // Size and inode alone cannot distinguish an append from a growing in-place
-        // rewrite. Validate the retained turn itself, even if both end windows match.
-        const proof = cached.source;
-        const record = proof && (proof.offset >= size - bytes
-          ? scanned.subarray(proof.offset - (size - bytes), proof.offset - (size - bytes) + proof.length)
-          : read(proof.length, proof.offset));
-        if (!proof || createHash("sha256").update(record!).digest("hex") === proof.digest) {
-          turn = cached.turn;
-          source = proof;
+        if ((haveTurn || verified(cached.source)) && (haveTokens || verified(cached.tokenSource))) {
+          if (!haveTurn) { turn = cached.turn; source = cached.source; }
+          if (!haveTokens) { tokens = cached.tokens; tokenSource = cached.tokenSource; }
           break;
         }
         cached = undefined;
@@ -365,7 +408,7 @@ function readRolloutWindow(path: string): { lines: string[]; turn: TurnMeta | nu
     }
     const lastNewline = scanned.lastIndexOf(0x0a);
     let checkedThrough = lastNewline >= 0 ? size - scanned.length + lastNewline + 1 : 0;
-    if (lastNewline < 0 && !turn && (bytes === ROLLOUT_META_SCAN_BYTES ||
+    if (lastNewline < 0 && !turn && !tokens && (bytes === ROLLOUT_META_SCAN_BYTES ||
       (cached && size - bytes < cached.checkedThrough))) {
       // No newline within the scan ceiling means this record cannot be parsed
       // within our budget, even after it finishes. Overlap without a newline can
@@ -374,26 +417,22 @@ function readRolloutWindow(path: string): { lines: string[]; turn: TurnMeta | nu
       checkedThrough = size;
     }
     rolloutTurnMeta.set(path, {
-      fileId, size, mtimeMs, turn, source, checkedThrough,
+      fileId, size, mtimeMs, turn, source, tokens, tokenSource, checkedThrough,
     });
-    return { lines, turn };
+    return { lines, turn, tokens };
   } catch {
     rolloutTurnMeta.delete(path);
-    return { lines: [], turn: null };
+    return { lines: [], turn: null, tokens: null };
   } finally {
     closeSync(fd);
   }
 }
 
-function readRetainedRolloutMeta(turn: TurnMeta | null, tailLines: string[]): RuntimeMetaRead | null {
-  const tail = parseRolloutMeta(tailLines);
-  if (!tail && !turn) return null;
+function readRetainedRolloutMeta({ turn, tokens }: RolloutWindow): RuntimeMetaRead | null {
+  if (!turn && (tokens?.contextTokens ?? null) === null) return null;
   return {
     modelId: turn?.modelId ?? null,
-    contextTokens: tail?.contextTokens ?? null,
-    contextWindow: tail?.contextWindow ?? null,
-    contextPct: tail?.contextPct ?? null,
-    longContext: tail?.longContext ?? false,
+    ...contextMeta(tokens),
     thinkingLevel: turn?.thinkingLevel ?? null,
     effortRevision: turn?.effortRevision ?? null,
   };
@@ -401,8 +440,7 @@ function readRetainedRolloutMeta(turn: TurnMeta | null, tailLines: string[]): Ru
 
 /** Read a rollout file's tail and derive its runtime metadata, or null. */
 export function readRolloutMeta(path: string): RuntimeMetaRead | null {
-  const { lines, turn } = readRolloutWindow(path);
-  return readRetainedRolloutMeta(turn, lines);
+  return readRetainedRolloutMeta(readRolloutWindow(path));
 }
 
 function recordTime(o: Record<string, unknown>, payload: Record<string, unknown>): number {
@@ -478,10 +516,11 @@ export function parseRolloutPermissionMode(lines: string[]): PermissionMode | nu
 
 /** Live counters and lifecycle use the tail; model identity may need a bounded older window. */
 export function readRolloutPassive(path: string): import("../types.ts").TranscriptPassiveRead {
-  const { lines, turn } = readRolloutWindow(path);
+  const read = readRolloutWindow(path);
+  const { lines } = read;
   const permission = parseRolloutPermissionModeRead(lines);
   return {
-    meta: readRetainedRolloutMeta(turn, lines),
+    meta: readRetainedRolloutMeta(read),
     activity: parseRolloutActivity(lines),
     permissionMode: permission?.mode ?? null,
     permissionModeRevision: permission?.revision ?? null,

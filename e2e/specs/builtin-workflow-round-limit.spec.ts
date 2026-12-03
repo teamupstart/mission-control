@@ -25,7 +25,6 @@ async function shoot(target: Page | Locator, name: string): Promise<void> {
   if (!process.env.MC_E2E_EVIDENCE) return;
   mkdirSync(EVIDENCE, { recursive: true });
   await target.screenshot({ path: `${EVIDENCE}${name}.png` });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/builtin-workflow-round-limit/${name}.png`);
 }
 
@@ -102,7 +101,7 @@ test("a built-in workflow's repair rounds can be changed and saved, and nothing 
 
   // Out of range is refused on screen before anything is sent.
   await rounds.fill("0");
-  await expect(rail.getByRole("alert")).toHaveText("Enter a whole number from 1 through 20.");
+  await expect(rail.getByRole("alert")).toHaveText("Enter a whole number from 1 through 40.");
   await expect(save).toBeDisabled();
 
   const target = shipped + 3;
@@ -155,7 +154,7 @@ test("a built-in workflow's repair rounds can be changed and saved, and nothing 
   expect(reset.workflow.shippedMaxRepairRounds).toBeUndefined();
 });
 
-test("another built-in saves both accepted endpoints, 20 and 1, and reads each back", async ({
+test("another built-in saves both accepted endpoints, 40 and 1, and reads each back", async ({
   dashboard,
   daemon,
 }) => {
@@ -173,7 +172,7 @@ test("another built-in saves both accepted endpoints, 20 and 1, and reads each b
   const rail = dashboard.getByRole("complementary", { name: "Workflow settings and validation" });
   const rounds = rail.getByRole("spinbutton", { name: "Maximum repair rounds" });
 
-  for (const value of [20, 1]) {
+  for (const value of [40, 1]) {
     await rounds.fill(String(value));
     await expect(rail.getByRole("alert")).toHaveCount(0);
     const put = dashboard.waitForResponse((response) =>

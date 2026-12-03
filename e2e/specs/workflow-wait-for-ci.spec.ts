@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
@@ -250,6 +251,7 @@ async function dispatch(page: Page, daemon: DaemonHandle, branch: string): Promi
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();
+  await expectContentClearsBorder(dialog);
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
   await page.keyboard.press("Escape");
   await dialog.getByPlaceholder("What should this agent do?").fill("hold a session for the CI spec");
@@ -264,6 +266,8 @@ async function dispatch(page: Page, daemon: DaemonHandle, branch: string): Promi
     return session?.state ?? "";
   }, { message: "the dispatched session should settle to idle" }).toBe("idle");
   execFileSync("git", ["-C", session!.cwd, "switch", "-q", "-c", branch]);
+  execFileSync("git", ["-C", session!.cwd, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+    "commit", "--allow-empty", "-qm", "Work to publish"]);
   await hook(daemon, session!, {});
   await expect.poll(async () =>
     (await api<Array<{ id: string; gitBranch: string | null }>>(daemon, "/api/sessions"))

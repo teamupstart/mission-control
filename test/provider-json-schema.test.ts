@@ -1,7 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -9,6 +8,7 @@ import {
   nullOptionalsPayload,
   permitsNull,
 } from "./helpers/strict-json-schema.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // The provider-facing schema contract, in one place.
 //
@@ -24,7 +24,7 @@ import {
 // Half 1 alone would let a fix trade a provider error for a parse miss, which is worse -
 // `invalid_json_schema` is loud, and a parse miss burns a retry and then degrades quietly.
 
-const home = mkdtempSync(join(tmpdir(), "provider-json-schema-"));
+const home = tempDir("provider-json-schema-");
 process.env.HARNESS_HOME = join(home, "state");
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -41,13 +41,15 @@ const { ShipRecoveryReviewWireSchema } = await import(
   "../src/server/foreman/ship-recovery-review.ts"
 );
 const { TriageReportSchema } = await import("../src/server/foreman/triage.ts");
-const { CompactionSchema, CriterionReconciliationSchema } = await import(
+const { CompactionSchema, CriterionReconciliationSchema, CriterionFulfillmentSchema } = await import(
   "../src/server/workflows/context.ts"
 );
 const { ConsensusResultSchema } = await import("../src/shared/ensemble-strategies/consensus.ts");
 const { BestOfNComparisonResultSchema } = await import(
   "../src/shared/ensemble-strategies/best-of-n.ts"
 );
+const { InspectorWorkloadProviderResultSchema, PersonaWorkloadProviderResultSchema } =
+  await import("../src/shared/repository-access.ts");
 const { PanelBallotSchema } = await import("../src/shared/ensemble-strategies/panel-vote.ts");
 
 /**
@@ -62,6 +64,8 @@ const { PanelBallotSchema } = await import("../src/shared/ensemble-strategies/pa
  * thing a hand-maintained list quietly stops covering.
  */
 const SCHEMAS = [
+  { identifier: "PersonaWorkloadProviderResultSchema", schema: PersonaWorkloadProviderResultSchema },
+  { identifier: "InspectorWorkloadProviderResultSchema", schema: InspectorWorkloadProviderResultSchema },
   { identifier: "InspectorVerdictSchema", schema: InspectorVerdictSchema },
   { identifier: "InspectorReplySchema", schema: InspectorReplySchema },
   { identifier: "BacklogReportSchema", schema: BacklogReportSchema },
@@ -69,6 +73,7 @@ const SCHEMAS = [
   { identifier: "ShipRecoveryReviewWireSchema", schema: ShipRecoveryReviewWireSchema },
   { identifier: "TriageReportSchema", schema: TriageReportSchema },
   { identifier: "CompactionSchema", schema: CompactionSchema },
+  { identifier: "CriterionFulfillmentSchema", schema: CriterionFulfillmentSchema },
   { identifier: "CriterionReconciliationSchema", schema: CriterionReconciliationSchema },
   { identifier: "ConsensusResultSchema", schema: ConsensusResultSchema },
   { identifier: "BestOfNComparisonResultSchema", schema: BestOfNComparisonResultSchema },
@@ -234,7 +239,6 @@ test("a null optional never widens the answer a strict field is allowed to give"
 // ---------------------------------------------------------------------------
 
 const CONTROLS = [
-  { identifier: "CompactionSchema", schema: CompactionSchema },
   { identifier: "CriterionReconciliationSchema", schema: CriterionReconciliationSchema },
   { identifier: "ConsensusResultSchema", schema: ConsensusResultSchema },
   { identifier: "BestOfNComparisonResultSchema", schema: BestOfNComparisonResultSchema },
@@ -244,7 +248,7 @@ const CONTROLS = [
 for (const { identifier, schema } of CONTROLS) {
   test(`${identifier} is unchanged by strictification`, () => {
     // Rendered the way the helper used to, before it strictified. These four already listed
-    // every key in `required` at every depth - the workflow one demonstrably so, with 72
+    // every key in `required` at every depth - the original workflow schema did too, with 72
     // successful live Codex compactions behind it - so the fix must be a no-op on them. If
     // this drifts, the strictifier started rewriting schemas that were already correct.
     const raw = renderJsonSchema(schema);
@@ -451,3 +455,12 @@ function* walkTs(dir: string): Generator<string> {
     else if (entry.endsWith(".ts") || entry.endsWith(".tsx")) yield full;
   }
 }
+
+
+test("compaction publication classification accepts the strict provider null and legacy omission", () => {
+  const criterion = { text: "Open the PR", material: true, suggestedProofClass: null };
+  for (const extra of [{}, { fulfilledByAction: null }, { fulfilledByAction: "pull_request" }]) {
+    assert.equal(CompactionSchema.safeParse({ constraints: [], acceptanceCriteria: [], canonicalCriteria: [{ ...criterion, ...extra }] }).success, true);
+  }
+  assert.equal(CompactionSchema.safeParse({ constraints: [], acceptanceCriteria: [], canonicalCriteria: [{ ...criterion, fulfilledByAction: "anything" }] }).success, false);
+});

@@ -109,13 +109,15 @@ class FakeSession {
 
   /** One conversation turn, in the record shape `piToMessages` reads back. */
   writeMessage(role, text, extra = {}) {
+    const id = randomUUID();
     this.append({
       type: "message",
-      id: randomUUID(),
-      parentId: null,
+      id,
+      parentId: this.parentMessageId ?? null,
       timestamp: new Date().toISOString(),
       message: { role, content: [{ type: "text", text }], ...extra },
     });
+    this.parentMessageId = id;
   }
 
   async bindExtensions(ui) { this.ui = ui; }
@@ -154,6 +156,7 @@ class FakeSession {
       this.writeMessage("user", text);
       // Delivered into the running turn: the answer arrives with that turn's own reply.
       this.steered = text;
+      if (this.probeBridge && text.includes("spoken adapter probe")) void this.answerProbe(text);
       return Promise.resolve();
     }
     options.preflightResult(true);
@@ -179,6 +182,10 @@ class FakeSession {
     this.emit({ type: "agent_start" });
     this.emit({ type: "turn_start" });
     this.emit({ type: "message_start" });
+    if (text.includes("spoken adapter probe")) {
+      await this.answerProbe(text);
+      return;
+    }
     if (text.includes("PI_QUESTIONS")) {
       const selected = await this.ui.select("Choose a region", ["West", "East"]);
       if (!current()) return;
@@ -224,10 +231,27 @@ class FakeSession {
     setTimeout(() => this.settleWith(text), 5);
   }
 
+  async answerProbe(text) {
+    const generation = this.turns;
+    const { probeFinal } = await import("./spoken-reply-probe.mjs");
+    let reply;
+    try { reply = await probeFinal(text, this.probeBridge.connect); }
+    catch (error) { reply = "Probe failed: " + error.message; }
+    if (generation !== this.turns || !this.streaming) return;
+    this.probeReply = reply;
+    this.settleWith(text);
+  }
+
   settleWith(text, aborted = false) {
-    const reply = aborted
+    const errorMessage = !aborted && text.includes("PI_AUTH_SIGNED_OUT")
+      ? `No API key found for anthropic. ${"provider detail ".repeat(50)}`
+      : !aborted && text.includes("PI_OAUTH_FAILURE")
+      ? `OAuth auth derivation failed for ${this.modelId?.split("/")[0]}: Cannot find module 'provider.js' {"access_token":"synthetic-json-secret"} access_token=synthetic-secret`
+      : undefined;
+    const reply = errorMessage ? "" : aborted
       ? this.partialReply ?? ""
-      : `pi answered: ${[text, this.steered].filter(Boolean).join(" + ")}`;
+      : this.probeReply ?? `pi answered: ${[text, this.steered].filter(Boolean).join(" + ")}`;
+    this.probeReply = undefined;
     this.steered = undefined;
     this.partialReply = undefined;
     const usage = {
@@ -242,7 +266,8 @@ class FakeSession {
     this.writeMessage("assistant", reply, {
       model: this.modelId?.split("/").slice(1).join("/") ?? "fake",
       provider: this.modelId?.split("/")[0] ?? "fake",
-      stopReason: aborted ? "aborted" : "stop",
+      stopReason: errorMessage ? "error" : aborted ? "aborted" : "stop",
+      errorMessage,
       usage,
     });
     this.emit({
@@ -251,7 +276,8 @@ class FakeSession {
         role: "assistant",
         provider: this.modelId?.split("/")[0] ?? "fake",
         model: this.modelId?.split("/").slice(1).join("/") ?? "fake",
-        stopReason: aborted ? "aborted" : "stop",
+        stopReason: errorMessage ? "error" : aborted ? "aborted" : "stop",
+        errorMessage,
         usage,
       },
     });
@@ -312,7 +338,9 @@ class FakeRuntime {
   }
 
   async dispose() {
+    if (existsSync(join(required("MISSION_HOME"), "hold-pi-disposal"))) throw new Error("Fixture disposal held");
     this.disposed = true;
+    await this.session.probeBridge?.emit("session_shutdown", { reason: "quit" });
     record("dispose", { sessionId: this.session.sessionId });
   }
 }
@@ -391,6 +419,13 @@ export async function createPiSdk() {
             }
           : {}),
       });
+      if (process.env.MC_E2E_SPOKEN_PI_EXTENSION && options.missionToolCaller) {
+        const { managedMissionExtension } = await import(join(home, "pi-extensions/mission-control.js"));
+        const { piBridge } = await import("./spoken-reply-probe.mjs");
+        session.probeBridge = piBridge(managedMissionExtension(options.missionToolCaller, options.toolEnv), {
+          cwd: session.cwd, sessionManager: { getSessionId: () => session.sessionId, getSessionFile: () => session.sessionFile },
+        });
+      }
       return new FakeRuntime(session, sessionsDir);
     },
   };

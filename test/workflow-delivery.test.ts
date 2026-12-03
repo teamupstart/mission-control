@@ -1,21 +1,21 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { LlmRunner } from "../src/shared/llm.ts";
 import type { Session } from "../src/shared/types.ts";
 import type { InjectDeps, PromptWriteGuard } from "../src/server/actions.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-workflow-delivery-"));
+const home = tempDir("mission-workflow-delivery-");
 process.env.MISSION_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
 
-function seededStore(suffix: string): InstanceType<typeof WorkflowStore> {
+function seededStore(suffix: string, identity?: { noteKey: string; sessionAgent: "pi"; sessionCwd: string }): InstanceType<typeof WorkflowStore> {
   const store = new WorkflowStore();
   const binding = store.insertBinding({
     id: `binding-${suffix}`,
@@ -30,6 +30,7 @@ function seededStore(suffix: string): InstanceType<typeof WorkflowStore> {
     deliveryMode: "live",
     maxRepairRounds: 5,
     now: 1,
+    ...identity,
   });
   store.createInitialSubmission(
     { id: `run-${suffix}`, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: `manual:${suffix}`, now: 2 },
@@ -56,7 +57,7 @@ function prepare(
     submissionId: `submission-${suffix}`,
     kind,
     sessionId: `session-${suffix}`,
-    noteKey: `note-${suffix}`,
+    noteKey: store.getBinding(`binding-${suffix}`)!.noteKey,
     payload: "repair exactly once",
     payloadSha256: "a".repeat(64),
   }).delivery;
@@ -77,13 +78,73 @@ test("confirmed workflow payloads remain available for transcript attribution af
   const store = seededStore("attribution");
   const delivered = prepare(store, "attribution", "evidence_readiness");
   store.claimDeliverySend(delivered.id);
-  store.confirmDeliverySend(delivered.id, 1_234, true, 11);
+  store.confirmDeliverySend(delivered.id, 1_234, true, 11, 900);
 
   const restarted = new WorkflowStore();
   assert.deepEqual(
     restarted.listDeliveredTranscriptAnchors("session-attribution", "note-attribution"),
-    [{ payload: "repair exactly once", transcriptAnchor: 1_234 }],
+    [{ payload: "repair exactly once", transcriptAnchor: 900, beforeSend: true, legacySend: { start: 11, end: 11 } }],
   );
+});
+
+test("after restart a persisted legacy post-send anchor excludes only the packet in its native conversation file", async (t) => {
+  const { closeDb } = await import("../src/server/db.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { readWorkflowIntentSnapshot } = await import("../src/server/workflows/context.ts");
+  const { piProjectDir } = await import("../src/server/harness/pi/transcript.ts");
+  const suffix = "legacy-attribution";
+  const previousPiDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(home, suffix);
+  t.after(() => {
+    if (previousPiDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousPiDir;
+  });
+  const noteKey = "e395b35b-a5cd-4711-a7d3-cb6e4e9a80e1";
+  const store = seededStore(suffix, { noteKey, sessionAgent: "pi", sessionCwd: home });
+  const delivery = prepare(store, suffix, "evidence_readiness");
+  mkdirSync(piProjectDir(home), { recursive: true });
+  const transcriptPath = join(piProjectDir(home), `2026-09-06T13-01-00-000Z_${noteKey}.jsonl`);
+  const replacement = join(home, "replacement.jsonl");
+  const header = JSON.stringify({ type: "session", id: noteKey, cwd: home }) + "\n";
+  writeFileSync(transcriptPath, header);
+  writeFileSync(replacement, header);
+  const started = Date.now();
+  const turn = (id: string, text: string, ts: number) => JSON.stringify({
+    type: "message", id, timestamp: new Date(ts).toISOString(), message: { role: "user", content: text },
+  }) + "\n";
+  const throughDelivery = header + turn("initial-ask", "Publish the reviewed work", started - 1)
+    + turn("workflow-packet", delivery.payload, started + 1);
+  const transcriptAnchor = Buffer.byteLength(throughDelivery);
+  writeFileSync(transcriptPath, throughDelivery + turn("human-repeat", delivery.payload, started + 3));
+  writeFileSync(replacement, throughDelivery.replace('"workflow-packet"', '"human-copy-here"'));
+
+  // Persist exactly the old event shape. Today's confirmation writer also records transcriptStart.
+  store.claimDeliverySend(delivery.id);
+  store.appendEvent(delivery.runId, "delivery_sending", { deliveryId: delivery.id }, started);
+  store.setDeliveryState(delivery.id, "delivered", null, started + 2);
+  store.appendEvent(delivery.runId, "delivery_delivered", {
+    deliveryId: delivery.id, transcriptAnchor, submitVerified: true,
+  }, started + 2);
+  closeDb();
+
+  const restarted = new WorkflowStore();
+  const binding = restarted.getBinding(`binding-${suffix}`)!;
+  const anchors = restarted.listDeliveredTranscriptAnchors(delivery.sessionId, binding.noteKey);
+  assert.deepEqual(anchors, [{ payload: delivery.payload, transcriptAnchor, legacySend: { start: started, end: started + 2 } }]);
+  const registry = new Registry();
+  const decisions = (path: string) => {
+    registry.applyDiscovery([{
+      syntheticId: delivery.sessionId, agentSessionId: binding.noteKey, agent: "pi", name: "work",
+      nameSource: "process", cwd: home, gitBranch: "feature", gitRoot: home, repoRoot: home,
+      pid: 91, tty: "tty-legacy-attribution", terminals: [], startedAt: 1, transcriptPath: path,
+    } as DiscoveredSession]);
+    return readWorkflowIntentSnapshot(registry, binding, anchors)!.decisions.filter(d => d.source.kind === "transcript").map(d => d.source.id);
+  };
+  assert.deepEqual(decisions(transcriptPath), ["initial-ask", "human-repeat"]);
+  // Both files predate delivery, report the same conversation, and match its bytes and timing.
+  assert.deepEqual(decisions(replacement), ["initial-ask", "human-copy-here"]);
+  writeFileSync(transcriptPath, header + turn("another-human", delivery.payload, started + 5));
+  assert.deepEqual(decisions(transcriptPath), ["another-human"]);
 });
 
 test("positive refusal is explicitly retryable while uncertain delivery never auto-retries", () => {
@@ -431,10 +492,11 @@ test("workflow Live delivery sends an SDK session through its driver", async () 
     pid: null,
   });
 
-  const sent: { id: string; text: string }[] = [];
+  const sent: { id: string; text: string; clientMessageId?: string }[] = [];
   const supervisor = {
-    async send(id: string, turn: { text: string }) {
-      sent.push({ id, text: turn.text });
+    async send(id: string, turn: { text: string; clientMessageId?: string }, beforeSend?: () => string | null) {
+      assert.equal(beforeSend?.(), null);
+      sent.push({ id, ...turn });
       return "started" as const;
     },
   } as unknown as SdkSupervisor;
@@ -453,7 +515,10 @@ test("workflow Live delivery sends an SDK session through its driver", async () 
   }, 5);
 
   assert.equal(result.ok && result.value.state, "delivered");
-  assert.deepEqual(sent, [{ id: sessionId, text: "apply the requested review changes" }]);
+  const anchors = new WorkflowStore().listDeliveredTranscriptAnchors(sessionId, noteKey);
+  assert.ok(anchors[0]?.clientMessageId);
+  assert.equal(anchors[0].transcriptAnchor, null);
+  assert.deepEqual(sent, [{ id: sessionId, text: "apply the requested review changes", clientMessageId: anchors[0].clientMessageId }]);
   assert.deepEqual(attributed, [
     `${sessionId}:workflow:apply the requested review changes`,
   ]);
@@ -697,4 +762,199 @@ test("archiving cancels retryable packets and makes an in-flight send uncertain"
       && (event.payload as { deliveryId?: string }).deliveryId === sending.id),
     true,
   );
+});
+
+async function pausedPacketRound(k: string, pauseWhile: "before the offer" | "typing") {
+  const { openDb } = await import("../src/server/db.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+  const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
+  const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  const db = openDb();
+  const persona = {
+    sourcePersonaId: "paused-persona",
+    sourceRevision: 1,
+    name: "Paused reviewer",
+    description: "",
+    guidanceMarkdown: "Review.",
+    runner: "claude" as const,
+    model: "fake",
+  };
+  const graph = {
+    nodes: [
+      { id: "paused-node-session", kind: "session", position: { x: 0, y: 0 } },
+      { id: "paused-persona", kind: "persona", persona, position: { x: 100, y: 0 } },
+    ],
+    edges: [
+      { id: "activate", source: "paused-node-session", sourcePort: "submitted", target: "paused-persona", targetPort: "activate" },
+      { id: "repair", source: "paused-persona", sourcePort: "fail", target: "paused-node-session", targetPort: "return_for_changes" },
+    ],
+  };
+  const defaults = JSON.stringify({ triggerMode: "manual", deliveryMode: "live", maxRepairRounds: 2 });
+  db.prepare(
+    `INSERT INTO workflow_definitions (
+       id, name, normalized_name, description, draft_graph_json, completion_policy_json,
+       binding_defaults_json, draft_revision, current_version_id, archived_at, created_at, updated_at
+     ) VALUES (?, 'Paused review', ?, '', '{"nodes":[],"edges":[]}', '{"kind":"none"}', ?, 1, ?, NULL, 1, 1)`,
+  ).run(`paused-workflow-${k}`, `paused review ${k}`, defaults, `paused-version-${k}`);
+  db.prepare(
+    `INSERT INTO workflow_versions (
+       id, workflow_id, version, source_draft_revision, graph_json,
+       completion_policy_json, binding_defaults_json, published_at
+     ) VALUES (?, ?, 1, 1, ?, '{"kind":"none"}', ?, 1)`,
+  ).run(`paused-version-${k}`, `paused-workflow-${k}`, JSON.stringify(graph), defaults);
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+  const registry = new Registry();
+  registry.applyDiscovery([{
+    syntheticId: `paused-session-${k}`,
+    agent: "claude",
+    name: "work",
+    nameSource: "process",
+    cwd: "/repo",
+    gitBranch: "feature",
+    gitRoot: "/repo",
+    repoRoot: "/repo",
+    pid: 89,
+    tty: `tty-paused-${k}`,
+    terminals: [],
+    startedAt: 1,
+  } as DiscoveredSession]);
+  const PAUSED = { reason: "operator", phase: "frozen", since: Date.now(), interrupted: null, stopped: true } as const;
+  const injected: string[] = [];
+  let pausedMidWrite = false;
+  const fakeRunner: LlmRunner = {
+    id: "claude",
+    label: "fake",
+    runInThread: null,
+    structuredOutput: null,
+    sandbox: null,
+    price: () => null,
+    litter: null,
+    killLiveRuns() {},
+    async run() {
+      return JSON.stringify({
+        verdict: "fail",
+        summary: "One issue",
+        requestedChanges: [{
+          basis: "substantive",
+          title: "Fix it",
+          rationale: "The evidence requires it.",
+          evidence: [{ kind: "diff", quote: "bad line" }],
+        }],
+        confidence: 1,
+      });
+    },
+  };
+  const manager = new WorkflowManager(registry, new WorkflowStore(), {
+    inject: (async (
+      _session: Session,
+      payload: string,
+      _deps?: InjectDeps,
+      beforeWrite?: PromptWriteGuard,
+    ) => {
+      // Paused while this packet was on its way: after the offer's own check, before the write.
+      if (pauseWhile === "typing" && !pausedMidWrite) {
+        pausedMidWrite = true;
+        registry.setSessionPause(`paused-session-${k}`, PAUSED);
+      }
+      const blocked = beforeWrite?.();
+      if (blocked) return { ok: false, error: blocked, pasted: false, submitVerified: false };
+      injected.push(payload);
+      return { ok: true, pasted: true, submitVerified: true };
+    }) as never,
+    recordInjection: (() => {}) as never,
+    readContextRaw: async (_registry, binding) => {
+      const raw = {
+        primaryGoal: { rawPrompt: "Paused goal", refined: null, sourceNoteKey: binding.noteKey },
+        humanDecisions: [],
+        priorPersonaFeedback: [],
+        session: { agent: "claude", name: "work", cwd: "/repo", branch: "feature" },
+        evidence: {
+          headSha: "head",
+          diffFingerprint: "diff",
+          diff: "patch",
+          diffTruncated: false,
+          workingTreeDirty: true,
+          workingTreeStatus: [],
+          workingTreeStatusTruncated: false,
+          transcript: [],
+          transcriptAnchor: null,
+          transcriptTruncated: false,
+          standards: [],
+          standardsTruncated: false,
+        },
+      };
+      return {
+        raw,
+        context: fallbackWorkflowContext(raw, null),
+        boundary: {
+          noteKey: binding.noteKey,
+          sessionId: binding.sessionId!,
+          headSha: "head",
+          transcriptPath: null,
+          transcriptSize: 0,
+          repositoryFingerprint: "repo",
+        },
+      };
+    },
+    boundaryChanged: async () => false,
+    compactContext: async (raw) => fallbackWorkflowContext(raw, "test"),
+    engine: {
+      runnerFor: () => fakeRunner,
+      resolveExecution: () => ({
+        runner: { id: "claude", source: "config", unknown: null },
+        model: { id: "fake", source: "config" },
+      }),
+    },
+  });
+  const binding = manager.createBinding({
+    workflowVersionId: `paused-version-${k}`,
+    sessionId: `paused-session-${k}`,
+    triggerMode: "manual",
+    deliveryMode: "live",
+    maxRepairRounds: 2,
+  });
+  assert.equal(binding.ok, true);
+  manager.start();
+
+  // Paused by the operator before the review returns its repair packet.
+  if (pauseWhile === "before the offer") registry.setSessionPause(`paused-session-${k}`, PAUSED);
+  const submitted = await manager.submit(binding.ok ? binding.value.id : "", { requestId: `paused-submit-${k}` });
+  assert.equal(submitted.ok, true);
+  const runId = submitted.ok ? submitted.value.run.id : "";
+  const prepared = Date.now();
+  while (!manager.store.listDeliveries(runId)[0]) {
+    if (Date.now() - prepared > 3_000) throw new Error("timed out waiting for the repair packet");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  // Long enough for the offer that follows preparation to have run and been held.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const held = manager.store.listDeliveries(runId)[0]!;
+  assert.equal(held.state, "prepared", `a packet paused ${pauseWhile} is held, not refused`);
+  assert.equal(held.error, null, "no refusal reason was recorded");
+  assert.deepEqual(injected, [], "nothing was typed into the paused session");
+  const heldRun = manager.store.getRun(runId)!;
+  assert.notEqual(heldRun.status, "blocked", "the run is not blocked on a refused delivery");
+  assert.notEqual(heldRun.currentPhase, "delivery_blocked");
+
+  // Resuming offers the same packet again, on its own, and it is typed exactly once.
+  registry.setSessionPause(`paused-session-${k}`, null);
+  const resumed = Date.now();
+  while (manager.store.getDelivery(held.id)?.state !== "delivered") {
+    if (Date.now() - resumed > 3_000) throw new Error("timed out waiting for delivery after resume");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(injected, [held.payload], "the held packet, unchanged, typed once");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(injected.length, 1, "the resume did not offer it twice");
+  await manager.stop();
+  setWorkflowPolicy({ liveEnabled: false, repoAllowlist: ["/repo"] });
+}
+
+test("a packet for a paused session stays prepared, unrefused, and is delivered once the session resumes", async () => {
+  await pausedPacketRound("before", "before the offer");
+});
+
+test("a pause that lands while the packet is being typed holds it the same way, and resume delivers it", async () => {
+  await pausedPacketRound("typing", "typing");
 });

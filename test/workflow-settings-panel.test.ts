@@ -153,6 +153,7 @@ function render(over: Partial<WorkflowSettingsState> = {}): string {
 const ANSWERED = {
   config: {
     ...DEFAULT_WORKFLOW_CONFIG,
+    retentionMode: "legacy" as const,
     liveEnabled: false,
     checksEnabled: false,
     repoAllowlist: ["/src/mission-control"],
@@ -391,14 +392,14 @@ test("retention refuses values outside the ranges the daemon enforces", () => {
 // them alone, must save without a dialog - a confirm on every Apply is one nobody reads.
 test("only a shortened limit asks first", () => {
   const current = DEFAULT_WORKFLOW_CONFIG.retention;
-  assert.equal(retentionShortens(current, current), false);
+  assert.equal(retentionShortens(current, current, "legacy"), false);
   assert.equal(
-    retentionShortens({ ...current, rawEvidenceDays: current.rawEvidenceDays + 1 }, current),
+    retentionShortens({ ...current, rawEvidenceDays: current.rawEvidenceDays + 1 }, current, "legacy"),
     false,
   );
   for (const key of ["rawEvidenceDays", "completedRunDays", "maxCompletedRuns"] as const) {
     assert.equal(
-      retentionShortens({ ...current, [key]: current[key] - 1 }, current),
+      retentionShortens({ ...current, [key]: current[key] - 1 }, current, "legacy"),
       true,
       `a shorter ${key} should ask`,
     );

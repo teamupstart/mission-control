@@ -243,7 +243,9 @@ its count, sits in a footer below it.
 revision and when it was last written on one dim line beneath. **Save** is promoted on an action
 you can edit and **Duplicate to edit** on a built-in or an archived one, where there is no
 revision the editor could write. Duplicate and Archive live behind the `⋯` menu, which is absent
-on a read-only action because both of its entries are.
+on a read-only action because both of its entries are. The built-in **Grill** is the exception:
+its instruction is editable and **Save** is promoted, while its name, description and contract
+chips stay read-only, and once edited its `⋯` menu offers **Reset to built-in**.
 
 **Two property chips carry the contract** - `requires skill` and `completes when` - and each
 opens the control that sets it. `requires skill` draws quiet when the action requires none and
@@ -373,9 +375,10 @@ Reach it with `⌘K` (search for "shipped", "merged" or "pull request"), by open
 from the Line: clicking ⚑ **Shipped** opens the [Shipped drawer](ui.md#the-stage-drawers) over the
 fleet, and its **Ship log →** header action lands here.
 
-The built-in `coderabbit` Command uses typed repository-root tuning in the existing Commands
-editor. Either a root `.coderabbit.yaml` or `.coderabbit.config.ts` enables it, unless the yaml
+The built-in `coderabbit` Command defaults to `coderabbit review --deep`. Edit it in the Commands
+editor as the machine-wide default or for an individual repository under repository tuning.
+Either a root `.coderabbit.yaml` or `.coderabbit.config.ts` enables it, unless the YAML
 turns it off with `reviews.auto_review.enabled: false`. The editor previews the committed-review
-argv and shows derived policies: enabled unavailability blocks; exhausted allowance warns and
-skips. The initial allowance is ten executions shared across nodes per workflow run. See
+command. Enabled unavailability blocks, and exhausted allowance warns and skips. The initial
+allowance is ten executions shared across nodes per workflow run. See
 [local CodeRabbit Command](workflows.md#local-coderabbit-command) for scope and retained findings.

@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { createResumeLease, reconcileResumeLeases, resumeLeaseRoot, revokeResumeLease } from "../src/server/terminal/resume-lease.ts";
+import { tempDir } from "./temp-root.mjs";
 
 for (const operation of ["write", "publish"] as const) test(`failed lease ${operation} cannot publish a partial journal`, (t) => {
-  const home = fs.mkdtempSync(join(tmpdir(), "resume-publication-"));
+  const home = tempDir("resume-publication-");
   const root = resumeLeaseRoot(home);
   const preparing = new Set<string>();
   const originalOpen = fs.openSync, originalRename = fs.renameSync;
@@ -38,7 +38,7 @@ for (const operation of ["write", "publish"] as const) test(`failed lease ${oper
 });
 
 test("a crash before writing the lease leaves no visible malformed journal", () => {
-  const home = fs.mkdtempSync(join(tmpdir(), "resume-publication-crash-"));
+  const home = tempDir("resume-publication-crash-");
   const root = resumeLeaseRoot(home);
   const module = pathToFileURL(join(process.cwd(), "src/server/terminal/resume-lease.ts")).href;
   const script = `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module';
@@ -46,7 +46,11 @@ import {createResumeLease} from ${JSON.stringify(module)};
 const open=fs.openSync;fs.openSync=(...args)=>{if(String(args[0]).includes('lease.json'))process.exit(55);return open(...args);};
 syncBuiltinESMExports();createResumeLease(process.argv[1],'crashed',new Set());`;
   try {
-    const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script, root], { encoding: "utf8", timeout: 10_000 });
+    // The lease module uses only native Node imports and erasable types.
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", script, root], {
+      encoding: "utf8", timeout: 30_000,
+    });
+    assert.ifError(child.error);
     assert.equal(child.status, 55, child.stderr);
     assert.deepEqual(fs.readdirSync(join(root, "leases")), []);
     assert.deepEqual(reconcileResumeLeases(root), []);

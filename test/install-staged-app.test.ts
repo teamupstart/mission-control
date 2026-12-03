@@ -2,10 +2,9 @@ import type { BinaryInstallReceipt } from "../src/shared/install-receipt-schema.
 import type { BinaryIdentity } from "../src/shared/binary-distribution.mjs";
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync, readdirSync, chmodSync, cpSync, renameSync, symlinkSync, type PathLike } from 'node:fs';
+import fs, { mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync, readdirSync, chmodSync, cpSync, renameSync, symlinkSync, type PathLike } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { execFileSync, spawn } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stagingPaths } from '../scripts/app-bundle-swap.mjs';
 import { prepareStagedInstall, prepareSourceUpdate, installStagedApp, inspectBundle, requireInstallSpace } from '../scripts/install-staged-app.mjs';
@@ -14,11 +13,12 @@ import { cleanupHelperSnapshots } from '../scripts/update-helper-runtime.mjs';
 import { realApplyOperations, runApplyUpdate } from '../scripts/apply-update.mjs';
 import { processIdentity } from '../scripts/update-lock.mjs';
 import { ensureNativeStateLockAddon } from './helpers/native-state-lock.ts';
+import { tempDir } from "./temp-root.mjs";
 
 ensureNativeStateLockAddon();
 
 function fixture(t: test.TestContext, rename = false, scope?: "user" | "system" | "custom") {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'staged-install-')));
+  const root = realpathSync(tempDir('staged-install-'));
   t.after(() => rmSync(root, {recursive: true, force: true}));
   const stateDirectory = join(root, 'state'); mkdirSync(stateDirectory);
   const apps = join(root, scope ?? 'apps'); mkdirSync(apps);
@@ -122,8 +122,14 @@ test('detached migration treats an exited but unreaped parent as gone', async t 
   const logPath = join(f.stateDirectory, 'update.log');
   // Hold the event loop until the parent has exited. This process cannot reap its
   // own child until the loop turns, so the helper sees the zombie the CI runner did.
+  // The pause blocks the thread too, so the loop still never turns; it only stops this poll
+  // spawning `ps` back to back for the whole life of the parent.
   const deadline = Date.now() + 10_000;
-  while (processState(pid) !== 'Z') assert.ok(Date.now() < deadline, 'the parent never exited');
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  while (processState(pid) !== 'Z') {
+    assert.ok(Date.now() < deadline, 'the parent never exited');
+    Atomics.wait(pause, 0, 0, 10);
+  }
   const events: string[] = [];
   const ops = {...realApplyOperations(logPath, undefined, () => () => {}), preflightAll: async (bundles: string[]) => {
     // The first check must still see the zombie: the helper proceeded on it, not after a later poll reaped it.

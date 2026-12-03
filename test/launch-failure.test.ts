@@ -1,14 +1,15 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { seedGitRepo } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import type { Task } from "../src/shared/types.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import type { QueueManager } from "../src/server/queue.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // A dispatch that never started, from the record the dispatcher writes to the routes that act
 // on it. What is at stake is the failure the operator could not see: the placeholder tile left
@@ -19,18 +20,20 @@ import type { QueueManager } from "../src/server/queue.ts";
 //  - the record is cleared by the next attempt and answered when the same work later starts;
 //  - one reason is one report, and the report's facts are built by the daemon.
 
-const home = mkdtempSync(join(tmpdir(), "mission-launch-failure-"));
+const home = tempDir("mission-launch-failure-");
 process.env.HARNESS_HOME = home;
 // A binary that exists, so bin resolution is not what fails the dispatches below.
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 
 const db = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
-const { Dispatcher } = await import("../src/server/dispatcher.ts");
+const { Dispatcher, resolveDispatchBase, resolveTaskBases } = await import("../src/server/dispatcher.ts");
+const { run, stubRun } = await import("../src/server/util/exec.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { detectAlerts } = await import("../src/shared/alerts.ts");
 const lf = await import("../src/shared/launch-failure.ts");
+const { applySkillsConfig } = await import("../src/server/skills/config.ts");
 
 after(() => {
   rmSync(home, { recursive: true, force: true });
@@ -43,13 +46,7 @@ function failure(over: Partial<NonNullable<Task["launchFailure"]>> = {}): NonNul
 
 function mkRepo(name: string): string {
   const repo = join(home, name);
-  mkdirSync(repo, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
-  execFileSync("git", ["-C", repo, "config", "user.email", "t@test"]);
-  execFileSync("git", ["-C", repo, "config", "user.name", "t"]);
-  writeFileSync(join(repo, "f.txt"), "x\n");
-  execFileSync("git", ["-C", repo, "add", "-A"]);
-  execFileSync("git", ["-C", repo, "commit", "-qm", "first"]);
+  seedGitRepo(repo, { branch: "main", files: { "f.txt": "x\n" }, message: "first" });
   // The spelling the dispatch route stores, so a task filed here and one filed through the
   // route name the same repository the same way.
   return realpathSync(repo);
@@ -108,7 +105,8 @@ const failingBases = async (): Promise<never> => {
   throw new Error("could not freeze the remote default branch: git fetch origin failed");
 };
 
-test("a backlog kind that fails while provisioning returns to the Backlog carrying the record", async () => {
+test("a backlog kind that fails while provisioning returns to the Backlog carrying the record", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
   const registry = new Registry();
   registry.upsertTask(mkTask({ id: "ship-1", kind: "ship", status: "dispatching", repoRoot: mkRepo("ship-repo") }));
   await new Dispatcher(registry, undefined, { resolveBases: failingBases }).dispatch("ship-1");
@@ -119,7 +117,96 @@ test("a backlog kind that fails while provisioning returns to the Backlog carryi
   assert.equal(task.launchFailure?.phase, "prepare");
   assert.equal(task.launchFailure?.dismissedAt, null);
   assert.equal(lf.launchFailureOutcome(task), "returned");
+  const entries = log.mock.calls.map(({ arguments: args }) => String(args[0]))
+    .filter((line) => line.startsWith("[dispatch] {"))
+    .map((line) => JSON.parse(line.slice("[dispatch] ".length)));
+  assert.equal(entries.length, 1, "even an early prepare refusal must reach the daemon log");
+  assert.equal(entries[0].event, "dispatch_failed");
+  assert.equal(entries[0].taskId, task.id);
+  assert.equal(entries[0].phase, "prepare");
+  assert.equal(entries[0].repoRoot, task.repoRoot);
+  assert.equal(entries[0].error, task.error);
+  assert.equal(Date.parse(entries[0].timestamp), task.launchFailure!.at);
 });
+
+for (const scenario of [
+  { name: "origin probe timeout", step: "remote", secondary: false, script: "setInterval(() => {}, 1000)", timeoutMs: 80, exitCode: null, signal: "SIGTERM", timedOut: true },
+  { name: "fetch timeout", step: "fetch", secondary: false, script: "setInterval(() => {}, 1000)", timeoutMs: 80, exitCode: null, signal: "SIGTERM", timedOut: true },
+  { name: "attached repository fetch refusal", step: "fetch", secondary: true, script: 'process.stderr.write("remote refused\\nsecond line\\n"); process.exit(128)', timeoutMs: 15_000, exitCode: 128, signal: null, timedOut: false },
+  { name: "remote HEAD probe killed externally", step: "ls-remote", secondary: false, script: 'process.kill(process.pid, "SIGTERM")', timeoutMs: 5000, exitCode: null, signal: "SIGTERM", timedOut: false },
+]) {
+  test(`prepare logs process facts for ${scenario.name} before returning to Backlog`, async (t) => {
+    const log = t.mock.method(console, "error", () => {});
+    const repo = mkRepo(`diagnostic-${scenario.step}-${scenario.secondary}-${scenario.timedOut}`);
+    const attached = mkRepo(`attached-${scenario.step}-${scenario.secondary}-${scenario.timedOut}`);
+    const failedRepo = scenario.secondary ? attached : repo;
+    const registry = new Registry();
+    const id = `diagnostic-${scenario.name}`;
+    registry.upsertTask(mkTask({
+      id, kind: "ship", status: "dispatching", repoRoot: repo,
+      extraRepos: [{
+        repoRoot: attached, worktreePath: null, branch: null, provider: null,
+        worktreeLeaseId: null, baseSha: null, prUrl: null, prState: null, mergedAt: null,
+      }],
+    }));
+    let failedCommands = 0;
+    const execute: typeof run = async (bin, args, opts) => {
+      if (args[1] !== failedRepo) return run(bin, args, opts);
+      if (args.includes(scenario.step)) {
+        failedCommands++;
+        assert.equal(opts?.timeoutMs, scenario.step === "remote" ? 15_000 : 30_000,
+          "the production local-probe and network budgets stay bounded");
+        // Exercise the real executor's timeout, signal and exit handling with a local child.
+        // The timeout fixtures finish quickly. A refusal fixture allows for cold Node startup
+        // under suite load so the executor can observe its actual exit status.
+        return run(process.execPath, ["-e", scenario.script], { timeoutMs: scenario.timeoutMs });
+      }
+      if (args.includes("remote")) return stubRun({ code: 0, stdout: "origin\n", stderr: "" });
+      if (args.includes("for-each-ref")) return stubRun({ code: 0, stdout: "refs/heads/main\n", stderr: "" });
+      if (args.includes("fetch")) return stubRun({ code: 0, stdout: "", stderr: "" });
+      assert.fail(`unexpected command ${args.join(" ")}`);
+    };
+    await new Dispatcher(registry, undefined, {
+      resolveBases: (roots, pinned) => resolveTaskBases(roots, pinned, (root) => resolveDispatchBase(root, execute)),
+    }).dispatch(id);
+
+    const task = registry.getTask(id)!;
+    assert.equal(task.status, "backlog");
+    assert.match(task.error!, scenario.step === "remote"
+      ? /could not determine whether .* has an origin remote: git remote was stopped/
+      : /could not freeze .*remote default branch/);
+    assert.equal(task.worktreePath, null);
+    assert.equal(task.sessionId, null);
+    assert.equal(task.extraRepos[0]!.worktreePath, null);
+    assert.equal(failedCommands, 1, "timeouts, signals and ordinary refusals are not retried");
+    for (const root of [repo, attached]) {
+      assert.equal(execFileSync("git", ["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8" })
+        .split("\n").filter((line) => line.startsWith("worktree ")).length, 1);
+    }
+    const lines = log.mock.calls.map(({ arguments: args }) => String(args[0]))
+      .filter((line) => line.startsWith("[dispatch] {"));
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0]!.includes("\n"), false, "stderr newlines cannot split the structured log record");
+    const entry = JSON.parse(lines[0]!.slice("[dispatch] ".length));
+    assert.equal(entry.event, "dispatch_failed");
+    assert.equal(entry.taskId, id);
+    assert.equal(entry.phase, "prepare");
+    assert.equal(entry.repoRoot, failedRepo, "an attached failure must name the attached repository");
+    assert.equal(entry.error, task.error);
+    assert.equal(Date.parse(entry.timestamp), task.launchFailure!.at);
+    assert.deepEqual(entry.git.command, ["git", "-C", failedRepo, ...(
+      scenario.step === "remote" ? ["remote"]
+        : scenario.step === "fetch" ? ["fetch", "origin"] : ["ls-remote", "--symref", "origin", "HEAD"]
+    )]);
+    assert.ok(entry.git.elapsedMs >= (scenario.timedOut ? scenario.timeoutMs - 1 : 0));
+    assert.equal(entry.git.timeoutMs, scenario.timeoutMs);
+    assert.equal(entry.git.exitCode, scenario.exitCode);
+    assert.equal(entry.git.signal, scenario.signal);
+    assert.equal(entry.git.timedOut, scenario.timedOut);
+    assert.equal(entry.git.outcomeUnknown, scenario.signal !== null);
+    assert.equal(entry.git.overflowed, false);
+  });
+}
 
 test("a chat, which has no backlog, fails as not-started, and its next attempt starts with no record", async () => {
   const registry = new Registry();
@@ -193,9 +280,11 @@ function setup() {
   const registry = new Registry();
   const tasks = new TaskManager(registry);
   const dispatched: string[] = [];
-  (tasks as unknown as { dispatcher: { dispatch(id: string): Promise<void> } }).dispatcher = {
-    dispatch: async (id: string) => {
+  const operatorRequests = new Set<string>();
+  (tasks as unknown as { dispatcher: Pick<InstanceType<typeof Dispatcher>, "dispatch"> }).dispatcher = {
+    dispatch: async (id, options) => {
       dispatched.push(id);
+      if (options?.operatorRequest) operatorRequests.add(id);
     },
   };
   const app = buildApp({
@@ -204,15 +293,15 @@ function setup() {
     tasks,
     queues: {} as unknown as QueueManager,
   });
-  const post = async (path: string, body: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
+  const post = async (path: string, body: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: Record<string, unknown> }> => {
     const res = await app.request(path, {
       method: "POST",
-      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", ...headers },
       body: JSON.stringify(body),
     });
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
-  return { registry, tasks, dispatched, post };
+  return { registry, tasks, dispatched, operatorRequests, post };
 }
 
 function wrangler(id: string, at: number): Task {
@@ -272,6 +361,32 @@ test("Report bug starts one Claude chat with a daemon-built brief, and a second 
   assert.equal((await post("/api/launch-failures/report", { taskId: "nope", repoRoot: repo })).status, 404);
 });
 
+test("creation, saved dispatch and both retry paths attribute operator requests by caller", async () => {
+  const repoRoot = mkRepo("caller-attribution");
+  const { ensureToken } = await import("../src/server/auth.ts");
+  for (const operator of [true, false]) {
+    const { post, registry, dispatched, operatorRequests } = setup();
+    const headers: Record<string, string> = operator ? {} : { "x-harness-token": ensureToken() };
+    const created = await post("/api/tasks", { repoRoot, title: "Inspect the build", intent: "Inspect the build", kind: "chat" }, headers);
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const expected = [String(created.body.id)];
+    for (const kind of ["chat", "ship"] as const) {
+      const task = mkTask({ id: kind + "-" + operator, kind, repoRoot, status: "failed", title: kind, launchFailure: failure() });
+      registry.upsertTask(task);
+      const retry = await post("/api/launch-failures/retry", { taskId: task.id }, headers);
+      assert.equal(retry.status, 200, JSON.stringify(retry.body));
+      expected.push((retry.body.task as Task).id);
+    }
+    const saved = mkTask({ id: "saved-" + operator, kind: "ship", repoRoot, status: "backlog" });
+    registry.upsertTask(saved);
+    const launch = await post(`/api/tasks/${saved.id}/dispatch`, { overridePauseHold: false }, headers);
+    assert.equal(launch.status, 200, JSON.stringify(launch.body));
+    expected.push(saved.id);
+    assert.deepEqual(dispatched, expected);
+    assert.deepEqual([...operatorRequests], operator ? expected : []);
+  }
+});
+
 test("Retry dispatches a backlog kind as the same task, files a chat again, and refuses a resident", async () => {
   const { registry, dispatched, post } = setup();
   const repo = mkRepo("retry-repo");
@@ -282,6 +397,10 @@ test("Retry dispatches a backlog kind as the same task, files a chat again, and 
   const ship = await post("/api/launch-failures/retry", { taskId: "ship-f" });
   assert.equal(ship.status, 200, JSON.stringify(ship.body));
   assert.equal((ship.body.task as Task).id, "ship-f");
+  // Both fixtures predate the work unit column. The retried ship is the same row, given its
+  // id by the dispatch; the chat is given one when its replacement inherits from it.
+  assert.ok(registry.getTask("ship-f")!.workUnitId);
+  assert.equal(registry.getTask("ship-f")!.workUnitId, db.getTask("ship-f")!.workUnitId);
 
   const chat = await post("/api/launch-failures/retry", { taskId: "chat-f" });
   assert.equal(chat.status, 200, JSON.stringify(chat.body));
@@ -290,11 +409,82 @@ test("Retry dispatches a backlog kind as the same task, files a chat again, and 
   assert.equal(clone.kind, "chat");
   assert.equal(clone.intent, "Talk it over");
   assert.equal(lf.launchWorkKey(clone), lf.launchWorkKey(registry.getTask("chat-f")!), "the same work, so its start answers the failure");
+  assert.ok(clone.workUnitId, "the replacement has a work unit");
+  assert.equal(clone.workUnitId, registry.getTask("chat-f")!.workUnitId, "the same work, so the same work unit");
+  assert.equal(db.getTask("chat-f")!.workUnitId, clone.workUnitId, "the source's id was saved, not only shown");
 
   assert.deepEqual(dispatched, ["ship-f", clone.id]);
   const resident = await post("/api/launch-failures/retry", { taskId: "w1" });
   assert.equal(resident.status, 409);
   assert.match(String(resident.body.error), /from its profile/);
+});
+
+test("a mission-filed chat that fails before provisioning returns to the Backlog and relaunches as the same task", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { registry, dispatched, post } = setup();
+  const scheduled = { scheduleId: "mission-1", scheduleOccurrenceId: "occurrence-1", scheduledFor: 1_700_000_000_000 };
+  registry.upsertTask(mkTask({
+    id: "mission-chat",
+    kind: "chat",
+    status: "dispatching",
+    repoRoot: mkRepo("mission-chat-repo"),
+    title: "Talk through today",
+    intent: "What is on your mind this morning?",
+    ...scheduled,
+  }));
+
+  // The real dispatcher, failing before anything is provisioned.
+  await new Dispatcher(registry, undefined, { resolveBases: failingBases }).dispatch("mission-chat");
+  const failed = registry.getTask("mission-chat")!;
+  assert.equal(failed.status, "backlog", "a mission-filed chat returns to its card, unlike a hand-dispatched one");
+  assert.match(failed.error ?? "", /git fetch origin failed/);
+  assert.equal(failed.dispatchedAt, null);
+  assert.equal(lf.launchFailureOutcome(failed), "returned");
+
+  // A returned failure is retried from its Backlog card, which dispatches the saved task.
+  const relaunched = await post("/api/tasks/mission-chat/dispatch", {});
+  assert.equal(relaunched.status, 200, JSON.stringify(relaunched.body));
+  assert.deepEqual(dispatched, ["mission-chat"], "the same task id, never a replacement chat");
+  const missionTasks = () => registry.listTasks().filter((task) => task.scheduleId === "mission-1").map((task) => task.id).sort();
+  assert.deepEqual(missionTasks(), ["mission-chat"]);
+  assert.equal(registry.getTask("mission-chat")!.scheduleId, "mission-1", "the mission provenance survives");
+
+  // A later launch failure that left it `failed` with no session takes Retry, which treats a
+  // mission-filed chat as the backlog task it is: the same id again, not a new chat.
+  registry.upsertTask(mkTask({
+    id: "mission-chat-launch",
+    kind: "chat",
+    status: "failed",
+    repoRoot: mkRepo("mission-chat-launch-repo"),
+    title: "Talk through today",
+    intent: "What is on your mind this morning?",
+    error: "boom",
+    launchFailure: failure({ phase: "launch" }),
+    ...scheduled,
+  }));
+  assert.equal(lf.launchFailureOutcome(registry.getTask("mission-chat-launch")!), "not-started");
+  const retried = await post("/api/launch-failures/retry", { taskId: "mission-chat-launch" });
+  assert.equal(retried.status, 200, JSON.stringify(retried.body));
+  assert.equal((retried.body.task as Task).id, "mission-chat-launch", "retried as the same task, never filed again");
+  assert.deepEqual(dispatched, ["mission-chat", "mission-chat-launch"]);
+  assert.deepEqual(missionTasks(), ["mission-chat", "mission-chat-launch"], "no replacement chat");
+});
+
+test("Retry files a chat again with its own Grill me first pin, not the kind's current default", async () => {
+  const { registry, post } = setup();
+  const repo = mkRepo("retry-grill-repo");
+  applySkillsConfig({ grillFirstKinds: ["chat"] });
+  try {
+    registry.upsertTask(mkTask({
+      id: "chat-off", kind: "chat", status: "failed", repoRoot: repo, title: "Talk", intent: "Talk it over",
+      grillFirst: false, error: "boom", launchFailure: failure(),
+    }));
+    const retried = await post("/api/launch-failures/retry", { taskId: "chat-off" });
+    assert.equal(retried.status, 200, JSON.stringify(retried.body));
+    assert.equal((retried.body.task as Task).grillFirst, false);
+  } finally {
+    applySkillsConfig({ grillFirstKinds: [] });
+  }
 });
 
 test("when the same work starts, its earlier launch failures are answered, and unrelated ones are not", () => {

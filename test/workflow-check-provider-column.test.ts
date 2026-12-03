@@ -23,13 +23,13 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { tempDir } from "./temp-root.mjs";
 
 // A fresh state dir BEFORE anything that resolves it is imported, and `realpathSync` because
 // $TMPDIR is a symlink into /private on macOS and the lease manager canonicalizes every path
 // it stores (see workflow-check-lease.test.ts).
-const home = realpathSync(mkdtempSync(join(tmpdir(), "mission-check-provider-")));
+const home = realpathSync(tempDir("mission-check-provider-"));
 process.env.HARNESS_HOME = home;
 
 /**
@@ -156,6 +156,36 @@ test("an existing lease table gains the provider column and backfills it truthfu
   assert.equal(row?.cleanupState, "held", "the migration must not disturb the lifecycle");
   assert.equal(row?.leasePath, LEGACY_TREE);
   assert.equal(row?.holderToken, checkHolderToken("legacy-att"));
+});
+
+test("an existing lease table gains a nullable tree identity, null on every earlier row", () => {
+  const columns = db.prepare("PRAGMA table_info(workflow_check_leases)").all() as unknown as Array<{
+    name: string;
+    notnull: number;
+    dflt_value: unknown;
+  }>;
+  const identity = columns.find((c) => c.name === "tree_identity");
+  assert.ok(identity, "the pre-migration table did not gain the column");
+  // NULL is the truth about an earlier row: no build before this one recorded an identity, and
+  // the Git repair treats such a row the way it always did rather than guessing one.
+  assert.equal(identity.notnull, 0);
+  assert.equal(identity.dflt_value, null);
+  assert.equal(store.get("legacy-att")?.treeIdentity, null);
+  // The registration name recorded beside it, and the request for a person, are just as new.
+  for (const name of ["tree_registration", "tree_registration_identity", "attention"]) {
+    const column = columns.find((c) => c.name === name);
+    assert.ok(column, `the pre-migration table did not gain ${name}`);
+    assert.equal(column.notnull, 0);
+  }
+  assert.equal(store.get("legacy-att")?.treeRegistration, null);
+  assert.equal(store.get("legacy-att")?.treeRegistrationIdentity, null);
+  // The guard is NOT NULL DEFAULT 0, which is the truth about every earlier row.
+  const guarded = columns.find((c) => c.name === "guarded");
+  assert.ok(guarded, "the pre-migration table did not gain guarded");
+  assert.equal(guarded.notnull, 1);
+  assert.equal(guarded.dflt_value, "0");
+  assert.equal(store.get("legacy-att")?.guarded, false);
+  assert.equal(store.get("legacy-att")?.attention, null);
 });
 
 test("the migration leaves the live-scoped partial index in place", () => {

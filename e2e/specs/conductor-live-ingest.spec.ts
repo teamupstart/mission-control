@@ -14,6 +14,10 @@ import {
 } from "../fixtures/conductor.ts";
 import { observeConductorRepo, selectConductorRepo } from "../fixtures/conductor-panel.ts";
 
+import { CONDUCTOR_INTEGRATION_ENABLED } from "../../src/shared/conductor-integration.ts";
+
+test.skip(!CONDUCTOR_INTEGRATION_ENABLED, "the ai-conductor integration is temporarily hidden");
+
 /**
  * Pushed pipeline events, end to end: a batch over HTTP, a daemon that folds it, and a panel
  * that says observation changed hands.
@@ -63,7 +67,6 @@ async function shoot(page: Page, name: string): Promise<void> {
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.screenshot({ path: `${EVIDENCE}${name}.png` });
   if (restore) await page.setViewportSize(restore);
-  // oxlint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/conductor-live-ingest/${name}.png`);
 }
 

@@ -23,6 +23,7 @@
 import type { LlmSpendModelUsage, LlmSpendPrice, LlmSpendRole } from "./llm-spend.ts";
 import type { ModelSource } from "./model-choice.ts";
 import type { ThinkingLevel } from "./types.ts";
+import { launchEffortLevels } from "./harness-capabilities.ts";
 import { RASTER_IMAGE_MIME_TYPES, type RasterImageMimeType } from "./images.ts";
 
 /**
@@ -275,7 +276,32 @@ export function llmRunInputBytes(
   );
 }
 
+export interface ResolvedLlmEffort {
+  /** Null leaves the provider's own default in effect. */
+  level: ThinkingLevel | null;
+  /** A saved override that the selected provider and model do not offer. */
+  unsupported: ThinkingLevel | null;
+}
+
+export function resolveLlmEffort(
+  runner: LlmRunnerId,
+  model: string | null,
+  effort: ThinkingLevel | null | undefined,
+): ResolvedLlmEffort {
+  if (!effort) return { level: null, unsupported: null };
+  return launchEffortLevels(runner, model).includes(effort)
+    ? { level: effort, unsupported: null }
+    : { level: null, unsupported: effort };
+}
+
 export interface LlmRunOptions {
+  /** Only a frozen Persona review may continue its first turn for a citation correction.
+   * Capture the provider's session metadata on a fresh call, or resume that specific ID. */
+  reviewConversation?:
+    | { capture: (id: string, openingUsage?: LlmSpendModelUsage[]) => void; resume?: never }
+    | { resume: string; openingUsage?: LlmSpendModelUsage[]; capture?: never };
+  /** Cancel this call, including any running provider process. */
+  signal?: AbortSignal;
   /**
    * The model id. Omit to inherit whatever the provider defaults to, which is both the
    * priciest and the least predictable choice - every cheap caller should name one.
@@ -288,6 +314,18 @@ export interface LlmRunOptions {
    * rather than checking it again.
    */
   effort?: ThinkingLevel;
+  /**
+   * `off` asks the provider to answer without a reasoning pass: Claude's thinking disabled,
+   * Codex's reasoning effort `none`. Omit for the provider's default. For a short classification
+   * whose budget is a few seconds, the thinking is most of the delay (voice routing, Phase 4).
+   */
+  thinking?: "off";
+  /**
+   * A system prompt that REPLACES the provider's own default one, for a call that needs no agent
+   * framing. A runner whose provider has no system prompt slot puts it ahead of the prompt.
+   * Omit for the provider's default, which is every other caller's behaviour.
+   */
+  systemPrompt?: string;
   /** Wall-clock budget for the whole call. Omit to take the runner's own default. */
   timeoutMs?: number;
   /**
@@ -384,14 +422,14 @@ export interface LlmStructuredOutputSpec {
  *
  * ## The contract, which is not just the signature
  *
- * **Every `run` starts from an empty context.** This is the load-bearing property, and it
+ * **Every initial call starts from an empty context.** This is the load-bearing property, and it
  * is a correctness one rather than a nicety. The Foreman reviews MANY sessions: an
  * implementation that carried context between calls would grow that context monotonically
  * across every session it ever looked at, and would let session A's transcript decide the
  * verdict on session B.
  *
- * For `claude -p` the guarantee comes from three flags that are ABSENT - no `--resume`, no
- * `--continue`, no `--session-id` - so it reads like an omission and is not one. The
+ * A frozen Persona correction can explicitly resume its own first turn by ID.
+ * Other callers start fresh, regardless of which provider handled the last run. The
  * tempting way to lose it is a warm held-open process to skip the spawn: verified, a
  * held-open `--input-format stream-json` process does exactly the wrong thing (turn 2
  * answers questions about turn 1), and measured, the saving is only ~1.8-2.4s of a 4-6s
@@ -411,7 +449,8 @@ export interface LlmRunner {
   label: string;
 
   /**
-   * One prompt in, the model's text out. FRESH CONTEXT EVERY CALL - see above.
+   * One prompt in, the model's text out. Starts fresh unless a frozen Persona
+   * correction explicitly supplies its own first turn's provider conversation.
    *
    * The return value is the model's text with any provider envelope already removed
    * (`claude -p --output-format json` wraps it in `{ result: "…" }`). The envelope belongs
@@ -422,6 +461,13 @@ export interface LlmRunner {
    * honour. Never resolves with a partial answer.
    */
   run(prompt: string, opts?: LlmRunOptions): Promise<string>;
+
+  /**
+   * Bind a correction call's accounting to the transport's launch boundary. A runner
+   * with local resume prerequisites calls start after validating them and immediately
+   * before sending the turn. If start throws, the transport must not launch.
+   */
+  withReviewResumeStart?(start: () => void): LlmRunner["run"];
 
   /**
    * Optional: continue ONE conversation, keyed by `threadKey`.

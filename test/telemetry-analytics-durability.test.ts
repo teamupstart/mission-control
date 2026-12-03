@@ -1,9 +1,8 @@
 import { test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-const home = mkdtempSync(join(tmpdir(), "mission-analytics-"));
+import { rmSync } from "node:fs";
+import { tempDir } from "./temp-root.mjs";
+const home = tempDir("mission-analytics-");
 process.env.MISSION_HOME = home;
 const { openDb, closeDb } = await import("../src/server/db.ts");
 const { setTelemetryConfig } = await import("../src/server/telemetry/config.ts");
@@ -19,7 +18,10 @@ type Payload = import("../src/server/telemetry/projection.ts").MetricsBatchPaylo
 const NOW = 1_800_000_000_000;
 registerBuiltinTelemetry();
 beforeEach(() => {
-  for (const { name } of openDb().prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'telemetry_%'").all() as Array<{ name: string }>) openDb().exec(`DELETE FROM ${name}`);
+  // Clear the source rows. Their triggers reset the derived totals in the same transaction as each deletion.
+  const tables = openDb().prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'telemetry_%'
+    AND name NOT IN ('telemetry_byte_total','telemetry_delivery_totals')`).all() as Array<{ name: string }>;
+  for (const { name } of tables) openDb().exec(`DELETE FROM ${name}`);
   openDb().exec("DELETE FROM app_config");
   resetUsedBytesCache();
 });

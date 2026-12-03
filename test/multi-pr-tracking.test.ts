@@ -1,14 +1,14 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { mkTask as baseTask } from "./helpers/session-fixture.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { PrMatch } from "../src/server/registry.ts";
 import type { Task, TaskRepoEntry } from "../src/shared/types.ts";
 import { pullRequestUrlIn, pullRequestUrlsIn } from "../src/shared/pr-command.mjs";
+import { tempDir } from "./temp-root.mjs";
 
 // Discovering, adopting and showing one pull request per changed repository.
 //
@@ -22,7 +22,7 @@ import { pullRequestUrlIn, pullRequestUrlsIn } from "../src/shared/pr-command.mj
 // The two behaviours the per-repo review phase depends on are the ones pinned hardest here:
 // multi-url sniffing, and the poller fanning out over every attached worktree.
 
-const home = mkdtempSync(join(tmpdir(), "mission-multi-pr-tracking-"));
+const home = tempDir("mission-multi-pr-tracking-");
 process.env.HARNESS_HOME = home;
 const { Registry, SDK_SESSION_ID_PREFIX } = await import("../src/server/registry.ts");
 const { pollAndReconcilePrs } = await import("../src/server/pr.ts");
@@ -664,6 +664,7 @@ test("the Inspector's findings reach the repository they were left on", () => {
 test("the Inspector summary carries a compact CI projection and never the check list", () => {
   // What Foreman's "Which failures count" reads. Derived from the stored snapshot beside
   // `codeRabbit`, with whether the Inspector is on read when it is resolved.
+  setInspectorConfig({ enabled: false });
   const f = fixture("live-inspector-ci");
   f.registry.reconcileRepoPrs(new Map([repoMatch(f, "/other")]), new Set());
   adoptPr(PR_B, { sessionId: f.id, cwd: "/wt/live-inspector-ci-1", repoRoot: "/other" }, "hook", 1);
@@ -704,7 +705,7 @@ test("the Inspector summary carries a compact CI projection and never the check 
     f.registry.refreshInspections();
     assert.equal(ci()?.inspectorEnabled, true);
   } finally {
-    setInspectorConfig({ enabled: false });
+    setInspectorConfig({ enabled: true });
   }
   assert.doesNotMatch(JSON.stringify(f.registry.getSession(f.id)), /"lint"|checkRuns/);
 
@@ -744,7 +745,7 @@ test("the session card's Inspector summary is the shared projection, CodeRabbit 
   assert.deepEqual(summary, {
     prKey: key,
     url: PR_A,
-    mode: "dry-run",
+    mode: "live",
     open: 1,
     postedOpen: 0,
     round: 0,
@@ -753,11 +754,12 @@ test("the session card's Inspector summary is the shared projection, CodeRabbit 
     reviewedHeadSha: null,
     observedHeadSha: "head-10",
     cleanReviewHeadSha: null,
-    ci: { headSha: null, required: null, inspectorEnabled: false },
+    localReviewHeadSha: null,
+    ci: { headSha: null, required: null, inspectorEnabled: true },
   });
   assert.equal(codeRabbit?.unresolved, 1);
   assert.deepEqual(
-    inspectorSummaryOf(getInspectorInspection(key)!, { mode: "dry-run", enabled: false }, codeRabbit),
+    inspectorSummaryOf(getInspectorInspection(key)!, { mode: "live", enabled: true }, codeRabbit),
     { ...summary, codeRabbit },
     "the worker's projection of the same row matches the card",
   );

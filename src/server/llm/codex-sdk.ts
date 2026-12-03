@@ -4,6 +4,8 @@ import { Codex } from "@openai/codex-sdk";
 import type { LlmRunOptions } from "@shared/llm.ts";
 import { agentSubprocessEnv, cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
 import { ProviderFailure } from "./provider-failure.ts";
+import { assertReviewResumeId } from "./review-conversation.ts";
+import { setAwakeTimeout } from "../host-suspend.ts";
 
 /**
  * One headless Codex call, driven through `@openai/codex-sdk` instead of hand-parsed argv.
@@ -56,6 +58,14 @@ const THREAD_POSTURE = {
 } as const;
 
 /**
+ * Codex has no slot for a system prompt that replaces its own, so a caller's goes ahead
+ * of the prompt, set apart, which is what the spike's routing probe measured (S7).
+ */
+export function withSystemPrompt(prompt: string, systemPrompt: string | undefined): string {
+  return systemPrompt === undefined ? prompt : `${systemPrompt}\n\n${prompt}`;
+}
+
+/**
  * Provider config the exec transport spells as `-c` flags. Passed at the client because that
  * is where the SDK flattens `--config` overrides; a thread option cannot express these.
  */
@@ -63,13 +73,13 @@ const CLIENT_CONFIG = {
   features: { shell_tool: false, unified_exec: false },
 } as const;
 
-interface SdkThread {
+interface SdkThread<P = string> {
   readonly id?: string | null;
-  run(prompt: string, turnOptions?: { signal?: AbortSignal; outputSchema?: unknown }): Promise<{
+  run(prompt: P, turnOptions?: { signal?: AbortSignal; outputSchema?: unknown }): Promise<{
     finalResponse?: string | null;
     usage?: Record<string, unknown> | null;
   }>;
-  runStreamed?(prompt: string, turnOptions?: { signal?: AbortSignal; outputSchema?: unknown }): Promise<{
+  runStreamed?(prompt: P, turnOptions?: { signal?: AbortSignal; outputSchema?: unknown }): Promise<{
     events: AsyncGenerator<
       | { type: "item.completed"; item: { type: string; text?: string } }
       | { type: "turn.completed"; usage: Record<string, unknown> }
@@ -80,10 +90,11 @@ interface SdkThread {
   }>;
 }
 
-async function runWithProviderEvents(
-  thread: SdkThread,
-  prompt: string,
+export async function runWithProviderEvents<P>(
+  thread: SdkThread<P>,
+  prompt: P,
   options: { signal?: AbortSignal; outputSchema?: unknown },
+  diagnostics: "fail" | "await_terminal" = "fail",
 ): Promise<{ finalResponse: string; usage: Record<string, unknown> | null }> {
   // The SDK's run() throws only Error(message) for turn.failed, erasing the fact that
   // the message came from a provider event. Read the same stream directly when available.
@@ -95,9 +106,15 @@ async function runWithProviderEvents(
   let finalResponse = "";
   let usage: Record<string, unknown> | null = null;
   let completed = false;
+  let lastDiagnostic: ProviderFailure | undefined;
   for await (const event of events) {
     if (event.type === "turn.failed" && "error" in event) throw new ProviderFailure(event.error.message);
-    if (event.type === "error" && "message" in event) throw new Error(event.message);
+    // A repository workload can retry its transport inside the same provider session.
+    // Its result is authoritative only at turn.completed or turn.failed.
+    if (event.type === "error" && "message" in event) {
+      if (diagnostics === "fail") throw new Error(event.message);
+      lastDiagnostic = new ProviderFailure(event.message);
+    }
     if (event.type === "item.completed" && "item" in event && event.item.type === "agent_message") {
       finalResponse = event.item.text ?? "";
     }
@@ -106,7 +123,7 @@ async function runWithProviderEvents(
       if ("usage" in event) usage = event.usage;
     }
   }
-  if (!completed) throw new Error("codex sdk stream ended before turn.completed");
+  if (!completed) throw lastDiagnostic ?? new Error("codex sdk stream ended before turn.completed");
   return { finalResponse, usage };
 }
 
@@ -123,6 +140,7 @@ export interface CodexSdkDeps {
     env: Record<string, string>;
   }) => {
     startThread(options?: unknown): SdkThread;
+    resumeThread?(id: string, options?: unknown): SdkThread;
   };
 }
 
@@ -157,6 +175,7 @@ export async function runCodexSdkOneShot(
   codexBin: string,
   opts: LlmRunOptions = {},
   deps: CodexSdkDeps = {},
+  beforeTurn?: () => void,
 ): Promise<CodexSdkResult> {
   // Images and tool grants are deliberately unsupported on this transport rather than
   // silently dropped. The exec transport refuses grants outright for the reason stated on
@@ -167,13 +186,16 @@ export async function runCodexSdkOneShot(
     throw new Error("the codex SDK transport does not support images");
   }
 
+  opts.signal?.throwIfAborted();
   const env = agentSubprocessEnv(process.env, { loopbackAccess: true });
   const controller = new AbortController();
   liveRuns.add(controller);
   try {
     const clientOptions = {
       codexPathOverride: codexBin,
-      config: CLIENT_CONFIG,
+      // A run with thinking off takes `model_reasoning_effort` from the client config: the
+      // thread option's type stops at `minimal` and has no `none`.
+      config: opts.thinking === "off" ? { ...CLIENT_CONFIG, model_reasoning_effort: "none" } : CLIENT_CONFIG,
       env,
     };
     const client = deps.createClient
@@ -184,17 +206,25 @@ export async function runCodexSdkOneShot(
     // never prompt for approval, no shell, and a working directory outside any checkout. A
     // transport that quietly ran with wider powers than its sibling would make the config
     // choice a security decision, which it must not be.
-    const thread = client.startThread({
+    const threadOptions = {
       ...THREAD_POSTURE,
       ...(opts.model ? { model: opts.model } : {}),
       ...(opts.effort ? { modelReasoningEffort: opts.effort } : {}),
-    });
+    };
+    const resume = opts.reviewConversation?.resume;
+    if (resume && !client.resumeThread) throw new Error("This Codex SDK cannot resume the frozen review conversation");
+    const thread = resume ? client.resumeThread!(resume, threadOptions) : client.startThread(threadOptions);
+    if (resume) {
+      const preparedId = thread.id;
+      if (preparedId != null) assertReviewResumeId(resume, preparedId);
+    }
 
     // `outputSchema` is the SDK's spelling of the exec transport's `--output-schema`. Passing
     // it keeps a structured job answering the same shape on either transport; omitting it made
     // the two paths disagree for exactly the callers that care most.
-    const run = runWithProviderEvents(thread, prompt, {
-      signal: controller.signal,
+    beforeTurn?.();
+    const run = runWithProviderEvents(thread, withSystemPrompt(prompt, opts.systemPrompt), {
+      signal: opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal,
       ...(opts.schema ? { outputSchema: opts.schema } : {}),
     });
     const result = opts.timeoutMs
@@ -232,7 +262,8 @@ function withTimeout<T>(
   controller: AbortController,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
+    // Awake time, not wall time (see `host-suspend.ts`).
+    const timer = setAwakeTimeout(() => {
       controller.abort();
       // Swallow the rejection the abort above is about to cause. The caller has already been
       // handed the timeout error and has degraded; this is only here so the process survives.
@@ -241,11 +272,11 @@ function withTimeout<T>(
     }, ms);
     promise.then(
       (value) => {
-        clearTimeout(timer);
+        timer.clear();
         resolve(value);
       },
       (err: unknown) => {
-        clearTimeout(timer);
+        timer.clear();
         reject(err instanceof Error ? err : new Error(String(err)));
       },
     );

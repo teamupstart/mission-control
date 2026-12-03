@@ -20,6 +20,16 @@ import { TASK_KINDS } from "./types.ts";
 import type { Session, Task, TaskKind, TaskPriority } from "./types.ts";
 
 /**
+ * How many SECONDARY repositories one request may attach.
+ *
+ * A sanity bound on a request body rather than a product limit on how many repositories a
+ * task may coordinate - nothing downstream reads it as a maximum. Named because several
+ * request surfaces - task dispatch, MCP task creation and resident launch - bound the same
+ * launch manifest and must not carry private copies.
+ */
+export const MAX_TASK_EXTRA_REPOS = 8;
+
+/**
  * How each kind PRESENTS itself. Where a surface offers the choice, its copy comes from
  * here - every one of them, now that `TaskSourcesPanel` and `ScheduleEditor` render from
  * this record too. They used to spell their own `<option>`s, each differently, and were
@@ -190,50 +200,89 @@ export interface TaskKindBehavior {
   launch: "harness" | "pipeline" | "resident";
   /** Whether Foreman's backlog loop may pick this kind unattended. */
   autopilot: boolean;
+  /**
+   * Whether a session Mission Control launches for this kind invites Foreman by
+   * construction - the implicit `"sdk"` grant of an embedded session and the `"dispatch"`
+   * row a confirmed terminal spawn writes. `false` launches the session uninvited, exactly
+   * like a merely discovered one: Foreman stays out until the operator invites it from the
+   * session's Foreman rail. A resident holds a standing role with its own instructions, so
+   * Foreman triage, wrap-up and follow-through there would compete with the profile.
+   */
+  foremanInvite: boolean;
+  /**
+   * Whether a task of this kind is a piece of work with a work unit id (`Task.workUnitId`).
+   * False only for a resident run: a standing agent, not a piece of work (decision D6 in
+   * `docs/plans/work-unit-id/plan.md`). Read through `taskKindHasWorkUnit`.
+   */
+  workUnit: boolean;
+  /**
+   * Whether a task created through MCP by a session running this kind joins that session's
+   * work unit when the caller does not say otherwise. True only for a plan, so its phase tasks
+   * share its id (decision D1). Read through `taskKindSessionJoinsWorkUnit`.
+   */
+  sessionTasksJoinWorkUnit: boolean;
   /** A short, operator-facing explanation of non-default launch constraints. */
   constraint: string | null;
 }
 
 /**
  * Behaviour stays registry-driven so every picker and autonomous path gains a new kind only
- * after answering the same three questions: where it is available, who launches it, and
- * whether Foreman may schedule it.
+ * after answering the same questions: where it is available, who launches it, whether
+ * Foreman may schedule it, and whether Foreman is invited into the sessions it launches.
  */
 export const TASK_KIND_BEHAVIOR = {
   document: {
     repoAvailability: "workspace",
     launch: "harness",
     autopilot: true,
+    foremanInvite: true,
+    workUnit: true,
+    sessionTasksJoinWorkUnit: false,
     constraint: null,
   },
   ship: {
     repoAvailability: "workspace",
     launch: "harness",
     autopilot: true,
+    foremanInvite: true,
+    workUnit: true,
+    sessionTasksJoinWorkUnit: false,
     constraint: null,
   },
   bugfix: {
     repoAvailability: "workspace",
     launch: "harness",
     autopilot: true,
+    foremanInvite: true,
+    workUnit: true,
+    sessionTasksJoinWorkUnit: false,
     constraint: null,
   },
   scout: {
     repoAvailability: "workspace",
     launch: "harness",
     autopilot: true,
+    foremanInvite: true,
+    workUnit: true,
+    sessionTasksJoinWorkUnit: false,
     constraint: null,
   },
   plan: {
     repoAvailability: "workspace",
     launch: "harness",
     autopilot: true,
+    foremanInvite: true,
+    workUnit: true,
+    sessionTasksJoinWorkUnit: true,
     constraint: null,
   },
   pipeline: {
     repoAvailability: "pipeline-enabled",
     launch: "pipeline",
     autopilot: false,
+    foremanInvite: true,
+    workUnit: true,
+    sessionTasksJoinWorkUnit: false,
     constraint:
       "Pipeline tasks use Conductor's configured Engineer host. Conductor owns its downstream agent, model, and effort; attached repos, after-work workflows, and backlog autopilot do not apply.",
   },
@@ -241,18 +290,24 @@ export const TASK_KIND_BEHAVIOR = {
     repoAvailability: "workspace",
     launch: "harness",
     autopilot: false,
+    foremanInvite: true,
+    workUnit: true,
+    sessionTasksJoinWorkUnit: false,
     constraint: null,
   },
   resident: {
     repoAvailability: "optional",
     launch: "resident",
     autopilot: false,
+    foremanInvite: false,
+    workUnit: false,
+    sessionTasksJoinWorkUnit: false,
     constraint:
       "Resident tasks launch only from a resident profile, in the Agent SDK, with the profile's harness, model and effort.",
   },
   // `as const satisfies` rather than a plain annotation: `satisfies` keeps the
   // exhaustiveness gate exactly as it was - a new kind still does not compile until it has
-  // answered all four questions - while `as const` keeps each answer's LITERAL type, which
+  // answered every question - while `as const` keeps each answer's LITERAL type, which
   // is what lets `HarnessLaunchedTaskKind` below be derived from this record instead of
   // being a second, hand-maintained list that can silently disagree with it.
 } as const satisfies Record<TaskKind, TaskKindBehavior>;
@@ -318,6 +373,19 @@ export function taskKindTerminalHandoffRefusal(kind: TaskKind): string | null {
   return taskKindForcedRuntime(kind) === "sdk"
     ? `A ${TASK_KIND_INFO[kind].label} runs only in the Agent SDK, so it cannot continue in a terminal.`
     : null;
+}
+
+/** Whether a task of this kind has a work unit id. Every kind but a resident run's. */
+export function taskKindHasWorkUnit(kind: TaskKind): boolean {
+  return TASK_KIND_BEHAVIOR[kind].workUnit;
+}
+
+/**
+ * Whether a task created through MCP by a session running this kind joins that session's
+ * work unit by default. A plan's phase tasks do; work any other session files is its own.
+ */
+export function taskKindSessionJoinsWorkUnit(kind: TaskKind): boolean {
+  return TASK_KIND_BEHAVIOR[kind].sessionTasksJoinWorkUnit;
 }
 
 /** Whether Foreman's unattended backlog loop may schedule this kind. */
@@ -403,6 +471,76 @@ export function taskKindBacklogRefusal(kind: TaskKind): string {
 }
 
 /**
+ * How a Recurring Mission may file this kind.
+ *
+ * - `backlog`: as ordinary backlog work. The kind's own backlog and autopilot answers apply
+ *   unchanged, so a scheduled Pipeline still waits for a manual start.
+ * - `scheduled-only`: a kind with no backlog of its own (`chat`) that a mission may still
+ *   file. Only a task the mission filed may sit in the backlog, and Foreman launches it like
+ *   any other run - otherwise every occurrence would wait for a click, which is not a
+ *   recurring mission. A chat dispatched by hand stays Dispatch-only.
+ * - `never`: no mission may file it.
+ */
+type KindScheduleFiling = "backlog" | "scheduled-only" | "never";
+
+const KIND_SCHEDULE_FILING: Record<TaskKind, KindScheduleFiling> = {
+  document: "backlog",
+  ship: "backlog",
+  bugfix: "backlog",
+  scout: "backlog",
+  plan: "backlog",
+  pipeline: "backlog",
+  chat: "scheduled-only",
+  resident: "never",
+};
+
+/** Whether a Recurring Mission's template may name this kind. */
+export function taskKindAllowsSchedule(kind: TaskKind): boolean {
+  return KIND_SCHEDULE_FILING[kind] !== "never";
+}
+
+/**
+ * Why a chat a Recurring Mission filed still cannot carry dependencies: the backlog row is only
+ * how its run reaches Foreman, and a conversation does not wait on other work.
+ */
+export const CHAT_DEPENDENCY_REFUSAL = "A chat cannot wait on other tasks. Remove its dependencies first.";
+
+/**
+ * Why a chat a Recurring Mission filed takes no after-work Workflow. A chat dispatched by hand
+ * may still opt into one in Dispatch; a mission's chat is the run the operator scheduled so
+ * that nothing reviews it afterwards.
+ */
+export const CHAT_WORKFLOW_REFUSAL = "A chat a recurring mission files runs no after-work Workflow.";
+
+/** Task kinds the Recurring Mission editor offers, in `TASK_KINDS` order. */
+export const SCHEDULE_TASK_KINDS = TASK_KINDS.filter(taskKindAllowsSchedule);
+
+/** The fields the task-level backlog answers read, so a draft answers as well as a `Task`. */
+export type BacklogCandidate = Pick<Task, "kind"> & { scheduleId?: string | null };
+
+/** A task of a `scheduled-only` kind that a Recurring Mission filed. */
+function scheduledOnlyTask(task: BacklogCandidate): boolean {
+  return KIND_SCHEDULE_FILING[task.kind] === "scheduled-only" && (task.scheduleId ?? null) !== null;
+}
+
+/**
+ * Whether this TASK may sit in the backlog and be launched from it.
+ *
+ * The kind's answer, plus a mission-filed task of a `scheduled-only` kind. Every gate that
+ * asks about an existing backlog row asks this rather than `taskKindAllowsBacklog`, so a
+ * scheduled chat can be edited, dispatched, retried and returned to its card on a failed
+ * launch exactly like the backlog work around it.
+ */
+export function taskAllowsBacklog(task: BacklogCandidate): boolean {
+  return taskKindAllowsBacklog(task.kind) || scheduledOnlyTask(task);
+}
+
+/** Whether Foreman's unattended backlog loop may launch this TASK. See `taskAllowsBacklog`. */
+export function taskAllowsBacklogAutopilot(task: BacklogCandidate): boolean {
+  return allowsBacklogAutopilot(task.kind) || scheduledOnlyTask(task);
+}
+
+/**
  * Which creation surface may file a task of this kind.
  *
  * - `any`: every creator, durable producers included.
@@ -461,7 +599,29 @@ export function taskRequeueRefusal(task: RequeueCandidate): string | null {
       return "task is already in the backlog";
     case "done":
       return "task is done; its result is recorded, not re-run";
+    case "hibernated":
+      return "task is hibernated; resume it to continue its conversation";
   }
+}
+
+/**
+ * The kinds that offer Grill me first: every kind this app launches a harness for. Pipeline
+ * and resident are not here because nothing here launches them.
+ */
+export const GRILL_FIRST_TASK_KINDS = HARNESS_LAUNCHED_TASK_KINDS;
+export type GrillFirstTaskKind = (typeof GRILL_FIRST_TASK_KINDS)[number];
+
+export function isGrillFirstTaskKind(kind: TaskKind | null | undefined): kind is GrillFirstTaskKind {
+  return (GRILL_FIRST_TASK_KINDS as readonly string[]).includes(kind ?? "");
+}
+
+/**
+ * Whether a task's session interviews the human with the Grill action before it starts its
+ * work: Grill me first, as the task was pinned with. The one reading the skill gate, both
+ * delivery seams, the launch's tool grant and the dashboard take.
+ */
+export function taskGrillsFirst(task: Pick<Task, "kind" | "grillFirst"> | null | undefined): boolean {
+  return isGrillFirstTaskKind(task?.kind) && task?.grillFirst === true;
 }
 
 /**
@@ -679,17 +839,22 @@ export function taskPillParts(session: Pick<Session, "name" | "task">): TaskPill
   };
 }
 
+/** Kinds with an implementation handoff. */
+export function isImplementationTaskKind(kind: TaskKind | null | undefined): boolean {
+  return kind === "ship" || kind === "bugfix";
+}
+
 /** Kinds that defer publication and share PR follow-through and ship recovery. */
 export function isShippingTaskKind(kind: TaskKind | null | undefined): boolean {
-  return kind === "ship" || kind === "bugfix" || kind === "document";
+  return isImplementationTaskKind(kind) || kind === "document";
 }
 
 /**
  * The after-work Workflow each kind arms when nobody chose one, keyed by the kinds this app
  * launches. `pipeline` has no entry: Conductor owns what runs after its work.
  *
- * These are the BUILT-IN answers. An operator overrides any of them under Settings ->
- * Tasks -> Dispatch defaults (`WorkflowPolicy.kindWorkflowDefaults`), and a kind left
+ * These are the BUILT-IN answers. An operator overrides any of them in each kind's After work
+ * row under Settings -> Tasks (`WorkflowPolicy.kindWorkflowDefaults`), and a kind left
  * unset there keeps following this record, so a later build can change a built-in and reach
  * everyone who never chose.
  */

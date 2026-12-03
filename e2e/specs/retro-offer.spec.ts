@@ -41,7 +41,7 @@ import { writeGhPullRequests, type FakePullRequest } from "../fixtures/fake-agen
 const EVIDENCE = artifactsDir("retro-offer");
 const TASK = "hold a session worth retrospecting";
 const CORRECTION = "no - reproduce it in docker first, it never fails on the Mac";
-/** The prompt `fake-claude.mjs` answers by raising a real `AskUserQuestion` and blocking. */
+/** The prompt `fake-claude.mjs` answers by asking a real question and blocking on it. */
 const ASK_TURN = "ask me which linter to use";
 const HELD_TURN = "hold the current turn open";
 
@@ -64,14 +64,12 @@ async function shoot(
   // row is a line of adjacent buttons.
   await page.mouse.move(0, 0);
   await target.screenshot({ path: `${EVIDENCE}${name}.png` });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/retro-offer/${name}.png`);
 }
 
 /** Say what just held, after it held - so the transcript cannot narrate a step that did not. */
 function observed(line: string): void {
   if (!process.env.MC_E2E_EVIDENCE) return;
-  // eslint-disable-next-line no-console
   console.log(`OBSERVED ${line}`);
 }
 
@@ -84,6 +82,11 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
 }
+
+test.beforeEach(async ({ daemon }) => {
+  // These specs seed review observations. Keep the Inspector worker off so it cannot race the fixture.
+  await api(daemon, "/api/inspector/config", { enabled: false, mode: "dry-run" }, "PUT");
+});
 
 interface SessionRow {
   id: string;
@@ -383,7 +386,7 @@ test("completing merged work retires its owned session and withdraws the retro o
   await expect
     .poll(async () => (await sessions(daemon)).find((row) => row.id === session.id)?.state)
     .toBe("working");
-  // Complete through the public task route, which owns durable closure and checkout return.
+  // Complete through the public task route, which owns durable closure.
   if ((await tasks(daemon)).find((task) => task.id === source!.id)?.status !== "done") {
     await api(
       daemon,
@@ -417,15 +420,15 @@ test("completing merged work retires its owned session and withdraws the retro o
   });
   // A completed managed task no longer leaves its source agent available for a post-merge
   // retro. The separate follow-up path for retained assigned sessions remains covered by
-  // retro-http.test.ts. Here the owned checkout must be returned and its controls removed.
+  // retro-http.test.ts. The checkout stays under retention after the session closes.
   await expect(retro).toBeHidden();
   await expect.poll(async () => (await sessions(daemon)).some((row) => row.id === session.id))
     .toBe(false);
   await expect.poll(async () => (await tasks(daemon)).find((task) => task.id === source!.id), {
     timeout: 60_000,
-  }).toMatchObject({ status: "done", worktreePath: null });
+  }).toMatchObject({ status: "done", worktreePath: source!.worktreePath });
   expect((await tasks(daemon)).filter((task) => task.title === `Retro: ${source!.title}`)).toEqual([]);
-  observed("completion withdrew the retro offer, retired the owned session, and returned its checkout");
+  observed("completion withdrew the retro offer, retired the owned session, and retained its checkout");
   await shoot(dashboard, dashboard, "06-completed-owned-session-retired");
 });
 
@@ -526,9 +529,10 @@ test("a session nobody corrected is never offered a retro, however clean its rev
 /**
  * The OTHER way a human steers a session, and the one no transcript can carry.
  *
- * A driver-run session keeps Claude's native `AskUserQuestion`, so answering it resolves the
- * callback the agent is blocked on and lands in the JSONL as a pure `tool_result` - which
- * every harness parser drops as machine noise. The observed failure was a finished session
+ * A dispatched task asks through `request_input`, which files the question, and the answer
+ * reaches the agent as Mission Control's own message rather than as anything the operator
+ * typed. The observed failure predates filing - the answer then landed in the JSONL as a pure
+ * `tool_result`, which every harness parser drops as machine noise - and was a finished session
  * ("Add keybinding for To review button") whose operator answered two dashboard questions,
  * whose pull request the Inspector reviewed clean, and whose card offered no retro at all.
  *
@@ -555,19 +559,20 @@ test.describe("steered by answering, not by typing a correction", () => {
     const detail = dashboard.locator(".console-detail");
     await expectNoRetroOffer(detail);
 
-    // Provoke the real `can_use_tool` request and answer the real form the dashboard draws
-    // for one, through the same route a person's click takes.
+    // Provoke the real `request_input` call and answer the real review form the dashboard
+    // draws for it, through the same route a person's click takes.
     const composer = detail.getByPlaceholder(/^Reply to this session/);
     await expect(composer).toBeEnabled();
     await composer.fill(ASK_TURN);
     await composer.press("Enter");
-    const form = detail.locator(".pane-dialog");
-    await expect(form).toBeVisible({ timeout: 30_000 });
-    // Deliberately not the first row of either question: a spec that picks the default passes
-    // just as well against a form that ignores the click.
-    await form.getByRole("radio", { name: /eslint/ }).click();
-    await form.getByRole("checkbox", { name: /tests/ }).click();
-    await form.getByRole("button", { name: "Submit answers" }).click();
+    // The question is filed: the agent ends its turn on it and the badge says it waits.
+    await detail.getByRole("button", { name: /waiting on your answer/ }).click({ timeout: 30_000 });
+    const form = dashboard.locator(".review-modal");
+    await expect(form).toContainText("Which linter?");
+    // Deliberately not the first option: a spec that picks the default passes just as well
+    // against a form that ignores the click.
+    await form.getByRole("radio", { name: /eslint/ }).check();
+    await form.getByRole("button", { name: "Submit" }).click();
     await expect(form).toBeHidden({ timeout: 30_000 });
     observed("the agent's own question was answered from the dashboard");
 

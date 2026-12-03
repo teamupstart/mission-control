@@ -6,7 +6,7 @@ import type {
 import {
   workflowRunIsOpen,
 } from "@shared/workflow.ts";
-import { blockedPhaseClause } from "@shared/workflow-lifecycle.ts";
+import { blockedPhaseClause, workflowResubmitRerunsWithheldChecks } from "@shared/workflow-lifecycle.ts";
 import { WAIT_FOR_CI_BLOCK_CODES } from "@shared/wait-for-ci.ts";
 // One-directional: this module reads `run-model`'s derivations at runtime, and `run-model` takes
 // only a TYPE from here, so there is no cycle to resolve at load.
@@ -406,6 +406,20 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
     // A Wait for CI block is retried the same way, but what is retried is the wait, and the
     // operator fixes CI first.
     const ciBlock = (WAIT_FOR_CI_BLOCK_CODES as readonly string[]).includes(detail.run.currentPhase);
+    // The daemon offers `retry` for a session action blocked only because its session was
+    // away, too. Nothing failed there, so it must not read as a provider call.
+    if (detail.run.currentPhase === "session_action_blocked") {
+      return {
+        id: "retry",
+        kind: "retry",
+        label: "Check the action again",
+        tooltip: "The session was away when this action was observed - look at its turn again"
+          + " without spending a repair round",
+        path: runPath(detail, "retry"),
+        body: {},
+        confirm: null,
+      };
+    }
     return {
       id: "retry",
       kind: "retry",
@@ -527,6 +541,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
     return null;
   }
   const nextRound = detail.summary.round + 1;
+  const needsFreshReview = detail.inspectorGate?.state.waitReason === "reviewed_tree_changed";
   return {
     // One action-store intent per repair round. A fresh capture that is refused as unchanged
     // must retain its request id for the exact replay, but once that replay runs the NEXT fresh
@@ -543,19 +558,22 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
      * picked up where it left off, which made the round it actually spends look like a bug
      * rather than the documented cost. The action id one line above always knew the number.
      */
-    label: preview ? "Preview fresh evidence" : `Start repair round ${nextRound}`,
+    label: needsFreshReview ? "Review pushed head" : preview ? "Preview fresh evidence" : `Start repair round ${nextRound}`,
     tooltip: "Re-read the session's current diff and run every reviewer again from the top",
     path: runPath(detail, "resubmit"),
     body: {},
     confirm: {
-      title: preview ? "Preview fresh evidence" : `Start repair round ${nextRound}`,
+      title: needsFreshReview ? "Review pushed head" : preview ? "Preview fresh evidence" : `Start repair round ${nextRound}`,
       body: "This re-reads the bound session, takes a fresh immutable evidence submission,"
         + " and runs every reviewer again from the top - including the ones that passed."
         + (availability.resuming
           ? " The run is stopped, so this is what restarts it, and it spends one repair round."
           : " It spends one repair round.")
-        + " If the repository has not moved since the last round, it will say so instead of"
-        + " spending one.",
+        + (needsFreshReview
+          ? " The pushed head needs fresh review even though the checkout has not changed since publication."
+          : workflowResubmitRerunsWithheldChecks(detail.run)
+            ? " The checks withheld for worktree cleanup run again even if the repository has not moved."
+            : " If the repository has not moved since the last round, it will say so instead of spending one."),
       confirmLabel: preview ? "Preview fresh evidence" : `Start round ${nextRound}`,
       confirmHint: "Captures the session again with this image evidence packet",
       captureEvidence: true,

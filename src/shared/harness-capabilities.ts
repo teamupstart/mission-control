@@ -135,11 +135,13 @@ export interface McpSelectionSpec {
  * - `lift-strict-mcp-config`: the launch leaves out `strictMcpConfig` and
  *   `disableClaudeAiConnectors`, so Claude Code loads its own configuration and connectors at
  *   every start, as a terminal session does, beside Mission's server and the snapshot of the
- *   profile's custom servers in `mcpServers`. That is the MCP launch every other Agent SDK
- *   session already makes, so there is no isolation to probe.
+ *   profile's custom servers in `mcpServers`. A profile may opt out of cloud connectors with
+ *   a launch-scoped environment setting while retaining these native sources.
+ * - `codex-native-home`: the app-server uses the normal Codex home and adds the
+ *   profile's custom servers through launch overrides.
  */
 export interface AllNativeMcpSourcesSpec {
-  mechanism: "lift-strict-mcp-config";
+  mechanism: "lift-strict-mcp-config" | "codex-native-home";
   /** What the harness then loads on its own, as the editor and its confirmation name it. */
   sources: string;
 }
@@ -206,6 +208,13 @@ export interface SkillsSpec {
    * `RETIRED_WRAPUP_PAYLOADS` (`@shared/queue.ts`) rather than dropped.
    */
   invoke: ((name: string) => string) | null;
+  /**
+   * How prose NAMES a skill for this harness, as opposed to `invoke`, the line that is typed to
+   * run it: the sigil and the name, with nothing after them. Turn one's "Skills for this task"
+   * section says which skill to use and when, and Codex's invocation clause ("run this skill
+   * now") would contradict a line that says not to run it yet. Null exactly when `invoke` is.
+   */
+  reference: ((name: string) => string) | null;
   /**
    * Env var naming the skills directory outright, overriding both paths below. A test (or
    * an operator) that wants a specific directory names it and gets it.
@@ -576,6 +585,14 @@ export type ModelDiscoverySpec =
  * vocabulary to learn.
  */
 interface HarnessCapabilitiesBase {
+  /**
+   * Whether this harness's Agent SDK driver is a process of its own that a pause can stop
+   * (`src/server/pause/freezer.ts` freezes the daemon's child). False for a driver that runs
+   * inside the daemon, which has nothing to stop: pausing it holds the session - nothing new is
+   * sent and its current turn finishes - but freezes nothing, and its network stays in use
+   * until that turn ends. Only the `sdk` runtime is asked; a terminal agent is always a process.
+   */
+  sdkDriverStoppable: boolean;
   /** Measured resident maintenance layers. Claude native threshold failed the 2.1.310 probe. */
   residentCompaction: { betweenIterations: boolean; nativeBackstop: boolean } | null;
   /** Matches this entry's key in `HARNESS_CAPABILITIES`. */
@@ -671,6 +688,7 @@ export const CLAUDE_SKILLS: SkillsSpec & { reloadCommand: string } = {
   // submits. Claude also verifies its own submits (`pastePlaceholder` is non-null here),
   // so this line does not have to survive a single unverified Enter the way Codex's does.
   invoke: (name) => `/${name}`,
+  reference: (name) => `/${name}`,
   dirEnvVar: "CLAUDE_SKILLS_DIR",
   homeDir: [".claude", "skills"],
   isolatedDirName: "claude-skills",
@@ -679,6 +697,7 @@ export const CLAUDE_SKILLS: SkillsSpec & { reloadCommand: string } = {
 export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
   claude: {
     id: "claude",
+    sdkDriverStoppable: true,
     // The list declares what the harness supports; dispatch takes the configured runtime.
     // `"sdk"` here and `HARNESSES.claude.sdk` are one fact in two files
     // (`harness-sdk.test.ts`).
@@ -829,6 +848,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
   },
   codex: {
     id: "codex",
+    sdkDriverStoppable: true,
     // `codex app-server` JSON-RPC, behind `HARNESSES.codex.sdk` - one fact in two files
     // (`harness-sdk.test.ts`). This list declares support, not a preference order.
     runtimes: ["terminal", "sdk"],
@@ -883,9 +903,14 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     skillSelection: null, // 0.160.0: native sources admit additions beyond a path-disable list.
     // 0.160.0: an overlay alone still loads a trusted project's servers and merges its fields,
     // so every start also verifies the layers and disables foreign servers before they load.
-    // No `allNativeSources`: Codex has no account connectors, and skipping the overlay would
-    // load a trusted project's servers unverified, which nothing has measured yet.
-    mcpSelection: { mechanism: "codex-home-overlay", secrets: "scoped-launcher", allNativeSources: null },
+    mcpSelection: {
+      mechanism: "codex-home-overlay",
+      secrets: "scoped-launcher",
+      allNativeSources: {
+        mechanism: "codex-native-home",
+        sources: "user, trusted workspace, system, managed and enabled plugin MCP servers",
+      },
+    },
     skills: {
       reloadCommand: null,
       reloadIdleSource: null,
@@ -894,6 +919,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       // purpose: it has to read correctly for whatever skill a caller names, and its job
       // is the space in front of it.
       invoke: (name) => `$${name} - run this skill now.`,
+      reference: (name) => `$${name}`,
       dirEnvVar: "CODEX_SKILLS_DIR",
       homeDir: [".agents", "skills"],
       isolatedDirName: "codex-skills",
@@ -920,7 +946,9 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       levels: CODEX_EFFORT_LEVELS,
       levelsFor: (modelId) => {
         const id = modelId?.toLowerCase() ?? "";
-        return id.startsWith("gpt-6-astra") ||
+        return id.startsWith("gpt-6.2-astra") ||
+          id.startsWith("gpt-6.2-sol") ||
+          id.startsWith("gpt-6-astra") ||
           id.startsWith("gpt-6-sol") ||
           id.startsWith("gpt-6-luna") ||
           id.startsWith("gpt-5.6-sol") ||
@@ -987,6 +1015,8 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
   },
   pi: {
     id: "pi",
+    // Pi's `AgentSessionRuntime` runs inside the daemon (`SdkSupervisor.driverProcessId` is null).
+    sdkDriverStoppable: false,
     // Both, since Pi's own SDK landed behind `HARNESSES.pi.sdk`. ONE fact in two files
     // (`harness-sdk.test.ts`), and the driver is the package's `AgentSessionRuntime` rather
     // than the `--mode rpc` transport an older phase proposed - see the note on that slot.
@@ -1035,6 +1065,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       // queue and raises no wrap-up), but the answer is measured rather than left out:
       // a null here would claim pi cannot run a skill by name, which is false.
       invoke: (name) => `/skill:${name}`,
+      reference: (name) => `/skill:${name}`,
       dirEnvVar: "PI_SKILLS_DIR",
       homeDir: [".pi", "agent", "skills"],
       isolatedDirName: "pi-skills",
@@ -1406,6 +1437,15 @@ export function skillLoadingAgents(): AgentType[] {
  */
 export function skillCommand(agent: AgentType, name: string): string | null {
   return HARNESS_CAPABILITIES[agent].skills?.invoke?.(name) ?? null;
+}
+
+/**
+ * How prose names one skill for this agent, such as `/retro` or `$retro`: the sigil and the
+ * name and nothing else, for a sentence that says when to use it. Null when the agent has no
+ * way to invoke a skill by name. Never typed: `skillCommand` is the line that runs one.
+ */
+export function skillReference(agent: AgentType, name: string): string | null {
+  return HARNESS_CAPABILITIES[agent].skills?.reference?.(name) ?? null;
 }
 
 /**

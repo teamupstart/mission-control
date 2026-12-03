@@ -1,3 +1,15 @@
+`feature-flags-stream.spec.ts` exercises Phase 1's real dashboard event consumer against the
+isolated production daemon. A private Vite build substitutes a preview fixture registry and
+adds diagnostic outputs of App's `featureFlags`, `connected` and `hasSnapshot` values plus a
+consumer of the real `useFeatureFlag` hook beneath App's provider. It does not replace the
+hook, routes or SSE transport. Two open windows assert both config and the resolved answer
+from a seeded snapshot, live master changes and a reconnect snapshot after missing a change,
+without navigation. The probe build replaces the shipped registry and adds no product controls.
+`MC_E2E_FEATURE_FLAGS_DROP=snapshot` or `live` omits that handler's state update only in the
+private build; `hook` forces the hook's answer to false. Each negative control must fail.
+`MC_E2E_EVIDENCE=1` captures the peer window after reconnection under
+`e2e/.artifacts/feature-flags-stream/`.
+
 # Browser end-to-end tests
 
 `specs/sdk-terminal-handoff.spec.ts` extends the terminal boundary with
@@ -78,6 +90,7 @@ Playwright uses at most four workers, and Mission Control permits one E2E invoca
 a host at a time. This is a shared limit across linked worktrees: a second full or focused run
 waits before Playwright starts any browser workers, prints the PID and checkout holding the lease,
 and begins when that run exits. The kernel releases the lease automatically if its process dies.
+If a probe connection fails, the owner logs the socket error and continues serving waiters.
 If an unrelated process owns the derived lease port, the run refuses promptly instead of waiting.
 
 The resolved worker count is a hard ceiling. A command that asks for more than four workers is
@@ -99,6 +112,9 @@ that snapshot. Vite clears its output during a rebuild; serving that mutable out
 page to receive an index whose JavaScript disappeared before it loaded, surfacing as a missing
 Dispatch button. The snapshot protects in-flight tests from later builds and is removed at
 teardown. This is build isolation, not a retry or a longer readiness timeout.
+
+Where a run's temp files and transform cache live, and how specs create fixture directories,
+is in [Test temp directories](../docs/test-temp-dirs.md).
 
 Useful flags:
 
@@ -2043,6 +2059,29 @@ env -u NO_COLOR FORCE_COLOR=0 MC_E2E_EVIDENCE=1 npx playwright test \
   --workers=1 --reporter=list
 ```
 
+### A task handed to a running agent
+
+A dispatched agent can never take a handover (`TaskManager.assign`): its session is an Agent SDK
+one, which `paneAcceptsPrompt` refuses, and it holds its task's worktree, which
+`taskResourceOwnerForSession` refuses. `fixtures/pane-agent.ts` stands up the kind that is
+accepted. `startPaneAgent` runs `fixtures/pane-agent.mjs` in a real tmux pane in the fixture
+repository, under a link named `claude`. Discovery cards it as an idle terminal session, and its
+first hook makes it instrumented. `paneSession` returns that session's id, `handOver` posts the
+assign the board's drop posts, and `sessionIdle` waits for the session to settle between
+handovers. A spec using it sets `test.use(PANE_AGENT_DAEMON)` (discovery on, outside sessions
+shown) and skips with `hasTmux()`. It addresses only its own pane's session, never the fleet.
+
+`startPaneAgent(daemon, { turns: true })` logs each submission's full text for `turns()` and
+reports each turn through `UserPromptSubmit` and `Stop`. In that mode a pending multi-line paste
+is drawn as Claude draws it, `[Pasted text #N +M lines]`. Seeing that placeholder leave the
+composer is how `injectPrompt` verifies a submit. Without it every handover's shaping record
+would read as unconfirmed.
+
+`specs/task-shaping.spec.ts` uses it to hand two tasks in turn to one agent. It asserts that the
+session header chip and "Context this session received" show exactly the section the agent
+received for the second task, and nothing from the first. With `MC_E2E_EVIDENCE=1` it writes
+`handover-chip.png` and `handover-viewer.png` under `e2e/.artifacts/task-shaping/`.
+
 ## Steering a workflow reviewer
 
 `specs/workflow-run-disable.spec.ts` drives the Runs monitor's per-run disable toggle, and
@@ -2145,6 +2184,21 @@ Kill on "the only card", is the failure mode this note exists to prevent. Both a
 which CI installs for exactly this reason, and which both specs skip themselves over when
 absent.
 
+**A spec that turns discovery on and starts its agent by hand must also set
+`outsideSessions: true`** in `test.use`. While **Show sessions started outside Mission Control**
+is off, discovery shows only the sessions its admission rule keeps (see [sessions started outside
+Mission Control](../docs/sessions.md#sessions-started-outside-mission-control)), and a fake binary started in a
+tmux pane, a scripted terminal-boundary session, or the fake Herdr server's own agent is an
+outside session. The option turns the setting on for that test's daemon before the test body
+runs. A spec whose sessions all come from a dispatch, a managed resume, Continue in terminal, or
+an observed pipeline worktree leaves it off, because proving those stay visible with the default
+is part of what it covers. A spec that pairs one of those with a hand-started control session
+sets it, because the control is an outside session: `session-driven-by-engine.spec.ts` starts a
+pipeline worker and an ordinary agent in the repository root beside it. Its pipeline worker is
+then visible either way, so the default-off admission of pipeline workers is covered by
+`test/discovery-admission.test.ts` rather than by that spec. `external-sessions-setting.spec.ts`
+covers the setting itself.
+
 `startDaemon()` then verifies two things before any test runs, because the whole isolation
 story is worthless if the daemon under test is not the one it thinks it is:
 
@@ -2159,9 +2213,8 @@ story is worthless if the daemon under test is not the one it thinks it is:
 
 ## Writing specs
 
-There are no `data-testid` attributes and none should be added - there are 229 `aria-label`s
-and 155 `role`s, so `getByRole`/`getByLabel`/`getByPlaceholder` already work and stay
-correct through refactors. Eight traps, all of which have cost time already:
+Select controls with `getByRole`, `getByLabel`, or `getByPlaceholder` using their existing
+roles, labels, and placeholders. Never add `data-testid`.
 
 1. **Never use `{ exact: true }` on a button name.** Keyboard hints render as `<kbd>` inside
    the label and are part of the accessible name: the dispatch button is `"+Dispatch"`.
@@ -2215,9 +2268,20 @@ depend on running before the spec that dispatches a second.
 
 ## What this layer still cannot see
 
-Playwright drives web contents. Native Electron shell behaviour - drag regions, traffic
-lights, window chrome, vibrancy - is invisible to CDP and to synthetic clicks, and stays a
-manual check.
+Playwright drives web contents. Native Electron shell behaviour such as drag regions,
+traffic lights and vibrancy needs a native fixture or a manual check.
+
+Run `desktop-voice-edge.spec.ts` with the Mac desktop unlocked. AppKit can find
+the view under the edge microphone while the screen is locked, but the fixture
+window needs focus to receive the native clicks. The spec checks mute and
+unmute, then hit-tests the blank title bar below the microphone. Where macOS
+permits desktop input, it also drags the title bar and checks that the window
+moves. To check movement manually on a Mac without that permission, run the
+focused spec and drag the green dot when it appears.
+
+```sh
+MC_E2E_MANUAL_WINDOW_DRAG=1 npm run test:e2e -- desktop-voice-edge.spec.ts
+```
 
 ## Pi installation and terminal dispatch
 
@@ -2247,3 +2311,29 @@ tool list, including the planning tools; no external provider or account is used
 Pi's isolated extensions directory to the installer's isolated directory, proves automatic
 symlink discovery, and tears down only that task's tmux session. Screenshots are written to
 `e2e/.artifacts/pi-extension-setup/` and remain uncommitted.
+
+`feature-flags.spec.ts` covers the shipped registry: the **Resident active hours**, **Task shaping** and **Session control requests** rows appear, and toggling Resident active hours in
+one window changes a second window without a reload. `headless-mode-flag.spec.ts` covers the
+`headless-mode` row, its second window and its daemon gates, and `task-shaping-flag.spec.ts` does
+the same for the Task shaping row and the daemon's `/api/shaping` gate. `feature-flags-populated.spec.ts`
+uses `fixtures/feature-flags-build.ts` to build the production dashboard and daemon with only
+`feature-flag-registry.ts` replaced by fixture data with preview and default-on flags.
+Use this build when a spec needs populated flag controls, search, palette or daemon writes.
+The spec owns and cleans up its private bundles. Both flag build helpers restore `NODE_ENV`
+after Vite builds, so reused workers still launch real development dashboards. `MC_E2E_EVIDENCE=1` retains panel screenshots
+under `e2e/.artifacts/feature-flags/`. No product module contains a fixture switch.
+
+### Resident active hours
+
+`specs/residents-active-hours.spec.ts` covers resident active hours. The editor draws the
+**Active hours** card under the loop card. A draft whose schedule cannot be saved, such as one
+with no day chosen, keeps the card on screen with the reason shown and **Save** disabled; once a
+day is chosen the reason goes away and the profile saves. Turning hours on fills the zone picker
+with the browser's zone. Days, times and zone chosen in the card are saved with the profile. In the dock,
+a launched resident outside its window reads as **asleep**, with the time its held wake goes out,
+or the wake's own time when it is already due inside the next window. Inside its window, a
+resident whose next wake falls after the window closes reads as **waiting** with the held wake's
+time.
+`MC_E2E_EVIDENCE=1` writes `01-active-hours-card.png`, `02-dock-asleep.png`,
+`03-dock-awake-held.png` and `04-dock-asleep-due-inside.png` under
+`e2e/.artifacts/residents-active-hours/`; attach them to the pull request, never commit them.

@@ -3,12 +3,37 @@
 // before ./config.ts resolves STATE_DIR - move it down and the daemon would open its db
 // under a path that is about to be renamed. See migrate-state.ts.
 import "./migrate-state.ts";
-import { storedSkin, syncWindowBackground } from "./ui-config.ts";
+// Next, before anything else can log: timestamps every stdout and stderr line, so daemon.log
+// can be read against a clock (issue #1843). The migration above writes nothing, and this
+// imports nothing that resolves state. See log-timestamps.ts.
+import "./daemon-log-timestamps.ts";
+// Then, for the migration's reason: it adds the system certificate store to the default TLS
+// roots before any later import can open a connection. See system-trust-startup.ts.
+import "./system-trust-startup.ts";
+import { reconcileTerminalEnvironmentHandoffs, stopTerminalEnvironmentHandoffs } from "./terminal/environment-handoff.ts";
+import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
+import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
+import { unseenReportsNote } from "@shared/reports.ts";
+import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { announceShaperFolder } from "./shaping/discovery.ts";
+import { wireShapingConfigEvents } from "./shaping/events.ts";
+import { startShaperSignIns } from "./shaping/sign-in/index.ts";
+import { wireShapingSignInEvents } from "./shaping/sign-in/events.ts";
+import { voiceStateStore, wireVoiceStateEvents } from "./voice/state.ts";
+import { getVoiceConfig } from "./voice/config.ts";
+import { InboxAnnouncer } from "./voice/announcements.ts";
+import { speakerStore } from "./voice/speakers.ts";
+import { announcementClaims } from "./voice/announcement-claims.ts";
+import { VoiceNameRegistry, wireVoiceNameEvents } from "./voice/names.ts";
+import { allocateCallSign } from "./voice/call-sign-allocation.ts";
+import { VOICE_FLAG } from "@shared/voice.ts";
+import { onUiSkinChanged, onVoiceIndicatorsChanged, storedSkin, syncWindowBackground } from "./ui-config.ts";
 import { renderDashboardDocument } from "./dashboard-document.ts";
 import { ResidentLoop } from "./residents/loop.ts";
 import { SessionTransferCoordinator } from "./session-transfers/coordinator.ts";
 import { maintainScoutSessionCredentials } from "./scouts/session-credentials.ts";
-import { serve } from "@hono/node-server";
+import { getRequestListener, serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type { Server } from "node:http";
 import { closeHttpServer, HTTP_CLOSE_GRACE_MS } from "./http-shutdown.ts";
@@ -16,12 +41,19 @@ import type { Context } from "hono";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
-import { HOST, PORT, residentLaunchWaitMs } from "./config.ts";
-import { closeDb, databaseMigratedOnOpen, openDb } from "./db.ts";
+import { HOST, LOOP_STALL_REPORTS_DIR, PORT, residentLaunchWaitMs, STATE_DIR } from "./config.ts";
+import { startLoopWatchdog, type LoopWatchdog } from "./loop-watchdog.ts";
+import { resolveLoopWatchdogConfig, resolveLoopWatchdogTuning } from "./loop-watchdog-policy.ts";
+import { closeDb, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, taskNameRetirement, openDb, setAppConfig } from "./db.ts";
+import { PauseManager } from "./pause/manager.ts";
+import { processFreezer } from "./pause/freezer.ts";
+import { StoredPauseStateSchema } from "@shared/protocol.ts";
+import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { confirmPreviousDaemonRuntimeClosures } from "./managed-episodes.ts";
 import { acquireStateOwnership } from "./state-ownership.ts";
 import { ensureToken } from "./auth.ts";
 import { Registry } from "./registry.ts";
-import { observeInjections } from "./injections.ts";
+import { observeInjections, onAutomatedDelivery, onPersonDelivery } from "./injections.ts";
 import { journalScoutPrompt } from "./scouts/prompt-journal.ts";
 import { killLiveLlmRuns, llmRunner } from "./llm/index.ts";
 import { retainedTurnOperation } from "./telemetry/experience.ts";
@@ -29,13 +61,15 @@ import {
   claudeTransportChoice,
   codexTransportChoice,
   getLlmConfig,
+  llmJobModel,
+  llmJobRunner,
   llmRunnerChoice,
 } from "./llm/config.ts";
 import { configureClaudeRunnerTransport } from "./llm/claude.ts";
 import { configureCodexRunnerTransport } from "./llm/codex.ts";
-import { resolveLlmJobModel, LLM_JOB_SPECS } from "@shared/llm-jobs.ts";
 import { WORKFLOW_PERSONA_MODEL_ENV } from "@shared/workflow.ts";
-import { envVar } from "@shared/harness-runtime.mjs";
+import { desktopVoiceEndpointPath, envVar } from "@shared/harness-runtime.mjs";
+import { DESKTOP_VOICE_DAEMON_STOPPING, removeDesktopVoiceEndpoint, serveDesktopVoice } from "./voice/desktop-endpoint.ts";
 import { reconcileDisposableAgentStateHomes } from "./agent-subprocess-env.ts";
 import { recheckManagedResumes } from "./harness/resume.ts";
 import { resolveEvaluatorExecution } from "./ensembles/reviews/execution.ts";
@@ -44,21 +78,18 @@ import { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } from "./tasks.ts";
 import { QueueManager } from "./queue.ts";
 import { foremanPullRequestPacketPreferences } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
-import {
-  defaultRetentionCleanupDeps,
-  defaultRetentionObserverDeps,
-  TaskWorktreeRetentionObserver,
-} from "./task-worktree-retention.ts";
+import { createDaemonRetentionObserver, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
 import { SdkSupervisor } from "./sdk/supervisor.ts";
 import { startDiscoveryAfterSdkRestore } from "./sdk/startup.ts";
 import { PendingTurnManager } from "./pending-turns.ts";
+import { AfterWorkSkills, wireAfterWorkSkills } from "./shaping/after-work.ts";
 import { runtimePromptInjector } from "./sdk/deliver.ts";
 import { startAgentsShadow } from "./discovery/agents-shadow.ts";
 import { CheckLeaseManager } from "./workflows/check-lease.ts";
 import { CheckRuntime } from "./workflows/check-runtime.ts";
 import { WorkflowCommandArtifactService } from "./workflows/command-artifacts.ts";
 import { startPrPoller } from "./pr.ts";
-import { startInspector } from "./inspector/worker.ts";
+import { reobserveInspectorPr, startInspector } from "./inspector/worker.ts";
 import { refreshRuntimeMeta, startRuntimeMetaPoller } from "./runtime-meta.ts";
 import { startRetroWorthinessPoller } from "./retro-worthiness.ts";
 import { startUsagePoller } from "./usage.ts";
@@ -73,6 +104,7 @@ import { reportMissionMcpDrift } from "./mission-mcp.ts";
 import { ArchiveManager } from "./archives/manager.ts";
 import { RegistryArchiveTaskGateway } from "./archives/task-gateway.ts";
 import { KeepAwakeManager } from "./keep-awake.ts";
+import { keepAwakePreferenceStore } from "./keep-awake-preference.ts";
 import { getCostConfig, reconcileCostTelemetry, warnIfSessionAttributionDisabled } from "./cost.ts";
 import { refreshManagedMetricsPolicy } from "./environment/claude-managed.ts";
 import { reconcilePiExtension } from "./extensions/config.ts";
@@ -89,7 +121,7 @@ import { publishSettingsStatus } from "./settings-status.ts";
 import { ScheduleManager } from "./schedules/manager.ts";
 import { ResidentManager } from "./residents/manager.ts";
 import { BUILTIN_RESIDENTS } from "./residents/builtin-residents.ts";
-import { reconcileBuiltinResidentProfiles } from "./residents/store.ts";
+import { listLiveResidentProfiles, reconcileBuiltinResidentProfiles } from "./residents/store.ts";
 import { ResidentMcpCatalogCache, readGlobalMcp } from "./residents/mcp-catalog.ts";
 import { startScheduleManager } from "./schedules/loop.ts";
 import { sweepUploads } from "./uploads.ts";
@@ -102,7 +134,7 @@ import { TaskManagerGateway } from "./ensembles/member-launch.ts";
 import { createFinalizeDeps, resolveEnsembleWorkflowVersion } from "./ensembles/finalize-deps.ts";
 import { createReviewScheduler } from "./llm/review-scheduler.ts";
 import { createCheckScheduler } from "./workflows/checks.ts";
-import { WorktreeManager } from "./worktrees/manager.ts";
+import { WorktreeManager, type NativePoolStatus } from "./worktrees/manager.ts";
 import {
   LegacyTreehouseService,
   warnRetiredTreehouseCadence,
@@ -110,6 +142,7 @@ import {
 import { WorktreeOperationsService } from "./worktrees/operations.ts";
 import { nativeWorktreeOwnerReferenced } from "./worktrees/owners.ts";
 import { HarnessModelCatalogService } from "./harness/model-catalog-service.ts";
+import { ReportManager } from "./reports.ts";
 import { FileCommentManager } from "./file-comments.ts";
 import { adoptQueuedOnFirstSweep, createFileCommentWalkthrough } from "./file-comment-walkthrough-port.ts";
 import {
@@ -121,16 +154,20 @@ import { startSettingsBackupLoop } from "./settings-backups/loop.ts";
 import { DatabaseBackupService } from "./database-backups/service.ts";
 import { startDatabaseBackupLoop } from "./database-backups/loop.ts";
 import { StorageHealthService } from "./storage-health.ts";
+import { getStorageAlertState, getStorageLimitsConfig, setStorageAlertState } from "./storage-limits.ts";
+import { StorageUsageMonitor } from "./storage-usage.ts";
+import { idleCacheSelection } from "./storage-pools.ts";
 import { initializeExecutableEnvironment } from "./executables/locator.ts";
 import {
   attachSessionTelemetry,
   describeOrganizationOutcome,
   noteDaemonShuttingDown,
   observeDaemonStart,
+  observeLoopStall,
   observeSessionOperation,
   recheckOrganization,
   registerBuiltinTelemetry,
-  retainPrObservation,
+  attachPrObservationTelemetry,
   startTelemetry,
   type TelemetryService,
 } from "./telemetry/index.ts";
@@ -145,6 +182,7 @@ await initializeExecutableEnvironment();
 // the kernel while leaving the metadata available to explain who owned the previous run.
 const stateOwnership = acquireStateOwnership();
 const database = openDb();
+confirmPreviousDaemonRuntimeClosures(undefined, stateOwnership);
 // The desktop window's launch colour follows the stored skin, whoever stored it.
 syncWindowBackground();
 for (const problem of pendingPlanWriteWarnings()) console.warn("Plan write recovery:", problem);
@@ -198,6 +236,7 @@ warnIfSessionAttributionDisabled();
 if (getCostConfig().enabled) void refreshManagedMetricsPolicy();
 warnRetiredTreehouseCadence();
 reconcileDisposableAgentStateHomes();
+reconcileTerminalEnvironmentHandoffs(STATE_DIR);
 const reconcileManagedResumeResources = () => {
   try { recheckManagedResumes(); } catch (error) {
     console.error("[managed-resume] resource journal requires inspection:", error instanceof Error ? error.message : "unreadable journal");
@@ -214,10 +253,47 @@ try {
   console.error("[residents] could not install the built-in resident profiles:", error);
 }
 const registry = new Registry();
+// One bridge for every writer, including settings restore and daemon listeners.
+let inspectorAvailable = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
+const stopFeatureFlags = onFeatureFlagsChanged((config) => {
+  registry.emitFeatureFlags(config);
+  const available = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
+  if (available !== inspectorAvailable) {
+    inspectorAvailable = available;
+    registry.replaceResidentProfiles(listLiveResidentProfiles());
+  }
+});
+// Mission Control's own deliveries, stored on a waiting session's wait as they are claimed, so
+// the turn one starts is never taken for the session's wake, even across a restart.
+const stopAutomatedDeliveries = onAutomatedDelivery((delivery) =>
+  registry.noteAutomatedDelivery(delivery.sessionId, delivery.at, delivery.key, delivery.released));
+// And a person's own words, so an automated delivery of the same words cannot pass off the
+// person's turn as Mission Control's nudge.
+const stopPersonDeliveries = onPersonDelivery((delivery) => registry.notePersonDelivery(delivery));
+// Task shaping's config reaches open windows the same way, behind its flag.
+const stopShapingConfig = wireShapingConfigEvents((config) => registry.emitShapingConfig(config));
+// And shaper sign-in's list, behind both its flags. It never carries a token or a link.
+const stopShapingSignIns = wireShapingSignInEvents((signIns) => registry.emitShapingSignIns(signIns));
+// Who can be addressed by voice, read from the Registry's own catalogs and frames. Wired before
+// the voice state, which reads its roster from it on its first publish.
+const voiceNames = new VoiceNameRegistry(registry, {
+  now: () => Date.now(),
+  enabled: () => featureEnabled(VOICE_FLAG),
+  taskStored: (id) => getDurableTask(id) !== undefined,
+  retirement: taskNameRetirement,
+  finishedNamedTasks: (since) => loadFinishedTasksWithCallSign(since),
+});
+const stopVoiceNames = wireVoiceNameEvents(voiceNames, (roster) => registry.emitVoiceRoster(roster));
+// The voice state reaches open windows and the shell the same way, behind its flag.
+const stopVoiceState = wireVoiceStateEvents((state) => registry.emitVoiceState(state));
+const stopUiSkin = onUiSkinChanged(() => registry.emitUiSkinChanged());
+const stopVoiceIndicators = onVoiceIndicatorsChanged((indicators) => registry.emitVoiceIndicators(indicators));
+// The shapers folder is read at start, and again at every shaping run: never watched.
+if (featureEnabled("task-shaping")) void announceShaperFolder();
 // The one daemon-owned native allocator. It is reconciled before Workflow check recovery,
 // then shared by task dispatch, checks, manual leases, routes, and recurring maintenance.
 const worktrees = new WorktreeManager(undefined, {
-  ownerReferenced: async (reference) => nativeWorktreeOwnerReferenced(reference),
+  ownerReferenced: async (reference) => nativeWorktreeOwnerReferenced(reference, database),
   publishChanged: () => registry.emitWorktreesChanged(),
 });
 const legacyWorktrees = new LegacyTreehouseService();
@@ -234,14 +310,49 @@ try {
 observeInjections((sessionId, text, origin) => {
   journalScoutPrompt(registry, sessionId, text, origin);
 });
-const reviews = new ReviewManager(registry);
+// Spoken inbox announcements, behind their preview: the review and report owners are handed this
+// announcer, which decides whether, in whose voice and in what words the speech manager hears it.
+const inboxAnnouncer = new InboxAnnouncer({
+  registry, speakers: speakerStore, claims: announcementClaims, speech: () => voiceStateStore.speech,
+  enabled: featureEnabled, config: getVoiceConfig, now: Date.now,
+});
+const directAnswerScan = setInterval(() => {
+  try {
+    scanWrittenReplies(registry, (sessionId, requestId, evidence) => admitWrittenAnswer(registry, sessionId, requestId, evidence));
+  } catch (error) {
+    console.warn("[spoken-replies] Could not check pending written finals", error instanceof Error ? error.name : "error");
+  }
+}, 1000);
+directAnswerScan.unref();
+const reviews = new ReviewManager(registry, { announcements: inboxAnnouncer });
 // Embedded (SDK-runtime) sessions. Constructed HERE, above `TaskManager`, because the
 // dispatcher branches on it and the startup reconciliation below asks it whether an
 // embedded task's agent survived. `restore()` is a separate step further down, and its
 // ordering against `startPoller` is the contract - see the comment there.
 maintainScoutSessionCredentials(registry);
-const sdkSessions = new SdkSupervisor(registry);
-const pendingTurns = new PendingTurnManager(registry, sdkSessions);
+// The one owner of pausing: a session, Pause all, and the priority session. Constructed before
+// the SDK supervisor and the task manager, which take it as an explicit dependency for the
+// thaw every stop and reset starts with. Its freezer reads the supervisor's driver pids through
+// a closure, called only once a pause is asked for - long after both exist. `start()` publishes
+// what the last daemon left and freezes the sessions that come back once the first sweep has
+// observed them.
+const pauses: PauseManager = new PauseManager({
+  registry,
+  freezer: processFreezer({ sdkDriverPid: (id): number | null => sdkSessions.driverProcessId(id) }),
+  store: {
+    load: () => {
+      const stored = getAppConfig(APP_CONFIG_ENTRIES.pauseState);
+      const parsed = stored === undefined ? null : StoredPauseStateSchema.safeParse(stored);
+      return parsed?.success ? parsed.data : undefined;
+    },
+    save: (state) => setAppConfig(APP_CONFIG_ENTRIES.pauseState, state),
+  },
+});
+pauses.start();
+const sdkSessions: SdkSupervisor = new SdkSupervisor(registry, { pause: pauses });
+const pendingTurns = new PendingTurnManager(registry, sdkSessions, {
+  unseenReports: session => unseenReportsNote(reports.openReportsBy(reports.authorFor(session).key)),
+});
 // The portable archive library and its disposable index. CONSTRUCTED here, above `TaskManager`,
 // and that ordering is load-bearing rather than tidy: the TaskManager constructor's startup
 // reconciliation reclaims the worktree of every task whose agent did not survive the restart,
@@ -258,8 +369,12 @@ const pendingTurns = new PendingTurnManager(registry, sdkSessions);
 // The watcher is a latency hint; the recurring scan is the authority. Both live inside the
 // manager, and the Registry is how a finished batch reaches open dashboards - one invalidation
 // per batch, no history in the snapshot, no browser polling.
+// Bound once the report manager exists below: a pass that prunes vanished bundles hands their
+// keys over, so only reports published under exactly those archives are re-checked.
+let onArchivesPruned: (keys: readonly string[]) => void = () => undefined;
 const archives = new ArchiveManager({
   onChanged: () => registry.emitArchiveChanged(),
+  onPruned: (keys) => onArchivesPruned(keys),
   watch: true,
   tasks: new RegistryArchiveTaskGateway(registry),
 });
@@ -279,8 +394,34 @@ const tasks = new TaskManager(
   {},
   worktrees,
   legacyWorktrees,
+  pauses,
 );
+// A merge completes the task even with a question open; this closes those questions with the
+// reason `merged` as a condition of that completion.
+tasks.useMergeQuestions({
+  closure: (sessionId) => {
+    const closure = reviews.mergeClosure(sessionId);
+    return { persist: closure.persist, publish: () => { closure.publish(); } };
+  },
+  blockedInCall: (sessionId) => reviews.blockedInRequestInputCall(sessionId),
+});
+// A task dispatched without a call sign takes a distinctive one as it launches, whatever the
+// `voice` flag says, so the name is already stable when voice is turned on: chosen against the
+// roster (computed with the flag off too) and every unfinished task's name, inside the claim.
+tasks.useCallSignAllocation((task) => allocateCallSign(task, voiceNames.roster(), registry.listTasks()));
 const queues = new QueueManager(registry);
+// Task shaping's after-work prompt. Told by the workflow manager when the after-work step starts
+// or a completion claim finds no binding, and by the queue when Foreman's wrap-up is answered,
+// which is what releases a prompt held behind it. Delivered through the one outbox.
+const afterWorkSkills: AfterWorkSkills = new AfterWorkSkills({
+  registry,
+  outbox: pendingTurns,
+  // `workflows` is constructed below; this is read only when a prompt is written, long after.
+  workflowSkills: (sessionId): ReadonlySet<string> => workflows.sessionActionSkills(sessionId),
+  // Read at start and when task shaping is turned on again, after `workflows` exists.
+  owedSessions: () => workflows.afterWorkOwedSessions(),
+});
+wireAfterWorkSkills(afterWorkSkills, queues, (key) => registry.sessionForNoteKey(key)?.id ?? null);
 const personas = new PersonaManager(registry);
 // Shares the Persona manager's store handle, so both catalogs and the workflow family are
 // read through one connection and one transaction boundary.
@@ -329,6 +470,12 @@ try {
 } catch (err) {
   console.error("[mission-control] could not reconcile check leases:", err);
 }
+// Assigned once Settings > Storage's measurer exists, below: a cleanup that removed slots
+// lowers its totals at once instead of at the next measurement.
+let onWorktreesChanged = () => {};
+// Likewise: the slots the saved idle-cache budget removes, which a `trimIdle` removal is checked
+// against when it is previewed and again, on the daemon, when it is executed.
+let currentIdleSelection: (status: NativePoolStatus[]) => ReadonlySet<string> = () => new Set();
 const worktreeOperations = new WorktreeOperationsService(worktrees, {
   legacy: legacyWorktrees,
   tasks: {
@@ -362,7 +509,11 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
   },
   checks: checkLeases,
   checkRecovery: checkRuntime.groupRecovery,
-  notifyChanged: () => registry.emitWorktreesChanged(),
+  notifyChanged: () => {
+    registry.emitWorktreesChanged();
+    onWorktreesChanged();
+  },
+  trimIdleSelection: (status) => currentIdleSelection(status),
 });
 // Assigned below. The Workflow binding guard reaches it through this reference, and the reference
 // is safe because the guard fires only at bind time - long after `ensembles` is constructed. This
@@ -372,6 +523,7 @@ const worktreeOperations = new WorktreeOperationsService(worktrees, {
 let ensembles: EnsembleManager;
 const workflows = new WorkflowManager(registry, personas.store, {
   ...foremanPullRequestPacketPreferences(),
+  afterWorkSkills,
   queueManager: queues,
   reviewScheduler,
   checkScheduler,
@@ -384,7 +536,12 @@ const workflows = new WorkflowManager(registry, personas.store, {
   // attempt's lease is still unresolved.
   unresolvedCheckLease: (submissionId, nodeId) =>
     checkRuntime.unresolvedLeaseForNode(submissionId, nodeId),
+  checkCleanupAttention: (submissionId, nodeId) =>
+    checkRuntime.cleanupAttentionForNode(submissionId, nodeId),
   inject: runtimePromptInjector(sdkSessions),
+  // A recheck of a closed-PR block asks GitHub again, because the Inspector sweep never reads
+  // a row it retired as closed.
+  reobservePullRequest: (prKey) => reobserveInspectorPr(registry, prKey),
   // How often the resumption observer and the session action sweep look, in ms.
   //
   // Overridable for the reason `INSPECTOR_POLL_MS` and `MISSION_POLL_MS` are: both loops ask
@@ -407,6 +564,7 @@ const workflows = new WorkflowManager(registry, personas.store, {
 tasks.registerWorkflowEvidenceEligibility((task) =>
   Boolean(task.workflowId && workflows.supportsImageEvidence(task.workflowId))
 );
+tasks.registerWorkflowNames((workflowId) => workflows.workflowName(workflowId));
 // A task's dispatch Persona: creation, editing and launch all read the Library through this.
 tasks.registerPersonaLookup((id) => personas.store.getPersona(id));
 // Resident profiles and the one resident launch path. It creates its tasks through
@@ -438,13 +596,42 @@ let stopSettingsBackups = () => {};
 // SQLite database through SQLite itself and are never restored by the running daemon.
 const databaseBackups = new DatabaseBackupService(database);
 let stopDatabaseBackups = async () => {};
+// Shaper sign-in: held tokens and their background refresh. It starts once this process wins
+// the port, because a refresh spends a single-use refresh token.
+let stopShaperSignIns = async () => {};
 // The storage aggregate behind Settings > Storage. It recomputes after every capture and prune,
 // and the backup loop's startup prune seeds it.
-const storageHealth = new StorageHealthService({
+// The state directory's measured size and its volume's free space. `storageHealth` is assigned
+// on the next line, before any measurement or volume check can finish and call back.
+const storageUsage: StorageUsageMonitor = new StorageUsageMonitor({
+  root: STATE_DIR,
+  onChange: () => storageHealth.recompute(),
+  // The floor is judged on every free-space check, not only once the reading moves 64 MiB.
+  volumeThresholds: () => {
+    const floor = getStorageLimitsConfig().freeFloorBytes;
+    return floor === null ? [] : [floor];
+  },
+});
+const storageHealth: StorageHealthService = new StorageHealthService({
   backups: databaseBackups,
+  usage: storageUsage,
+  limits: getStorageLimitsConfig,
+  alerts: { read: getStorageAlertState, write: setStorageAlertState },
   publish: (health) => registry.setStorageHealth(health),
 });
 databaseBackups.onChange(() => storageHealth.recompute());
+onWorktreesChanged = () => storageUsage.forgetRemovedSlots();
+currentIdleSelection = (status) => {
+  const limits = getStorageLimitsConfig();
+  return idleCacheSelection({
+    status,
+    slotBytes: (path) => storageUsage.slotBytes(path),
+    sizesMeasuredAt: storageUsage.measurement()?.measuredAt ?? null,
+    budgetBytes: limits.poolIdleBudgetBytes,
+    keepWarm: limits.poolKeepWarm,
+  });
+};
+let stopStorageUsage = () => {};
 // The ensemble manager: it populates the registry's ensemble collection so a reconnect snapshot
 // is truthful, registers the task projection so a member's session card names its group, owns the
 // engine that launches member waves, captures submissions and recovers, runs the Best-of-N
@@ -469,6 +656,7 @@ ensembles = new EnsembleManager(registry, undefined, {
           guidanceMarkdown: persona.guidanceMarkdown,
           runner: persona.runner,
           model: persona.model,
+          ...(persona.effort && { effort: persona.effort }),
           archived: persona.archivedAt !== null,
         }
       : null;
@@ -481,18 +669,15 @@ ensembles = new EnsembleManager(registry, undefined, {
       return resolveEvaluatorExecution(guidance, pins, {
         appRunner: llmRunnerChoice(cfg),
         personaEnvModel: envVar(WORKFLOW_PERSONA_MODEL_ENV) ?? null,
-        jobModel: (runnerId) =>
-          resolveLlmJobModel(
-            "ensemble-comparison",
-            cfg.models,
-            envVar(LLM_JOB_SPECS["ensemble-comparison"].envKey),
-            runnerId,
-          ).id,
+        jobRunner: llmJobRunner("ensemble-comparison", cfg),
+        jobModel: (runnerId) => llmJobModel("ensemble-comparison", cfg, runnerId).id,
+        jobEffort: cfg.efforts?.["ensemble-comparison"],
       });
     },
     runModel: (runnerId, prompt, opts) =>
       llmRunner(runnerId).run(prompt, {
         model: opts.modelId,
+        effort: opts.effort,
         timeoutMs: opts.timeoutMs,
         schema: opts.schema,
       }),
@@ -509,10 +694,14 @@ ensembles = new EnsembleManager(registry, undefined, {
     workflows,
     sdk: sdkSessions,
     pendingTurns,
+    pause: pauses,
   }),
   // Resolve an operator's Workflow placement to an immutable version at creation; a Live/Foreman
   // selection is a typed refusal here, never a Preview downgrade.
   resolveWorkflowVersion: (workflowId, version) => resolveEnsembleWorkflowVersion(workflows, workflowId, version),
+  // Pause all with launches held, or a priority session: later member launches and the winner's
+  // replacement Task wait it out.
+  launchHold: () => pauses.launchHoldReason(),
 });
 // Resume non-terminal ensembles once the first discovery sweep makes member Task/Session state
 // real - the same gate TaskManager and WorkflowManager recovery use, and registered after both so
@@ -544,33 +733,19 @@ setLlmSpendSink((report) => {
   if (recordSpendReport(report).kind === "recorded") registry.applyAutomationUsage();
 });
 let stopPoller = () => {};
-// The durable worktree activity clock. Non-destructive by construction: it records when each
-// terminal task's checkouts last changed in a way Git can see, and the 30-day deadline that
-// implies, and it reclaims nothing - see `task-worktree-retention.ts`.
-//
-// Started behind the discovery gate rather than here-and-now, and the ordering is the contract:
-// `onSessionsObserved` is the first COMPLETED sweep, which is when session/task reconciliation
-// has settled who owns which worktree. A pass before it would seed windows against ownership
-// that is still being rebuilt. Registered AFTER the TaskManager and workflow twins above so
-// their reconstruction runs first, exactly as ensemble recovery does.
-const retentionObserver = new TaskWorktreeRetentionObserver({
-  listTasks: () => registry.listTasks(),
-  ...defaultRetentionObserverDeps,
-  cleanup: {
-    ...defaultRetentionCleanupDeps,
-    // The single destructive capability, and it is `TaskManager`'s own guarded, queued entry
-    // rather than a provider or the allocator. Everything the sweep can delete, it deletes by
-    // asking the class that owns the task lifecycle to run its existing reclaim core.
-    reclaim: (request) => tasks.enqueueRetentionCleanup(request),
-    refreshSummary: (taskId) => registry.refreshTaskAutomaticCleanup(taskId),
-  },
-});
+// First completed discovery establishes session ownership. TaskManager, workflow and
+// ensemble recovery register before retention, so their reconciliation starts first.
+const retentionObserver = createDaemonRetentionObserver(registry, tasks);
 registry.onSessionsObserved(() => retentionObserver.start());
+// A finished task's pool slots are observed as soon as the task or its session leaves, rather
+// than at the next six-hourly pass. Silent in report-only mode.
+const stopNativeLeaseNudges = subscribeNativeLeaseReturns(registry, retentionObserver);
 // Off unless MISSION_AGENTS_SHADOW_MS is set; returns a no-op stopper when disabled.
 const stopAgentsShadow = startAgentsShadow(registry);
 const stopPrPoller = startPrPoller(registry);
 const stopInspector = startInspector(registry, {
   workflowGate: (prKey) => workflows.mergeGate(prKey),
+  localReview: (prKey, head) => workflows.localReviewMatch(prKey, head),
 });
 const stopRuntimeMeta = startRuntimeMetaPoller(registry);
 // Whether each live session has been corrected by its human, which is half of whether the
@@ -590,6 +765,10 @@ const away = startAwayWatcher(registry, undefined, {
   unpushedObserver: createUnpushedObserver({
     checkoutFor: (run) => workflows.bindingCheckout(run.bindingId),
   }),
+  // Reports a return digest counted before they were announced stay quiet when they are.
+  // `reports` is constructed further down; this runs only when an away window closes.
+  reportsCountedInDigest: (ids) => reports.countedInDigest(ids),
+  reportsDigestClaimed: () => reports.digestClaimed(),
 });
 const stopHeadlessPruner = startHeadlessPruner();
 // Check-domain crash recovery rides the native manager's cadence. It still runs when no
@@ -643,22 +822,7 @@ registry.onTurnDelivered((e) => {
 // is what makes this a VERIFIED association rather than an agent's claim - and it is the last
 // moment at which the task's repository and kind can still be read, because
 // `invalidateTaskOwnershipInTransaction` may delete the binding at any point after it.
-registry.onTaskPrLinked((e) => {
-  const task = registry.getTask(e.taskId);
-  if (!task) return;
-  retainPrObservation({
-    taskId: e.taskId,
-    taskKind: task.kind,
-    repoRoot: e.repoRoot,
-    primaryRepoRoot: task.repoRoot,
-    prUrl: e.prUrl,
-    sessionId: task.sessionId,
-    // The hook proved an agent ran `gh pr create` only on the `pr_opened` channel, which
-    // carries no task. Here the honest claim is the weaker one.
-    creationVerified: false,
-    now: e.observedAt,
-  });
-});
+attachPrObservationTelemetry(registry);
 tasks.registerWritebackEnqueuer(writebackEnqueuer);
 const stopWriteback = startWritebackWorker(registry);
 // Observes an external SDLC engine's own state files for the repositories an operator has
@@ -688,15 +852,19 @@ const schedules = new ScheduleManager({
   },
 });
 let stopSchedules = () => {};
+let stopSnoozeClock = () => {};
 
-// The transient Keep Awake owner. Constructed before the app so the routes never see a
-// daemon without it, and SEEDED into the registry before the server accepts traffic so
-// the very first snapshot already carries a truthful status - which, on every boot, is
-// `off`: the mode is deliberately never persisted or reacquired across restarts.
+// The Keep Awake owner. Constructed before the app so the routes never see a daemon without
+// it, and SEEDED into the registry before the server accepts traffic so the very first
+// snapshot already carries a truthful status - which is `off` until the operator's saved
+// choice has been applied. That happens in the listening callback below, once this process
+// has won the port: a daemon that lost it must not take a power assertion.
 const keepAwake = new KeepAwakeManager({
   onStatus: (status) => registry.setKeepAwakeStatus(status),
+  preference: keepAwakePreferenceStore(),
 });
 registry.setKeepAwakeStatus(keepAwake.status());
+
 
 // One in-memory owner for live Pi discovery, freshness, and last-success fallback. It is
 // deliberately not persisted and is shared by every dashboard request through the route.
@@ -720,6 +888,15 @@ fileComments.start();
 const fileCommentWalkthrough = createFileCommentWalkthrough(registry, pendingTurns);
 // Sending a comment is the request to deliver it: there is no separate Start step.
 fileComments.onQueued((sessionId) => fileCommentWalkthrough.onQueued(sessionId));
+// Agent reports. The one owner of the `reports` table; it hands every report still waiting to be
+// read to the registry now, so the first snapshot after a restart carries them. It reads session
+// events only to stamp how a new report is announced; a session leaving never clears a report.
+const reports = new ReportManager(registry, { announcements: inboxAnnouncer });
+onArchivesPruned = (keys) => {
+  void reports.reconcilePublishedArchives((key) => archives.archivePresent(key), keys).catch((error: unknown) => {
+    console.warn("[mission-control] could not reconcile reports for pruned archives:", error);
+  });
+};
 
 // Named rather than positional. Every service below reaches its route domain by field name,
 // so adding one here cannot re-point another domain's dependency, and a misspelled field is
@@ -746,6 +923,7 @@ const app = buildApp({
   sessionActions,
   pendingTurns,
   keepAwake,
+  pauses,
   archives,
   workflowCommands,
   worktrees,
@@ -754,9 +932,11 @@ const app = buildApp({
   productIssues,
   fileComments,
   fileCommentWalkthrough,
+  reports,
   settingsBackups,
   databaseBackups,
   storageHealth,
+  storageUsage,
 });
 
 // In production the daemon serves the built SPA; in dev, Vite serves it and
@@ -784,9 +964,67 @@ if (hasDist) {
   app.get("*", dashboardDocument);
 }
 
+let stopDesktopVoice = () => {};
+function watchDesktopVoice() {
+  const endpointFile = desktopVoiceEndpointPath();
+  let active: AbortController | undefined;
+  let retry: NodeJS.Timeout | undefined;
+  function reconcile() {
+    clearTimeout(retry);
+    if (featureEnabled(VOICE_FLAG)) {
+      if (active) return;
+      const controller = active = new AbortController();
+      void serveDesktopVoice(getRequestListener(app.fetch, { overrideGlobalObjects: false }), endpointFile, controller.signal).catch(error => {
+        if (controller.signal.aborted) return;
+        console.error("[voice] Could not start private desktop endpoint:", error);
+        active = undefined;
+        retry = setTimeout(reconcile, 5000);
+      });
+    } else {
+      active?.abort();
+      active = undefined;
+      removeDesktopVoiceEndpoint(endpointFile);
+    }
+  }
+  const unsubscribe = onFeatureFlagsChanged(reconcile);
+  reconcile();
+  return () => { unsubscribe(); clearTimeout(retry); active?.abort(DESKTOP_VOICE_DAEMON_STOPPING); };
+}
+
 let shutdownStarted = false;
 let telemetry: TelemetryService | null = null;
+let loopWatchdog: LoopWatchdog | null = null;
+
+/**
+ * Issue #1843: the loop has stopped for minutes with nothing in the log to say why. The watchdog
+ * captures the main thread's stack from a worker while it is blocked, logs each stall, and records
+ * it as telemetry, which is inert unless collection is on. `MISSION_LOOP_STALL_MS` sets the
+ * threshold, and `0` turns it off; `MISSION_LOOP_STALL_REPORTS_KEPT`,
+ * `MISSION_LOOP_STALL_REPORTS_MAX_BYTES` and `MISSION_LOOP_STALL_COOLDOWN_MS` tune retention and
+ * the capture cooldown.
+ */
+function startDaemonLoopWatchdog(): void {
+  const config = resolveLoopWatchdogConfig(envVar("LOOP_STALL_MS"));
+  if (config.warning) console.warn(`[watchdog] ${config.warning}`);
+  if (!config.enabled) return;
+  const tuning = resolveLoopWatchdogTuning((suffix) => envVar(suffix));
+  for (const warning of tuning.warnings) console.warn(`[watchdog] ${warning}`);
+  loopWatchdog = startLoopWatchdog({
+    thresholdMs: config.thresholdMs,
+    reportsKept: tuning.reportsKept,
+    reportsMaxBytes: tuning.reportsMaxBytes,
+    cooldownMs: tuning.cooldownMs,
+    reportDir: LOOP_STALL_REPORTS_DIR,
+    onStall: (stall) => {
+      observeLoopStall(stall);
+    },
+  });
+}
+
 const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) => {
+  // First, so a stall anywhere in the startup work below is already observed.
+  startDaemonLoopWatchdog();
+  if (process.platform === "darwin") stopDesktopVoice = watchDesktopVoice();
   // Restoration remains serial, but is no longer on the listener's critical path. Terminal
   // discovery and every first-observation reconciliation still wait for every prepared SDK
   // row to adopt or follow register-and-evict. A failed port bind never reaches this callback,
@@ -806,6 +1044,8 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   // Startup recovery changes durable rows, so it starts only after this process wins the
   // loopback port and is therefore the daemon's sole SQLite writer.
   pendingTurns.start();
+  // After the outbox: a delivery it confirms settles the prompt row it was queued as.
+  afterWorkSkills.start();
   stopSettingsBackups = startSettingsBackupLoop(settingsBackups);
   // Before the first capture, no capture of this daemon is in flight, so an interrupted one's
   // temporary files can be removed safely.
@@ -816,6 +1056,17 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
     console.warn(`[mission-control] database backup leftovers were not removed: ${reason}`);
   }
   stopDatabaseBackups = startDatabaseBackupLoop(databaseBackups);
+  // After the shaping events are wired at module load. With either flag off it reads nothing.
+  stopShaperSignIns = startShaperSignIns();
+  // The first walk waits out startup's own disk work; then one every six hours, and never
+  // sooner on its own: a walk saturates the disk for minutes, so lost free space (which swap
+  // and every other program on the volume also cause) no longer starts one. The free space is
+  // read every minute, which is cheap and is what a low-space warning needs to be timely.
+  stopStorageUsage = storageUsage.start({
+    firstMeasureMs: 2 * 60 * 1_000,
+    measureEveryMs: 6 * 60 * 60 * 1_000,
+    volumeEveryMs: 60 * 1_000,
+  });
   // Adopt every review the store still believes is running, so a daemon restart RESUMES a
   // walkthrough rather than re-sending its outstanding comment. There is nothing to re-send:
   // `recoverSendingPendingTurns` has just turned any in-flight row `uncertain`, which lands on
@@ -826,21 +1077,39 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   // own - are sent too, once the first completed sweep has put every live session back in the
   // map. Here, after `FileCommentManager`'s own sweep hook and after the port is won.
   adoptQueuedOnFirstSweep(registry, fileCommentWalkthrough);
-  reviews.startContinuationRecovery((review, text) =>
-    pendingTurns.submitReviewContinuation(review.id, review.sessionId, text).ok,
+  reviews.startContinuationRecovery((review, text, kind) =>
+    pendingTurns.submitReviewContinuation(review.id, review.sessionId, text, kind).ok,
   );
+  // Snoozed questions come back on time from here, including any that fell due while the
+  // daemon was down. After the port, like every other writer, and after continuation recovery,
+  // so a question woken now is one whose earlier answers have already been handed on.
+  stopSnoozeClock = reviews.startSnoozeClock();
   // Startup recovery treats every open claim as abandoned, so it may begin only after
   // this daemon has won the port that makes it the single writer.
   stopSchedules = startScheduleManager(schedules);
   // Settle resident runs a previous process left pending, from session-start evidence, then
   // follow run ends. After the port for the reason the schedules above are: it writes rows.
   residents.start();
+  // Put the Mac back in the state the operator chose before this daemon (or the one an
+  // upgrade replaced) went away. The assertion died with that process; the choice did not.
+  // After the port, like every other writer, because it takes a process-owned OS assertion.
+  if (!shutdownStarted) {
+    void keepAwake.restore().catch((error: unknown) => {
+      console.warn("[mission-control] could not restore the Keep awake choice:", error);
+    });
+  }
   // Discovery starts HERE, after the callback that means "we are serving", for the reason
   // the manager's construction documents: the first pass over a restored library can be
   // long, and it must not be able to delay the port answering. It is fire-and-forget by
   // design - a library that could not be walked is a background failure to log, never a
   // reason a daemon does not start.
   archives.start();
+  // Every published report's archive, checked once at startup: a report whose bundle is gone (a
+  // delete interrupted between removing the bundle and clearing the key) goes back to
+  // unpublished. Later removals reach a report only through `onArchivesPruned`, above.
+  void reports.reconcilePublishedArchives((key) => archives.archivePresent(key)).catch((error: unknown) => {
+    console.warn("[mission-control] could not reconcile published reports:", error);
+  });
   // And the captures this daemon already owed when it stopped. Separate from discovery
   // because they are different jobs: discovery indexes bundles that exist, this one finishes
   // writing bundles that do not yet. It runs after the port for the same reason, and it skips
@@ -945,6 +1214,7 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
 async function shutdown(): Promise<void> {
   if (shutdownStarted) return;
   shutdownStarted = true;
+  clearInterval(directAnswerScan);
   const shutdownStartedAt = Date.now();
   // Before anything tears a session down, so the departures that follow are attributed to the
   // daemon stopping rather than reported as endings with no known reason.
@@ -954,9 +1224,26 @@ async function shutdown(): Promise<void> {
   // reason exists to label - leaving a clean exit indistinguishable from a crash in the one
   // case where it is perfectly well known.
   noteDaemonShuttingDown();
+  // First: shutdown's own synchronous drains are not stalls worth a capture, and the worker
+  // must not be pausing the main thread while it exits.
+  const stoppingLoopWatchdog = loopWatchdog?.stop();
+  const stoppingHandoffs = stopTerminalEnvironmentHandoffs();
+  stopFeatureFlags();
+  stopAutomatedDeliveries();
+  stopPersonDeliveries();
+  stopShapingConfig();
+  stopShapingSignIns();
+  registry.voiceRouter?.reset();
+  stopDesktopVoice();
+  stopVoiceState();
+  stopUiSkin();
+  stopVoiceIndicators();
+  stopVoiceNames();
   const stoppingWorkflows = workflows.stop();
   await stopDatabaseBackups();
   await databaseBackups.stop();
+  await stopShaperSignIns();
+  stopStorageUsage();
   stopSettingsBackups();
   stopPoller();
   stopAgentsShadow();
@@ -991,8 +1278,13 @@ async function shutdown(): Promise<void> {
   // between a harness closing its session file cleanly and it being killed mid-turn.
   const stoppingResidentLoop = residentLoop.stop();
   await sessionTransfers.stop();
+  afterWorkSkills.stop();
   pendingTurns.stop();
   fileCommentWalkthrough.stop();
+  reports.stop();
+  // Before the drivers drain: a stopped SDK child cannot answer the interrupt its driver's
+  // stop opens with. Pane agents stay frozen - they outlive us, and quitting is not resuming.
+  await pauses.stop();
   await sdkSessions.stopAll();
   // `workflows.stop()` cancels any live check process group and then waits for its attempt to
   // release its provider-authoritative worktree before native maintenance stops.
@@ -1003,6 +1295,7 @@ async function shutdown(): Promise<void> {
   // Before `worktrees.stop()`, for the reason the workflow engine is: a probe in flight is
   // reading checkouts the allocator is about to reconcile, and one still running past that
   // would report "unreadable" about trees that were healthy when it started.
+  stopNativeLeaseNudges();
   await retentionObserver.stop();
   // Owed closures are durable, so stopping the sweep loses nothing: the next daemon picks up
   // any recurring mission run whose agent it has not yet observed leave.
@@ -1015,21 +1308,25 @@ async function shutdown(): Promise<void> {
   await stopWriteback();
   stopPipelines();
   stopSchedules();
+  stopSnoozeClock();
   await stoppingResidentLoop;
   await residents.stop();
   // Closes the library watcher and cancels the cadence. A pass already in flight is left to
   // finish or be abandoned with the process: every write it makes is an idempotent replace of
   // derived rows, so a half-finished pass costs the next one a re-verify and nothing else.
   archives.stop();
-  // Release the idle-sleep assertion while we can still do it gracefully. `caffeinate`'s
-  // own `-w <daemon PID>` covers every exit that never reaches this line, so this is the
-  // orderly half of a two-part cleanup, not the only one.
+  // Release the idle-sleep assertion while we can still do it gracefully. This releases the
+  // assertion only: the operator's saved choice stays, so the next daemon puts it back.
+  // `caffeinate`'s own `-w <daemon PID>` covers every exit that never reaches this line, so
+  // this is the orderly half of a two-part cleanup, not the only one.
   await keepAwake.stop();
   // Stop taking new export work, commit whatever is captured but unprojected, and release this
   // process's leases. Time-bounded by construction: the local commit gets a budget and the
   // remote flush gets only what is left of it, so an offline exit never waits for a server.
   if (telemetry) await telemetry.stop();
   await stopModelCatalogs;
+  await stoppingHandoffs;
+  await stoppingLoopWatchdog;
   // Ends the open-ended requests (event and transcript streams, review long-polls), then bounds
   // the rest. An unbounded close held every desktop quit until the shell gave up on this process.
   // See `http-shutdown.ts`.

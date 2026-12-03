@@ -43,6 +43,7 @@ export function WaitForCiTimeoutField({
     <label>
       Timeout (minutes)
       <input
+        onKeyDown={(event) => event.stopPropagation()}
         type="number"
         min={min}
         max={max}
@@ -135,6 +136,7 @@ export function WaitForCiSettingsFields({
             <Tooltip label={choice.hint}>
               <label>
                 <input
+                  onKeyDown={(event) => event.stopPropagation()}
                   type="radio"
                   name={name}
                   value={choice.value}
@@ -152,6 +154,7 @@ export function WaitForCiSettingsFields({
       <label>
         Quiet period (minutes)
         <input
+          onKeyDown={(event) => event.stopPropagation()}
           type="number"
           min={min}
           max={max}
@@ -181,6 +184,7 @@ export function WaitForCiSettingsFields({
       <label>
         Expected checks
         <textarea
+          onKeyDown={(event) => event.stopPropagation()}
           rows={3}
           disabled={readOnly}
           value={expectedText}
@@ -217,7 +221,7 @@ export function WaitForCiNodeFieldset({
 }): React.JSX.Element {
   return (
     // The Pipeline row around these fields moves focus or removes the node on arrow and Delete keys.
-    <div className="wf-ci-fields" onKeyDown={(event) => event.stopPropagation()}>
+    <div role="group" aria-label="Wait for CI settings" className="wf-ci-fields">
       <WaitForCiTimeoutField
         value={node.timeoutMinutes}
         readOnly={readOnly}

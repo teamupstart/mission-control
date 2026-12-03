@@ -1,15 +1,14 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import type { SessionNote } from "../src/shared/types.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { ForemanHealthTracker } from "../src/server/foreman/health.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Isolate the db in a throwaway home before config.ts resolves the state dir.
-const home = mkdtempSync(join(tmpdir(), "mission-fstatus-"));
+const home = tempDir("mission-fstatus-");
 process.env.HARNESS_HOME = home;
 const { openDb, upsertSessionNote } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -227,17 +226,19 @@ function mkDiscovered(over: Partial<DiscoveredSession> = {}): DiscoveredSession 
   };
 }
 
-test("foremanStatus counts only notes belonging to currently-live sessions", () => {
+test("foremanStatus counts live notes without building the dashboard snapshot", (t) => {
   openDb();
   // A note for a session that no longer exists - it rehydrates into a fresh
   // Registry from the DB but has no matching live session.
   upsertSessionNote(mkNote());
   const r = new Registry();
   r.applyDiscovery([mkDiscovered({ syntheticId: "live-1", cwd: "/wt/live" })]);
-  const s = r.snapshot().sessions.find((x) => x.id === "live-1")!;
+  const s = r.sessionList().find((x) => x.id === "live-1")!;
   r.upsertNote(s.id, { purpose: "active draft", disposition: "pending" });
 
+  const snapshot = t.mock.method(r, "snapshot");
   const status = foremanStatus(r, 10_000);
+  assert.equal(snapshot.mock.callCount(), 0);
   assert.equal(status.counts.pending, 1, "the live session's draft is counted");
   assert.equal(status.counts.answered, 0, "the gone session's note is excluded");
   assert.equal(

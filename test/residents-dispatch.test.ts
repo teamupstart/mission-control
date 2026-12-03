@@ -1,28 +1,26 @@
+import { idleQuery, ScriptedServer } from "./helpers/resident-sdk-fakes.ts";
 import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 import { after, afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { seedGitRepo } from "./helpers/git-fixture.ts";
 
 import type { Persona } from "../src/shared/workflow.ts";
 import type { Session } from "../src/shared/types.ts";
+import { tempDir } from "./temp-root.mjs";
 
-// A resident launch through the REAL Dispatcher, worktree and standing-instructions composer,
-// with only the SDK supervisor faked. What is asserted is what the driver would be handed:
-// the runtime (always the SDK), the agent, model and effort, turn one, and the standing
-// instructions - repository block first, resident section after - on the pair's out-of-band
-// channel, recorded once for resume replay.
+// Dispatch residents through the real task and standing-instruction path. The routing
+// tests also run the real supervisor and SDK adapters over scripted vendor connections.
 
 ensureNativeStateLockAddon();
 
-const home = mkdtempSync(join(tmpdir(), "mission-residents-dispatch-"));
+const home = tempDir("mission-residents-dispatch-");
 process.env.HARNESS_HOME = home;
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_CODEX_BIN = "/bin/echo";
-process.env.MISSION_MCP_SERVER = writeMcpFixture(join(home, "mcp.mjs"), ["schedule_next_iteration", "request_input"]);
+process.env.MISSION_MCP_SERVER = writeMcpFixture(join(home, "mcp.mjs"), ["schedule_next_iteration", "get_resident_instructions", "propose_resident_instruction_changes", "request_input", "request_plan_decisions"]);
 
 const { Registry } = await import("../src/server/registry.ts");
 const { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } = await import("./helpers/task-manager-fixture.ts");
@@ -35,7 +33,11 @@ const { STANDING_INSTRUCTIONS_HEADING } = await import("../src/server/instructio
 const { ResidentProfileRevisionSchema, RESIDENT_OPENING_TURN, residentRunSummary } = await import("../src/shared/residents.ts");
 const { getResidentRun } = await import("../src/server/residents/store.ts");
 
-type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
+const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
+const { HARNESSES } = await import("../src/server/harness/index.ts");
+const { claudeSdkSpec } = await import("../src/server/harness/claude/sdk.ts");
+const { codexSdkSpec } = await import("../src/server/harness/codex/sdk.ts");
+type SdkSupervisor = InstanceType<typeof SdkSupervisor>;
 type Registry = InstanceType<typeof Registry>;
 
 const repos: string[] = [];
@@ -72,23 +74,18 @@ const PERSONA: Persona = {
 
 function seedRepo(name: string): string {
   const repo = join(home, name);
-  mkdirSync(repo, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
-  execFileSync("git", ["-C", repo, "config", "user.email", "t@test"]);
-  execFileSync("git", ["-C", repo, "config", "user.name", "t"]);
-  writeFileSync(join(repo, "file.txt"), "base\n");
-  execFileSync("git", ["-C", repo, "add", "-A"]);
-  execFileSync("git", ["-C", repo, "commit", "-qm", "base"]);
+  seedGitRepo(repo, { branch: "main", files: { "file.txt": "base\n" } });
   return realpathSync(repo);
 }
 
 let seq = 0;
-function fakeSupervisor(registry: Registry) {
+function recordingSupervisor(registry: Registry, live: SdkSupervisor | null = null) {
   const starts: Parameters<SdkSupervisor["start"]>[0][] = [];
   const supervisor = {
     starts,
     async start(input: Parameters<SdkSupervisor["start"]>[0]): Promise<Session> {
       starts.push(input);
+      if (live) return live.start(input);
       const session = registry.registerSdkSession({
         id: `sdk:resident-${++seq}`,
         agent: input.agent,
@@ -124,9 +121,10 @@ function fakeSupervisor(registry: Registry) {
 const residentManagers: InstanceType<typeof ResidentManager>[] = [];
 afterEach(async () => { for (const manager of residentManagers.splice(0)) await manager.stop(); });
 
-function residentFixture(persona: { current: Persona }) {
+function residentFixture(persona: { current: Persona }, live = false) {
   const registry = new Registry();
-  const supervisor = fakeSupervisor(registry);
+  const liveSupervisor = live ? new SdkSupervisor(registry) : null;
+  const supervisor = recordingSupervisor(registry, liveSupervisor);
   const tasks = new TaskManager(registry, undefined, supervisor);
   const residents = new ResidentManager({
     registry,
@@ -136,7 +134,7 @@ function residentFixture(persona: { current: Persona }) {
   tasks.registerResidentLaunch((task, repository, runtime) => residents.composeLaunch(task, repository, runtime));
   residents.start();
   residentManagers.push(residents);
-  return { registry, supervisor, tasks, residents };
+  return { registry, supervisor, tasks, residents, liveSupervisor };
 }
 
 function profileSettings(agent: "claude" | "codex", instructions: string) {
@@ -154,11 +152,46 @@ for (const [agent, mechanism] of [
   ["claude", "claude-sdk-system-prompt-append"],
   ["codex", "codex-developer-instructions"],
 ] as const) {
-  test(`a ${agent} resident launches in the Agent SDK with its persona as standing instructions, never as turn one`, async () => {
+  test(`a ${agent} resident launches with its Persona and both operator input routing rules`, async (t) => {
     const repo = seedRepo(`resident-${agent}`);
     repos.push(repo);
     const persona = { current: PERSONA };
-    const { registry, supervisor, residents } = residentFixture(persona);
+    const { registry, supervisor, residents, liveSupervisor } = residentFixture(persona, true);
+    if (agent === "codex") {
+      const codexHome = tempDir("resident-dispatch-codex-");
+      writeFileSync(join(codexHome, "models_cache.json"), JSON.stringify({
+        models: [{ slug: "gpt-6-luna", context_window: 272_000, effective_context_window_percent: 95 }],
+      }));
+      const previousHome = process.env.CODEX_HOME;
+      process.env.CODEX_HOME = codexHome;
+      t.after(() => {
+        if (previousHome === undefined) delete process.env.CODEX_HOME;
+        else process.env.CODEX_HOME = previousHome;
+      });
+    }
+    const previous = HARNESSES[agent].sdk;
+    t.after(async () => {
+      HARNESSES[agent].sdk = previous;
+      await liveSupervisor!.stopAll(50);
+    });
+    let instructions: string | undefined;
+    const codex = new ScriptedServer({
+      initialize: () => ({}),
+      "config/read": () => ({ config: { developer_instructions: null } }),
+      "thread/start": () => ({ thread: { id: "resident-thread", status: { type: "idle" }, turns: [] } }),
+      "turn/start": () => ({ turn: { id: "resident-turn", status: "inProgress" } }),
+      "turn/interrupt": () => ({}),
+    });
+    HARNESSES[agent].sdk = agent === "claude"
+      ? claudeSdkSpec({
+          executable: async () => "/bin/echo",
+          env: () => ({}),
+          query: async ({ options }) => {
+            instructions = options.systemPrompt?.append;
+            return idleQuery(() => Object.keys(options.mcpServers ?? {}));
+          },
+        })
+      : codexSdkSpec({ connect: async () => codex });
     const created = residents.createProfile(profileSettings(agent, "Flag regressions before anything else."));
     assert.ok(created.ok);
     const outcome = await residents.launch(created.profile.id, {
@@ -189,9 +222,18 @@ for (const [agent, mechanism] of [
         "### Instructions for this run\n\nFocus on the release branch today.",
       ].join("\n\n"),
     );
+    if (agent === "codex") {
+      const params = codex.calls("thread/start")[0]?.params as { developerInstructions?: string } | undefined;
+      instructions = params?.developerInstructions;
+    }
+    assert.ok(instructions, "vendor launch carries instructions");
+    assert.ok(instructions.includes(delivery.text), "vendor launch carries the resident instructions");
+    const prefix = agent === "claude" ? "mcp__mission-control__" : "";
+    assert.ok(instructions.includes(`use Mission Control's \`${prefix}request_input\` MCP tool`));
+    assert.ok(instructions.includes(`approval of a plan, use \`${prefix}request_plan_decisions\``));
     const task = registry.getTask(outcome.result.taskId)!;
     assert.equal(task.status, "running");
-    assert.equal(task.sessionId, start.sessionId ?? `sdk:resident-${seq}`);
+    assert.equal(registry.getSession(task.sessionId!)?.agent, agent);
   });
 }
 
@@ -286,7 +328,7 @@ test("a resident task dispatched without a composer fails rather than starting a
   const repo = seedRepo("resident-no-composer");
   repos.push(repo);
   const registry = new Registry();
-  const supervisor = fakeSupervisor(registry);
+  const supervisor = recordingSupervisor(registry);
   const tasks = new TaskManager(registry, undefined, supervisor);
   const residents = new ResidentManager({
     registry,

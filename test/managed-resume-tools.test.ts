@@ -1,17 +1,17 @@
 // Transport must be usable before stop; a terminal's credentials outlive daemon uncertainty.
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, renameSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { managedResumeFixture } from "./helpers/managed-resume-fixture.ts";
+import { managedResumeFixture, writeResumeProcessInventory } from "./helpers/managed-resume-fixture.ts";
 import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 import { meta, mkSession, mkTask } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "managed-resume-"));
+const home = tempDir("managed-resume-");
 process.env.MISSION_HOME = home;
 process.env.MISSION_CLAUDE_BIN = process.execPath;
 process.env.MISSION_CODEX_BIN = process.execPath;
@@ -32,6 +32,29 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 const session = (id: string) => mkSession({ id, runtime: "sdk", agentSessionId: id, cwd: home, terminals: [] });
 const context = { managed: true, requiredTools: [], extraDirs: [] } as const;
+
+for (const replaced of ["cwd", "extra"] as const) {
+  test(`a queued history guard refuses a replaced ${replaced} before executing the agent`, async () => {
+    const {directoryIdentity} = await import("../src/server/terminal/directory-grant.ts");
+    const cwd = tempDir("queued-cwd-"), extra = tempDir("queued-extra-");
+    const marker = join(home, "executed-" + replaced);
+    const prepared = await prepareTerminalResume({...session("queued-" + replaced), cwd}, {...context, extraDirs: [extra],
+      directoryGrants: [cwd, extra].map(path => ({path, identity: directoryIdentity(path)}))});
+    const path = join(prepared.stateHome, "launch.json");
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({...record, argv: [process.execPath, "-e", "require('fs').writeFileSync(process.argv[1], 'ran')", marker]}));
+    prepared.beginLaunch();
+    const directory = replaced === "cwd" ? cwd : extra;
+    renameSync(directory, directory + "-original");
+    mkdirSync(directory);
+    const result = spawnSync(prepared.wrappedArgv[0]!, prepared.wrappedArgv.slice(1), {cwd: prepared.lease.home,
+      encoding: "utf8", timeout: 15000, env: {...process.env, MISSION_PS_BIN: writeResumeProcessInventory(home)}});
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /directory grant is unavailable/);
+    assert.equal(existsSync(marker), false);
+    assert.equal(resumeLeaseStatus(prepared.lease).state, "completed");
+  });
+}
 
 test("concurrent session aliases admit only one preparation for a native conversation", async () => {
   const source = session("shared-native-conversation");
@@ -393,19 +416,20 @@ const t=setInterval(()=>{if(existsSync(${JSON.stringify(stop)}))clearInterval(t)
   if (!crash) {
     // Parallel workers can start new orphans that correctly make real inventory ambiguous.
     // Isolate only this positive cleanup proof; crash and detached regressions use real ps.
-    const ps = join(home, "unambiguous-ps.mjs");
-    writeFileSync(ps, `#!${process.execPath}
-const date='Wed Sep 30 12:34:56 2026';
-console.log(process.argv.includes('-p')?date:'1 0 '+date+'\\n'+process.ppid+' 1 '+date);`, { mode: 0o755 });
-    env.MISSION_PS_BIN = ps;
+    // Use shell builtins so cold Node startup cannot consume the guard's ps timeout.
+    env.MISSION_PS_BIN = writeResumeProcessInventory(home);
   }
   const child = spawn(p.wrappedArgv[0]!, p.wrappedArgv.slice(1), { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   let stderr = "";
   child.stderr.on("data", (data) => { stderr += data; });
   const exited = new Promise((resolve) => child.once("exit", resolve));
   try {
-    for (let i = 0; i < 100 && !existsSync(marker) && child.exitCode === null; i++) await delay(50);
-    assert.ok(existsSync(marker), stderr);
+    // The guard must claim the lease and start a second Node process before signals are safe.
+    const readyDeadline = Date.now() + 30_000;
+    while (Date.now() < readyDeadline && !existsSync(marker) && child.exitCode === null && child.signalCode === null) {
+      await delay(50);
+    }
+    assert.ok(existsSync(marker), stderr || "the managed agent did not report startup");
     const observed = JSON.parse(readFileSync(marker, "utf8"));
     assert.equal(observed.home, p.stateHome);
     assert.equal(observed.native, nativeId);
@@ -440,8 +464,34 @@ console.log(process.argv.includes('-p')?date:'1 0 '+date+'\\n'+process.ppid+' 1 
   }
 });
 
+// The work unit a resumed agent actually receives, through preparation and the real guard, in a
+// pane whose terminal server already holds ANOTHER unit's id (docs/work-units.md).
+for (const workUnitId of ["wu_01JD00000000000000000000AA", null] as const) test(`a resumed agent in a pane holding another WORK_UNIT_ID receives ${workUnitId ? "its own" : "none"}`, async () => {
+  const nativeId = `work-unit-resume-${workUnitId ? "own" : "none"}`;
+  const p = await prepareTerminalResume(session(nativeId), { ...context, workUnitId });
+  assert.equal(p.workUnitId, workUnitId);
+  const marker = join(home, `${nativeId}.json`);
+  const script = join(home, `${nativeId}.mjs`);
+  writeFileSync(script, `import {writeFileSync,renameSync} from 'node:fs';
+writeFileSync(${JSON.stringify(marker + ".tmp")},JSON.stringify({workUnitId:process.env.WORK_UNIT_ID ?? null}));
+renameSync(${JSON.stringify(marker + ".tmp")},${JSON.stringify(marker)});`);
+  const configPath = join(p.stateHome, "launch.json");
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  writeFileSync(configPath, JSON.stringify({ ...config, argv: [process.execPath, script] }));
+  p.beginLaunch();
+  // The same unambiguous inventory the real-wrapper cases use, so the guard's ps reads are quick.
+  const env: NodeJS.ProcessEnv = { ...process.env, MISSION_PS_BIN: writeResumeProcessInventory(home), WORK_UNIT_ID: "wu_01JD00000000000000000000PN" };
+  const child = spawn(p.wrappedArgv[0]!, p.wrappedArgv.slice(1), { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", (data) => { stderr += data; });
+  const code = await new Promise((resolve) => child.once("exit", resolve));
+  assert.equal(code, 0, stderr);
+  const observed = JSON.parse(readFileSync(marker, "utf8")) as { workUnitId: string | null };
+  assert.equal(observed.workUnitId, workUnitId, "the resume's own decision, never the pane's");
+});
+
 for (const { doubleFork, signal } of [{ doubleFork: false, signal: null }, { doubleFork: true, signal: null },
-  { doubleFork: false, signal: "SIGHUP" }] as const) test(`real wrapper retains credentials for a ${doubleFork ? "double-forked" : "detached"} descendant${signal ? " after " + signal : ""}`, { timeout: 30_000 }, async () => {
+  { doubleFork: false, signal: "SIGHUP" }] as const) test(`real wrapper retains credentials for a ${doubleFork ? "double-forked" : "detached"} descendant${signal ? " after " + signal : ""}`, { timeout: 30_000 }, async (t) => {
   const nativeId = `detached-${doubleFork}-${signal}`;
   writeFileSync(join(home, "token"), "fixture-only-loopback-credential", { mode: 0o600 });
   const p = await prepareTerminalResume(session(nativeId), context);
@@ -483,27 +533,7 @@ ${signal ? "await new Promise(()=>setInterval(()=>{},1000));" : ""}`);
   let stderr = "";
   guard.stderr.on("data", (data) => { stderr += data; });
   const exited = new Promise((resolve) => guard.once("exit", resolve));
-  try {
-    if (signal) {
-      const readyDeadline = Date.now() + 15_000;
-      while (Date.now() < readyDeadline && !existsSync(marker) && guard.exitCode === null) await delay(30);
-      assert.ok(existsSync(marker), stderr);
-      process.kill(-guard.pid!, signal);
-    }
-    assert.equal(await exited, signal ? 1 : 0, stderr);
-    assert.ok(existsSync(marker), "the descendant started before its parents exited");
-    const observed = JSON.parse(readFileSync(marker, "utf8"));
-    process.kill(observed.pid, 0);
-    assert.equal(observed.home, p.stateHome);
-    assert.ok(existsSync(configPath), "agent exit must not remove a detached descendant's environment");
-    assert.equal(resumeLeaseStatus(p.lease).state, "claimed");
-    reconcileResumeLeases(p.lease.root, Date.now() + RESUME_START_MS * 100);
-    assert.ok(existsSync(configPath), "an ambiguous descendant prevents age-based cleanup after restart");
-    await assert.rejects(prepareTerminalResume(session(nativeId), context), /unresolved|already|still/i);
-    writeFileSync(check, "check credentials after guard exit");
-    for (let i = 0; i < 100 && !existsSync(result); i++) await delay(30);
-    assert.equal(readFileSync(result, "utf8"), "true", "the surviving descendant can still read its Mission credential");
-  } finally {
+  t.after(async () => {
     writeFileSync(stop, "stop");
     if (guard.exitCode === null) guard.kill("SIGTERM");
     await exited;
@@ -518,7 +548,26 @@ ${signal ? "await new Promise(()=>setInterval(()=>{},1000));" : ""}`);
         await delay(30);
       }
     }
+  });
+  if (signal) {
+    const readyDeadline = Date.now() + 15_000;
+    while (Date.now() < readyDeadline && !existsSync(marker) && guard.exitCode === null) await delay(30);
+    assert.ok(existsSync(marker), stderr);
+    process.kill(-guard.pid!, signal);
   }
+  assert.equal(await exited, signal ? 1 : 0, stderr);
+  assert.ok(existsSync(marker), "the descendant started before its parents exited");
+  const observed = JSON.parse(readFileSync(marker, "utf8"));
+  process.kill(observed.pid, 0);
+  assert.equal(observed.home, p.stateHome);
+  assert.ok(existsSync(configPath), "agent exit must not remove a detached descendant's environment");
+  assert.equal(resumeLeaseStatus(p.lease).state, "claimed");
+  reconcileResumeLeases(p.lease.root, Date.now() + RESUME_START_MS * 100);
+  assert.ok(existsSync(configPath), "an ambiguous descendant prevents age-based cleanup after restart");
+  await assert.rejects(prepareTerminalResume(session(nativeId), context), /unresolved|already|still/i);
+  writeFileSync(check, "check credentials after guard exit");
+  for (let i = 0; i < 100 && !existsSync(result); i++) await delay(30);
+  assert.equal(readFileSync(result, "utf8"), "true", "the surviving descendant can still read its Mission credential");
 });
 
 test("symlinks, foreign locators and corrupt records cannot authorize deletion", () => {

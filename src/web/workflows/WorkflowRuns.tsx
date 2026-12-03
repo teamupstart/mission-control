@@ -1,7 +1,14 @@
+import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
+import { workflowCommandName } from "@shared/workflow.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { repositoryCitationLabel } from "@shared/repository-access.ts";
+import { RepositoryQueryHistory, type RepositoryCitation } from "./RepositoryQueryHistory.tsx";
+import { workflowHasUnpublishedChanges, workflowPublicationRetained } from "@shared/workflow-publication.ts";
 import { CodeRabbitReviewSummarySchema } from "@shared/protocol.ts";
 import { useLibraryEscape } from "../library/useLibraryEscape.ts";
 import { featureAction } from "../lib/experience.ts";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, createContext, useCallback, useContext, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { Session } from "@shared/types.ts";
 import type {
   EvidenceRef,
@@ -73,6 +80,7 @@ import type {
 } from "./run-model.ts";
 import {
   actionBlockSentence,
+  sessionActionRecheckOffered,
   actionWaitSentence,
   attemptStateLabel,
   cancelGateHint,
@@ -102,6 +110,7 @@ import {
   inheritedAttempts,
   inheritedPasses,
   inspectorGateSentence,
+  localReviewGate,
   inspectorFooterStatus,
   latestAttemptsFor,
   elapsedSpansFor,
@@ -292,16 +301,27 @@ function ErrorLine({
   );
 }
 
+const RepositoryCitations = createContext<{
+  citations: Record<string, RepositoryCitation>;
+  open: (citation: RepositoryCitation) => void;
+} | null>(null);
+
 function EvidenceList({ evidence }: { evidence: EvidenceRef[] }): React.JSX.Element | null {
+  const review = useContext(RepositoryCitations);
   if (evidence.length === 0) return null;
   return (
     <ul className="wf-run-evidence">
-      {evidence.map((item, index) => (
-        <li key={`${item.kind}:${item.path ?? ""}:${item.line ?? ""}:${index}`}>
-          <code>{item.kind}{item.path ? ` · ${item.path}` : ""}{item.line ? `:${item.line}` : ""}</code>
-          <span>{item.quote}</span>
-        </li>
-      ))}
+      {evidence.map((item, index) => {
+        const citation = item.kind === "repository" && review?.citations[item.evidenceHandleId];
+        return (
+          <li key={`${item.kind}:${item.path ?? ""}:${item.line ?? ""}:${index}`}>
+            <code>{item.kind}{item.path ? ` · ${item.path}` : ""}{item.line ? `:${item.line}` : ""}</code>
+            {item.kind === "repository" && citation && review && citation.operationId === item.operationId ? <Tooltip label="Open the recorded query and cited range">
+              <button className="btn" onClick={() => review.open(citation)}>{repositoryCitationLabel(citation)}</button>
+            </Tooltip> : <span>{item.kind === "repository" ? "Repository range unavailable" : item.quote}</span>}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -464,6 +484,17 @@ function CodeRabbitReview({ summary }: { summary: import("@shared/workflow.ts").
   </div>;
 }
 
+function LocalInspectorReviewDetails({ value }: { value: unknown }): React.JSX.Element | null {
+  const preview = useFeatureFlag(LOCAL_INSPECTOR_FLAG_ID);
+  const parsed = LocalInspectorReviewSchema.safeParse(value);
+  if (!preview || !parsed.success) return null;
+  const review = parsed.data;
+  return <div className="wf-run-review-summary">
+    {(review.status === "passed" || review.status === "failed") && <p>Reviewed the submitted worktree with read-only repository access.</p>}
+    <p>Blocking severity: {review.blockingSeverity} and above · {review.findingCount} unresolved {review.findingCount === 1 ? "finding" : "findings"}</p>
+  </div>;
+}
+
 function CheckCard({
   runId,
   attempt,
@@ -476,7 +507,7 @@ function CheckCard({
   const view = checkStatusView(outcome.status);
   const chip = checkChip(outcome);
   const parts = [
-    outcome.command ? formatCheckCommand(outcome.command) : outcome.slot === "coderabbit" ? "review not executed" : "no command configured",
+    outcome.slot === "inspector" ? null : outcome.command ? formatCheckCommand(outcome.command) : outcome.slot === "coderabbit" ? "review not executed" : "no command configured",
     outcome.exitCode === null ? null : `exit ${outcome.exitCode}`,
     outcome.timeoutMs === null ? null : `timeout ${outcome.timeoutMs / 60_000} min`,
     `attempt ${attempt.attempt}`,
@@ -486,16 +517,17 @@ function CheckCard({
     <article className={`wf-run-card wf-run-check is-${outcome.status}`}>
       <header className="wf-run-card-head">
         <span className={`workflow-chip workflow-${chip.tone}`}>{chip.label}</span>
-        <strong>Command · {outcome.slot}</strong>
+        <strong>Command · {workflowCommandName(outcome.slot)}</strong>
       </header>
       <p className="wf-run-summary" role={outcome.warning ? "status" : undefined}>{outcome.note}</p>
       {outcome.diagnosticError && <p role="alert" className="wf-error">Error: {outcome.diagnosticError}</p>}
       {outcome.review && <CodeRabbitReview summary={outcome.review} />}
+      {outcome.localInspector && <LocalInspectorReviewDetails value={outcome.localInspector} />}
 
-      <p className="wf-run-check-sentence">{outcome.slot === "coderabbit" && ["skipped", "budget_spent"].includes(outcome.status) ? "CodeRabbit did not complete a review. See the recorded warning and configuration." : view.sentence}</p>
+      {outcome.slot !== "inspector" && <p className="wf-run-check-sentence">{outcome.slot === "coderabbit" && ["skipped", "budget_spent"].includes(outcome.status) ? "CodeRabbit did not complete a review. See the recorded warning and configuration." : view.sentence}</p>}
       {outcome.output && (
         <div className="wf-run-card-body">
-          <h5>Command output</h5>
+          <h5>{outcome.slot === "inspector" ? "Local Inspector findings" : "Command output"}</h5>
           {/* The TAIL, which is what the runner kept: a build prints its failure last. The
               omitted count is stated rather than implied by an ellipsis, so nobody reads a
               bounded log as the whole one. */}
@@ -544,11 +576,14 @@ function SessionActionCard({
   status,
   state,
   verifiedShipping,
+  recheckOffered,
 }: {
   attempt: WorkflowNodeAttempt;
   status: PipelineStatus;
   state: SessionActionProgress | null;
   verifiedShipping: boolean;
+  /** `sessionActionRecheckOffered` for this attempt: the daemon offers the round-free re-check. */
+  recheckOffered: boolean;
 }): React.JSX.Element {
   const snapshot = attempt.sessionAction;
   const blocked = state?.blocked ?? null;
@@ -571,11 +606,13 @@ function SessionActionCard({
           that had just said the same thing. */}
       <p className="wf-run-summary">
         {blocked
-          ? actionBlockSentence(blocked.code)
+          ? actionBlockSentence(blocked.code, recheckOffered)
           : state?.wait
             ? actionWaitSentence(state.wait)
             : state?.complete
-              ? warnings.length > 0
+              ? state.expectation?.kind === "no_change"
+                ? `No changes to publish. The checkout is clean and its HEAD is already contained in ${state.expectation.baseRef}. No pull request was needed.`
+                : warnings.length > 0
                 ? "The pull request was opened and the workflow continued with a warning."
                 : verifiedShipping
                 ? "The pull request was verified open at the captured commit, its content matched the prior review, and the workflow reached End."
@@ -646,6 +683,13 @@ function SessionActionCard({
   );
 }
 
+function useFrozenAccessLabel(attempt: WorkflowNodeAttempt) {
+  const preview = useFeatureFlag(PERSONA_REPOSITORY_ACCESS_FLAG_ID);
+  if (!attempt.persona) return null;
+  if (attempt.persona.repositoryAccess === "read") return "Read-only repository access";
+  return preview ? "No repository access" : null;
+}
+
 function VerdictCard({
   attempt,
   verdict,
@@ -656,6 +700,7 @@ function VerdictCard({
   meta: ReturnType<typeof verdictMeta>;
 }): React.JSX.Element {
   const parts = [
+    useFrozenAccessLabel(attempt),
     recordedRoutingLabel(meta),
     meta.durationMs === null ? null : `${Math.round(meta.durationMs / 1000)}s`,
     meta.costUsd === null ? "cost unavailable" : `$${meta.costUsd.toFixed(4)}`,
@@ -724,6 +769,7 @@ function AttemptCard({
   attempt: WorkflowNodeAttempt;
   name: string;
 }): React.JSX.Element {
+  const access = useFrozenAccessLabel(attempt);
   return (
     <article className="wf-run-card wf-run-attempt">
       <header className="wf-run-card-head">
@@ -732,6 +778,7 @@ function AttemptCard({
       </header>
       <p className="wf-run-meta">
         {[
+          access,
           recordedRoutingLabel(attempt),
           attempt.persona ? `Persona revision ${attempt.persona.sourceRevision}` : null,
         ].filter(Boolean).join(" · ")}
@@ -749,6 +796,7 @@ function AttemptCard({
       <ErrorLine raw={attempt.error} />
       {attempt.output && typeof attempt.output === "object" && !Array.isArray(attempt.output) && attempt.output.setup === true && <Tooltip label="Inspect CodeRabbit installation, version and stored authentication"><a href="#/settings/setup">Settings &gt; Setup</a></Tooltip>}
       {attempt.output && typeof attempt.output === "object" && !Array.isArray(attempt.output) && attempt.output.review && <CodeRabbitBlockedReview value={attempt.output.review} />}
+      {attempt.output && typeof attempt.output === "object" && !Array.isArray(attempt.output) && attempt.output.localInspector && <LocalInspectorReviewDetails value={attempt.output.localInspector} />}
       <RetainedCommandOutput
         runId={runId}
         attemptId={attempt.id}
@@ -1005,7 +1053,8 @@ function WorklistRailRow({
           lines: [
             item.outcome.command
               ? formatCheckCommand(item.outcome.command)
-              : item.outcome.slot === "coderabbit" ? "review not executed" : "no command configured",
+              : item.outcome.slot === "inspector" ? "Worktree review"
+                : item.outcome.slot === "coderabbit" ? "review not executed" : "no command configured",
             ...(item.outcome.exitCode === null ? [] : [`exit ${item.outcome.exitCode}`]),
           ],
         };
@@ -1732,10 +1781,12 @@ const runRecordTabId = (pane: RunRecordPane): string => `run-record-tab-${pane}`
 const runRecordPaneId = (pane: RunRecordPane): string => `run-record-pane-${pane}`;
 
 function RunRecordTabs({
+  selectPaneRef,
   panes,
   routePane,
   onPane,
 }: {
+  selectPaneRef: React.Ref<(pane: RunRecordPane) => void>;
   panes: readonly RunRecordPaneSpec[];
   /** The pane the address bar names, or null. Ignored when this run does not offer it. */
   routePane: RunRecordPane | null;
@@ -1791,6 +1842,7 @@ function RunRecordTabs({
     if (onPane) onPane(pane);
     else setPick(pane);
   };
+  useImperativeHandle(selectPaneRef, () => select);
   /**
    * Arrow keys move between tabs, which is the half of `role="tablist"` a plain row of buttons
    * does not get for free. Home and End are included because a bar that grows a fifth pane
@@ -2127,7 +2179,6 @@ function DeliveriesPane({
     </>
   );
 }
-
 
 /**
  * Every frozen image body for one submission, fetched once and shared by everything that draws it.
@@ -3122,11 +3173,29 @@ function IntentPane({
                 {context.evidence.workingTreeStatusTruncated ? " · status truncated" : ""}
               </dd>
             </div>
+            {context.evidence.publication && <div><dt>Publication</dt><dd>
+              {workflowHasUnpublishedChanges(context.evidence)
+                ? "Required changes still need to be committed and pushed"
+                : "Required changes are committed; the PR must match this content"}
+            </dd></div>}
             <div><dt>Fingerprint</dt><dd><code>{evidenceFingerprint}</code></dd></div>
             <div><dt>Diff</dt><dd>{context.evidence.diffTruncated ? "truncated" : "complete"}</dd></div>
             <div><dt>Transcript</dt><dd>{context.evidence.transcriptTruncated ? "truncated" : "complete"}</dd></div>
             <div><dt>Standards</dt><dd>{context.evidence.standardsTruncated ? "truncated" : "complete"}</dd></div>
           </dl>
+          {context.evidence.publication && (
+            <>
+              <p>{workflowPublicationRetained(context.evidence)
+                ? `${context.evidence.publication.localArtifacts.length} local report artifact${context.evidence.publication.localArtifacts.length === 1 ? "" : "s"} retained outside Git`
+                : "Local artifact retention is incomplete; publication exemptions cannot be used"}</p>
+              {context.evidence.publication.unpublishedPaths.length > 0 && (
+                <div><p>Required publication paths</p><pre>{context.evidence.publication.unpublishedPaths.join("\n")}</pre></div>
+              )}
+              {(context.evidence.publication.artifactProblems?.length ?? 0) > 0 && (
+                <div><p>Correct these reports before resubmitting</p><pre>{context.evidence.publication.artifactProblems!.join("\n")}</pre></div>
+              )}
+            </>
+          )}
           {context.evidence.retention?.state === "pruned" ? (
             <p>
               Raw diff, transcript, status paths, and standards bodies were pruned.
@@ -3180,13 +3249,14 @@ function CompletionPane({
 }): React.JSX.Element {
   const gate = detail.inspectorGate;
   const spentGateCondition = spentInspectorGateCondition(detail);
+  const local = localReviewGate(detail);
   return (
     <>
       {gate && summary.gate && (
         <div className="wf-run-strip">
           <RunStat
             label="Gate"
-            value={summary.gate.label}
+            value={local ? "Reviewed locally" : summary.gate.label}
             tone={summary.gate.tone === "passed" ? "ok" : summary.gate.tone === "failed" ? "alert" : null}
           />
           <RunStat
@@ -3215,7 +3285,16 @@ function CompletionPane({
       {gate && (
         <>
           <p className="wf-run-sentence">{inspectorGateSentence(detail)}</p>
-          <h5 className="wf-run-subhead">Findings</h5>
+          {local && (
+            <section aria-label="Local Inspector review">
+              <h5 className="wf-run-subhead">Local Inspector findings</h5>
+              {local.outcome?.output
+                ? <pre className="wf-run-check-output">{local.outcome.output}</pre>
+                : <p className="wf-run-empty">The Local Inspector recorded no findings on the reviewed tree.</p>}
+              {local.outcome?.note && <p className="wf-run-meta">{local.outcome.note}</p>}
+            </section>
+          )}
+          <h5 className="wf-run-subhead">{local ? "GitHub Inspector findings" : "Findings"}</h5>
           {gate.findings.length === 0 ? (
             /* Two sentences, because "no findings" means two different things. A gate that
                has adopted a pull request and found nothing wrong is a result; a gate that has
@@ -3542,6 +3621,15 @@ export function WorkflowRunView({
     sequence: number;
   } | null>(null);
   useEffect(() => setDirectiveNodeId(null), [detail.run.id]);
+  const selectRecordPane = useRef<((pane: RunRecordPane) => void) | null>(null);
+  const openWorklist = (nodeIds: readonly string[]): void => {
+    setWorklistFocus(current => ({
+      runId: detail.run.id,
+      nodeIds,
+      sequence: (current?.sequence ?? 0) + 1,
+    }));
+    selectRecordPane.current?.("worklist");
+  };
   const currentWorklistFocus = worklistFocus?.runId === detail.run.id ? worklistFocus : null;
   const directiveNode = directiveNodeId ? nodeById.get(directiveNodeId) : null;
   const directiveTarget = directiveNode?.kind === "persona" ? directiveNode : null;
@@ -3588,9 +3676,7 @@ export function WorkflowRunView({
   const context = contextRound && detail.contextState === "captured"
     ? readCapturedContext(contextRound.context)
     : null;
-  const contextUnreadable = contextRound !== null
-    && detail.contextState === "captured"
-    && context === null;
+
   const submissionImages = viewed
     ? detail.evidenceImages?.find((group) => group.submissionId === viewed.id)?.images ?? []
     : [];
@@ -3600,6 +3686,10 @@ export function WorkflowRunView({
   const inspectorGate = detail.inspectorGate;
   const spentGateStatus = spentInspectorGateStatus(detail);
   const roundAttempts = detail.attempts.filter((attempt) => attempt.submissionId === viewed?.id);
+  const codeRabbitAllowanceSkipped = roundAttempts.some((attempt) => {
+    const outcome = checkOutcomeOf(attempt);
+    return outcome?.slot === "coderabbit" && outcome.status === "budget_spent";
+  });
   // Split by what the attempt IS, read off the durable snapshot column the runtime writes for
   // exactly this kind - never guessed from the absence of a verdict, which is also what an
   // errored reviewer looks like.
@@ -3731,6 +3821,8 @@ export function WorkflowRunView({
    */
   const grantNotice = runGrantNotice(detail);
   const announcedGrant = useRef<string | null>(null);
+  const [queryTarget, setQueryTarget] = useState<{ runId: string; citation: RepositoryCitation; selection: number } | null>(null);
+  const target = queryTarget?.runId === detail.run.id ? queryTarget : null;
   const [grantAnnouncement, setGrantAnnouncement] = useState("");
   useEffect(() => {
     if (announcedGrant.current === grantNotice) return;
@@ -3740,6 +3832,10 @@ export function WorkflowRunView({
     setGrantAnnouncement(`${grantNotice} ${parkedSentence ?? "The review can continue."}`);
   }, [grantNotice, parkedSentence]);
   return (
+    <RepositoryCitations.Provider value={{
+      citations: detail.repositoryReview?.citations ?? {},
+      open: citation => setQueryTarget(previous => ({ runId: detail.run.id, citation, selection: (previous?.selection ?? 0) + 1 })),
+    }}>
     <section className="wf-run-detail">
       <p className="sr-only" aria-live="assertive">{uncertainAnnouncement}</p>
       <p className="sr-only" aria-live="polite">{grantAnnouncement}</p>
@@ -4105,6 +4201,11 @@ export function WorkflowRunView({
               </details>
             </div>
           )}
+          {codeRabbitAllowanceSkipped && (
+            <p className="wf-run-notice" role="status">
+              CodeRabbit review skipped because the run allowance is exhausted.
+            </p>
+          )}
         </section>
       )}
 
@@ -4171,16 +4272,8 @@ export function WorkflowRunView({
             && !["completed", "cancelled", "failed"].includes(detail.run.status)
             ? setDirectiveNodeId
             : undefined}
-          onOpenNode={(nodeId) => setWorklistFocus((current) => ({
-            runId: detail.run.id,
-            nodeIds: [nodeId],
-            sequence: (current?.sequence ?? 0) + 1,
-          }))}
-          onOpenStage={(nodeIds) => setWorklistFocus((current) => ({
-            runId: detail.run.id,
-            nodeIds: [...nodeIds],
-            sequence: (current?.sequence ?? 0) + 1,
-          }))}
+          onOpenNode={nodeId => openWorklist([nodeId])}
+          onOpenStage={openWorklist}
         />
       ) : (
         <p className="wf-run-error" role="alert">
@@ -4211,6 +4304,7 @@ export function WorkflowRunView({
                   attempt={attempt}
                   state={state}
                   status={sessionActionStatus(attempt.state, state?.wait ?? null)}
+                  recheckOffered={sessionActionRecheckOffered(detail, attempt.id)}
                   verifiedShipping={Boolean(
                     viewedRound?.verifiedShipping
                     && continuationSourceAttempt(detail, viewedRound.submissionId)?.id === attempt.id
@@ -4236,6 +4330,7 @@ export function WorkflowRunView({
         * calls and the Timeline, both deliberately unchanged.
         */}
       <RunRecordTabs
+        selectPaneRef={selectRecordPane}
         routePane={pane}
         onPane={onPane}
         panes={[
@@ -4419,6 +4514,9 @@ export function WorkflowRunView({
           },
         ]}
       />
+
+      {detail.repositoryReview && <RepositoryQueryHistory key={detail.run.id + ":" + (target?.selection ?? 0)}
+        runId={detail.run.id} review={detail.repositoryReview} target={target?.citation} />}
 
       <section className="wf-run-section">
         <header className="wf-run-section-head">
@@ -4618,6 +4716,7 @@ export function WorkflowRunView({
         </dl>
       </details>
     </section>
+    </RepositoryCitations.Provider>
   );
 }
 
@@ -4774,12 +4873,19 @@ export function WorkflowRuns({
       if (generation === listGeneration.current) setListLoading(false);
     }
   };
+  // The filters are the trigger; `listPage` is read at its latest. Every page request shares
+  // one counter, so the cleanup retires whichever is newest, including a "load more".
+  const listFirstPage = useEffectEvent(() => { void listPage(null, false); });
+  const retireListPages = useCallback(() => { listGeneration.current++; }, []);
   useEffect(() => {
     setHistory([]);
     setNextCursor(null);
-    void listPage(null, false);
-    return () => { listGeneration.current++; };
-  }, [filterKey]);
+    listFirstPage();
+    return retireListPages;
+  }, [filterKey, retireListPages]);
+  const filterStatus = filters?.status;
+  const filterWorkflowId = filters?.workflowId;
+  const filterSession = filters?.session;
 
   useEffect(() => {
     const live = new Map(runs.map((run) => [run.id, run]));
@@ -4789,9 +4895,9 @@ export function WorkflowRuns({
         .map((run) => live.get(run.id) ?? run);
       for (const run of runs) {
         if (reconciled.some((item) => item.id === run.id)) continue;
-        const matches = (!filters?.status || run.status === filters.status)
-          && (!filters?.workflowId || run.workflowId === filters.workflowId)
-          && (!filters?.session || run.sessionId === filters.session || run.noteKey === filters.session);
+        const matches = (!filterStatus || run.status === filterStatus)
+          && (!filterWorkflowId || run.workflowId === filterWorkflowId)
+          && (!filterSession || run.sessionId === filterSession || run.noteKey === filterSession);
         if (
           matches
           && !["completed", "cancelled", "failed"].includes(run.status)
@@ -4799,7 +4905,7 @@ export function WorkflowRuns({
       }
       return reconciled;
     });
-  }, [runs, filterKey]);
+  }, [runs, filterKey, filterSession, filterStatus, filterWorkflowId]);
   useEffect(() => {
     const index = selectedRunId
       ? ordered.findIndex((run) => run.id === selectedRunId)
@@ -4885,14 +4991,19 @@ export function WorkflowRuns({
   useEffect(() => {
     loadCommit.current.commit(committedLoadGeneration);
   }, [committedLoadGeneration]);
+  // Every detail load shares one counter, so retiring bumps whichever load is newest at that
+  // moment, including an action's reload started after the effect ran.
+  const retireDetailLoads = useCallback(() => { loadGeneration.current++; }, []);
   useEffect(() => {
     mounted.current = true;
+    // The barrier is created once and never replaced, so the one seen here is the one to release.
+    const commit = loadCommit.current;
     return () => {
       mounted.current = false;
-      loadGeneration.current++;
-      loadCommit.current.release();
+      retireDetailLoads();
+      commit.release();
     };
-  }, []);
+  }, [retireDetailLoads]);
   /**
    * `keepError` is what makes a refused action VISIBLE.
    *
@@ -4936,12 +5047,13 @@ export function WorkflowRuns({
   };
   // A DIFFERENT run is being read: drop the previous one's detail and round in the same commit,
   // because a submission id from the old run must not survive one render into the new one.
+  const loadSelected = useEffectEvent(() => { void load(true); });
   useEffect(() => {
     setRoundId(null);
     setConfirm(null);
-    void load(true);
-    return () => { loadGeneration.current++; };
-  }, [selected]);
+    loadSelected();
+    return retireDetailLoads;
+  }, [retireDetailLoads, selected]);
   /**
    * The SAME run's summary moved. Refresh IN PLACE.
    *
@@ -4957,9 +5069,14 @@ export function WorkflowRuns({
    * the run already on screen, so first mount (no detail yet) is left to the effect above and
    * does not fetch twice.
    */
-  useEffect(() => {
-    if (!selectedSummary || selectedSummary.id !== detail?.run.id) return;
+  // The summary is the trigger; the detail on screen and `load` are read at their latest.
+  const refreshInPlace = useEffectEvent((summaryId: string) => {
+    if (summaryId !== detail?.run.id) return;
     void load();
+  });
+  useEffect(() => {
+    if (!selectedSummary) return;
+    refreshInPlace(selectedSummary.id);
   }, [selectedSummary]);
   const actionController = useRunActions(selected ?? "", () => load());
 
@@ -5253,7 +5370,7 @@ export function WorkflowRuns({
         <div className="wf-run-list" role="list" aria-label="Workflow runs">
           {ordered.map((run) => (
             <div role="listitem" key={run.id}>
-              <Tooltip label={`Open this ${run.workflowName} run - ${runTriageSentence(run)}`}>
+              <Tooltip label={`Open ${run.sessionName ? `${run.sessionName} (${run.workflowName})` : `this ${run.workflowName}`} run - ${runTriageSentence(run)}`}>
                 <button
                   ref={(node) => {
                     if (node) runRows.current.set(run.id, node);
@@ -5264,9 +5381,12 @@ export function WorkflowRuns({
                   onClick={() => onSelectRun(run.id)}
                 >
                   <span className="wf-run-row-head">
-                    <strong>{run.workflowName}</strong>
+                    <strong>{run.sessionName || run.workflowName}</strong>
                     <span className="wf-run-version">v{run.workflowVersion}</span>
                   </span>
+                  {run.sessionName && (
+                    <span className="wf-run-row-workflow">{run.workflowName}</span>
+                  )}
                   <span className={`workflow-chip workflow-${workflowRunTone(run)}`}>
                     {runStatusLabel(run.status)}
                   </span>

@@ -23,12 +23,12 @@ test("all three switches on, in a trusted repo: live", () => {
   assert.equal(inspectorPosture(live, "/repo", "/repo"), "live");
 });
 
-test("the shipped defaults are the off position", () => {
-  const fresh = InspectorConfigSchema.parse({});
-  assert.equal(fresh.enabled, false);
-  assert.equal(fresh.mode, "dry-run");
-  assert.deepEqual(fresh.repoAllowlist, []);
-  assert.equal(inspectorPosture(fresh, "/repo", "/repo"), "off");
+test("a legacy config with missing fields retains its original off posture", () => {
+  const legacy = InspectorConfigSchema.parse({});
+  assert.equal(legacy.enabled, false);
+  assert.equal(legacy.mode, "dry-run");
+  assert.deepEqual(legacy.repoAllowlist, []);
+  assert.equal(inspectorPosture(legacy, "/repo", "/repo"), "off");
 });
 
 test("disabled reports off, whatever the other two say", () => {
@@ -109,6 +109,7 @@ test("the operator's config: armed for shipping, unpublished by the Inspector, d
     // A completed, clean review of exactly this head - which dry run produces.
     reviewedSha: "deadbeef",
     reviewPosture: "dry-run",
+    localReview: { enabled: false, matchedHeadSha: null },
     workflowGate: "none",
     rounds: 1,
     openFindings: 0,
@@ -117,4 +118,12 @@ test("the operator's config: armed for shipping, unpublished by the Inspector, d
 
   assert.equal(verdict.merge, false, "an unpublished review must never land a commit");
   assert.equal(verdict.block, "inspector-dry-run");
+});
+
+test("a local head that reaches the rerun question is reviewed on GitHub once Live", () => {
+  // The worker records a still-matching head and stops before this question, so a `local`
+  // head asked about here no longer matches a passed local review.
+  assert.equal(reviewNeedsLiveRerun("live", "local"), true);
+  // A non-live posture still spends nothing.
+  assert.equal(reviewNeedsLiveRerun("dry-run", "local"), false);
 });

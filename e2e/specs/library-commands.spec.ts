@@ -78,7 +78,6 @@ async function shoot(page: Page, name: string): Promise<void> {
     await page.setViewportSize({ width, height: 1000 });
     await page.waitForTimeout(300);
     await page.screenshot({ path: `${EVIDENCE}${name}-${suffix}.png`, fullPage: true });
-    // eslint-disable-next-line no-console
     console.log(`CAPTURED e2e/.artifacts/library-commands/${name}-${suffix}.png`);
   }
   await page.setViewportSize(original);
@@ -111,6 +110,30 @@ const ruleRows = (page: Page) =>
   rulesTable(page).getByRole("row").filter({ has: page.getByRole("rowheader") });
 
 const hash = (page: Page) => page.evaluate(() => location.hash);
+
+test("Local Inspector shows a 20-minute default and honors a saved custom timeout", async ({ dashboard, daemon }) => {
+  const enabled = await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: { kind: "flag", id: "local-inspector-opt-in", enabled: true },
+  });
+  expect(enabled.ok()).toBe(true);
+  await dashboard.goto(`${daemon.baseURL}/#/library/commands/inspector`);
+
+  const timeout = dashboard.getByRole("spinbutton", { name: "Timeout in minutes" });
+  const useDefault = dashboard.getByRole("checkbox", { name: "Use slot default" });
+  await expect(useDefault).toBeChecked();
+  await expect(timeout).toBeDisabled();
+  await expect(timeout).toHaveValue("20");
+  await expect(dashboard.getByText("The default is 20 minutes.", { exact: false })).toBeVisible();
+  await shoot(dashboard, "local-inspector-default");
+
+  await useDefault.uncheck();
+  await timeout.fill("30");
+  await dashboard.getByRole("button", { name: "Save Command" }).click();
+  await expect.poll(async () => slotOf(await catalog(daemon), "inspector").timeoutMs).toBe(1_800_000);
+  await dashboard.reload();
+  await expect(useDefault).not.toBeChecked();
+  await expect(timeout).toHaveValue("30");
+});
 
 test("the Commands shelf is the sixth question, with six built-in cards and no New", async ({
   dashboard,
@@ -195,7 +218,8 @@ test("a global default is typed, previewed, saved, and lands in the daemon's cat
   expect(telemetry.ok).toBe(true);
   // Precondition, asserted rather than assumed: every claim below is about a change of state.
   const opening = await catalog(daemon);
-  expect(opening.map((view) => view.slot)).toEqual([...SLOTS]);
+  // The persisted catalog includes the preview slot even while its authoring surfaces are hidden.
+  expect(opening.map((view) => view.slot)).toEqual([...SLOTS, "inspector"]);
   expect(opening.every((view) => view.defaultCommand === null)).toBe(true);
 
   await dashboard.goto(`${daemon.baseURL}/#/library`);
@@ -283,8 +307,8 @@ test("an unconfigured slot's run budget reads once per run, in the control and i
   // The ceiling is offered as a plain choice rather than hidden behind a number box, and it
   // says what it MEANS - a budget covering the initial submission plus every repair round can
   // never be spent, which is one more than the repair-round cap.
-  await expect(budget.getByRole("option")).toHaveCount(21);
-  await expect(budget.getByRole("option", { name: "21 times per run (every round)" }))
+  await expect(budget.getByRole("option")).toHaveCount(41);
+  await expect(budget.getByRole("option", { name: "41 times per run (every round)" }))
     .toHaveCount(1);
 
   // Untouched, so nothing to save. A default that arrived as a dirty draft would offer to

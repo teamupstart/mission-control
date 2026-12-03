@@ -2,10 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { tempDir } from "./temp-root.mjs";
 
 /**
  * The one place this bridge is allowed to write to an agent's stdout, exercised as the agent
@@ -23,7 +22,7 @@ import { fileURLToPath } from "node:url";
  * decision, and `test/hook-bridge-decision.test.ts` owns the transport's fail-open rules.
  */
 
-const home = mkdtempSync(join(tmpdir(), "mission-hook-script-"));
+const home = tempDir("mission-hook-script-");
 const HOOK = fileURLToPath(new URL("../hooks/harness-hook.mjs", import.meta.url));
 
 /** Run the hook script against a daemon that answers `reply`, and report what it printed. */
@@ -111,6 +110,38 @@ test("a daemon that is down neither blocks the prompt nor fails the hook", async
   });
   assert.equal(run.stdout, "");
   assert.equal(run.code, 0);
+});
+
+test("a hook a sub-agent raised forwards its agent_id, and the parent's own hook does not invent one", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      bodies.push(JSON.parse(raw) as Record<string, unknown>);
+      res.writeHead(204);
+      res.end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const send = (payload: Record<string, unknown>) => new Promise<void>((resolve) => {
+    const child = execFile(
+      process.execPath,
+      [HOOK, "PreToolUse"],
+      { env: { ...process.env, MISSION_PORT: String(port), MISSION_HOME: home, MISSION_HEADLESS: "" } },
+      () => resolve(),
+    );
+    child.stdin?.end(JSON.stringify(payload));
+  });
+  try {
+    await send({ session_id: "agent-1", cwd: "/repo", tool_name: "Grep", agent_id: "sub-7", agent_type: "Explore" });
+    await send({ session_id: "agent-1", cwd: "/repo", tool_name: "Grep" });
+  } finally {
+    server.close();
+  }
+  assert.equal(bodies[0]?.agentId, "sub-7");
+  assert.equal("agentId" in (bodies[1] ?? {}), false);
 });
 
 process.on("exit", () => rmSync(home, { recursive: true, force: true }));

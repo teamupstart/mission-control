@@ -1,0 +1,84 @@
+import { join } from "node:path";
+import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FeatureFlagsConfigSchema, resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { publishedIsCurrent, stageMod } from "../server/mod-stage.ts";
+
+/**
+ * Phase 16 (spec 7.10a): at app start, with the `headless-mode` flag on, publish the bundled mod
+ * to `{stateDir}/mod/` through the same `stageMod` that `mctl setup` uses (a rename, never a copy
+ * onto the published path). Staging never installs. When the installed version differs from the
+ * staged one, doctor's `mod-current` reports it and `mctl setup` brings it current.
+ *
+ * The flag lives in the daemon's database, which the shell never opens, so it is read from the daemon's own
+ * flag route, `GET /api/feature-flags`. */
+
+export interface StageAtStartPorts {
+  /** Whether the flag is on, as the running daemon reports it. */
+  flagOn: () => Promise<boolean>;
+  /** The built mod folder marketplace shipped in the app, `dist/mod`. */
+  source: string;
+  /** `{stateDir}/mod`. */
+  dest: string;
+  stage?: typeof stageMod;
+  isCurrent?: typeof publishedIsCurrent;
+  log: (line: string) => void;
+  /** How many times to read the flag before giving up on a daemon that is not answering yet. Default 5. */
+  flagAttempts?: number;
+  /** Pause between those reads, in ms. Default 2000. */
+  flagRetryDelayMs?: number;
+}
+
+/** Reads the flag, trying again after a read that throws (the daemon is still coming up); a reply that says off is final. */
+async function readFlagWithRetry(ports: StageAtStartPorts): Promise<boolean> {
+  const attempts = ports.flagAttempts ?? 5;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await ports.flagOn();
+    } catch (error) {
+      if (attempt >= attempts) throw error;
+      await new Promise((resolve) => setTimeout(resolve, ports.flagRetryDelayMs ?? 2000));
+    }
+  }
+}
+
+export type StageAtStartOutcome = "flag-off" | "current" | "staged" | "failed";
+
+export async function stageModAtStart(ports: StageAtStartPorts): Promise<StageAtStartOutcome> {
+  try {
+    if (!(await readFlagWithRetry(ports))) return "flag-off";
+    if (await (ports.isCurrent ?? publishedIsCurrent)(ports.source, ports.dest)) return "current";
+    const staged = await (ports.stage ?? stageMod)({ source: ports.source, dest: ports.dest });
+    ports.log(`staged the headless-mode mod ${staged.version} at ${staged.dest}`);
+    return "staged";
+  } catch (error) {
+    // Nothing here is worth stopping the app for: the mod is staged again at the next start or by `mctl setup`.
+    ports.log(`could not stage the headless-mode mod: ${error instanceof Error ? error.message : String(error)}`);
+    return "failed";
+  }
+}
+
+/** The flag, read from the route that owns flags (`GET /api/feature-flags`), not inferred from another feature's capability. */
+export async function headlessFlagOnAt(baseUrl: string, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  const reply = await fetchImpl(`${baseUrl}/api/feature-flags`, { signal: AbortSignal.timeout(3000) });
+  // An error reply or a body that is not a flag configuration is not an answer: it throws, so the start-up retry tries again.
+  if (!reply.ok) throw new Error(`the flag route answered HTTP ${reply.status}`);
+  const body = await reply.json() as { config?: unknown };
+  const config = FeatureFlagsConfigSchema.safeParse(body.config);
+  if (!config.success) throw new Error("the flag route did not return a flag configuration");
+  return resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, config.data);
+}
+
+export function bundledModSource(appRoot: string): string {
+  return join(appRoot, "dist", "mod");
+}
+
+/** What app start runs: stage the bundled mod when the running daemon says the flag is on. */
+export function stageBundledModAtStart(options: { appRoot: string; stateDir: string; baseUrl: string; log: (line: string) => void; stage?: typeof stageMod }): Promise<StageAtStartOutcome> {
+  return stageModAtStart({
+    flagOn: () => headlessFlagOnAt(options.baseUrl),
+    source: bundledModSource(options.appRoot),
+    dest: join(options.stateDir, "mod"),
+    log: options.log,
+    ...(options.stage ? { stage: options.stage } : {}),
+  });
+}

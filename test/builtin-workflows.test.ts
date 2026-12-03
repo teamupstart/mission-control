@@ -12,6 +12,7 @@ import {
   normalizeWorkflowName,
   personaSnapshotIsOutdated,
   sessionActionContinuationReachesOnlyEnd,
+  workflowRequiresRepositoryCapture,
 } from "../src/shared/workflow.ts";
 import type {
   PublishedWorkflowGraph,
@@ -24,7 +25,7 @@ import { compileStages, projectStages, stageBlockers } from "../src/shared/workf
 import type { EvaluationStage, Stage } from "../src/shared/workflow-stages.ts";
 import { WORKFLOW_CHECK_SLOTS } from "../src/shared/workflow.ts";
 import { BUILTIN_PERSONAS } from "../src/server/workflows/builtin-personas.ts";
-import { BUILTIN_SESSION_ACTIONS } from "../src/server/workflows/builtin-session-actions.ts";
+import { BUILTIN_SESSION_ACTIONS, PULL_REQUEST_SESSION_ACTION_ID } from "../src/server/workflows/builtin-session-actions.ts";
 import {
   BUILTIN_WORKFLOWS,
   BUILTIN_WORKFLOW_ID_PREFIX,
@@ -83,6 +84,33 @@ test("No-Mistakes Review terminates its Pull Request action directly at End", ()
     sessionActionContinuationReachesOnlyEnd(current.graph, pullRequest.id),
     true,
   );
+  assert.ok(workflowRequiresRepositoryCapture(current.graph, true));
+  assert.equal(workflowRequiresRepositoryCapture(current.graph, true, {
+    refinementReason: "session_action", continuationNodeId: pullRequest.id,
+  }), false);
+});
+
+test("an action continuation ignores Persona readers upstream and beyond the next action", () => {
+  const { graph } = BUILTIN_WORKFLOWS[0]!.versions.at(-1)!;
+  const action = graph.nodes.find(node => node.kind === "session_action")!;
+  const persona = graph.nodes.find(node => node.kind === "persona")!;
+  const upstream = { ...persona, id: "upstream", persona: { ...persona.persona, repositoryAccess: "read" as const } };
+  const next = { ...action, id: "next" };
+  const reviewer = { ...persona, id: "review", persona: { ...persona.persona, repositoryAccess: "none" as const } };
+  const route: PublishedWorkflowGraph = {
+    nodes: [upstream, action, reviewer, next, { ...upstream, id: "reader" }],
+    edges: [
+      { id: "up", source: upstream.id, sourcePort: "pass", target: action.id, targetPort: "activate" },
+      { id: "child", source: action.id, sourcePort: "complete", target: reviewer.id, targetPort: "activate" },
+      { id: "advance", source: reviewer.id, sourcePort: "pass", target: next.id, targetPort: "activate" },
+      { id: "read", source: next.id, sourcePort: "complete", target: "reader", targetPort: "activate" },
+    ],
+  };
+  const needsCapture = (continuationNodeId: string) =>
+    workflowRequiresRepositoryCapture(route, false, { refinementReason: "session_action", continuationNodeId });
+  assert.ok(workflowRequiresRepositoryCapture(route, false));
+  assert.equal(needsCapture(action.id), false);
+  assert.equal(needsCapture(next.id), true);
 });
 
 test("the shipped graph validates clean against the real built-in Persona catalog", () => {
@@ -244,7 +272,7 @@ test("new tasks default to the newest immutable No-Mistakes Review version", () 
   assert.equal(builtin.definition.id, builtinWorkflowId(NO_MISTAKES_REVIEW_WORKFLOW_SLUG));
   assert.equal(
     builtin.definition.currentVersionId,
-    builtinWorkflowVersionId(NO_MISTAKES_REVIEW_WORKFLOW_SLUG, 22),
+    builtinWorkflowVersionId(NO_MISTAKES_REVIEW_WORKFLOW_SLUG, 24),
   );
   assert.equal(
     builtin.definition.currentVersionId,
@@ -285,7 +313,7 @@ const shapeOf = (graph: WorkflowDraftGraph) => {
 test("No-Mistakes Review ships the adopted graph, defaults and Inspector completion", () => {
   const builtin = noMistakesReview();
   assert.equal(builtin.definition.name, "No-Mistakes Review (High Rigor)");
-  assert.equal(builtin.versions.length, 22);
+  assert.equal(builtin.versions.length, 24);
   assert.deepEqual(builtin.versions[0]!.bindingDefaults, {
     triggerMode: "manual",
     deliveryMode: "preview",
@@ -411,7 +439,7 @@ test("version 1 of No-Mistakes Review is frozen, asserted against a literal", ()
 
 test("version 5 adds automatic PR preparation after the Inspector-only repair policy", () => {
   const builtin = noMistakesReview();
-  assert.equal(builtin.versions.length, 22, "one workflow, twenty-two versions");
+  assert.equal(builtin.versions.length, 24, "one workflow, twenty-four versions");
   for (const priorVersion of builtin.versions.slice(0, 3)) {
     assert.deepEqual(priorVersion.completionPolicy, {
       kind: "inspector",
@@ -708,7 +736,7 @@ test("version 9 judges code quality before the verified PR action and completes 
 
 test("appending version 9 rewrote no earlier version", () => {
   const builtin = noMistakesReview();
-  assert.equal(builtin.versions.length, 22);
+  assert.equal(builtin.versions.length, 24);
   for (const [index, version] of builtin.versions.slice(0, 8).entries()) {
     assert.equal(
       version.graph.nodes.some((node) => node.id === "nmr-code-quality-judge"),
@@ -881,7 +909,7 @@ test("version 11 reviews design alongside risk and quality in stage 3", () => {
 
 test("appending version 11 rewrote no earlier version", () => {
   const builtin = noMistakesReview();
-  assert.equal(builtin.versions.length, 22);
+  assert.equal(builtin.versions.length, 24);
   for (const [index, version] of builtin.versions.slice(0, 10).entries()) {
     assert.equal(
       version.graph.nodes.some((node) => node.id === "nmr-code-design"),
@@ -1276,10 +1304,10 @@ test("the review presets ship the agreed judges and delivery boundaries", () => 
 
 test("Plan Validation appends publication without changing its existing version", () => {
   const builtin = BUILTIN_WORKFLOWS.find((entry) => entry.definition.id === builtinWorkflowId("plan-validation"))!;
-  assert.equal(builtin.versions.length, 3);
+  assert.equal(builtin.versions.length, 4);
   assert.equal(createHash("sha256").update(JSON.stringify(builtin.versions[0])).digest("hex"),
     "a58d4a956619419b693461dffd9e48f42110a69545b2b2d39b216d6ef8995899");
-  assert.equal(builtin.definition.currentVersionId, builtinWorkflowVersionId("plan-validation", 3));
+  assert.equal(builtin.definition.currentVersionId, builtinWorkflowVersionId("plan-validation", 4));
   const graph = builtin.versions[1]!.graph;
   assert.ok(graph.nodes.some((node) => node.id === "pv-pull-request" && node.kind === "session_action"));
   assert.ok(graph.edges.some((edge) => edge.source === "pv-pull-request" && edge.sourcePort === "complete" && edge.target === "pv-end"));
@@ -1393,7 +1421,7 @@ test("the GPT-6 upgrade preserves each earlier GPT-5.6 binding", () => {
 test("Local Plan Validation is append-only review work with no PR action or completion gate", () => {
   const local = BUILTIN_WORKFLOWS.find((workflow) => workflow.definition.id === "builtin-workflow:local-plan-validation")!;
   assert.ok(local);
-  assert.equal(local.versions.length, 1);
+  assert.equal(local.versions.length, 2);
   const current = local.versions[0]!;
   assert.equal(current.version, 1);
   assert.equal(current.completionPolicy.kind, "none");
@@ -1416,12 +1444,14 @@ for (const [slug, previousCount, historicalDigest] of [
 ] as const) {
   test(`documentation guidelines append a version without rewriting ${slug} bindings`, () => {
     const builtin = BUILTIN_WORKFLOWS.find((item) => item.definition.id === builtinWorkflowId(slug))!;
-    assert.equal(builtin.versions.length, previousCount + (slug === "no-mistakes-review" ? 2 : 1));
+    // No-Mistakes appended CodeRabbit (22) and the Local Inspector (23) after this one, and
+    // both workflows then appended inherited routing.
+    assert.equal(builtin.versions.length, previousCount + (slug === "no-mistakes-review" ? 4 : 2));
     assert.equal(createHash("sha256").update(JSON.stringify(builtin.versions.slice(0, previousCount)))
       .digest("hex"), historicalDigest, "a previously published snapshot changed");
     const previous = builtin.versions[previousCount - 1]!;
     const current = builtin.versions[previousCount]!;
-    if (slug !== "no-mistakes-review") assert.equal(builtin.definition.currentVersionId, current.id);
+    if (slug !== "no-mistakes-review") assert.equal(builtin.versions.at(-2)!.id, current.id);
     assert.deepEqual(asDraft(current.graph), asDraft(previous.graph));
     assert.deepEqual(current.graph.edges, previous.graph.edges);
     assert.deepEqual(current.completionPolicy, previous.completionPolicy);
@@ -1446,3 +1476,54 @@ for (const [slug, previousCount, historicalDigest] of [
     ]);
   });
 }
+
+// Captured from the catalog before version 23 was appended. Versions 1 to 22 are what existing
+// bindings run, so appending the Local Inspector must leave every byte of them alone.
+const NO_MISTAKES_REVIEW_V1_TO_V22_DIGEST = "88dd18da7d70d5b869f76c019a649ae139c2159447ae49a0d64532e436a3a509";
+
+test("version 23 runs the Local Inspector last before the Pull Request action and rewrites no earlier version", () => {
+  const builtin = noMistakesReview();
+  assert.equal(builtin.versions.length, 24);
+  assert.equal(
+    createHash("sha256").update(JSON.stringify(builtin.versions.slice(0, 22))).digest("hex"),
+    NO_MISTAKES_REVIEW_V1_TO_V22_DIGEST,
+    "a previously published No-Mistakes version changed",
+  );
+  const previous = builtin.versions[21]!;
+  const current = builtin.versions[22]!;
+  assert.equal(current.id, builtinWorkflowVersionId(NO_MISTAKES_REVIEW_WORKFLOW_SLUG, 23));
+  assert.equal(current.sourceDraftRevision, previous.sourceDraftRevision + 1);
+  // The completion policy is version 22's: the gate after the pull request stays, and is what
+  // confirms the pushed content is the content the local review passed.
+  assert.deepEqual(current.completionPolicy, previous.completionPolicy);
+  assert.deepEqual(current.completionPolicy, { kind: "inspector", onFindings: "inspector_only", missingPrAction: "wait" });
+  assert.deepEqual(current.bindingDefaults, previous.bindingDefaults);
+  assert.equal(current.resumptionPolicy, previous.resumptionPolicy);
+  assert.equal(current.evidenceReadinessPolicy, previous.evidenceReadinessPolicy);
+
+  const before = shapeOf(asDraft(previous.graph));
+  const after = shapeOf(asDraft(current.graph));
+  assert.deepEqual(after, [...before.slice(0, -1), ["check:inspector"], before.at(-1)!],
+    "one stage, holding only the Local Inspector, immediately before the Pull Request action");
+  assert.deepEqual(after.at(-1), [`action:${PULL_REQUEST_SESSION_ACTION_ID}`]);
+
+  // A new node id, and every earlier node keeps its id and Persona snapshot.
+  const inspectorNodes = current.graph.nodes.filter((node) => node.kind === "check" && node.slot === "inspector");
+  assert.deepEqual(inspectorNodes.map((node) => node.id), ["nmr-check-local-inspector"]);
+  for (const version of builtin.versions.slice(0, 22)) {
+    assert.equal(version.graph.nodes.some((node) => node.id === "nmr-check-local-inspector"), false);
+    assert.equal(version.graph.nodes.some((node) => node.kind === "check" && node.slot === "inspector"), false);
+  }
+  for (const node of previous.graph.nodes) {
+    const same = current.graph.nodes.find((candidate) => candidate.id === node.id);
+    assert.ok(same, `node ${node.id} survives into version 23`);
+    if (node.kind === "persona") assert.deepEqual(same.kind === "persona" ? same.persona : null, node.persona);
+  }
+  // The stage's pass reaches the action and its fail returns to the session for repair, so a
+  // run that spends its rounds on the Local Inspector never opens a pull request.
+  const route = (port: string) => current.graph.edges
+    .filter((edge) => edge.source === "nmr-check-local-inspector" && edge.sourcePort === port)
+    .map((edge) => `${edge.target}:${edge.targetPort}`);
+  assert.deepEqual(route("pass"), ["nmr-pull-request:activate"]);
+  assert.deepEqual(route("fail"), ["nmr-session:return_for_changes"]);
+});

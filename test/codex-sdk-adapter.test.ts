@@ -1,9 +1,11 @@
+import { ResumeDeferred } from "../src/server/harness/restore-deferred.ts";
+import { operatorInputGuidance } from "../src/server/ask-channel-prompt.ts";
+import { withRequestLine, parseRequestLine, withoutRequestLine } from "../src/shared/voice-direct-answers.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import {
@@ -18,7 +20,10 @@ import { defaultCodexSdkDeps, readFrames, spawnAppServer } from "../src/server/h
 import { executableLocator } from "../src/server/executables/locator.ts";
 import { driverDialog } from "../src/server/sdk/dialog.ts";
 import type { AppServerTransport } from "../src/server/harness/codex/app-server/client.ts";
-import type { SdkEvent, SdkSessionHandle } from "../src/server/harness/types.ts";
+import type { SdkEvent, LaunchedSdkSession } from "../src/server/harness/types.ts";
+import { CodexSubagents } from "../src/server/harness/codex/subagents.ts";
+import { CompactionError } from "../src/server/harness/compaction.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: this adapter is the only thing standing between `codex app-server` and
 // every surface in the app, and three of its decisions are the difference between an
@@ -44,6 +49,7 @@ import type { SdkEvent, SdkSessionHandle } from "../src/server/harness/types.ts"
  * the things under test - a fake that echoed ids from a different source would hide a
  * mismatch rather than catch it.
  */
+const NO_REPLY = Symbol("no reply");
 class FakeServer implements AppServerTransport {
   readonly sent: Array<Record<string, unknown>> = [];
   pid = 4242;
@@ -65,6 +71,7 @@ class FakeServer implements AppServerTransport {
       return;
     }
     const result = typeof reply === "function" ? (reply as (p: unknown) => unknown)(msg.params) : reply;
+    if (result === NO_REPLY) return; // a request the server accepts and never answers
     this.push({ id: msg.id, result });
   }
 
@@ -94,24 +101,23 @@ class FakeServer implements AppServerTransport {
   }
 
   get frames(): AsyncIterable<unknown> {
-    const self = this;
-    return {
-      async *[Symbol.asyncIterator]() {
-        for (;;) {
-          const next = self.queued.shift();
-          if (next !== undefined) {
-            yield next;
-            continue;
-          }
-          if (self.ended) return;
-          const m = await new Promise<IteratorResult<unknown>>((r) => {
-            self.waiting = r;
-          });
-          if (m.done) return;
-          yield m.value;
-        }
-      },
-    };
+    return this.readFrames();
+  }
+
+  private async *readFrames(): AsyncIterableIterator<unknown> {
+    for (;;) {
+      const next = this.queued.shift();
+      if (next !== undefined) {
+        yield next;
+        continue;
+      }
+      if (this.ended) return;
+      const m = await new Promise<IteratorResult<unknown>>((r) => {
+        this.waiting = r;
+      });
+      if (m.done) return;
+      yield m.value;
+    }
   }
 
   async close(): Promise<void> {
@@ -168,10 +174,10 @@ function defaultReplies(overrides: Record<string, unknown> = {}) {
 
 /** Launch a session on a scripted server and start collecting its events. */
 async function launch(
-  server: FakeServer,
+  server: AppServerTransport,
   opts: Partial<Parameters<ReturnType<typeof codexSdkSpec>["launch"]>[0]> = {},
   connectArgs?: string[][],
-): Promise<{ handle: SdkSessionHandle; events: SdkEvent[]; drained: Promise<void> }> {
+): Promise<{ handle: LaunchedSdkSession; events: SdkEvent[]; drained: Promise<void> }> {
   const spec = codexSdkSpec({ connect: async (args) => { connectArgs?.push([...args]); return server; } });
   const handle = await spec.launch({
     cwd: "/work/repo",
@@ -198,7 +204,7 @@ async function launch(
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
 test("a resumed resident retains its measured native backstop after the catalog disappears", async t => {
-  const home = mkdtempSync(join(tmpdir(), "codex-resident-backstop-"));
+  const home = tempDir("codex-resident-backstop-");
   const previous = process.env.CODEX_HOME;
   process.env.CODEX_HOME = home;
   t.after(() => { if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous; rmSync(home, { recursive: true, force: true }); });
@@ -223,7 +229,7 @@ test("a resumed resident retains its measured native backstop after the catalog 
 
 test("resident compaction uses thread/compact/start and measured contextCompaction completion", async () => {
   const server = new FakeServer(defaultReplies({ "thread/compact/start": {} }));
-  const { handle, drained } = await launch(server, { prompt: "" });
+  const { handle, events, drained } = await launch(server, { prompt: "" });
   const operation = handle.compact!("focus");
   await settle();
   assert.deepEqual(server.calls("thread/compact/start")[0]?.params, { threadId: THREAD.id });
@@ -231,6 +237,48 @@ test("resident compaction uses thread/compact/start and measured contextCompacti
   const fixture = JSON.parse(readFileSync(new URL("./fixtures/resident-compaction/codex-manual.json", import.meta.url), "utf8")) as Array<{ method: string; params: Record<string, unknown> }>;
   for (const frame of fixture) server.notify(frame.method, { ...frame.params, threadId: THREAD.id });
   assert.deepEqual(await operation, { contextTokens: 14385, contextWindow: 258400 });
+  await handle.stop(); await drained;
+  // Announced for the resident loop, which owes its next wake a restatement of the standing task.
+  assert.equal(events.filter(e => e.kind === "compacted").length, 1);
+});
+
+test("the native backstop's own compaction is announced, and another thread's is not", async () => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, events, drained } = await launch(server, { prompt: "" });
+  await settle();
+  const item = { type: "contextCompaction", id: "auto-compaction" };
+  server.notify("item/completed", { threadId: "another-thread", turnId: "other", item });
+  server.notify("item/completed", { threadId: THREAD.id, turnId: "long-turn", item });
+  await settle();
+  await handle.stop(); await drained;
+  assert.equal(events.filter(e => e.kind === "compacted").length, 1);
+});
+
+test("a stalled resident compaction interrupts the Codex compaction turn and reports a retryable stall", async (t) => {
+  // Read when the driver is built, so set before launch and restore after.
+  process.env.MISSION_RESIDENT_COMPACTION_STALL_MS = "30";
+  t.after(() => { delete process.env.MISSION_RESIDENT_COMPACTION_STALL_MS; });
+  const server = new FakeServer(defaultReplies({ "thread/compact/start": {} }));
+  const { handle, drained } = await launch(server, { prompt: "" });
+  const operation = handle.compact!("focus");
+  await settle();
+  // The server opens the compaction turn and then never completes it.
+  server.notify("turn/started", { threadId: THREAD.id, turn: { id: "stalled-compact", status: "inProgress" } });
+  await assert.rejects(operation, (error: unknown) => error instanceof CompactionError && error.retryable &&
+    error.message === "Compaction made no progress for 1 second and was interrupted.");
+  assert.deepEqual(server.calls("turn/interrupt").map(call => call.params), [{ threadId: THREAD.id, turnId: "stalled-compact" }]);
+  await handle.stop(); await drained;
+});
+
+test("a compaction start request the server never answers still reaches the caller as a stall", async (t) => {
+  process.env.MISSION_RESIDENT_COMPACTION_STALL_MS = "30";
+  t.after(() => { delete process.env.MISSION_RESIDENT_COMPACTION_STALL_MS; });
+  const server = new FakeServer(defaultReplies({ "thread/compact/start": () => NO_REPLY }));
+  const { handle, drained } = await launch(server, { prompt: "" });
+  // Awaiting `compact` itself: before the fix it never returned, so this test would hang.
+  await assert.rejects(handle.compact!("focus"), (error: unknown) => error instanceof CompactionError && error.retryable &&
+    error.message === "Compaction made no progress for 1 second and was interrupted.");
+  assert.equal(server.calls("thread/compact/start").length, 1);
   await handle.stop(); await drained;
 });
 
@@ -260,7 +308,7 @@ test("a launch initializes, starts a thread, binds it, and delivers turn one", a
   });
 
   const turn = server.calls("turn/start")[0];
-  assert.deepEqual((turn?.params as { input: unknown[] }).input, [
+  assert.deepEqual((turn?.params as { input: unknown[] })?.input, [
     { type: "text", text: "do the thing", text_elements: [] },
   ]);
 
@@ -268,11 +316,14 @@ test("a launch initializes, starts a thread, binds it, and delivers turn one", a
   await drained;
 });
 
-test("a launch preserves developer instructions and routes discrete choices through Mission Control", async (t) => {
+test("a Codex SDK launch with an explicit input allowlist preserves developer instructions and both routing rules", async (t) => {
   const server = new FakeServer(
     defaultReplies({
       "config/read": {
-        config: { developer_instructions: "Keep this operator instruction." },
+        config: {
+          developer_instructions: "Keep this operator instruction.",
+          mcp_servers: { "mission-control": { enabled_tools: ["request_input", "request_plan_decisions"] } },
+        },
         origins: {},
       },
     }),
@@ -293,8 +344,38 @@ test("a launch preserves developer instructions and routes discrete choices thro
   const start = server.calls("thread/start")[0]?.params as Record<string, unknown>;
   assert.equal(
     String(start.developerInstructions),
-    "Keep this operator instruction.\n\nWhenever the operator chooses among discrete options, call the Mission Control request_input MCP tool. Pass the choices through the tool's options field and wait for the structured response before continuing. Never end a turn by asking for a numbered or prose reply when the MCP tool is available. If you are waiting on someone or something other than the operator, call the Mission Control report_blocker MCP tool instead; for a decision the operator can make, call request_input. Ask your question where its owner will see it first (for example Commonroom), then report the blocker with a link to that question, and end your turn.",
+    `Keep this operator instruction.\n\n${operatorInputGuidance()}`,
   );
+  assert.match(String(start.developerInstructions), /use Mission Control's `request_input` MCP tool/);
+  assert.match(String(start.developerInstructions), /approval of a plan, use `request_plan_decisions`/);
+});
+
+test("Codex SDK refuses launch and restore when the effective filter excludes a required input tool", async () => {
+  const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
+  for (const resume of [null, "thread-1"]) {
+    const server = new FakeServer(defaultReplies({
+      "config/read": { config: { mcp_servers: { "mission-control": { enabled_tools: ["request_input"] } } } },
+    }));
+    await assert.rejects(launch(server, { mcp, resume }), /enabled_tools excludes request_plan_decisions/);
+    assert.equal(server.calls("thread/start").length + server.calls("thread/resume").length, 0);
+  }
+});
+
+test("Codex SDK refuses a fresh launch and defers restore when config/read rejects", async () => {
+  const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
+  for (const resume of [null, "thread-1"]) {
+    // A missing scripted response method returns a JSON-RPC error.
+    const server = new FakeServer(defaultReplies({ "config/read": undefined }));
+    await assert.rejects(launch(server, { mcp, resume }), (error: Error) => {
+      assert.match(error.message, /Could not check Codex's effective operator input tools/);
+      assert.equal(error instanceof ResumeDeferred, !!resume);
+      return true;
+    });
+    assert.equal(server.calls("config/read").length, 1);
+    assert.equal(server.calls("thread/start").length, 0);
+    assert.equal(server.calls("thread/resume").length, 0);
+    assert.equal(server.closed, true);
+  }
 });
 
 test("standing instructions reach developerInstructions WITHOUT the MCP gate", async (t) => {
@@ -368,6 +449,131 @@ test("an unusable config/read delivers standing instructions in turn one instead
     // carried the text and an assignment later reads it to decide whether to repeat the rule.
     assert.equal(handle.standingInstructionsMechanism, "prompt-prefix");
   }
+});
+
+test("an unusable config/read still tells the session to ask its decisions through request_input, in turn one", async (t) => {
+  // The developer instruction is the channel that normally carries the decision routing, and
+  // an unusable config/read means it cannot be used. The session still has request_input; it
+  // must still be TOLD to ask its decisions there, or it can ask them as prose. So the routing rides
+  // turn one - AFTER the standing block when that fell back too, after the intent when it did
+  // not (a turn one can open with a skill invocation that must stay its first token), and by
+  // itself on a resume that has nothing else to send.
+  const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
+  const routing = operatorInputGuidance();
+  const cases = [
+    {
+      name: "with standing instructions",
+      over: {
+        standingInstructions: "Never run E2E locally.",
+        standingInstructionsPrompt: "## Standing instructions\n\nNever run E2E locally.\n\n---\n\ndo the thing",
+      },
+      rest: "## Standing instructions\n\nNever run E2E locally.\n\n---\n\ndo the thing",
+    },
+    { name: "with only the intent", over: {}, rest: "do the thing" },
+    // A Pipeline Engineer's turn one is a skill invocation: `$engineer` must stay first.
+    { name: "with a skill invocation", over: { prompt: "$engineer - run this skill now. build it" }, rest: "$engineer - run this skill now. build it" },
+    { name: "on a resume with nothing else to send", over: { prompt: "", resume: "thread-1" }, rest: null },
+  ];
+  for (const { name, over, rest } of cases) {
+    const server = new FakeServer(defaultReplies({
+      "config/read": { config: { developer_instructions: 42 } },
+    }));
+    const { handle, drained } = await launch(server, { mcp, ...over });
+    t.after(async () => {
+      await handle.stop();
+      await drained;
+    });
+    const opened = (server.calls("thread/start")[0] ?? server.calls("thread/resume")[0])?.params as Record<string, unknown>;
+    assert.equal(opened.developerInstructions, undefined, `${name}: the operator's own value is untouched`);
+    const turns = server.calls("turn/start");
+    assert.equal(turns.length, 1, `${name}: exactly one turn one`);
+    const text = String((turns[0]?.params as { input: { text?: string }[] })?.input[0]?.text);
+    if (rest === null) {
+      assert.equal(text, routing, `${name}: the routing is turn one by itself`);
+    } else {
+      assert.ok(text.startsWith(rest + "\n\n"), `${name}: turn one is first, exactly as it would have been`);
+      assert.equal(text.slice(rest.length + 2), routing, `${name}: the routing follows it`);
+    }
+  }
+});
+
+test("the Codex SDK review fallback leaves the dispatch receipt request at the end of the native prompt", async t => {
+  const { Registry } = await import("../src/server/registry.ts");
+  const { confirmOperatorDispatch, reserveOperatorDispatch } = await import("../src/server/db.ts");
+  const { operatorRequestDisclosure, scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
+  const { sessionMessages } = await import("../src/server/harness/index.ts");
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+  const registry = new Registry();
+  for (const standing of [false, true]) {
+    const words = standing ? "Standing instructions\n\nDo the work" : "Do the work";
+    const taskId = "fallback-task-" + standing;
+    const sessionId = "sdk:" + taskId;
+    const cwd = tempDir(taskId);
+    registry.upsertTask(mkTask({ id: taskId, sessionId, repoRoot: cwd, status: "running" }));
+    const id = reserveOperatorDispatch(taskId);
+    const server = new FakeServer(defaultReplies({ "config/read": { config: { developer_instructions: 42 } } }));
+    const { handle, drained } = await launch(server, {
+      prompt: withRequestLine("Do the work", id, null), standingInstructions: standing ? "Standing instructions" : "",
+      standingInstructionsPrompt: standing ? withRequestLine(words, id, null) : "",
+      mcp: { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} },
+    });
+    t.after(async () => { await handle.stop(); await drained; });
+    const actual = (server.calls("turn/start")[0]!.params as { input: { text: string }[] }).input[0]!.text;
+    const marked = parseRequestLine(actual);
+    assert.equal(marked?.requestId, id);
+    assert.equal(marked.words, words + "\n\n" + operatorInputGuidance());
+    const { injectionFingerprint } = await import("../src/server/injections.ts");
+    const accepted = await handle.acceptedPromptFingerprint;
+    assert.equal(accepted, injectionFingerprint(actual));
+    const path = join(cwd, "rollout.jsonl");
+    writeFileSync(path, [
+      { type: "session_meta", payload: { id: THREAD.id, cwd } },
+      { type: "event_msg", payload: { type: "user_message", message: actual } },
+    ].map(record => JSON.stringify(record)).join("\n") + "\n");
+    registry.registerSdkSession({ id: sessionId, name: taskId, agent: "codex", cwd, agentSessionId: THREAD.id });
+    registry.applyDriverEvent(sessionId, { kind: "bound", agentSessionId: THREAD.id, transcriptPath: path, pid: null, modelId: null });
+    confirmOperatorDispatch(taskId, id, sessionId, registry.operatorReplyIdentity(sessionId), null, accepted);
+    scanWrittenReplies(registry, () => assert.fail("No reply was staged"));
+    const transcript = sessionMessages(registry.getSession(sessionId)!);
+    assert.ok(transcript);
+    const user = transcript.read.initial(path).messages[0]!;
+    const disclosure = operatorRequestDisclosure(sessionId, user);
+    assert.deepEqual(disclosure, { requestId: id });
+    assert.equal(withoutRequestLine(user.text, disclosure.requestId), marked.words);
+    assert.equal(operatorRequestDisclosure(sessionId, { ...user, id: "later-copy" }), null);
+  }
+});
+
+test("a resumed thread with a live turn takes its fallback as a steer, never a turn that would not run", async (t) => {
+  // A resume can bind a thread whose turn is still running, and `turn/start` on a running
+  // thread is accepted and never runs - so the decision routing seeded by an unusable
+  // config/read would be lost while launch reported success. It must steer the live turn,
+  // naming that turn as the precondition, and nothing may start a second one.
+  const idle = threadResponse(THREAD);
+  const resumed = {
+    ...idle,
+    thread: {
+      ...idle.thread,
+      status: { type: "active", activeFlags: [] },
+      turns: [{ id: "turn-live", status: "inProgress" }],
+    },
+  };
+  const server = new FakeServer(defaultReplies({
+    "thread/resume": resumed,
+    "config/read": { config: { developer_instructions: 42 } },
+  }));
+  const mcp = { serverName: "mission-control", command: "/usr/bin/node", args: ["/d/mcp.mjs"], env: {} };
+  const { handle, drained } = await launch(server, { mcp, prompt: "", resume: THREAD.id });
+  t.after(async () => {
+    await handle.stop();
+    await drained;
+  });
+  assert.equal(server.calls("turn/start").length, 0, "no turn was started on a running thread");
+  const steers = server.calls("turn/steer");
+  assert.equal(steers.length, 1, "the fallback was delivered, once");
+  const steer = steers[0]!.params as { expectedTurnId: string; input: { text?: string }[] };
+  assert.equal(steer.expectedTurnId, "turn-live", "into the turn that is actually running");
+  assert.equal(steer.input[0]?.text, operatorInputGuidance());
 });
 
 test("a RESUMED thread whose config/read is unusable is sent the block as prose", async (t) => {
@@ -488,15 +694,18 @@ test("a second turn steers while one is running, and starts when the thread is i
   // Running: `turn/start` here would be accepted and then never run.
   assert.equal(await handle.sendIfIdle({ text: "keep this editable" }), null);
   assert.equal(server.calls("turn/steer").length, 0, "idle-only delivery must never steer");
-  assert.equal(await handle.send({ text: "also mention heapsort" }), "steered");
+  assert.equal(await handle.send({ text: "also mention heapsort", clientMessageId: "spoken-steer" }), "steered");
   const steer = server.calls("turn/steer")[0]?.params as Record<string, unknown>;
   assert.equal(steer.expectedTurnId, "turn-1", "a steer must name the turn it expects");
+  assert.equal(steer.clientUserMessageId, "spoken-steer");
   assert.equal(server.calls("turn/start").length, 1);
 
   server.notify("turn/completed", { threadId: THREAD.id, turn: { id: "turn-1" } });
   await settle();
-  assert.equal(await handle.sendIfIdle({ text: "now do the next thing" }), "started");
+  assert.equal(await handle.sendIfIdle({ text: "now do the next thing", clientMessageId: "spoken-start" }), "started");
   assert.equal(server.calls("turn/start").length, 2, "an idle thread takes a new turn");
+  const started = server.calls("turn/start")[1]!.params as Record<string, unknown>;
+  assert.equal(started.clientUserMessageId, "spoken-start");
   await handle.stop();
   await drained;
 });
@@ -637,7 +846,7 @@ test("a request this build cannot answer is refused rather than left hanging", a
   await settle();
   assert.equal(events.some((e) => e.kind === "request"), false);
   const answered = server.responseTo(3);
-  assert.equal((answered?.error as { code: number }).code, -32601);
+  assert.equal((answered?.error as { code: number })?.code, -32601);
   await handle.stop();
   await drained;
 });
@@ -949,7 +1158,7 @@ test("clearContext starts a new thread on the same connection and re-binds the c
   assert.equal(bounds[1]?.kind === "bound" && bounds[1].transcriptPath, SECOND_THREAD.path);
   // Codex's own word for the case, so its analytics do not read a second cold start.
   assert.equal(
-    (server.calls("thread/start")[1]?.params as Record<string, unknown>).sessionStartSource,
+    (server.calls("thread/start")[1]?.params as Record<string, unknown>)?.sessionStartSource,
     "clear",
   );
   assert.deepEqual(server.responseTo(9), {
@@ -979,7 +1188,7 @@ test("clearContext starts a new thread on the same connection and re-binds the c
   await handle.send({ text: "new thread work" });
   assert.equal(server.calls("turn/steer").length, 0);
   assert.equal(
-    (server.calls("turn/start").at(-1)?.params as { threadId: string }).threadId,
+    (server.calls("turn/start").at(-1)?.params as { threadId: string })?.threadId,
     SECOND_THREAD.id,
   );
   server.notify("turn/completed", { threadId: SECOND_THREAD.id, turn: { id: "turn-2" } });
@@ -996,7 +1205,7 @@ test("a resume continues the thread it names and never re-sends the intent", asy
   const { handle, events, drained } = await launch(server, { resume: THREAD.id, prompt: "" });
   await settle();
   assert.equal(server.calls("thread/start").length, 0);
-  assert.equal((server.calls("thread/resume")[0]?.params as { threadId: string }).threadId, THREAD.id);
+  assert.equal((server.calls("thread/resume")[0]?.params as { threadId: string })?.threadId, THREAD.id);
   // Re-sending the original intent would make the agent start the task over on top of
   // whatever it had already done.
   assert.equal(server.calls("turn/start").length, 0);
@@ -1604,7 +1813,7 @@ test("a rejected clear keeps the old thread bound and usable", async () => {
   assert.equal(server.calls("turn/steer").length, 0);
   assert.equal(server.calls("turn/start").length, 2);
   assert.equal(
-    (server.calls("turn/start")[1]?.params as Record<string, unknown>).threadId,
+    (server.calls("turn/start")[1]?.params as Record<string, unknown>)?.threadId,
     THREAD.id,
   );
   await handle.stop();
@@ -1646,8 +1855,8 @@ test("an unreadable request is answered with an error, not left blocking the tur
     params: { threadId: THREAD.id, reason: { not: "a string" } },
   });
   await settle();
-  assert.equal((server.responseTo(5)?.error as { code: number }).code, -32601);
-  assert.equal((server.responseTo(6)?.error as { code: number }).code, -32602);
+  assert.equal((server.responseTo(5)?.error as { code: number })?.code, -32601);
+  assert.equal((server.responseTo(6)?.error as { code: number })?.code, -32602);
   assert.equal(events.some((e) => e.kind === "request"), false);
   assert.equal(events.some((e) => e.kind === "exited"), false);
   await handle.stop();
@@ -1863,8 +2072,8 @@ test("two questions sharing a text are refused rather than silently collapsed", 
   // Codex can read and re-ask differently.
   assert.equal(events.some((event) => event.kind === "request"), false);
   const refusal = server.responseTo(13);
-  assert.equal((refusal?.error as { code: number }).code, -32602);
-  assert.match((refusal?.error as { message: string }).message, /share the text "Which branch\?"/);
+  assert.equal((refusal?.error as { code: number })?.code, -32602);
+  assert.match((refusal?.error as { message: string })?.message, /share the text "Which branch\?"/);
   await handle.stop();
   await drained;
 });
@@ -1896,13 +2105,44 @@ test("a secret question is refused explicitly instead of rendered as ordinary te
   await settle();
   assert.equal(events.some((event) => event.kind === "request"), false);
   const response = server.responseTo(12);
-  assert.equal((response?.error as { code: number }).code, -32602);
+  assert.equal((response?.error as { code: number })?.code, -32602);
   assert.match(
-    (response?.error as { message: string }).message,
+    (response?.error as { message: string })?.message,
     /secret question "Enter the deployment password" cannot be shown safely/,
   );
   await handle.stop();
   await drained;
+});
+
+test("Codex frame EOF ends the session but closure evidence waits for child close", {timeout: 10_000}, async t => {
+  const cwd = tempDir("codex-child-close-");
+  // Node runs cwd/app-server with the same argv as the production transport. Keep
+  // stdin open after closing stdout so the driver can observe EOF on a live process.
+  writeFileSync(join(cwd, "app-server"), `
+    const {createInterface} = require("node:readline");
+    const {writeSync, closeSync} = require("node:fs");
+    const replies = ${JSON.stringify(defaultReplies())};
+    createInterface({input: process.stdin}).on("line", line => {
+      const {id, method} = JSON.parse(line);
+      if (method === "fixture/end-frames") closeSync(1);
+      else if (id !== undefined) writeSync(1, JSON.stringify({jsonrpc: "2.0", id, result: replies[method]}) + "\\n");
+    });
+  `);
+  const transport = spawnAppServer(process.execPath, [], cwd, {});
+  t.after(() => transport.close());
+  const {handle, events, drained} = await launch(transport, {cwd, prompt: ""});
+  const proof = handle.runtimeClosed;
+  assert.ok(proof);
+  let closed = false;
+  void proof.then(() => { closed = true; });
+  transport.send({method: "fixture/end-frames"});
+  await drained;
+  assert.equal(events.at(-1)?.kind, "exited");
+  process.kill(transport.pid!, 0);
+  assert.equal(closed, false);
+  await transport.close();
+  await proof;
+  assert.equal(closed, true);
 });
 
 test("a subprocess spawn error rejects launch with its diagnostic", async () => {
@@ -1934,6 +2174,31 @@ test("a subprocess spawn error rejects launch with its diagnostic", async () => 
   );
 });
 
+test("a tracked app-server reports the executable when its interpreter is missing", async () => {
+  const cwd = tempDir("codex-invalid-interpreter-");
+  const executable = join(cwd, "codex");
+  writeFileSync(executable, "#!/missing-codex-interpreter\n", {mode: 0o755});
+  const transport = spawnAppServer(executable, [], cwd, process.env, {driverInstance: "fixture", record: () => () => {}});
+  await assert.rejects(() => launch(transport, {cwd}),
+    (error: Error) => error.message.includes(executable) && error.message.includes("interpreter not found"));
+  await transport.runtimeClosed;
+});
+
+test("a rejected tracked launch reports its exit diagnostic when initialize loses the input pipe", {timeout: 10_000}, async t => {
+  const cwd = tempDir("codex-closed-input-");
+  const executable = join(cwd, "codex");
+  writeFileSync(executable, '#!/bin/sh\nexec 0<&-\n: > ready\nwhile [ ! -f finish ]; do sleep 0.01; done\nexit 127\n', {mode: 0o755});
+  const transport = spawnAppServer(executable, [], cwd, process.env, {driverInstance: "fixture", record: () => () => {}});
+  const finish = () => writeFileSync(join(cwd, "finish"), "");
+  t.after(async () => { finish(); await transport.close(); });
+  while (!existsSync(join(cwd, "ready"))) await settle();
+  const rejected = assert.rejects(() => launch(transport, {cwd}),
+    (error: Error) => error.message.includes(executable) && error.message.includes("interpreter not found"));
+  finish();
+  await rejected;
+  await transport.runtimeClosed;
+});
+
 test("JSONL framing preserves a UTF-8 code point split across chunks", async () => {
   const encoded = Buffer.from('{"text":"café"}\n');
   const split = encoded.indexOf(0xc3) + 1;
@@ -1945,6 +2210,97 @@ test("JSONL framing preserves a UTF-8 code point split across chunks", async () 
     frames.push(frame);
   }
   assert.deepEqual(frames, [{ text: "café" }]);
+});
+
+async function framesOf(chunks: Iterable<Buffer> | AsyncIterable<Buffer>, maxFrameChars?: number): Promise<unknown[]> {
+  const frames: unknown[] = [];
+  for await (const frame of readFrames({ stdout: Readable.from(chunks) }, { error: null }, maxFrameChars)) {
+    frames.push(frame);
+  }
+  return frames;
+}
+
+test("JSONL framing reassembles frames however the bytes are chunked", async () => {
+  const stream = [
+    '{"id":1}\n{"id":2}\n',
+    "\n   \n",
+    "not json at all\n",
+    '{"id":3,"pad":"',
+    "x".repeat(40),
+    "y".repeat(40),
+    '"}',
+    "\n",
+    '{"id":4}\r\n',
+    '{"id":5,"unfinished":',
+  ].join("");
+  const whole = Buffer.from(stream);
+  const expected = [{ id: 1 }, { id: 2 }, { id: 3, pad: `${"x".repeat(40)}${"y".repeat(40)}` }, { id: 4 }];
+  // The same bytes cut into every chunk size from one byte up, so a boundary lands on every
+  // position: inside a frame, on a newline, and just after one.
+  for (const size of [1, 2, 3, 7, 16, 64, whole.length]) {
+    const chunks: Buffer[] = [];
+    for (let at = 0; at < whole.length; at += size) chunks.push(whole.subarray(at, at + size));
+    assert.deepEqual(await framesOf(chunks), expected, `chunk size ${size}`);
+  }
+});
+
+test("JSONL framing holds a frame of exactly the ceiling and refuses one char past it", async () => {
+  const frameOf = (chars: number): string => `{"r":"${"x".repeat(chars - 8)}"}`;
+  const limit = 4 * 1024 * 1024;
+  const exact = frameOf(limit);
+  assert.equal(exact.length, limit);
+  const accepted = await framesOf([Buffer.from(`${exact}\n`)], limit);
+  assert.equal((accepted[0] as { r: string }).r.length, limit - 8);
+
+  await assert.rejects(framesOf([Buffer.from(`${frameOf(limit + 1)}\n`)], limit), /longer than 4 MiB/);
+});
+
+test("JSONL framing names an oversized frame instead of surfacing the engine's string error", async () => {
+  const limit = 4 * 1024 * 1024;
+  const huge = Buffer.alloc(64 * 1024, "x");
+  const delivered: unknown[] = [];
+  async function* stream(): AsyncGenerator<Buffer> {
+    yield Buffer.from('{"id":"before"}\n{"r":"');
+    for (let sent = 0; sent <= limit; sent += huge.length) yield huge;
+    yield Buffer.from('"}\n{"id":"after"}\n');
+  }
+  await assert.rejects(
+    async () => {
+      for await (const frame of readFrames({ stdout: Readable.from(stream()) }, { error: null }, limit)) {
+        delivered.push(frame);
+      }
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.ok(!(err instanceof RangeError), "the engine's own RangeError must not be what the operator reads");
+      assert.doesNotMatch(err.message, /Invalid string length/);
+      assert.match(err.message, /longer than 4 MiB/);
+      assert.match(err.message, /history/);
+      return true;
+    },
+  );
+  assert.deepEqual(delivered, [{ id: "before" }], "frames that finished before the oversized one are still delivered");
+});
+
+test("JSONL framing reads one very large frame in linear time", async () => {
+  // Searching the whole unfinished line again for every chunk is quadratic in the frame: this
+  // one took about 3.5 seconds that way and takes about 50 ms now. The bound is 30x the
+  // current cost so a slow runner does not flake it, and under the quadratic cost even on a
+  // fast one, so the regression cannot pass it. A functional test cannot see this: the
+  // quadratic reader returns the same frames, only later.
+  const chunk = Buffer.alloc(64 * 1024, "x");
+  const chunks = 1024;
+  async function* stream(): AsyncGenerator<Buffer> {
+    yield Buffer.from('{"r":"');
+    for (let at = 0; at < chunks; at++) yield chunk;
+    yield Buffer.from('"}\n');
+  }
+  const startedAt = performance.now();
+  const frames = await framesOf(stream());
+  const elapsedMs = performance.now() - startedAt;
+  assert.equal(frames.length, 1);
+  assert.equal((frames[0] as { r: string }).r.length, chunk.length * chunks);
+  assert.ok(elapsedMs < 1500, `64 MiB frame took ${Math.round(elapsedMs)} ms`);
 });
 
 test("file change summaries name kinds and moved paths without patch text", () => {
@@ -2065,4 +2421,357 @@ test("a turn Codex failed at capacity reports the failure on turn_done; other en
   );
   await handle.stop();
   await drained;
+});
+
+function collabFrame(id: string, children: string[], patch: Record<string, unknown> = {}) {
+  return {
+    threadId: THREAD.id, turnId: "turn-1",
+    item: { type: "collabAgentToolCall", id, tool: "spawnAgent", status: "completed",
+      senderThreadId: THREAD.id, receiverThreadIds: children, prompt: "Map the ledger",
+      agentsStates: {}, ...patch },
+  };
+}
+
+const latestSubagents = (events: SdkEvent[]) => events.filter((e) => e.kind === "subagents").at(-1)?.subagents;
+
+test("Codex background children survive parent completion, hide for overlapping waits, and retain source detail", async () => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, events, drained } = await launch(server);
+  server.notify("item/completed", collabFrame("spawn", ["child-a", "child-b"]));
+  server.notify("thread/started", { thread: { id: "child-a", parentThreadId: THREAD.id, agentRole: "explorer", preview: "Map the ledger" } });
+  server.notify("turn/completed", { threadId: THREAD.id, turn: { id: "turn-1", status: "completed" } });
+  await settle();
+  assert.equal(latestSubagents(events)?.agents.length, 2);
+  assert.equal(latestSubagents(events)?.agents[0]?.type, "explorer");
+  assert.equal(latestSubagents(events)?.agents[0]?.description, "Map the ledger");
+  for (const key of ["tokens", "toolUses", "lastTool", "launchTurnId"] as const) {
+    assert.equal(latestSubagents(events)?.agents[0]?.[key], null);
+  }
+  const startedAt = latestSubagents(events)!.agents[0]!.startedAt;
+  for (const id of ["wait-1", "wait-2"]) {
+    server.notify("item/started", collabFrame(id, ["child-a"], { tool: "wait", status: "inProgress" }));
+  }
+  await settle();
+  assert.deepEqual(latestSubagents(events)?.agents.map((a) => a.id), ["child-b"]);
+  server.notify("item/completed", collabFrame("wait-1", ["child-a"], { tool: "wait" }));
+  await settle();
+  assert.equal(latestSubagents(events)?.agents.length, 1, "the other wait still hides its child");
+  server.notify("item/completed", collabFrame("wait-2", ["child-a"], { tool: "wait" }));
+  await settle();
+  assert.equal(latestSubagents(events)?.agents[0]?.startedAt, startedAt);
+  assert.equal(latestSubagents(events)?.agents.length, 2);
+  await handle.stop(); await drained;
+});
+
+test("Codex source endings map honestly, repeated completions stay folded, and resume starts a new clock", async () => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, events, drained } = await launch(server);
+  const states = { done: "completed", failed: "errored", interrupted: "interrupted", closed: "shutdown", missing: "notFound" };
+  server.notify("item/completed", collabFrame("spawn", Object.keys(states)));
+  for (const [id, status] of Object.entries(states)) {
+    server.notify("item/completed", collabFrame(`state-${id}`, [id], { tool: "listAgents", agentsStates: { [id]: { status, message: `${id} result` } } }));
+  }
+  server.notify("turn/completed", { threadId: THREAD.id, turn: { id: "turn-1", status: "completed" } });
+  await settle();
+  assert.deepEqual(Object.fromEntries(latestSubagents(events)!.agents.map((a) => [a.id, a.state])), {
+    done: "completed", failed: "failed", interrupted: "stopped", closed: "stopped", missing: "running",
+  });
+  assert.equal(latestSubagents(events)!.agents.find((a) => a.id === "done")!.summary, "done result");
+  const oldStart = latestSubagents(events)!.agents.find((a) => a.id === "done")!.startedAt;
+  await handle.sendIfIdle({ text: "continue" });
+  await settle();
+  assert.equal(latestSubagents(events)?.finishedFolded, 4);
+  server.notify("item/completed", collabFrame("repeat", ["done"], { tool: "wait", agentsStates: { done: { status: "completed", message: "done result" } } }));
+  await settle();
+  assert.deepEqual(latestSubagents(events)?.agents.map((a) => a.id), ["missing"]);
+  server.notify("item/completed", collabFrame("resume", ["done"], { tool: "resumeAgent", agentsStates: { done: { status: "running", message: null } } }));
+  await settle();
+  assert.ok(latestSubagents(events)!.agents.find((a) => a.id === "done")!.startedAt > oldStart);
+  assert.equal(latestSubagents(events)!.agents.find((a) => a.id === "done")!.endedAt, null);
+  const resumed = latestSubagents(events)!;
+  assert.deepEqual({
+    summary: resumed.agents.find((a) => a.id === "done")!.summary,
+    finishedFolded: resumed.finishedFolded,
+  }, { summary: null, finishedFolded: 3 }, "a resumed child no longer contributes its previous result or finished count");
+  server.notify("item/completed", collabFrame("resume-again", ["done"], { tool: "resumeAgent", agentsStates: { done: { status: "running", message: null } } }));
+  await settle();
+  assert.equal(latestSubagents(events)?.finishedFolded, 3, "repeated running status must not decrement again");
+  await handle.stop(); await drained;
+});
+
+test("Codex summaries ignore foreign and retired trees and clear with context", async () => {
+  let starts = 0;
+  const server = new FakeServer(defaultReplies({ "thread/start": () => threadResponse(starts++ ? SECOND_THREAD : THREAD) }));
+  const { handle, events, drained } = await launch(server);
+  server.notify("thread/started", { thread: { id: "foreign-child", parentThreadId: "foreign-root" } });
+  server.notify("thread/started", { thread: { id: "own-child", parentThreadId: THREAD.id, agentNickname: "Scout", preview: "Scout files" } });
+  await settle();
+  assert.deepEqual(latestSubagents(events)?.agents.map((a) => a.id), ["own-child"]);
+  await handle.clearContext!();
+  await settle();
+  assert.equal(latestSubagents(events), null);
+  server.notify("thread/started", { thread: { id: "late-child", parentThreadId: THREAD.id } });
+  server.notify("item/completed", collabFrame("late-spawn", ["late-spawn-child"]));
+  await settle();
+  assert.equal(latestSubagents(events), null);
+  await handle.stop(); await drained;
+});
+
+test("Codex activity items and interrupted waits project without rearming an idle parent", async () => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, events, drained } = await launch(server);
+  const activity = (kind: string) => ({ threadId: THREAD.id, turnId: "turn-1", item: {
+    type: "subAgentActivity", id: `activity-${kind}`, kind, agentThreadId: "child", agentPath: "/scout",
+  } });
+  server.notify("item/started", activity("started"));
+  server.notify("item/started", collabFrame("wait", ["child"], { tool: "wait", status: "inProgress" }));
+  await settle();
+  assert.equal(latestSubagents(events), null);
+  server.notify("turn/completed", { threadId: THREAD.id, turn: { id: "turn-1", status: "interrupted" } });
+  await settle();
+  assert.equal(latestSubagents(events)?.agents[0]?.state, "running");
+  const boundary = events.length;
+  server.notify("item/completed", activity("interrupted"));
+  await settle();
+  assert.equal(latestSubagents(events)?.agents[0]?.state, "stopped");
+  assert.equal(events.slice(boundary).some((e) => e.kind === "state" && e.state === "working"), false);
+  // An unsolicited parent turn is not an accepted operator send.
+  server.notify("turn/started", { threadId: THREAD.id, turn: { id: "auto-turn", status: "inProgress" } });
+  await settle();
+  assert.equal(latestSubagents(events)?.agents[0]?.state, "stopped");
+  await handle.send({ text: "continue" });
+  await settle();
+  assert.equal(latestSubagents(events), null);
+  await handle.stop(); await drained;
+});
+
+test("Codex summary caps the wire at twelve, keeps running first, and folds overflow completions", async () => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, events, drained } = await launch(server);
+  const ids = Array.from({ length: 14 }, (_, i) => `child-${i}`);
+  server.notify("item/completed", collabFrame("spawn", ids));
+  await settle();
+  assert.equal(latestSubagents(events)?.agents.length, 12);
+  server.notify("item/completed", collabFrame("done", [ids[0]!], { tool: "wait", agentsStates: { [ids[0]!]: { status: "completed", message: null } } }));
+  await settle();
+  assert.equal(latestSubagents(events)?.agents.length, 12);
+  assert.ok(latestSubagents(events)?.agents.every((a) => a.state === "running"));
+  assert.equal(latestSubagents(events)?.finishedFolded, 1);
+  await handle.stop(); await drained;
+});
+
+test("Codex refuses to fold on a rejected send or a busy sendIfIdle", async () => {
+  const server = new FakeServer(defaultReplies({ "turn/steer": undefined }));
+  const { handle, events, drained } = await launch(server);
+  server.notify("item/completed", collabFrame("spawn", ["child"]));
+  server.notify("item/completed", collabFrame("done", ["child"], { tool: "wait", agentsStates: { child: { status: "completed", message: null } } }));
+  await settle();
+  assert.equal(await handle.sendIfIdle({ text: "busy" }), null);
+  await assert.rejects(handle.send({ text: "refused" }), /no fake reply/);
+  await settle();
+  assert.equal(latestSubagents(events)?.agents[0]?.state, "completed");
+  assert.equal(latestSubagents(events)?.finishedFolded, 0);
+  await handle.stop(); await drained;
+});
+
+for (const delivery of ["send", "sendIfIdle"] as const) {
+  test(`Codex ${delivery} preserves completed children when an idle turn/start is rejected`, async (t) => {
+    const replies: Record<string, unknown> = defaultReplies();
+    const server = new FakeServer(replies);
+    const { handle, events, drained } = await launch(server);
+    t.after(async () => { await handle.stop(); await drained; });
+    server.notify("item/completed", collabFrame("spawn", ["done", "running"]));
+    server.notify("item/completed", collabFrame("done", ["done"], {
+      tool: "wait", agentsStates: { done: { status: "completed", message: "child result" } },
+    }));
+    server.notify("turn/completed", { threadId: THREAD.id, turn: { id: "turn-1", status: "completed" } });
+    await settle();
+    const before = latestSubagents(events)!;
+    assert.equal(before.agents.find((agent) => agent.id === "done")?.state, "completed");
+    assert.equal(before.finishedFolded, 0);
+
+    // Reject the next start after launch succeeded and the parent returned to idle.
+    replies["turn/start"] = undefined;
+    await assert.rejects(handle[delivery]({ text: "refused" }), /no fake reply for turn\/start/);
+    await settle();
+    assert.equal(server.calls("turn/start").length, 2, "the idle send reached turn/start");
+    assert.equal(server.calls("turn/steer").length, 0);
+    const after = latestSubagents(events)!;
+    assert.equal(after.agents.find((agent) => agent.id === "done")?.summary, "child result");
+    assert.equal(after.finishedFolded, 0, "a rejected start cannot fold a completed child");
+    assert.deepEqual(after, before);
+  });
+}
+
+test("Codex bounds retained child identities and outstanding waits independently of the wire cap", () => {
+  const children = new CodexSubagents();
+  for (let i = 0; i < 514; i++) {
+    children.observe("thread/started", { thread: { id: `child-${i}` } }, () => true, i);
+  }
+  assert.equal(children.summary()?.agents[0]?.id, "child-2", "oldest bookkeeping is forgotten past 512");
+  assert.equal(children.summary()?.agents.length, 12);
+
+  const waits = new CodexSubagents();
+  waits.observe("thread/started", { thread: { id: "child" } }, () => true, 1);
+  for (let i = 0; i < 513; i++) {
+    waits.observe("item/started", collabFrame(`wait-${i}`, ["child"], { tool: "wait", status: "inProgress" }), () => true, 2);
+  }
+  assert.equal(waits.summary(), null);
+  for (let i = 1; i < 513; i++) {
+    waits.observe("item/completed", collabFrame(`wait-${i}`, ["child"], { tool: "wait" }), () => true, 3);
+  }
+  assert.equal(waits.summary()?.agents[0]?.id, "child", "the oldest wait was evicted, not retained forever");
+});
+
+test("Codex preserves a completion arriving during a send acknowledgement for the operator to see", async () => {
+  const server = new FakeServer(defaultReplies({ "turn/steer": NO_REPLY }));
+  const { handle, events, drained } = await launch(server);
+  server.notify("item/completed", collabFrame("spawn", ["child"]));
+  await settle();
+  const send = handle.send({ text: "keep going" });
+  server.notify("item/completed", collabFrame("done", ["child"], { tool: "wait", agentsStates: { child: { status: "completed", message: null } } }));
+  await settle();
+  server.push({ id: server.calls("turn/steer").at(-1)!.id, result: {} });
+  await send;
+  await settle();
+  assert.equal(latestSubagents(events)?.agents[0]?.state, "completed");
+  assert.equal(latestSubagents(events)?.finishedFolded, 0);
+  await handle.stop(); await drained;
+});
+
+for (const delivery of ["steer", "start", "sendIfIdle"] as const) {
+  test(`Codex preserves a restarted child's new completion during ${delivery} acknowledgement`, async (t) => {
+    let starts = 0;
+    const server = new FakeServer(defaultReplies({
+      "turn/start": () => ++starts === 1 ? { turn: { id: "turn-1", status: "inProgress" } } : NO_REPLY,
+      "turn/steer": NO_REPLY,
+    }));
+    const { handle, events, drained } = await launch(server);
+    t.after(async () => { await handle.stop(); await drained; });
+    const report = (id: string, status: string, message: string | null) => server.notify("item/completed",
+      collabFrame(`report-${id}-${status}`, [id], { tool: "resumeAgent", agentsStates: { [id]: { status, message } } }));
+    server.notify("item/completed", collabFrame("spawn", ["restarted", "stable", "running"]));
+    report("restarted", "completed", "old result");
+    report("stable", "completed", "stable result");
+    if (delivery !== "steer") {
+      server.notify("turn/completed", { threadId: THREAD.id, turn: { id: "turn-1", status: "completed" } });
+    }
+    await settle();
+
+    const send = delivery === "sendIfIdle" ? handle.sendIfIdle({ text: "continue" }) : handle.send({ text: "continue" });
+    report("restarted", "running", null);
+    report("restarted", "completed", "new result");
+    report("stable", "completed", "stable result"); // A repeated report still belongs to the snapshotted run.
+    await settle();
+    const method = delivery === "steer" ? "turn/steer" : "turn/start";
+    server.push({ id: server.calls(method).at(-1)!.id, result: delivery === "steer"
+      ? { turnId: "turn-1" } : { turn: { id: "turn-2", status: "inProgress" } } });
+    await send;
+    await settle();
+    const summary = latestSubagents(events)!;
+    assert.equal(summary.agents.find((a) => a.id === "restarted")?.summary, "new result");
+    assert.equal(summary.agents.some((a) => a.id === "stable"), false);
+    assert.equal(summary.finishedFolded, 1, "only the unchanged completion folds");
+
+    const next = handle.send({ text: "reviewed the new result" });
+    await settle();
+    server.push({ id: server.calls("turn/steer").at(-1)!.id, result: {} });
+    await next;
+    await settle();
+    assert.deepEqual(latestSubagents(events)?.agents.map((a) => a.id), ["running"]);
+    assert.equal(latestSubagents(events)?.finishedFolded, 2, "the new completion folds on the following send");
+  });
+}
+
+test("Codex fold snapshots distinguish runs with identical clocks and identities reused after clear", () => {
+  for (const clear of [false, true]) {
+    const children = new CodexSubagents();
+    const report = (status: string, message: string | null) => children.observe("item/completed",
+      collabFrame(`report-${status}`, ["child"], { tool: "resumeAgent", agentsStates: { child: { status, message } } }),
+      () => true, 1);
+    report("completed", "old result");
+    const beforeSend = children.finishedRuns();
+    if (clear) children.clear();
+    report("running", null);
+    report("completed", "new result");
+    children.fold(beforeSend);
+    assert.equal(children.summary()?.agents[0]?.summary, "new result");
+    children.fold(children.finishedRuns());
+    assert.equal(children.summary(), null, "the following send folds the new result");
+  }
+});
+
+test("a resumed Codex identity whose folded count was cleared cannot subtract another child's finish", () => {
+  const children = new CodexSubagents();
+  const report = (id: string, status: string, message: string | null = null) => {
+    children.observe("item/completed", collabFrame(`report-${id}`, [id], {
+      tool: "resumeAgent", agentsStates: { [id]: { status, message } },
+    }), () => true, 1);
+  };
+  report("old", "completed", "old result");
+  children.fold(children.finishedRuns());
+  assert.equal(children.summary(), null, "folding the last finished child clears the count");
+  report("running", "running");
+  report("recent", "completed", "recent result");
+  children.fold(children.finishedRuns());
+  assert.equal(children.summary()?.finishedFolded, 1);
+  report("old", "running");
+  assert.equal(children.summary()?.finishedFolded, 1, "only the recent child's finish is still counted");
+  assert.equal(children.summary()?.agents.find((a) => a.id === "old")?.summary, null);
+  report("recent", "running", "new run detail");
+  assert.equal(children.summary()?.finishedFolded, 0);
+  assert.equal(children.summary()?.agents.find((a) => a.id === "recent")?.summary, "new run detail");
+});
+
+for (const removal of ["cap eviction", "ownership pruning"] as const) {
+  test(`Codex ${removal} removes only the forgotten child's folded contribution`, () => {
+    const children = new CodexSubagents();
+    const report = (id: string, status: string) => children.observe("item/completed",
+      collabFrame(`report-${id}`, [id], { tool: "resumeAgent", agentsStates: { [id]: { status, message: null } } }),
+      () => true, 1);
+    report("forgotten", "completed");
+    report("retained", "completed");
+    report("running", "running");
+    children.fold(children.finishedRuns());
+    assert.equal(children.summary()?.finishedFolded, 2);
+
+    if (removal === "cap eviction") {
+      for (let i = 0; i < 510; i++) report(`extra-${i}`, "running");
+    } else {
+      children.observe("unrelated", {}, (id) => id !== "forgotten", 2);
+    }
+    assert.equal(children.summary()?.finishedFolded, 1, "the retained child's finish still counts");
+    // Drop cap-test filler so the returning child's row fits inside the wire limit.
+    children.observe("unrelated", {}, (id) => id === "retained" || id === "running", 3);
+    report("forgotten", "running");
+    const summary = children.summary()!;
+    assert.equal(summary.agents.find((a) => a.id === "forgotten")?.state, "running");
+    assert.equal(summary.finishedFolded, 1, "the returning child is not counted as both running and finished");
+  });
+}
+
+test("two accepted operator steers have distinct request IDs but share the native final's turn", async () => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, drained } = await launch(server);
+  await settle();
+  server.notify("turn/started", { threadId: THREAD.id, turn: { id: "turn-1" } });
+  await settle();
+  try {
+    assert.equal(await handle.send({ text: "Fix CI", clientMessageId: "work-request" }), "steered");
+    assert.equal(await handle.send({ text: "Did CI pass?", clientMessageId: "question-request" }), "steered");
+    const deliveries = server.calls("turn/steer").map(call => call.params as Record<string, unknown>);
+    assert.deepEqual(deliveries.map(call => [call.expectedTurnId, call.clientUserMessageId]), [
+      ["turn-1", "work-request"], ["turn-1", "question-request"],
+    ]);
+    // The app-server final identifies a thread, turn and assistant item. Neither steer owns
+    // that final on those keys alone. The written receipt is a separate protocol choice.
+    const final = { threadId: THREAD.id, turnId: "turn-1",
+      item: { type: "agentMessage", id: "answer-item", phase: "final_answer", text: "CI passed." } };
+    server.notify("item/completed", final);
+    await settle();
+    assert.equal(deliveries.filter(call => call.threadId === final.threadId && call.expectedTurnId === final.turnId).length, 2);
+  } finally {
+    await handle.stop();
+    await drained;
+  }
 });

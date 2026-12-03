@@ -54,8 +54,8 @@ registered text and the relevant unchanged comparison material.
 
 Task workflow defaults resolve through `taskDefaultWorkflowId` in `src/shared/task.ts`, used by
 the dispatch form, the Recurring Mission editor, and server task creation. It reads the
-operator's per-kind rows (`WorkflowPolicy.kindWorkflowDefaults`, edited under Settings → Tasks →
-Dispatch defaults) and falls back to `BUILTIN_KIND_WORKFLOW_DEFAULTS`: Ship defaults to
+operator's per-kind rows (`WorkflowPolicy.kindWorkflowDefaults`, edited in each kind's After
+work row under Settings → Tasks) and falls back to `BUILTIN_KIND_WORKFLOW_DEFAULTS`: Ship defaults to
 No-Mistakes Review, Bugfix to Bug Fix Review, Document to Documentation Review, Plan to Plan
 Validation, and Scout and Chat to None. A plan pinned to local storage always resolves to Local
 Plan Validation. Pipeline always resolves to None. Explicit IDs and null opt-outs win. The map
@@ -109,3 +109,13 @@ the existing orphan policy applies. Unknown launch, ownership conflict or missin
 visible in Sitrep without manufacturing a replacement workflow or agent. Evidence registration
 returns a retryable `handoff_awaiting_discovery` refusal until the live successor is verified;
 then the existing active Persona binding and issued checkout-scope checks apply unchanged.
+
+## Per-Persona repository access
+
+Publication hashes the normalized frozen graph together with the draft revision for idempotence.
+Changing a Persona’s access can therefore produce a new immutable version without editing the
+workflow. An access-free graph follows ordinary prompt capture and review. A read-enabled
+review receives the submitted artifact through its active claim. Node execution overrides,
+review-contract corrections, provider retry windows and token exhaustion use the existing
+Persona engine. Query metadata is paged separately from the run timeline.
+[Repository review workloads](repository-review-workloads.md)

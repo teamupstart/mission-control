@@ -1,9 +1,9 @@
+import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import assert from "node:assert/strict";
 import { after, afterEach, test, type TestContext } from "node:test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
@@ -14,10 +14,11 @@ import { LOCAL_PLAN_VALIDATION_WORKFLOW_ID, NO_MISTAKES_REVIEW_WORKFLOW_ID, PLAN
 import { McpTaskConfigurationSchema, type McpTaskSnapshot } from "../src/shared/protocol.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import type { TaskArchiveGate } from "../src/server/tasks.ts";
+import { tempDir } from "./temp-root.mjs";
 
 ensureNativeStateLockAddon();
 
-const home = mkdtempSync(join(tmpdir(), "mission-mcp-backlog-"));
+const home = tempDir("mission-mcp-backlog-");
 const repos = join(home, "repos");
 process.env.MISSION_HOME = home;
 process.env.MISSION_WORKSPACE_DIRS = repos;
@@ -48,7 +49,7 @@ afterEach(() => openDb().exec("DELETE FROM app_config"));
 after(() => rmSync(home, { recursive: true, force: true }));
 
 /** Real stdio MCP -> authenticated HTTP -> route validation -> TaskManager -> SQLite. */
-async function fixture(t: TestContext, oldDaemon = false, archives?: TaskArchiveGate) {
+async function fixture(t: TestContext, oldDaemon = false, archives?: TaskArchiveGate, mcpPreload?: string) {
   const registry = new Registry();
   const tasks = new TaskManager(registry, undefined, undefined, undefined, archives);
   const queues = new QueueManager(registry);
@@ -61,8 +62,11 @@ async function fixture(t: TestContext, oldDaemon = false, archives?: TaskArchive
     port: 0,
     fetch: (req) => {
       const path = new URL(req.url).pathname;
+      // The MCP child reads the report guidance once as it starts (`post_report`'s description); these
+      // tests count the tool requests, so that startup read is answered and not recorded.
+      if (path === "/mcp/reports/guidance") return app.fetch(req);
       paths.push(path);
-      if (oldDaemon && (path === "/mcp/v3/tasks" || path.endsWith("/update") || path.endsWith("/dispatch") || path === "/mcp/tasks/delete")) {
+      if (oldDaemon && (path === "/mcp/v3/tasks" || path.endsWith("/update") || path.endsWith("/dispatch") || path === "/mcp/tasks/delete" || path === "/mcp/tasks/cancel")) {
         return new Response("Not Found", { status: 404 });
       }
       return app.fetch(req);
@@ -79,7 +83,8 @@ async function fixture(t: TestContext, oldDaemon = false, archives?: TaskArchive
   assert.ok(address && typeof address !== "string");
   await client.connect(new StdioClientTransport({
     command: process.execPath,
-    args: ["--import", "tsx", fileURLToPath(new URL("../src/mcp/server.ts", import.meta.url))],
+    args: ["--import", "tsx", ...(mcpPreload ? ["--import", mcpPreload] : []),
+      fileURLToPath(new URL("../src/mcp/server.ts", import.meta.url))],
     env: {
       ...process.env,
       MISSION_HOME: home,
@@ -104,8 +109,10 @@ async function fixture(t: TestContext, oldDaemon = false, archives?: TaskArchive
     return (await call("create_task", { title: "Backlog work", intent: "Deliver the requested change", repository: repoA, ...over }))!;
   }
   function disconnectHttp() {
-    // Keep the port reserved but terminate connections before any HTTP response can exist.
+    // Keep the port reserved but terminate connections before any HTTP response can exist. The
+    // child's startup read may have left a keep-alive socket open, so that one is dropped too.
     server.on("connection", (socket) => socket.destroy());
+    (server as unknown as { closeAllConnections(): void }).closeAllConnections();
   }
   return { client, call, create, registry, tasks, app, paths, reviews, disconnectHttp };
 }
@@ -197,7 +204,7 @@ test("MCP dispatch defaultModel selects an unpinned launch model and preserves a
     "commit", "--allow-empty", "-qm", "Fixture base"]);
   setHarnessesConfig({ defaultModel: { claude: "claude-haiku-4-5" } });
   const dispatcher = new Dispatcher(f.registry, async () => {}, {
-    supervisor, resolveRuntime: () => "sdk", missionMcpDescriptor: async () => null,
+    supervisor, resolveRuntime: () => "sdk", ...MISSION_TEST_MCP_DEPS,
     worktrees: new WorktreeManager(undefined, {
       resolvePolicy: () => ({ enabled: false, maxSlots: 1, setupArgv: null }),
     }),
@@ -273,6 +280,53 @@ test("MCP configuration and exact local plan inputs coexist without changing eit
   assert.deepEqual(read.planInputs, planInputs);
   assert.deepEqual(read.dependencies, stored.dependencies);
 
+  await t.test("update_task previews and atomically replaces exact pins and prerequisites", async () => {
+    const subject = await f.create({ workflowId: null, planInputs, planPrerequisites: [identity],
+      dependencies: [{ type: "task", taskId: code.id }] });
+    const second = await savePlan(planAuthority(f.registry, f.registry.getSession("sdk:backlog-test")!, "repo-01"), {
+      repoSlot: "repo-01", requestId: randomUUID(), planId: identity.planId, slug: "merged-mcp-contract", expectedRevision: 1,
+      files: [{ name: "plan.md", content: "# Revision two" }, { name: "phase.md", content: "# Implementation" }, { name: "phase.html", content: "<h1>Implementation</h1>" },
+        { name: "plan.html", content: "<h1>Revision two</h1>" }],
+    });
+    const to = { ...identity, revision: second.manifest.revision, files: ["phase.md"] };
+    const before = getTask(subject.id)!;
+    const planInputChange = { from: planInputs[0], to, expectedUpdatedAt: before.updatedAt };
+    for (const conflicting of [{ planInputs: [to] }, { dependencies: [] }]) {
+      await f.call("update_task", { taskId: subject.id, planInputChange, ...conflicting },
+        /Use planInputChange separately from planInputs and dependencies/);
+      assert.deepEqual(getTask(subject.id), before, "mixed revision-change payload leaves the saved pin and dependencies unchanged");
+    }
+    await f.call("update_task", { taskId: subject.id, planInputs: [to] }, /must also be an exact Markdown input/);
+    await f.call("update_task", { taskId: subject.id, planInputChange: { ...planInputChange, to: { ...to, files: ["missing.md"] } } }, /absent/);
+    assert.deepEqual(getTask(subject.id), before, "refused edits do not write either half");
+    const preview = await f.call<{ before: Task; after: Task }>("update_task", { taskId: subject.id, planInputChange, previewOnly: true });
+    assert.deepEqual(preview!.before.planInputs, planInputs);
+    assert.deepEqual(preview!.after.planInputs, [to]);
+    assert.deepEqual(getTask(subject.id), before, "preview writes nothing");
+    const updated = await f.call("update_task", { taskId: subject.id, planInputChange });
+    assert.deepEqual(updated!.planInputs, [to]);
+    assert.deepEqual(updated!.dependencies[0], before.dependencies[0], "unrelated work edge is retained");
+    assert.equal(updated!.dependencies[1]!.type, "plan");
+    assert.equal((updated!.dependencies[1] as { revision: number }).revision, 2);
+    await f.call("update_task", { taskId: subject.id, planInputChange }, /Task changed|Pinned input changed/);
+    const deps = before.dependencies.map(edge => edge.type === "task" ? { type: "task", taskId: edge.taskId }
+      : { type: "plan", ...identity });
+    await f.call("update_task", { taskId: subject.id, planInputs, dependencies: deps });
+    assert.deepEqual(getTask(subject.id)!.planInputs, planInputs, "raw MCP atomic updates remain available");
+    const restored = getTask(subject.id)!;
+    await f.call("update_task", { taskId: subject.id, planInputs: [to] }, /must also be an exact Markdown input/);
+    assert.deepEqual(getTask(subject.id), restored, "validation still refuses without writing");
+    const dashboard = await f.app.request("/api/tasks/" + subject.id + "/update", {
+      method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      body: JSON.stringify({ planInputs: [to], dependencies: [
+        { type: "task", taskId: code.id }, { type: "plan", ...identity, revision: 2 },
+      ] }),
+    });
+    assert.equal(dashboard.status, 200, await dashboard.clone().text());
+    assert.deepEqual(getTask(subject.id)!.planInputs, [to], "dashboard atomic updates also remain available");
+    assert.deepEqual(getTask(subject.id)!.dependencies[0], before.dependencies[0]);
+  });
+
   await t.test("list_tasks returns saved configuration, exact plan inputs and the running task's durable PR", async () => {
     const labels = ["mcp", "read-payload"];
     await f.call("update_task", { taskId: created.id, labels, enabled: false });
@@ -335,10 +389,11 @@ test("MCP advertises and persists every backlog configuration field without laun
   const created = await f.create({
     kind: "bugfix", agent: "codex", model: "gpt-6-sol", effort: "high",
     workflowId: NO_MISTAKES_REVIEW_WORKFLOW_ID, enabled: false,
-    priority: "high", labels: [" api ", "api", "mcp"],
+    priority: "high", labels: [" api ", "api", "mcp"], callSign: "  Atlas ",
     additionalRepositories: ["secondary"], dependsOnTaskIds: [prerequisite.id],
   });
   const stored = getTask(created.id)!;
+  assert.equal(created.callSign, "Atlas", "the call sign is trimmed and saved");
   assert.equal(created.agent, "codex");
   assert.equal(created.model, "gpt-6-sol");
   assert.equal(created.effort, "high");
@@ -599,9 +654,141 @@ test("new task configuration never falls back to an older daemon that would drop
   await f.call("update_task", { taskId: "old-task", model: null }, /Could not update task \(404\)/);
   assert.equal(f.paths.at(-1), "/mcp/tasks/old-task/update");
   const retained = await f.create();
+  await f.call("cancel_task", { taskId: retained.id }, /Could not cancel task \(404\)/);
+  assert.equal(f.paths.at(-1), "/mcp/tasks/cancel");
+  assert.equal(getTask(retained.id)!.status, "backlog", "unsupported cancellation does not fall back to deletion");
   await f.call("delete_task", { taskId: retained.id }, /Could not delete task \(404\)/);
   assert.equal(f.paths.at(-1), "/mcp/tasks/delete");
   assert.ok(getTask(retained.id), "an unsupported delete route never falls back to another operation");
+});
+
+test("MCP cancels sessionless running ship and scout tasks, then permits deletion", async (t) => {
+  const f = await fixture(t);
+  const seen: string[] = [];
+  f.registry.on("event", (event) => {
+    if (event.type === "task_upsert" && event.task.status === "cancelled") seen.push(event.task.id);
+  });
+  for (const kind of ["ship", "scout"] as const) {
+    const task = await f.create({ kind, agent: "codex", workflowId: kind === "ship" ? NO_MISTAKES_REVIEW_WORKFLOW_ID : null });
+    f.registry.upsertTask({ ...getTask(task.id)!, status: "running", sessionId: null, dispatchedAt: Date.now() - 13 * 86400_000 });
+    await f.call("update_task", { taskId: task.id, title: "Cannot edit running work" }, /not in the backlog/);
+    await f.call("delete_task", { taskId: task.id }, /cancel the task before removing it/);
+    assert.deepEqual(await f.call("cancel_task", { taskId: task.id }), { taskId: task.id, cancelled: true });
+    const saved = getTask(task.id)!;
+    assert.equal(saved.status, "cancelled");
+    assert.equal(saved.sessionId, null);
+    assert.ok(saved.completedAt);
+    assert.equal(seen.at(-1), task.id);
+    const listed = await f.call<{ tasks: Task[] }>("list_tasks", { status: "running" });
+    assert.ok(!listed!.tasks.some((entry) => entry.id === task.id));
+    await f.call("delete_task", { taskId: task.id });
+    assert.equal(getTask(task.id), undefined);
+  }
+});
+
+test("MCP cancellation validates input and authenticates before mutating tasks", async (t) => {
+  const f = await fixture(t);
+  const task = await f.create();
+  f.registry.upsertTask({ ...getTask(task.id)!, status: "running", sessionId: null });
+  const before = getTask(task.id);
+  await f.call("cancel_task", { taskId: "missing" }, /Could not cancel task \(404\).*no such task/);
+  await f.call("cancel_task", { taskId: " " }, /validation/i);
+  await f.call("cancel_task", { taskId: task.id, force: true }, /validation/i);
+  const unauthenticated = await f.app.request("/mcp/tasks/cancel", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ taskId: task.id }),
+  });
+  assert.equal(unauthenticated.status, 401);
+  for (const body of [{}, { taskId: " " }, { taskId: 123 }, { taskId: task.id, force: true }]) {
+    const response = await f.app.request("/mcp/tasks/cancel", {
+      method: "POST", headers: { "content-type": "application/json", "x-harness-token": ensureToken() },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 400, await response.text());
+  }
+  assert.deepEqual(getTask(task.id), before);
+});
+
+test("MCP cancellation timeout reports an unknown outcome while daemon cancellation can still finish", { timeout: 20_000 }, async (t) => {
+  let releaseArchive!: (result: { ok: true }) => void;
+  const archive = new Promise<{ ok: true }>((resolve) => { releaseArchive = resolve; });
+  let entered = false;
+  // Accelerate the child's real abort timer without changing production configuration.
+  const preload = "data:text/javascript," + encodeURIComponent(
+    "const timeout = AbortSignal.timeout; AbortSignal.timeout = ms => timeout(Math.min(ms, 1_000));",
+  );
+  const f = await fixture(t, false, {
+    ensureReady: async () => ({ ok: true }),
+    settleBeforeCleanup: () => { entered = true; return archive; },
+  }, preload);
+  const task = await f.create({ kind: "scout", workflowId: null });
+  f.registry.upsertTask({ ...getTask(task.id)!, status: "running", sessionId: null });
+  const cancelled = new Promise<void>((resolve) => {
+    f.registry.on("event", (event) => {
+      if (event.type === "task_upsert" && event.task.id === task.id && event.task.status === "cancelled") {
+        resolve();
+      }
+    });
+  });
+  try {
+    const result = await f.client.callTool({ name: "cancel_task", arguments: { taskId: task.id } }, undefined, { timeout: 10_000 });
+    assert.ok(entered, "the daemon received the request before the client timed out");
+    assert.equal(result.isError, true);
+    assert.match(JSON.stringify(result.content), /timed out.*outcome is unknown.*get_task/);
+    assert.equal(getTask(task.id)!.status, "running", "the daemon is still waiting on archive capture");
+    assert.equal(f.paths.filter((path) => path === "/mcp/tasks/cancel").length, 1, "an uncertain request is never retried automatically");
+  } finally {
+    releaseArchive({ ok: true });
+  }
+  await cancelled;
+  assert.equal(getTask(task.id)!.status, "cancelled", "the client timeout did not roll back daemon cancellation");
+});
+
+test("MCP cancellation reports transport failure without claiming a known outcome", async (t) => {
+  const f = await fixture(t);
+  f.disconnectHttp();
+  await f.call("cancel_task", { taskId: "unreachable-task" }, /Could not reach Mission Control.*outcome is unknown.*get_task/);
+  assert.deepEqual(f.paths, [], "the connection failed before an HTTP handler answered");
+});
+
+test("MCP cancellation reports archive refusal without deleting the task and permits retry", async (t) => {
+  let ready = false;
+  const f = await fixture(t, false, {
+    ensureReady: async () => ({ ok: true }),
+    settleBeforeCleanup: async () => ready ? { ok: true } : { ok: false, error: "archive unavailable" },
+  });
+  const task = await f.create({ kind: "scout", workflowId: null });
+  f.registry.upsertTask({ ...getTask(task.id)!, status: "running", sessionId: null });
+  await f.call("cancel_task", { taskId: task.id }, /Could not cancel task \(409\).*task cancelled, but.*archive unavailable/);
+  assert.equal(getTask(task.id)!.status, "cancelled");
+  assert.ok(getTask(task.id)!.completedAt);
+  // A refused archive must also leave a retained report and its checkout ownership intact.
+  const repo = gitRepo("retained-cancellation");
+  execFileSync("git", ["-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+    "commit", "--allow-empty", "-qm", "Fixture base"]);
+  const retained = await f.create({ kind: "scout", workflowId: null, repository: repo });
+  const worktreePath = join(home, "retained-scout-worktree");
+  const branch = "harness/retained-cancellation";
+  execFileSync("git", ["-C", repo, "worktree", "add", "-q", "-b", branch, worktreePath]);
+  const baseSha = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  writeFileSync(join(worktreePath, "report.md"), "Unpublished findings");
+  f.registry.upsertTask({ ...getTask(retained.id)!, status: "running", sessionId: null, worktreePath, branch, baseSha, provider: "git" });
+  await f.call("cancel_task", { taskId: retained.id }, /409.*resources remain tracked.*archive unavailable/);
+  assert.equal(getTask(retained.id)!.worktreePath, worktreePath);
+  assert.equal(readFileSync(join(worktreePath, "report.md"), "utf8"), "Unpublished findings");
+  ready = true;
+  assert.deepEqual(await f.call("cancel_task", { taskId: task.id }), { taskId: task.id, cancelled: true });
+  assert.deepEqual(await f.call("cancel_task", { taskId: retained.id }), { taskId: retained.id, cancelled: true });
+  const saved = getTask(retained.id)!;
+  assert.equal(saved.status, "cancelled");
+  assert.ok(saved.completedAt);
+  assert.equal(saved.worktreePath, null);
+  assert.equal(saved.branch, null);
+  assert.equal(saved.provider, null);
+  assert.equal(saved.worktreeLeaseId, null);
+  assert.equal(saved.baseSha, null);
+  assert.equal(f.registry.getTask(retained.id)?.id, retained.id, "cancellation preserves the task record");
+  assert.equal(existsSync(worktreePath), false, "the retained worktree was removed on retry");
+  assert.ok(!execFileSync("git", ["-C", repo, "worktree", "list", "--porcelain"], { encoding: "utf8" }).includes(worktreePath));
 });
 
 test("MCP deletes backlog and finished tasks durably and publishes each removal", async (t) => {
@@ -708,6 +895,38 @@ test("concurrent backlog-only edits refuse a stale update and preserve the newer
     assert.deepEqual(stored[field], saved.task[field], `stale edit preserves saved ${field}`);
   }
   assert.equal(registry.getTask(task.id), saved.task);
+});
+
+test("update_task preview uses the preparation base after an in-flight title settles", async (t) => {
+  const f = await fixture(t);
+  const task = await f.create({ workflowId: null });
+  const titling = (f.tasks as unknown as { titling: Map<string, Promise<void>> }).titling;
+  let finishTitle!: () => void;
+  titling.set(task.id, new Promise<void>(resolve => { finishTitle = resolve; }));
+  t.after(() => { finishTitle(); titling.delete(task.id); });
+  let enteredUpdate!: () => void;
+  const entered = new Promise<void>(resolve => { enteredUpdate = resolve; });
+  const update = f.tasks.update.bind(f.tasks);
+  t.mock.method(f.tasks, "update", (...args: Parameters<typeof update>) => {
+    const result = update(...args);
+    enteredUpdate();
+    return result;
+  });
+  const previewing = f.call<{ before: Task; after: Task }>("update_task", {
+    taskId: task.id, priority: "high", previewOnly: true,
+  });
+  await entered;
+  const stored = f.registry.getTask(task.id)!;
+  const base = { ...stored, title: "Title settled meanwhile", updatedAt: stored.updatedAt + 1 };
+  f.registry.upsertTask(base);
+  const savedBase = getTask(task.id);
+  finishTitle();
+  const preview = (await previewing)!;
+  assert.equal(preview.before.title, base.title);
+  assert.equal(preview.after.title, base.title);
+  assert.equal(preview.before.priority, null);
+  assert.equal(preview.after.priority, "high");
+  assert.deepEqual(getTask(task.id), savedBase, "preview leaves the newly saved task unchanged");
 });
 
 test("MCP creates and edits storage overrides without changing global settings", async (t) => {
@@ -986,4 +1205,35 @@ test("read tools include durable attached-repository PRs without live session fe
     assert.deepEqual(abandonedRow.get(created.id, abandonedEpisodeId, repoB), abandonedBefore,
       "the distinct abandoned open PR is preserved and never returned");
   }
+});
+
+test("the MCP tools carry the work unit: a plan's phase task shares it, and list_tasks filters by it", async (t) => {
+  const f = await fixture(t);
+  const createTool = (await f.client.listTools()).tools.find((tool) => tool.name === "create_task")!;
+  assert.deepEqual((createTool.inputSchema.properties?.workUnit as { enum?: string[] })?.enum, ["inherit", "new"]);
+  const listTool = (await f.client.listTools()).tools.find((tool) => tool.name === "list_tasks")!;
+  assert.ok(listTool.inputSchema.properties?.workUnitId);
+
+  // The MCP child identifies itself as `sdk:backlog-test`; make that session a running plan task.
+  const plan = f.tasks.create({
+    repoRoot: repoA, intent: "Phase the plan", title: "Plan", kind: "plan", agent: "claude",
+    workflowId: null, backlog: true,
+  });
+  f.registry.registerSdkSession({ id: "sdk:backlog-test", agent: "claude", name: "Plan", cwd: repoA });
+  f.registry.upsertTask({ ...f.registry.getTask(plan.id)!, status: "running", sessionId: "sdk:backlog-test" });
+
+  const phase = await f.create({ workflowId: null });
+  assert.equal(phase.workUnitId, plan.workUnitId, "the create_task result carries the plan's work unit");
+  const own = await f.create({ workflowId: null, workUnit: "new" });
+  assert.ok(own.workUnitId);
+  assert.notEqual(own.workUnitId, plan.workUnitId);
+  // Every route the child picks carries the choice: configuration selects /mcp/v3/tasks.
+  const configured = await f.create({ workflowId: null, priority: "high", workUnit: "inherit" });
+  assert.equal(configured.workUnitId, plan.workUnitId);
+
+  const got = (await f.call<ReadTask>("get_task", { taskId: phase.id }))!;
+  assert.equal(got.workUnitId, plan.workUnitId);
+  const page = (await f.call<TaskPage>("list_tasks", { workUnitId: plan.workUnitId, limit: 100 }))!;
+  assert.deepEqual(page.tasks.map((task) => task.id).sort(), [plan.id, phase.id, configured.id].sort());
+  await f.call("list_tasks", { workUnitId: "wu_not-a-work-unit" }, /workUnitId must be a work unit id/);
 });

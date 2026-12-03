@@ -1,12 +1,14 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { beListener, enableVoice } from "../fixtures/voice.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
+import type { ServerEvent } from "../../src/shared/types.ts";
 
 /**
  * The Residents drawer: residents leave the Board columns and the Console rail for a drawer on
@@ -37,12 +39,21 @@ async function request<T>(daemon: DaemonHandle, path: string, body?: unknown, me
   return response.json() as Promise<T>;
 }
 
+interface ProfileOptions {
+  referenceName?: string;
+  repo?: boolean;
+  controlOtherSessions?: boolean;
+}
+
 /** Author a resident profile through the real route, with or without a default repository. */
-async function createProfile(daemon: DaemonHandle, name: string, repo = true): Promise<ResidentProfile> {
+async function createProfile(
+  daemon: DaemonHandle, name: string, { repo = true, controlOtherSessions = false, referenceName }: ProfileOptions = {},
+): Promise<ResidentProfile> {
   const personas = await request<Array<{ id: string; name: string }>>(daemon, "/api/personas", undefined, "GET");
   return request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
-    identity: { name }, persona: { personaId: personas.find((p) => p.name === "Code Risk Reviewer")!.id },
+    identity: { name, referenceName }, persona: { personaId: personas.find((p) => p.name === "Code Risk Reviewer")!.id },
     ...(repo ? { workspace: { defaultRepoRoot: daemon.repo } } : {}),
+    authority: { controlOtherSessions },
     execution: { model: "claude-fable-5" },
     // A long cadence keeps the resident waiting between steps instead of iterating under the test.
     loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
@@ -57,14 +68,64 @@ function waitingResidents(daemon: DaemonHandle): number {
 }
 
 /** Launch one resident through the real routes and wait until its loop is waiting. */
-async function launch(daemon: DaemonHandle, name = NAME): Promise<ResidentProfile> {
+async function launch(daemon: DaemonHandle, name = NAME, options?: ProfileOptions): Promise<ResidentProfile> {
   const before = waitingResidents(daemon);
-  const profile = await createProfile(daemon, name);
+  const profile = await createProfile(daemon, name, options);
   await request(daemon, `/api/residents/profiles/${profile.id}/launch`, {
     repoRoot: daemon.repo, requestId: `launch-${name.toLowerCase().replace(/\W+/g, "-")}`,
   });
   await expect.poll(() => waitingResidents(daemon), { timeout: 60_000 }).toBe(before + 1);
   return profile;
+}
+
+async function* residentEventFrames(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  const decoder = new TextDecoder();
+  let partial = "";
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) return;
+    const frames = (partial + decoder.decode(chunk.value, { stream: true })).split("\n\n");
+    partial = frames.pop() ?? "";
+    for (const frame of frames) {
+      const data = frame.split("\n").find((line) => line.startsWith("data: "));
+      if (data) yield { frame, event: JSON.parse(data.slice(6)) as ServerEvent };
+    }
+  }
+}
+
+/** Capture the daemon's snapshot and the run reservation before a session joins it. */
+async function startingResidentFrames(daemon: DaemonHandle, profile: ResidentProfile): Promise<string> {
+  const stream = await fetch(`${daemon.baseURL}/events`, { signal: AbortSignal.timeout(60_000) });
+  expect(stream.ok).toBe(true);
+  const reader = stream.body!.getReader();
+  let snapshot: string | undefined;
+  try {
+    await request(daemon, `/api/residents/profiles/${profile.id}/launch`, {
+      repoRoot: daemon.repo, requestId: "launch-starting-filter-resident", answerWhen: "accepted",
+    });
+    for await (const { frame, event } of residentEventFrames(reader)) {
+      if (event.type === "snapshot") snapshot = frame;
+      if (snapshot && event.type === "resident_run_upsert" && event.run.profileId === profile.id
+        && event.run.launchState === "pending") return `${snapshot}\n\n${frame}\n\n`;
+    }
+    throw new Error("SSE closed before the pending resident run arrived");
+  } finally {
+    await reader.cancel();
+  }
+}
+
+async function residentSnapshot(daemon: DaemonHandle): Promise<Extract<ServerEvent, { type: "snapshot" }>> {
+  const stream = await fetch(`${daemon.baseURL}/events`, { signal: AbortSignal.timeout(20_000) });
+  expect(stream.ok).toBe(true);
+  const reader = stream.body!.getReader();
+  try {
+    for await (const { event } of residentEventFrames(reader)) {
+      if (event.type === "snapshot") return event;
+    }
+    throw new Error("SSE closed before the snapshot arrived");
+  } finally {
+    await reader.cancel();
+  }
 }
 
 /** Stand in for the resident calling its bundled request_input tool. Returns the review id. */
@@ -87,7 +148,7 @@ async function askResident(daemon: DaemonHandle): Promise<string> {
 }
 
 /** Opt this spec's dashboard into the drawer, in one layout, and land on the fleet. */
-async function useDrawer(page: Page, daemon: DaemonHandle, layout: "board" | "console"): Promise<void> {
+async function selectResidentDrawer(page: Page, daemon: DaemonHandle, layout: "board" | "console"): Promise<void> {
   await request(daemon, "/api/ui/config", { residentPlacement: "drawer", residentDrawerPinned: false, layout }, "PUT");
   await page.evaluate((next) => {
     const raw = JSON.parse(window.localStorage.getItem("mission-control.ui") ?? "{}") as Record<string, unknown>;
@@ -116,6 +177,194 @@ async function expectOffFleet(page: Page, name = NAME): Promise<void> {
   await expect(page.locator(".console-rail", { hasText: name })).toHaveCount(0);
 }
 
+test("a listening resident card shows its quoted reference name with spoken names disabled", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await launch(daemon, NAME, { referenceName: '"Marlowe"' });
+  await selectResidentDrawer(page, daemon, "board");
+  const listener = await beListener(daemon);
+  try {
+    const indicator = page.locator("button.vi-status-line");
+    await expect(indicator).toHaveAccessibleName("Voice: listening. Mute");
+    const snapshot = await residentSnapshot(daemon);
+    expect(snapshot.voice?.mode).toBe("listening");
+
+    // App resolves spokenNames from the voice flag. Replay the listening snapshot with
+    // that flag disabled so the test controls the two inputs independently.
+    const featureFlags = {
+      ...snapshot.featureFlags,
+      overrides: { ...snapshot.featureFlags.overrides, voice: false },
+    };
+    await page.route("**/events", route => route.fulfill({
+      contentType: "text/event-stream",
+      body: `data: ${JSON.stringify({ ...snapshot, featureFlags })}\n\n`,
+    }));
+    await page.reload();
+    await edgeTab(page).click();
+    await expect(indicator).toHaveCount(0);
+    await expect(drawerOf(page).locator(".residents-drawer-name")).toHaveText('"Marlowe"');
+    await capture(page, "listening-title-spoken-names-disabled");
+  } finally {
+    listener.stop();
+  }
+});
+
+test("resident card titles follow listening mode and the current reference name", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  const profile = await launch(daemon);
+  await selectResidentDrawer(page, daemon, "board");
+  await edgeTab(page).click();
+  const drawer = drawerOf(page);
+  const title = drawer.locator(".residents-drawer-name");
+  const status = page.locator("button.vi-status-line");
+  const listener = await beListener(daemon);
+  try {
+    await expect(status).toHaveAccessibleName("Voice: listening. Mute");
+    await expect(title).toHaveText(NAME);
+    const updated = await request<ResidentProfile>(daemon, `/api/residents/profiles/${profile.id}`, { expectedRevision: profile.revision, settings: {
+      ...profile.settings, identity: { ...profile.settings.identity, referenceName: "Marlowe" },
+    } }, "PATCH");
+    await expect(title).toHaveText('"Marlowe"');
+    await expect(headOf(drawer, '"Marlowe"')).toBeVisible();
+    await capture(page, "listening-reference-title");
+    await status.click();
+    await expect(status).toHaveAccessibleName("Voice: muted. Unmute");
+    await expect(title).toHaveText(NAME);
+    await capture(page, "muted-resident-title");
+    await status.click();
+    await expect(title).toHaveText('"Marlowe"');
+    await request(daemon, `/api/residents/profiles/${profile.id}`, {
+      expectedRevision: updated.revision,
+      settings: { ...updated.settings, identity: { ...updated.settings.identity, referenceName: "" } },
+    }, "PATCH");
+    await expect(title).toHaveText(NAME);
+    await capture(page, "listening-resident-title");
+  } finally {
+    listener.stop();
+  }
+});
+
+test("listening titles identify and filter resident cards on the Board and in the Console rail", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await launch(daemon, NAME, { referenceName: "Marlowe" });
+  const other = "Release sentinel";
+  await launch(daemon, other);
+  const listener = await beListener(daemon);
+  try {
+    await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: listening. Mute");
+    const rail = page.getByRole("navigation", { name: "Sessions" });
+    for (const name of ['"Marlowe"', other]) {
+      const row = rail.getByRole("button", { name, exact: true });
+      const title = row.locator(".rail-name");
+      await expect(title).toBeVisible();
+      await expect(title).toContainText(name);
+    }
+    await capture(page, "review-listening-rail");
+    await request(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+    await page.reload();
+    const board = page.locator("main.board");
+    const named = board.getByText('"Marlowe"', { exact: true });
+    const fallback = board.getByText(other, { exact: true });
+    await expect(named).toBeVisible();
+    await expect(fallback).toBeVisible();
+    await capture(page, "review-listening-board");
+    await page.locator(".filter-box").click();
+    await page.getByRole("textbox", { name: /Filter sessions/ }).fill("Marlowe");
+    await expect(board.getByRole("button", { name: 'Open "Marlowe"', exact: true })).toBeVisible();
+    await expect(named).toBeVisible();
+    await expect(fallback).toHaveCount(0);
+    await capture(page, "review-listening-board-filter");
+  } finally {
+    listener.stop();
+  }
+});
+
+test("Console rows distinguish residents sharing a listening title", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await launch(daemon, NAME, { referenceName: "Marlowe" });
+  const other = await launch(daemon, "Release sentinel", { referenceName: "Marlowe" });
+  const listener = await beListener(daemon);
+  try {
+    await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: listening. Mute");
+    const rail = page.getByRole("navigation", { name: "Sessions" });
+    for (const ordinaryName of [NAME, other.name]) {
+      const name = `"Marlowe" (${ordinaryName})`;
+      const title = rail.getByRole("button", { name, exact: true }).locator(".rail-name");
+      await expect(title).toBeVisible();
+      await expect(title).toContainText(name);
+      expect(await title.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    }
+    await capture(page, "shared-listening-title-console");
+    await request(daemon, `/api/residents/profiles/${other.id}`, {
+      expectedRevision: other.revision,
+      settings: { ...other.settings, identity: { ...other.settings.identity, referenceName: "" } },
+    }, "PATCH");
+    await expect(rail.getByRole("button", { name: '"Marlowe"', exact: true })).toBeVisible();
+    await expect(rail.getByRole("button", { name: other.name, exact: true })).toBeVisible();
+  } finally {
+    listener.stop();
+  }
+});
+
+test("Board and drawer Open buttons distinguish residents sharing a listening title", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await launch(daemon, NAME, { referenceName: "Marlowe" });
+  const other = await launch(daemon, "Release sentinel", { referenceName: "Marlowe" });
+  const listener = await beListener(daemon);
+  try {
+    await request(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+    await page.reload();
+    const board = page.locator("main.board");
+    for (const ordinaryName of [NAME, other.name]) {
+      await expect(board.getByRole("button", { name: `Open "Marlowe" (${ordinaryName})`, exact: true })).toBeVisible();
+    }
+    await selectResidentDrawer(page, daemon, "board");
+    await edgeTab(page).click();
+    const drawer = drawerOf(page);
+    for (const ordinaryName of [NAME, other.name]) {
+      await expect(drawer.getByRole("button", { name: `Open "Marlowe" (${ordinaryName})`, exact: true })).toBeVisible();
+    }
+    await capture(page, "shared-listening-title-drawer-actions");
+    await drawer.getByRole("button", { name: `Open "Marlowe" (${other.name})`, exact: true }).click();
+    await expect(band(page, other.name)).toBeVisible();
+  } finally {
+    listener.stop();
+  }
+});
+
+test("listening titles identify a visitor card and filter residents in the drawer", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  const profile = await launch(daemon, NAME);
+  await askResident(daemon);
+  const other = "Release sentinel";
+  await launch(daemon, other);
+  await selectResidentDrawer(page, daemon, "board");
+  const listener = await beListener(daemon);
+  try {
+    await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: listening. Mute");
+    const visitorTitle = page.locator(".resident-visitor-name");
+    await expect(visitorTitle).toHaveText(NAME);
+    await capture(page, "review-listening-visitor-fallback");
+    await request(daemon, `/api/residents/profiles/${profile.id}`, {
+      expectedRevision: profile.revision,
+      settings: { ...profile.settings, identity: { ...profile.settings.identity, referenceName: "Marlowe" } },
+    }, "PATCH");
+    await expect(visitorTitle).toHaveText('"Marlowe"');
+    await capture(page, "review-listening-visitor");
+    await edgeTab(page).click();
+    const drawer = drawerOf(page);
+    await expect(cardOf(drawer, other)).toBeVisible();
+    await expect(cardOf(drawer, '"Marlowe"')).toBeVisible();
+    await page.locator(".filter-box").click();
+    const filter = page.getByRole("textbox", { name: /Filter sessions/ });
+    await filter.fill("Marlowe");
+    await expect(cardOf(drawer, '"Marlowe"')).toBeVisible();
+    await expect(cardOf(drawer, other)).toHaveCount(0);
+    await capture(page, "review-listening-drawer-filter");
+  } finally {
+    listener.stop();
+  }
+});
+
 test("a new installation keeps residents in the drawer, off the Board", async ({ page, daemon }) => {
   await launch(daemon);
   const stored = await request<{ config: { residentPlacement: string } }>(daemon, "/api/ui/config", undefined, "GET");
@@ -131,9 +380,228 @@ test("a new installation keeps residents in the drawer, off the Board", async ({
   await capture(page, "01-default-drawer");
 });
 
+test("the fleet filter searches resident card questions and loop text in the drawer", async ({ dashboard: page, daemon }) => {
+  const other = "Release sentinel";
+  await launch(daemon);
+  await askResident(daemon);
+  await launch(daemon, other);
+  await selectResidentDrawer(page, daemon, "board");
+  await page.getByRole("button", { name: "Residents - 2 live", exact: true }).click();
+
+  const drawer = drawerOf(page);
+  const matching = cardOf(drawer);
+  const nonmatching = cardOf(drawer, other);
+  const filter = page.getByRole("textbox", { name: /Filter sessions/ });
+  await expect(matching).toContainText("Ship the nightly migration?");
+  await expect(matching).toContainText("Hold it");
+  await expect(matching).toContainText("iteration 1");
+  await expect(nonmatching).toBeVisible();
+
+  await page.locator(".filter-box").click();
+  await filter.fill("  NIGHTLY Hold iteration  ");
+  await expect(matching).toBeVisible();
+  await expect(nonmatching).toHaveCount(0);
+  await expect(page.getByText(/^Nothing matches/)).toHaveCount(0);
+  await filter.fill("nightly hold");
+  await expect(matching).toBeVisible();
+  await expect(nonmatching).toHaveCount(0);
+  await capture(page, "filtered-resident-card");
+
+  await headOf(drawer).click();
+  await expect(headOf(drawer)).toHaveAttribute("aria-expanded", "false");
+  await expect(matching).toBeVisible();
+  await expect(matching.getByText("Hold it", { exact: false })).toHaveCount(0);
+  await page.locator(".filter-box").click();
+  await filter.fill("nightly sentinel");
+  await expect(matching).toHaveCount(0);
+  await expect(nonmatching).toHaveCount(0);
+  await expect(drawer.getByText("No residents match the filter.")).toBeVisible();
+  await expect(drawer.getByRole("heading", { name: "Profiles", exact: true })).toBeVisible();
+
+  await filter.press("Escape");
+  await expect(matching).toBeVisible();
+  await expect(nonmatching).toBeVisible();
+  await expect(headOf(drawer)).toHaveAttribute("aria-expanded", "false");
+
+  const latest = nonmatching.getByLabel(`Latest from ${other}`);
+  await expect(latest).toBeVisible();
+  const latestText = await latest.innerText();
+  await filter.fill(`${latestText} ⌥2 Run now`);
+  await expect(nonmatching).toBeVisible();
+  await expect(nonmatching.getByRole("button", { name: "Run now" })).toBeVisible();
+  await expect(matching).toHaveCount(0);
+});
+
+test("the fleet filter searches a starting resident and the paused card's Resume action", async ({ dashboard: page, daemon }) => {
+  await launch(daemon);
+  await selectResidentDrawer(page, daemon, "board");
+  await page.getByRole("button", { name: "Residents - 1 live", exact: true }).click();
+  const drawer = drawerOf(page);
+  const paused = cardOf(drawer);
+  const resume = paused.getByRole("button", { name: "Resume", exact: true });
+  await paused.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(resume).toBeVisible();
+
+  const name = "Warmup sentinel";
+  const profile = await createProfile(daemon, name);
+  const frames = await startingResidentFrames(daemon, profile);
+  // Replay the real pre-session frames so launch completion cannot race the search assertions.
+  await page.route("**/events", (route) => route.fulfill({ contentType: "text/event-stream", body: frames }));
+  await page.reload();
+  await page.getByRole("button", { name: "Residents - 2 live", exact: true }).click();
+
+  const starting = cardOf(drawer, name);
+  const startingHead = starting.getByRole("button", { name: `${name}, starting`, exact: true });
+  await expect(startingHead).toBeVisible();
+  await expect(startingHead).toBeDisabled();
+  await expect(resume).toBeVisible();
+
+  const filter = page.getByRole("textbox", { name: /Filter sessions/ });
+  await page.locator(".filter-box").click();
+  await filter.fill("STARTING");
+  await expect(startingHead).toBeVisible();
+  await expect(paused).toHaveCount(0);
+  await capture(page, "filtered-starting-resident");
+
+  await filter.fill("Resume");
+  await expect(resume).toBeVisible();
+  await expect(starting).toHaveCount(0);
+  await capture(page, "filtered-resume-resident");
+});
+
+test("the fleet filter searches queued and restart actions and resident control badges", async ({ dashboard: page, daemon }) => {
+  const profile = await launch(daemon, NAME, { controlOtherSessions: true });
+  const other = "Release sentinel";
+  await launch(daemon, other);
+  await selectResidentDrawer(page, daemon, "board");
+  await page.getByRole("button", { name: "Residents - 2 live", exact: true }).click();
+
+  const drawer = drawerOf(page);
+  const matching = cardOf(drawer);
+  const unrelated = cardOf(drawer, other);
+  const runNow = matching.getByRole("button", { name: "Run now", exact: true });
+  const cancel = matching.getByRole("button", { name: "Cancel queued run", exact: true });
+  const restart = matching.getByRole("button", { name: "Restart on new profile", exact: true });
+  const noControl = matching.getByRole("status", { name: "control not granted", exact: true });
+  const filter = page.getByRole("textbox", { name: /Filter sessions/ });
+  await expect(unrelated).toBeVisible();
+  await expect(noControl).toBeVisible();
+  await expect(noControl).toHaveText("No control");
+  await expect(cancel).toHaveCount(0);
+  await expect(restart).toHaveCount(0);
+
+  await matching.getByRole("button", { name: `Open ${NAME}`, exact: true }).click();
+  const detail = page.locator(".board-detail");
+  const reply = detail.getByPlaceholder(/^Reply to this session/);
+  await reply.fill("E2E_HOLD_TURN_UNTIL_RELEASED while the operator queues a run");
+  await reply.press("Enter");
+  try {
+    await expect(matching.getByLabel("Resident loop status")).toContainText("working");
+    await detail.getByRole("button", { name: "Back to the board" }).click();
+    await runNow.click();
+    await expect(cancel).toBeVisible();
+
+    await page.locator(".filter-box").click();
+    await filter.fill("Cancel queued run");
+    await expect(cancel).toBeVisible();
+    await expect(unrelated).toHaveCount(0);
+    await capture(page, "filtered-resident-cancel-queued");
+
+    await filter.press("Escape");
+    await expect(unrelated).toBeVisible();
+    await cancel.click();
+    await expect(runNow).toBeVisible();
+    await request(daemon, `/api/residents/profiles/${profile.id}`, {
+      expectedRevision: profile.revision,
+      settings: { ...profile.settings, instructions: { markdown: "Watch the updated fleet." } },
+    }, "PATCH");
+    await expect(restart).toBeVisible();
+
+    await page.locator(".filter-box").click();
+    await filter.fill("Restart on new profile");
+    await expect(restart).toBeVisible();
+    await expect(unrelated).toHaveCount(0);
+    await capture(page, "filtered-resident-restart-profile");
+
+    await filter.fill("No control");
+    await expect(noControl).toBeVisible();
+    await expect(unrelated).toHaveCount(0);
+    await capture(page, "filtered-resident-no-control");
+  } finally {
+    writeFileSync(join(daemon.recordDir, "e2e-release-held-turn"), "");
+  }
+
+  // Project the already-granted state into the browser. Desktop authorization is covered
+  // separately, and this browser test exercises only the badge text and the filter.
+  const snapshot = await residentSnapshot(daemon);
+  const taskId = snapshot.residentRuns?.find((run) => run.profileId === profile.id)?.taskId;
+  expect(taskId).toBeTruthy();
+  const sessions = snapshot.sessions.map((session) => session.task?.id === taskId
+    ? { ...session, sessionControlEnabled: true }
+    : session);
+  await page.route("**/events", (route) => route.fulfill({
+    contentType: "text/event-stream",
+    body: `data: ${JSON.stringify({ ...snapshot, sessions })}\n\n`,
+  }));
+  await page.reload();
+  await page.getByRole("button", { name: "Residents - 2 live", exact: true }).click();
+  const control = matching.getByRole("status", { name: "control granted", exact: true });
+  await expect(control).toBeVisible();
+  await expect(control).toHaveText("Control");
+  await expect(unrelated).toBeVisible();
+
+  await page.locator(".filter-box").click();
+  await filter.fill("Control");
+  await expect(control).toBeVisible();
+  await expect(unrelated).toHaveCount(0);
+  await capture(page, "filtered-resident-control");
+});
+
+test("the fleet filter searches a resident card's inline action alert", async ({ dashboard: page, daemon }) => {
+  const other = "Release sentinel";
+  await launch(daemon);
+  await launch(daemon, other);
+  await selectResidentDrawer(page, daemon, "board");
+  await page.getByRole("button", { name: "Residents - 2 live", exact: true }).click();
+
+  const drawer = drawerOf(page);
+  const matching = cardOf(drawer);
+  const nonmatching = cardOf(drawer, other);
+  const alert = matching.getByRole("alert");
+  const runNow = matching.getByRole("button", { name: "Run now", exact: true });
+  const path = "**/api/residents/runs/*/run-now";
+  const message = "Wake quota unavailable";
+  await page.route(path, (route) => route.fulfill({ status: 503, json: { error: message } }), { times: 1 });
+  await runNow.click();
+  await expect(alert).toHaveText(message);
+  await expect(nonmatching).toBeVisible();
+
+  const filter = page.getByRole("textbox", { name: /Filter sessions/ });
+  await page.locator(".filter-box").click();
+  await filter.fill("wake QUOTA");
+  await expect(alert).toBeVisible();
+  await expect(nonmatching).toHaveCount(0);
+  await capture(page, "filtered-resident-alert");
+
+  await filter.fill("quota sentinel");
+  await expect(matching).toHaveCount(0);
+  await expect(nonmatching).toHaveCount(0);
+  await filter.fill("quota");
+  await expect(alert).toHaveText(message);
+
+  const [retry] = await Promise.all([page.waitForResponse(path), runNow.click()]);
+  expect(retry.ok()).toBe(true);
+  await expect(matching).toHaveCount(0);
+  await page.locator(".filter-box").click();
+  await filter.press("Escape");
+  await expect(matching).toBeVisible();
+  await expect(alert).toHaveCount(0);
+  await expect(nonmatching).toBeVisible();
+});
+
 test("the drawer opens three ways as a column beside the Board, dims nothing, and stays beside the drill-in", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await expectOffFleet(page);
   const boardWidth = async (): Promise<number> => (await page.locator(".board").boundingBox())!.width;
   const before = await boardWidth();
@@ -210,7 +678,7 @@ test("in Console the drawer is a column beside the rail, and a resident opens in
   await request(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Fleet neighbour", intent: "settle and wait", workflowId: null,
   });
-  await useDrawer(page, daemon, "console");
+  await selectResidentDrawer(page, daemon, "console");
   const rail = page.locator(".console-rail");
   await expect(rail.getByRole("button", { name: /Fleet neighbour/ })).toBeVisible({ timeout: 60_000 });
   await expectOffFleet(page);
@@ -239,7 +707,7 @@ test("in Console the drawer is a column beside the rail, and a resident opens in
 
 test("Pin keeps the drawer open through a reload, and Unpin leaves it open until the next one", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   const storedPin = async (): Promise<boolean> => (await request<{ config: { residentDrawerPinned: boolean } }>(
     daemon, "/api/ui/config", undefined, "GET")).config.residentDrawerPinned;
 
@@ -290,7 +758,7 @@ test("Pin keeps the drawer open through a reload, and Unpin leaves it open until
 
 test("a resident that needs you is a visitor card while the drawer is closed, and a click opens its conversation", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   const reviewId = await askResident(daemon);
 
   const needsYou = page.locator(".board-col.tone-attention");
@@ -335,9 +803,35 @@ test("a resident that needs you is a visitor card while the drawer is closed, an
   await expectOffFleet(page);
 });
 
+test("the fleet filter searches the Board visitor card's note", async ({ dashboard: page, daemon }) => {
+  await launch(daemon);
+  await askResident(daemon);
+  await request(daemon, "/api/tasks", {
+    repoRoot: daemon.repo, title: "Fleet neighbour", intent: "settle and wait", workflowId: null,
+  });
+  await selectResidentDrawer(page, daemon, "board");
+
+  const board = page.locator("main.board");
+  const visitor = board.getByRole("button", { name: `${NAME} needs you - resident, opens its conversation`, exact: true });
+  const note = board.getByText("Resident · opens its conversation", { exact: true });
+  const unrelated = board.getByRole("button", { name: "Open Fleet neighbour", exact: true });
+  await expect(visitor).toBeVisible();
+  await expect(note).toBeVisible();
+  await expect(unrelated).toBeVisible({ timeout: 60_000 });
+  await expect(drawerOf(page)).toHaveCount(0);
+
+  await page.locator(".filter-box").click();
+  await page.getByRole("textbox", { name: /Filter sessions/ }).fill("opens its");
+  await expect(visitor).toBeVisible();
+  await expect(note).toBeVisible();
+  await expect(unrelated).toHaveCount(0);
+  await expect(drawerOf(page)).toHaveCount(0);
+  await capture(page, "filtered-board-visitor-note");
+});
+
 test("Board and Console placement restores the fleet placement and the dock, live, and ⌥1 still opens", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await expectOffFleet(page);
 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
@@ -362,7 +856,7 @@ test("Board and Console placement restores the fleet placement and the dock, liv
 
 test("the ⌘K palette finds a live resident by name or label and opens its full detail", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   const palette = page.getByRole("dialog").filter({ has: page.getByRole("combobox") }).first();
   const row = page.getByRole("option", { name: `${NAME}, resident` });
 
@@ -388,7 +882,7 @@ test("the arrow keys move the drawer's selection and Enter opens the selected re
   const SECOND = "Bravo keeper";
   await launch(daemon, FIRST);
   await launch(daemon, SECOND);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
 
   // Both residents have reached the dashboard before the drawer opens, so both cards are there
   // to walk from the first press.
@@ -437,7 +931,7 @@ test("the arrow keys move the drawer's selection and Enter opens the selected re
 
 test("Enter on a visitor card opens its resident's conversation, not the drawer", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await askResident(daemon);
   const visitorOpen = page.getByRole("button", { name: `${NAME} needs you - resident, opens its conversation` });
   await expect(visitorOpen).toBeVisible();
@@ -462,7 +956,7 @@ test("Enter on a visitor card opens its resident's conversation, not the drawer"
 });
 
 test("opened before any resident has arrived, the drawer puts the keyboard on the first card once it does", async ({ dashboard: page, daemon }) => {
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await expect(page.getByRole("button", { name: "Residents - 0 live", exact: true })).toBeVisible();
 
   await page.keyboard.press("Shift+KeyH");
@@ -478,7 +972,7 @@ test("opened before any resident has arrived, the drawer puts the keyboard on th
 });
 
 test("a click elsewhere while the drawer waits for its first resident keeps the keyboard where it went", async ({ dashboard: page, daemon }) => {
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await expect(page.getByRole("button", { name: "Residents - 0 live", exact: true })).toBeVisible();
 
   await page.keyboard.press("Shift+KeyH");
@@ -502,7 +996,7 @@ test("reopened after the selected resident has ended, the drawer puts the keyboa
   const SECOND = "Bravo keeper";
   await launch(daemon, FIRST);
   await launch(daemon, SECOND);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await expect(page.getByRole("button", { name: "Residents - 2 live", exact: true })).toBeVisible();
 
   // Alpha is selected, and the drawer is closed with that selection left on it.
@@ -533,7 +1027,7 @@ for (const width of [1024, 900]) {
   test(`at ${width}px the Board drill-in stays whole beside the open drawer`, async ({ dashboard: page, daemon }) => {
     await page.setViewportSize({ width, height: 800 });
     await launch(daemon);
-    await useDrawer(page, daemon, "board");
+    await selectResidentDrawer(page, daemon, "board");
     await page.keyboard.press("Shift+KeyH");
     const drawer = drawerOf(page);
     await drawer.getByRole("button", { name: `Open ${NAME}` }).click();
@@ -584,7 +1078,7 @@ for (const width of [1024, 900]) {
 
 test("asked for from a profile with unsaved edits, the drawer opens only if the operator leaves for Fleet", async ({ dashboard: page, daemon }) => {
   const profile = await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   const drawer = drawerOf(page);
   const gate = page.getByRole("dialog", { name: "Leave with unsaved changes" });
   const dirtyProfile = async (): Promise<void> => {
@@ -620,8 +1114,8 @@ test("the drawer's footer launches a profile, and a profile with no repository l
   const WITH_REPO = "Footer launcher";
   const NO_REPO = "Footer gardener";
   await createProfile(daemon, WITH_REPO);
-  await createProfile(daemon, NO_REPO, false);
-  await useDrawer(page, daemon, "board");
+  await createProfile(daemon, NO_REPO, { repo: false });
+  await selectResidentDrawer(page, daemon, "board");
 
   await expect(edgeTab(page)).toHaveAccessibleName("Open the Residents drawer - 0 live");
   await expect(edgeTab(page).locator(".residents-edge-count")).toHaveCount(0);
@@ -649,12 +1143,81 @@ test("the drawer's footer launches a profile, and a profile with no repository l
   await expect(dialog.getByRole("combobox", { name: "Repository" })).toHaveValue("");
 });
 
+test("the Profiles heading's chevron folds the launch list away from the keyboard, and the live residents take the room", async ({ dashboard: page, daemon }) => {
+  const SPARE = "Spare launcher";
+  await launch(daemon);
+  await createProfile(daemon, SPARE);
+  await selectResidentDrawer(page, daemon, "board");
+  await expect(page.getByRole("button", { name: "Residents - 1 live", exact: true })).toBeVisible();
+  await page.keyboard.press("Shift+KeyH");
+  const drawer = drawerOf(page);
+  await expect(cardOf(drawer)).toBeVisible();
+
+  const heading = drawer.getByRole("heading", { level: 3, name: "Profiles" });
+  const toggle = heading.getByRole("button", { name: "Profiles", exact: true });
+  const launchSpare = drawer.getByRole("button", { name: `Launch ${SPARE}` });
+  const launchWatcher = drawer.getByRole("button", { name: `Launch ${NAME}` });
+  const body = drawer.locator(".residents-drawer-body");
+  const chevron = toggle.locator("svg.brh-chevron");
+  // Open, the chevron is unturned and points down. Folded, it is turned a quarter anticlockwise
+  // to point right: rotate(-90deg) computes to matrix(cos, sin, -sin, cos) = (~0, -1, 1, ~0).
+  const POINTS_DOWN = "none";
+  const POINTS_RIGHT = /^matrix\([-\d.e]+, -1, 1, [-\d.e]+, 0, 0\)$/;
+
+  await expect(heading).toBeVisible();
+  await expect(toggle).toBeVisible();
+
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(chevron).toBeVisible();
+  await expect(chevron).toHaveCSS("transform", POINTS_DOWN);
+  await expect(launchSpare).toBeVisible();
+  await expect(launchWatcher).toBeVisible();
+  const openBodyHeight = (await body.boundingBox())!.height;
+  await capture(page, "10-profiles-open");
+
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(heading).toBeVisible();
+  await expect(toggle.locator("svg.brh-chevron")).toBeVisible();
+  await expect(launchSpare).toBeHidden();
+  await expect(launchWatcher).toBeHidden();
+  await expect(drawer.locator(".residents-drawer-foot").getByRole("listitem")).toHaveCount(0);
+  await expect(chevron).toHaveCSS("transform", POINTS_RIGHT);
+  await expect(toggle).toBeFocused();
+  await expect.poll(async () => (await body.boundingBox())!.height).toBeGreaterThan(openBodyHeight);
+  await expect(cardOf(drawer)).toBeVisible();
+  await capture(page, "11-profiles-folded");
+
+  await closeDrawer(page);
+  await page.keyboard.press("Shift+KeyH");
+  await expect(drawer.getByRole("button", { name: "Profiles", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await expect(chevron).toHaveCSS("transform", POINTS_RIGHT);
+  await expect(launchSpare).toBeHidden();
+
+  await toggle.focus();
+  await page.keyboard.press("Space");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(chevron).toHaveCSS("transform", POINTS_DOWN);
+  await expect(launchSpare).toBeVisible();
+  await expect(launchWatcher).toBeVisible();
+  await expect.poll(async () => (await body.boundingBox())!.height).toBeLessThan(openBodyHeight + 1);
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(chevron).toHaveCSS("transform", POINTS_RIGHT);
+  await expect(launchSpare).toBeHidden();
+  await toggle.click();
+  await expect(chevron).toHaveCSS("transform", POINTS_DOWN);
+  await expect(launchSpare).toBeVisible();
+});
+
 test("Manage residents sits on its own row at the top, above the cards, and opens the Residents page", async ({ dashboard: page, daemon }) => {
   const FIRST = "Alpha keeper";
   const SECOND = "Bravo keeper";
   await launch(daemon, FIRST);
   await launch(daemon, SECOND);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
 
   // Both residents have reached the dashboard before the drawer opens, so the layout measured
   // below is the one with both cards in it.
@@ -717,7 +1280,7 @@ test("the Keyboard panel refuses ⌥1 as macOS delivers it, and drops a binding 
 
 test("opening or pinning from another page lands on Fleet with the keyboard on a card", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   const drawer = drawerOf(page);
   await expect(page.getByRole("button", { name: "Residents - 1 live", exact: true })).toBeVisible();
 

@@ -2,8 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentType, Session } from "../src/shared/types.ts";
 // Type-only, so it is erased rather than resolved: a static import of `actions.ts` here
@@ -26,7 +25,7 @@ import { mkMuxHandle } from "./helpers/session-fixture.ts";
 // its refusal is indistinguishable from the pre-existing degradation the code was already
 // tested for.
 
-const home = mkdtempSync(join(tmpdir(), "harness-caps-"));
+const home = tempDir("harness-caps-");
 // Set before importing anything that resolves the state dir (routes.ts reaches the db).
 process.env.HARNESS_HOME = join(home, "state");
 process.env.CODEX_HOME = join(home, "codex");
@@ -47,6 +46,7 @@ const {
 } = await import("../src/shared/harness-capabilities.ts");
 const { HARNESSES, foremanAutomationAuthorized } = await import("../src/server/harness/index.ts");
 import type { RouteDeps } from "../src/server/routes.ts";
+import { tempDir } from "./temp-root.mjs";
 const { buildApp } = await import("../src/server/routes.ts");
 const { ModePicker } = await import("../src/web/components/ModePicker.tsx");
 const { EffortPicker, reconcileOptimisticEffort } = await import("../src/web/components/EffortPicker.tsx");
@@ -138,6 +138,7 @@ test("each shipped harness declares its launch-time effort syntax", () => {
 test("the live effort picker follows the selected model, not the launch default", () => {
   assert.equal(capabilitiesFor("codex").effort?.levelsFor("gpt-6-astra").includes("max"), true);
   assert.equal(capabilitiesFor("codex").effort?.levelsFor("gpt-6-sol").includes("max"), true);
+  assert.equal(capabilitiesFor("codex").effort?.levelsFor("gpt-6.2-sol").includes("max"), true);
   assert.equal(capabilitiesFor("codex").effort?.levelsFor("gpt-6-luna").includes("max"), true);
   assert.equal(capabilitiesFor("codex").effort?.levelsFor("gpt-5.6-sol").includes("max"), true);
   assert.equal(capabilitiesFor("codex").effort?.levelsFor("gpt-5.6-luna").includes("max"), false);
@@ -410,7 +411,7 @@ test("a newer conflicting metadata read clears an optimistic effort", () => {
 // ---- skills ----
 
 test("a harness with no skills is never owed a reload, however healthy the session", async () => {
-  const cfg = { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, defaultSkillEnabled: false, skills: {}, generation: 3, generationAt: 0 };
+  const cfg = { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, skills: {}, generation: 3, generationAt: 0 };
   await withCapabilityNull("codex", "skills", () => {
     // Everything else about this session is perfect: a pane, hooks seen, idle, started
     // before the generation. The only reason it is excluded is the capability - which is
@@ -423,7 +424,7 @@ test("a harness with no skills is never owed a reload, however healthy the sessi
 });
 
 test("a harness with skills but NO reload command is owed nothing either", () => {
-  const cfg = { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, defaultSkillEnabled: false, skills: {}, generation: 3, generationAt: 0 };
+  const cfg = { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, skills: {}, generation: 3, generationAt: 0 };
   const owed = AGENT_TYPES.filter((a) => capabilitiesFor(a).skills && !capabilitiesFor(a).skills!.reloadCommand);
   assert.deepEqual(owed, ["codex"]);
   for (const agent of owed) {
@@ -631,9 +632,14 @@ test("resident MCP pinning is recorded only where scripts/probe-resident-mcp.ts 
       sources: "user, local, project and plugin MCP servers and claude.ai connectors",
     },
   });
-  // Codex offers only the pinned set: lifting its overlay would load a trusted project's
-  // servers unverified, and it has no account connectors to import.
-  assert.deepEqual(HARNESS_CAPABILITIES.codex.mcpSelection, { mechanism: "codex-home-overlay", secrets: "scoped-launcher", allNativeSources: null });
+  assert.deepEqual(HARNESS_CAPABILITIES.codex.mcpSelection, {
+    mechanism: "codex-home-overlay",
+    secrets: "scoped-launcher",
+    allNativeSources: {
+      mechanism: "codex-native-home",
+      sources: "user, trusted workspace, system, managed and enabled plugin MCP servers",
+    },
+  });
   assert.equal(HARNESS_CAPABILITIES.pi.mcpSelection, null);
 });
 

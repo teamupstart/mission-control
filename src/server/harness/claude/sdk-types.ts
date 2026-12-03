@@ -106,6 +106,7 @@ export interface ClaudeSdkInterruptReceipt {
 export interface ClaudeSdkQuery extends AsyncIterable<ClaudeSdkMessage> {
   /** Exact local child launched by sdk-deps; absent on non-process test transports. */
   readonly recoveryProcessId?: number | null;
+  readonly runtimeClosed?: Promise<void>;
   /** Close the streaming query and wait for its subprocess-backed transport to drain. */
   return(value: void | PromiseLike<void>): Promise<IteratorResult<ClaudeSdkMessage, void>>;
   interrupt(): Promise<ClaudeSdkInterruptReceipt | undefined>;
@@ -262,7 +263,10 @@ export interface ClaudeSdkOneShotQueryOptions {
  * can load the 4MB vendor bundle lazily; nothing about the protocol needs it.
  */
 export interface ClaudeSdkDeps {
+  /** A failed constructor reports outstanding child lifetimes separately from its rejection. */
   query(params: {
+    childOwner?: import("../types.ts").SdkChildOwner;
+    onFailedStartClosure?: (closed: Promise<void>) => void;
     prompt: AsyncIterable<ClaudeSdkUserMessage>;
     options: ClaudeSdkQueryOptions;
   }): Promise<ClaudeSdkQuery>;

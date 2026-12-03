@@ -1,3 +1,4 @@
+import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
 import { underTestRunner } from "./util/test-runner.ts";
 import { getSdkSession, listSdkSessions, sdkSessionIsLive } from "./sdk/store.ts";
 import { CheckLeaseStore } from "./workflows/check-lease.ts";
@@ -7,7 +8,7 @@ import {
 import { featureEnabled } from "./feature-flags/index.ts";
 import { selectPinChangeDependencies } from "./plans/pin-change.ts";
 import { run } from "./util/exec.ts";
-import { getInspectorPr } from "./db.ts";
+import { getInspectorPr, managedCheckoutHeld } from "./db.ts";
 import { parsePrUrl } from "./inspector/github.ts";
 import { resolveCommitTree } from "./workflows/commit-id.ts";
 import { WORKFLOW_RUN_TERMINAL_STATUSES } from "@shared/workflow.ts";
@@ -20,7 +21,7 @@ import { newPlanPolicy, taskPlanStorageLocked, planRevisionRecord, readPlanRevis
 import { publicationReceipt, validatePlanInputs, validatePlanInputDependencies, taskPlanInputProblem, taskPlanDiscovery } from "./plans/inputs.ts";
 import { localWorkflowProblem, localPlanRecoveryPending } from "./plans/publication.ts";
 import type { ManagedPlanPolicy, TaskPlanInput } from "@shared/managed-plans.ts";
-import { transferForTask, unresolvedSessionTransfers } from "./session-transfers/store.ts";
+import { transferForSource, transferForTask, unresolvedSessionTransfers } from "./session-transfers/store.ts";
 import {
   canRefreshSourceTask, localSourceContent, sameSourceContent, sourceBlockerOf, sourceBlockers, type SourceBlocker, type SourceContent,
 } from "@shared/task-source-sync.ts";
@@ -35,6 +36,7 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { missionToolsAvailability } from "./mission-tools.ts";
+import { managedEndDisposition } from "@shared/types.ts";
 import type {
   AgentType,
   AssignRefusalScope,
@@ -49,6 +51,7 @@ import type {
 } from "@shared/types.ts";
 import type {
   BulkUpdateTasks,
+  EndManagedEpisode,
   PipelineAdoptSuccessor,
   PipelineRetry,
   PromptedCompletionDisposition,
@@ -648,6 +651,8 @@ export interface TaskManagerStartupDeps {
    */
   teardown?: typeof teardownWorktree;
   occupancy?: typeof inspectWorktreeOccupancy;
+  processSnapshot?: typeof import("./discovery/processes.ts").listProcessesSnapshot;
+  processLaunchOrigins?: typeof import("./discovery/process-origins.ts").processLaunchOrigins;
   returnBlocker?: typeof worktreeReturnBlocker;
   registrationBlocker?: typeof worktreeRegistrationBlocker;
   /** Orphaned-checkout evidence, injectable so a test can drive the decision without Git. */
@@ -1279,7 +1284,8 @@ export class TaskManager {
   private closureTimer: ReturnType<typeof setTimeout> | null = null;
   /** When that timer is due, so an earlier kick can pre-empt a pending retry. */
   private closureDueAt: number | null = null;
-  private closureSweep: Promise<void> | null = null;
+  private readonly managedShutdowns = new Map<string, Promise<void>>();
+  private legacyClosureSweep: Promise<void> | null = null;
   /** A pass asked for while one was running, so the urgent request is not lost to the retry. */
   private sweepUrgentlyRequested = false;
   private closuresStopped = false;
@@ -1557,6 +1563,11 @@ export class TaskManager {
     }));
     this.subscriptions.push(registry.onSessionsObserved(() => {
       this.completedInitialSessionSweep = true;
+      cancelAbandonedPreparations();
+      for (const episode of activeManagedEpisodes()) {
+        if (episode.state === "live" && !this.registry.getSession(episode.sessionId) &&
+            !this.supervisor?.handleFor(episode.sessionId)) managedDeparture(episode.sessionId);
+      }
       for (const session of this.registry.sessionList()) this.settleIfEpisodeFinished(session);
       this.reconcileMergedTasks();
       this.reconcileTasksWithNoLiveSession(sessionlessAtStartup);
@@ -2244,6 +2255,8 @@ export class TaskManager {
     // this daemon has not observed yet is not an absent one - that judgement belongs to the
     // sweep, behind the discovery gate.
     try {
+      const episode = episodeForTask(t);
+      if (episode?.state === "ending" && this.registry.getSession(sessionId)) await this.sweepManagedEpisode(episode);
       const owed = getTaskSessionClosure(t.id);
       if (owed && this.registry.getSession(sessionId)) {
         await this.settleMissionSessionClosure(owed);
@@ -2331,14 +2344,24 @@ export class TaskManager {
    * the process table has not been read yet - and clearing a row there would abandon exactly
    * the closure a restart exists to resume.
    */
-  sweepMissionSessionClosures(): Promise<void> {
-    if (this.stopping || !this.completedInitialSessionSweep) return Promise.resolve();
+  async sweepMissionSessionClosures(): Promise<void> {
+    if (this.stopping) return;
+    const managed = activeManagedEpisodes().filter(episode => episode.state === "ending" || episode.receipt);
+    // A live, exactly bound target can be stopped immediately. Only absence needs a completed inventory.
+    if (!this.completedInitialSessionSweep && !managed.some(e =>
+      e.state === "ending" && this.registry.getSession(e.sessionId)?.managedEpisode?.id === e.id)) return;
+    const attempts = managed.map(episode => this.sweepManagedEpisode(episode));
+    // The legacy pass rearms the timer independently of any outstanding managed stop.
+    await Promise.all([this.sweepLegacySessionClosures(), ...attempts]);
+  }
+
+  private sweepLegacySessionClosures(): Promise<void> {
     // A pass asked for while one is already running is REMEMBERED rather than dropped, and
     // that is not tidiness. The urgent caller is `interceptWorkOnClosingSession`: an agent we
     // are closing has started working, and the answer must not be "in up to ten seconds".
     // Dropping the request left exactly that, because the running pass then rescheduled on
     // the ordinary retry interval and the news that a turn had started was already gone.
-    if (this.closureSweep) {
+    if (this.legacyClosureSweep) {
       this.sweepUrgentlyRequested = true;
       return Promise.resolve();
     }
@@ -2346,27 +2369,126 @@ export class TaskManager {
     let resolve!: () => void;
     let reject!: (error: unknown) => void;
     const sweep = new Promise<void>((done, failed) => { resolve = done; reject = failed; });
-    this.closureSweep = sweep;
-    void this.runMissionSessionClosureSweep().then(resolve, reject);
+    this.legacyClosureSweep = sweep;
+    void this.runLegacySessionClosureSweep().then(resolve, reject);
     return sweep;
   }
 
-  private async runMissionSessionClosureSweep(): Promise<void> {
+  async managedRuntimeDepartureBlocker(episode: ManagedEpisode, reason: string): Promise<string | null> {
+    let detail = "";
+    const departed = await runtimeDeparted(episode, this.startupDeps.processSnapshot, ({pid, startMs}) => {
+      const started = startMs > 0 ? ` (started ${new Date(startMs).toISOString()})` : "";
+      detail = `. PID ${pid}${started} could belong to the previous SDK runtime. If the service owner identifies it as their process, they can start a replacement and retire the old process. Then retry from history.`;
+    }, this.startupDeps.processLaunchOrigins);
+    return departed ? null : reason + detail;
+  }
+
+  async completeManagedEpisode(id: string, expected: EndManagedEpisode, cancelWorkflow?: (runId: string, requestId: string) => void):
+    Promise<{ok: true} | {ok: false; reason: "missing" | "conflict"; error: string}> {
+    const episode = managedEpisode(id);
+    if (!episode || episode.refusal) return {ok: false, reason: "missing", error: "Unknown managed episode"};
+    if (episode.sessionId !== expected.expectedSessionId)
+      return {ok: false, reason: "conflict", error: "The session changed. Review the current session before completing."};
+    if (episode.taskId !== expected.expectedTaskId)
+      return {ok: false, reason: "conflict", error: "The task binding changed. Review the current task before completing."};
+    if (managedEndDisposition(episode) !== expected.expectedDisposition)
+      return {ok: false, reason: "conflict", error: "Delivery changed. Review the updated outcome before completing."};
+    const current = this.registry.getSession(episode.sessionId);
+    if ((current && current.managedEpisode?.id !== id) || transferForSource(episode.sessionId))
+      return {ok: false, reason: "conflict", error: "The session binding changed or is transferring"};
+
+    const change = endManagedEpisode(episode.id);
+    if (episode.taskId) this.autoCompleted.delete(episode.taskId);
+    if (change) this.registry.publishPersistedTask(change.updated, change.displaced);
     try {
-      // Every row has its own deadline. Serial stops multiply the 20s budget by fleet
-      // size and can leave later runs waiting past four minutes after a restart.
-      await Promise.all(listTaskSessionClosures().map(async (row) => {
+      for (const run of this.registry.workflowRunSummaries()) {
+        if (run.sessionId === episode.sessionId && run.noteKey === episode.source.agentSessionId && activeWorkflowOwnsSession([run])) {
+          cancelWorkflow?.(run.id, "managed-end-" + episode.id);
+        }
+      }
+      await this.sweepManagedEpisode(managedEpisode(episode.id)!);
+      return {ok: true};
+    } finally {
+      this.scheduleMissionSessionClosureSweep();
+    }
+  }
+
+  async finishManagedEpisodeLaunch(id: string, receipt: string): Promise<void> {
+    joinEpisodeLauncher(id, receipt);
+    const episode = managedEpisode(id);
+    if (episode) {
+      await this.sweepManagedEpisode(episode);
+      if (episode.receipt || episode.state === "ending") this.scheduleMissionSessionClosureSweep();
+    }
+  }
+
+  /** A retry and a periodic sweep join just this episode's outstanding stop. */
+  private sweepManagedEpisode(episode: ManagedEpisode): Promise<void> {
+    if (this.stopping) return Promise.resolve();
+    const pending = this.managedShutdowns.get(episode.id);
+    if (pending) return pending;
+    try {
+      reconcileManagedReceipt(episode);
+    } catch (error) {
+      console.warn("[managed episode] receipt held", episode.id, error);
+      return Promise.resolve();
+    }
+    if (episode.state !== "ending") return Promise.resolve();
+
+    // Publish the promise before the stop callback can re-enter the sweep.
+    const sweep = Promise.resolve().then(() => this.settleManagedShutdown(episode))
+      .catch(error => { console.warn("[managed episode] shutdown held", episode.id, error); })
+      .finally(() => this.managedShutdowns.delete(episode.id));
+    this.managedShutdowns.set(episode.id, sweep);
+    return sweep;
+  }
+
+  private async settleManagedShutdown(e: ManagedEpisode): Promise<void> {
+    const target = this.registry.getSession(e.sessionId);
+    if (target) {
+      if (activeWorkflowOwnsSession(this.registry.workflowRunSummaries().filter(run => run.sessionId === target.id))) {
+        holdManagedShutdown(e.id, "Workflow still owns this session");
+      } else if (target.managedEpisode?.id === e.id && target.state !== "exited") {
+        const result = await this.stopWithinBudget(target);
+        if (!result.ok) holdManagedShutdown(e.id, result.error ?? "Runtime stop failed");
+      }
+      return;
+    }
+    if (!this.completedInitialSessionSweep) return;
+    if (managedEpisode(e.id)?.receipt) {
+      holdManagedShutdown(e.id, "Waiting for the resume launcher and terminal guard to finish");
+      return;
+    }
+    const reason = "Runtime departure has not been verified";
+    const blocker = this.supervisor?.handleFor(e.sessionId) ? reason : await this.managedRuntimeDepartureBlocker(e, reason);
+    if (blocker) {
+      holdManagedShutdown(e.id, blocker);
+      return;
+    }
+    const task = e.taskId ? getDurableTask(e.taskId) : undefined;
+    if (task && e.checkouts.length) {
+      const blocked = await this.backgroundWorktreeOccupancyBlocker(task) ?? this.trackedWorktreeUseBlocker(task);
+      if (blocked) { holdManagedShutdown(e.id, blocked); return; }
+    }
+    if (!this.registry.getSession(e.sessionId)) confirmManagedShutdown(e.id, e.sessionId);
+  }
+
+  private async runLegacySessionClosureSweep(): Promise<void> {
+    try {
+      const legacy = this.completedInitialSessionSweep ? listTaskSessionClosures() : [];
+      const legacyAttempts = legacy.map(async row => {
         try {
           await this.settleMissionSessionClosure(row);
         } catch (error) {
           console.warn(`[mission] could not close session ${row.sessionId}:`, error);
         }
-      }));
+      });
+      await Promise.all(legacyAttempts);
     } finally {
-      this.closureSweep = null;
+      this.legacyClosureSweep = null;
       const urgent = this.sweepUrgentlyRequested;
       this.sweepUrgentlyRequested = false;
-      if (listTaskSessionClosures().length > 0) {
+      if (listTaskSessionClosures().length > 0 || activeManagedEpisodes().some(e => e.state === "ending" || e.receipt)) {
         this.scheduleMissionSessionClosureSweep(urgent ? 0 : MISSION_SESSION_CLOSURE_RETRY_MS);
       }
     }
@@ -2541,11 +2663,8 @@ export class TaskManager {
    * once the agent contradicts it. The evidence is unambiguous and it is the agent's
    * own: it is working again on the very task we called finished.
    *
-   * Only tasks THIS class auto-completed are eligible, tracked in `autoCompleted`. An
-   * outcome a human recorded is a statement about the work, not an inference from
-   * idleness, and nothing here may overwrite one. The set is in memory on purpose: after
-   * a restart nothing is reopened, which is the conservative direction - a task that
-   * stays `done` is the state the whole feature exists to reach.
+   * Only inferred completions are reversible. Managed episodes retain the inferred completion
+   * timestamp through restart and adoption. Other sessions use the in-memory marker.
    *
    * It has to be the agent working on THAT task, not merely the same agent - and it is,
    * without a clause of its own. A session runs tasks serially, so once it has taken
@@ -2560,22 +2679,21 @@ export class TaskManager {
    */
   private reopenIfWorkResumed(s: Session): void {
     if (s.state !== "working") return;
-    const t = this.registry.listTasks().find(
-      (task) =>
-        task.sessionId === s.id &&
-        task.status === "done" &&
-        this.autoCompleted.get(task.id) === s.id,
-    );
-    if (!t) return;
-    this.autoCompleted.delete(t.id);
-    this.registry.upsertTask({
-      ...t,
-      status: "running",
-      outcome: null,
-      outcomeUrl: null,
-      completedAt: null,
-      updatedAt: Date.now(),
-    });
+    const task = this.registry.listTasks().find(task => task.sessionId === s.id && task.status === "done");
+    if (!task) return;
+    const episode = episodeForTask(task);
+    if (episode) {
+      if (episode.disposition || episode.deliveryOutcome || !task.completedAt || episode.provisionalCompletedAt !== task.completedAt) return;
+    } else if (this.autoCompleted.get(task.id) !== s.id) return;
+    const updated: Task = {...task, status: "running", outcome: null, outcomeUrl: null, completedAt: null, updatedAt: Date.now()};
+    this.autoCompleted.delete(task.id);
+    if (episode) {
+      const displaced = inTransaction(() => {
+        recordProvisionalCompletion(episode.id, null);
+        return dbUpsertTask(updated);
+      });
+      this.registry.publishPersistedTask(updated, displaced);
+    } else this.registry.upsertTask(updated);
   }
 
   /**
@@ -2821,7 +2939,7 @@ export class TaskManager {
     // Managed completion owns durable closure and return, regardless of the assigned-agent
     // reuse preference. Do not race that owner with the older optional close path.
     const task = this.registry.getTask(e.taskId);
-    if (task && taskHasWorktrees(task)) return;
+    if (task && (taskHasWorktrees(task) || episodeForTask(task))) return;
     if (!getShippingConfig().closeSessionAfterMerge) return;
     void this.closeMergedSession(e).catch((error: unknown) => {
       console.error("[merge] closing merged session failed:", e.taskId, error);
@@ -3006,6 +3124,11 @@ export class TaskManager {
     if (localPlanRecoveryPending(this.registry, t)) return;
     this.autoCompleted.delete(t.id);
     if (providerOwnsTaskCompletion(t.kind)) {
+      if (episodeForTask(t)) {
+        const run = this.projectedPipelineRun(t);
+        if (run?.group === "processed") this.settlePipelineTask(run);
+        return;
+      }
       if (isActiveTask(t.status)) this.pipelineHostWentAway(t);
       else if (t.sessionId !== null) {
         this.registry.upsertTask({ ...t, sessionId: null, updatedAt: Date.now() });
@@ -3039,7 +3162,10 @@ export class TaskManager {
           confirmIncompleteScout: false,
           inferredFrom: null,
         },
-        (problems) => this.settleAgentGone(t.id, problems),
+        (problems) => {
+          const current = this.registry.getTask(t.id);
+          if (current?.sessionId === t.sessionId && current.dispatchedAt === t.dispatchedAt) this.settleAgentGone(t.id, problems);
+        },
       );
       return;
     }
@@ -3095,7 +3221,7 @@ export class TaskManager {
    */
   private settleAgentGone(taskId: string, scoutProblems: string[] | null): void {
     const t = this.registry.getTask(taskId);
-    if (!t) return;
+    if (!t || episodeForTask(t)) return;
     if (!isActiveTask(t.status)) return;
     // The one telemetry call in this file, and it records a LIMIT rather than a result: this
     // row is about to be written `failed` because the agent went away, and a clean exit
@@ -6549,6 +6675,11 @@ export class TaskManager {
     this.assertCompletable(id, input.requireStopped);
     const t = this.registry.getTask(id);
     if (!t) return null;
+    const episode = episodeForTask(t);
+    if (episode && t.status === "done") {
+      if (episode.disposition) return null;
+      if (episode.deliveryOutcome) return t;
+    }
     const join = input.joinCompletion;
     this.autoCompleted.delete(id);
     const now = Date.now();
@@ -6565,7 +6696,7 @@ export class TaskManager {
     // an interruption cannot lose either. Historical done rows have no return obligation.
     // `publishPersistedTask` broadcasts what that transaction already wrote.
     const closeSessionId = input.closeSessionId ?? (taskHasWorktrees(t) ? t.sessionId : null);
-    if (closeSessionId || taskHasWorktrees(t)) {
+    if (!episode && (closeSessionId || taskHasWorktrees(t))) {
       const displaced = completeTaskWithSessionClosure(updated, closeSessionId ? {
         sessionId: closeSessionId,
         requestedAt: now,
@@ -6585,9 +6716,19 @@ export class TaskManager {
       // The ordinary path pays one extra pass, which costs a stop attempt against a session
       // that is usually already exiting and refused by the guard at the top of the settle.
       this.scheduleMissionSessionClosureSweep(0);
-    } else if (join) {
-      const displaced = inTransaction(() => { join.persist(); return dbUpsertTask(updated); });
+    } else if (episode || join) {
+      const displaced = inTransaction(() => {
+        if (episode) {
+          if (input.inferredFrom) recordProvisionalCompletion(episode.id, updated.completedAt);
+          else recordEpisodeDelivery(episode.id, updated);
+        }
+        join?.persist();
+        const displaced = dbUpsertTask(updated);
+        if (episode && input.closeSessionId === episode.sessionId) endManagedEpisodeInTransaction(episode.id);
+        return displaced;
+      });
       this.registry.publishPersistedTask(updated, displaced);
+      if (episode && input.closeSessionId === episode.sessionId) this.scheduleMissionSessionClosureSweep(0);
     } else {
       this.registry.upsertTask(updated);
     }
@@ -6595,7 +6736,7 @@ export class TaskManager {
     // window between them is the whole correctness argument: `upsertTask` may evict this row
     // from the bounded in-memory list, and its `task_upsert` listener clears exactly this map.
     // Setting it from a `.then` would put both of those between the write and the record.
-    if (input.inferredFrom && !taskHasWorktrees(t) && this.registry.getTask(id) === updated) {
+    if (input.inferredFrom && (episode || !taskHasWorktrees(t)) && this.registry.getTask(id) === updated) {
       this.autoCompleted.set(id, input.inferredFrom);
     }
     // After the commit and the task's own broadcast, so a listener re-entering on the closed
@@ -7058,6 +7199,11 @@ export class TaskManager {
     fn: () => Promise<T>,
   ): Promise<T> {
     if (this.cleanupReservations.has(id) || transferForTask(id)) return conflict;
+    const task = this.registry.getTask(id);
+    if (task) {
+      const episode = episodeForTask(task);
+      if ((episode && episode.state !== "ended") || managedCheckoutHeld(task)) return conflict;
+    }
     this.cleanupReservations.add(id);
     try {
       return this.archives?.withCleanup ? await this.archives.withCleanup(id, fn) : await fn();
@@ -7175,6 +7321,11 @@ export class TaskManager {
 
   /** Account for all tracked users and durable reservations before observing a departure. */
   backgroundWorktreeUseBlocker(task: Task, paths = this.cleanupPaths(task)): string | null {
+    if (managedCheckoutHeld(task, paths)) return "Managed episode holds this checkout for guarded recovery";
+    return this.trackedWorktreeUseBlocker(task, paths);
+  }
+
+  private trackedWorktreeUseBlocker(task: Task, paths = this.cleanupPaths(task)): string | null {
     if (!this.registry.sessionsObserved()) return "session discovery has not completed";
     if (getTaskSessionClosure(task.id)) return "task session closure is still pending";
     if (task.sessionId && this.supervisor?.handleFor(task.sessionId)) return "task session runtime is still present";
@@ -7843,7 +7994,8 @@ export class TaskManager {
   /** Drain producers first: an empty queue alone says nothing about a pending closure/archive. */
   async settleWorktreeReturns(): Promise<void> {
     await Promise.allSettled(this.completing.values());
-    await this.closureSweep;
+    await this.legacyClosureSweep;
+    await Promise.all(this.managedShutdowns.values());
     await this.cleanupQueue.settled();
   }
 
@@ -8011,7 +8163,7 @@ export class TaskManager {
    * knowledge that no home was ever spawned, not a value that might have been lost.)
    */
   private async reconcileOnStartup(t: Task): Promise<void> {
-    if (transferForTask(t.id)) return;
+    if (transferForTask(t.id) || episodeForTask(t)) return;
     // A repo-less resident can have a durable SDK row before dispatch binds its task,
     // with no worktree milestone. The row is stronger evidence than empty resource fields.
     const embedded = this.supervisor?.taskLiveness(t.id) ?? null;
@@ -8140,7 +8292,7 @@ export class TaskManager {
     // so its `done` result is preserved instead of being overwritten from the startup
     // snapshot as a failed task.
     const currentAfterProbe = this.registry.getTask(t.id);
-    if (!currentAfterProbe) return;
+    if (!currentAfterProbe || episodeForTask(currentAfterProbe)) return;
     if (
       currentAfterProbe.dispatchedAt !== t.dispatchedAt ||
       currentAfterProbe.worktreePath !== t.worktreePath ||

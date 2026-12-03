@@ -179,6 +179,12 @@ test("an existing lease table gains a nullable tree identity, null on every earl
   }
   assert.equal(store.get("legacy-att")?.treeRegistration, null);
   assert.equal(store.get("legacy-att")?.treeRegistrationIdentity, null);
+  // The guard is NOT NULL DEFAULT 0, which is the truth about every earlier row.
+  const guarded = columns.find((c) => c.name === "guarded");
+  assert.ok(guarded, "the pre-migration table did not gain guarded");
+  assert.equal(guarded.notnull, 1);
+  assert.equal(guarded.dflt_value, "0");
+  assert.equal(store.get("legacy-att")?.guarded, false);
   assert.equal(store.get("legacy-att")?.attention, null);
 });
 

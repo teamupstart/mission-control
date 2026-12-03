@@ -2603,7 +2603,8 @@ retries failed hand-backs with backoff.
 A one-attempt Git check worktree is removed by Mission Control itself, not by
 `git worktree remove`. Git removes by path. A Git removal killed part-way, after it deleted the
 tree's `.git` file, could never be finished by Git again, and whatever came to stand at the path
-would be what Git removed. The lease records the tree's identity when it is created.
+would be what Git removed. The lease records the tree's identity when it is created: its device, inode and birth time, so a
+directory deleted and recreated with a reused inode number is never mistaken for it.
 The lease also records the tree's registration, by name and identity. Every hand-back requires
 that the directory at the path still has its identity. The registration at the recorded name must
 be the one Git made, unlocked and still naming the tree back. A registration put in its place, even
@@ -2617,9 +2618,10 @@ pass, and is removed after the same checks. A pass reports it removed only once 
 that identity remains, whether it emptied the registration itself or an earlier pass did. The
 lease settles only once Git itself no longer lists the path. A registration the check did not
 make that still names the path is left intact, and the run asks a person to move it out. A
-locked registration stays locked. The run names it and the `git worktree unlock` command that
-lifts the lock, with its paths quoted so it can be pasted as shown, alongside any other step
-still outstanding. Searching for a registration by identity never opens unrelated registrations,
+locked registration stays locked, including the registration of an intact pre-upgrade tree,
+which is not handed to Git while locked. The run names it, alongside any other step still
+outstanding, and ends with the `git worktree unlock` command that lifts the lock. The paths are
+quoted and nothing follows the command, so it can be pasted as shown. Searching for a registration by identity never opens unrelated registrations,
 so one this user cannot read does not hold up a hand-back. A registration whose whole check worktree directory is gone is still removed. An unrelated, malformed registration elsewhere in the repository
 cannot hold it up, on the first pass or on a retry after an interrupted one. It
 deletes the contents of the tree and of that one registration through the directories it opened
@@ -2648,8 +2650,10 @@ person rather than being forgotten. An empty leftover is removed only while it i
 still empty. A non-empty leftover is never deleted. Once a person has been asked about it, it is
 never handed to Git either, even if a `.git` naming its registration appears in it. Until it is
 gone it is removed only while it is empty. That request stays in force through every other
-refusal until the lease settles. It is recorded on the lease as soon as a pass sees a leftover
-without its `.git`, empty or not, before the pass's first Git read. An empty leftover still
+refusal until the lease settles. Separately from any request, the lease records a guard that bars
+Git's removal as soon as a pass sees the path without its `.git`, empty or not, or with nothing
+there, before the pass's first Git read. A guard alone asks nobody anything: a person is asked
+only once a pass finds something they can act on. An empty leftover still
 settles in that pass, removed only while it is empty. It holds even if the pass then cannot read the
 repository or its registrations, or the daemon stops partway through. The refusal says whether it holds, at that
 moment, files Git checked out for the attempt. Listing Git's index for that comparison stays

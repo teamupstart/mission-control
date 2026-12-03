@@ -2163,6 +2163,9 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- What a person must do before this lease can settle, when a hand-back was refused for
       -- a reason no later pass resolves on its own. NULL whenever no one is needed.
       attention               TEXT,
+      -- 1 once a pre-identity path was seen without its .git, or with nothing there: git's
+      -- removal is barred for it until the lease settles. Never shown to anyone.
+      guarded                 INTEGER NOT NULL DEFAULT 0,
       created_at             INTEGER NOT NULL,
       updated_at             INTEGER NOT NULL
     );
@@ -5628,6 +5631,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_check_leases", "attention", "TEXT");
   addColumn(d, "workflow_check_leases", "tree_registration", "TEXT");
   addColumn(d, "workflow_check_leases", "tree_registration_identity", "TEXT");
+  // 0 is the truth about every earlier row: no build before this one barred a path.
+  addColumn(d, "workflow_check_leases", "guarded", "INTEGER NOT NULL DEFAULT 0");
 
   // `inspector_comments(pr_key)` is the leftmost prefix of the unique index on
   // (pr_key, fingerprint), so it can serve no query that one cannot. Dropped rather

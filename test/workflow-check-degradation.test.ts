@@ -18,7 +18,7 @@ const home = realpathSync(tempDir("mission-check-degrade-"));
 process.env.HARNESS_HOME = home;
 
 const { openDb } = await import("../src/server/db.ts");
-const { CheckLeaseManager, CheckLeaseStore, GitCheckTreeProvider, removeEntryAnchored } =
+const { CheckLeaseManager, CheckLeaseStore, GitCheckTreeProvider, directoryIdentity, removeEntryAnchored } =
   await import("../src/server/workflows/check-lease.ts");
 const { CheckRuntime } = await import("../src/server/workflows/check-runtime.ts");
 const { provisionWorktree, verifyPinnedBase } =
@@ -640,7 +640,7 @@ test("a replacement without .git stays whole on every later pass, across a resta
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
-  assert.match(leaseRows.get(ref.attemptId)?.treeIdentity ?? "", /^\d+:\d+$/, "the tree's identity was not recorded");
+  assert.match(leaseRows.get(ref.attemptId)?.treeIdentity ?? "", /^\d+:\d+:\d+$/, "the tree's identity was not recorded");
   interruptRemoval(path);
 
   const first = await leases.releaseForAttempt(ref.attemptId);
@@ -1182,7 +1182,7 @@ for (const when of ["before the registration is looked up", "after its final rea
     const ref = attemptRef();
     const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
     registration = join(repo, ".git", "worktrees", leaseRows.get(ref.attemptId)!.treeRegistration!);
-    assert.match(leaseRows.get(ref.attemptId)?.treeRegistrationIdentity ?? "", /^\d+:\d+$/);
+    assert.match(leaseRows.get(ref.attemptId)?.treeRegistrationIdentity ?? "", /^\d+:\d+:\d+$/);
     interruptRemoval(path);
 
     assert.equal((await leases.releaseForAttempt(ref.attemptId)).outcome, "retry");
@@ -1302,7 +1302,7 @@ test("a pre-upgrade lease's scanned registration swapped for a copy is left whol
   await pass();
   // What the scan found is recorded before anything is removed.
   assert.equal(leaseRows.get(ref.attemptId)?.treeRegistration, basename(registration));
-  assert.match(leaseRows.get(ref.attemptId)?.treeRegistrationIdentity ?? "", /^\d+:\d+$/);
+  assert.match(leaseRows.get(ref.attemptId)?.treeRegistrationIdentity ?? "", /^\d+:\d+:\d+$/);
   assert.ok(existsSync(join(registration, "theirs")), "the copy was emptied");
 
   // The copy stays where it is, the only registration naming the path. Restarted daemons do
@@ -1413,7 +1413,8 @@ test("a pre-upgrade remnant's protection survives a daemon that stops while its 
   } finally {
     console.error = logged;
   }
-  assert.match(leaseRows.get(ref.attemptId)?.attention ?? "", /this pass had not yet finished checking it/);
+  // The guard is on the lease before the pass waits on git; nobody is asked anything yet.
+  assert.equal(leaseRows.get(ref.attemptId)?.guarded, true, "the guard was not recorded before waiting on git");
 
   // The restarted daemon finds the request already there.
   await pass();
@@ -1763,7 +1764,7 @@ test("a locked pre-upgrade registration names the unlock step, and following eac
 
   await pass();
   const both = leaseRows.get(ref.attemptId)?.attention ?? "";
-  assert.match(both, /is locked; unlock it with git -C .* worktree unlock /, both);
+  assert.match(both, /is locked, so it was left in place\. .* unlocked by running: git -C '.*' worktree unlock '.*'$/, both);
   assert.ok(both.includes(`delete ${path}; otherwise move it out of ${path}`), both);
   assert.ok(existsSync(join(path, "file.txt")));
 
@@ -1771,7 +1772,7 @@ test("a locked pre-upgrade registration names the unlock step, and following eac
   rmSync(path, { recursive: true, force: true });
   await pass();
   const lockOnly = leaseRows.get(ref.attemptId)?.attention ?? "";
-  assert.match(lockOnly, /is locked; unlock it with/, lockOnly);
+  assert.match(lockOnly, /is locked, so it was left in place/, lockOnly);
   assert.doesNotMatch(lockOnly, /delete .*; otherwise move it out/, lockOnly);
   assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returning");
   assert.equal(adminDirs(repo).length, 1, "a locked registration was removed");
@@ -1875,13 +1876,99 @@ test("the unlock command a person is shown works when pasted, even with a quote 
   interruptRemoval(path);
 
   const refused = await new GitCheckTreeProvider().handBack(ref);
-  const command = /unlock it with (git -C .* worktree unlock '.*?')\./.exec(refused.stderr)?.[1];
+  // Everything after "running: " to the end of the message is the command, with nothing after it.
+  const command = /unlocked by running: (git -C .*)$/.exec(refused.stderr)?.[1];
   assert.ok(command, refused.stderr);
   // Pasted into a shell exactly as shown.
   execFileSync("/bin/sh", ["-c", command]);
   assert.equal((await new GitCheckTreeProvider().handBack(ref)).code, 0, "the shown command did not unlock it");
   assert.equal(existsSync(path), false);
   assert.deepEqual(adminDirs(repo), []);
+});
+
+test("a directory recreated with a reused inode number is not the directory that was recorded", () => {
+  // Filesystems hand freed inode numbers out again, so a check directory deleted and recreated
+  // can come back with the very same device and inode. Its birth time cannot match.
+  const recorded = { dev: 16777234n, ino: 629758241n, birthtimeNs: 1796306404119112661n };
+  const recreated = { ...recorded, birthtimeNs: recorded.birthtimeNs + 1n };
+  assert.notEqual(directoryIdentity(recreated), directoryIdentity(recorded));
+  assert.equal(directoryIdentity({ ...recorded }), directoryIdentity(recorded));
+  // And a real directory's recorded identity carries its birth time.
+  const dir = join(home, "identity-birth-time");
+  mkdirSync(dir);
+  const stat = lstatSync(dir, { bigint: true });
+  assert.equal(directoryIdentity(stat), `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`);
+});
+
+test("an absent pre-upgrade path is guarded without asking anyone, even when git cannot be read", async () => {
+  const { repo, head } = mkRepo("git-provider-legacy-absent-unreadable");
+  const removals: string[] = [];
+  let unreadable = true;
+  let path = "";
+  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+    if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
+    if (unreadable && args.slice(2, 4).join(" ") === "worktree list") {
+      return stubRun({ code: 128, stdout: "", stderr: "fatal: unable to read repository" });
+    }
+    return runCommand(bin, args, options);
+  });
+  const pass = () => new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) })
+    .reclaimLeaked();
+  const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
+  const ref = attemptRef();
+  path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
+  asPreUpgradeRow(ref.attemptId);
+  rmSync(path, { recursive: true, force: true });
+
+  await pass();
+  await pass();
+  // Nothing for a person to do at an empty path, so nothing is shown - but git is barred.
+  assert.equal(leaseRows.get(ref.attemptId)?.attention, null, "an empty path asked a person to act");
+  assert.equal(leaseRows.get(ref.attemptId)?.guarded, true);
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returning");
+
+  // Git can be read again, and a directory with a valid pointer has appeared at the path.
+  unreadable = false;
+  mkdirSync(path);
+  const [admin] = adminDirs(repo);
+  writeFileSync(join(path, ".git"), `gitdir: ${join(realpathSync(repo), ".git", "worktrees", admin!)}\n`);
+  writeFileSync(join(path, "theirs.txt"), "someone else's\n");
+  await pass();
+  assert.deepEqual(removals, [], "git was handed a directory that appeared at a guarded path");
+  assert.deepEqual(readdirSync(path).sort(), [".git", "theirs.txt"]);
+  assert.ok(leaseRows.get(ref.attemptId)?.attention, "now there is something to act on, and nobody was asked");
+
+  rmSync(path, { recursive: true, force: true });
+  await pass();
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+});
+
+test("a locked intact pre-upgrade tree is not handed to git, and the copied unlock command lets it settle", async () => {
+  const { repo, head } = mkRepo("git-provider-legacy-intact-locked");
+  const removals: string[] = [];
+  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+    if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
+    return runCommand(bin, args, options);
+  });
+  const pass = () => new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) })
+    .reclaimLeaked();
+  const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
+  const ref = attemptRef();
+  const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
+  asPreUpgradeRow(ref.attemptId);
+  execFileSync("git", ["-C", repo, "worktree", "lock", path]);
+
+  await pass();
+  assert.deepEqual(removals, [], "a locked tree was handed to git, which refuses it on every pass");
+  const shown = leaseRows.get(ref.attemptId)?.attention ?? "";
+  const command = /unlocked by running: (git -C .*)$/.exec(shown)?.[1];
+  assert.ok(command, shown);
+  assert.ok(existsSync(join(path, "file.txt")));
+
+  execFileSync("/bin/sh", ["-c", command]);
+  await pass();
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+  assert.equal(existsSync(path), false);
 });
 
 test("a registration replaced after its final read is left whole", async () => {
@@ -1990,7 +2077,7 @@ test("a locked registration is refused and keeps its files", async () => {
 
   const refused = await new GitCheckTreeProvider().handBack(ref);
   assert.equal(refused.code, 1);
-  assert.match(refused.stderr, /registration .* is locked; unlock it with git -C .* worktree unlock /);
+  assert.match(refused.stderr, /is locked, so it was left in place\. .* unlocked by running: git -C '.*' worktree unlock '.*'$/);
   assert.ok(existsSync(join(path, "src", "left.txt")));
   assert.equal(adminDirs(repo).length, 1);
 });

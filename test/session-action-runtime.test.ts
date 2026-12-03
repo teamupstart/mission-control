@@ -38,7 +38,12 @@ process.env.MISSION_HOME = home;
 // The Foreman worker reads its settle window at import. Its own decision still requires a
 // settled idle; this file states that idle through hooks rather than waiting ten seconds.
 process.env.FOREMAN_QUEUE_SETTLE_MS = "0";
-after(() => rmSync(home, { recursive: true, force: true }));
+after(async () => {
+  // Digest removal temporarily makes its guard directory non-searchable. Let
+  // the artifact owner finish those removals before deleting the fixture.
+  await WorkflowRepositoryArtifactService.forRoot(new WorkflowStore()).reconcile();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { localExecutor, audit, clean, usage, repository: inspectorRepository, enableLocalInspector } =
   await import("./helpers/local-inspector-accounting-fixture.ts");
@@ -47,6 +52,7 @@ const { sessionMessages } = await import("../src/server/harness/index.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { SessionActionManager } = await import("../src/server/workflows/session-actions.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+const { WorkflowRepositoryArtifactService, RepositoryCaptureSpaceError } = await import("../src/server/workflows/repository-artifact/service.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -4244,7 +4250,6 @@ for (const [downstream, outcome] of [
       assert.equal(review.baseRef, "refs/remotes/origin/main");
       assert.equal(review.mergeBase, source.base);
 
-      const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
       const service = WorkflowRepositoryArtifactService.forRoot(h.store);
       await waitFor(() => !service.artifacts().some(row => row.digest === h.reviewedDigests[0]), "parent digest remains charged");
       const prepare = t.mock.method(service, "prepare");
@@ -4261,7 +4266,6 @@ for (const [downstream, outcome] of [
       if (spaceRetry) {
         assert.equal(parent.triggerSource, "manual");
         const { runNextMove } = await import("../src/web/workflows/run-actions.ts");
-        const { RepositoryCaptureSpaceError } = await import("../src/server/workflows/repository-artifact/service.ts");
         prepare.mock.mockImplementation(() => { throw new RepositoryCaptureSpaceError(downstream, new Error("disk full")); });
         await h.manager.sweepSessionActions(SETTLED());
         const child = h.store.latestSubmission(runId)!;

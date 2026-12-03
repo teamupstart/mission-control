@@ -3147,6 +3147,10 @@ The daemon sweeps after recovery and daily while running. Each sweep validates t
 
 To resume cleanup, open **Settings → Workflows → Run retention**. The repair form shows all three limits, including the newest-runs count used by the legacy policy. It displays each valid saved value and supplies a default for each unreadable value. Review the limits and select **Apply**. Shortening a valid saved limit requires confirmation.
 
+While cleanup is paused, the compatibility `PUT /api/workflows/config` returns HTTP 409
+if the request omits retention or supplies an empty retention object. The saved limits
+stay in place until an explicit retention edit repairs them.
+
 A full batch or a partial failure schedules an hourly retry, even if only one run failed. Evidence compaction and history deletion each continue past failed rows and return to retry them.
 
 The binding remembers that it has run after its last history entry expires. Later reviews on that binding still require current evidence when the session continues. A compact receipt keeps each accepted manual request ID and external result key after its review expires. Replaying an expired manual request on the original binding resumes retained sibling captures that are eligible for retry, including when the primary checkout had no changes and only sibling repositories received reviews. A retry can resume an interrupted sibling capture even after the expired lead repository is detached. If none can resume, the request reports that the history expired. An external result stays pinned to its original commit. Resetting the binding removes its receipts.

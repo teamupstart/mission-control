@@ -62,6 +62,9 @@ function validateRetentionEdit(input: WorkflowPolicyPatch["retention"], base: Re
 /** The compatibility PUT replaces raw evidence and count limits. An omitted history duration keeps its stored override. */
 export function legacyWorkflowRetention(input: WorkflowPolicyPatch["retention"]) {
   const prior = storedRetention(getAppConfig(CONFIG_ENTRY));
+  // An unrelated replacement may reset healthy limits, but resuming paused cleanup
+  // requires an explicit retention edit. Validate the saved limits before replacing them.
+  if (!input || Object.keys(input).length === 0) validateRetentionEdit(input, prior);
   return validateRetentionEdit(input, prior === null ? null : {
     rawEvidenceDays: DEFAULT_WORKFLOW_POLICY.retention.rawEvidenceDays,
     maxCompletedRuns: DEFAULT_WORKFLOW_POLICY.retention.maxCompletedRuns,

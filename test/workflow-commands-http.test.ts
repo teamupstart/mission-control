@@ -540,9 +540,17 @@ test("the compatibility PUT validates replacement limits and the inherited histo
   const { request } = fixture();
   const entry = APP_CONFIG_ENTRIES.workflows;
   const put = (config: object) => request("/api/workflows/config", { method: "PUT", body: body(config) });
-  setAppConfig(entry, { retention: { rawEvidenceDays: -1, maxCompletedRuns: -1, completedRunDays: 75 } });
+  const paused = { rawEvidenceDays: -1, maxCompletedRuns: -1, completedRunDays: 75 };
+  setAppConfig(entry, { retention: paused });
   assert.equal(getWorkflowRetentionForSweep(), null);
-  assert.equal((await put({ skipPassedJudges: false })).status, 200);
+  for (const unrelated of [{ skipPassedJudges: false }, { skipPassedJudges: false, retention: {} }]) {
+    const refused = await put(unrelated);
+    assert.equal(refused.status, 409);
+    assert.match((await refused.json()).error, /unreadable Workflow retention/i);
+    assert.deepEqual(getAppConfig(entry)?.retention, paused);
+    assert.equal(getWorkflowRetentionForSweep(), null);
+  }
+  assert.equal((await put({ retention: { rawEvidenceDays: 30, maxCompletedRuns: 1000 } })).status, 200);
   const replaced = { rawEvidenceDays: 30, maxCompletedRuns: 1000, completedRunDays: 75 };
   assert.deepEqual(getAppConfig(entry)?.retention, replaced);
   assert.deepEqual(getWorkflowRetentionForSweep()?.limits, replaced);

@@ -258,7 +258,7 @@ test("Local Inspector uses the pinned diff and carries findings, while an oversi
   const oversized = await runCheck(enabled);
   assert.match(oversized.kind === "action_required" ? oversized.reason : "", /diff exceeds the Inspector byte cap/);
   assert.equal(calls, 2);
-  assert.equal(releases, 3);
+  assert.equal(releases, 4);
 });
 
 test("Local Inspector sizes its diff cap from the review model's context window, inclusive at 1,000,000 bytes", async t => {

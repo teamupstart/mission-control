@@ -509,6 +509,28 @@ test("v1 staging is deterministic, applies schema defaults, and generic merge pr
   );
 });
 
+test("restoring a backup taken before the first workflow settings write keeps cleanup active", async t => {
+  seedBaseline();
+  db.prepare("DELETE FROM app_config WHERE key=?").run(APP_CONFIG_ENTRIES.workflows.key);
+  const setAgeBased = (enabled: boolean) =>
+    applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_HISTORY_RETENTION_FLAG, enabled });
+  setAgeBased(true);
+  t.after(() => { setAgeBased(true); });
+  assert.equal(getAppConfig(APP_CONFIG_ENTRIES.workflows), undefined);
+  const backup = snapshot();
+  const payload = backup.domains.find(row => row.domain === "workflow-policy")!.payload;
+  const limits = (payload as { retention: Record<string, unknown> }).retention;
+  assert.ok(limits);
+  assert.equal(Object.hasOwn(limits, "completedRunDays"), false);
+  const root = join(home, backup.id);
+  new SettingsBackupStore(root).write(backup);
+  setWorkflowPolicy({ retention: { completedRunDays: 365 } });
+  assert.equal((await service(root).restore(backup.id, backup.digest)).status, "restored");
+  assert.equal(getWorkflowRetentionForSweep()?.limits.completedRunDays, 30);
+  setAgeBased(false);
+  assert.equal(getWorkflowRetentionForSweep()?.limits.completedRunDays, 180);
+});
+
 for (const [label, stored, expected] of [
   ["unreadable history duration", '{"retention":{"rawEvidenceDays":90,"completedRunDays":"bad","maxCompletedRuns":500}}',
     { rawEvidenceDays: 90, completedRunDays: null, maxCompletedRuns: 500 }],

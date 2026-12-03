@@ -131,7 +131,7 @@ export interface PaneController {
   requestChanges: (shown: ShownApproval, text: string) => Promise<void>;
   /** Chat (extras): opens the worker's conversation; `leaveChat` returns to the list and keeps the draft. */
   openChat: (taskId: string) => void;
-  leaveChat: () => void;
+  leaveChat: (options?: { paneClosing?: boolean }) => void;
   /** Whether an Esc-close should be refused and turned into a return to the list. */
   chatOpen: () => boolean;
   sendChat: (text: string) => Promise<void>;
@@ -322,7 +322,7 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
     }
   };
 
-  const leaveChat = (): void => {
+  const leaveChat = (options?: { paneClosing?: boolean }): void => {
     const chat = ui.chat;
     if (!chat) return;
     // The draft is kept per worker, so an Esc that fails, or a Back pressed by mistake, loses nothing.
@@ -330,6 +330,7 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
     stopChat();
     ui.chat = null;
     ui.draft = "";
+    if (options?.paneClosing) return;
     deps.escapeCloses?.(false);
     deps.redraw();
     deps.moveFocus?.(rowKey(chat.taskId));

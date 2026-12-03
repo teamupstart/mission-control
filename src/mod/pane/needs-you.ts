@@ -43,8 +43,8 @@ function hintFor(item: HomeDispatchInboxItem | undefined): string {
   // A row the pane does not decide draws no chat button, so its footer does not offer one.
   if (!pending || pending.dashboardOnly) return "↑↓ move";
   if (isQuestionLike(pending.kind)) return `↑↓ move · ${pending.options?.length ? "1-9 answer" : "type an answer"}${chat}`;
-  if (pending.kind === "plan") return `↑↓ move · Enter approve · m changes${chat}`;
-  return `↑↓ move${chat}`;
+  if (pending.kind === "plan" && pending.revisionHash) return `↑↓ move · Enter approve · m changes${chat}`;
+  return "↑↓ move";
 }
 
 function drawList(b: ViewBuilder, props: PaneProps, ctl: PaneController): void {

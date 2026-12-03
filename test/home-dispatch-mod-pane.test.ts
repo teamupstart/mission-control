@@ -496,3 +496,13 @@ test("the ring starts on the open row, not the first one, when the open item is 
   withPlan.ctl.select("mc-p");
   assert.deepEqual(withPlan.draw().buttons.filter((b) => b.autoFocus).map((b) => b.label), ["Approve rev rev01234"]);
 });
+
+test("an unsigned plan and a diff without pane actions offer only the movement hint", async () => {
+  for (const row of [PLAN, DIFF]) {
+    const pending = { ...row.pending!, dashboardOnly: false, revisionHash: undefined };
+    const r = await rig([item({ ...row, pending })]);
+    const view = r.draw();
+    assert.equal(view.lines.at(-1), "↑↓ move");
+    assert.ok(!view.buttons.some((button) => button.hotkey === "c"));
+  }
+});

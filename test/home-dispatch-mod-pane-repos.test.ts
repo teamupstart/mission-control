@@ -51,14 +51,17 @@ test("Needs you groups this repo first, then other repos, each in the daemon's o
 });
 
 test("the group labels read as plain words, so they carry the meaning with NO_COLOR", async () => {
-  const r = await rig([ask("mc-h1", "logger swap", 1000, HERE), ask("mc-o1", "billing retry", 2000, ELSEWHERE("billing-api"))]);
+  const r = await rig([
+    ask("mc-h1", "logger swap", 1000, { ...HERE, repoName: "\u001b[31mmission-control" }),
+    ask("mc-o1", "billing retry", 2000, ELSEWHERE("\u001b[31mbilling-api")),
+  ]);
   const view = r.draw();
   // Roles only add colour; stripping every role leaves the same words, and no label depends on one.
   const plainText = view.nodes!.flatMap((n) => (n.kind === "text" ? [n.line.spans.map((s) => s.text).join("")] : []));
   assert.ok(plainText.includes("THIS REPO  mission-control · 1"));
   assert.ok(plainText.includes("OTHER REPOS · 1"));
-  const withoutColour = JSON.stringify(plainText);
-  assert.ok(!withoutColour.includes("\u001b"));
+  assert.ok(view.text.every((line) => !line.includes("\u001b")));
+  assert.match(all(view), /billing-api · asks a question/);
 });
 
 test("an empty this-repo group says Nothing waiting here while other repos have items, and an empty other group is omitted", async () => {

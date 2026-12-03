@@ -1,5 +1,6 @@
 import type { HomeDispatchInbox } from "@shared/home-dispatch.ts";
 import type { ViewBuilder } from "./builder.ts";
+import { plain } from "./text.ts";
 import { span } from "./roles.ts";
 
 /**
@@ -38,7 +39,7 @@ export function groupedOrder<T extends RepoScoped>(rows: readonly T[]): T[] {
 
 /** The name an other-repos row carries. */
 export function repoTag(row: RepoScoped): string {
-  return row.repoName ? row.repoName : NO_REPOSITORY;
+  return plain(row.repoName ?? "") || NO_REPOSITORY;
 }
 
 /**
@@ -78,7 +79,8 @@ export function drawRepoGroups<T extends RepoScoped>(
   drawRows: (rows: T[], other: boolean) => void,
 ): void {
   if (groups.here.length > 0 || groups.other.length > 0) {
-    b.row([span("THIS REPO", "strong"), ...(hereName ? [span(`  ${hereName}`, "strong")] : []), span(` · ${groups.here.length}`, "meta")], []);
+    const label = plain(hereName ?? "");
+    b.row([span("THIS REPO", "strong"), ...(label ? [span(`  ${label}`, "strong")] : []), span(` · ${groups.here.length}`, "meta")], []);
     if (groups.here.length === 0) b.text(NOTHING_HERE, "meta");
     else drawRows(groups.here, false);
   }

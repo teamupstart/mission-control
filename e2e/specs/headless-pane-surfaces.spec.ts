@@ -99,6 +99,7 @@ async function stand(page: Page, daemon: DaemonHandle, cwd: string): Promise<{ h
     toast: () => undefined,
     band: (b: ModBand | undefined) => { band = b; },
     banner: () => undefined,
+    hint: () => undefined,
     clockEvery: (ms: number, tick: () => void | Promise<void>) => {
       const timer = setInterval(() => void Promise.resolve(tick()).catch(() => undefined), ms);
       return () => clearInterval(timer);
@@ -112,7 +113,7 @@ async function stand(page: Page, daemon: DaemonHandle, cwd: string): Promise<{ h
   let ctlRef: ReturnType<typeof createPaneController> | null = null;
   const core = createModCore(host, {
     sessionId: "e2e-home-session", cwd, modVersion: "0.0.0-e2e", source: "startup", entrypoint: "cli", interactive: true,
-  }, { onTick: () => ctlRef?.tick() });
+  }, { onTick: () => ctlRef?.tick(), onGlanceCleared: () => ctlRef?.leaveChat({ paneClosing: true }) });
   let render: () => Promise<void> = async () => undefined;
   const ctl = createPaneController({
     host, sessionId: "e2e-home-session", cwd,
@@ -315,6 +316,19 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
     await expect(pane.getByText(/Mock reply to: Prefer eslint, please/)).toBeVisible({ timeout: 2_000 });
   }).toPass({ timeout: 45_000 });
   await shot(page, "chat");
+  await message.fill("saved during disconnect");
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "headless-mode", enabled: false }, "PUT");
+  await core.tick();
+  await h.render();
+  expect(ctl.chatOpen()).toBe(false);
+  await expect(message).toHaveCount(0);
+  await enable(daemon, "headless-mode");
+  await core.tick();
+  await core.tick();
+  await h.render();
+  await expect(pane.getByRole("button", { name: "1 biome" })).toBeVisible();
+  await page.keyboard.press("c");
+  await expect(message).toHaveValue("saved during disconnect");
   // Back always returns to the list, with the draft safe.
   await pane.getByRole("button", { name: "b Back" }).click();
   await expect(pane.getByRole("button", { name: "1 biome" })).toBeVisible();

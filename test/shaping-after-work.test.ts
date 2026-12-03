@@ -867,6 +867,142 @@ test("an owed first prompt is forgotten when its session ends or the prompter st
   assert.equal(queued.length, 0);
 });
 
+for (const wrapup of ["asked", "answered", "stale"] as const) {
+  test(`lost first no-workflow after-work prompt on restart: ${wrapup} wrap-up`, async (t) => {
+    const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
+    const { QueueManager } = await import("../src/server/queue.ts");
+    const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+    const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+    const taskId = nextTask();
+    const sessionId = `s-lost-no-workflow-${wrapup}`;
+    const noteKey = `note-${sessionId}`;
+    const launchAt = 100;
+    const askedAt = 200;
+    const answer = "Wrap up without opening a pull request.";
+    const expectedTurnId = afterWorkTurnId(taskId, sessionId, launchAt);
+    const scheduled: Array<{ cancelled: boolean }> = [];
+    function daemon() {
+      const registry = new Registry();
+      const queues = new QueueManager(registry);
+      const submitted: PendingTurn[] = [];
+      const prompts: InstanceType<typeof AfterWorkSkills> = new AfterWorkSkills({
+        registry,
+        outbox: {
+          submitDaemonTurn(id, create) {
+            const session = registry.getSession(id);
+            assert.ok(session);
+            const turn = create(noteKeyFor(session), 300);
+            if (turn) submitted.push(turn);
+            return { ok: true, pasted: false, submitVerified: false, delivery: "pending", ...(turn ? { pendingTurn: turn } : {}) };
+          },
+        },
+        enabled: () => true,
+        onFlagsChanged: () => () => {},
+        now: () => 300,
+        catalogId: () => null,
+        workflowSkills: (id): ReadonlySet<string> => workflows.sessionActionSkills(id),
+        owedSessions: () => workflows.afterWorkOwedSessions(),
+        schedule: () => {
+          // Park the callback rather than racing a wall-clock restart against the retry.
+          const entry = { cancelled: false };
+          scheduled.push(entry);
+          return () => { entry.cancelled = true; };
+        },
+      });
+      const workflows = new WorkflowManager(registry, new WorkflowStore(), { queueManager: queues, afterWorkSkills: prompts });
+      const unwire = wireAfterWorkSkills(prompts, queues, (key) => registry.sessionForNoteKey(key)?.id ?? null);
+      const stop = () => { prompts.stop(); unwire(); };
+      t.after(stop);
+      const restore = () => {
+        registry.applyDiscovery([{
+          syntheticId: sessionId, agent: "claude", name: sessionId, nameSource: "process", cwd: "/repo",
+          gitBranch: "feature", gitRoot: "/repo", repoRoot: "/repo", agentSessionId: noteKey,
+          pid: 123, tty: `tty-${sessionId}`, terminals: [], startedAt: 50,
+        }]);
+        const session = registry.getSession(sessionId);
+        assert.ok(session);
+        assert.equal(session.task?.id, taskId);
+        return session;
+      };
+      return { registry, queues, prompts, workflows, submitted, stop, restore };
+    }
+    const rows = () => db.openDb().prepare("SELECT session_id FROM task_skill_prompts WHERE task_id = ?").all(taskId).map((row) => row.session_id);
+    const turns = () => db.openDb().prepare("SELECT id FROM pending_turns WHERE note_key = ?").all(noteKey).map((row) => row.id);
+
+    db.upsertTask({ ...baseTask(taskId), sessionId });
+    assert.equal(db.commitTaskShaping(taskId, { ...record(sessionId), at: launchAt }, "", launchAt), true);
+    // The terminal fixture does not run hooks. Seed an existing queue; its wrap-up
+    // transitions below still use the production QueueManager.
+    db.openDb().prepare(`INSERT INTO foreman_queues (note_key, cwd, branch, updated_at)
+      VALUES (?, '/repo', 'feature', ?)`).run(noteKey, launchAt);
+    const before = daemon();
+    before.restore();
+    before.prompts.start();
+
+    const d = db.openDb();
+    d.exec(`CREATE TEMP TRIGGER refuse_first_prompt BEFORE INSERT ON task_skill_prompts
+      BEGIN SELECT RAISE(ABORT, 'injected after-work prompt write failure'); END`);
+    try {
+      assert.deepEqual(await before.workflows.claimCompletion(sessionId, {
+        completionKind: "drain", marker: "0".repeat(64), expectedWorkCycle: null,
+        summary: "Done.", evidenceFingerprint: "evidence", expectedIntent: null,
+      }, 190), { claimed: false, reason: "no_binding" });
+    } finally {
+      d.exec("DROP TRIGGER refuse_first_prompt");
+    }
+    assert.deepEqual(scheduled, [{ cancelled: false }], "the failed insert left a retry pending");
+    before.queues.markWrapupAsked(noteKey, askedAt);
+    if (wrapup === "answered") before.queues.setWrapupAnswer(noteKey, answer, askedAt + 1);
+    before.stop();
+    assert.deepEqual(scheduled, [{ cancelled: true }], "shutdown discarded the retry without running it");
+    if (wrapup === "stale") {
+      // A newer launch can use the same session and conversation key. The old ask is not work
+      // completed by that new launch, even though the durable queue still carries it.
+      const newer = { ...record(sessionId, [["new-retro", "after-work"]]), at: askedAt + 10, deliveryId: "new-delivery" };
+      assert.equal(db.commitTaskShaping(taskId, newer, "", newer.at), true);
+    }
+    db.closeDb();
+
+    const restarted = daemon();
+    const queue = restarted.registry.getQueueByKey(noteKey);
+    assert.equal(queue?.wrapupAskedAt, askedAt);
+    assert.equal(queue?.wrapupAnswer, wrapup === "answered" ? answer : null);
+    assert.deepEqual(rows(), [], "the prompt write never committed, even though wrap-up did");
+    assert.deepEqual(turns(), []);
+    restarted.prompts.start();
+    assert.deepEqual(rows(), [], "startup must wait for the session to be restored");
+    const restoredSession = restarted.restore();
+    if (wrapup === "stale") {
+      assert.equal(restarted.registry.getTask(taskId)?.shaping?.at, askedAt + 10);
+      assert.deepEqual(rows(), [], "an earlier launch's wrap-up must not prompt the newer launch");
+      assert.deepEqual(turns(), []);
+      return;
+    }
+    const state = wrapup === "asked" ? "held" : "queued";
+    const recovered = db.getTaskSkillPrompt(taskId, sessionId);
+    assert.equal(recovered?.state, state, "startup restores the missing prompt for the current launch");
+    assert.deepEqual(rows(), [sessionId]);
+    assert.deepEqual(recovered?.skills, ["retro"]);
+    assert.deepEqual(turns(), wrapup === "asked" ? [] : [expectedTurnId]);
+    assert.deepEqual(restarted.submitted.map((turn) => turn.id), turns());
+    if (wrapup === "answered") {
+      const turn = restarted.submitted[0]!;
+      assert.equal(turn.deliveryMode, "after-turn");
+      assert.deepEqual(deliverySchedule(restoredSession, turn), [], "the recovered turn never steers or interrupts");
+    }
+    restarted.stop();
+    db.closeDb();
+
+    const again = daemon();
+    again.restore();
+    again.prompts.start();
+    assert.deepEqual(rows(), [sessionId]);
+    assert.deepEqual(db.getTaskSkillPrompt(taskId, sessionId), recovered);
+    assert.deepEqual(turns(), wrapup === "asked" ? [] : [expectedTurnId]);
+    assert.deepEqual(again.submitted, [], "a later startup does not submit the prompt again");
+  });
+}
+
 test("retiring a delivered after-work turn settles its row in the same transaction, and a settle that fails retires nothing", () => {
   const d = db.openDb();
   const taskId = nextTask();

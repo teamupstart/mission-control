@@ -972,11 +972,13 @@ test("a Push-to-talk hold never carries the first-preview hold", t => {
 });
 
 for (const version of ["4.2", "4.3"]) {
-  test(`FluidAudio ${version} uses daemon-directed capture for a press before a direct grant is served`, t => {
-    const h = harness({ config: { backend: "fluidaudio", listeningMode: "push-to-talk", muted: false },
+  test(`FluidAudio ${version} can use daemon-directed capture after switching from muted Always-on to Push-to-talk`, t => {
+    const h = harness({ config: { backend: "fluidaudio", listeningMode: "always-on", muted: true },
       flags: new Set([...ALL_FLAGS, VOICE_LOCAL_HOLDS_FLAG]) });
     t.after(() => h.store.reset());
     assert.ok(h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version }).ok);
+    assert.equal(h.store.state().mode, "muted");
+    h.setConfig({ listeningMode: "push-to-talk" });
     const registration = { ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
       capabilities: { hotkey: { available: true, reason: null } }, pushToTalkSession: h.store.state().pushToTalkSession };
     h.store.acceptShellReport({ ...registration, reportedAtHostUs: h.hostNowUs() });
@@ -1002,6 +1004,8 @@ for (const version of ["4.2", "4.3"]) {
     assert.equal(disposition.kind, "released");
     assert.equal(released.capture, false);
     assert.equal(h.store.releasedCapture()?.revision, held.revision);
+    h.setConfig({ listeningMode: "always-on" });
+    assert.equal(h.store.state().mode, "muted");
   });
 }
 
@@ -1072,9 +1076,9 @@ test("direct holds require a served grant, reject pre-grant presses and consume 
   assert.deepEqual(classifyDirectHold(h.store, grant, press, release), { kind: "released", release: recorded }, "exactly at issuance");
   assert.deepEqual(h.store.releasedCapture(revision), recorded);
   assert.equal(classifyDirectHold(h.store, grant, press, release).kind, "rejected");
-  h.setConfig({ muted: true });
+  h.flags.delete(VOICE_LOCAL_HOLDS_FLAG);
   assert.equal(h.store.directive().localHold, undefined);
-  h.setConfig({ muted: false });
+  h.flags.add(VOICE_LOCAL_HOLDS_FLAG);
   assert.notEqual(h.store.directive().localHold?.grant, armed.localHold.grant);
   h.flags.delete("voice-local-holds");
   assert.equal(h.store.directive().localHold, undefined);
@@ -1121,9 +1125,9 @@ test("direct release enforces the two-minute duration and age cutoffs, grant rev
   for (const age of [limit, limit + 1]) assert.equal(classify(press, now - age), "rejected");
   assert.equal(classify(press, now - limit + 1), "released");
 
-  h.setConfig({ muted: true });
+  h.flags.delete(VOICE_LOCAL_HOLDS_FLAG);
   assert.equal(h.store.directive().localHold, undefined);
-  h.setConfig({ muted: false });
+  h.flags.add(VOICE_LOCAL_HOLDS_FLAG);
   const replacement = serveGrant();
   assert.notEqual(replacement, grant);
   h.advance(1);

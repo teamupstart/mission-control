@@ -121,7 +121,7 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
   async function sendEdge(current: NonNullable<typeof connection>, owner: VoiceHardware) {
     const edge = lastEdge = makeReport(owner);
     if (edge.pushToTalkSession && edge.pushToTalk && edge.pushToTalkPressedAtHostUs !== undefined &&
-        hasSnapshot && localHoldAllowed(state, edge.callActive) && edge.microphone === "granted") {
+        localHoldAllowed(state, edge.callActive) && edge.microphone === "granted") {
       directPress = { session: edge.pushToTalkSession, press: edge.pushToTalkPressedAtHostUs };
       listener?.holdEdge({ ...directPress, action: "start" });
     } else if (directPress) {
@@ -141,7 +141,7 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
   }
 
   function requestReport(): Promise<boolean> {
-    if (directPress && hardware && !(hasSnapshot && localHoldAllowed(state, hardware.report().callActive))) cancelDirectPress();
+    if (directPress && hardware && !localHoldAllowed(state, hardware.report().callActive)) cancelDirectPress();
     if (hardware && connection && hardware.holdingToTalk !== (lastEdge?.pushToTalk ?? false)) {
       return sendEdge(connection, hardware);
     }
@@ -196,6 +196,7 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
     return requestReport();
   }
   function update(next: ShellVoiceState) {
+    if (directPress && directPress.session !== next.pushToTalkSession) cancelDirectPress();
     state = next;
     if (hasSnapshot && !signerRequested && loadSigner && (next.mode !== "off" || hasPendingMacListenerRecovery(stateDir()))) {
       signerRequested = true;
@@ -215,7 +216,8 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
     onState(state);
     void sync();
   }
-  function disconnect() {
+  function closeStream() {
+    hasSnapshot = false;
     clearTimeout(streamDeadline);
     if (stream) {
       stream.removeEventListener("ping", noteActivity);
@@ -223,9 +225,11 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
       stream.close();
       stream = undefined;
     }
+  }
+  function disconnect() {
+    closeStream();
     connection?.close();
     connection = undefined;
-    hasSnapshot = false;
     reportFailed = false;
   }
   function noteActivity() {
@@ -240,6 +244,15 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
     void sync();
     reconnect = setTimeout(connect, reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, 30_000);
+  }
+  function streamTimedOut() {
+    // A silent stream can reconnect while the private pipe still owns capture.
+    if (state.localHoldPolicy && state.pushToTalkSession && (listener?.pid ?? -1) > 0 && connection?.stillPublished()) {
+      closeStream();
+      subscribe(connection);
+      return;
+    }
+    requestSnapshot();
   }
   function receive(data: string) {
     let message: unknown;
@@ -261,7 +274,7 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
       listener?.reconnect();
       hasSnapshot = true;
       clearTimeout(streamDeadline);
-      streamDeadline = setTimeout(requestSnapshot, 3 * heartbeatMs);
+      streamDeadline = setTimeout(streamTimedOut, 3 * heartbeatMs);
     }
     reconnectDelay = 500;
     update(parsed.data);
@@ -273,10 +286,13 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
       reconnect = setTimeout(connect, 1000);
       return;
     }
+    subscribe(current);
+  }
+  function subscribe(current: NonNullable<typeof connection>) {
     stream = new EventSource(current.origin + "/events", {
       fetch: (_url, options) => current.request("/events", options),
     });
-    streamDeadline = setTimeout(requestSnapshot, 2 * heartbeatMs);
+    streamDeadline = setTimeout(streamTimedOut, 2 * heartbeatMs);
     stream.addEventListener("ping", noteActivity);
     stream.onmessage = ({data}) => { noteActivity(); receive(data); };
     // A replacement daemon has its own key. Re-read its local identity on every reconnect.

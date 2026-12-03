@@ -1256,7 +1256,7 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
         sampled = undefined;
         return callActive;
       } };
-      const voice = startShellVoice(${JSON.stringify(binary)}, () => {});
+      const voice = startShellVoice(${JSON.stringify(binary)}, () => {}, 500);
       globalThis.voice = voice;
       const window = new BrowserWindow({ show: false });
       void window.loadURL("about:blank");
@@ -1271,6 +1271,7 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
   const voice: ShellVoiceState = { mode: "waiting-for-key", configuredHotkey: "cmd+ctrl+shift+F9",
     pushToTalkSession: crypto.randomUUID(), model: { status: "ready", backend: "fluidaudio", directory: root } };
   let stream: ServerResponse | undefined;
+  let withholdSnapshot = false;
   let poll: ServerResponse | undefined;
   const reports: VoiceShellReport[] = [];
   const replies = new Map<VoiceShellReport, ServerResponse>();
@@ -1288,7 +1289,12 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
     if (url.pathname === "/events") {
       stream = res;
       res.writeHead(200, { "Content-Type": "text/event-stream" });
-      res.write("data: " + JSON.stringify({ type: "snapshot", voice }) + "\n\n");
+      res.flushHeaders();
+      const ping = setInterval(() => {
+        if (!withholdSnapshot) res.write("event: ping\ndata: {}\n\n");
+      }, 200);
+      res.once("close", () => clearInterval(ping));
+      if (!withholdSnapshot) res.write("data: " + JSON.stringify({ type: "snapshot", voice }) + "\n\n");
       return;
     }
     if (url.pathname === "/voice/listener/directive") { poll = res; return; }
@@ -1347,6 +1353,7 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
       "x-voice-release-host-ms": String(Math.floor(reports.at(-1)!.pushToTalkReleasedAtHostUs! / 1000)) });
     assert.deepEqual(lifecycle(), ["opened 1", "stopped 1"]);
 
+    voice.muted = true; // Saved Always-on preference.
     voice.localHoldPolicy = { autoMuteDuringCalls: false };
     stream!.write("data: " + JSON.stringify({ type: "voice_state", state: voice }) + "\n\n");
     await directive("armed", false, {}, true);
@@ -1380,6 +1387,27 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
     assert.equal(poll, pending);
     assert.equal(pending.writableEnded, false);
     t.diagnostic("Default direct path: microphone opened and closed before either shell acknowledgement or the pending directive reply.");
+
+    await t.test("a missed event-stream heartbeat preserves both shortcut edges before the replacement snapshot", async () => {
+      const before = lifecycle();
+      const count = utterances;
+      const first = stream;
+      await post(true);
+      await t.waitFor(() => assert.equal(lifecycle().at(-1), "opened 3"));
+      withholdSnapshot = true;
+      await t.waitFor(() => assert.ok(stream !== first), { timeout: 5000 });
+      assert.deepEqual(lifecycle(), [...before, "opened 3"]);
+      await post(false);
+      await t.waitFor(() => assert.equal(utterances, count + 1));
+      await post(true);
+      await t.waitFor(() => assert.equal(lifecycle().at(-1), "opened 4"));
+      await post(false);
+      await t.waitFor(() => assert.equal(utterances, count + 2));
+      assert.deepEqual(lifecycle(), [...before, "opened 3", "stopped 3", "opened 4", "stopped 4"]);
+      assert.equal(poll, pending);
+      withholdSnapshot = false;
+      stream!.write("data: " + JSON.stringify({ type: "snapshot", voice }) + "\n\n");
+    });
 
     const setCall = (active: boolean) => shell.evaluate((_, value) =>
       (globalThis as unknown as { setCall(value: boolean): Promise<void> }).setCall(value), active);
@@ -1446,13 +1474,27 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
     const opening = lifecycle().filter(line => line.startsWith("opened")).length + 1;
     await post(true);
     await t.waitFor(() => assert.equal(lifecycle().at(-1), "opened " + opening));
-    voice.muted = true;
+    delete voice.localHoldPolicy;
     stream!.write("data: " + JSON.stringify({ type: "voice_state", state: voice }) + "\n\n");
     await t.waitFor(() => assert.equal(lifecycle().at(-1), "stopped " + opening));
     await post(false);
-    await shell.evaluate(() => (globalThis as unknown as { voice: { stop(): Promise<void> } }).voice.stop());
     assert.equal(utterances, beforeCancel, "revocation discarded the active hold");
     assert.equal(pending.writableEnded, false);
+
+    await t.test("a changed desktop endpoint revokes the held microphone on stream timeout", async () => {
+      await setAutoMuteDuringCalls(false);
+      await post(true);
+      await t.waitFor(() => assert.equal(lifecycle().at(-1), "opened " + (opening + 1)));
+      const file = desktopVoiceEndpointPath(root);
+      const endpoint = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(file, JSON.stringify({ ...endpoint, port: endpoint.port === 65535 ? 65534 : endpoint.port + 1 }));
+      withholdSnapshot = true;
+      await t.waitFor(async () => assert.equal(await shell.evaluate(() =>
+        (globalThis as unknown as { voice: { state: ShellVoiceState } }).voice.state.mode), "off"), { timeout: 5000 });
+      await t.waitFor(() => assert.ok(pending.destroyed));
+      await post(false);
+      assert.equal(utterances, beforeCancel);
+    });
   } finally {
     await shell.evaluate(() => (globalThis as unknown as { voice: { stop(): Promise<void> } }).voice.stop());
     await shell.close();

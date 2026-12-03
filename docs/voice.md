@@ -2392,6 +2392,10 @@ On supported macOS desktops, selecting Push-to-talk automatically lets the short
 stays closed between holds. While the daemon is busy, release still ends capture at the
 keyboard timestamp. Once armed, the listener keeps handling shortcut edges over the open
 pipe when a daemon heartbeat or directive poll times out. It retries the request and
-applies any grant withdrawal it receives. Delivery waits for the daemon to check the grant, destination and
-audio bounds. Losing the desktop connection, losing speech during capture or missing
-the release for two minutes discards the hold. **Settings > Feature flags > Advanced** lets you turn off Direct push-to-talk to use daemon-directed capture.
+applies any grant withdrawal it receives. A missed event-stream heartbeat also leaves the
+shortcut available while the desktop reconnects to the same pinned daemon. A saved Always-on
+mute takes effect again when switching back to Always-on. During a direct hold, the listener
+can reserve a spoken Cancel before the daemon receives the shell key-down. Delivery still
+requires the physical key-up and the daemon's grant, destination and audio checks. Losing
+the private pipe, losing speech during capture or missing the release for two minutes
+discards the hold. **Settings > Feature flags > Advanced** lets you turn off Direct push-to-talk to use daemon-directed capture.

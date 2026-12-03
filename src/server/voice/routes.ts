@@ -53,7 +53,7 @@ import { parseBody } from "../http-body.ts";
 import { setVoiceConfirmation, setVoiceIndicator, storedVoiceUi, voiceIndicatorVersion } from "../ui-config.ts";
 import { getVoiceConfig, providerIntentReceipt, providerIntentWindow, providerRevision, reserveProviderWrite, setVoiceConfig } from "./config.ts";
 import { speechModelManager, voiceModelManager, type VoiceModelManager } from "./models.ts";
-import { voiceStateStore, withinReleasedHold, type VoiceStateStore } from "./state.ts";
+import { voiceStateStore, type VoiceStateStore } from "./state.ts";
 
 /**
  * A hello lists at most 64 devices of two bounded strings each, and a shell report at most 32
@@ -576,13 +576,9 @@ export function registerVoiceUtteranceRoutes(
     const revision = c.req.query("revision");
     const key = speechCaptureKey(owner, revision, parsed.data.speechStartUs);
     const { phase, speechStartUs } = parsed.data;
-    const authorized = () => {
-      if (!voiceStateStore.ownsCapture(owner) || !featureEnabled(VOICE_FLAG)) return false;
-      const directive = voiceStateStore.directive();
-      if (directive.capture && voiceStateStore.resolveCaptureRevision(revision, directive) === directive.revision) return true;
-      const release = (phase === "start" || phase === "capture-limit") && revision && voiceStateStore.releasedCapture(revision);
-      return !!release && withinReleasedHold(speechStartUs, release);
-    };
+    const capture = () => voiceStateStore.ownsCapture(owner) && featureEnabled(VOICE_FLAG)
+      ? voiceStateStore.speechCapture(revision, speechStartUs, phase === "start" || phase === "capture-limit") : undefined;
+    const authorized = () => capture() !== undefined;
     if (phase === "capture-limit") {
       const accepted = authorized();
       if (accepted) router.captureLimit(key);
@@ -596,12 +592,11 @@ export function registerVoiceUtteranceRoutes(
     }
     if (phase === "finish") router.speechFinished(key);
     else {
-      if (!authorized()) return c.json({ accepted: false });
+      const kind = capture();
+      if (!kind) return c.json({ accepted: false });
       // Reserve a possible spoken cancel at receipt, before the focus round trip. A held capture
       // reports its transcript only after key-up, so its reservation lasts the whole hold.
-      const held = voiceStateStore.state().mode === "push-to-talk" ||
-        (revision !== undefined && voiceStateStore.releasedCapture(revision) !== undefined);
-      router.speechStarted(key, parsed.data.speechStartUs, { held });
+      router.speechStarted(key, speechStartUs, { held: kind === "held" });
       // Sherpa reports quiet and audio in order through its transcript endpoint.
       if (voiceStateStore.routingState().backend !== "sherpa-onnx") {
         voiceStateStore.reportTranscript(owner, revision, { phase: "audio", onset: parsed.data.speechStartUs });

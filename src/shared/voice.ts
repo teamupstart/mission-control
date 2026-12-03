@@ -289,8 +289,8 @@ export function voiceCaptures(mode: VoiceMode): boolean {
   return mode === "listening" || mode === "push-to-talk";
 }
 
-export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPolicy"> & { muted?: boolean }, callActive: boolean): boolean {
-  return !!state.localHoldPolicy && !state.muted && !(callActive && state.localHoldPolicy.autoMuteDuringCalls) &&
+export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPolicy">, callActive: boolean): boolean {
+  return !!state.localHoldPolicy && !(callActive && state.localHoldPolicy.autoMuteDuringCalls) &&
     (state.mode === "waiting-for-key" || state.mode === "push-to-talk");
 }
 

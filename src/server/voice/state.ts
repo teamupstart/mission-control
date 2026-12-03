@@ -448,21 +448,45 @@ export class VoiceStateStore {
     this.manager?.captureGranted(last.issuedAt);
   }
 
+  private servedDirectPress(directive: VoiceListenerDirective, revision: string | undefined) {
+    const grant = directive.localHold?.grant;
+    if (!grant || !revision || this.lastDirective?.issuedAt === undefined) return;
+    const press = Number(revision.slice(grant.length + 1));
+    if (revision === `${grant}:${press}` && Number.isSafeInteger(press) && press >= this.localGrantFromUs) return press;
+  }
+
+  /** Speech onset can reserve a spoken Cancel before the shell reports key-down.
+   * This is read-only. Final delivery still requires a validated release. */
+  speechCapture(revision: string | undefined, onsetUs: number, allowReleased: boolean): "held" | "current" | undefined {
+    const state = this.state();
+    const directive = this.directive(state);
+    const release = revision && this.releasedCapture(revision);
+    if (release) return allowReleased && withinReleasedHold(onsetUs, release) ? "held" : undefined;
+    if (directive.localHold && revision?.startsWith(directive.localHold.grant + ":")) {
+      const press = this.servedDirectPress(directive, revision);
+      const now = this.hostNowUs();
+      if (press !== undefined && press > this.lastLocalReleaseUs &&
+          (press > this.lastPhysicalKeyHostUs || directive.revision === revision) &&
+          press <= onsetUs && onsetUs <= now && now - press < VOICE_MAX_HOLD_MS * 1000) return "held";
+      return;
+    }
+    if (directive.capture && this.resolveCaptureRevision(revision, directive) === directive.revision) {
+      return state.mode === "push-to-talk" ? "held" : "current";
+    }
+  }
+
   /** The private pipe can outpace either shell POST. Bind its completed pair to the
    * served grant and consume physical intervals in order, including when both POSTs were lost. */
   private confirmLocalRelease(directive: VoiceListenerDirective, revision: string | undefined, releaseUs: number, utteranceId?: string): boolean {
-    const local = directive.localHold;
-    const issuedAt = this.lastDirective?.issuedAt;
-    if (!revision || !local || issuedAt === undefined) return false;
-    const press = Number(revision.slice(local.grant.length + 1));
+    const press = this.servedDirectPress(directive, revision);
+    if (!revision || press === undefined) return false;
     const now = this.hostNowUs();
     const confirmed = this.releases.get(revision);
     // Keep the physical release in key order while the listener re-decodes audio at the returned cutoff.
     const clippedRetry = revision === this.clippedRetryRevision &&
       confirmed?.releasedAtUs === releaseUs && releaseUs === this.lastLocalReleaseUs;
     const sameUtteranceRetry = utteranceId !== undefined && confirmed?.retryUtteranceId === utteranceId;
-    if (revision !== `${local.grant}:${press}` || !Number.isSafeInteger(press) || !Number.isSafeInteger(releaseUs) ||
-        press < this.localGrantFromUs || (press <= this.lastLocalReleaseUs && !clippedRetry && !sameUtteranceRetry) || releaseUs <= press || releaseUs > now ||
+    if (!Number.isSafeInteger(releaseUs) || (press <= this.lastLocalReleaseUs && !clippedRetry && !sameUtteranceRetry) || releaseUs <= press || releaseUs > now ||
         releaseUs - press >= VOICE_MAX_HOLD_MS * 1000 || now - releaseUs >= VOICE_MAX_HOLD_MS * 1000) return false;
     if (confirmed) {
       if (confirmed.releasedAtUs !== releaseUs) return false;
@@ -476,7 +500,7 @@ export class VoiceStateStore {
     }
     this.lastLocalReleaseUs = Math.max(this.lastLocalReleaseUs, releaseUs);
     if (releaseUs === this.lastLocalReleaseUs) this.clippedRetryRevision = undefined;
-    this.recordRelease(revision, press, releaseUs, issuedAt);
+    this.recordRelease(revision, press, releaseUs, this.lastDirective?.issuedAt);
     return true;
   }
 

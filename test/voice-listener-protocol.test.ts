@@ -301,9 +301,9 @@ test("a supervised direct grant survives a directive before heartbeat renewal an
   assert.ok((await listener.hello({ version: "4.3" })).ok);
   assert.deepEqual((await listener.poll()).localHold, armed.localHold);
   assert.deepEqual(await (await listener.utterance("hello", [], revision)).json(), { accepted: false });
-  setVoiceConfig({ muted: true });
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled: false });
   assert.equal((await listener.poll()).localHold, undefined);
-  setVoiceConfig({ muted: false });
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled: true });
   const rearmed = await listener.poll();
   assert.ok(rearmed.localHold);
   assert.notEqual(rearmed.localHold.grant, armed.localHold.grant);

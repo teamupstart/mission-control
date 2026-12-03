@@ -1805,6 +1805,45 @@ test("overflow reported after dated key-up cancels the message reserved during t
   assert.deepEqual(queued("Will"), []);
 });
 
+test("direct speech onset reserves spoken Cancel before shell key-down and still requires release for delivery", async t => {
+  await setupOnsetCountdown(t, "4.3");
+  const config = await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify({ listeningMode: "push-to-talk" }) });
+  assert.equal(config.status, 200);
+  const state = voiceStateStore.state();
+  await post("/voice/shell-report", { registeredHotkey: state.configuredHotkey, capabilities: { hotkey: { available: true } },
+    pushToTalkSession: state.pushToTalkSession, reportedAtHostUs: voiceStateStore.hostNowUs() }, token);
+  const poll = await app.request("/voice/listener/directive", { headers: { "x-harness-token": token, "x-voice-listener-id": listenerId } });
+  const { localHold } = await poll.json();
+  assert.ok(localHold?.grant);
+  const submit = async (press: number, text: string, release?: number) => {
+    const res = await app.request(utterancePath(`${localHold.grant}:${press}`), { method: "POST",
+      headers: { "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
+        "x-voice-capture-start-host-us": String(press), "x-voice-speech-start-host-us": String(press),
+        "x-voice-capture-end-host-ms": String(Math.floor(voiceStateStore.hostNowUs() / 1000)),
+        ...(release !== undefined && { "x-voice-local-release-us": String(release) }) },
+      body: JSON.stringify(capture(text)) });
+    return res.json();
+  };
+  const first = voiceStateStore.hostNowUs();
+  t.mock.timers.tick(100);
+  assert.deepEqual(await submit(first, "Will check the build", voiceStateStore.hostNowUs()), { accepted: true });
+  assert.equal(cards.at(-1)?.state, "pending");
+  t.mock.timers.tick(100);
+  const press = voiceStateStore.hostNowUs();
+  const start = async (grant: string, stamp: number) => (await post(`/voice/listener/speech?revision=${grant}:${stamp}`,
+    { phase: "start", speechStartUs: press }, token)).json();
+  assert.deepEqual(await start(randomUUID(), press), { accepted: false });
+  assert.deepEqual(await start(localHold.grant, press + 1), { accepted: false });
+  assert.deepEqual(await start(localHold.grant, press), { accepted: true });
+  t.mock.timers.tick(2000);
+  assert.deepEqual(await submit(press, "Cancel."), { accepted: false });
+  assert.equal(cards.at(-1)?.state, "pending");
+  assert.deepEqual(await submit(press, "Cancel.", voiceStateStore.hostNowUs()), { accepted: true });
+  assert.equal(cards.at(-1)?.state, "cancelled");
+  assert.deepEqual(queued("Will"), []);
+});
+
 test("a hold that outlasts the decode budget keeps its reserved countdown until its transcript arrives after key-up", async t => {
   await setupOnsetCountdown(t);
   const id = "long-hold-target";

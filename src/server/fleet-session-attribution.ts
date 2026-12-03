@@ -1,13 +1,34 @@
 import { bucketShifts, bucketStepBits } from "./fleet-bucket-hierarchy.ts";
 import { fleetRowContribution, sessionAmountFields, signedFleetAmounts } from "./fleet-ledger-contribution.ts";
 import type { DatabaseSync } from "node:sqlite";
+import { REVIEW_CORRECTION_SPEND_SUFFIX } from "../shared/llm-spend.ts";
 
 const noteBucketColumns = `note, shift, bucket, included, ${sessionAmountFields.join(", ")}`;
 
-/** An automation run stores the note key of its session twin in window_end_ns. */
-export function sessionHasNoAutomationTwin(noteKeySql: string): string {
-  return `NOT EXISTS (SELECT 1 FROM usage_ledger AS automation INDEXED BY idx_ledger_automation_window
-    WHERE automation.spend_kind='automation' AND automation.window_end_ns=${noteKeySql})`;
+/** A correction has its own turn key, while the provider may report usage under a shared session. */
+export function automationTwinKey(row: string): string {
+  return `COALESCE(${row}.otel_session_id, ${row}.window_end_ns)`;
+}
+
+/** A rejected resume can name an unrelated session. Its ID is provenance only. */
+function coversOtelSession(row: string): string {
+  return `(${row}.otel_session_id IS NULL OR ${row}.window_end_ns = ${row}.otel_session_id || '${REVIEW_CORRECTION_SPEND_SUFFIX}')`;
+}
+
+export function sessionHasNoAutomationTwin(noteKeySql: string, exceptId?: string): string {
+  return `NOT EXISTS (SELECT 1 FROM usage_ledger AS automation INDEXED BY idx_ledger_automation_twin
+    WHERE automation.spend_kind='automation' AND ${automationTwinKey("automation")}=${noteKeySql}
+      AND ${coversOtelSession("automation")}${exceptId ? " AND automation.id<>" + exceptId : ""})`;
+}
+
+export function restoreMismatchedSessionSpend(db: DatabaseSync): void {
+  // Older triggers could exclude this session's retained buckets. Queue their
+  // normal reconciliation only when no other automation report covers them.
+  db.exec(`INSERT INTO fleet_attribution_pending(note,target)
+    SELECT DISTINCT r.otel_session_id,1 FROM usage_ledger r
+    WHERE r.spend_kind='automation' AND NOT ${coversOtelSession("r")}
+      AND ${sessionHasNoAutomationTwin("r.otel_session_id")}
+    ON CONFLICT(note) DO UPDATE SET target=1`);
 }
 
 // Each note bucket records whether its contribution is currently in the global
@@ -71,16 +92,16 @@ function dropFinished(note: string): string {
       AND b.included=1-fleet_attribution_pending.target)`;
 }
 
-export function refreshTwinTarget(row: string): string {
+export function refreshTwinTarget(note: string): string {
   // Recompute from post-write state. Replays, multiple models for the same run,
   // and an adoption reversed while its buckets are moving all use this rule.
-  return `DELETE FROM fleet_attribution_pending WHERE note=${row}.window_end_ns;
+  return `DELETE FROM fleet_attribution_pending WHERE note=${note};
     INSERT INTO fleet_attribution_pending(note,target)
-    SELECT ${row}.window_end_ns,target FROM (
-      SELECT ${sessionHasNoAutomationTwin(row + ".window_end_ns")} AS target
-    ) WHERE EXISTS (SELECT 1 FROM fleet_note_buckets INDEXED BY fleet_note_membership WHERE note=${row}.window_end_ns AND included=1-target);
-    ${moveBuckets(row + ".window_end_ns", 16)};
-    ${dropFinished(row + ".window_end_ns")};`;
+    SELECT ${note},target FROM (
+      SELECT ${sessionHasNoAutomationTwin(note)} AS target
+    ) WHERE EXISTS (SELECT 1 FROM fleet_note_buckets INDEXED BY fleet_note_membership WHERE note=${note} AND included=1-target);
+    ${moveBuckets(note, 16)};
+    ${dropFinished(note)};`;
 }
 
 /** Move at most one slice in one transaction. A restart resumes from the persisted membership index. */

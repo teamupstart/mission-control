@@ -27,6 +27,7 @@ export function personaReviewInput(submission: WorkflowSubmission, version: Work
   return WorkflowPersonaReviewInputSchema.parse({
     version: 1, operationId: randomUUID(), submissionId: submission.id,
     round: submission.round, segment: submission.segment,
+    citationManifest: { images: context.evidence.images.map(item => item.id), artifacts: context.evidence.artifacts.map(item => item.id) },
     policy: version.evidenceReadinessPolicy,
     status: readiness?.status ?? "unknown", evaluatorVersion: readiness?.evaluatorVersion ?? null,
     criteria: readiness?.criteria.map((item) => ({

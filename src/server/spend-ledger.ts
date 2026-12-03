@@ -74,6 +74,7 @@ export function recordSpendReport(report: LlmSpendReport): SpendRecordOutcome {
     role: report.role,
     agent: report.runner,
     runId: report.runId,
+    otelSessionId: report.otelSessionId,
     ts: report.ts,
     models,
   });

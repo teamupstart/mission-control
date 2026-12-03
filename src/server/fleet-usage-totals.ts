@@ -1,6 +1,6 @@
 import { bucketShifts, bucketStepBits } from "./fleet-bucket-hierarchy.ts";
 import { NANODOLLARS_PER_USD, fleetContributionColumns, fleetRowContribution, sessionAmountFields, signedFleetAmounts } from "./fleet-ledger-contribution.ts";
-import { installNoteBuckets, noteSpendDelta, refreshTwinTarget, scheduleFleetAttribution, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
+import { automationTwinKey, installNoteBuckets, noteSpendDelta, refreshTwinTarget, scheduleFleetAttribution, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 const fields = [...sessionAmountFields, "runs"];
@@ -68,8 +68,9 @@ function installGlobalBuckets(db: DatabaseSync): void {
   }
 }
 
-export function installFleetUsageTotals(db: DatabaseSync): void {
-  if (db.prepare("SELECT 1 FROM pragma_table_info('fleet_note_buckets') WHERE name='cost' AND type='INTEGER'").get()) return;
+export function installFleetUsageTotals(db: DatabaseSync, refreshTriggers = false): void {
+  const currentBuckets = db.prepare("SELECT 1 FROM pragma_table_info('fleet_note_buckets') WHERE name='cost' AND type='INTEGER'").get();
+  if (currentBuckets && !refreshTriggers) return;
   const operations = [
     ["insert", "AFTER INSERT", "NEW", 1], ["delete", "AFTER DELETE", "OLD", -1],
     ["update_old", "AFTER UPDATE", "OLD", -1], ["update_new", "AFTER UPDATE", "NEW", 1],
@@ -77,30 +78,33 @@ export function installFleetUsageTotals(db: DatabaseSync): void {
   db.exec("BEGIN IMMEDIATE");
   try {
     if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='fleet_usage_buckets'").get()) {
-      // Rebuild from individual ledger rows. Rounding old USD bucket sums
-      // would not match the sum of the new per-row fixed-precision charges.
       for (const [operation] of operations) {
         db.exec(`DROP TRIGGER IF EXISTS fleet_spend_${operation}; DROP TRIGGER IF EXISTS fleet_run_${operation};
           DROP TRIGGER IF EXISTS fleet_twin_${operation};`);
       }
-      db.exec(`DROP TRIGGER IF EXISTS fleet_adoption_insert; DROP TRIGGER IF EXISTS fleet_adoption_delete;
-        DROP TRIGGER IF EXISTS fleet_adoption_move; DROP TABLE IF EXISTS fleet_attribution_pending;
-        DROP TABLE IF EXISTS fleet_note_buckets; DROP VIEW fleet_usage_delta; DROP TABLE fleet_usage_buckets;`);
+      if (!currentBuckets) {
+        // Old USD buckets need a backfill from individual fixed-precision charges.
+        db.exec(`DROP TRIGGER IF EXISTS fleet_adoption_insert; DROP TRIGGER IF EXISTS fleet_adoption_delete;
+          DROP TRIGGER IF EXISTS fleet_adoption_move; DROP TABLE IF EXISTS fleet_attribution_pending;
+          DROP TABLE IF EXISTS fleet_note_buckets; DROP VIEW fleet_usage_delta; DROP TABLE fleet_usage_buckets;`);
+      }
     }
-    installGlobalBuckets(db);
-    installNoteBuckets(db);
+    if (!currentBuckets) {
+      installGlobalBuckets(db);
+      installNoteBuckets(db);
+    }
     for (const [operation, timing, row, sign] of operations) {
       const update = operation.startsWith("update");
       const spendTiming = timing + (update ? ` OF ts, spend_kind, note_key, window_end_ns, ${fleetContributionColumns.join(", ")}` : "");
       const runTiming = timing + (update ? " OF ts, spend_kind, note_key, window_end_ns" : "");
-      const whenChanged = update ? " AND (OLD.spend_kind<>NEW.spend_kind OR OLD.window_end_ns<>NEW.window_end_ns)" : "";
+      const twin = automationTwinKey(row);
+      const whenChanged = update ? " AND (OLD.spend_kind<>NEW.spend_kind OR OLD.window_end_ns<>NEW.window_end_ns OR OLD.otel_session_id IS NOT NEW.otel_session_id)" : "";
       db.exec(`CREATE TRIGGER fleet_spend_${operation} ${spendTiming} ON usage_ledger BEGIN ${changeSpend(row, sign)} END;
         CREATE TRIGGER fleet_run_${operation} ${runTiming} ON usage_ledger WHEN ${row}.spend_kind='automation'
         BEGIN ${changeRunMaximum(row, sign)} END;
         CREATE TRIGGER fleet_twin_${operation} ${timing} ON usage_ledger WHEN ${row}.spend_kind='automation'${whenChanged}
-          AND NOT EXISTS (SELECT 1 FROM usage_ledger INDEXED BY idx_ledger_automation_window WHERE spend_kind='automation'
-            AND window_end_ns=${row}.window_end_ns AND id<>${row}.id)
-        BEGIN ${refreshTwinTarget(row)} END;`);
+          AND ${sessionHasNoAutomationTwin(twin, row + ".id")}
+        BEGIN ${refreshTwinTarget(twin)} END;`);
     }
     db.exec("COMMIT");
   } catch (error) {

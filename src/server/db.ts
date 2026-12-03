@@ -28,7 +28,7 @@ import {
 } from "@shared/app-config-entries.ts";
 import { DB_PATH, envVar } from "./config.ts";
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
-import { sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
+import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
 import { RESUMPTION_INDEX } from "./workflows/resumption-query.ts";
 import { createTelemetryTables, migrateTelemetry } from "./telemetry/schema.ts";
@@ -375,8 +375,10 @@ let db: DatabaseSync | undefined;
 // 86: consume the first authenticated work-start receipt per operator delivery.
 // 87: retain the observed end of a work turn independently of its verified written final.
 // 88: keep untagged legacy reply evidence until its owning Codex turn confirms the final.
-// 89: persist supervisor lease cleanup claims and confirmed lease deletion.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 89;
+// 89: retain the OTel session identity for resumed Persona turns and refresh fleet attribution triggers.
+// 90: keep unrelated session spend visible when a Claude correction returns the wrong session.
+// 91: persist supervisor lease cleanup claims and confirmed lease deletion.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 91;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -550,7 +552,9 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   migrateTelemetry(d);
   migrate(d);
   installSessionUsageTotals(d);
-  installFleetUsageTotals(d);
+  installFleetUsageTotals(d, version < 90);
+  if (version < 89) d.exec("DROP INDEX IF EXISTS idx_ledger_automation_window");
+  if (version < 90) restoreMismatchedSessionSpend(d);
   installPrAdoptionTotals(d);
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
@@ -2285,6 +2289,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
       note_key      TEXT NOT NULL,           -- agentSessionId (OTel session.id)
       session_id    TEXT,                    -- provenance only; never joined on
+      otel_session_id TEXT,                  -- automation's OTel identity when it differs from its turn key
       agent         TEXT NOT NULL DEFAULT 'claude',
       -- Both NOT NULL with an empty-string "unknown", and that is load-bearing rather
       -- than tidiness: SQLite treats NULLs as DISTINCT inside a UNIQUE index, so a
@@ -2310,9 +2315,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- The DEFAULT is what makes the migration correct on an existing database: every row
       -- written before this column existed came from a session's OTel or rollout stream.
       --
-      -- An automation row keys window_end_ns to the RUN's own id (claude's session_id,
-      -- codex's thread_id) rather than an export window, which is what makes a retried
-      -- report idempotent and what lets SESSION_SPEND_ONLY find a claude run's OTel twin.
+      -- Automation stores its per-turn spend key in window_end_ns for idempotent delivery.
+      -- A resumed Claude turn keeps its original OTel identity in otel_session_id.
       spend_kind    TEXT NOT NULL DEFAULT 'session',
       -- Which ingest wrote the row: 'otel' | 'driver' | 'rollout' | 'report' | 'conductor'.
       -- See the addColumn in migrate() for why this cannot be derived from the columns
@@ -4975,10 +4979,10 @@ function migrate(d: DatabaseSync): void {
   // existed; those stay counted as session spend, because relabelling them would mean
   // guessing which uuid was a headless run from the shape of its rows.
   addColumn(d, "usage_ledger", "spend_kind", "TEXT NOT NULL DEFAULT 'session'");
-  // Install this after spend_kind exists on upgraded databases. Session attribution
-  // looks up automation twins by window_end_ns to exclude their duplicate session spend.
-  d.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_automation_window
-    ON usage_ledger(window_end_ns) WHERE spend_kind = 'automation'`);
+  addColumn(d, "usage_ledger", "otel_session_id", "TEXT");
+  // Look up the OTel session even when the correction has a distinct per-turn spend key.
+  d.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_automation_twin
+    ON usage_ledger(COALESCE(otel_session_id, window_end_ns)) WHERE spend_kind = 'automation'`);
   d.exec("CREATE INDEX IF NOT EXISTS idx_ledger_kind ON usage_ledger(spend_kind, ts)");
   // WHICH INGEST PRODUCED THE ROW. Not provenance for its own sake: it is the only way to
   // answer "has Claude Code's OTel export ever delivered anything", and that question has to
@@ -15466,16 +15470,17 @@ export function recordAutomationUsage(input: {
   role: string;
   agent: string;
   runId: string;
+  otelSessionId?: string;
   ts: number;
   models: AutomationUsageRow[];
 }): void {
   const d = openDb();
   const insert = d.prepare(
     `INSERT INTO usage_ledger
-       (note_key, session_id, agent, model_id, query_source, window_end_ns, ts,
+       (note_key, session_id, agent, model_id, query_source, window_end_ns, otel_session_id, ts,
         cost_usd, cost_basis, cost_known, pricing_version, input, output,
         reasoning_output, cache_read, cache_write, spend_kind, writer)
-     VALUES (?, NULL, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'automation', 'report')
+     VALUES (?, NULL, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'automation', 'report')
      ON CONFLICT(note_key, model_id, query_source, window_end_ns) DO NOTHING`,
   );
   try {
@@ -15486,6 +15491,7 @@ export function recordAutomationUsage(input: {
         input.agent,
         m.modelId,
         input.runId,
+        input.otelSessionId ?? null,
         input.ts,
         m.costUsd ?? 0,
         m.costUsd === null ? "unpriced" : m.basis,
@@ -15869,10 +15875,9 @@ export function hasClaudeSessionUsageSince(tsMs: number): boolean {
  * this existed; now that the same run is recorded properly under its role, counting them
  * too would bill it twice.
  *
- * Matching on `window_end_ns` is what makes this exact rather than a heuristic: an
- * automation row stores the run's own id there, and that id IS the note key its OTel twin
- * arrived under. No prefix guessing, no timing assumption - the twin can arrive before or
- * after the report, since this is resolved at read time.
+ * A resumed turn records its provider's OTel session ID alongside its distinct spend key.
+ * Historical and first-turn reports already use the session ID as their spend key.
+ * The lookup works regardless of which report arrives first.
  *
  * `sessionCostFor` applies the first clause only. A card cannot hold a role as its note key,
  * so the filter is belt-and-braces rather than load-bearing - but it makes "automation

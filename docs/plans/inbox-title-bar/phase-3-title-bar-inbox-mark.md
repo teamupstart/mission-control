@@ -1,0 +1,198 @@
+# Phase 3: Title-bar Inbox mark
+
+Source: `docs/plans/inbox-title-bar/plan.md` (sections 2, 3, 4, 5 and 8), plus `phased-plan.md`.
+
+## 1. Outcome
+
+With `inbox-title-bar` on, the title bar ends in the **Orbit ring** Inbox mark:
+
+- Its ring is amber for blocking asks and blue for questions whose agent is still working.
+- It carries an amber total badge and a neutral unread-reports badge.
+- Clicking it, or pressing `i`, opens the existing attention inbox.
+
+`to answer`, `snoozed` and `to read` leave the pulse. `need you` and `working` are counted
+by the Board's own column rule over the whole fleet. The Needs you column header shows one dot
+per ask. The board card flag, the Residents drawer ask row and the conversation's Answer button
+open Inbox on that item instead of ReviewModal.
+
+## 2. Entry criteria
+
+Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
+`inboxFigures` snoozed count.
+
+## 3. Scope
+
+**In scope:**
+
+- The mark component and its placement.
+- Removing the three segments under the flag.
+- Bubbles from `boardColumnCounts`.
+- The Needs you ask dots.
+- The `inbox` keybinding.
+- The `focusItem` deep link.
+- Rerouting the entry points.
+- Focus behaviour.
+- The reworded invariant and the `need you` tooltip.
+- Docs and e2e.
+
+**Non-goals:**
+
+- Deleting ReviewModal or the old segments (deferred to default-on).
+- Daemon figures and the tray (Phase 4).
+- Changes to the ensemble dossier's inline card, which is kept.
+
+## 4. Repository findings
+
+- `FleetPulse` and `PulseStat` are in `src/web/components/Topbar.tsx:385-571`. The action
+  cluster's last group is `tb-tools` (`:304`), which ends with `AlertBar`. Props are wired at
+  `src/web/App.tsx:5250-5263`. `summarize()` is at `App.tsx:6170`.
+- The inbox opens with `setInbox({ focusSessionId })` (`App.tsx:3391`, `:4613`, `:5257`).
+  `AttentionInbox` accepts `focusSessionId` (`AttentionInbox.tsx:150-197`).
+- ReviewModal is opened through `setReviewSessionId`:
+  - the conversation's `onOpenReviews` (`App.tsx:4012`);
+  - the Residents drawer's `openResidentReview` (`App.tsx:2521`);
+  - the review chord (`App.tsx:4864`);
+  - the card flag, which reaches it through the fleet's card callbacks.
+- The keybinding registry is `ACTIONS` in `src/shared/keyboard-settings.ts`. `review` (`e`) is
+  at `:188-193`, and the handler is at `App.tsx:4607-4614`. `reviewChordTarget` is in
+  `src/web/lib/review-shortcut.ts`.
+- The Board column header is in `src/web/components/layouts/BoardView.tsx`, with the
+  `.board-col-key` slot beside **Needs you**. The collapsed strip is in
+  `session-bits.tsx:2825-2845`.
+- `Overlay` returns focus to its opener (`src/web/components/Overlay.tsx:332-356`).
+- These guards are affected:
+  - `test/tooltip-coverage.test.ts`;
+  - `test/keybindings.test.ts`;
+  - `test/attention-pill-invariant.test.ts`;
+  - `e2e/specs/topbar-one-row.spec.ts`;
+  - `e2e/specs/attention-pills-agree.spec.ts` (with the flag off it must stay green);
+  - see `.agents/memory/topbar-page-segment-guards.md`. The mark is not a page segment, so
+    `library.spec.ts` keeps its count.
+
+## 5. Implementation steps
+
+1. **`InboxMark`** (`src/web/components/InboxMark.tsx`) is a `<button>` inside `<Tooltip>`,
+   drawn to source-plan section 2:
+   - a 30 px inline SVG ring on the `--border` track, with an amber arc of
+     `blocking / asks` from 12 o'clock and a blue arc for the rest;
+   - an inbox-tray glyph;
+   - an 18 px amber badge at the top-right (`99+` cap), and a smaller neutral badge at the
+     bottom-right for unread reports;
+   - at zero, no badges and an all-track ring;
+   - while dismissals are unavailable, a dashed amber track.
+
+   The ring and badges are `aria-hidden`. The accessible name is, for example, "Inbox, 6 to
+   answer, 4 blocking, 2 still working, 2 unread reports". The tooltip names the key, using
+   the current chord through `formatChord`.
+2. **Placement.** Under the flag, render `InboxMark` as the last child of `.topbar-actions`,
+   after the `tb-tools` group, and never compact it. Drop the `to answer`, `snoozed` and
+   `to read` `PulseStat`s and the `inbox unavailable` segment, whose state moves into the mark.
+   With the flag off, nothing changes.
+3. **Figures.**
+   - In `App.tsx`, compute `inboxFigures(attention, …)` once.
+   - Compute `boardColumnCounts` over the placed fleet without the search filter, with drawer
+     residents included, using the same order inputs as `stalledDrawn`.
+   - Under the flag, `need you` is the Needs you column's own count and `working` is the
+     Working column's count, frozen sessions included.
+   - The `need you` tooltip says what is counted. It adds "(the Board is filtered)" when a
+     search is active. When a Needs you session has no row in an enabled category, it names
+     the gap, for example "1 is waiting on a pipeline, which your Inbox categories leave out".
+4. **Needs you ask dots.**
+   - In `BoardView.tsx`'s Needs you header, beside the pill, draw one 6 px dot per ask held by
+     the column's sessions, from the per-session split `inboxFigures` returns: amber for
+     blocking, blue for still working.
+   - Draw at most 8 dots, then `+n`.
+   - The dots are `aria-hidden`, and the header's accessible text adds "N asks".
+   - The collapsed strip is unchanged.
+5. **Keybinding.**
+   - Add `inbox` to `ACTIONS`, with default `i`, the label "Open Inbox", and the flag as its
+     gate. Add the chord to `test/keybindings.test.ts`'s producible events list.
+   - In the window handler, `inbox` toggles. When the inbox overlay is topmost it closes;
+     otherwise it opens with the target `reviewChordTarget` would choose in a conversation,
+     else the top.
+   - It sits behind the same overlay and typing stand-downs as `review`. `e` is unchanged.
+6. **The `focusItem` deep link.**
+   - Extend the inbox state to `{ focusSessionId, focusItemId? }`. `InboxSplitView` selects the
+     row whose item matches `focusItemId`, else that session's first row, else the top, and
+     scrolls it into view.
+   - On open, focus goes to the selected list row.
+7. **Entry points.** Under the flag:
+   - `onOpenReviews` opens the Inbox instead of `setReviewSessionId`;
+   - `openResidentReview` does the same;
+   - the card flag's callback does the same;
+   - a single review card's Answer passes that review id as `focusItemId`.
+
+   With the flag off, they keep opening ReviewModal. The ensemble dossier is untouched.
+8. **Focus on close.** Rely on `Overlay`'s focus return to the mark or to the element focused
+   when `i` was pressed. A click that navigates away from inside Inbox (a checkout link,
+   **Opens elsewhere ↗**) moves focus to the destination.
+9. **Invariant.** Update `attention-pill-invariant.test.ts`:
+   - with every category on, `asks >= need you` (column count), with a pipeline-commission
+     case added;
+   - in general, `asks >=` the number of Needs you sessions holding a row in an enabled
+     category.
+10. **Docs.**
+    - `docs/attention-and-alerts.md`: the Inbox mark, figures and routing.
+    - `docs/ui.md`: the `i` key and the title bar under the flag.
+
+## 6. Compatibility
+
+- This phase has no persisted changes.
+- The keybinding id `inbox` is new and append-only.
+- With the flag off, the render is identical to today's, so existing specs pass without edits.
+
+## 7. Tests and verification
+
+- **Unit tests:**
+  - Static markup for `InboxMark`: zero, non-zero, `99+` and unavailable states, and the
+    accessible name.
+  - The ring arc proportions.
+  - The dots limited to 8 plus `+n`.
+  - The keybinding round-trip.
+  - Tooltip coverage.
+  - The reworded invariant.
+  - `need you` equals `boardColumnCounts` with frozen and drawer-resident fixtures.
+- **E2E, new `e2e/specs/inbox-title-bar.spec.ts`.** Enable the flag through Settings → Feature
+  flags, then check:
+  - The mark shows the expected amber and neutral figures, and its accessible name gives the
+    split.
+  - The Needs you dots match.
+  - A click opens Inbox. `i` opens it and closes it, with focus back on the opener.
+  - `i` in a conversation selects that session's row.
+  - The card flag, the drawer ask row and the conversation Answer each open Inbox on the item.
+  - `need you` equals the header pill with a Board search active.
+  - With the flag off, `to answer` is present and no mark is drawn.
+
+  Re-run `topbar-one-row.spec.ts`, `attention-pills-agree.spec.ts`, `inbox-split.spec.ts` and
+  `review-shortcut.spec.ts`. Use no `data-testid`, and select by role and name.
+- **Gates:** `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm test`,
+  `npm run build`, `npm run smoke` and `npm run test:e2e`.
+
+## 8. Exit criteria
+
+- Every gate passes.
+- With the flag on, the title bar matches source-plan section 2, and every entry point routes
+  into Inbox.
+- With the flag off, nothing changes.
+
+## 9. Downstream handoff
+
+Later work (the default-on promotion) relies on:
+
+- `InboxMark`;
+- the `inbox` action id;
+- the `focusItemId` inbox state;
+- the flag-gated entry-point switch, which is the one place ReviewModal retirement removes.
+
+Phase 4 does not consume anything from this phase.
+
+## 10. Cross-phase audit
+
+- **Checked against Phase 1.** It uses `boardColumnCounts` with the shared `orderInputs`
+  object, and the per-session split from `inboxFigures`.
+- **Checked against Phase 2.** It reads categories and snoozes only through the fold. It adds
+  no setting and no route.
+- **Checked against Phase 4.** There are no shared files beyond read-only `@shared/inbox`, so
+  either merge order is safe. The e2e step comparing the mark with the daemon's
+  `/api/report/counts` `inbox.asks` belongs to Phase 4, which is the phase that introduces
+  that field.

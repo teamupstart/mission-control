@@ -1,0 +1,515 @@
+# Inbox: one title-bar entry for everything waiting on you
+
+Status: revision 2. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review. This task delivers the plan and its phases only. No product code
+changes here. `phased-plan.md` splits the implementation into four phases.
+
+## Goal
+
+The operator should have one place to go for everything waiting on them, and should be able
+to reach it at once:
+
+- A distinctive **Inbox** mark in the title bar, with a badge counting the asks you owe.
+- Clicking the mark, or pressing **`i`**, opens the experience the topbar's `to answer`
+  figure opens today: the attention inbox's split view.
+- Every `request_input` and `request_plan_decisions` from a session or a resident lands there
+  and is answered there.
+- Action counts (asks) and session counts (`need you`, `working`) stay separate figures.
+  Session counts agree exactly with the Board's columns.
+
+## Recorded decisions
+
+The operator gave every answer below in this planning session. Nothing here is a default
+chosen by the plan.
+
+### Round 1: entry, badge, bubbles, enablement, keys
+
+| Question | Operator's answer |
+| --- | --- |
+| Does Inbox replace Needs you? | The Inbox mark replaces the `to answer`, `snoozed` and `to read` segments. `need you` stays, as a pure session count. |
+| What does one badge unit count? | One per pending ask: each question, each plan-decisions form, each other inbox row. Dismissed and snoozed asks are not counted. |
+| Which items count in the badge, beyond `request_input` and `request_plan_decisions`? | `request_review` diff and plan reviews, session control requests, parked menus (TUI and permission prompts), ensemble decisions and stuck finalizations, Stuck sessions, and the Waiting-on-you backstop. **Not** pipeline lifecycle or halts, reports, or snoozed questions. *(Pipeline exclusion superseded by D1.)* |
+| Operator's notes on that answer | Stuck rows must offer **Remind me later** for a period, during which they do not return, and a **Dismiss** after which they do not return. **All reports** show in the inbox. A report dismissed while unread never comes back. |
+| Should the status bubbles reflect exact Board-column counts? | Yes. They are derived from the Board's own column assignment over the whole fleet, ignoring Board filters and including residents placed in the drawer. |
+| How is the feature enabled? | A preview feature flag, off by default. When it is on, the Inbox mark, its badge and `i` replace the old segments. |
+| Default key | Bare `i` opens or toggles Inbox. `e` keeps its contextual behaviour. Both are rebindable. |
+| `i` inside a conversation | Opens Inbox focused on that session's first pending item, falling back to the top, as `e` does today. |
+| Per-session entry points (board card flag, Residents drawer ask row, the conversation's Answer button) | All open Inbox focused on that item. ReviewModal is retired once the flag reaches default-on. |
+| Asks from exited or settling sessions | Stay excluded. The daemon orphans and closes them. |
+| Zero state | The mark is always visible, with no badge. |
+
+### Round 2: snooze, dismiss, reports, indicators
+
+| Question | Operator's answer |
+| --- | --- |
+| Stuck **Remind me later** durations | The shared snooze picker questions already use: 15 minutes, 1 hour, 2 hours, 4 hours, 1 day. |
+| A snoozed Stuck row whose session stalls on a different rule | Comes back early. |
+| What a Stuck **Dismiss** silences permanently | This session with this stuck rule. A different rule on the same session can still surface. |
+| What a report's new **Dismiss** does | Hides the report and leaves it unread. A later `replaces` update of the same report stays hidden too. A new, separate report still appears. |
+| "ALL reports show in the inbox" | Under the flag, reports are always listed. The **Agent reports are listed in the inbox** setting is ignored, and per-agent report mutes silence only notifications. *(Listing superseded by D1: the Reports category, default on. Mutes still silence only notifications.)* |
+| What the mark shows besides the action badge | A second, neutral count of unread reports beside the amber action badge. |
+| Which session bubbles the title bar shows | The same two as today, `need you` and `working`, now exact to the columns. |
+| Pipeline lifecycle and halts | Still listed, under **Opens elsewhere** and on the **All** tab, but excluded from the badge and from the **To answer** tab count. *(Superseded by D1: pipeline rows count.)* |
+| Ensemble dossier inline card | Kept. The same ask is also in Inbox, and answering in either place settles both. |
+| Desktop tray and dock | Show the Inbox badge figure while the flag is on. |
+
+### Design selection
+
+| Question | Operator's answer |
+| --- | --- |
+| Which title-bar design | **E: Orbit ring.** A round Inbox mark at the far right of the title bar, with a two-tone ring (stopped versus still-working asks), the amber total and a neutral unread-reports count. The Needs you column header shows one dot per ask. |
+
+The five candidate mockups were reviewed from `docs/mockups/inbox-title-bar/` in the planning
+checkout. That directory is uncommitted, so section 2 specifies the chosen design completely
+in prose, and implementation does not depend on the mockup file.
+
+### Plan review (revision 1)
+
+| Question | Operator's answer |
+| --- | --- |
+| D1: a session in Needs you only because of a pipeline problem | Verbatim: "add pipeline rows to the inbox then, can let what goes into the inbox be configurable behind settings, with everything defaulted on." |
+| D2: how the tray and dock get the badge figure | Move the inbox fold into shared code and compute the figure in the daemon. |
+| After this plan | Create a phased implementation plan. |
+
+**How this plan reads D1.** Pipeline lifecycle and pipeline halt rows count in the amber badge
+like every other owed row. Every inbox category except agents' questions becomes an operator
+setting, **Inbox categories**, and every category defaults on. Turning a category off removes
+its rows from the Inbox list **and** from its figure (the badge, or the neutral count for
+reports), without resolving anything. Agents' questions (`request_input`,
+`request_plan_decisions`, `request_review`) are not configurable, because routing them into
+Inbox is this feature's requirement. Section 3 has the details.
+
+**What D1 supersedes.** Three earlier answers are overridden:
+
+- Round 1 and round 2 excluded pipeline rows from the badge. They now count by default.
+- Round 2 said reports are always listed and the old **Agent reports are listed in the inbox**
+  setting is ignored. Reports are now listed by default, and the **Reports** category replaces
+  that setting.
+- The badge's other contents from round 1 stand. They are now the default-on state of their
+  categories.
+
+## What exists today
+
+| Area | Today | Evidence |
+| --- | --- | --- |
+| Inbox model | No server table. The browser folds every source into `AttentionItem`s with `foldAttention`, which returns `{items, total, toRead}`. `total` is N per session holding N questions, plus 1 per other row. Section order is `INBOX_SECTION_ORDER`. | `src/web/lib/attention.ts:71-215`, `:493`; `src/web/App.tsx:3328` |
+| Question sources | `reviews` rows of kind `input`, `plan-decisions`, `plan` and `diff`, filed by `request_input`, `request_plan_decisions`, `request_review`, `report_product_issue` confirmations, resident instruction proposals and workflow command cards. Residents and sessions share this store, keyed by session id. | `src/mcp/server.ts:533`, `:619`, `:1120`, `:1395`; `src/server/residents/instruction-changes.ts:203`; `src/server/workflows/mcp.ts:160`; `src/server/db.ts:599` |
+| What is folded | Only reviews whose session is live (`answerableReviews`). Settling sessions are dropped. | `src/web/App.tsx:3279-3282`; `src/web/lib/attention.ts:531` |
+| Other inbox rows | Session control requests (in memory), parked menus, ensemble decisions, parked finalizations, pipeline lifecycle and halts, Stuck (daemon stalls), the Waiting-on-you backstop, and reports. | `src/server/session-control-requests.ts:36`; `src/web/lib/attention.ts:683-704`; `src/server/report-routes.ts:77` |
+| Answering outside the inbox | The per-session `ReviewModal`, opened from a card flag, the Residents drawer ask row and the conversation's Answer button. The ensemble dossier also renders an answerable `ReviewCard` inline. | `src/web/App.tsx:5945`, `:2519`; `src/web/components/ConsoleDetail.tsx:1009`; `src/web/ensembles/EnsembleMembers.tsx:377` |
+| Title bar | `FleetPulse` holds `sessions`, `need you` (sessions, not clickable, can be hidden), `working`, `to answer` (actions, opens the inbox), `snoozed` and `to read` (both open the inbox), `did not start` and lost tasks. | `src/web/components/Topbar.tsx:436-571`; `src/shared/topbar-items-settings.ts:94` |
+| Bubble arithmetic | `summarize()` uses `stateDisplay(s).tone` over every session and leaves frozen sessions out of `working`. | `src/web/App.tsx:6170-6180` |
+| Board columns | `orderSessions` tones sessions with `pipelineSessionDisplay`, then `fleetColumns` and `fleetColumnOf` place them, with the Blocked placement rule `sitsOnBlocker`. The Board is fed filtered `fleet.sessions` with drawer residents removed. | `src/web/lib/fleet-order.ts:298`, `:350-399`; `src/web/App.tsx:3087-3112` |
+| Bubble and column divergences | (a) Pipeline-commission attention is in the column, not the bubble. (b) Filters and drawer residents change the columns, not the bubble. (c) Frozen sessions sit in Working but are not counted. (d) Blocked sessions in the Needs you lane are not counted. | as above |
+| Keys | `ACTIONS` registry, one window keydown handler, and the typing guard `isTypingTarget`. `e` is `review`, "Open attention inbox". **`i` and `shift+i` are unbound.** Electron's DevTools uses Alt+Cmd+I, which does not collide. `j`/`k` step the inbox list. | `src/shared/keyboard-settings.ts:67`, `:188-193`; `src/web/App.tsx:4206-4954`, `:4607-4614`; `src/web/lib/keybindings.ts:78`; `src/main/menu-template.ts:158`; `src/web/components/InboxSplitView.tsx:278-283` |
+| Focus | `Overlay` records the opener and refocuses it on unmount. Only the topmost overlay handles Escape. | `src/web/components/Overlay.tsx:332-356` |
+| Dismissals | `attention_dismissals(item_id UNIQUE, occurrence, dismissed_at)`. A Stuck row's key is `stuck:<sessionId>`, with an occurrence of rule kind plus fingerprint. | `src/server/db.ts:5803`; `src/web/lib/attention.ts:348-415` |
+| Snooze | Questions use `REVIEW_SNOOZE_DELAYS` (15m, 1h, 2h, 4h, 1d), stored on the review by `/api/reviews/:id/snooze`. | `src/shared/review-snooze.ts:18`; `src/server/routes.ts:6487` |
+| Reports | `reportsInInbox` (an alert setting) and per-agent mutes remove reports from the list and from `to read`. Reports have **Mark read**, no Dismiss. | `src/shared/protocol.ts:4672-4887`; `src/web/App.tsx:3334-3365`; `docs/attention-and-alerts.md` |
+| Fold dependencies | `foldAttention` lives in `src/web/` and imports `stateDisplay` (`src/web/lib/format.ts`), `stoppedOnQuestions` and `asQuestionAgent` (`src/web/lib/async-questions.ts`, which also imports React), and `ObservedStall` (`src/web/lib/stalls.ts`, a React hook module). `inboxStalls` (`src/web/lib/stalled.ts`) depends on which sessions the Board draws in Idle's Stalled section. `fleet-order.ts` imports `pipelineSessionDisplay` from `attention.ts`. | `src/web/lib/attention.ts:1-30`; `src/web/App.tsx:3124`, `:3328-3365`; `src/web/lib/fleet-order.ts:1-17` |
+| Tray | Electron's tray title shows the daemon's `needsYou` session count from `/api/report/counts` and `REPORT_COUNTS_EVENT`. | `src/main/tray.ts:100-102`; `src/main/tray-counts.ts` |
+
+## Design
+
+### 1. Feature flag
+
+Add the preview flag `inbox-title-bar` ("Inbox in the title bar") to `FEATURE_FLAGS` in
+`src/shared/feature-flag-registry.ts`. Its stage is `preview` with `optIn: true`, so it stays
+off until the operator turns it on, even with Enable all. Web gates use `useFeatureFlag`;
+daemon gates use `featureEnabled`.
+
+**Flag off:** nothing changes, and every existing spec keeps passing unmodified.
+
+**Flag on:**
+
+- The Inbox mark replaces the `to answer`, `snoozed` and `to read` segments.
+- `i` is bound.
+- The per-session entry points route to Inbox.
+- The report and Stuck rules below apply.
+- The tray shows the badge figure.
+- The **Inbox categories** setting (section 3a) is shown and applies.
+
+The shared-module move in section 9 is a refactor with no visible change, so it lands
+regardless of the flag. With the flag off, the browser calls the moved function exactly as it
+calls today's.
+
+Retirement follows `docs/feature-flags.md`: preview, then default-on (when ReviewModal is
+deleted and the old segments are removed), then retired.
+
+### 2. The title-bar Inbox mark (design E: Orbit ring)
+
+**Placement.** The mark is the last control in the title bar, after the tools group (gear and
+alerts), so it anchors the bar's right edge. It sits outside `FleetPulse`, which now holds only
+`sessions`, `need you`, `working`, `did not start` and lost tasks.
+
+**The mark.** It is a 30 px round button:
+
+- **Glyph.** An inbox-tray glyph in the foreground colour at the centre.
+- **Ring.** The glyph sits inside a 3 px ring on the `--border` track. The ring is split into
+  two arcs, starting at 12 o'clock and running clockwise:
+  - **Amber (`--attention`):** asks that are *blocking*. That is every counted row except a
+    question filed with Ask without stopping whose agent is still working.
+  - **Blue (`--working`):** questions whose agent is still working past them. A question row
+    counts here exactly when `questionWait(review, session) === "working"` (today in
+    `src/web/lib/async-questions.ts`, moving to the shared inbox module in section 9). That is the same rule that labels the inbox card
+    "Still working" rather than "Stopped". Every other counted row is blocking, plan forms
+    included.
+  - The arc lengths are proportional to the two counts, and together the arcs fill the ring.
+- **Amber badge.** An 18 px pill overlapping the ring's top-right edge. It holds the action
+  total from section 3, and `99+` above 99.
+- **Neutral badge.** A smaller grey pill overlapping the bottom-right edge. It holds the
+  unread reports count.
+- **Zero state.** The ring is all track and there are no badges. The mark stays drawn.
+- **Narrow ladder.** The mark is never compacted or hidden. The ring and both badges stay at
+  every width, because the words they would shed live in the tooltip.
+
+**Tooltip and accessible name.**
+
+- The tooltip names the key and decodes the ring, for example: "Inbox (i) - 6 to answer: 4
+  where the agent has stopped, 2 where it is still working · 2 unread reports · 1 snoozed".
+- The ring is `aria-hidden`. Its meaning is carried by the button's accessible name, for
+  example "Inbox, 6 to answer, 4 blocking, 2 still working, 2 unread reports".
+- The ring's colours are never the only signal.
+
+**Needs you column header.** Beside the session pill, the header draws one 6 px dot per ask
+held by the column's sessions: amber for blocking, blue for still working. It is always the
+same split as the ring, restricted to that column.
+
+- Above 8 asks, the first 8 dots are drawn, then `+n`.
+- The dots are `aria-hidden`. The header's accessible text adds "6 asks".
+- Sessions stay a number and asks stay marks, so the two units never share a figure.
+
+**In every case:**
+
+- The mark is a real `<button>` wrapped in `<Tooltip>`, as `test/tooltip-coverage.test.ts`
+  requires.
+- **Inbox unavailable.** While dismissals cannot be read, the ring draws a dashed amber
+  track with no badge, and the tooltip says the inbox is held. Today this is the `inbox
+  unavailable` segment.
+- **Topbar items.** The mark is not hideable, the same as `to answer` today. It is not a page
+  segment, so `PAGE_SEGMENTS` and the `library.spec.ts` segment count do not change.
+  `topbar-one-row.spec.ts` must still pass at the pinned width with the mark in place. The
+  mark adds about 34 px, and the removed segments free more than that.
+
+### 3. What the figures count
+
+A new pure function, `inboxFigures(fold, options)` in the shared inbox module (section 9), is the single source
+for the badge, the ring split, the Needs you header dots, the neutral count, the Inbox tab
+counts and the tray. It returns `{ asks, blocking, stillWorking, unreadReports, snoozed }`, where
+`blocking + stillWorking === asks`.
+
+This table is the default state, with every category on.
+
+| Inbox row | Listed | Amber badge | Neutral count |
+| --- | --- | --- | --- |
+| Question (`input`), including `request_input` from any session or resident | yes | 1 each | |
+| Plan-decisions form | yes | 1 per form, not per decision | |
+| `request_review` diff or plan review | yes | 1 each | |
+| Session control request | yes | 1 | |
+| Parked on a menu | yes | 1 | |
+| Ensemble decision, stuck finalization | yes | 1 | |
+| Stuck | yes, unless snoozed or dismissed | 1 | |
+| Waiting on you (backstop) | yes | 1 | |
+| Pipeline lifecycle, pipeline halt | yes (Opens elsewhere) | 1 each | |
+| Report, unread and not dismissed | yes | 0 | 1 each |
+| Snoozed question or snoozed Stuck row | Snoozed tab only | 0 | 0 |
+
+A session holding two questions and a plan form is one card in Needs you, adds 1 to
+`need you`, and adds 3 to the badge.
+
+With every category on, the badge equals today's `total`, pipeline rows included, and the
+**To answer** tab count uses the same figure. A category that is off contributes nothing to
+any figure or tab.
+
+### 3a. Inbox categories setting
+
+The operator chooses which kinds of row go into Inbox. The rules:
+
+- **Stored** as `UiConfig.inbox.categories`, a record from category to boolean. Every key
+  defaults to `true`, and the schema fills a missing key with `true`. It is declared in
+  `src/shared/protocol.ts` beside `UI_CONFIG_DEFAULTS`.
+- **The categories:**
+  - `sessionControl`: session control requests.
+  - `parkedMenus`: TUI and permission menus.
+  - `ensembleGates`: ensemble decisions and stuck finalizations.
+  - `pipelines`: pipeline lifecycle and pipeline halts.
+  - `stuck`: Stuck rows.
+  - `waitingOnYou`: the backstop.
+  - `reports`: agent reports.
+- **Not a category.** Agents' questions (`request_input`, `request_plan_decisions` and
+  `request_review` rows) are always in Inbox.
+- **What off means.** The category's rows leave the list, every tab and every figure. Nothing
+  is resolved, dismissed or marked read. Alerts are unaffected: they stay with Alerts and Away
+  mode.
+- **Where it appears.** A new Settings category, **Inbox** (`id: "inbox"` in
+  `src/shared/settings-registry.ts`, group `sessions`, listed beside **Reports**). It shows one
+  checkbox per category, headed **Inbox categories**. Each control has an entry in
+  `src/shared/settings-controls.ts` with a `data-anchor`. The category is listed only while the
+  flag is on.
+- **Onboarding.** It follows the setting contract in `CONTRIBUTING.md#onboard-a-setting`:
+  - a stable public key, `inbox.categories.<category>`;
+  - read and write through the UI config owner;
+  - the ordinary operator access policy;
+  - an entry in `docs/session-settings-inventory.md`, which makes it reachable by
+    `mission_settings` find, get and set.
+- **Reports.** The **Reports** category replaces `alerts.reportsInInbox` while the flag is on.
+  That old setting is the "Agent reports are listed in the inbox" switch in the title bar's
+  alerts menu (`src/web/components/AlertBar.tsx:95`).
+  - The first time the flag is turned on, the category is seeded from the old setting, so an
+    operator who had turned reports off keeps them off.
+  - After that, the alerts menu hides the old switch and links to **Settings → Inbox**.
+  - At retirement, the old field is removed with its migration.
+- **The daemon reads the same setting** when it computes the figures (section 9), so the tray
+  agrees with the window.
+
+### 4. Session bubbles that match the Board
+
+Today the bubbles and the Board use different functions. Under the flag, one function
+computes both:
+
+- Add `boardColumnCounts(sessions, orderInputs)` to the shared inbox module (section 9). It
+  runs `orderSessions`, which tones each session with `pipelineSessionDisplay` and places it
+  with `fleetColumnOf`, the same functions the Board uses.
+- It runs over **every** session: unfiltered, with drawer residents included.
+- `need you` is the Needs you column's own sessions, the number its header's session pill
+  already shows. `working` is the Working column, frozen sessions included.
+- Blocked sessions drawn as the Needs you column's lane are **not** counted in `need you`.
+  The header already shows them as a separate pill (`board-col-strip-blocked`), and the
+  bubble matches the header's primary number.
+- `summarize()` stays only for the flag-off path.
+- The tooltip says what is counted, for example "3 sessions in Needs you across the whole
+  fleet". When a Board filter is active it adds "(the Board is filtered)".
+
+This settles the four divergences:
+
+- (a) Pipeline-commission attention now counts.
+- (b) Filters and drawer residents are explicitly ignored.
+- (c) Frozen sessions count as working.
+- (d) A lane is not its column.
+
+**Invariant.** Today `attention-pill-invariant.test.ts` asserts `total >= need you`.
+
+- **With every category on**, that still holds. Pipeline-commission sessions now hold a
+  counted row, and the backstop catches every other Needs you session. The test keeps the
+  assertion for the default configuration and adds the pipeline-commission case.
+- **With a category off**, a Needs you session whose only row is in that category adds 1 to
+  `need you` and 0 to the badge. The test asserts the general form: **badge >= the number of
+  Needs you sessions holding a row in an enabled category**. The `need you` tooltip names the
+  gap, for example "1 is waiting on a pipeline, which your Inbox categories leave out".
+
+### 5. Every ask routes into Inbox
+
+The store already unifies residents and sessions. What changes is where answering happens:
+
+- **Entry points.** The board card's ask flag, the Residents drawer's ask row
+  (`openResidentReview`) and the conversation's `AskedQuestionCard` Answer button
+  (`onOpenReviews`) call `openInbox({focusItem})` instead of opening `ReviewModal`. The
+  `focusItem` selects that review's row: the first pending one for a session, or the exact
+  review when a single card was clicked.
+- **Kept as is.** The ensemble dossier keeps its inline `ReviewCard`. Answering it resolves
+  the same `reviews` row, so the Inbox row leaves through the existing event.
+- **Retirement.** `ReviewModal` is deleted when the flag reaches default-on. Until then it
+  remains the flag-off path.
+- **Still excluded.** Asks from exited or settling sessions stay out of Inbox, unchanged.
+- **Workflow command cards and resident instruction proposals** are `reviews` rows already.
+  They are counted and answered like any question.
+
+### 6. Stuck: Remind me later and a permanent Dismiss
+
+The daemon records both rules, so they hold across windows and restarts:
+
+- **Remind me later.** It uses the shared `REVIEW_SNOOZE_DELAYS` picker. The daemon stores
+  `{itemId: "stuck:<sessionId>", rule, until}`. While `now < until`, the row is left out of
+  the list and the badge and is shown on the Snoozed tab with its return time and **Show
+  now**. If the session stalls under a **different rule** before `until`, the row returns at
+  once. A change of fingerprint within the same rule does not bring it back. When `until`
+  passes, the row returns if the stall persists.
+- **Dismiss.** The occurrence key becomes the rule kind alone (`rule:<kind>`) instead of
+  kind plus fingerprint. The row then never returns for that session and rule, whatever the
+  stall's details become. A different rule surfaces normally. The rule-only key retires when
+  the session is evicted.
+- **Storage.** Snoozes need a return time, which `attention_dismissals` cannot hold. They go
+  in a new table, `attention_snoozes(item_id PRIMARY KEY, rule TEXT, until INTEGER,
+  snoozed_at INTEGER)`, created beside its upgrade path in `src/server/db.ts` with the next
+  schema number. New routes, `GET` and `POST /api/attention/snoozes` and
+  `DELETE /api/attention/snoozes/:itemId`, take their bodies through `parseBody`. A snooze change broadcasts the existing
+  `attention_dismissals_changed` event, which windows already refetch on, so every window
+  agrees.
+
+### 7. Reports: listed by default, with a Dismiss that sticks
+
+- **Listed by default.** Under the flag, reports are listed while the **Reports** category is
+  on, which is the default. Report mutes silence notifications only: a muted agent's reports
+  are still listed. The mute control's description changes to say so under the flag.
+- **Dismiss.** The report row gains **Dismiss** beside **Mark read**. It writes an
+  `attention_dismissals` row keyed `report:<rootId>` with occurrence `forever`. Keying on the
+  replacement chain's `root_id` means a later `replaces` version stays hidden as well. The
+  report stays unread and keeps its state in its session's conversation. A new report
+  without `replaces` is a different root, so it appears normally.
+- **Neutral count.** It counts unread reports that are not dismissed.
+
+### 8. Keyboard and focus
+
+- **The binding.** Add an `inbox` action to `ACTIONS` with the default chord `i`. It is
+  rebindable and gated by the flag. Add the chord to `test/keybindings.test.ts`'s producible
+  events list. `i` is free everywhere. There is no xterm in the web app, and Electron's
+  DevTools uses Alt+Cmd+I.
+- **What `i` does.**
+  - It toggles: with Inbox closed it opens; with Inbox topmost it closes. Like every bare key
+    it is suppressed while typing (`isTypingTarget`), while another overlay is open (the
+    overlay stand-down), and in the composer.
+  - With a conversation open, it focuses that session's first pending row, else the top row.
+    That is `e`'s rule, reusing `reviewChordTarget`.
+  - `e` is unchanged.
+- **Focus on open.** Focus moves to the selected list row, so `j`, `k` and the arrow keys
+  work at once. A deep-linked item is selected and scrolled into view.
+- **Focus on close.** Escape, `i` or the close button return focus to the opener through
+  `Overlay`'s existing focus return: the mark when it was clicked, or the element that had
+  focus when `i` was pressed. When a click inside Inbox navigates away (a checkout link, or
+  **Opens elsewhere ↗**), focus goes to the destination, not back to the mark.
+- **Screen readers.** The badge change is announced politely through the mark's accessible
+  name, not a live region. A count change every few seconds would be noise.
+
+### 9. One fold, computed in the daemon too (D2)
+
+The operator chose to compute the badge in the daemon, so the tray and dock are right even with
+no dashboard window open.
+
+**Move the fold into `src/shared/inbox/`.** This is browser-safe code, so it may not import
+`node:` modules (Oxlint `no-restricted-imports`) or React. The move:
+
+- `foldAttention`, `AttentionItem`, `INBOX_SECTION_ORDER`, the dismissal-key helpers and the
+  new `inboxFigures` move out of `src/web/lib/attention.ts`.
+- The tone part of `stateDisplay` that the fold reads moves out of `src/web/lib/format.ts`.
+- The pure parts of `src/web/lib/async-questions.ts` move: `questionAgentStatus`,
+  `questionWait`, `stoppedOnQuestions`, `asQuestionAgent`, `pausedResidentSessionIds`. Its
+  React context stays in the web layer.
+- `inboxStalls` and the Stalled-section membership it depends on move. That membership is
+  `stalledInOrder` over the column order, which moves with the column functions in the next
+  item.
+- `orderSessions`, `fleetColumns`, `fleetColumnOf` and the new `boardColumnCounts` move out of
+  `src/web/lib/fleet-order.ts`, together with `pipelineSessionDisplay`.
+- `src/web/lib/attention.ts` and `fleet-order.ts` re-export from `@shared/inbox`, so web
+  imports do not churn.
+- The move is behaviour-preserving. Existing tests (`attention-inbox`, `fleet-order`,
+  `attention-pill-invariant`, `pipeline-attention`) run unchanged against the shared module.
+
+**The daemon computes the figures.**
+
+- A new `src/server/inbox-figures.ts` assembles the same inputs the dashboard folds, from
+  state the daemon already owns:
+  - live sessions from the registry;
+  - pending `reviews`, filtered the same way as `answerableReviews`;
+  - resident runs, ensemble summaries, pipeline runs and commissions, tasks and session
+    control requests;
+  - stalls;
+  - reports, with read state;
+  - `attention_dismissals`, `attention_snoozes` and the `inbox.categories` setting;
+  - the inputs the Board's ordering reads, because Stuck rows leave out the stalls Idle's
+    Stalled section draws (`stalledDrawn`, `src/web/App.tsx:3124`). Those inputs are the
+    drawer placement of residents, pinned residents, held sessions, awaitings, the blocked
+    placement, pipeline commissions and runs. All of them are daemon state or UI config. The
+    daemon orders the placed fleet without the browser-only search filter, exactly as
+    `stalledDrawn` does when a search is active.
+- It calls `foldAttention` and `inboxFigures`, plus `boardColumnCounts` for `need you` and
+  `working`.
+- It recomputes on the events that change those inputs, coalesced to one computation per
+  tick.
+- `MissionReport.counts` gains `inbox: { asks, blocking, stillWorking, unreadReports }`. That
+  extends the existing `/api/report/counts` route and the `REPORT_COUNTS_EVENT` stream.
+- `DAEMON_PROTOCOL_CAPABILITIES` gains a capability, so the tray can tell an older daemon from
+  a figure of zero.
+
+**Tray and dock (Electron main).** While the flag is on and the daemon advertises the
+capability:
+
+- The tray title shows `inbox.asks`.
+- The macOS dock badge (`app.dock.setBadge`) shows the same figure, and clears at zero.
+- The tray tooltip reads "6 to answer · 3 need you · 5 working".
+
+Without the capability, the tray keeps today's `needsYou`. `tray-counts.ts` extends its Zod
+schema with the optional `inbox` object.
+
+**One source, checked.** The dashboard keeps folding locally for its rows, with the same
+shared functions. A unit test feeds one fixture to the daemon assembler and to the browser's
+fold inputs and asserts identical figures. An e2e step asserts that the tray figure the daemon
+publishes equals the mark's badge. Read the daemon figure through
+`/api/report/counts`, since the e2e runs against the built daemon.
+
+### 10. Data flow
+
+```mermaid
+flowchart LR
+  MCP["request_input / request_plan_decisions<br/>(sessions and residents)"] --> R[(reviews)]
+  R --> EV[SSE events]
+  ST[stalls, dialogs, control requests, reports] --> EV
+  DS[(attention_dismissals + attention_snoozes)] --> EV
+  SET[inbox.categories setting] --> EV
+  EV --> F["@shared/inbox: foldAttention + inboxFigures (browser)"]
+  F --> M["Inbox mark: amber asks + neutral reports"]
+  F --> I["Inbox split view"]
+  EV --> C["@shared/inbox: boardColumnCounts (browser)"]
+  C --> B["need you / working bubbles"]
+  C --> BD[Board columns + ask dots]
+  R --> DF["daemon inbox-figures.ts: same shared functions"]
+  ST --> DF
+  DS --> DF
+  SET --> DF
+  DF --> RC["/api/report/counts + REPORT_COUNTS_EVENT"]
+  RC --> T["tray title + dock badge"]
+```
+
+## Tests and verification (for the implementation)
+
+- **Unit (`test/`):**
+  - `inboxFigures` arithmetic: the blocking and still-working split, a session with 2
+    questions and 1 form counting 3, pipeline rows counting 1, snoozed rows counting 0, and
+    each category turned off removing exactly its rows and figure.
+  - The `inbox.categories` schema defaults every key to `true`, and seeding the Reports
+    category from `alerts.reportsInInbox` works.
+  - The shared-module move: the existing fold and column tests pass unchanged against
+    `@shared/inbox`, and the module imports neither `node:` nor React.
+  - The daemon assembler and the browser fold produce identical figures for one fixture.
+  - `tray-counts` accepts counts with and without `inbox`, and the tray falls back without the
+    capability.
+  - The settings inventory tests: `test/session-settings-inventory.test.ts`,
+    `test/typed-settings-owners.test.ts` and `test/mcp-settings.test.ts`.
+  - `boardColumnCounts` against `fleetColumns` for every placement, including frozen
+    sessions, drawer residents and filters.
+  - The reworded invariant.
+  - Stuck snooze returns (time passes, or a different rule fires) and the rule-scoped dismiss.
+  - Report dismissal by root id, across `replaces`.
+  - The `attention_snoozes` migration on an existing database.
+  - The keybinding round-trip for `i`.
+  - Tooltip coverage for the mark.
+- **E2E (`e2e/specs/`, new `inbox-rules.spec.ts` and `inbox-title-bar.spec.ts`):**
+  - With the flag on, the mark shows `6` and `2`, and its accessible name reports the
+    blocking and still-working split.
+  - The Needs you header's ask dots match that split.
+  - Clicking it opens Inbox. `i` opens it, closes it, and returns focus to the opener.
+  - `i` in a conversation selects that session's row.
+  - The card flag, drawer ask row and conversation Answer open Inbox on the item.
+  - The bubbles equal the column headers with a Board filter applied.
+  - Stuck snooze and dismiss behave as above.
+  - Report Dismiss survives a `replaces`.
+  - Turning a category off in Settings removes its rows and lowers the badge.
+  - `/api/report/counts` reports the same `inbox.asks` as the mark.
+  - With the flag off, the title bar is unchanged.
+  - `topbar-one-row.spec.ts` stays green.
+  - The new spec does not open a new modal, so `expectContentClearsBorder` is not required.
+    Inbox is the existing overlay.
+- **Docs:**
+  - `docs/attention-and-alerts.md`: the Inbox mark, the figures, Inbox categories, Stuck
+    snooze and report Dismiss.
+  - `docs/ui.md`: the `i` key.
+  - `docs/feature-flags.md`: the flag entry.
+  - `docs/session-settings-inventory.md`: the setting.
+  - `docs/ui.md`: the new **Inbox** Settings category.
+  - `docs/desktop-and-packaging.md`: the tray and dock figure.
+
+## Out of scope
+
+- Moving `report_blocker`, `report_awaiting` or file comments into Inbox. They are waits on
+  others or document review, not operator asks.
+- Changing Alerts and Away mode: what notifies is unchanged.
+- Adding more title-bar bubbles than `need you` and `working`.

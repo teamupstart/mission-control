@@ -11,6 +11,7 @@ import { toMessage } from "../src/server/harness/claude/transcript.ts";
 import { parseCodexMessages } from "../src/server/harness/codex/transcript.ts";
 import { piToMessages } from "../src/server/harness/pi/transcript.ts";
 import type { DirectAnswerPolicy, SpokenReplyKind } from "../src/shared/voice-direct-answers.ts";
+import { ANNOUNCEMENT_FRESH_MS } from "../src/shared/voice-announcements.ts";
 import type { AnnouncementJob } from "../src/server/voice/speech.ts";
 import type { TranscriptMessage } from "../src/shared/types.ts";
 
@@ -183,7 +184,7 @@ test("a verified final rechecks the recipient, live opt-outs and freshness at ha
   setVoiceConfig({ spokenReplies: { scope: "explicit" } });
   assert.equal(job.valid(), true, "changing the scope affects future sends");
   setVoiceConfig({ spokenReplies: { scope: "addressed" } });
-  const later = Date.now() + (await import("../src/shared/voice-announcements.ts")).ANNOUNCEMENT_FRESH_MS + 1;
+  const later = Date.now() + ANNOUNCEMENT_FRESH_MS + 1;
   const clock = t.mock.method(Date, "now", () => later);
   assert.equal(job.valid(), false);
   clock.mock.restore();
@@ -568,6 +569,39 @@ test("work without an answer policy uses one generic completion when both final 
   jobs[0]!.refreshPolicy!();
   assert.equal(jobs[0]!.valid(), false, "the queued cue belongs to Completion acknowledgment");
 });
+
+for (const settings of ["completion only", "both final categories", "direct answers only"] as const) {
+  test(`a work final verified after the proposal expires: ${settings}`, async t => {
+    const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+    const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, observed } = await nativeWorkPlayback(t);
+    const completionAcknowledgment = settings !== "direct answers only";
+    setVoiceConfig({ spokenReplies: { directAnswers: settings !== "completion only", completionAcknowledgment } });
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const id = "late-final-" + settings.replaceAll(" ", "-");
+    const prompt = deliver(id, "explicit", "Fix CI");
+    const event = (payload: object) => append({ type: "event_msg", payload: { ...payload, turn_id: id } });
+    event({ type: "task_started" });
+    event({ type: "user_message", message: prompt });
+    const prose = "CI is still running.";
+    assert.deepEqual(stage(id, undefined, prose, "work"), { instruction: "exact-prose", receipt: null });
+
+    now += ANNOUNCEMENT_FRESH_MS + 1;
+    event({ type: "item_completed", item: { type: "AgentMessage", id: id + "-final", phase: "final_answer", content: [{ text: prose }] } });
+    const onFinal = admitWrittenAnswer.bind(null, registry);
+    scan(onFinal);
+    scan(onFinal);
+    assert.deepEqual(observed, [id]);
+    assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), completionAcknowledgment
+      ? [[`final:session:${session.id}:${id}`, "My reply is ready."]] : []);
+    if (completionAcknowledgment) {
+      now += ANNOUNCEMENT_FRESH_MS - 1;
+      assert.equal(jobs[0]!.valid(), true);
+      now++;
+      assert.equal(jobs[0]!.valid(), false, "completion expires one freshness window after verification");
+    }
+  });
+}
 
 test("enabling completion after an ordinary Codex work reply was staged keeps its written final silent", async t => {
   const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");

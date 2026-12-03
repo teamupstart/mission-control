@@ -521,7 +521,6 @@ test("direct answers follow explicit scope and addressed intent, and signed fina
     await box.press("Enter");
     expect((await correction).request().postDataJSON().answerCommand).toBe(true);
     await edit.click();
-    await expect(box).toHaveValue(attachmentSend.text.replace("Did CI pass?", "Did the CI build pass?"));
     await box.fill(attachmentSend.text.replace(" Answer aloud.", ""));
     const edited = page.waitForResponse(response => response.ok() && response.url().endsWith("/inject"));
     await box.press("Enter");

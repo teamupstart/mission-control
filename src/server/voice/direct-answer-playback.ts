@@ -61,8 +61,11 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
       eligible.directAnswers &&= settings.directAnswers;
       eligible.completionAcknowledgment &&= settings.completionAcknowledgment;
     };
-    enqueue(registry, sessionId, requestId, row, row.staged_at, "final", () => {
-      if (eligible.directAnswers) return line;
+    // The written final starts the completion window. The answer keeps its proposal's deadline.
+    const verifiedAt = Date.now();
+    const answerExpiresAt = row.staged_at + ANNOUNCEMENT_FRESH_MS;
+    enqueue(registry, sessionId, requestId, row, verifiedAt, "final", () => {
+      if (eligible.directAnswers && Date.now() < answerExpiresAt) return line;
       return eligible.completionAcknowledgment ? DIRECT_ANSWER_FALLBACK : null;
     }, refreshPolicy);
   }

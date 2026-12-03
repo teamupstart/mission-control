@@ -336,8 +336,9 @@ Changing the release by even one microsecond invalidates the retry. Once the dae
 the utterance, it rejects further submissions for that hold.
 If the upload itself times out, the listener retries the same encoded utterance and hold
 identity within its three-attempt, 55-second delivery budget.
-If the router refuses a new card because all slots are occupied, the same utterance ID
-can retry that release while the grant and recorded hold remain valid.
+If the connection closes while the daemon is checking dictation focus, the listener can
+retry with the same utterance ID as soon as the request is aborted. The same ID can
+also retry after a card-capacity refusal while the grant and recorded hold remain valid.
 
 A daemon-directed push-to-talk capture directive identifies its revision in the `x-voice-held-revision`
 response header. During a hold the helper still ends a recognition phrase after 800 ms of

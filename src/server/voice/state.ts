@@ -80,7 +80,7 @@ type UtteranceDisposition =
   | { kind: "rejected" | "while-speaking" | "current" }
   | { kind: "held"; revision: string }
   | { kind: "cutoff"; release: ReleasedHold }
-  | { kind: "released"; release: ReleasedHold; onCapacity?: () => void };
+  | { kind: "released"; release: ReleasedHold; allowRetry?: () => void };
 
 export type VoiceHelloResult =
   | { ok: true; protocol: string; captureOffset?: number }
@@ -149,7 +149,7 @@ export class VoiceStateStore {
   private lastDirective?: { pushToTalkSession?: string; issuedAt?: number; holderRevision: string; speechKey: string; directive: VoiceListenerDirective; recipients: string; mode: VoiceState["mode"]; granted: boolean; press: number | null };
   private cancelWindowOpen = false;
   private timingRevision = 0;
-  private releases = new Map<string, { issuedAt?: number; pressedAtUs: number; releasedAtUs: number; at: number; capacityRetryId?: string }>();
+  private releases = new Map<string, { issuedAt?: number; pressedAtUs: number; releasedAtUs: number; at: number; retryUtteranceId?: string }>();
   private localGrantFromUs = 0;
   private lastLocalReleaseUs = -1;
   private clippedRetryRevision?: string;
@@ -460,9 +460,9 @@ export class VoiceStateStore {
     // Keep the physical release in key order while the listener re-decodes audio at the returned cutoff.
     const clippedRetry = revision === this.clippedRetryRevision &&
       confirmed?.releasedAtUs === releaseUs && releaseUs === this.lastLocalReleaseUs;
-    const capacityRetry = utteranceId !== undefined && confirmed?.capacityRetryId === utteranceId;
+    const sameUtteranceRetry = utteranceId !== undefined && confirmed?.retryUtteranceId === utteranceId;
     if (revision !== `${local.grant}:${press}` || !Number.isSafeInteger(press) || !Number.isSafeInteger(releaseUs) ||
-        press < this.localGrantFromUs || (press <= this.lastLocalReleaseUs && !clippedRetry && !capacityRetry) || releaseUs <= press || releaseUs > now ||
+        press < this.localGrantFromUs || (press <= this.lastLocalReleaseUs && !clippedRetry && !sameUtteranceRetry) || releaseUs <= press || releaseUs > now ||
         releaseUs - press >= VOICE_MAX_HOLD_MS * 1000 || now - releaseUs >= VOICE_MAX_HOLD_MS * 1000) return false;
     if (confirmed) {
       if (confirmed.releasedAtUs !== releaseUs) return false;
@@ -508,9 +508,9 @@ export class VoiceStateStore {
       return { kind: "cutoff", release };
     }
     if (releaseUs !== undefined && utteranceId) {
-      // Each admitted attempt owns its record. Only a capacity refusal reopens it for this ID.
+      // Each admitted attempt owns its record. Only a refusal before delivery can reopen it for this ID.
       const record = this.releases.get(release.revision)!;
-      return { kind: "released", release, onCapacity: () => { record.capacityRetryId = utteranceId; } };
+      return { kind: "released", release, allowRetry: () => { record.retryUtteranceId = utteranceId; } };
     }
     return { kind: "released", release };
   }

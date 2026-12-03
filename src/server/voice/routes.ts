@@ -658,11 +658,24 @@ export function registerVoiceUtteranceRoutes(
     }
     // Match the revision the listener used for this segment's onset, even after a timing edit.
     const captureKey = onsetUs === undefined ? undefined : speechCaptureKey(owner, submitted, onsetUs);
+    const allowRetry = disposition.kind === "released" ? disposition.allowRetry : undefined;
+    const signal = c.req.raw.signal;
     try {
-      const dictation = await router.resolveDictation();
+      if (signal.aborted) {
+        allowRetry?.();
+        return c.json({ accepted: false });
+      }
+      // A timed-out upload can retry while this request is still waiting for focus.
+      if (allowRetry) signal.addEventListener("abort", allowRetry, { once: true });
+      const dictation = await router.resolveDictation().finally(() => {
+        if (allowRetry) signal.removeEventListener("abort", allowRetry);
+      });
       const disabled = disabledFeatureResponse(c, VOICE_FLAG);
       if (disabled) return disabled;
-      if (c.req.raw.signal.aborted || !voiceStateStore.ownsCapture(owner)) return c.json({ accepted: false });
+      if (signal.aborted || !voiceStateStore.ownsCapture(owner)) {
+        allowRetry?.();
+        return c.json({ accepted: false });
+      }
       if (dictation === false) {
         c.header(VOICE_FOCUS_UNCONFIRMED_HEADER, "1");
         return c.json({ accepted: false });
@@ -672,7 +685,7 @@ export function registerVoiceUtteranceRoutes(
         : current.capture && voiceStateStore.resolveCaptureRevision(submitted, current) === current.revision;
       if (!authorized) return c.json({ accepted: false });
       return c.json({ accepted: await router.accept(parsed.data, { heldBeforeRelease, startHostUs: startUs, speechStartHostUs: onsetUs,
-        captureKey, dictation: dictation ?? null, onCapacity: disposition.kind === "released" ? disposition.onCapacity : undefined }) });
+        captureKey, dictation: dictation ?? null, onCapacity: allowRetry }) });
     } finally {
       if (captureKey) router.speechFinished(captureKey);
     }

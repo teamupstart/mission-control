@@ -1565,7 +1565,7 @@ test("at capacity the router rejects new cards but preserves deadlines, picks, c
   assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.state], ["overflow", "pending"]);
 });
 
-test("a capacity-refused direct hold can retry its ID once when a card slot opens", async () => {
+async function directHoldSubmitter() {
   await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
     body: JSON.stringify({ listeningMode: "push-to-talk", cancelWindow: { enabled: true, seconds: 20 } }) });
   await post("/voice/listener/hello", { backend: "fluidaudio", version: "4.3", devices: [], microphone: "granted", modelLoaded: true }, token);
@@ -1574,17 +1574,22 @@ test("a capacity-refused direct hold can retry its ID once when a card slot open
   const headers = { "x-harness-token": token, "x-voice-listener-id": listenerId };
   const directive = await (await app.request("/voice/listener/directive", { headers })).json();
   assert.ok(directive.localHold);
-  async function hold() {
+  return async function hold() {
     const press = voiceHostTimeUs();
     await new Promise(resolve => setTimeout(resolve, 3));
     const release = voiceHostTimeUs();
     const capturedAt = Date.now();
-    return async (id: string) => (await app.request(utterancePath(`${directive.localHold.grant}:${press}`), {
+    return async (id: string, signal?: AbortSignal) => (await app.request(utterancePath(`${directive.localHold.grant}:${press}`), {
+      signal,
       method: "POST", headers: { ...headers, "content-type": "application/json", "x-voice-local-release-us": String(release),
         "x-voice-capture-start-host-us": String(press), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
       body: JSON.stringify({ ...capture("Will wait", id), capturedAt }),
     })).json();
-  }
+  };
+}
+
+test("a capacity-refused direct hold can retry its ID once when a card slot opens", async () => {
+  const hold = await directHoldSubmitter();
   for (let i = 0; i < 50; i++) assert.deepEqual(await (await hold())("card-" + i), { accepted: true });
   const retry = await hold();
   assert.deepEqual(await retry("overflow"), { accepted: false });
@@ -1593,6 +1598,31 @@ test("a capacity-refused direct hold can retry its ID once when a card slot open
   const attempts = await Promise.all([retry("overflow"), retry("overflow")]);
   assert.equal(attempts.filter(result => result.accepted).length, 1);
   assert.deepEqual(await retry("overflow"), { accepted: false });
+});
+
+test("an aborted direct upload can retry once while its original focus probe is pending", async t => {
+  const hold = await directHoldSubmitter();
+  const submit = await hold();
+  const probed = deferred(), finish = deferred();
+  t.mock.method(registry.voiceRouter!, "resolveDictation", async () => {
+    probed.resolve();
+    await finish.promise;
+    return undefined;
+  }, { times: 1 });
+  const controller = new AbortController();
+  const first = submit("timed-out", controller.signal);
+  try {
+    await probed.promise;
+    assert.deepEqual(await submit("timed-out"), { accepted: false }, "original upload still owns the release");
+    controller.abort();
+    assert.deepEqual(await submit("other-id"), { accepted: false });
+    assert.deepEqual(await submit("timed-out"), { accepted: true });
+  } finally {
+    finish.resolve();
+  }
+  assert.deepEqual(await first, { accepted: false });
+  assert.deepEqual(await submit("timed-out"), { accepted: false }, "late focus reply cannot reopen an accepted retry");
+  assert.equal((await readHeard()).filter(row => row.id === "timed-out").length, 1);
 });
 
 test("out-of-order unsure captures keep the five newest choices, including when the incoming card is oldest", async () => {

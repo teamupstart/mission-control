@@ -585,12 +585,11 @@ test("enabling completion after an ordinary Codex work reply was staged keeps it
   assert.equal(jobs.length, 0, "turn ownership alone cannot authorize a completion cue");
 });
 
-test("a delivered work start finishes normally after its native turn ends during playback", async t => {
+async function playingWorkStart(t: import("node:test").TestContext, id: string) {
   const { VoiceSpeechManager } = await import("../src/server/voice/speech.ts");
   const { announcementClaims } = await import("../src/server/voice/announcement-claims.ts");
   const { voiceStateStore } = await import("../src/server/voice/state.ts");
   const { admitWorkStart } = await import("../src/server/voice/direct-answer-playback.ts");
-  const { workStartCurrent } = await import("../src/server/voice/direct-answer-records.ts");
   const { fixtureVoiceSupervisor } = await import("./helpers/voice-supervisor.ts");
   const { append, scan, deliver, session, identity, registry, setVoiceConfig } = await nativeWorkPlayback(t);
   setVoiceConfig({ spokenReplies: { workStarted: true } });
@@ -603,7 +602,6 @@ test("a delivered work start finishes normally after its native turn ends during
   t.after(() => manager.dispose());
   t.mock.getter(voiceStateStore, "speech", () => manager);
 
-  const id = "work-ending-during-playback";
   const prompt = deliver(id, null, "Fix CI");
   const event = (payload: object) => append({ type: "event_msg", payload: { ...payload, turn_id: id } });
   event({ type: "task_started" });
@@ -616,7 +614,14 @@ test("a delivered work start finishes normally after its native turn ends during
   assert.equal(manager.speak(instance)?.id, start.id);
   assert.deepEqual(manager.audio(start.id, instance), wav);
   assert.equal(manager.event(start.id, instance, "started"), "accepted");
+  assert.equal(start.state, "speaking");
+  return { manager, instance, start, event, scan };
+}
 
+test("a delivered work start finishes normally after its native turn ends during playback", async t => {
+  const { workStartCurrent } = await import("../src/server/voice/direct-answer-records.ts");
+  const id = "work-ending-during-playback";
+  const { manager, instance, start, event, scan } = await playingWorkStart(t, id);
   event({ type: "task_complete" });
   scan();
   assert.equal(workStartCurrent(id), false, "the scanner retired this turn for unplayed starts");
@@ -625,6 +630,19 @@ test("a delivered work start finishes normally after its native turn ends during
   assert.equal(start.state, "speaking");
   assert.equal(manager.event(start.id, instance, "ended", "finished"), "accepted");
   assert.equal(start.state, "finished");
+  assert.equal(manager.live, null);
+});
+
+test("a matching native abort tells the listener to stop the work start already playing", async t => {
+  const { manager, instance, start, event, scan } = await playingWorkStart(t, "work-aborted-during-playback");
+  event({ type: "turn_aborted", reason: "interrupted" });
+  scan();
+  manager.revalidate();
+  assert.equal(start.state, "stopping");
+  assert.deepEqual(manager.speak(instance), { id: start.id, stop: true });
+  assert.equal(manager.audio(start.id, instance), undefined);
+  assert.equal(manager.event(start.id, instance, "ended", "stopped"), "accepted");
+  assert.equal(start.state, "stopped");
   assert.equal(manager.live, null);
 });
 

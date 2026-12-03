@@ -320,6 +320,27 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.equal(peer.posted.length, 0);
   });
 
+  it("native start keeps the microphone closed for a zero watchdog and accepts a fresh press on a valid replacement grant", async t => {
+    const peer = await armedPipe(t, "built-in", { captureSeconds: 300, holdLimitMs: 0 });
+    const press = peer.start();
+    await delay(100);
+    peer.release(press);
+    const lifecycle = () => peer.events.filter(e => /^(opened|stopped) /.test(e));
+    assert.deepEqual(lifecycle(), []);
+    assert.deepEqual(peer.posted, []);
+
+    const grant = crypto.randomUUID();
+    peer.armedPoll.end(JSON.stringify({ revision: "replacement", capture: false, roster: [], inputDevice: "built-in",
+      captureSeconds: 300, localHold: { session: peer.session, grant, holdLimitMs: 180_000 } }));
+    await peer.nextPoll("replacement");
+    const fresh = peer.start();
+    await until(() => peer.events.includes("holding audio"), "fresh press on the replacement grant to buffer speech");
+    peer.release(fresh);
+    await until(() => peer.posted.length > 0, "released speech to post");
+    assert.deepEqual(lifecycle(), ["opened 1", "stopped 1"]);
+    assert.deepEqual(peer.posted.map(p => p.revision), [`${grant}:${fresh}`]);
+  });
+
   it("native start rejects a press one microsecond in the future and opens at the current host timestamp", async t => {
     const now = 240_000_000;
     const peer = await armedPipe(t, "built-in", { fixedHostUs: now });

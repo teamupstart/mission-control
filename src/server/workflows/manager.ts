@@ -136,6 +136,7 @@ import {
   workflowInspectorOnlyRepair,
   workflowCheckCleanupBlock,
   workflowResubmitRerunsWithheldChecks,
+  WORKFLOW_RUN_PHASE_STATUSES,
   workflowRoundLimitParkedPhase,
   workflowRunPhaseRecognized,
   type WorkflowRunPhase,
@@ -242,7 +243,13 @@ import {
   type WorkflowStoreWrite,
 } from "./store.ts";
 import { workflowJson } from "./store.ts";
-import { infrastructureRecoveryAvailable, inspectorRecoveryCanRecheck } from "./recovery.ts";
+import {
+  canGrantRepairBudget,
+  infrastructureRecoveryAvailable,
+  inspectorRecoveryCanRecheck,
+  manualCaptureRequestId,
+  repositoryCaptureNeedsSpace,
+} from "./recovery.ts";
 import { TOUR_DEMO_RUN_ID, seedWorkflowsTourDemoRun } from "./tour-demo-run.ts";
 import { getWorkflowPolicy, getWorkflowRetentionForSweep } from "./config.ts";
 import {
@@ -271,7 +278,7 @@ import { getInspectorConfig } from "../inspector/config.ts";
 import { type MergedCiWitness, parsePrUrl, readInspectorBranchActivity, recheckInspectorRecoveryTip } from "../inspector/github.ts";
 import { inspectorPosture } from "@shared/inspector.ts";
 import { resolveWorkflowRetention, WORKFLOW_RETENTION_INTERVAL_MS } from "./retention.ts";
-import { WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
+import { RepositoryCaptureSpaceError, WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
 import { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 import { stackPrInstruction } from "../stacking/lineage.ts";
@@ -2575,10 +2582,13 @@ export class WorkflowManager {
     submission: WorkflowSubmission,
     now: number,
   ): PreparedWorkflowRun | null {
+    const retrySpaceFailure = repositoryCaptureNeedsSpace(run) && binding.state === "active"
+      && manualCaptureRequestId(binding.id, submission) !== null
+      && this.store.latestSubmission(run.id)?.id === submission.id;
     const resumed = this.store.resumeCapture(
       run.id,
       submission.id,
-      MANUAL_CAPTURE_RESUMABLE_PHASES,
+      retrySpaceFailure ? ["capture_error"] : MANUAL_CAPTURE_RESUMABLE_PHASES,
       now,
     );
     if (!resumed) return null;
@@ -2699,6 +2709,9 @@ export class WorkflowManager {
     const existing = this.store.submissionByTrigger(key);
     if (existing) {
       const existingRun = this.store.getRun(existing.runId) ?? run;
+      if (existingRun.id !== run.id) {
+        return { ok: false, reason: "conflict", message: "This request belongs to another workflow run" };
+      }
       const resumed = this.resumeReservedCapture(binding, existingRun, existing, now);
       if (resumed) {
         return this.captureAndActivate(
@@ -3792,12 +3805,12 @@ export class WorkflowManager {
     }
     const latest = this.store.latestSubmission(run.id);
     if (!latest) return { ok: false, reason: "not_found", message: "The run has no submission" };
-    if (!workflowRunPhaseRecognized(run.currentPhase) || !workflowRunGaveUp({
+    if (!workflowRunPhaseRecognized(run.currentPhase) || !canGrantRepairBudget({
       status: run.status,
       phase: run.currentPhase,
       round: latest.round,
       maxRepairRounds: run.maxRepairRounds,
-    })) {
+    }, repositoryCaptureNeedsSpace(run))) {
       return {
         ok: false,
         reason: "run_not_waiting",
@@ -3891,7 +3904,7 @@ export class WorkflowManager {
     // documented behaviour for an unrecorded parked phase - the grant raises the budget and
     // the operator resumes by hand.
     const parkedPhase = recorded && workflowRunPhaseRecognized(recorded) ? recorded : null;
-    if (!parkedPhase) return null;
+    if (!parkedPhase || !WORKFLOW_RUN_PHASE_STATUSES[parkedPhase].includes("waiting_for_session")) return null;
     const binding = this.store.getBinding(run.bindingId);
     const version = this.store.getWorkflowVersionById(run.workflowVersionId);
     if (!binding || !version) return null;
@@ -9291,9 +9304,11 @@ export class WorkflowManager {
         // Omitted rather than null when there is no item: the decoder reads absent and null
         // alike, so `capture_error` keeps declaring only the two keys it always did.
         const failingItem = imageFailure ? error.item : null;
+        const captureCode = sealing && error instanceof RepositoryCaptureSpaceError
+          ? error.code : "repository_capture_unavailable";
         const detail = {
           error: message,
-          ...(imageFailure ? { code: error.code } : sealing ? { code: "repository_capture_unavailable" } : {}),
+          ...(imageFailure ? { code: error.code } : sealing ? { code: captureCode } : {}),
           ...(failingItem
             ? { itemName: failingItem.displayName, itemClientId: failingItem.clientItemId }
             : {}),

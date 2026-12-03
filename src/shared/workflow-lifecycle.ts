@@ -1037,6 +1037,10 @@ export function workflowCaptureFailure(
     : null;
 }
 
+export function isRepositoryCaptureSpaceCode(code: unknown): code is "artifact_storage_space" | "ENOSPC" {
+  return code === "artifact_storage_space" || code === "ENOSPC";
+}
+
 /** What a spent run recorded on the way into its block, for the grant that undoes it. */
 export function workflowRoundLimitBudget(
   record: WorkflowRunLifecycleRecord,

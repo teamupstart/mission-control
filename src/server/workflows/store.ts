@@ -24,7 +24,7 @@ import type { WorkflowPersonaReviewInput } from "@shared/workflow.ts";
 import type { PlanPublicationContext } from "@shared/plan-publication.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { projectWorkflowRecovery } from "./recovery.ts";
+import { repositoryCaptureNeedsSpace, projectWorkflowRecovery } from "./recovery.ts";
 import { noteDiscardedWorkflowReceipt, WORKFLOW_TRANSCRIPT_ANCHOR_LIMIT } from "../delivery-ledgers.ts";
 import type { DeliveredWorkflowTranscriptAnchor } from "./context.ts";
 import { PUBLICATION_REVISION_BUDGET_MS } from "./publication-revision.ts";
@@ -6102,6 +6102,7 @@ export class WorkflowStore {
         status: run.status,
         phase: run.currentPhase,
         recovery: projectWorkflowRecovery({
+          captureNeedsSpace: repositoryCaptureNeedsSpace(run),
           status: run.status,
           phase: run.currentPhase,
           bindingId: run.bindingId,

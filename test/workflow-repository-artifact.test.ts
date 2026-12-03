@@ -912,8 +912,9 @@ test("first capture reports a startup reconciliation failure and retries before 
   const startup = t.mock.method(f.service, "reconcile", async () => {
     throw Object.assign(new Error("private storage details"), { code: "EIO" });
   });
+  const before = { ...f.service.status().failuresByCode };
   await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
-  assert.equal(f.service.status().failuresByCode.artifact_unavailable, 1);
+  assert.deepEqual(f.service.status().failuresByCode, { ...before, artifact_unavailable: before.artifact_unavailable + 1 });
   assert.deepEqual(warnings.mock.calls.map(call => call.arguments[0]), ["[workflow] event=repository_seal error=EIO"]);
   assert.equal(existsSync(join(f.root, "pending")), false);
   startup.mock.restore();
@@ -1075,7 +1076,7 @@ test("prepare rejects a changed checkout after manifest write while its charged 
   let pending = "", bytes = 0;
   const hook = t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
     await write(...args);
-    if (args[1] === join(args[0], "artifact", "manifest.json")) {
+    if (args[1] === join(args[0], "artifact", "manifest.tmp")) {
       pending = args[0];
       bytes = storage.allocationBytes(pending);
       renameSync(f.checkout, displaced);
@@ -1115,7 +1116,7 @@ test("a failed allocation sync after seal marker replacement preserves the prepa
   const write = storage.write.bind(storage);
   t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
     await write(...args);
-    if (args[1] === join(args[0], "artifact", "manifest.json")) pending = args[0];
+    if (args[1] === join(args[0], "artifact", "manifest.tmp")) pending = args[0];
   });
   const failure = Object.assign(new Error("sealed allocation sync failed"), { code: "EIO" });
   let charge = 0;
@@ -1585,6 +1586,9 @@ test("reader leases share storage with pending candidates until their directorie
 
 test("capture leaves free space on the state volume and releases failed reservations", async (t) => {
   const f = fixture(t);
+  f.write("file", "previous");
+  const previous = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(previous);
   f.write("file", "submitted");
   const fs = (await import("node:fs")).default;
   const { syncBuiltinESMExports } = await import("node:module");
@@ -1592,7 +1596,11 @@ test("capture leaves free space on the state volume and releases failed reservat
   const disk = t.mock.method(fs, "statfsSync", () => ({ ...observed, bavail: 1 }));
   syncBuiltinESMExports();
   try {
-    await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
+    const before = { ...f.service.status().failuresByCode };
+    await assert.rejects(f.prepare(), { code: "artifact_storage_space" });
+    assert.deepEqual(f.service.status().failuresByCode, { ...before, artifact_storage_space: before.artifact_storage_space + 1 });
+    assert.equal((await f.service.verify(previous, signal)).digest, previous.digest);
+    assert.equal(readFileSync(join(f.checkout, "file"), "utf8"), "submitted");
     assert.deepEqual(readdirSync(join(f.root, "pending")), []);
   } finally {
     disk.mock.restore();
@@ -1652,7 +1660,7 @@ for (const kind of ["pending", "leases"] as const) {
     const warnings = t.mock.method(console, "warn", () => {});
     const write = t.mock.method(promises, "writeFile", (...args: Parameters<typeof writeFile>) => {
       const path = String(args[0]);
-      if ((kind === "pending" && path.endsWith("/manifest.json")) ||
+      if ((kind === "pending" && path.endsWith("/manifest.tmp")) ||
           (kind === "leases" && path.includes("/leases/") && path.includes("/objects/")))
         throw Object.assign(new Error("private write details"), { code });
       return writeFile(...args);
@@ -1666,7 +1674,7 @@ for (const kind of ["pending", "leases"] as const) {
     syncBuiltinESMExports();
     try {
       await assert.rejects(kind === "pending" ? f.prepare() : f.service.materialize(f.request(snapshot), signal),
-        { code: "artifact_unavailable" });
+        { code: kind === "pending" ? "ENOSPC" : "artifact_unavailable" });
     } finally {
       cleanupFault.mock.restore();
       write.mock.restore();
@@ -6340,6 +6348,39 @@ test("maintenance retries discard after publication recovery sync fails in the s
   assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
 });
 
+test("ENOSPC during promotion leaves the previous valid snapshot as the only publication", async t => {
+  const f = fixture(t);
+  f.write("file", "previous snapshot");
+  const previous = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(previous);
+  f.write("file", "new checkout contents");
+  const candidate = await f.prepare();
+  assert.notEqual(candidate.digest, previous.digest);
+  const nextSubmission = f.submission();
+  const fs = (await import("node:fs")).default;
+  const original = fs.writeFileSync;
+  const intent = join(realpathSync(f.root), "pending", candidate.id, "promotion.tmp");
+  const fault = Object.assign(new Error("fixture promotion write failed"), { code: "ENOSPC" });
+  const write = t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof original>) => {
+    if (args[0] === intent) throw fault;
+    return original(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(f.service.promote(candidate, nextSubmission), {
+      code: "ENOSPC", cause: fault, message: /Free space on the Mission Control data volume/,
+    });
+  } finally {
+    write.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await f.discardAndWait(candidate);
+  assert.equal(f.service.activeSnapshot(nextSubmission), null);
+  assert.deepEqual(readdirSync(join(f.root, "digests")), [previous.digest]);
+  assert.equal((await f.service.verify(previous, signal)).digest, previous.digest);
+  assert.equal(readFileSync(join(f.checkout, "file"), "utf8"), "new checkout contents");
+});
+
 test("disk failure and a deferred SQLite failure after rename leave no claim and recover only the marked bytes", async (t) => {
   // A live candidate already holds its reservation. Charging it twice during
   // rollback would exceed this allowance even with no other writers.
@@ -6351,15 +6392,18 @@ test("disk failure and a deferred SQLite failure after rename leave no claim and
   const { syncBuiltinESMExports } = await import("node:module");
   const original = fs.writeFile;
   const write = t.mock.method(fs, "writeFile", (...args: Parameters<typeof original>) => {
-    if (String(args[0]).endsWith("/manifest.json")) {
+    if (String(args[0]).endsWith("/manifest.tmp")) {
       failedWrite = true;
+      writeFileSync(String(args[0]), "{", { flag: "wx", mode: 0o400 });
       throw Object.assign(new Error("out of space"), { code: "ENOSPC" });
     }
     return original(...args);
   });
   syncBuiltinESMExports();
   try {
-    await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
+    const before = { ...f.service.status().failuresByCode };
+    await assert.rejects(f.prepare(), { code: "ENOSPC" });
+    assert.deepEqual(f.service.status().failuresByCode, { ...before, ENOSPC: before.ENOSPC + 1 });
   } finally {
     write.mock.restore();
     syncBuiltinESMExports();

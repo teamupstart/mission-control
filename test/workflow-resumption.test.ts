@@ -34,6 +34,7 @@ import type {
   WorkflowResumptionPolicy,
 } from "../src/shared/workflow.ts";
 import {
+  manualWorkflowTriggerKey,
   workflowRunResumesItself,
   workflowRunWaitsOnOperator,
 } from "../src/shared/workflow.ts";
@@ -435,6 +436,55 @@ async function personaFeedbackRun(
   );
   return { ...h, runId, bindingId, agentSessionId, paneId };
 }
+
+test("replaying a superseded failed capture leaves the latest low-space submission blocked", async t => {
+  const h = await personaFeedbackRun("superseded-capture", "v-superseded-capture", "manual");
+  t.after(() => h.manager.stop());
+  const gate = { code: "ENOSPC", error: "Free space on the Mission Control data volume, then retry capture." };
+  for (const round of [2, 3]) {
+    const now = Date.now();
+    const { submission } = h.store.createRepairSubmission({
+      id: `superseded-capture-${round}`, runId: h.runId, round, triggerSource: "manual",
+      triggerKey: manualWorkflowTriggerKey(h.bindingId, `capture-${round}`),
+      context: {}, evidence: {}, now,
+    });
+    h.store.setSubmissionState(submission.id, "failed", now);
+    h.store.setRunState(h.runId, "blocked", "capture_error", gate, now);
+  }
+  const before = h.store.listSubmissions(h.runId);
+  const current = h.store.latestSubmission(h.runId)!;
+  assert.equal(current.round, 3);
+  assert.equal(current.status, "failed");
+  const replay = await h.manager.resubmit(h.runId, { requestId: "capture-2" });
+  assert.ok(replay.ok && replay.idempotent);
+  assert.equal(replay.value.submission.round, 2);
+  assert.deepEqual(h.store.latestSubmission(h.runId), current);
+  assert.deepEqual(h.store.listSubmissions(h.runId), before);
+  const run = h.store.getRun(h.runId)!;
+  assert.equal(run.status, "blocked");
+  assert.equal(run.currentPhase, "capture_error");
+  assert.deepEqual(run.gateState, gate);
+  assert.deepEqual(h.store.listEvents(h.runId).filter(e => e.kind === "capture_resumed"), []);
+});
+
+test("a retained request ID replayed on another run conflicts and preserves both submissions", async t => {
+  const h = await personaFeedbackRun("cross-run-replay", "v-cross-run-replay", "manual");
+  t.after(() => h.manager.stop());
+  assert.ok(h.manager.cancel(h.runId, "operator").ok);
+  const next = await h.manager.submit(h.bindingId, { requestId: "later-review" });
+  assert.ok(next.ok);
+  const nextRun = next.value.run.id;
+  assert.notEqual(nextRun, h.runId);
+  await waitFor(() => h.store.getRun(nextRun)?.currentPhase === "persona_feedback", "later run did not reach repair");
+  const submissions = () => [h.runId, nextRun].map(id => h.store.listSubmissions(id).map(row => row.id));
+  const before = submissions();
+  assert.deepEqual(before.map(ids => ids.length), [1, 1]);
+  const replay = await h.manager.resubmit(nextRun, { requestId: "round-1" });
+  assert.ok(!replay.ok);
+  assert.equal(replay.reason, "conflict");
+  assert.equal(replay.message, "This request belongs to another workflow run");
+  assert.deepEqual(submissions(), before);
+});
 
 test("an expired manual request ID cannot stage evidence or open a round on a later run", async t => {
   const checkout = realpathSync(tempDir("manual-round-replay-"));
@@ -1714,6 +1764,52 @@ test("a grant on a run that does not resume itself leaves it blocked for a human
   assert.equal(h.store.latestSubmission(h.runId)?.round, 3);
   await h.manager.stop();
 });
+
+test("a round grant after capture_error is refused with one repair round left", async t => {
+  const h = await personaFeedbackRun("grant-capture-unspent", "v-grant-capture-unspent", "auto",
+    undefined, undefined, "/repo", { maxRepairRounds: 2 });
+  t.after(() => h.manager.stop());
+
+  // A session-triggered capture reaches the budget check without a manual request to replay.
+  const now = Date.now();
+  const { submission } = h.store.createRepairSubmission({
+    id: "unspent-capture-2", runId: h.runId, round: 2, triggerSource: "session",
+    triggerKey: `resume:${h.runId}:${h.store.latestSubmission(h.runId)!.evidenceFingerprint}`,
+    context: {}, evidence: {}, now,
+  });
+  h.store.setSubmissionState(submission.id, "failed", now);
+  h.store.setRunState(h.runId, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" }, now);
+
+  const summary = h.store.runSummary(h.runId)!;
+  assert.equal(summary.round, 2);
+  assert.equal(summary.maxRepairRounds, 2);
+  assert.ok(summary.recovery);
+  assert.equal(summary.recovery.operations.includes("grant-rounds"), false);
+
+  const grant = h.manager.grantRepairRounds(h.runId, { requestId: "grant-before-limit", rounds: 1 });
+  assert.equal(grant.ok, false);
+  assert.equal(grant.reason, "run_not_waiting");
+  assert.equal(h.store.getRun(h.runId)!.maxRepairRounds, summary.maxRepairRounds);
+});
+
+for (const overLimit of [true, false]) {
+  test(`a round grant after capture_error permits one explicit resubmission (${overLimit ? "round_limit" : "direct grant"})`, async () => {
+    const name = overLimit ? "grant-capture-limit" : "grant-capture-direct";
+    const h = await spentPersonaRun(name, `v-${name}`, "auto");
+    h.store.setRunState(h.runId, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" });
+    if (overLimit) h.store.blockForRoundLimit(h.store.getRun(h.runId)!);
+    assert.equal(h.store.runSummary(h.runId)?.recovery?.primary, "grant-rounds");
+    const granted = h.manager.grantRepairRounds(h.runId, { requestId: "grant-capture", rounds: 1 });
+    assert.ok(granted.ok);
+    assert.equal(granted.value.status, "blocked");
+    assert.equal(granted.value.maxRepairRounds, 2);
+    const retry = { requestId: "after-freeing-space", evidence: [] };
+    assert.ok((await h.manager.resubmit(h.runId, retry)).ok);
+    assert.ok((await h.manager.resubmit(h.runId, retry)).ok);
+    assert.equal(h.store.listSubmissions(h.runId).length, 3);
+    await h.manager.stop();
+  });
+}
 
 /**
  * A run blocked by a build that never recorded its parked phase must not be guessed at.

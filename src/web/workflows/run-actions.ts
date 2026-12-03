@@ -534,6 +534,13 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
     const _unsupported: never = primary;
     return null;
   }
+  if (availability.requestId && primary === "resubmit") {
+    return {
+      id: "retry-repository-capture", kind: "resubmit", label: "Retry repository capture",
+      tooltip: "Capture the checkout again using this round’s reserved evidence",
+      path: runPath(detail, "resubmit"), body: {}, confirm: null,
+    };
+  }
   const nextRound = detail.summary.round + 1;
   const needsFreshReview = detail.inspectorGate?.state.waitReason === "reviewed_tree_changed";
   return {

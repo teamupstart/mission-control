@@ -5111,12 +5111,13 @@ export function WorkflowRuns({
      * fresh id is what the daemon accepts there.
     */
     if (!unchanged) {
+      const captureRequestId = detail.summary.recovery?.resubmit?.requestId;
       actionController.run(actionId, async (requestId) => {
         await workflowRequest(`/api/workflow-runs/${detail.run.id}/resubmit`, {
           method: "POST",
-          body: JSON.stringify({ requestId, resubmitUnchanged: false, evidence }),
+          body: JSON.stringify({ requestId: captureRequestId ?? requestId, resubmitUnchanged: false, evidence }),
         });
-        evidenceDraft.clear();
+        if (!captureRequestId) evidenceDraft.clear();
       });
       return;
     }

@@ -18,6 +18,7 @@ import { renameNoReplaceAsync } from "../../symlink-publication.ts";
 import { cleanupBinding, type AllocationIdentity } from "./cleanup-native.ts";
 import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
+import { isRepositoryCaptureSpaceCode } from "@shared/workflow-lifecycle.ts";
 import { nativePlanFiles, type RemovalFile } from "../../plans/native.ts";
 import { STATE_DIR } from "../../config.ts";
 import { workflowErrorCode, workflowLog } from "../log.ts";
@@ -44,6 +45,16 @@ import { locatorFor, RepositoryOwnership, type DigestRemoval } from "./ownership
 import { seal, sampleCheckoutBoundary, type RepositoryCaptureInput } from "./seal.ts";
 import { RepositoryArtifactStorage } from "./storage.ts";
 import { DetachedDigestDirectory } from "./detached-directory.ts";
+
+/** Only these capture failures have a known operator remedy. Keep OS paths out of run state. */
+export class RepositoryCaptureSpaceError extends Error {
+  constructor(readonly code: "artifact_storage_space" | "ENOSPC", cause: unknown) {
+    const reason = code === "artifact_storage_space"
+      ? "The repository snapshot would leave too little free disk space."
+      : "The filesystem ran out of space while writing the repository snapshot.";
+    super(reason + " Free space on the Mission Control data volume, then retry capture.", { cause });
+  }
+}
 
 export interface WorkflowRepositoryArtifactCandidate {
   readonly boundary: string;
@@ -322,7 +333,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   private cleanupGate: Promise<void> = Promise.resolve();
   private finalizing: Promise<void> = Promise.resolve();
   private started = false;
-  private failures = 0;
+  private readonly failuresByCode = { artifact_unavailable: 0, ENOSPC: 0, artifact_storage_space: 0 };
   private activeRequest?: ActiveRequestLookup;
 
   private constructor(store: WorkflowStore, private readonly root: string, private readonly storage = new RepositoryArtifactStorage()) {
@@ -348,8 +359,14 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       return await fn();
     } catch (error) {
       if (error instanceof RepositoryCaptureChanged) throw error;
-      this.failures++;
-      workflowLog("warn", { event, error: workflowErrorCode(error) });
+      const code = workflowErrorCode(error);
+      workflowLog("warn", { event, error: code });
+      if ((event === "repository_seal" || event === "repository_promote")
+        && error instanceof Error && "code" in error && isRepositoryCaptureSpaceCode(error.code)) {
+        this.failuresByCode[error.code]++;
+        throw new RepositoryCaptureSpaceError(error.code, error);
+      }
+      this.failuresByCode.artifact_unavailable++;
       throw new RepositoryArtifactUnavailable(event === "repository_seal" ? { cause: error } : undefined);
     } finally {
       workflowLog("info", { event, duration_ms: Date.now() - start });
@@ -1471,7 +1488,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     return this.ownership.artifacts();
   }
   status() {
-    return { ...this.ownership.status(), failuresByCode: { artifact_unavailable: this.failures } };
+    return { ...this.ownership.status(), failuresByCode: { ...this.failuresByCode } };
   }
 
   private async start() {

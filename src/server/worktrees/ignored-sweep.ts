@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readlink, realpath, rename, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, matchesGlob } from "node:path";
+import { basename, dirname, isAbsolute, join, matchesGlob, relative } from "node:path";
 import { removeTree } from "../util/remove-tree.ts";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
 import { pathContains } from "./occupancy.ts";
@@ -174,7 +174,7 @@ async function verifyBatchLink(path: string, entry: string, batch: MoveBatch) {
 }
 
 function sweepInventory(path: string, { roots, trackedLinks, directories, files, committedTarget, isSourceDirectory }: Awaited<ReturnType<typeof dependencyTree>>,
-  preservePaths: readonly string[], device: number, budget: () => void, beforeReset = false) {
+  preservePaths: readonly string[], device: number, budget: () => void, outgoingTree?: () => ReturnType<typeof dependencyTree>) {
   const ancestors = new Set<string>();
   for (const root of roots) {
     for (let dir = dirname(root); dir !== "."; dir = dirname(dir)) ancestors.add(dir);
@@ -206,6 +206,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
   }
   const keptRoots = new Set<string>();
   const retainedEntries = new Set<string>();
+  const retiredLinks = new Set<string>();
   const linkedRoots = new Set<string>();
   const linkDirectories = new Set<string>();
   function keepDirectory(dir: string) {
@@ -270,7 +271,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
   }
   // Keep every hop needed to resolve a retained link. A path such as cache/../deps
   // needs cache to remain a directory, but its unrelated contents can still move.
-  async function traceLink(entry: string, view: "installed" | "target" | "uninstalled", depth = 0): Promise<string> {
+  async function traceLink(entry: string, view: "installed" | "target" | "uninstalled" | "retiring", depth = 0): Promise<string> {
     if (depth >= 40) throw new Error(`Cannot resolve dependency link: ${entry}`);
     const oid = view === "target" ? trackedLinks.get(entry) : undefined;
     let target = oid ? await committedTarget(oid) : await readlink(join(path, entry));
@@ -280,7 +281,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       target = target.slice(path.length);
       dir = ".";
     }
-    if (!oid) {
+    if (!oid && view !== "retiring") {
       linkedRoots.add(entry);
       keepDirectory(dirname(entry));
     }
@@ -303,18 +304,18 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       if (view === "target" && (directories.has(dir) || files.has(dir))) continue;
       if (view === "target") await verifyTargetParent(dir);
       const lookup = lstat(join(path, dir));
-      const item = await (view === "installed" ? lookup : lookup.catch(missingPath));
+      const item = await (view === "installed" || view === "retiring" ? lookup : lookup.catch(missingPath));
       if (!item) continue;
       seen.set(dir, item);
       if (item.isSymbolicLink()) dir = await traceLink(dir, view, depth + 1);
-      else if (item.isDirectory()) keepDirectory(dir);
+      else if (item.isDirectory() && view !== "retiring") keepDirectory(dir);
     }
     return dir;
   }
   async function retainDependency(entry: string) {
     // Reset installs the tracked link from the incoming tree. Its outgoing target
     // can be retired debris even while the outgoing link still resolves.
-    if (beforeReset && trackedLinks.has(entry)) return;
+    if (outgoingTree && trackedLinks.has(entry)) return;
     const absolute = join(path, entry);
     const lookup = realpath(absolute);
     const physical = await (trackedLinks.has(entry) ? lookup.catch(missingPath) : lookup);
@@ -330,11 +331,25 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       return;
     }
     seen.set(entry, await lstat(absolute));
-    const backing = await traceLink(entry, "installed");
-    if (join(path, backing) !== physical) throw new Error(`Cannot confirm dependency link target: ${entry}`);
-    // Git supplies tracked workspace sources. Their untracked children still
-    // need independent classification, including any nested dependency roots.
-    if (files.has(backing) || await isSourceDirectory(backing)) return;
+    const backing = relative(path, physical) || ".";
+    const supplied = files.has(backing) || await isSourceDirectory(backing);
+    let retiring = false;
+    if (!supplied && outgoingTree && !directories.has(backing) && !trackedLinks.has(backing)) {
+      const outgoing = await outgoingTree();
+      // A link created by the install can outlive the tracked workspace it uses.
+      // Archive it and let its other untracked hops be classified independently.
+      retiring = !outgoing.trackedLinks.has(entry) && !outgoing.files.has(entry) &&
+        await outgoing.isSourceDirectory(backing);
+    }
+    if (await traceLink(entry, retiring ? "retiring" : "installed") !== backing) {
+      throw new Error(`Cannot confirm dependency link target: ${entry}`);
+    }
+    if (retiring) {
+      retiredLinks.add(entry);
+      return;
+    }
+    // Tracked workspace sources keep their own cleanup policy.
+    if (supplied) return;
     linkedRoots.add(backing);
     retainedEntries.add(backing);
   }
@@ -452,6 +467,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
   async function inventory(listings: { ignored: string[]; ordinary: string[] }, select: "ignored" | "ordinary", measure = true) {
     keptRoots.clear();
     retainedEntries.clear();
+    retiredLinks.clear();
     linkedRoots.clear();
     linkDirectories.clear();
     // A dependency directory can be ignored on one side of reset and ordinary
@@ -462,10 +478,14 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     const topLevel = outermost(listings[select]);
     for (const entry of topLevel) await classify(entry, false);
     await discoverInstalledLinks(listings.ignored.length === 0 && listings.ordinary.length === 0);
-    if (!selectedPaths.size) return;
-    if (linkedRoots.size || linkDirectories.size) {
+    if (selectedPaths.size && (linkedRoots.size || linkDirectories.size)) {
       selectedPaths.clear();
       for (const entry of topLevel) await classify(entry, true);
+    }
+    for (const link of retiredLinks) {
+      let parent = dirname(link);
+      while (parent !== "." && !selectedPaths.has(parent)) parent = dirname(parent);
+      if (parent === ".") selectedPaths.set(link, 0);
     }
     if (select === "ignored" && measure) for (const entry of selectedPaths.keys()) selectedPaths.set(entry, await inspectMoveTree(entry));
   }
@@ -530,7 +550,9 @@ export async function sweepIgnored(request: SweepRequest, {
     const untracked = await listUntracked(path, false, git);
     if (!ignored.length && !untracked.length && !dependencies.trackedLinks.size) return { ok: true } as const;
     const budget = createBudget();
-    const { selectedPaths: moves, seen, inventory, inspectMoveTree } = sweepInventory(path, dependencies, preservePaths, slotStat.dev, budget, request.beforeReset);
+    let outgoing: ReturnType<typeof dependencyTree> | undefined;
+    const outgoingTree = request.beforeReset ? () => outgoing ??= dependencyTree(path, "HEAD", git) : undefined;
+    const { selectedPaths: moves, seen, inventory, inspectMoveTree } = sweepInventory(path, dependencies, preservePaths, slotStat.dev, budget, outgoingTree);
     await inventory({ ignored, ordinary: untracked }, "ignored");
     if (!moves.size) return { ok: true } as const;
     const candidateCount = moves.size;

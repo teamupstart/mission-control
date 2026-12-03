@@ -2074,3 +2074,49 @@ test("a cached claim reinstalls when cleanup retires its dependency root", async
   assert.deepEqual(await manager.release(cold), { outcome: "released" });
   assert.deepEqual(await manager.release(await check(3)), { outcome: "released" });
 });
+
+
+test("return archives the installed link to a retired workspace and the next check rebuilds it", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { origin, clone } = repository("mission-check-retired-workspace-");
+  writeFileSync(join(origin, "package.json"), "{}");
+  writeFileSync(join(origin, ".gitignore"), "node_modules/\ncache/\n");
+  gitIn(origin, "add", ".gitignore", "package.json");
+  gitIn(origin, "commit", "-qm", "track root package");
+  gitIn(origin, "checkout", "-qb", "with-workspace");
+  mkdirSync(join(origin, "packages/ui"), { recursive: true });
+  writeFileSync(join(origin, "packages/ui/package.json"), "workspace bytes");
+  gitIn(origin, "add", ".");
+  gitIn(origin, "commit", "-qm", "add workspace");
+  const workspaceSha = gitIn(origin, "rev-parse", "HEAD");
+  gitIn(origin, "checkout", "-q", "main");
+  gitIn(clone, "fetch", "origin");
+  const claim = steps(({ cwd }) => {
+    mkdirSync(join(cwd, "node_modules"), { recursive: true });
+    mkdirSync(join(cwd, "cache"), { recursive: true });
+    symlinkSync("../packages/ui", join(cwd, "cache/shortcut"));
+    symlinkSync("../cache/shortcut", join(cwd, "node_modules/ui"));
+    return ok;
+  });
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep);
+  const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: workspaceSha, runClaim: true, owner: { kind: "check", key: "build" } });
+  const first = await acquire();
+  assert.equal(first.outcome, "acquired", JSON.stringify(first));
+  const { path, slotId } = first.lease;
+  assert.equal(readFileSync(join(path, "node_modules/ui/package.json"), "utf8"), "workspace bytes");
+  assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+  assert.equal(manager.store.slot(slotId)?.state, "available");
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  assert.equal(readlinkSync(join(evidence, batch!, "node_modules/ui")), "../cache/shortcut");
+  assert.equal(readlinkSync(join(evidence, batch!, "cache/shortcut")), "../packages/ui");
+  const next = await acquire();
+  assert.equal(next.outcome, "acquired", JSON.stringify(next));
+  assert.equal(next.lease.slotId, slotId);
+  assert.equal(claim.ran.length, 2);
+  assert.equal(readFileSync(join(path, "node_modules/ui/package.json"), "utf8"), "workspace bytes");
+  assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+});

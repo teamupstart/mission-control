@@ -14,9 +14,9 @@ function pendingMessage(page: Page) {
   return page.getByRole("status").filter({ hasText: "To Steve" }).filter({ has: page.getByRole("button", { name: "Cancel", exact: true }) });
 }
 
-async function expectOverflowRecovery(page: Page, daemon: DaemonHandle, screenshot: string) {
-  const notice = page.getByRole("status").filter({ hasText: "Voice capture exceeded 60 seconds" });
-  await expect(notice).toContainText("Repeat the message in shorter parts.", { timeout: 100_000 });
+async function expectOverflowRecovery(page: Page, daemon: DaemonHandle, screenshot: string, seconds = 60) {
+  const notice = page.getByRole("status").filter({ hasText: `Voice capture exceeded ${seconds} seconds` });
+  await expect(notice).toContainText("Repeat the message in shorter parts.", { timeout: 400_000 });
   await captureCard(notice, screenshot);
   await expect(pendingMessage(page)).toHaveCount(0);
   await openVoiceTab(page, "Recently heard", daemon.baseURL);
@@ -43,36 +43,67 @@ test("a listener overflow releases the pending addressed message and offers reco
   } finally { listener.stop(); }
 });
 
-for (const end of ["silence", "release", "overflow"]) test(end === "overflow"
+test("the macOS message limit persists across Voice settings visits", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon);
+  await openVoiceTab(page, "Listening", daemon.baseURL);
+  const limit = page.getByLabel("Maximum message duration");
+  await expect(limit).toHaveValue("300");
+  await captureCard(limit.locator("../.."), "capture-duration-setting");
+  await limit.selectOption("120");
+  await expect.poll(async () => (await (await page.request.get(daemon.baseURL + "/api/voice/config")).json()).config.captureSeconds).toBe(120);
+  await page.reload();
+  await expect(limit).toHaveValue("120");
+});
+
+for (const end of ["silence", "release", "overflow", "held-overflow"]) test(end === "overflow"
   ? "native capture overflow cancels a pending addressed message without any session delivery"
+  : end === "held-overflow" ? "native Push-to-talk overflow discards the whole hold"
   : `continuous native desktop audio reaches the addressed session once on ${end}`, async ({ dashboard: page, daemon }) => {
+  const held = end === "release" || end === "held-overflow";
   const models = process.env.MISSION_LONG_VOICE_MODELS;
   test.skip(process.platform !== "darwin" || !models, "Requires installed macOS FluidAudio models");
-  test.setTimeout(240_000);
-  const words = readFileSync("test/fixtures/voice/long-message.txt", "utf8").trim();
+  test.setTimeout(540_000);
+  const paragraph = readFileSync("test/fixtures/voice/long-message.txt", "utf8").trim();
+  const words = [paragraph, ...Array<string>(4).fill(paragraph.replace(/^Steve, /, ""))].join(" ");
   const wav = join(daemon.home, "long-message.wav");
   const execute = promisify(execFile);
   await execute("/usr/bin/say", ["-v", "Samantha", "-r", "115", "-o", wav, "--file-format=WAVE", "--data-format=LEI16@16000", words]);
   await setupCards(page, daemon, 15);
-  expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { endOfSpeechMs: 3000, listeningMode: "always-on" } })).ok()).toBe(true);
+  expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { endOfSpeechMs: 3000, listeningMode: held ? "push-to-talk" : "always-on" } })).ok()).toBe(true);
   const session = await runningAgent(page, daemon, "Steve");
   await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: session.task!.callSign! }).first().click();
-  const native = execute("swift", ["test", "-c", "release", "--package-path", "native/voice-listener", "--filter", "ContinuousSpeechTests.testContinuousDesktopCapture"], {
-    env: { ...process.env, MISSION_LONG_VOICE_HELD: end === "release" ? "1" : "0", MISSION_LONG_VOICE_WAV: wav, MISSION_VOICE_MODEL_DIR: models, MISSION_VOICE_LISTENER_INSTANCE: "desktop-cpu",
+  const native = execute("xcrun", ["xctest", "-XCTest", "VoiceListenerTests.ContinuousSpeechTests/testContinuousDesktopCapture",
+    process.env.MISSION_LONG_VOICE_TEST_BUNDLE!], {
+    env: { ...process.env, MISSION_LONG_VOICE_OVERFLOW: end.endsWith("overflow") ? "1" : "0", MISSION_LONG_VOICE_DEDICATED: held ? "1" : "0", MISSION_LONG_VOICE_WAV: wav, MISSION_VOICE_MODEL_DIR: models, MISSION_VOICE_LISTENER_INSTANCE: "desktop-cpu",
       ...(end === "overflow" && { MISSION_LONG_VOICE_PENDING_WAV: resolve("test/fixtures/voice/steve-check-the-build.wav") }),
-      MISSION_VOICE_DAEMON_URL: daemon.baseURL, MISSION_VOICE_TOKEN_FILE: join(daemon.home, "token") }, timeout: 150_000,
+      MISSION_VOICE_DAEMON_URL: daemon.baseURL, MISSION_VOICE_TOKEN_FILE: join(daemon.home, "token") }, timeout: 450_000,
   });
   const card = pendingMessage(page);
-  const finished = native.then(({ stdout }) => console.log(stdout));
+  const finished = native.then(({ stdout, stderr }) => {
+    console.log(stdout, stderr);
+    const seconds = end.endsWith("overflow") ? 302 : 300;
+    expect(stdout + stderr).toContain(`Desktop CPU capture: ${seconds * 16_000} samples at 16 kHz, ${seconds}.0 seconds, held=${held}, dedicated=${held}`);
+  }, error => {
+    console.log(error.stdout, error.stderr);
+    throw error;
+  });
+  if (end === "held-overflow") {
+    const notice = page.getByRole("status").filter({ hasText: "Voice capture exceeded 300 seconds" });
+    await Promise.all([finished, expect(notice).toBeVisible({ timeout: 400_000 })]);
+    const history = await (await page.request.get(daemon.baseURL + "/api/voice/heard")).json();
+    expect(history.entries).toEqual([expect.objectContaining({ outcome: "ignored", rule: "capture-limit", text: "" })]);
+    expect(withDaemonDb(daemon, db => db.prepare("SELECT spoken_words FROM session_spoken_turns").all())).toEqual([]);
+    return;
+  }
   if (end === "overflow") {
     await Promise.all([finished, (async () => {
       await expect(card).toContainText(/check the build/i, { timeout: 90_000 });
-      await expectOverflowRecovery(page, daemon, "native-overflow-recovery");
+      await expectOverflowRecovery(page, daemon, "native-overflow-recovery", 300);
     })()]);
     expect(withDaemonDb(daemon, db => db.prepare("SELECT spoken_words FROM session_spoken_turns").all())).toEqual([]);
     return;
   }
-  await Promise.all([finished, expect(card).toHaveCount(1, { timeout: 150_000 }).then(() => captureCard(card, "native-long-message-" + end))]);
+  await Promise.all([finished, expect(card).toHaveCount(1, { timeout: 450_000 }).then(() => captureCard(card, "native-long-message-" + end))]);
   await expect(page.getByText(/Mock reply to: please open the blue folder/i).first()).toBeVisible({ timeout: 30_000 });
   const history = await (await page.request.get(daemon.baseURL + "/api/voice/heard")).json();
   expect(history.entries).toEqual([expect.objectContaining({ matchedName: "Steve", outcome: "sent" })]);

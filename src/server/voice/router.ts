@@ -82,7 +82,7 @@ export interface PendingVoiceAction extends ActionTime {
 const ONSET_TRANSIT_MS = 250;
 // A missing Cancel result must eventually release its countdown reservation.
 const SPEECH_RESULT_TIMEOUT_MS = 35_000;
-const FLUID_SPEECH_RESULT_TIMEOUT_MS = 90_000; // One minute of speech, closing silence and CPU decoding.
+const FLUID_DECODE_MARGIN_MS = 30_000; // Closing silence and CPU decoding after capture.
 
 const HISTORY_LIMIT = 50;
 /**
@@ -90,7 +90,7 @@ const HISTORY_LIMIT = 50;
  * end well inside this (the listener's held-retry budget is 55 seconds). A separated capture older
  * than this is refused rather than split again, since nothing remains to say which parts routed.
  */
-const SEPARATED_RETRY_MS = 5 * 60_000;
+const SEPARATED_RETRY_MS = 7 * 60_000;
 // At most HISTORY_LIMIT reservations can time out per 35 s. Two batches cover
 // the listener's 55 s held-POST retry budget even under sustained load.
 const EXPIRED_SPEECH_LIMIT = 2 * HISTORY_LIMIT;
@@ -374,7 +374,7 @@ export class VoiceRouter {
 
   constructor(
     private readonly state: () => Pick<VoiceState, "mode" | "roster"> & {
-      backend: VoiceBackend | null; reportsSpeechOnset?: boolean; longCapture?: boolean;
+      backend: VoiceBackend | null; reportsSpeechOnset?: boolean; captureSeconds?: number;
       /** The Always-on separator word. Absent or null routes every capture whole. */
       separatorWord?: string | null;
       /** The `voice-prefix-recovery` preview: recover a call sign after a stray leading word or two. */
@@ -393,7 +393,7 @@ export class VoiceRouter {
 
   captureLimit(key: string): void {
     const id = randomUUID();
-    const detail = "Voice capture exceeded 60 seconds. Repeat the message in shorter parts.";
+    const detail = `Voice capture exceeded ${this.state().captureSeconds ?? 60} seconds. Repeat the message in shorter parts.`;
     // The discarded phrase may have been Cancel. Settle only the card it reserved at onset.
     const capture = this.speechCaptures.get(key);
     if (capture) this.cancel(capture.cardId, detail, undefined, key);
@@ -547,13 +547,15 @@ export class VoiceRouter {
       const item = this.open.get(action.id);
       if (!item?.speechDeadlineUs) return;
       if (onsetUs >= item.speechDeadlineUs) continue;
+      const { captureSeconds } = this.state();
+      const resultTimeout = captureSeconds ? captureSeconds * 1000 + FLUID_DECODE_MARGIN_MS : SPEECH_RESULT_TIMEOUT_MS;
       const timeout = setTimeout(() => {
         this.expiredSpeechKeys.add(key);
         if (this.expiredSpeechKeys.size > EXPIRED_SPEECH_LIMIT) {
           this.expiredSpeechKeys.delete(this.expiredSpeechKeys.values().next().value!);
         }
         this.releaseSpeechReservation(key);
-      }, (this.state().longCapture ? FLUID_SPEECH_RESULT_TIMEOUT_MS : SPEECH_RESULT_TIMEOUT_MS) + (options.held ? VOICE_MAX_HOLD_MS : 0));
+      }, resultTimeout + (options.held ? VOICE_MAX_HOLD_MS : 0));
       timeout.unref();
       this.speechCaptures.set(key, { cardId: action.id, timeout });
       return;

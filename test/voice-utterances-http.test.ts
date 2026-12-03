@@ -1771,6 +1771,22 @@ test("capture overflow cancels the reserved addressed message after its countdow
   assert.deepEqual(queued("Will"), []);
 });
 
+test("a configurable listener reports the selected 120-second limit in the card and history", async () => {
+  const config = (captureSeconds: number) => app.request("/api/voice/config", { method: "PUT",
+    headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ captureSeconds }) });
+  assert.equal((await config(120)).status, 200);
+  assert.equal((await post("/voice/listener/hello", { backend: "fluidaudio", version: "4.2", configurableCapture: true,
+    devices: [], microphone: "granted", modelLoaded: true, reportsSpeechOnset: true }, token)).status, 200);
+  const directive = voiceStateStore.directive();
+  assert.equal(directive.captureSeconds, 120);
+  const response = await post("/voice/listener/speech?revision=" + directive.revision,
+    { phase: "capture-limit", speechStartUs: voiceStateStore.hostNowUs() }, token);
+  assert.deepEqual(await response.json(), { accepted: true });
+  const message = "Voice capture exceeded 120 seconds. Repeat the message in shorter parts.";
+  assert.equal(cards.at(-1)?.detail, message);
+  assert.equal((await readHeard())[0]?.detail, message);
+});
+
 test("overflow reported after dated key-up cancels the message reserved during that hold", async t => {
   await setupOnsetCountdown(t);
   const id = "released-overflow-target";
@@ -1934,7 +1950,7 @@ test("a hold that outlasts the decode budget keeps its reserved countdown until 
   const speechStartUs = voiceStateStore.hostNowUs();
   const started = await post("/voice/listener/speech?revision=" + held, { phase: "start", speechStartUs }, token);
   assert.deepEqual(await started.json(), { accepted: true });
-  // The key stays down past the 90-second decode budget, still inside the two-minute hold.
+  // The key stays down past the 90-second decode budget, still inside the 330-second hold.
   for (let i = 0; i < 10; i++) {
     t.mock.timers.tick(10_000);
     await reportKey(true);
@@ -1974,7 +1990,7 @@ test("a held reservation that never gets its transcript releases the message at 
   const started = await post("/voice/listener/speech?revision=" + held,
     { phase: "start", speechStartUs: voiceStateStore.hostNowUs() }, token);
   assert.deepEqual(await started.json(), { accepted: true });
-  const deadline = 120_000 + 90_000; // VOICE_MAX_HOLD_MS plus the long-capture decode budget, from the onset.
+  const deadline = 330_000 + 90_000; // VOICE_MAX_HOLD_MS plus the long-capture decode budget, from the onset.
   for (let i = 0; i < 11; i++) {
     t.mock.timers.tick(10_000);
     await reportKey(true);
@@ -2329,7 +2345,7 @@ test("new onsets preserve an active dictation claim and abandoned onsets expire"
   for (let i = 1; i <= 51; i++) router.speechStarted("other-" + i, onset + i);
   assert.equal(router.hasSpeechOnset(key), true);
   assert.equal((await post(path, { phase: "preview", speechStartUs: onset, text: "Steve" }, token)).headers.get("x-voice-dictation"), "1");
-  t.mock.timers.tick(5 * 60_000);
+  t.mock.timers.tick(7 * 60_000);
   assert.equal(router.hasSpeechOnset(key), false);
   assert.equal(router.hasSpeechOnset("other-51"), false);
   router.speechStarted(key, onset); // A delayed retry cannot revive an expired claim as a session command.

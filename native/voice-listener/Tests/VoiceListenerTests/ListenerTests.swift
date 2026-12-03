@@ -515,6 +515,38 @@ final class ListenerTests: XCTestCase {
         XCTAssertEqual(result.samples, voiced + quiet)
     }
 
+    func testConfiguredCaptureBoundaries() throws {
+        for limit in [CaptureLimit.oneMinute, .twoMinutes, .fiveMinutes] {
+            let voice = Array(repeating: Float(0.2), count: limit.samples)
+            let end = Int64(limit.samples) * Segment.sampleNs
+            let quiet = Array(repeating: Float.zero, count: 80_000)
+            for held in [false, true] {
+                var drops: [SpeechDrop] = []
+                var gate = SpeechGate(held: held, endOfSpeechMs: 5000, limit: limit) { _, reason in drops.append(reason) }
+                XCTAssertNil(gate.feed(voice, active: true, endNs: end))
+                let captured = held ? gate.finish(at: end / 1_000_000)
+                    : gate.feed(quiet, active: false, endNs: end + 5_000_000_000)
+                XCTAssertEqual(captured?.samples.count, limit.samples + (held ? 0 : quiet.count))
+                XCTAssertEqual(captured?.samples.prefix(limit.samples), voice[...])
+                XCTAssertNil(gate.feed(voice, active: true, endNs: end * 2))
+                XCTAssertNil(gate.feed([0.3], active: true, endNs: end * 2 + Segment.sampleNs))
+                XCTAssertNil(gate.finish(at: end * 2 / 1_000_000 + 1))
+                XCTAssertEqual(drops, [.captureLimit])
+            }
+        }
+    }
+
+    func testHeldPauseDoesNotRenewTheMessageLimit() {
+        var dropped: [SpeechDrop] = []
+        var gate = SpeechGate(held: true, endOfSpeechMs: 800, limit: .fiveMinutes) { _, reason in dropped.append(reason) }
+        let speech = Array(repeating: Float(0.2), count: 320)
+        XCTAssertNil(gate.feed(speech, active: true, endNs: 20_000_000))
+        XCTAssertNotNil(gate.feed(Array(repeating: 0, count: 12_800), active: false, endNs: 820_000_000))
+        XCTAssertNil(gate.feed(speech, active: true, endNs: 300_020_000_000))
+        XCTAssertNil(gate.finish(at: 300_020))
+        XCTAssertEqual(dropped, [.captureLimit])
+    }
+
     func testLegacyCaptureCountsLeadAndClosingSilenceTowardsThirtySeconds() {
         let quiet = Array(repeating: Float.zero, count: 320)
         var drops: [SpeechDrop] = []

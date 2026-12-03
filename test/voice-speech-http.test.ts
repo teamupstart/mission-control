@@ -651,7 +651,7 @@ test("delayed utterances are logged within the playback history window and disca
   await holder.announce(); await holder.hello();
   const early = Date.now();
   await holder.event(await audition(), "ended");
-  t.mock.timers.tick(180_000);
+  t.mock.timers.tick(390_000);
   await holder.hello();
   const send = (time: number, text: string) => holder.request(utterancePath(), { ...capture(text), capturedAt: time });
   assert.deepEqual(await (await send(early, "Steve delayed")).json(), { accepted: false });
@@ -2136,7 +2136,7 @@ test("a backward wall-clock step during playback excludes buffered frames under 
     assert.deepEqual(await (await holder.request(utterancePath(grant.revision), frame)).json(), { accepted: false });
     assert.equal((await readHeard())[0]?.rule, "while-speaking");
   }
-  steady += 180_001; wall += 180_001;
+  steady += 390_001; wall += 390_001;
   await holder.hello();
   const fresh = await holder.poll();
   const recent = await readHeard();

@@ -334,6 +334,7 @@ const voiceFields = {
   listeningMode: "setting",
   hotkey: "setting",
   autoMuteDuringCalls: "setting",
+  captureSeconds: "setting",
   endOfSpeechMs: "setting",
   separatorWord: "setting",
   showTranscript: "setting",

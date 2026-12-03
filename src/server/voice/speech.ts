@@ -105,8 +105,8 @@ const MAX_PENDING_JOBS = 2;
 const MAX_PENDING_ANNOUNCEMENTS = 3;
 /** Synthesis attempts for one announcement: a transient failure retries once, before handoff only. */
 const ANNOUNCEMENT_ATTEMPTS = 2;
-// The listener can buffer 120 seconds of capture and retry its POST for another 55 seconds.
-const PLAYBACK_HISTORY_MS = 180_000;
+// The listener can buffer 330 seconds in a hold and retry its POST for another 55 seconds.
+const PLAYBACK_HISTORY_MS = 390_000;
 
 function playbackInterval(start: HandoffClock, ended: number, monotonic: number) {
   // Across a backward step, buffered frames can be dated on either side of

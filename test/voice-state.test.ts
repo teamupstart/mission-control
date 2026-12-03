@@ -79,6 +79,7 @@ test("the config schema holds every contract A field with its default", () => {
     listeningMode: "always-on",
     hotkey: "cmd+ctrl+alt+v",
     autoMuteDuringCalls: true,
+    captureSeconds: 300,
     endOfSpeechMs: 2000,
     separatorWord: "bagel",
     showTranscript: true, transcriptWords: 20, transcriptStyle: "card", transcriptCorner: "bottom-right",
@@ -272,7 +273,7 @@ for (const listeningMode of ["always-on", "push-to-talk"] as const) {
     const snapshot = { ...REPORT, callActive: true, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
       capabilities: { hotkey: { available: true, reason: null } }, pushToTalk: true,
       pushToTalkSession: h.store.state().pushToTalkSession, pushToTalkPressedAtHostUs: pressed };
-    for (let seconds = 0; seconds < 120; seconds += 5) {
+    for (let seconds = 0; seconds < VOICE_MAX_HOLD_MS / 1000; seconds += 5) {
       h.store.acceptHello(listenerId, HELLO);
       h.store.acceptShellReport({ ...snapshot, reportedAtHostUs: h.hostNowUs() });
       assert.equal(h.store.directive().capture, true);
@@ -971,6 +972,23 @@ test("a Push-to-talk hold never carries the first-preview hold", t => {
   assert.equal(hold.firstPreviewVoicedMs, undefined);
 });
 
+test("only capable FluidAudio listeners receive capture limits and edits revoke the old grant", t => {
+  const h = harness({ config: { backend: "fluidaudio", muted: false, listeningMode: "always-on" } });
+  t.after(() => h.store.reset());
+  const hello = { ...HELLO, backend: "fluidaudio" as const, version: "4.2" };
+  assert.ok(h.store.acceptHello(listenerId, hello).ok);
+  assert.equal(h.store.directive().captureSeconds, undefined);
+  assert.equal(h.store.routingState().captureSeconds, 60);
+  assert.ok(h.store.acceptHello(listenerId, { ...hello, configurableCapture: true }).ok);
+  const before = h.store.directive();
+  assert.equal(before.captureSeconds, 300);
+  h.setConfig({ captureSeconds: 120 });
+  const after = h.store.directive();
+  assert.equal(after.captureSeconds, 120);
+  assert.notEqual(before.revision, after.revision);
+  assert.equal(h.store.routingState().captureSeconds, 120);
+});
+
 for (const version of ["4.2", "4.3"]) {
   test(`FluidAudio ${version} can use daemon-directed capture after switching from muted Always-on to Push-to-talk`, t => {
     const h = harness({ config: { backend: "fluidaudio", listeningMode: "always-on", muted: true },
@@ -1085,7 +1103,7 @@ test("direct holds require a served grant, reject pre-grant presses and consume 
   assert.equal(h.store.releasedCapture(revision), undefined);
 });
 
-test("direct release enforces the two-minute duration and age cutoffs, grant revocation and exact shell release", t => {
+test("direct release enforces the 330-second duration and age cutoffs, grant revocation and exact shell release", t => {
   const speechDirectory = tempDir("voice-release-bounds-");
   t.after(() => rmSync(speechDirectory, { recursive: true, force: true }));
   const h = harness({ speechDirectory, config: { listeningMode: "push-to-talk" },

@@ -119,6 +119,7 @@ struct SpeechGate {
     private var quiet = 0
     private var startNs: Int64 = 0
     private var capturedAt: Int64 = 0
+    private var holdDeadlineNs: Int64?
     private var firstVoicedSample = 0
     // Voiced samples in the open phrase. Every phrase boundary starts it again from zero.
     private var voicedSamples = 0
@@ -206,6 +207,9 @@ struct SpeechGate {
             startNs = endNs - Int64(lead.count + frame.count) * Segment.sampleNs
             capturedAt = toUnixMs(startNs)
             firstVoicedSample = lead.count + (frame.firstIndex { abs($0) > Self.activityFloor } ?? frame.count)
+            if held, limit.spansHold, holdDeadlineNs == nil {
+                holdDeadlineNs = startNs + Int64(firstVoicedSample + limit.samples) * Segment.sampleNs
+            }
             onSpeechStart((startNs + Int64(firstVoicedSample) * Segment.sampleNs) / 1000)
             samples = lead
             voicedSamples = 0
@@ -222,15 +226,16 @@ struct SpeechGate {
 
         // Legacy daemons reserve a pending action for only 35 seconds. Count the
         // whole buffer and settle at 30 seconds, including lead-in and closing silence.
-        let capacity = limit.samples + (limit == .oneMinute ? firstVoicedSample : 0)
-        if !discarding && ((limit == .oneMinute && !active) || count <= capacity - samples.count) {
+        let capacity = holdDeadlineNs.map { max(0, Int(($0 - startNs) / Segment.sampleNs)) }
+            ?? (limit.samples + (limit != .legacy ? firstVoicedSample : 0))
+        if !discarding && ((limit != .legacy && !active) || count <= capacity - samples.count) {
             samples.append(contentsOf: frame.prefix(count))
             if active { voicedSamples += count }
             if ended {
                 defer { samples.removeAll(); voicedSamples = 0 }
                 return segment(samples)
             }
-            if limit == .oneMinute || samples.count < capacity { return nil }
+            if limit != .legacy || samples.count < capacity { return nil }
         }
         // Drop the entire unfinished instruction. Its tail must never start another segment.
         if !discarding {
@@ -605,7 +610,7 @@ final class Microphone {
         self.onSpeechStart = onSpeechStart
         self.onSegmentDropped = onSegmentDropped
         self.onQueueFull = onQueueFull
-        heldSpeech = held ? HeldSpeech() : nil
+        heldSpeech = held ? HeldSpeech(limit: max(120 * 16_000, limit.samples + 16_000 * 2)) : nil
         (segments, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(2))
         try Self.selectInput(selection, from: devices) { device in
             var object = device

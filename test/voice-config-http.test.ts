@@ -111,6 +111,17 @@ test("GET returns every contract A field with its default", async () => {
   assert.deepEqual(await response.json(), { config: VOICE_CONFIG_DEFAULTS });
 });
 
+test("capture duration defaults to five minutes and accepts only bounded presets", async () => {
+  const duration = async () => (await (await json("/api/voice/config")).json()).config.captureSeconds;
+  assert.equal(await duration(), 300);
+  for (const captureSeconds of [60, 120, 300]) {
+    assert.equal((await json("/api/voice/config", "PUT", { captureSeconds })).status, 200);
+    assert.equal(await duration(), captureSeconds);
+  }
+  assert.equal((await json("/api/voice/config", "PUT", { captureSeconds: 301 })).status, 400);
+  assert.equal(await duration(), 300);
+});
+
 test("new and existing voice profiles default to two seconds and preserve independent Cancel settings", async () => {
   const config = async () => (await (await json("/api/voice/config")).json()).config;
   assert.equal((await config()).endOfSpeechMs, 2000);

@@ -96,10 +96,15 @@ For the recognizer test, generate clips with `python3 scripts/voice-spike/corpus
 `VOICE_TEST_CORPUS` to the absolute path of `.tmp/voice-spike/audio`, and set
 `MISSION_VOICE_MODEL_DIR` to the downloaded model revision directory.
 
+The macOS voice acceptance criterion is a **300-second maximum** in both Always-on and
+Push-to-talk. At 300 seconds, closing silence or key release must deliver every word of
+one addressed message exactly once. At 302 seconds, both modes must report the
+300-second limit and produce zero delivery receipts.
+
 To exercise long messages with the installed macOS models, build the dashboard and daemon
 and set `MISSION_LONG_VOICE_MODELS` to the downloaded FluidAudio revision directory.
 Run `npm run test:e2e -- --workers=1 voice-long-capture.spec.ts`. The spec synthesizes a
-known message, feeds one minute of PCM into the release listener at microphone callback
+known message, feeds five minutes of PCM into the release listener at microphone callback
 speed, and compares the receiving SDK session's delivery receipt word for word. It runs
 once with automatic silence detection and once with a dated push-to-talk release.
 

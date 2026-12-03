@@ -104,7 +104,7 @@ final class Segment {
         (segments, source) = AsyncStream.makeStream()
         if exclusive { Self.exclusiveOwner = self }
         observe("silence interval \(endOfSpeechMs) ms")
-        observe("capture limit \(limit.rawValue) s")
+        observe("capture limit \(limit.seconds) s")
         observe("opened \(opening)")
         if ["reconfigured", "unplugged"].contains(selection) && opening == 1 {
             signal(SIGUSR1, SIG_IGN)

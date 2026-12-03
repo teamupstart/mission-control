@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import type { FullConfig } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import { snapshotWebBuild } from "./fixtures/web-build.ts";
@@ -29,6 +31,14 @@ export default async function globalSetup(config: FullConfig): Promise<() => Pro
   );
   let build: ReturnType<typeof snapshotWebBuild>;
   try {
+    // Build once before the real-model specs share the release XCTest bundle. SwiftPM
+    // holds its build directory lock throughout a five-minute recording under swift test.
+    if (process.platform === "darwin" && process.env.MISSION_LONG_VOICE_MODELS) {
+      const args = ["-c", "release", "--package-path", "native/voice-listener"];
+      execFileSync("swift", ["test", ...args, "--filter", "testConfiguredCaptureBoundaries"], { stdio: "inherit" });
+      const bin = execFileSync("swift", ["build", ...args, "--show-bin-path"], { encoding: "utf8" }).trim();
+      process.env.MISSION_LONG_VOICE_TEST_BUNDLE = join(bin, "VoiceListenerTests.xctest");
+    }
     build = snapshotWebBuild(fileURLToPath(new URL("../dist/web", import.meta.url)));
     process.env.MC_E2E_WEB_SNAPSHOT = build.directory;
   } catch (error) {

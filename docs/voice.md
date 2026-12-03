@@ -91,7 +91,7 @@ after the pause stay together, in order, and nothing reaches Recently heard, a c
 or a session until key-up. Each hold is a new message, routed on its own words, so two holds can
 address two agents. The safeguards below still end a hold without sending it. A missing shortcut
 or disconnected desktop keeps capture off. A missing key-up discards the hold
-after two minutes, and speech a hold loses to an input gap or to the capture limit discards the
+after 330 seconds, and speech a hold loses to an input gap or to the capture limit discards the
 whole hold. Tap-to-mute, manual mute, call auto-mute, the automatic
 end-of-speech delay and the separator word apply to Always-on. Switching back restores their saved values.
 
@@ -235,7 +235,9 @@ prompt belongs to the desktop launcher in [phase 10](plans/voice-addressing-for-
 On startup and every ten seconds, the helper posts to `/voice/listener/hello`. The Swift
 helper advertises version 4.3 when it has the desktop's private hold pipe and 4.2 otherwise.
 The response carries the daemon's protocol version. With 4.2 on both sides, FluidAudio
-can capture a minute and report overflow. Against a 4.0 or 4.1 daemon, the helper keeps
+can capture a minute and report overflow. Updated helpers also advertise `configurableCapture`.
+A supporting daemon sends `captureSeconds` in their directives. Its absence keeps the original
+negotiated limit. Changing the setting replaces the capture grant. Against a 4.0 or 4.1 daemon, the helper keeps
 the 30-second total buffer limit, including closing silence, and settles a dropped
 phrase with the legacy `finish` report.
 Version 4 requires both monotonic capture bounds for released holds. Earlier protocols receive HTTP 409 at hello.
@@ -331,7 +333,7 @@ Late samples for the closed hold are ignored.
 The daemon accepts a direct release only under the currently valid grant it served to the
 listener. Key-down must be at or after grant issuance. Key-up must be after key-down and
 no later than the current host time. Both the hold duration and the time from key-up to
-submission must be less than two minutes. A new hold's key-down must be strictly after
+submission must be less than 330 seconds. A new hold's key-down must be strictly after
 the most recent direct key-up the daemon has recorded. The daemon advances this boundary
 when it validates the release, before it checks the audio cutoff or accepts the utterance
 for delivery.
@@ -364,7 +366,7 @@ confirmed release decodes each one and posts their joined text as a single utter
 timings are measured from the first phrase's first sample, and its capture bounds run from that
 phrase's start through the last phrase's end. The live transcript and a dictation preview show
 the whole hold so far under that one onset: the helper decodes each completed phrase once and
-the open phrase on every pass. It can retain up to 120 seconds of segmented PCM per hold.
+the open phrase on every pass. It can retain the configured message duration plus bounded lead-in and trailing quiet.
 The first excess sample's timestamp lets the helper apply key-up before deciding overflow.
 If the held audio exceeds the limit, the helper discards the entire hold and reports it on stderr.
 When releasing push-to-talk returns Voice to waiting for the hotkey or to call auto-mute, the capture-off response includes
@@ -421,8 +423,11 @@ The default-input audio engine runs with voice processing off. It converts input
 16 kHz samples. A local WebRTC voice activity detector classifies 20 ms frames so
 steady background noise can continue between utterances. Parakeet transcribes each segment
 after the silence interval specified by the directive’s `endOfSpeechMs`. On macOS,
-one addressed phrase can span up to 60 seconds from speech onset through the last voiced
-frame, including pauses inside the phrase. The lead-in and closing silence have separate
+**Settings > Voice > Listening > Maximum message duration** offers one, two, or five minutes
+(default five). The limit runs from speech onset through the last voiced
+frame, including pauses inside the phrase. It spans internal phrase boundaries during a key hold. Five minutes of mono Float32 PCM
+occupy 19.2 MB before allocator overhead, lead-in, closing silence, previews and inference.
+The lead-in and closing silence have separate
 budgets. FluidAudio processes the complete phrase in overlapping encoder windows, one at
 a time, and merges their timed tokens before routing. Exceeding the limit produces a voice
 card asking you to repeat the message in shorter parts. The same explanation appears in
@@ -472,10 +477,10 @@ part's timings spell its words, otherwise from the part before it. Parts route i
 stop at the first refused one, so a spoken “cancel” after the separator always follows the
 message it cancels. The response is then `accepted: false`, and a retry of the same capture ID
 routes from the refused part on with the original split, even if the separator word has changed.
-The daemon keeps each separated capture's record of routed parts for five minutes on its host
+The daemon keeps each separated capture's record of routed parts for seven minutes on its host
 clock, so a retry never sends a part twice. An automatic capture whose host timing is older than
 that is refused before the separator is read, so it can neither split again nor route as one
-message after a separator edit. A capture dated only in Unix time is refused when it splits and is older than five minutes. Turning Voice off or clearing Recently heard ends a separated capture and drops the
+message after a separator edit. A capture dated only in Unix time is refused when it splits and is older than seven minutes. Turning Voice off or clearing Recently heard ends a separated capture and drops the
 speech its waiting parts kept: a later retry opens none of its parts.
 Every part is bound to the sessions on the roster when the capture arrived; if another session
 takes over a call sign before a later part is delivered, that part reports `not-running`.
@@ -541,9 +546,8 @@ the daemon cancels the reserved message and displays the retry notice. Other rec
 speech releases the message for delivery.
 For other dropped or interrupted segments, the listener promptly reports completion
 so the daemon can release the reservation.
-If no completion arrives, the reservation expires after 90 seconds for negotiated
-long capture or 35 seconds for older FluidAudio listeners and Sherpa. An onset inside a
-push-to-talk hold adds the two-minute hold limit to that budget, because the hold's transcript
+If no completion arrives, the reservation expires after the negotiated capture duration plus 30 seconds or 35 seconds for older FluidAudio listeners and Sherpa. An onset inside a
+push-to-talk hold adds the 330-second hold limit to that budget, because the hold's transcript
 arrives only after key-up: the countdown does not deliver a message the hold reserved while the
 key is still down, and a Cancel the hold carries still reaches it. Send now still claims the
 message immediately, during a hold or not.
@@ -1637,7 +1641,7 @@ Token routes live under `/voice/` and check `x-harness-token`, as the hook inges
 Choose the hotkey row in **Settings > Voice**, then press a chord. Escape cancels recording.
 In Always-on mode, a tap toggles manual mute from any app. If the daemon refuses the toggle or its reply is lost,
 the tray opens with the result of a fresh status check. During call auto-mute, hold for 350 ms
-to talk and release to resume auto-mute. If key-up is lost, capture closes two minutes after
+to talk and release to resume auto-mute. If key-up is lost, capture closes 330 seconds after
 the press and the unfinished utterance is discarded. Manual mute takes priority. When macOS refuses a shortcut,
 the warning names the chord still registered, or says when none is in force. Settings saves a
 replacement only after the desktop confirms registration. While waiting, the row shows the
@@ -1675,6 +1679,15 @@ The dashboard and the desktop shell follow the state through the `voice` snapsho
 [the event stream](event-stream.md#voice).
 
 ## Tests
+
+On December 3, 2026, the release macOS listener received 4,800,000 mono samples at
+16 kHz through its microphone tap at recording speed. Using the installed CPU FluidAudio
+models, Always-on delivered all 985 addressed message words in order after closing silence.
+Dedicated Push-to-talk delivered the same words after key release. Each run produced one
+pending card and one session delivery receipt. With 302 seconds of input, each mode
+reported the 300-second limit and produced zero receipts. The successful capture processes
+peaked at 1.97 GB (Always-on) and 1.92 GB (Push-to-talk), including the CPU models,
+XCTest and the in-memory audio fixture.
 
 On November 25, 2026, the macOS long-message test ran under the installed Mission Control
 2.3.0 desktop runtime with the release Swift listener and local CPU-only FluidAudio models
@@ -2164,13 +2177,13 @@ New speech jobs require the preview to be on.
 Recently heard records playback-time utterances only from the capture lease owner.
 After restart, the first authorized poll that returns a capture grant establishes
 the cutoff for buffered frames. A computed revision alone grants no capture.
-The daemon keeps completed playback intervals for three minutes to identify delayed
+The daemon keeps completed playback intervals for 390 seconds to identify delayed
 utterances. A frame captured in the same millisecond playback ended can be routed
 under the newly issued capture revision. A delayed frame from the playback revision
 is still logged as heard while speaking. The daemon discards captures at or before
 the end of an expired interval. If the wall clock steps backward during playback,
 the daemon uses monotonic elapsed time to exclude ambiguous timestamps on both
-sides of the step, including under a fresh capture revision. After three minutes
+sides of the step, including under a fresh capture revision. After 390 seconds
 of monotonic time, the stale cutoff retains the interval's adjusted upper bound.
 
 After a restart with prior speech use, the first capture-enabled directive also
@@ -2432,5 +2445,5 @@ shortcut available while the desktop reconnects to the same pinned daemon. A sav
 mute takes effect again when switching back to Always-on. During a direct hold, the listener
 can reserve a spoken Cancel before the daemon receives the shell key-down. Delivery still
 requires the physical key-up and the daemon's grant, destination and audio checks. Losing
-the private pipe, losing speech during capture or missing the release for two minutes
+the private pipe, losing speech during capture or missing the release for 330 seconds
 discards the hold. **Settings > Feature flags > Advanced** lets you turn off Direct push-to-talk to use daemon-directed capture.

@@ -88,6 +88,12 @@ export type VoiceHelloResult =
 
 const SPEECH_PLAYBACK_OFF: VoiceCapability = { available: false, code: "speech_playback_off", reason: "Spoken replies are off." };
 
+/** Older peers use the limit negotiated in hello and receive no duration directive. */
+function configuredCaptureSeconds(hello: VoiceListenerHello | undefined, config: VoiceConfig) {
+  return hello?.backend === "fluidaudio" && hello.configurableCapture && Number(hello.version.split(".")[1]) >= 2
+    ? config.captureSeconds : undefined;
+}
+
 function speechListenerBlock(hello: VoiceListenerHello | null, supervised: boolean, hasSystemVoice: boolean): VoiceCapability | null {
   if (!hello) return { available: false, reason: "No listener is running." };
   if (hello.speech && !supervised) return { available: false, reason: "this listener was not started by a supervisor" };
@@ -384,15 +390,18 @@ export class VoiceStateStore {
     // Only names travel to the recognizer. Also bind the revision to the destinations
     // those names address, including a new session or run for the same resident.
     const recipients = JSON.stringify(state.roster.map(({ name, key, taskId, sessionId }) => [name, key, taskId, sessionId]));
-    const { inputDevice, endOfSpeechMs: configuredDelay, separatorWord } = this.deps.config();
+    const config = this.deps.config();
+    const { inputDevice, endOfSpeechMs: configuredDelay, separatorWord } = config;
+    const captureSeconds = configuredCaptureSeconds(hello, config);
     const automaticDelay = this.cancelWindowOpen ? 500 : configuredDelay;
     // An automatic timing edit must not interrupt a hold or revoke its pending key-up delivery.
     const endOfSpeechMs = state.mode === "push-to-talk" || awaitingVoiceHold(state.mode) ? 800 : automaticDelay;
     const press = state.mode === "push-to-talk" ? this.report?.keyChangedHostUs ?? null : null;
     const last = this.lastDirective;
     const sameSession = last && last.pushToTalkSession === state.pushToTalkSession;
+    const sameInput = last && last.directive.captureSeconds === captureSeconds && last.directive.inputDevice === inputDevice;
     const previousLocal = sameSession && last.granted === granted && last.speechKey === speechKey &&
-      last.directive.inputDevice === inputDevice && last.recipients === recipients ? last.directive.localHold : undefined;
+      sameInput && last.recipients === recipients ? last.directive.localHold : undefined;
     const freshReadings = this.liveHello() && this.freshReport();
     const eligible = !!(freshReadings || previousLocal) && granted && !this.manager?.held &&
       localHoldAllowed(state, !!this.report?.report.callActive);
@@ -404,7 +413,7 @@ export class VoiceStateStore {
       (!!previousLocal && last?.issuedAt !== undefined && !!direct && press >= direct.grantFromUs));
     const capture = (!directPress || armed) && (!local || eligible) && voiceCaptures(state.mode) && granted && !this.manager?.held;
     const sameCapture = sameSession && last.speechKey === speechKey && last.mode === state.mode && last.granted === granted &&
-      !!last.directive.localHold === armed && last.directive.capture === capture && last.directive.inputDevice === inputDevice && last.recipients === recipients && last.press === press;
+      !!last.directive.localHold === armed && last.directive.capture === capture && sameInput && last.recipients === recipients && last.press === press;
     // Protocol 4.0 reopens its microphone on every revision, dropping the unfinished phrase.
     const canUpdateTiming = Number(hello?.version.split(".")[1] ?? 0) >= 1;
     // Only automatic capture ends at the separator. A hold ends on key release.
@@ -419,7 +428,7 @@ export class VoiceStateStore {
     const captureRevision = automatic ? previousGrant ?? randomUUID() : undefined;
     this.timingRevision = sameCapture ? this.timingRevision + 1 : 0;
     const localHold = armed ? previousLocal ?? { session: state.pushToTalkSession!, grant: randomUUID() } : undefined;
-    const directive = { ...(localHold && { localHold }), capture, speak: null, inputDevice, endOfSpeechMs, ...(separator && { separator }),
+    const directive = { ...(localHold && { localHold }), capture, speak: null, inputDevice, ...(captureSeconds && { captureSeconds }), endOfSpeechMs, ...(separator && { separator }),
       ...(firstPreviewVoicedMs && { firstPreviewVoicedMs }), roster: state.roster.map(entry => entry.name),
       pauseMs: null, revision: captureRevision ? `${captureRevision}:${this.timingRevision}` : localHold && press !== null ? `${localHold.grant}:${press}` : randomUUID(),
       ...(captureRevision && { captureRevision }) };
@@ -428,7 +437,7 @@ export class VoiceStateStore {
       (state.mode === "push-to-talk" && (awaitingVoiceHold(last.mode) || last.mode === "push-to-talk")) ||
       (last.mode === "push-to-talk" && awaitingVoiceHold(state.mode))
     );
-    if (last?.directive.localHold?.grant !== localHold?.grant || !keyTransition || last?.speechKey !== speechKey || last?.granted !== granted || last.directive.inputDevice !== inputDevice ||
+    if (!sameInput || last?.directive.localHold?.grant !== localHold?.grant || !keyTransition || last?.speechKey !== speechKey || last?.granted !== granted ||
         last.recipients !== recipients) this.releases.clear();
     this.latestRelease = undefined;
     this.lastDirective = { pushToTalkSession: state.pushToTalkSession, holderRevision: randomUUID(), speechKey, directive, recipients, mode: state.mode, granted, press,
@@ -792,8 +801,10 @@ export class VoiceStateStore {
     const reported = hello?.backend ?? null;
     const backend = reported && this.backendSelected(reported) ? reported : null;
     const longCapture = backend === "fluidaudio" && Number(hello?.version.split(".")[1] ?? 0) >= 2;
-    return { mode, roster, backend, longCapture, reportsSpeechOnset: hello?.reportsSpeechOnset === true,
-      separatorWord: this.deps.config().separatorWord, prefixRecovery: this.deps.enabled(VOICE_PREFIX_RECOVERY_FLAG) };
+    const config = this.deps.config();
+    const captureSeconds = longCapture ? configuredCaptureSeconds(hello, config) ?? 60 : undefined;
+    return { mode, roster, backend, captureSeconds, reportsSpeechOnset: hello?.reportsSpeechOnset === true,
+      separatorWord: config.separatorWord, prefixRecovery: this.deps.enabled(VOICE_PREFIX_RECOVERY_FLAG) };
   }
 
   /**

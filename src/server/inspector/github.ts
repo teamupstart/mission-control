@@ -14,9 +14,10 @@ import {
 import type { OurThread } from "./verdict.ts";
 import type { PlannedComment } from "./verdict.ts";
 import type { ChecksState, MergeableState, ReviewDecision } from "@shared/shipping.ts";
+import { ciCheckRunsFromRollup, type CiCheckRun } from "@shared/wait-for-ci.ts";
 import type { InspectorComment } from "@shared/types.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
-import { CHECK_CONTEXTS, rollUpChecks } from "../github/check-rollup.ts";
+import { checkContexts, currentCheckContexts, rollUpChecks } from "../github/check-rollup.ts";
 
 // Everything that talks to GitHub, through the `gh` CLI.
 //
@@ -603,6 +604,17 @@ export interface PrSnapshot {
   reviewDecision: ReviewDecision;
   /** CI on the head commit, rolled up. `none` is "nothing reported", not "passing". */
   checks: ChecksState;
+  /**
+   * CI on the head commit, check by check, keyed to the commit it was read from (which is
+   * the head `headSha` names; both come from this one query). Null when GitHub returned no
+   * head commit. Read by the Wait for CI node.
+   */
+  ci: {
+    headSha: string;
+    checkRuns: CiCheckRun[];
+    /** GitHub's `contexts.totalCount`, which can exceed the 100 checks read. */
+    totalCount: number | null;
+  } | null;
 }
 
 export interface ThreadSnapshot {
@@ -652,6 +664,8 @@ export interface ThreadPage {
   pageInfo: ThreadPageInfo;
 }
 
+const PR_QUERY_MAX_BUFFER = 32 * 1024 * 1024;
+
 const IssueCommentSchema = z.object({
   id: z.string().min(1), url: z.string().url(), body: z.string(), updatedAt: z.string().datetime(),
   author: z.object({ __typename: z.string().min(1), login: z.string().min(1) }),
@@ -671,7 +685,7 @@ const PR_QUERY = (includeCodeRabbitComments: boolean) => `query($owner:String!,$
     pullRequest(number:$number){
       state headRefOid headRefName isDraft title body createdAt mergeable reviewDecision
       baseRefName baseRefOid mergeCommit{ oid } mergedAt repository{ defaultBranchRef{ name } }
-      commits(last:1){ nodes{ commit{ oid statusCheckRollup{ state ${CHECK_CONTEXTS} } } } }
+      commits(last:1){ nodes{ commit{ oid statusCheckRollup{ state ${checkContexts(true)} } } } }
       reviewThreads(first:${GITHUB_PAGE_SIZE}){
         nodes{
           id isResolved path
@@ -751,7 +765,9 @@ export async function fetchPr(
       "-F",
       `number=${number}`,
     ],
-    { cwd: cwd ?? undefined, timeoutMs: GH_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 },
+    // Check run summaries can each be 65,535 characters, and the head commit carries up to 100
+    // of them, so this read gets more room than the default before it would fail the poll.
+    { cwd: cwd ?? undefined, timeoutMs: GH_TIMEOUT_MS, maxBuffer: PR_QUERY_MAX_BUFFER },
   );
   if (res.code !== 0 || res.overflowed) return fail("gh api graphql", res);
   try {
@@ -836,7 +852,13 @@ function toSnapshot(pr: Record<string, unknown>, state: PrSnapshot["state"]): Pr
   const firstThreads = threadPage(pr.reviewThreads);
   const headCommit = (
     ((pr.commits as { nodes?: unknown[] } | undefined)?.nodes ?? []) as {
-      commit?: { statusCheckRollup?: { state?: unknown; contexts?: unknown } | null };
+      commit?: {
+        oid?: unknown;
+        statusCheckRollup?: {
+          state?: unknown;
+          contexts?: { totalCount?: unknown; nodes?: unknown[] } | null;
+        } | null;
+      };
     }[]
   )[0]?.commit;
   const createdAt = Date.parse(String(pr.createdAt ?? ""));
@@ -863,6 +885,15 @@ function toSnapshot(pr: Record<string, unknown>, state: PrSnapshot["state"]): Pr
         ? (pr.reviewDecision as ReviewDecision)
         : null,
     checks: checksOf(headCommit?.statusCheckRollup),
+    ci: typeof headCommit?.oid === "string" && headCommit.oid
+      ? {
+          headSha: headCommit.oid,
+          ...ciCheckRunsFromRollup(
+            currentCheckContexts(headCommit.statusCheckRollup?.contexts?.nodes ?? []),
+            headCommit.statusCheckRollup?.contexts?.totalCount,
+          ),
+        }
+      : null,
     threads: firstThreads.threads,
     threadError: firstThreads.error
       ?? (typeof pr.isDraft !== "boolean"

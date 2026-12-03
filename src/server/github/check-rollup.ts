@@ -1,3 +1,4 @@
+import { readCheckState } from "@shared/ci-checks.ts";
 import type { PrChecks } from "@shared/types.ts";
 
 // One answer to "is CI failing on this commit", for both places that ask: the branch poller's
@@ -27,31 +28,23 @@ import type { PrChecks } from "@shared/types.ts";
 // same commit's checks through GraphQL (`CHECK_CONTEXTS`), which does carry them.
 
 /** One page of a commit's checks, with everything `rollUpChecks` needs to tell checks apart. */
-export const CHECK_CONTEXTS = `contexts(first:100){
+export function checkContexts(includeWaitFields = false): string {
+  const waitFields = includeWaitFields ? `
+          ... on CheckRun{ detailsUrl title summary isRequired(pullRequestNumber:$number) }
+          ... on StatusContext{ targetUrl description isRequired(pullRequestNumber:$number) }` : "";
+  return `contexts(first:100){
+        ${includeWaitFields ? "totalCount" : ""}
         pageInfo{ hasNextPage }
         nodes{
           __typename
           ... on CheckRun{ name status conclusion startedAt completedAt
             checkSuite{ id app{ slug } workflowRun{ event workflow{ id name } } } }
-          ... on StatusContext{ context state createdAt }
+          ... on StatusContext{ context state createdAt }${waitFields}
         }
       }`;
+}
 
-// CheckRun conclusions and StatusContext states that count as a failed check.
-const FAIL_CONCLUSIONS = new Set([
-  "FAILURE",
-  "TIMED_OUT",
-  "CANCELLED",
-  "ACTION_REQUIRED",
-  "STARTUP_FAILURE",
-  "STALE",
-]);
-const PASS_CONCLUSIONS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
-const FAIL_STATES = new Set(["FAILURE", "ERROR"]);
-const PENDING_STATES = new Set(["PENDING", "EXPECTED"]);
-
-/** `unknown` is a finished result this file does not recognise. The chip reads it as a pass. */
-type CheckState = "fail" | "pending" | "pass" | "unknown";
+export const CHECK_CONTEXTS = checkContexts();
 
 interface CheckEntry {
   /** Which check this is a run of, or null when the answer cannot say in full. */
@@ -64,7 +57,7 @@ interface CheckEntry {
    * `needs` job with `if: always()` passing after its sibling failed is not a re-run of it.
    */
   suite: string | null;
-  state: CheckState;
+  state: NonNullable<ReturnType<typeof readCheckState>>;
   startedAt: number | null;
   /** When its verdict was in. Null while it is still running: a running check is never stale. */
   finishedAt: number | null;
@@ -164,27 +157,21 @@ function workflowOf(o: Record<string, unknown>): string {
 function readEntry(e: unknown): CheckEntry | null {
   if (!e || typeof e !== "object") return null;
   const o = e as Record<string, unknown>;
+  const state = readCheckState(o);
+  if (!state) return null;
   if (typeof o.status === "string") {
     const done = o.status.toUpperCase() === "COMPLETED";
-    const conclusion = text(o.conclusion).toUpperCase();
     const name = text(o.name);
     return {
       key: name ? runKey(o, name) : null,
       looseKey: name ? `run\0${workflowOf(o)}\0${name}` : null,
       suite: text((o.checkSuite as CheckSuite)?.id) || null,
-      state: !done
-        ? "pending"
-        : FAIL_CONCLUSIONS.has(conclusion)
-          ? "fail"
-          : PASS_CONCLUSIONS.has(conclusion)
-            ? "pass"
-            : "unknown",
+      state,
       startedAt: instant(o.startedAt),
       finishedAt: done ? instant(o.completedAt) : null,
     };
   }
   if (typeof o.state === "string") {
-    const s = o.state.toUpperCase();
     // A commit status names no app, workflow or event - anything that can post to the API can
     // post one under any context - so, like another app's check, it never retires another and is
     // never retired: a failed status stands until the next push. GitHub's rollup already keeps
@@ -195,7 +182,7 @@ function readEntry(e: unknown): CheckEntry | null {
       key: null,
       looseKey: null,
       suite: null,
-      state: FAIL_STATES.has(s) ? "fail" : PENDING_STATES.has(s) ? "pending" : s === "SUCCESS" ? "pass" : "unknown",
+      state,
       startedAt: at,
       finishedAt: at,
     };
@@ -224,14 +211,26 @@ function startedAfter(later: CheckEntry, earlier: CheckEntry): boolean {
   );
 }
 
+function hasLaterRun(read: readonly CheckEntry[], entry: CheckEntry, key: "key" | "looseKey"): boolean {
+  return entry[key] !== null &&
+    read.some((other) => other !== entry && other[key] === entry[key] && startedAfter(other, entry) &&
+      (entry.suite === null || other.suite !== entry.suite));
+}
+
+/** Entries still counted on this head, with their original GitHub metadata. */
+export function currentCheckContexts(entries: readonly unknown[]): unknown[] {
+  const parsed = entries.map(readEntry);
+  const read = parsed.filter((e): e is CheckEntry => e !== null);
+  return entries.filter((_, index) => {
+    const entry = parsed[index];
+    return entry && !hasLaterRun(read, entry, "key");
+  });
+}
+
 /** Roll a commit's `statusCheckRollup` entries up to one state. See the header for which count. */
 export function rollUpChecks(entries: readonly unknown[]): CheckRollup {
   const parsed = entries.map(readEntry);
   const read = parsed.filter((e): e is CheckEntry => e !== null);
-  const rerun = (entry: CheckEntry, key: "key" | "looseKey"): boolean =>
-    entry[key] !== null &&
-    read.some((other) => other !== entry && other[key] === entry[key] && startedAfter(other, entry) &&
-      (entry.suite === null || other.suite !== entry.suite));
   let retriedFailure = false;
   const retiredFailures: string[] = [];
   const failures: string[] = [];
@@ -241,17 +240,17 @@ export function rollUpChecks(entries: readonly unknown[]): CheckRollup {
   let sawPending = false;
   let sawPass = false;
   for (const entry of read) {
-    if (rerun(entry, "key")) {
-      if (entry.state === "fail") {
+    if (hasLaterRun(read, entry, "key")) {
+      if (entry.state === "failing") {
         retriedFailure = true;
         retiredFailures.push(failureId(entry));
       }
       continue;
     }
-    if (entry.state === "fail") {
+    if (entry.state === "failing") {
       sawFail = true;
       failures.push(failureId(entry));
-      if (rerun(entry, "looseKey")) unconfirmedRetry = true;
+      if (hasLaterRun(read, entry, "looseKey")) unconfirmedRetry = true;
     } else if (entry.state === "pending") sawPending = true;
     else {
       sawPass = true;

@@ -14,6 +14,7 @@ import type {
   WorkflowVersion,
 } from "@shared/workflow.ts";
 import type { InspectorComment } from "@shared/types.ts";
+import type { CiStrictness } from "@shared/ci-checks.ts";
 import type { InspectorPosture } from "@shared/inspector.ts";
 import type { InspectorFindingsPolicy } from "@shared/workflow.ts";
 import { executionAuthorizationContract } from "../execution-authorization.ts";
@@ -153,6 +154,8 @@ export interface SessionActionPacketInput {
   workflowEvidence: boolean;
   /** Enabled only for workflow PR completion actions at packet preparation. */
   pullRequestCi?: boolean;
+  /** Which failures the CI policy counts, read with `pullRequestCi`. */
+  pullRequestCiStrictness?: CiStrictness;
   /** PR completion or a required Pull Request skill, including older published actions. */
   pullRequestPolicy?: boolean;
   /**
@@ -783,7 +786,7 @@ export function renderSessionAction(input: SessionActionPacketInput): RenderedSe
   // The transcript reader collapses extra blank lines. Put one between policy sections
   // so the confirmed instruction retains its exact identity in the next intent snapshot.
   const policies: string[] = [];
-  if (input.origin.kind === "run" && input.pullRequestCi) policies.push(workflowPullRequestCiContract());
+  if (input.origin.kind === "run" && input.pullRequestCi) policies.push(workflowPullRequestCiContract(input.pullRequestCiStrictness));
   if (input.pullRequestPolicy) {
     policies.push(pullRequestPolicyContract());
     if (input.stackInstruction) policies.push(sanitizeWorkflowFeedback(input.stackInstruction));

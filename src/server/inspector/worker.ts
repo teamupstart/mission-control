@@ -14,6 +14,7 @@ import {
   loadOpenInspectorPrs,
   revokeInspectorPrStack,
   updateInspectorPr,
+  recordInspectorCiObservation,
   upsertInspectorComment,
 } from "../db.ts";
 import { createLimiter, runStructured, parseModelReply } from "../llm/structured.ts";
@@ -604,6 +605,7 @@ function recordPrObservation(key: string, s: PrSnapshot, now: number, reopen = f
     },
     now,
   );
+  if (s.ci) recordInspectorCiObservation(key, { ...s.ci, observedAt: now });
 }
 
 /** What an on-demand read of one adopted pull request found. */

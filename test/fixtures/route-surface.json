@@ -41,7 +41,7 @@
   "GET /api/extensions/pi/config": "200 {\"enabled\":false}",
   "GET /api/feature-flags": "200 {\"config\":{\"enableAll\":false,\"overrides\":{}}}",
   "GET /api/file-comments/:id": "503 {\"error\":\"file comments are not available\"}",
-  "GET /api/foreman/config": "200 {\"autoApproveAccess\":true,\"autoBacklog\":false,\"backlogDefaultModel\":{\"claude\":null,\"codex\":null,\"pi\":null},\"backlogRespectOpenPrs\":true,\"enabled\":true,\"keepShipTasksMoving\":true,\"maxFixAttempts\":3,\"maxFixRounds\":10,\"maxSessions\":3,\"mode\":\"live\",\"repoAllowlist\":[],\"shipRecoveryMinutes\":20,\"skipReviewArtifactWrapup\":true,\"skipScoutWrapup\":true,\"trackCiFailures\":true,\"trackReviewFeedback\":true,\"triage\":\"on\",\"wrapup\":\"ask\",\"wrapupTriggers\":[\"drain\",\"prompted\"]}",
+  "GET /api/foreman/config": "200 {\"autoApproveAccess\":true,\"autoBacklog\":false,\"backlogDefaultModel\":{\"claude\":null,\"codex\":null,\"pi\":null},\"backlogRespectOpenPrs\":true,\"ciStrictness\":\"all\",\"enabled\":true,\"keepShipTasksMoving\":true,\"maxFixAttempts\":3,\"maxFixRounds\":10,\"maxSessions\":3,\"mode\":\"live\",\"repoAllowlist\":[],\"shipRecoveryMinutes\":20,\"skipReviewArtifactWrapup\":true,\"skipScoutWrapup\":true,\"trackCiFailures\":true,\"trackReviewFeedback\":true,\"triage\":\"on\",\"wrapup\":\"ask\",\"wrapupTriggers\":[\"drain\",\"prompted\"]}",
   "GET /api/foreman/episodes": "200 []",
   "GET /api/foreman/episodes/:id": "404 {\"error\":\"no such episode\"}",
   "GET /api/foreman/instructions": "200 {\"defaultText\":\"<prose>\",\"etag\":\"<digest>\",\"source\":\"builtin\",\"text\":\"<prose>\"}",

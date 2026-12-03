@@ -47,17 +47,29 @@ function run(
 const TITLE_FAILED = run("release-compatible title", "FAILURE", "2026-10-07T20:00:22Z", "2026-10-07T20:00:29Z");
 const TITLE_PASSED = run("release-compatible title", "SUCCESS", "2026-10-07T20:01:35Z", "2026-10-07T20:01:42Z");
 
-async function checksFor(state: string, nodes: unknown[], hasNextPage = false): Promise<string | undefined> {
+async function snapshotFor(state: string, nodes: unknown[], hasNextPage = false) {
   writeFileSync(snapshot, JSON.stringify({ data: { repository: { pullRequest: {
     state: "OPEN", headRefOid: "sha", isDraft: false,
-    commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { pageInfo: { hasNextPage }, nodes } } } }] },
+    commits: { nodes: [{ commit: { oid: "sha", statusCheckRollup: { state, contexts: { totalCount: nodes.length, pageInfo: { hasNextPage }, nodes } } } }] },
     reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
     reviews: { nodes: [], pageInfo: { hasPreviousPage: false, startCursor: null } },
   } } } }));
   const read = await fetchPr(dir, "o", "r", 1);
   assert.ok(read.ok, read.error);
-  return read.value?.checks;
+  return read.value;
 }
+
+async function checksFor(state: string, nodes: unknown[], hasNextPage = false) {
+  return (await snapshotFor(state, nodes, hasNextPage))?.checks;
+}
+
+test("the CI wait counts the current required rerun and retains the raw check total", async () => {
+  const current = await snapshotFor("FAILURE", [TITLE_FAILED, { ...TITLE_PASSED, isRequired: true }]);
+  assert.deepEqual(current?.ci?.checkRuns.map(({ state, required }) => ({ state, required })), [
+    { state: "passing", required: true },
+  ]);
+  assert.equal(current?.ci?.totalCount, 2);
+});
 
 test("the query reads the head commit's individual checks beside GitHub's aggregate", async () => {
   writeFileSync(calls, "");
@@ -165,7 +177,7 @@ test("GitHub's failing verdict stands whenever the checks cannot prove it stale"
   await t.test("no individual checks in the answer at all", async () => {
     writeFileSync(snapshot, JSON.stringify({ data: { repository: { pullRequest: {
       state: "OPEN", headRefOid: "sha", isDraft: false,
-      commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] },
+      commits: { nodes: [{ commit: { oid: "sha", statusCheckRollup: { state: "FAILURE" } } }] },
       reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
     } } } }));
     assert.equal((await fetchPr(dir, "o", "r", 1)).value?.checks, "failing");

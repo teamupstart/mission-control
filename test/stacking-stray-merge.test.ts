@@ -248,7 +248,7 @@ function snapshot(over: Partial<PrSnapshot> = {}): PrSnapshot {
     state: "MERGED", headSha: CHILD_HEAD, headRefName: "feat/phase-2", baseRefName: "feat/phase-1", defaultBranch: "main",
     mergeCommitSha: STRAY, mergedAt: CHILD_MERGED_AT, title: "Phase 2", body: "", isDraft: false, threads: [], reviews: [],
     reviewsPageInfo: { hasPreviousPage: false, startCursor: null }, createdAt: 0, mergeable: "UNKNOWN",
-    reviewDecision: null, checks: "passing", ...over,
+    reviewDecision: null, checks: "passing", ci: null, ...over,
   };
 }
 

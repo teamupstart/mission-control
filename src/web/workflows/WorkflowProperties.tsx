@@ -1,3 +1,4 @@
+import { WAIT_FOR_CI_EXPLANATION, WaitForCiNodeFieldset } from "./WaitForCiFields.tsx";
 import { workflowCommandName } from "@shared/workflow.ts";
 import { useWorkflowCommandSlots } from "./useWorkflowCommandSlots.ts";
 import type {
@@ -536,6 +537,16 @@ export function WorkflowProperties({
                   : selectedNode.slot === "inspector" ? "Enabled reviews read the submitted checkout. If access is unavailable, the stage waits for operator action."
                   : "An unconfigured or unauthorized Command, or one this build cannot run, passes with a note saying which."}
               </p>
+            </>
+          )}
+          {selectedNode.kind === "wait_for_ci" && (
+            <>
+              <WaitForCiNodeFieldset
+                node={selectedNode}
+                readOnly={readOnly}
+                onChange={(fields) => replaceNode({ ...selectedNode, ...fields })}
+              />
+              <p>{WAIT_FOR_CI_EXPLANATION} Connect it only after a Pull Request action's complete route.</p>
             </>
           )}
           {selectedNode.kind === "session" && <p>Session is the one submission and repair boundary. It cannot be deleted.</p>}

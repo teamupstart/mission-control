@@ -481,7 +481,7 @@ test("a legacy row key and explicit citation cannot collide in the same submissi
     stagingId: name, ordinal, displayName: name, caption: name, repositoryScope: "repo-01",
     mimeType: "text/plain", bytes: name.length, sha256: sha(name), content: name, createdAt: 1,
   })));
-  // v96 kept the legacy citation implicit and stored explicit IDs on new captures.
+  // The interim citation schema kept legacy IDs implicit and stored explicit IDs on new captures.
   db.exec(`DROP INDEX idx_workflow_submission_text_citation;
     ALTER TABLE workflow_submission_text_artifacts DROP COLUMN citation_id;
     ALTER TABLE workflow_submission_text_artifacts ADD COLUMN citation_id TEXT;

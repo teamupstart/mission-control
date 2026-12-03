@@ -10584,9 +10584,14 @@ export class WorkflowManager {
   }
 
   private publishRun(runId: string): void {
-    this.store.releaseUnusedRepositoryClaims(runId);
-    for (const digest of this.store.pendingRepositoryCleanup(runId)) {
-      this.repositoryArtifacts.scheduleDigestCleanup(digest);
+    try {
+      this.store.releaseUnusedRepositoryClaims(runId);
+      for (const digest of this.store.pendingRepositoryCleanup(runId)) {
+        this.repositoryArtifacts.scheduleDigestCleanup(digest);
+      }
+    } catch (error) {
+      // Reconciliation retries cleanup independently of capture and run publication.
+      workflowLog("warn", { event: "repository_claim_cleanup_failed", run: runId, error: workflowErrorCode(error) });
     }
     const summary = this.store.runSummary(runId);
     if (!summary || runIsTerminal(summary)) this.inspectorFeedbackRefreshes.delete(runId);

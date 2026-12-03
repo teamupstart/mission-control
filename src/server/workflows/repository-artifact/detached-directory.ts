@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, createReadStream, fchmodSync, fstatSync, fsync, openSync } from "node:fs";
+import { closeSync, constants, read, fchmodSync, fstatSync, fsync, openSync } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { promisify } from "node:util";
@@ -9,6 +9,7 @@ import type { DigestRemoval, RepositoryOwnership } from "./ownership.ts";
 
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const syncFd = promisify(fsync);
+const readFd = promisify(read);
 
 function identity(fd: number) {
   const stat = fstatSync(fd, { bigint: true });
@@ -59,7 +60,7 @@ export class DetachedDigestDirectory {
     return String(this.stat.dev) === device && String(this.stat.ino) === inode;
   }
 
-  static open(parent: number, name: string, ticket: DigestRemoval) {
+  static open(parent: number, name: string, ticket: Pick<DigestRemoval, "device" | "inode">) {
     const dir = this.lookup(parent, name);
     if (dir && !dir.matches(ticket.device, ticket.inode)) {
       dir.close();
@@ -68,10 +69,14 @@ export class DetachedDigestDirectory {
     return dir;
   }
 
-  async checkInventory(files: RemovalFile[]) {
+  async matchesInventory(files: RemovalFile[], limit: number) {
     const expected = new Map(files.map(file => [file.name, file.identity]));
-    const current = await this.io.readBoundedRemovalFiles(this.fd, expected.size);
-    if (current.length !== files.length || current.some(file => expected.get(file.name) !== file.identity)) unavailable();
+    const current = await this.io.readBoundedRemovalFiles(this.fd, limit);
+    return current.length === files.length && current.every(file => expected.get(file.name) === file.identity);
+  }
+
+  async checkInventory(files: RemovalFile[]) {
+    if (!await this.matchesInventory(files, files.length)) unavailable();
   }
 
   close() { closeSync(this.fd); }
@@ -215,7 +220,7 @@ export class DetachedDigestDirectory {
     }
   }
 
-  static async loadRemovalManifest(digest: string, directory: number, staged?: { parent: number; name: string }) {
+  static async loadRemovalManifest(digest: string, directory: number, staged?: { parent: number; name: string }, signal?: AbortSignal) {
     const io = nativePlanFiles();
     let fd;
     try { fd = io.openPlanEntry(directory, "manifest.json", constants.O_RDONLY); }
@@ -223,11 +228,11 @@ export class DetachedDigestDirectory {
       if (!staged || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       fd = io.openPlanEntry(staged.parent, staged.name, constants.O_RDONLY);
     }
-    try { return await verifiedManifestFromFd(fd, digest); }
+    try { return await verifiedManifestFromFd(fd, digest, signal); }
     finally { closeSync(fd); }
   }
 
-  static async verifyFileContents(parent: number, name: string, file: RemovalFile, hash: string, options: { previouslyStaged?: boolean; seal?: boolean } = {}) {
+  static async verifyFileContents(parent: number, name: string, file: RemovalFile, hash: string, options: { previouslyStaged?: boolean; seal?: boolean; signal?: AbortSignal } = {}) {
     const io = nativePlanFiles();
     let fd;
     try { fd = io.openPlanEntry(parent, name, constants.O_RDONLY); }
@@ -239,9 +244,14 @@ export class DetachedDigestDirectory {
       if (io.heldRemovalFileIdentity(fd) !== file.identity) unavailable();
       const actual = createHash("sha256");
       let bytes = 0;
-      for await (const chunk of createReadStream("", { fd, autoClose: false })) {
-        actual.update(chunk);
-        bytes += chunk.length;
+      const buffer = Buffer.allocUnsafe(64 * 1024);
+      for (;;) {
+        options.signal?.throwIfAborted();
+        const { bytesRead } = await readFd(fd, buffer, 0, buffer.length, bytes);
+        options.signal?.throwIfAborted();
+        if (!bytesRead) break;
+        actual.update(buffer.subarray(0, bytesRead));
+        bytes += bytesRead;
       }
       if (io.heldRemovalFileIdentity(fd) !== file.identity) unavailable();
       if (actual.digest("hex") !== hash) throw new RepositoryContentMismatch();

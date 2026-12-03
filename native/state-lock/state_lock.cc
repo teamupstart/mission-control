@@ -835,14 +835,21 @@ napi_value OpenRemovalSlots(napi_env env, napi_callback_info info) {
     return ThrowSystemError(env, "EPERM", "expected a private removal directory");
   if (flock(guard, LOCK_EX | LOCK_NB) < 0) return PlanIoError(env);
   if (fchmod(guard, 0700) < 0) return PlanIoError(env);
-  if (mkdirat(guard, "entries", 0700) < 0 && errno != EEXIST) return PlanIoError(env);
-  const int entries = openat(guard, "entries", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-  if (entries < 0) return PlanIoError(env);
-  if (fstat(entries, &st) < 0 || st.st_uid != geteuid() || (st.st_mode & 07777) != 0700) {
-    close(entries);
-    return ThrowSystemError(env, "EPERM", "expected private removal entries");
+  int entries = -1;
+  int failure = 0;
+  if (mkdirat(guard, "entries", 0700) < 0 && errno != EEXIST) {
+    failure = errno;
+  } else {
+    entries = openat(guard, "entries", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (entries < 0 || fstat(entries, &st) < 0) failure = errno;
+    else if (st.st_uid != geteuid() || (st.st_mode & 07777) != 0700) failure = EPERM;
   }
-  if (fchmod(guard, 0600) < 0) { const int err = errno; close(entries); errno = err; return PlanIoError(env); }
+  if (fchmod(guard, 0600) < 0) failure = errno;
+  if (failure) {
+    if (entries >= 0) close(entries);
+    errno = failure;
+    return PlanIoError(env);
+  }
   if (napi_create_int32(env, entries, &result) != napi_ok) { close(entries); return nullptr; }
   return result;
 }

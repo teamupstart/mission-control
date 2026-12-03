@@ -37,6 +37,7 @@ import { WorkflowRepositoryArtifactService } from "../src/server/workflows/repos
 import { sampleCheckoutBoundary, seal } from "../src/server/workflows/repository-artifact/seal.ts";
 import { DetachedDigestDirectory } from "../src/server/workflows/repository-artifact/detached-directory.ts";
 import { RepositoryArtifactStorage } from "../src/server/workflows/repository-artifact/storage.ts";
+import { RepositoryOwnership } from "../src/server/workflows/repository-artifact/ownership.ts";
 import { descriptor, manifestSchema, MAX_CAPTURE_OBJECT_BYTES, RepositoryCaptureChanged, verifyDirectory } from "../src/server/workflows/repository-artifact/format.ts";
 import type { RepositoryMaterializationRequest } from "../src/server/workflows/persona-workload/contracts.ts";
 import { createRepositoryReader } from "../src/server/workflows/persona-workload/reader.ts";
@@ -57,6 +58,42 @@ function interceptRemovalIO(t: TestContext, overrides: Partial<Pick<ReturnType<t
   return restore;
 }
 const signal = new AbortController().signal;
+
+test("a failed removal-slot open restores the private guard mode", () => {
+  const guard = tempDir("removal-guard-");
+  const fd = openSync(guard, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    writeFileSync(join(guard, "entries"), "fixture");
+    chmodSync(guard, 0o600);
+    assert.throws(() => nativePlanFiles().openRemovalSlots(fd));
+    assert.equal(fstatSync(fd).mode & 0o777, 0o600);
+  } finally {
+    closeSync(fd);
+    chmodSync(guard, 0o700);
+    rmSync(guard, { recursive: true });
+  }
+});
+
+test("repair stops hashing an open file when its deadline expires between reads", async t => {
+  const dir = tempDir("repair-hash-");
+  const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    const bytes = Buffer.alloc(256 * 1024, 1);
+    writeFileSync(join(dir, "leaf"), bytes, { mode: 0o600 });
+    const [leaf] = await nativePlanFiles().readBoundedRemovalFiles(fd, 1);
+    const controller = new AbortController();
+    const check = controller.signal.throwIfAborted.bind(controller.signal);
+    let checks = 0;
+    t.mock.method(controller.signal, "throwIfAborted", () => {
+      if (++checks === 3) controller.abort(new Error("repair timed out"));
+      check();
+    });
+    await assert.rejects(DetachedDigestDirectory.verifyFileContents(fd, "leaf", leaf!,
+      createHash("sha256").update(bytes).digest("hex"), { seal: true, signal: controller.signal }), /repair timed out/);
+    assert.equal(lstatSync(join(dir, "leaf")).mode & 0o777, 0o600);
+  } finally { closeSync(fd); rmSync(dir, { recursive: true }); }
+});
+
 function fixture(t: TestContext, format = "sha1", storage?: RepositoryArtifactStorage) {
   const temp = tempDir("artifact-fixture-"),
     checkout = join(temp, "source");
@@ -2052,6 +2089,39 @@ test("replaying a legacy repair preserves foreign bytes in the previous director
   await f.service.reconcile();
 });
 
+test("rollback replay transfers the displaced inode charge and releases it once", async t => {
+  const f = fixture(t);
+  f.write("file", "one authenticated generation");
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(holder);
+  const charge = f.service.status().bytes;
+  const candidate = interruptedCapture(f);
+  const pending = join(realpathSync(f.root), "pending", candidate.id);
+  const published = join(f.root, "digests", holder.digest);
+  const previous = join(pending, "previous");
+  writeFileSync(join(pending, "promotion"), holder.digest);
+  renameSync(published, previous);
+  renameSync(join(pending, "artifact"), published);
+  const old = lstatSync(previous, { bigint: true });
+  f.db.prepare(`INSERT INTO workflow_repository_digest_removals
+    (id,digest,device,inode,byte_count,superseded,cleanup_error) VALUES(?,?,?,?,?,1,'deletion_failed')`)
+    .run(randomUUID(), holder.digest, String(old.dev), String(old.ino), charge);
+  let reserved: unknown;
+  const ready = RepositoryOwnership.prototype.readyRollback;
+  t.mock.method(RepositoryOwnership.prototype, "readyRollback", function (this: RepositoryOwnership, ticket: Parameters<typeof ready>[0]) {
+    reserved = { count: f.db.prepare("SELECT count(*) AS n FROM workflow_repository_digest_removals WHERE digest=? AND device=? AND inode=?")
+      .get(holder.digest, String(old.dev), String(old.ino))?.n, bytes: f.service.status().bytes };
+    return ready.call(this, ticket);
+  });
+  assert.equal((await f.service.reconcile()).orphans, 0);
+  assert.deepEqual(reserved, { count: 1, bytes: charge * 2 });
+  assert.equal(existsSync(previous), false);
+  assert.equal(f.service.status().bytes, charge);
+  assert.ok(await f.service.verify(holder, signal));
+  await f.service.release(holder.submissionId);
+  await t.waitFor(() => assert.equal(f.service.status().bytes, 0));
+});
+
 test("a legacy rollback file substituted after authentication stays intact and charged through restart", async t => {
   const f = fixture(t);
   f.write("file", "original");
@@ -2241,6 +2311,43 @@ test("same-digest and unrelated captures publish during a stalled unlink and ret
     resume.resolve();
     restoreUnlink();
   }
+});
+
+test("cleanup refreshes its inventory after in-place repair and release of the last claim", { timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  f.write("file", "repaired object");
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(holder);
+  const candidate = await f.prepare();
+  const published = realpathSync(join(f.root, "digests", holder.digest));
+  rmSync(join(published, f.git("hash-object", "file")));
+  const sampled = deferred(), resume = deferred();
+  t.signal.addEventListener("abort", resume.resolve, { once: true });
+  const service = f.service as unknown as { inspectRemovalFiles: (...args: [string, string, { dev: bigint; ino: bigint }]) => Promise<unknown> };
+  const inspect = service.inspectRemovalFiles.bind(service);
+  let paused = false;
+  t.mock.method(service, "inspectRemovalFiles", async (...args: Parameters<typeof inspect>) => {
+    const result = await inspect(...args);
+    if (!paused && args[0] === published) {
+      paused = true;
+      sampled.resolve();
+      await resume.promise;
+    }
+    return result;
+  });
+  try {
+    await f.service.release(holder.submissionId);
+    await sampled.promise;
+    const repaired = await f.service.promote(candidate, f.submission());
+    f.activate(repaired);
+    assert.ok(await f.service.verify(repaired, signal));
+    // Isolate the worker already inspecting the directory from the release notification.
+    const schedule = t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+    await f.service.release(repaired.submissionId);
+    schedule.mock.restore();
+  } finally { resume.resolve(); }
+  await t.waitFor(() => assert.equal(f.service.status().bytes, 0));
+  assert.equal(existsSync(published), false);
 });
 
 test("a same-digest claim activated during cleanup inspection keeps the original directory readable and charged", { timeout: 15_000 }, async t => {

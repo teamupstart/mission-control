@@ -169,7 +169,17 @@ test("Inspector pass promptly releases this run, and re-run and rebind readers s
     "commit", "-qm", "fresh review");
   source.head = git("rev-parse", "HEAD");
   source.tree = git("rev-parse", "HEAD^{tree}");
+  const release = store.releaseUnusedRepositoryClaims.bind(store);
+  let cleanupFailure = false;
+  t.mock.method(store, "releaseUnusedRepositoryClaims", (runId: string) => {
+    if (!cleanupFailure) {
+      cleanupFailure = true;
+      throw new Error("injected cleanup transaction failure");
+    }
+    release(runId);
+  });
   const rerun = await manager.submit("binding-review", { requestId: "review-again" });
+  assert.ok(cleanupFailure);
   assert.ok(rerun.ok, JSON.stringify(rerun));
   await until(() => seen.length === 2);
   assert.equal(seen[0], first.digest);
@@ -509,11 +519,14 @@ test("completion of a newer round keeps an older waiting Inspector readable unti
   await capture(store, last, source, false);
   const current = service.activeSnapshot(last)!;
   assert.notEqual(current.digest, original.digest);
+  store.insertAttempt({ id: "undispatched-retry", submissionId: first, nodeId: "inspect-again", attempt: 1,
+    state: "retry_wait", persona: null, inputFingerprint: "scheduled", now: Date.now() });
   // Replay the persisted waiting state while the original engine attempt is still outstanding.
   store.transact(db => db.prepare("UPDATE workflow_node_attempts SET state='waiting' WHERE id=?").run(attempt.id));
   manager.engine.activateSubmission(last);
   await until(() => store.getRun(runId)?.status === "completed");
   assert.equal(store.transact(db => db.prepare("SELECT state FROM workflow_node_attempts WHERE id=?").get(attempt.id)?.state), "waiting");
+  assert.equal(store.getAttempt("undispatched-retry")?.state, "cancelled");
   assert.equal(service.activeSnapshot(first)?.digest, original.digest);
   assert.ok(await service.verify(original, new AbortController().signal));
   assert.equal(service.activeSnapshot(last), null);

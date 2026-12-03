@@ -9263,7 +9263,15 @@ export class WorkflowStore {
   private releaseRunRepositoryClaims(runId: string, now: number, reason: "completion" | "retention") {
     const run = this.getRun(runId);
     const version = run && this.getWorkflowVersionById(run.workflowVersionId);
-    const retained = this.submissionsWithActiveReaders(runId, version ? this.repositoryReaderNodes(version) : null);
+    const readers = version ? this.repositoryReaderNodes(version) : null;
+    if (run?.status === "completed" && readers?.size) {
+      // The scheduler cannot dispatch a retry after End. Settle only undispatched retries.
+      this.db.prepare(`UPDATE workflow_node_attempts SET state='cancelled', error='run_completed',
+        retry_at=NULL, finished_at=COALESCE(finished_at,?), updated_at=?
+        WHERE state='retry_wait' AND submission_id IN (SELECT id FROM workflow_submissions WHERE run_id=?)
+          AND node_id IN (SELECT value FROM json_each(?))`).run(now, now, runId, JSON.stringify([...readers]));
+    }
+    const retained = this.submissionsWithActiveReaders(runId, readers);
     if (reason === "completion") {
       // Completing the graph does not override a failed review. The durable
       // pass path below can still release a claim superseded by a passing retry.
@@ -9657,7 +9665,7 @@ export class WorkflowStore {
       const attempt = this.getAttempt(input.attemptId);
       if (!attempt || attempt.state !== "waiting") return null;
       const child = this.getSubmission(input.submissionId);
-      if (!child || child.continuationNodeAttemptId !== attempt.id) return null;
+      if (!child || child.continuationNodeAttemptId !== attempt.id || !["capturing", "running"].includes(child.status)) return null;
       const state = this.sessionActionState(attempt);
       const warnings = [...(state?.warnings ?? []), ...(input.warnings ?? [])]
         .filter((warning, index, all) =>
@@ -12096,6 +12104,7 @@ export class WorkflowStore {
           AND r.completed_at IS NOT NULL
           AND r.completed_at <= ?
           AND r.evidence_pruned_at IS NULL
+          AND NOT EXISTS (${repositoryCleanupForRun})
           AND NOT EXISTS (
             SELECT 1 FROM workflow_deliveries d
              WHERE d.run_id = r.id AND d.state = 'uncertain'
@@ -12131,7 +12140,7 @@ export class WorkflowStore {
             `SELECT 1 FROM workflow_deliveries
               WHERE run_id = ? AND state = 'uncertain' LIMIT 1`,
           ).get(runId);
-          if (uncertain) return false;
+          if (uncertain || this.db.prepare(`SELECT 1 FROM workflow_runs r WHERE r.id=? AND EXISTS (${repositoryCleanupForRun})`).get(runId)) return false;
 
           const rows = this.db.prepare(
             // Evidence order, so a compaction event's counts read in the same sequence run

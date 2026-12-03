@@ -245,9 +245,9 @@ export class RepositoryOwnership {
           SELECT ?,a.digest,m.published_device,m.published_inode,json_extract(a.metadata_json,'$.byteCount'),1,'deletion_failed',?
           FROM workflow_repository_artifacts a LEFT JOIN workflow_repository_manifest_objects m ON m.digest=a.digest
           WHERE a.digest=? AND NOT EXISTS (
-            SELECT 1 FROM workflow_repository_digest_removals abandoned
-            WHERE abandoned.digest=a.digest AND abandoned.device=m.published_device AND abandoned.inode=m.published_inode
-              AND abandoned.rollback_entry='artifact' AND abandoned.rollback_phase='reserved' AND abandoned.rollback_nonce IS NOT NULL
+            SELECT 1 FROM workflow_repository_digest_removals charge
+            WHERE charge.digest=a.digest AND charge.device=m.published_device AND charge.inode=m.published_inode
+              AND charge.byte_count>0 AND charge.directory_removed=0
           ) AND (
             (m.published_inode IS NULL AND ?) OR
             (m.published_inode IS NOT NULL AND (m.published_device IS NOT ? OR m.published_inode IS NOT ?)
@@ -347,7 +347,22 @@ export class RepositoryOwnership {
         (id, digest, device, inode, byte_count, detached, superseded, rollback_nonce, rollback_entry)
         VALUES(?,?,?,?,?,1,1,?,?) RETURNING *`).get(id, digest, String(dir.dev), String(dir.ino), bytes, nonce, entry));
       this.recordRemovalFiles(id, files.map(({ name, identity }) => ({ name, identity })), true);
-      return ticket;
+      return this.transferDisplacedCharge(ticket);
+    });
+  }
+  // A legacy replay may already have a rollback ticket for a displaced generation.
+  // Transfer only accounting records, never a ticket that has begun moving files.
+  transferDisplacedCharge(ticket: DigestRemoval) {
+    if (!ticket.rollback_nonce) unavailable();
+    return this.store.transact(db => {
+      const displaced = db.prepare(`DELETE FROM workflow_repository_digest_removals
+        WHERE digest=? AND device=? AND inode=? AND superseded=1 AND detached=0 AND directory_removed=0
+          AND rollback_nonce IS NULL AND quarantined=0 AND transit_guard IS NULL AND transit_revision=0
+          AND NOT EXISTS (SELECT 1 FROM workflow_repository_removal_files f WHERE f.removal_id=workflow_repository_digest_removals.id)
+        RETURNING byte_count`).all(ticket.digest, ticket.device, ticket.inode);
+      if (!displaced.length || ticket.rollback_phase === "adopted") return ticket;
+      const charge = displaced.reduce((bytes, row) => Math.max(bytes, Number(row.byte_count)), ticket.byte_count);
+      return removal.parse(db.prepare("UPDATE workflow_repository_digest_removals SET byte_count=? WHERE id=? RETURNING *").get(charge, ticket.id));
     });
   }
   reserveRollbackRemainder(ticket: DigestRemoval, identity: DirectoryIdentity, files: Array<RemovalFile & { bytes: number }>) {

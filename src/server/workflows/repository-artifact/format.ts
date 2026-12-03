@@ -163,11 +163,11 @@ function verifiedManifest(bytes: Buffer, digest: string) {
 // Older snapshots may predate the durable list of verified object IDs.
 // The caller pins the regular manifest file in its published or private slot.
 const readFd = promisify(read);
-export async function verifiedManifestFromFd(fd: number, digest: string) {
+export async function verifiedManifestFromFd(fd: number, digest: string, signal = AbortSignal.timeout(600_000)) {
   const stat = fstatSync(fd);
   if (!stat.isFile() || (stat.mode & 0o777) !== 0o400) unavailable();
   const reader: FileReader = { read: (buffer, offset, length, position) => readFd(fd, buffer, offset, length, position) };
-  return verifiedManifest(await readFileBytes(reader, stat.size, digest, AbortSignal.timeout(600_000)), digest);
+  return verifiedManifest(await readFileBytes(reader, stat.size, digest, signal), digest);
 }
 
 async function readManifest(root: string, digest: string, signal: AbortSignal, syncFiles: boolean) {

@@ -3692,6 +3692,7 @@ test("a Code Quality Judge repair must pass before the verified pull request act
 });
 
 for (const [downstream, outcome] of [
+  ["paused", "rejects a stale seal when the binding pauses after proof validation"],
   [false, "reseals its end-only child with the recorded review"],
   ["nonreader", "runs its downstream non-reader without recapturing the upstream snapshot"],
   ["disabled", "skips its disabled downstream Inspector and reaches End without a capture or claim"],
@@ -3714,7 +3715,7 @@ for (const [downstream, outcome] of [
       applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: preview });
       rmSync(source.repo, { recursive: true, force: true });
     });
-    const h = await harness(`reviewed-pr-${downstream}`, { pullRequest: true, inspectedCheckout: source, downstream: downstream === "disabled" || downstream });
+    const h = await harness(`reviewed-pr-${downstream}`, { pullRequest: true, inspectedCheckout: source, downstream: downstream !== "paused" && (downstream === "disabled" || downstream) });
     try {
       const runId = await runToAction(h);
       const attempt = waitingAttempt(h, runId)!;
@@ -3750,12 +3751,22 @@ for (const [downstream, outcome] of [
       await h.manager.sweepSessionActions(SETTLED());
       await waitFor(() => seal.mock.callCount() > 0, "the PR proof never reached the receipt transaction");
       await h.manager.stop();
+      const validated = seal.mock.calls[0]!.arguments[0]!;
       seal.mock.restore();
       const child = h.store.listSubmissions(runId)[1]!;
       assert.equal(child.parentSubmissionId, parent.id);
       assert.equal(h.store.hasActiveRepositoryClaim(child.id), false);
       assert.equal(h.store.listReceipts(child.id).length, 0);
       assert.equal(child.status, downstream === true ? "capturing" : "running");
+      if (downstream === "paused") {
+        h.store.pauseBinding(h.store.getRun(runId)!.bindingId, "conversation_changed");
+        assert.equal(h.store.getSubmission(child.id)?.status, "cancelled");
+        assert.equal(h.store.completeSessionActionContinuation(validated), null);
+        assert.equal(h.store.getAttempt(attempt.id)?.state, "waiting");
+        assert.deepEqual(h.store.listReceipts(child.id), []);
+        assert.ok(!h.store.listEvents(runId).some(event => event.kind === "session_action_completed"));
+        return;
+      }
       if (downstream === true) {
         // Move the submitted tree after the interrupted capture. A reused snapshot
         // would return the parent's publication tree to the downstream Inspector.

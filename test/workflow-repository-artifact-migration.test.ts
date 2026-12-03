@@ -44,6 +44,31 @@ test("pre-artifact submissions reopen twice with the fresh artifact tables, inde
   }
 });
 
+test("snapshot removal tables reject null ownership keys on fresh and preview databases", () => {
+  const db = openDb();
+  const tables = [
+    ["workflow_repository_manifest_objects", "digest", "object_hashes_json", "'[]'"],
+    ["workflow_repository_digest_removals", "id", "digest,byte_count", "'test',1"],
+    ["workflow_repository_removal_files", "removal_id", "inventory_json", "'[]'"],
+  ] as const;
+  for (const [table, key, columns, values] of tables) {
+    assert.equal(db.prepare('SELECT "notnull" AS required FROM pragma_table_info(?) WHERE name=?').get(table, key)?.required, 1);
+    assert.throws(() => db.exec(`INSERT INTO ${table}(${key},${columns}) VALUES(NULL,${values})`), /NOT NULL/);
+  }
+  // Reopen a preview table created with SQLite's nullable text primary key.
+  db.exec(`DROP TABLE workflow_repository_removal_files;
+    CREATE TABLE workflow_repository_removal_files (removal_id TEXT PRIMARY KEY REFERENCES workflow_repository_digest_removals(id) ON DELETE CASCADE,
+      inventory_json TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, phase TEXT NOT NULL DEFAULT 'reserved');
+    PRAGMA user_version=84`);
+  closeDb();
+  const upgraded = openDb();
+  upgraded.exec(`INSERT INTO workflow_repository_digest_removals(id,digest,byte_count) VALUES('preview','digest',42);
+    INSERT INTO workflow_repository_removal_files(removal_id,inventory_json) VALUES('preview','[]')`);
+  assert.throws(() => upgraded.exec("INSERT INTO workflow_repository_removal_files(inventory_json) VALUES('[]')"), /key is required/);
+  assert.throws(() => upgraded.exec("UPDATE workflow_repository_removal_files SET removal_id=NULL WHERE removal_id='preview'"), /key is required/);
+  assert.equal(upgraded.prepare("SELECT byte_count FROM workflow_repository_digest_removals WHERE id='preview'").get()?.byte_count, 42);
+});
+
 test("upgrading an earlier artifact preview replaces the running-status trigger", () => {
   const db = openDb();
   const trigger = "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='repository_activation_required'";

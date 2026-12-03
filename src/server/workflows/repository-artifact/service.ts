@@ -313,19 +313,19 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       throw error;
     }
   }
-  private async inspectRemovalFiles(path: string, digest: string, identity: { dev: bigint; ino: bigint }, manifest?: Manifest) {
+  private async inspectRemovalFiles(path: string, digest: string, identity: { dev: bigint; ino: bigint }, manifest?: Manifest, signal?: AbortSignal) {
     const directory = await fs.open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
       const held = await directory.stat({ bigint: true });
       if (held.dev !== identity.dev || held.ino !== identity.ino || realpathSync(path) !== path) unavailable();
       const limit = manifest ? manifest.objects.length + 1 : this.ownership.removalFileLimit(digest)
-        ?? (await DetachedDigestDirectory.loadRemovalManifest(digest, directory.fd)).objects.length + 1;
+        ?? (await DetachedDigestDirectory.loadRemovalManifest(digest, directory.fd, undefined, signal)).objects.length + 1;
       const files = await nativePlanFiles().readBoundedRemovalFiles(directory.fd, limit);
       const expected = await this.ownership.removalFileHashes(digest, files, async () =>
-        manifest ?? DetachedDigestDirectory.loadRemovalManifest(digest, directory.fd));
+        manifest ?? DetachedDigestDirectory.loadRemovalManifest(digest, directory.fd, undefined, signal));
       const inventory = [];
       for (const { file, hash } of expected) {
-        const bytes = await DetachedDigestDirectory.verifyFileContents(directory.fd, file.name, file, hash) ?? unavailable();
+        const bytes = await DetachedDigestDirectory.verifyFileContents(directory.fd, file.name, file, hash, { signal }) ?? unavailable();
         inventory.push({ ...file, bytes });
       }
       return inventory;
@@ -358,7 +358,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         const original = authenticated.get(file.name);
         if (original !== undefined && original !== file.identity) unavailable();
         const hash = hashes.get(file.name) ?? unavailable();
-        await DetachedDigestDirectory.verifyFileContents(directory.fd, file.name, file, hash, { seal: true });
+        await DetachedDigestDirectory.verifyFileContents(directory.fd, file.name, file, hash, { seal: true, signal });
       }
       await directory.sync();
     } finally { await directory.close(); }
@@ -398,7 +398,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       if (rollback) unavailable();
       const candidateIdentity = lstatSync(src, { bigint: true });
       manifest = await verifyDirectory(src, digest, signal, { syncFiles: true });
-      try { survivors = await this.inspectRemovalFiles(dest, digest, existing, manifest); }
+      try { survivors = await this.inspectRemovalFiles(dest, digest, existing, manifest, signal); }
       catch (failure) {
         if (!(failure instanceof RepositoryContentMismatch)) throw failure;
         const layout = await publishedFiles(dest, manifest.objects.length + 1) ?? unavailable();
@@ -410,7 +410,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         try {
           const held = await dir.stat({ bigint: true });
           if (held.ino !== existing.ino || held.dev !== existing.dev) unavailable();
-          const verifiedManifest = await DetachedDigestDirectory.loadRemovalManifest(digest, dir.fd).then(() => true, error => {
+          const verifiedManifest = await DetachedDigestDirectory.loadRemovalManifest(digest, dir.fd, undefined, signal).then(() => true, error => {
             if (!isArtifactIntegrityFailure(error)) throw error;
             return false;
           });
@@ -516,7 +516,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   private async recoverPromotion(pending: string) {
     const id = basename(pending);
     let rollback = this.ownership.removalById(id);
-    if (rollback && !rollback.rollback_nonce) unavailable();
+    if (rollback) rollback = this.ownership.transferDisplacedCharge(rollback);
     if (rollback && rollback.rollback_phase !== "reserved") return rollback;
     const ready = () => rollback ? this.ownership.readyRollback(rollback) : null;
     const intent = join(pending, "promotion");
@@ -743,6 +743,19 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           const dir = this.namespace("digests", false);
           const current = dir ? lstatSync(join(dir, digest), { bigint: true, throwIfNoEntry: false }) : undefined;
           if (current?.dev !== stat?.dev || current?.ino !== stat?.ino || (current && !files)) unavailable();
+          if (dir && current && files) {
+            const parent = await fs.open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+            try {
+              const snapshot = DetachedDigestDirectory.open(parent.fd, digest, { device: String(current.dev), inode: String(current.ino) }) ?? unavailable();
+              try {
+                // Publication can repair missing leaves in the same inode between inspection and reservation.
+                if (!await snapshot.matchesInventory(files, this.ownership.removalFileLimit(digest) ?? files.length)) {
+                  this.scheduleDigestCleanup(digest);
+                  return null;
+                }
+              } finally { snapshot.close(); }
+            } finally { await parent.close(); }
+          }
         }
         ticket = existing ?? this.ownership.reserveRemoval(digest, stat, files);
         if (!existing && !stat) unavailable();

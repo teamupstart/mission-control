@@ -1935,6 +1935,38 @@ test("direct countdown reconciles a stalled spoken Cancel before sending, even w
   assert.equal(cards.at(-1)?.state, "cancelled");
 });
 
+for (const [pressAgeUs, accepted] of [[329_999_999, true], [330_000_000, false]] as const) {
+  test(`an unreleased private-pipe press aged ${pressAgeUs} µs ${accepted ? "reserves" : "does not reserve"} a pending countdown`, async t => {
+    const { submit, localHold } = await setupDirectCountdown(t, 300);
+    assert.equal(localHold.holdLimitMs, 330_000);
+    const first = voiceStateStore.hostNowUs();
+    t.mock.timers.tick(100);
+    assert.deepEqual(await submit(first, "Will check the build", voiceStateStore.hostNowUs()), { accepted: true });
+    const id = cards.at(-1)!.id;
+    t.mock.timers.tick(10);
+    // The new hold has no shell edges. Keep its speech onset identical relative to the
+    // countdown in both cases so only the age of its private-pipe press changes.
+    const speechStartUs = voiceStateStore.hostNowUs() + 1000;
+    t.mock.timers.setTime(Date.now() + 330_000);
+    t.mock.timers.tick(0);
+    const directive = await app.request("/voice/listener/directive", { headers: { "x-harness-token": token, "x-voice-listener-id": listenerId } });
+    const check = directive.headers.get("x-voice-onset-check");
+    assert.ok(check);
+    const revision = `${localHold.grant}:${voiceStateStore.hostNowUs() - pressAgeUs}`;
+    assert.ok(!voiceStateStore.releasedCapture(revision));
+    const speech = (phase: string) => post("/voice/listener/speech?revision=" + revision, { phase, speechStartUs }, token);
+    assert.deepEqual(await (await speech("start")).json(), { accepted });
+    assert.equal(registry.voiceRouter!.hasSpeechOnset(JSON.stringify([listenerId, revision, speechStartUs])), accepted);
+    assert.deepEqual(await (await post("/voice/listener/onset-check", { id: check, reported: true }, token)).json(), { accepted: true });
+    if (accepted) {
+      assert.deepEqual(registry.snapshot().voiceCards?.map(card => [card.id, card.state]), [[id, "pending"]]);
+      assert.deepEqual(queued("Will"), []);
+      assert.deepEqual(await (await speech("finish")).json(), { accepted: true });
+    }
+    assert.deepEqual(queued("Will"), ["check the build"]);
+  });
+}
+
 for (const ageUs of [330_000_000, 330_000_001]) {
   test(`a delayed direct onset aged ${ageUs} µs ${ageUs === 330_000_000 ? "reserves the pending countdown" : "allows normal delivery"}`, async t => {
     const { submit, localHold } = await setupDirectCountdown(t, 300);

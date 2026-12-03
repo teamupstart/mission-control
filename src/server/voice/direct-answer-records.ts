@@ -332,9 +332,10 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
         cursor = typeof record.parentId === "string" && cursor === "entry:" + record.parentId ? "entry:" + record.id : null;
       }
       if (row.proposed_final_hash && !row.receipt && record.turnId !== turnId) {
-        // Legacy prose can lack a turn ID and needs a tagged completion to settle.
-        // Only the owning turn may replace a pending candidate or settle a modern final.
-        if (record.final || (record.awaitsCompletion && legacyHash !== null)) continue;
+        // Untagged legacy prose may seed an empty candidate. The owning turn's
+        // completion must still confirm it. Explicitly foreign prose is never evidence.
+        const canSeedUntagged = record.awaitsCompletion && record.turnId === undefined && legacyHash === null;
+        if (!canSeedUntagged) continue;
       }
       if (record.awaitsCompletion) {
         turnId ??= record.turnId ?? null;

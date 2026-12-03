@@ -575,30 +575,58 @@ test("only the owning Codex turn can spend a work reply's exact-prose completion
   assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), [[`final:session:${session.id}:${id}`, "My reply is ready."]]);
 });
 
+async function stagedLegacyWork(t: import("node:test").TestContext, id: string) {
+  const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, observed } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { directAnswers: false, completionAcknowledgment: true } });
+  const owner = "turn-" + id;
+  const prompt = deliver(id, null, "Fix CI");
+  const event = (payload: object) => append({ type: "event_msg", payload: { thread_id: session.agentSessionId, ...payload } });
+  event({ type: "task_started", turn_id: owner });
+  event({ type: "user_message", turn_id: owner, message: prompt });
+  const prose = "CI is still running.";
+  assert.deepEqual(stage(id, undefined, prose, "work"), { instruction: "exact-prose", receipt: null });
+  return { owner, event, prose, scan: () => scan(admitWrittenAnswer.bind(null, registry)), jobs, session, observed };
+}
+
 for (const source of ["foreign", "untagged", "owning"] as const) {
+  test(`legacy Codex completion with the first assistant message ${source}`, async t => {
+    const { openDb } = await import("../src/server/db.ts");
+    const id = "legacy-first-" + source;
+    const { owner, event, prose, scan, jobs, session, observed } = await stagedLegacyWork(t, id);
+    const delivery = () => openDb().prepare("SELECT legacy_final_hash, final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(id)!;
+    const turnIds = { foreign: "another-turn", untagged: undefined, owning: owner };
+    const messageId = source + "-message";
+    event({ type: "agent_message", id: messageId, turn_id: turnIds[source], message: prose });
+    scan();
+    const candidate = delivery().legacy_final_hash;
+    if (source === "foreign") assert.equal(candidate, null);
+    else assert.ok(typeof candidate === "string" && candidate.endsWith("/" + messageId));
+    assert.equal(delivery().final_record_id, null);
+    assert.equal(jobs.length, 0);
+
+    event({ type: "task_complete", turn_id: owner, last_agent_message: prose });
+    scan();
+    scan();
+    assert.equal(delivery().final_record_id, source === "foreign" ? null : `turn:${owner}:final`);
+    assert.deepEqual(observed, source === "foreign" ? [] : [id]);
+    assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), source === "foreign" ? []
+      : [[`final:session:${session.id}:${id}`, "My reply is ready."]]);
+  });
+
   test(`legacy Codex completion after an intervening ${source} assistant message`, async t => {
-    const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
-    const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, observed } = await nativeWorkPlayback(t);
-    setVoiceConfig({ spokenReplies: { directAnswers: false, completionAcknowledgment: true } });
     const id = "legacy-work-" + source;
-    const owner = "turn-" + id;
-    const prompt = deliver(id, null, "Fix CI");
-    const event = (payload: object) => append({ type: "event_msg", payload: { thread_id: session.agentSessionId, ...payload } });
-    event({ type: "task_started", turn_id: owner });
-    event({ type: "user_message", turn_id: owner, message: prompt });
-    const prose = "CI is still running.";
-    assert.deepEqual(stage(id, undefined, prose, "work"), { instruction: "exact-prose", receipt: null });
-    const onFinal = admitWrittenAnswer.bind(null, registry);
+    const { owner, event, prose, scan, jobs, session, observed } = await stagedLegacyWork(t, id);
     event({ type: "agent_message", turn_id: owner, message: prose });
-    scan(onFinal);
+    scan();
     const turnIds = { foreign: "another-turn", untagged: undefined, owning: owner };
     event({ type: "agent_message", turn_id: turnIds[source], message: "Checking the logs." });
-    scan(onFinal);
+    scan();
     assert.deepEqual(observed, []);
     assert.equal(jobs.length, 0);
     event({ type: "task_complete", turn_id: owner, last_agent_message: prose });
-    scan(onFinal);
-    scan(onFinal);
+    scan();
+    scan();
     assert.deepEqual(observed, source === "owning" ? [] : [id]);
     assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), source === "owning" ? []
       : [[`final:session:${session.id}:${id}`, "My reply is ready."]]);

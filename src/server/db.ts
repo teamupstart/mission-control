@@ -386,8 +386,10 @@ let db: DatabaseSync | undefined;
 // 95: retain the primary PR poll's disposition and observation time across restarts.
 // 96: persist managed episode enrollment, provisional completion, delivery, launch and verified shutdown.
 // 97: persist supervisor lease cleanup claims and confirmed lease deletion.
-// 98: persist the published citation on every frozen text artifact, including historical rows.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 98;
+// 98: verify the roots of a cached dependency installation after pooled checkout cleanup.
+// 99: remember the ordinary install files verified at the last completed return.
+// 100: persist the published citation on every frozen text artifact, including historical rows.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 100;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1363,6 +1365,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       deps_state                TEXT,
       deps_fingerprint          TEXT,
       deps_fingerprint_sha      TEXT,
+      deps_installed_roots      TEXT,
+      returned_install_proof    TEXT,
       deps_claimed_at           INTEGER,
       deps_last_error           TEXT,
       created_at                INTEGER NOT NULL,
@@ -4448,6 +4452,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "worktree_slots", "deps_state", "TEXT");
   addColumn(d, "worktree_slots", "deps_fingerprint", "TEXT");
   addColumn(d, "worktree_slots", "deps_fingerprint_sha", "TEXT");
+  addColumn(d, "worktree_slots", "deps_installed_roots", "TEXT");
+  addColumn(d, "worktree_slots", "returned_install_proof", "TEXT");
   addColumn(d, "worktree_slots", "deps_claimed_at", "INTEGER");
   addColumn(d, "worktree_slots", "deps_last_error", "TEXT");
   migrateWorktreeQuarantineCategory(d);

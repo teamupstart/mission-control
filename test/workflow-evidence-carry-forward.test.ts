@@ -276,15 +276,15 @@ test("text citations resolve against each repair manifest while the same outputs
   assert.ok(!(citationVerdict(manifest, manifest) instanceof ModelReplyMiss));
 });
 
-function upgradeLegacyTextManifests(db: DatabaseSync, version: 95 | 97 = 95) {
-  // Both released schemas exposed each frozen row's primary key in its manifest.
+function upgradeLegacyTextManifests(db: DatabaseSync, version: 95 | 97 | 99 = 95) {
+  // These schemas exposed each frozen row's primary key in its manifest.
   db.exec(`DROP INDEX idx_workflow_submission_text_citation;
     ALTER TABLE workflow_submission_text_artifacts DROP COLUMN citation_id;
     PRAGMA user_version = ${version}`);
   upgradeDatabaseToCurrentSchema(db);
 }
 
-for (const version of [null, 95, 97] as const) {
+for (const version of [null, 95, 97, 99] as const) {
   test(`${version ? "v" + version + " legacy" : "new"} command output citations resolve after inheritance and explicit restaging`, async (t) => {
     const db = new DatabaseSync(":memory:");
     t.after(() => db.close());

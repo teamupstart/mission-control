@@ -1,6 +1,6 @@
 import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { gitIn, mkLinkedWorktree, mkOriginAndClone } from "./helpers/git-fixture.ts";
@@ -12,6 +12,9 @@ import { tempDir } from "./temp-root.mjs";
 // A physical home: macOS's temp directory sits behind the `/var` -> `/private/var` link.
 const home = realpathSync(tempDir("mission-native-lease-return-"));
 process.env.MISSION_HOME = home;
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { POOLED_SWEEP_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { NativeWorktreeGit } = await import("../src/server/worktrees/git.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { worktreeSlotPath } = await import("../src/server/dispatcher.ts");
@@ -114,7 +117,7 @@ function world(t: TestContext, options: WorldOptions = {}) {
     registry, undefined, supervisor as never, undefined, archives,
     {
       occupancy: async (paths) => new Map(paths.map((entry) => [entry, { status: "known" as const, occupants: [] }])),
-      teardown: async (task, _legacy, _priority, _manager, beforeReturn) => {
+      teardown: async (task, _legacy, _priority, _manager, beforeReturn, extensions) => {
         const held = taskRepoRefs(task as Task).flatMap((ref) => (ref.worktreePath ? [ref.worktreePath] : []));
         for (const checkout of held) {
           const refusal = await beforeReturn?.(checkout);
@@ -123,8 +126,14 @@ function world(t: TestContext, options: WorldOptions = {}) {
           // What the allocator's return does: discard uncommitted and untracked work, keep
           // ignored files, and leave the branch ref where it was.
           state.order.push("reset");
-          gitIn(checkout, "reset", "--hard", "-q");
-          gitIn(checkout, "clean", "-fdq");
+          const retained = extensions?.retainedUnder?.get(checkout);
+          if (retained) {
+            const result = await new NativeWorktreeGit().reset(checkout, retained.sha, retained);
+            assert.equal(result.ok, true, JSON.stringify(result));
+          } else {
+            gitIn(checkout, "reset", "--hard", "-q");
+            gitIn(checkout, "clean", "-fdq");
+          }
         }
         state.teardowns.push((task as Task).id);
       },
@@ -132,7 +141,8 @@ function world(t: TestContext, options: WorldOptions = {}) {
     },
     // The slice of the allocator `TaskManager` reads: construction subscribes to claim changes,
     // and the safety check asks whether the recorded lease is still the slot's active one.
-    { store: { slots: () => [] }, lookupLease: () => ({ state: "active" }), onClaimChange: () => () => {}, stopTaskClaims: () => {} } as never,
+    { retentionReturnTarget: async () => ({ sha: baseSha, preservePaths: [] }),
+      store: { slots: () => [] }, lookupLease: () => ({ state: "active" }), onClaimChange: () => () => {}, stopTaskClaims: () => {} } as never,
   );
   registry.applyDiscovery([]);
   registry.upsertTask(mkTask({
@@ -278,6 +288,32 @@ test("after the window, a slot with local work is archived first and only then r
     assert.equal(existsSync(join(w.path, "docs", "reports", "scout.md")), false, "the reset did discard them");
     assert.ok(existsSync(join(w.path, "node_modules", "warm.js")));
   }
+});
+
+test("retention returns an ordinary untracked Node install while archiving the task's edits", async t => {
+  enable(t);
+  applyFeatureFlagIntent({ kind: "flag", id: POOLED_SWEEP_FLAG_ID, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: POOLED_SWEEP_FLAG_ID, enabled: false }); });
+  const w = world(t, {
+    prepare(path) {
+      warm(path);
+      writeFileSync(join(path, "package.json"), "{}");
+      writeFileSync(join(path, ".gitignore"), "dist/\n");
+      gitIn(path, "add", ".gitignore", "package.json");
+      gitIn(path, "commit", "-qm", "make the dependency install ordinary untracked work");
+      gitIn(path, "push", "-q", "origin", "HEAD:refs/heads/published");
+    },
+    leave(path) {
+      mkdirSync(join(path, "node_modules/.bin"));
+      symlinkSync("../warm.js", join(path, "node_modules/.bin/tool"));
+      leaveLocalWork(path);
+    },
+  });
+  assert.deepEqual((await w.runToDeadline()).cleanups, { reclaimed: 1 });
+  assert.deepEqual(w.state.preserved[0]?.files.map(file => file.path), ["README.md", "docs/reports/scout.md"]);
+  assert.deepEqual(w.state.order, ["archive", "hold", "reset", "release"]);
+  assert.equal(w.task().worktreePath, null);
+  assert.equal(readFileSync(join(w.path, "node_modules/.bin/tool"), "utf8"), "cache\n");
 });
 
 test("after the window, a clean slot returns without any archive", async (t) => {

@@ -6139,6 +6139,42 @@ test("a Persona claimed before expiry returns to its original queued state when 
   }
 });
 
+test("a deferred legacy Persona correction keeps the directive used by the first execution", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const id = "duration-legacy-directive";
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  const store = seedSubmission(id, providerRetryGraph);
+  const setDirective = (feedback: string, now: number) => store.setRunPersonaDirective(runId, "p", feedback,
+    { kind: "persona_directive_set", payload: { nodeId: "p" } }, now);
+  assert.ok(setDirective("Original drain directive", 4));
+  let calls = 0;
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 1,
+    resolveExecution: passingExecution,
+    runnerFor: () => ({ ...claudeRunner, run: async (prompt) => {
+      calls++;
+      assert.match(prompt, /Original drain directive/);
+      admitting = false;
+      return "unparseable provider response";
+    } }),
+  });
+  t.after(() => engine.stop());
+  t.after(() => { store.cancelRun(runId, "test_cleanup"); });
+  engine.activateSubmission(submissionId);
+  const initial = store.latestAttemptForNode(submissionId, "p")!;
+  openDb().prepare("UPDATE workflow_node_attempts SET review_input_json = NULL WHERE id = ?").run(initial.id);
+  engine.start();
+  await waitFor(() => !admitting && !engine.hasInFlightWork());
+  assert.equal(calls, 1);
+  assert.equal(store.getAttempt(initial.id)?.state, "queued");
+  assert.ok(setDirective("Edited drain directive", 5));
+  assert.equal(store.claimAttempt(initial.id, "claude", "fake-model", 6)?.operatorDirective?.feedback,
+    "Original drain directive");
+});
+
 test("a Persona refused after its call record was created is interrupted, not a failed execution", async (t) => {
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
   let admitting = true;

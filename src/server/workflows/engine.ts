@@ -1277,6 +1277,7 @@ export class WorkflowEngine {
     // execution, right after `runStructured` returns.
     let hostSuspended = false;
     let deferred = false;
+    let executionRecorded = false;
     let unavailableCorrection: string | null = null;
     let firstConversationId: string | undefined;
     let openingUsage: LlmSpendModelUsage[] | undefined;
@@ -1323,6 +1324,7 @@ export class WorkflowEngine {
           this.store.finishLlmCall(id, "interrupted", 0, "live_run_draining", this.now());
           return;
         }
+        executionRecorded = true;
         const mark = callMarks.get(attempt);
         // A token limit is the provider's answer and stands whenever it arrives. Any other
         // failure of a call the host slept through is evidence about the host.
@@ -1546,7 +1548,7 @@ export class WorkflowEngine {
       // A call refused at the live deadline is deferred, never a missing correction: a resumed
       // correction refused at its start reports no call, which would otherwise read as one.
       if (deferred && result.kind !== "ok") {
-        const keepDirective = consumed > 0 || callIds.size > 1;
+        const keepDirective = consumed > 0 || executionRecorded;
         this.store.deferAttempt(claimed.id, keepDirective ? { ...initial, operatorDirective: claimed.operatorDirective } : initial);
         this.onRunChanged(run.id);
         return;

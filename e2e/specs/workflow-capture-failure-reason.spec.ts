@@ -375,50 +375,74 @@ test.describe("repository capture capacity", () => {
     expect(after.events.filter(event => event.kind === "capture_resumed")).toHaveLength(0);
   });
 
-  test("retry honors Review it anyway on the last repair round after ENOSPC", async ({ dashboard, daemon }) => {
-    await api(daemon, "/api/feature-flags", { kind: "flag", id: "persona-repository-access", enabled: true }, "PUT");
-    await api(daemon, "/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
-    const sessionId = await dispatch(dashboard, daemon);
-    const session = (await api<Array<{ id: string; cwd: string }>>(daemon, "/api/sessions")).find(s => s.id === sessionId)!;
-    writeFileSync(join(session.cwd, "submitted.txt"), "submitted working line");
-    writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
-    const version = await publishWorkflow(daemon, false, "read", "E2E_QUERY_SNAPSHOTS");
-    const binding = await api<{ id: string }>(daemon, "/api/workflow-bindings", {
-      workflowVersionId: version, sessionId, deliveryMode: "live", maxRepairRounds: 1,
+  for (const legacy of [false, true]) {
+    test(legacy ? "a legacy capture without a recorded confirmation can confirm its final snapshot after retry"
+      : "retry honors Review it anyway on the last repair round after ENOSPC", async ({ dashboard, daemon }) => {
+      await api(daemon, "/api/feature-flags", { kind: "flag", id: "persona-repository-access", enabled: true }, "PUT");
+      await api(daemon, "/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
+      const sessionId = await dispatch(dashboard, daemon);
+      const session = (await api<Array<{ id: string; cwd: string }>>(daemon, "/api/sessions")).find(s => s.id === sessionId)!;
+      writeFileSync(join(session.cwd, "submitted.txt"), "submitted working line");
+      writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+      const version = await publishWorkflow(daemon, false, "read", "E2E_QUERY_SNAPSHOTS");
+      const binding = await api<{ id: string }>(daemon, "/api/workflow-bindings", {
+        workflowVersionId: version, sessionId, deliveryMode: "live", maxRepairRounds: 1,
+      });
+      const { run } = await api<Pick<WorkflowRunDetail, "run">>(daemon, `/api/workflow-bindings/${binding.id}/submit`, { requestId: "first" });
+      const path = `/api/workflow-runs/${run.id}`;
+      const detail = () => api<WorkflowRunDetail>(daemon, path);
+      await expect.poll(async () => (await detail()).run.currentPhase).toBe("persona_feedback");
+      const refused = await dashboard.request.post(daemon.baseURL + path + "/resubmit", { data: { requestId: "unchanged" } });
+      expect(await refused.json()).toMatchObject({ code: "workflow_unchanged_repository" });
+
+      const fault = join(daemon.home, "capture-space-fault");
+      writeFileSync(fault, "write");
+      await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
+      const header = dashboard.locator("header.wf-run-head");
+      await header.getByRole("button", { name: "Review it anyway" }).click();
+      const confirmation = dashboard.getByRole("dialog", { name: "Review unchanged work" });
+      await dashboard.mouse.move(0, 0);
+      await expect(dashboard.getByRole("tooltip")).toHaveCount(0);
+      if (!legacy) await shoot(confirmation, "confirm-unchanged-review");
+      await confirmation.getByRole("button", { name: "Review it anyway" }).click();
+      await expect(header.getByRole("button", { name: "Retry repository capture" })).toBeVisible();
+      const blocked = await detail();
+      expect(blocked.run.gateState).toMatchObject({ code: "ENOSPC" });
+      expect(blocked.submissions).toHaveLength(2);
+      const reserved = blocked.submissions[1]!;
+      expect(reserved).toMatchObject({ round: 2, status: "failed" });
+      if (legacy) {
+        // Older daemons reserved this round without recording the operator's choice.
+        const changed = withDaemonDb(daemon, db => db.prepare(`UPDATE workflow_events
+          SET payload_json = json_remove(payload_json, '$.allowUnchanged')
+          WHERE run_id = ? AND event_kind = 'submission_created' AND json_extract(payload_json, '$.submissionId') = ?`)
+          .run(run.id, reserved.id).changes);
+        expect(changed).toBe(1);
+      }
+
+      unlinkSync(fault);
+      await dashboard.reload();
+      await header.getByRole("button", { name: "Retry repository capture" }).click();
+      if (legacy) {
+        await header.getByRole("button", { name: "Review this snapshot anyway" }).click();
+        const dialog = dashboard.getByRole("dialog", { name: "Submit unchanged evidence" });
+        await dashboard.mouse.move(0, 0);
+        await expect(dashboard.getByRole("tooltip")).toHaveCount(0);
+        await shoot(dialog, "confirm-existing-snapshot-at-limit");
+        await dialog.getByRole("button", { name: "Submit unchanged" }).click();
+        await expect.poll(async () => (await detail()).events.filter(e => e.kind === "resubmit_unchanged_confirmed")).toHaveLength(1);
+      } else {
+        await expect.poll(async () => (await detail()).events.filter(e => e.kind === "submission_captured")).toHaveLength(2);
+      }
+      const recovered = await detail();
+      expect(recovered.submissions.map(s => s.id)).toEqual(blocked.submissions.map(s => s.id));
+      expect(recovered.run.maxRepairRounds).toBe(1);
+      expect(recovered.submissions[1]!.repositoryFingerprint).toBe(recovered.submissions[0]!.repositoryFingerprint);
+      const expected = legacy ? "resubmit_unchanged_confirmed" : "submission_captured";
+      expect(recovered.events.filter(e => e.kind === expected).at(-1)?.payload).toMatchObject({ submissionId: reserved.id });
+      expect(recovered.events.some(e => e.kind === "resubmit_refused_unchanged")).toBe(legacy);
     });
-    const { run } = await api<Pick<WorkflowRunDetail, "run">>(daemon, `/api/workflow-bindings/${binding.id}/submit`, { requestId: "first" });
-    const path = `/api/workflow-runs/${run.id}`;
-    const detail = () => api<WorkflowRunDetail>(daemon, path);
-    await expect.poll(async () => (await detail()).run.currentPhase).toBe("persona_feedback");
-    const refused = await dashboard.request.post(daemon.baseURL + path + "/resubmit", { data: { requestId: "unchanged" } });
-    expect(await refused.json()).toMatchObject({ code: "workflow_unchanged_repository" });
-
-    const fault = join(daemon.home, "capture-space-fault");
-    writeFileSync(fault, "write");
-    await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
-    const header = dashboard.locator("header.wf-run-head");
-    await header.getByRole("button", { name: "Review it anyway" }).click();
-    const confirmation = dashboard.getByRole("dialog", { name: "Review unchanged work" });
-    await shoot(confirmation, "confirm-unchanged-review");
-    await confirmation.getByRole("button", { name: "Review it anyway" }).click();
-    await expect(header.getByRole("button", { name: "Retry repository capture" })).toBeVisible();
-    const blocked = await detail();
-    expect(blocked.run.gateState).toMatchObject({ code: "ENOSPC" });
-    expect(blocked.submissions).toHaveLength(2);
-    const reserved = blocked.submissions[1]!;
-    expect(reserved).toMatchObject({ round: 2, status: "failed" });
-
-    unlinkSync(fault);
-    await dashboard.reload();
-    await header.getByRole("button", { name: "Retry repository capture" }).click();
-    await expect.poll(async () => (await detail()).events.filter(e => e.kind === "submission_captured")).toHaveLength(2);
-    const recovered = await detail();
-    expect(recovered.submissions.map(s => s.id)).toEqual(blocked.submissions.map(s => s.id));
-    expect(recovered.run.maxRepairRounds).toBe(1);
-    expect(recovered.submissions[1]!.repositoryFingerprint).toBe(recovered.submissions[0]!.repositoryFingerprint);
-    expect(recovered.events.filter(e => e.kind === "submission_captured").at(-1)?.payload).toMatchObject({ submissionId: reserved.id });
-    expect(recovered.events.some(e => e.kind === "resubmit_refused_unchanged")).toBe(false);
-  });
+  }
 
   for (const [recovery, title] of [
     ["retry", "retries the same round with its reserved images"],

@@ -921,10 +921,66 @@ test("completion with Local Inspector disabled releases every round before reten
   assert.equal(existsSync(digestPath(shared.digest)), false);
 });
 
-for (const gate of [false, true]) test(`a branch reaching End cancels a queued sibling Inspector and releases its snapshot (GitHub Inspector gate: ${gate})`, async t => {
+for (const state of ["queued", "retry_wait", "running"] as const) test(`a parallel return for changes releases the parked round after its ${state} sibling Inspector settles`, async t => {
   const source = repository();
   t.after(() => rmSync(source.repo, { recursive: true, force: true }));
-  const name = `queued-at-end-${gate}`;
+  const name = `parallel-return-${state}`, id = `submission-${name}`, runId = `run-${name}`;
+  const store = seed(name, source.repo, {
+    nodes: graph.nodes,
+    edges: [...graph.edges.filter(edge => edge.id !== "again"),
+      { id: "parallel", source: "session", sourcePort: "submitted", target: "inspect-again", targetPort: "activate" },
+      { id: "passed", source: "inspect", sourcePort: "pass", target: "end", targetPort: "terminal" }],
+  });
+  const service = WorkflowRepositoryArtifactService.forRoot(store);
+  const baseline = service.status().bytes;
+  await capture(store, id, source);
+  const original = service.activeSnapshot(id)!;
+  const manager = new WorkflowManager(new Registry(), store);
+  manager.engine.activateSubmission(id);
+  const reviewer = store.latestAttemptForNode(id, "inspect")!;
+  const sibling = store.latestAttemptForNode(id, "inspect-again")!;
+  assert.ok(store.claimAttempt(reviewer.id, null, null));
+  if (state !== "queued") assert.ok(store.claimAttempt(sibling.id, null, null));
+  if (state === "retry_wait") store.finishAttempt(sibling.id, { state, retryAt: Date.now() + 60_000 });
+  assert.equal(store.getAttempt(sibling.id)?.state, state);
+  const feedback = { outcome: "fail", requestedChanges: ["Correct the submitted file"] };
+  store.finishAttemptWithReceipts(reviewer.id, { verdict: { verdict: "fail" }, output: {},
+    receipts: [{ edgeId: "repair", payload: feedback }] });
+  if (state !== "running") {
+    // Replay a daemon stop after the return was persisted but before the engine cancelled its sibling.
+    store.setSubmissionState(id, "waiting_for_session");
+    store.setRunState(runId, "waiting_for_session", "persona_feedback", feedback);
+  } else {
+    manager.engine.activateSubmission(id);
+  }
+  assert.equal(store.getRun(runId)?.status, "waiting_for_session");
+  writeFileSync(join(source.repo, "submitted.txt"), "author repair\n");
+  await service.reconcile();
+  if (state === "running") {
+    assert.equal(store.getAttempt(sibling.id)?.state, "running");
+    assert.equal(service.activeSnapshot(id)?.digest, original.digest);
+    assert.equal(await readClaimedFile(service, id, t.signal), "submitted");
+    assert.equal(service.status().bytes, baseline + original.artifact.byteCount);
+    store.finishAttempt(sibling.id, { state: "cancelled", error: "Review returned for changes" });
+    await service.reconcile();
+  } else {
+    const cancelled = store.getAttempt(sibling.id)!;
+    assert.equal(cancelled.state, "cancelled");
+    assert.equal(cancelled.retryAt, null);
+    if (state === "queued") assert.equal(cancelled.startedAt, null);
+  }
+  assert.equal(service.activeSnapshot(id), null);
+  assert.equal(existsSync(join(home, "workflow-repositories", "digests", original.digest)), false);
+  assert.equal(service.status().bytes, baseline);
+  assert.equal(store.latestSubmission(runId)?.id, id);
+  assert.equal(store.getSubmission(id)?.status, "waiting_for_session");
+  assert.equal(store.getRun(runId)?.status, "waiting_for_session");
+});
+
+for (const [state, gate] of [["queued", false], ["queued", true], ["retry_wait", true]] as const) test(`a branch reaching End cancels a ${state} sibling Inspector and releases its snapshot (GitHub Inspector gate: ${gate})`, async t => {
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const name = `${state}-at-end-${gate}`;
   const store = seed(name, source.repo, { nodes: graph.nodes, edges: [...graph.edges,
     { id: "parallel-end", source: "session", sourcePort: "submitted", target: "end", targetPort: "terminal" }] });
   if (gate) store.transact(db => db.prepare("UPDATE workflow_versions SET completion_policy_json=? WHERE id=?")
@@ -934,6 +990,12 @@ for (const gate of [false, true]) test(`a branch reaching End cancels a queued s
   const baseline = service.status().bytes;
   await capture(store, id, source);
   const digest = service.activeSnapshot(id)!.digest;
+  if (state === "retry_wait") {
+    const retryAt = Date.now() + 60_000;
+    const retry = store.insertAttempt({ id: `${name}-retry`, submissionId: id, nodeId: "inspect", attempt: 2,
+      state, retryAt, persona: null, inputFingerprint: "scheduled", now: Date.now() });
+    assert.equal(retry.retryAt, retryAt);
+  }
   const manager = new WorkflowManager(new Registry(), store);
   manager.engine.activateSubmission(id);
   assert.equal(store.getSubmission(id)?.status, "completed");
@@ -942,8 +1004,10 @@ for (const gate of [false, true]) test(`a branch reaching End cancels a queued s
   assert.equal(reader.startedAt, null);
   assert.equal(reader.state, "cancelled");
   assert.equal(reader.error, gate ? "submission_completed" : "run_completed");
+  assert.equal(reader.retryAt, null);
   assert.equal(service.activeSnapshot(id), null);
   await until(() => !existsSync(join(home, "workflow-repositories", "digests", digest)) && service.status().bytes === baseline);
+  assert.equal(store.getRun(`run-${name}`)?.status, gate ? "waiting_for_pr" : "completed");
 });
 
 for (const terminal of ["completed", "failed"] as const) test(`a ${terminal} run cancels the older last reader in retry_wait and reclaims its snapshot and charge`, async t => {
@@ -970,19 +1034,12 @@ for (const terminal of ["completed", "failed"] as const) test(`a ${terminal} run
   assert.notEqual(service.activeSnapshot(latest)?.digest, snapshot.digest);
   assert.ok(existsSync(path));
   assert.ok(await service.verify(snapshot, new AbortController().signal));
-  if (terminal === "completed") {
-    const manager = new WorkflowManager(new Registry(), store);
-    manager.engine.start();
-    t.after(() => manager.engine.stop());
-    manager.engine.activateSubmission(latest);
-    await until(() => store.getRun(runId)?.status === "completed");
-  } else {
-    // Replay a failed End committed before the terminal run notification.
-    store.setSubmissionState(latest, "failed");
-    store.setRunState(runId, "failed", "failed_outcome", { outcome: "fail" });
-    assert.equal(store.getAttempt(reader)?.state, "retry_wait");
-    await service.reconcile();
-  }
+  // Replay a terminal commit before reconciliation saw either round finish.
+  store.setSubmissionState(latest, terminal);
+  const passed = terminal === "completed";
+  store.setRunState(runId, terminal, passed ? "complete" : "failed_outcome", { outcome: passed ? "pass" : "fail" });
+  assert.equal(store.getAttempt(reader)?.state, "retry_wait");
+  await service.reconcile();
   const settled = store.getAttempt(reader)!;
   assert.equal(settled.state, "cancelled");
   assert.equal(settled.error, `run_${terminal}`);

@@ -9270,14 +9270,15 @@ export class WorkflowStore {
     const version = this.getWorkflowVersionById(run.workflowVersionId);
     const readers = version ? this.repositoryReaderNodes(version) : null;
     if (readers?.size) {
-      // The scheduler cannot claim queued work after the run or its local submission completes.
+      // A return can be durable before the engine cancels queued siblings. The round
+      // cutoff excludes same-round recovery. Running and waiting readers settle themselves.
       const closed = !workflowRunIsOpen(run.status);
-      this.db.prepare(`UPDATE workflow_node_attempts SET state='cancelled', error=?,
-        retry_at=NULL, finished_at=COALESCE(finished_at,?), updated_at=?
-        WHERE state IN ('queued','retry_wait') AND submission_id IN (SELECT id FROM workflow_submissions
-          WHERE run_id=? AND (? OR (status='completed' AND round<=?)))
-          AND node_id IN (SELECT value FROM json_each(?))`).run(
-        closed ? `run_${run.status}` : "submission_completed", now, now, runId, Number(closed), throughRound, JSON.stringify([...readers]));
+      this.db.prepare(`UPDATE workflow_node_attempts AS a SET state='cancelled', error=COALESCE(?, 'submission_' || s.status),
+        retry_at=NULL, finished_at=COALESCE(a.finished_at,?), updated_at=?
+        FROM workflow_submissions s WHERE s.id=a.submission_id AND s.run_id=?
+          AND (? OR (s.round<=? AND s.status IN ('completed','waiting_for_session')))
+          AND a.state IN ('queued','retry_wait') AND a.node_id IN (SELECT value FROM json_each(?))`).run(
+        closed ? `run_${run.status}` : null, now, now, runId, Number(closed), throughRound, JSON.stringify([...readers]));
     }
     const retained = this.submissionsWithActiveReaders(runId, readers);
     this.db.prepare(`UPDATE workflow_repository_snapshot_claims SET state='released', released_at=?

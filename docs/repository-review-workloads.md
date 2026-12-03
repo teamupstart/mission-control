@@ -257,6 +257,8 @@ provenance. A shipping-only action continuation needs no repository capture.
 
 When a review returns changes to the author, the round releases its repository claims
 as soon as its last reader settles, even while the author is still making repairs.
+If the daemon stops after recording the return, reconciliation cancels queued readers
+and scheduled retries in finished rounds. A reader already running can finish on its original snapshot.
 The next round captures the current checkout. A retry or an evidence-recovery segment
 that can resume the unfinished review keeps its frozen input. Reattaching a session requires
 a fresh submission, so the parked round releases its claim once its last reader settles.

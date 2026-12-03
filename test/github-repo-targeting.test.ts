@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 import ts from "typescript";
 
-import { originRepositoryShell } from "../src/shared/pr-command.mjs";
+import { commandWords, originRepositoryShell } from "../src/shared/pr-command.mjs";
 
 // The regression guard for the SAML refusal.
 //
@@ -565,8 +565,18 @@ const RESHAPERS = new Set(["promisify"]);
  * `found` is what this file adds to the entries every file follows: wrappers it declares, and
  * bindings or aliases of an entry it exports. `repositorySites` runs to a fixpoint over them.
  */
-function ghSites(file: string, source: string, entries: readonly Entry[] = [GH_BIN]): { sites: Site[]; found: Entry[] } {
-  const tree = parse(file, source);
+interface WrapperBindings {
+  checker: ts.TypeChecker;
+  entries: Map<ts.Symbol, Entry>;
+}
+
+function ghSites(file: string, source: string, entries: readonly Entry[] = [GH_BIN],
+  tree = parse(file, source), bindings?: WrapperBindings): { sites: Site[]; found: Entry[] } {
+  function rememberWrapper(name: ts.Node, entry: Entry): void {
+    const symbol = bindings?.checker.getSymbolAtLocation(name);
+    if (symbol && bindings) bindings.entries.set(symbol, entry);
+    else discover(entry);
+  }
   const sites: Site[] = [];
   const found: Entry[] = [];
   const invoked = new Set<ts.Node>();
@@ -594,7 +604,10 @@ function ghSites(file: string, source: string, entries: readonly Entry[] = [GH_B
       const owner = parameterOwner(at, argv.text);
       if (owner) {
         const wrapper = wrapperOf(owner, argv.text);
-        return wrapper ? discover(wrapper) : unread(at);
+        if (!wrapper) return unread(at);
+        const declaration = owner.name ?? (ts.isVariableDeclaration(owner.parent) ? owner.parent.name : null);
+        if (bindings && !wrapper.method && declaration) return rememberWrapper(declaration, wrapper);
+        return discover(wrapper);
       }
     }
     site(at, normalize(argv.getText(tree)));
@@ -701,6 +714,10 @@ function ghSites(file: string, source: string, entries: readonly Entry[] = [GH_B
     const declaration = at.parent;
     if (ts.isVariableDeclaration(declaration) && declaration.initializer === at && ts.isIdentifier(declaration.name)) {
       const name = declaration.name.text;
+      if (bindings && entry.kind === "wrapper" && !entry.method) {
+        rememberWrapper(declaration.name, { ...entry, name });
+        return;
+      }
       for (const alias of exportedAs(declaration, name)) discover({ ...entry, name: alias, method: false });
       for (const use of identifiersIn(scopeOf(declaration), name)) onRef(use, { ...entry, name, method: false });
       return;
@@ -789,6 +806,12 @@ function ghSites(file: string, source: string, entries: readonly Entry[] = [GH_B
   }
 
   function visit(node: ts.Node): void {
+    if (bindings?.entries.size && (ts.isIdentifier(node) && !isDeclarationName(node) || ts.isPropertyAccessExpression(node))) {
+      let symbol = bindings.checker.getSymbolAtLocation(ts.isPropertyAccessExpression(node) ? node.name : node);
+      if (symbol && (symbol.flags & ts.SymbolFlags.Alias)) symbol = bindings.checker.getAliasedSymbol(symbol);
+      const entry = symbol && bindings.entries.get(symbol);
+      if (entry) onRef(node, entry);
+    }
     if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && node.text === "gh") {
       if (!ts.isImportDeclaration(node.parent) && !ts.isLiteralTypeNode(node.parent)) place(node, false);
     } else if (ts.isCallExpression(node)) {
@@ -878,11 +901,24 @@ function shellSites(file: string, source: string): Site[] {
 
 /** The sites in `sources`, read to a fixpoint: a wrapper of a wrapper, or an exported alias, is an entry for every file. */
 function scanSources(sources: readonly { file: string; source: string }[]): Site[] {
+  // Give imports, namespace reads and re-exports their real declaration identity. The
+  // program only needs the supplied source trees, including for in-memory test fixtures.
+  const trees = new Map(sources.map(({ file, source }) => [resolve(file), parse(resolve(file), source)]));
+  const options: ts.CompilerOptions = { allowJs: true, noLib: true, types: [], module: ts.ModuleKind.ESNext };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = path => trees.get(resolve(path));
+  host.resolveModuleNames = (names, importer) => names.map(name => {
+    const path = name.startsWith("@shared/") ? resolve("src/shared", name.slice(8)) : resolve(dirname(importer), name);
+    return trees.has(path) ? { resolvedFileName: path } : undefined;
+  });
+  const program = ts.createProgram([...trees.keys()], options, host);
+  const bindings: WrapperBindings = { checker: program.getTypeChecker(), entries: new Map() };
   const entries: Entry[] = [GH_BIN];
   for (;;) {
-    const scans = sources.map(({ file, source }) => ghSites(file, source, entries));
+    const priorBindings = bindings.entries.size;
+    const scans = sources.map(({ file, source }) => ghSites(file, source, entries, trees.get(resolve(file)), bindings));
     const added = scans.flatMap((scan) => scan.found).filter((f) => !entries.some((e) => sameEntry(e, f)));
-    if (added.length === 0) return scans.flatMap((scan) => scan.sites);
+    if (added.length === 0 && bindings.entries.size === priorBindings) return scans.flatMap((scan) => scan.sites);
     for (const entry of added) if (!entries.some((e) => sameEntry(e, entry))) entries.push(entry);
   }
 }
@@ -1097,9 +1133,13 @@ test("ghBin and wrappers are followed through aliases, namespaces, exports and a
       ].join("\n"),
     },
     {
+      file: "src/server/unrelated.ts", source: 'function runIn(args) { return git(args); } runIn(["status"]);',
+    },
+    { file: "src/server/barrel.ts", source: 'export { runGhIn as fromBarrel, bin } from "./aliases.ts";' },
+    {
       file: "src/server/callers.ts",
       source: [
-        'import { bin, runGhIn } from "./aliases.ts";',
+        'import { bin, fromBarrel as runGhIn } from "./barrel.ts";',
         'import * as updater from "../main/updater.ts";',
         "function viaExport(dir) {",
         '  run(bin(), ["pr", "list"]);',
@@ -1387,8 +1427,14 @@ function agentTextProblems(where: string, quoted: string): string[] {
   for (const match of text.matchAll(PLACEHOLDER_RE)) {
     problems.push(`${at(match.index)} uses gh's ${match[0]} placeholder; read $repo from origin with originRepositoryShell`);
   }
-  for (const match of text.matchAll(/\bgh\s+(?:pr|issue)\s+list\b([^\n`;&|]*)/g)) {
-    if (!/(?:^|\s)(?:--repo(?:=|\s+)|-R\s+)["']?[^\s"'\u002d]/.test(match[1]!)) {
+  for (const match of text.matchAll(/\bgh\s+((?:pr|issue)\s+list|repo\s+view)\b/g)) {
+    const args = commandWords(text.slice(match.index + match[0].length));
+    if (match[1]!.startsWith("repo")) {
+      if (!args.some((arg, i) => /^[\w.-]+\/[\w.-]+$/.test(arg) && !["--json", "--jq", "-q", "--template", "-t", "--branch", "-b"].includes(args[i - 1] ?? ""))) {
+        problems.push(`${at(match.index)} views a repository without an explicit target`);
+      }
+    } else if (!args.some((arg, i) => /^--repo=.+/.test(arg) ||
+      (["--repo", "-R"].includes(arg) && !!args[i + 1] && !args[i + 1]!.startsWith("-")))) {
       problems.push(`${at(match.index)} lists pull requests or issues without an explicit repository`);
     }
   }
@@ -1446,10 +1492,10 @@ test("agent text that leaves the repository to gh is refused", () => {
     "fixture.md:1 uses gh's {owner} placeholder; read $repo from origin with originRepositoryShell",
     "fixture.md:1 uses gh's {repo} placeholder; read $repo from origin with originRepositoryShell",
   ]);
-  for (const command of ["gh pr list --state open", "gh issue list --repo"]) {
+  for (const command of ["gh pr list --state open", "gh issue list --repo", "gh pr list --search 'fix --repo acme/fork'", "gh repo view --json nameWithOwner"]) {
     assert.equal(agentTextProblems("fixture.md", command).length, 1);
   }
-  for (const command of ["gh pr list --state open --repo acme/fork", "gh issue list -R acme/fork"]) {
+  for (const command of ["gh pr list --state open --repo acme/fork", "gh issue list -R acme/fork", "gh repo view acme/fork --json nameWithOwner"]) {
     assert.deepEqual(agentTextProblems("fixture.md", command), []);
   }
   // Every spelling of the open command is refused, named or given: an agent reading "open it
@@ -1501,7 +1547,6 @@ test("a drifted origin-reading line is refused", () => {
     "`git remote get-url --push origin`",
     "`git ls-remote --get-url origin`",
     "`git remote -v`",
-    "`repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)`",
   ]) {
     assert.deepEqual(agentTextProblems("fixture.md", other), [
       "fixture.md:1 reads origin with a line that is not originRepositoryShell",

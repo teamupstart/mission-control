@@ -739,7 +739,9 @@ existing agent.
 
 The task contract and the pull-request packets tell the session to open its pull request
 against the expected base, with the REST create command that names the same repository selected for the parent check (the gh pin, otherwise GitHub origin) and
-that base, and to start the description with "Stacked on #N".
+that base, and to start the description with "Stacked on #N". Fill in the child push repository
+with the GitHub owner and repository that received the branch. A cross-repository head uses
+that owner’s qualified branch name.
 The expected base is the current parent's branch while that parent is open, and the default
 branch once it has merged or closed. When the pull request is adopted, the daemon records
 its **stack lineage** on the ledger row: the current parent pull request and the commit the

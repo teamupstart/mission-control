@@ -255,7 +255,7 @@ export function seedRepo(workspace: string, name: string): string {
   // it (`checkoutGitHubRepository`) and refuses a checkout that names none; `insteadOf` sends
   // git's own fetches and pushes to the bare repository. The owner matches no spec's PR URLs,
   // so no repository-provenance gate starts accepting one.
-  const githubUrl = `https://github.com/mc-e2e-fixture/${name}.git`;
+  const githubUrl = `https://github.com/mc-e2e-fixture/${name.replaceAll("/", "-")}.git`;
   git("config", `url.${origin}.insteadOf`, githubUrl);
   git("remote", "add", "origin", githubUrl);
   git("push", "-qu", "origin", "main");

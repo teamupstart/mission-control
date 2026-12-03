@@ -98,7 +98,7 @@ async function pinOrigin(repoRoot: string, commonDir: string): Promise<void> {
   if (!needsGhDefaultPin(remotes.remotes)) return;
 
   settledGhDefaults.add(commonDir);
-  for (const [key, value] of [["remote.origin.gh-resolved", "base"], [PIN_MARKER, "true"]] as const) {
+  for (const [key, value] of [[PIN_MARKER, "true"], ["remote.origin.gh-resolved", "base"]] as const) {
     const write = await gitOk(repoRoot, ["config", "--file", config, key, value]);
     if (!write.ok) {
       console.warn(`[github] could not pin gh's default repository to origin in ${commonDir}: ${write.detail}`);

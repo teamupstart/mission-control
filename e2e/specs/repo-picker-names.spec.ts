@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 
 import { expect, test } from "../fixtures/test.ts";
@@ -83,6 +84,10 @@ test("the repo dropdown names checkouts by folder, and still writes the full pat
 test("two checkouts sharing a name each say which one they are", async ({ page, daemon }) => {
   const [alpha, beta] = daemon.twinRepos ?? [];
   expect(alpha && beta, "the twin checkouts should have been seeded for this file").toBeTruthy();
+  for (const [dir, slug] of [[alpha!, "alpha-shared-lib"], [beta!, "beta-shared-lib"]] as const) {
+    const origin = execFileSync("git", ["-C", dir, "config", "--get", "remote.origin.url"], { encoding: "utf8" });
+    expect(origin.trim()).toBe(`https://github.com/mc-e2e-fixture/${slug}.git`);
+  }
 
   await page.goto(daemon.baseURL);
   await page.getByRole("button", { name: "Dispatch" }).click();

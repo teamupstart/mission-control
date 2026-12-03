@@ -1,6 +1,8 @@
 // Hand-written types for pr-command.mjs, so the TypeScript side (its test) can import
 // the same predicate the bare-node hook runs. Same arrangement as harness-runtime.d.mts.
 
+export function commandWords(text: string): string[];
+
 export const PR_CREATE_RE: RegExp;
 
 /** Whether `command` opens a pull request. Deliberately accepts unknown - the hook feeds

@@ -108,3 +108,20 @@ test("the stack command names the parent repository and passes a quoted base as 
   const field = command.slice(command.indexOf("-f base=") + 3, command.indexOf(" -f title="));
   assert.equal(execFileSync("sh", ["-c", `printf '%s' ${field}`], { encoding: "utf8" }), `base=${base}`);
 });
+
+test("stack creation uses the pushed branch's repository for same-repo and fork heads", (t) => {
+  const repo = forkCheckout("https://github.com/me/fork");
+  t.after(repo.done);
+  commit(repo.dir);
+  execFileSync("git", ["-C", repo.dir, "switch", "-q", "-c", "stack-child"]);
+  for (const [source, expected] of [["org/base", "stack-child"], ["me/fork", "me:stack-child"]]) {
+    const command = openPullRequestCommand("main", "https://github.com/org/base/pull/7")
+      .replace("<owner/repo receiving the child push>", source!)
+      .replace("@<body-file>", "@description.md");
+    execFileSync("sh", ["-c", command], { cwd: repo.dir, env: { ...process.env, PATH: `${fakeGhDir}:${process.env.PATH}` } });
+    const argv = JSON.parse(readFileSync(fakeGhArgv, "utf8")) as string[];
+    assert.ok(argv.includes("repos/org/base/pulls"));
+    assert.ok(argv.includes(`head=${expected}`));
+    assert.ok(argv.includes(`head_repo=${source!.split("/")[1]}`));
+  }
+});

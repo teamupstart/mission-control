@@ -43,36 +43,62 @@ export const PR_CREATE_RE =
  * would have printed. A command without it opens an uninspected PR, the cheap direction.
  */
 const GH_API_RE = /(?:^|[\s;&|(`])gh\s+(?:-{1,2}\S+\s+)*api(?=\s)/g;
-const PULLS_ENDPOINT_RE = /(?:^|\s)["']?\/?repos\/[^\s"'/]+(?:\/[^\s"'/]+)?\/pulls["']?(?=[\s)]|$)/;
-const WRITE_FLAG_RE = /(?:^|\s)(?:-[fF]|--field|--raw-field|--input)(?=[\s=])|(?:^|\s)(?:-X|--method)[\s=]*["']?POST\b/i;
-const READ_METHOD_RE = /(?:^|\s)(?:-X|--method)[\s=]*["']?(?:GET|HEAD)\b/i;
-const HTML_URL_ONLY_RE = /(?:^|\s)(?:-q|--jq)[\s=]+["']?\.html_url["']?(?=[\s)]|$)/;
-
-/** The text of one shell command starting at `start`: up to an unquoted `;`, `&`, `|` or newline. */
-function simpleCommandAt(text, start) {
-  let quote = null;
-  for (let i = start; i < text.length; i++) {
+/** Read literal argument boundaries without evaluating shell substitutions or variables. */
+export function commandWords(text) {
+  const words = [];
+  let word = "";
+  let quote = "";
+  let started = false;
+  for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (c === "\\" && quote !== "'") i++;
-    else if (quote) {
-      if (c === quote) quote = null;
+    if (c === "\\" && quote !== "'") {
+      if (++i === text.length) return [];
+      if (quote === '"' && !'\"\\$`\n'.includes(text[i])) word += "\\";
+      if (text[i] !== "\n") word += text[i];
+    } else if (quote) {
+      if (c === quote) quote = "";
+      else word += c;
     } else if (c === "'" || c === '"') quote = c;
-    else if (c === ";" || c === "&" || c === "|" || c === "\n") return text.slice(start, i);
+    else if (";&|\n)`".includes(c) || (!started && c === "#")) break;
+    else if (/\s/.test(c)) {
+      if (started) words.push(word);
+      word = "";
+      started = false;
+      continue;
+    } else word += c;
+    started = true;
   }
-  return text.slice(start);
+  if (quote) return [];
+  if (started) words.push(word);
+  return words;
 }
 
 function opensPullRequestViaApi(command) {
   for (const match of command.matchAll(GH_API_RE)) {
-    const args = simpleCommandAt(command, match.index + match[0].length);
-    if (
-      PULLS_ENDPOINT_RE.test(args) &&
-      WRITE_FLAG_RE.test(args) &&
-      !READ_METHOD_RE.test(args) &&
-      HTML_URL_ONLY_RE.test(args)
-    ) {
-      return true;
+    const args = commandWords(command.slice(match.index + match[0].length));
+    let endpoint = false;
+    let write = false;
+    let onlyUrl = false;
+    let valid = true;
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      const flag = /^(--method|-X|--field|--raw-field|-[fF]|--input|--jq|-q|--hostname|-H|--header)(?:=(.*))?$/s.exec(arg);
+      if (!flag) {
+        if (!endpoint && /^\/?repos\/[^\s/]+(?:\/[^\s/]+)?\/pulls$/.test(arg)) endpoint = true;
+        else valid = false;
+        continue;
+      }
+      const value = flag[2] ?? args[++i];
+      if (!value) valid = false;
+      if (["--method", "-X"].includes(flag[1])) {
+        if (value !== "POST") valid = false;
+        else write = true;
+      } else if (["--jq", "-q"].includes(flag[1])) {
+        if (value !== ".html_url") valid = false;
+        else onlyUrl = true;
+      } else if (["--field", "--raw-field", "-f", "-F", "--input"].includes(flag[1])) write = true;
     }
+    if (valid && endpoint && write && onlyUrl) return true;
   }
   return false;
 }
@@ -100,15 +126,21 @@ export const originRepositoryShell =
 /** The command every Mission Control instruction gives for opening a pull request on `base`. */
 export function openPullRequestCommand(base, stackedPrUrl) {
   let target = originRepositoryShell;
+  let head = '"$(git branch --show-current)"';
   if (stackedPrUrl !== undefined) {
     const parent = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+\/?$/i.exec(stackedPrUrl);
     if (!parent) throw new Error("Expected a github.com pull request URL for the stack");
-    target = `repo=${parent[1]}`;
+    // The agent fills in the repository that received the child branch when pushing.
+    // A remote name inferred from the base would be ambiguous in fork checkouts.
+    target = `repo=${parent[1]} && head_repo='<owner/repo receiving the child push>' && ` +
+      'head=$(git branch --show-current) && test -n "$head" && ' +
+      'if [ "$head_repo" != "$repo" ]; then head="${head_repo%%/*}:$head"; fi';
+    head = '"$head" -f head_repo="${head_repo#*/}"';
   }
   const literalBase = /^[A-Za-z0-9_./-]+$/.test(base) ? base : "'" + base.replaceAll("'", "'\\''") + "'";
   return (
     `${target} && ` +
-    `gh api "repos/$repo/pulls" -f head="$(git branch --show-current)" -f base=${literalBase} ` +
+    `gh api "repos/$repo/pulls" -f head=${head} -f base=${literalBase} ` +
     `-f title="<title>" -F body=@<body-file> --hostname github.com --jq .html_url`
   );
 }

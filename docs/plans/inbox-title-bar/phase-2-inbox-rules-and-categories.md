@@ -49,7 +49,10 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
   `src/shared/protocol.ts` (around `:4672` and `:4887`).
 - The Settings categories are in `src/shared/settings-registry.ts`. The **Reports** category
   is at `:230`. Control search entries are in `src/shared/settings-controls.ts`.
-- `attention_dismissals` is defined at `src/server/db.ts:5803`. Its routes are at
+- `attention_dismissals` is defined at `src/server/db.ts:5803`, with `item_id` unique.
+  `dismissAttentionItems` (`src/server/attention-dismissals.ts:71-96`) deletes and reinserts
+  the row for each item id it writes, so two dismissals sharing an item id cannot coexist. Its
+  routes are at
   `src/server/routes.ts:10043`. `attention_dismissals_changed` is emitted at
   `src/server/registry.ts:1947`. The client is `src/web/useAttentionDismissals.ts`.
 - Question snooze presets are `REVIEW_SNOOZE_DELAYS` in `src/shared/review-snooze.ts:18`.
@@ -96,8 +99,11 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
      `{ itemId, rule, delay: ReviewSnoozeDelayId }` (the daemon computes `until` from its own
      clock), and `DELETE /api/attention/snoozes/:itemId` (**Show now**). Bodies are parsed with
      `parseBody`, and the routes are gated by `requireFeature`.
+   - A session holds at most one snooze, keyed `stuck:<sessionId>`, so a newer snooze replaces
+     an older one. A snooze hides only the rule it names, and any other rule shows the row at
+     once, so nothing is lost.
    - Every write emits `attention_dismissals_changed`.
-   - Rows for evicted sessions are pruned on `session_remove`.
+   - Snooze rows for evicted sessions are pruned on `session_remove`.
 7. **Stuck snooze in the fold.**
    - Add `AttentionInput.snoozes?: ReadonlyMap<string, { rule: string; until: number }>`.
    - A Stuck row is hidden while `now < until` and its stall's rule kind equals the snoozed
@@ -105,10 +111,17 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
    - `inboxFigures` reports `snoozed` as snoozed questions plus active Stuck snoozes.
    - The Snoozed tab lists active Stuck snoozes with their return time and **Show now**.
    - The client hook is `useAttentionSnoozes`, refetching on `attention_dismissals_changed`.
-8. **Stuck Dismiss, scoped to the rule.** Under the flag, a Stuck row's **Dismiss** writes
-   occurrence `rule:<kind>`, and `isStallDismissed` treats `rule:<kind>` as matching any
-   fingerprint of that kind. Dismissals already stored (kind plus fingerprint) keep working.
-   A Stuck row gains **Remind me later ▾**, using the shared `REVIEW_SNOOZE_DELAYS` picker.
+8. **Stuck Dismiss, scoped to the rule.**
+   - Under the flag, a Stuck row's **Dismiss** writes its own attention dismissal, item id
+     `stuck:<sessionId>:rule:<kind>`, occurrence `forever`. Add the key helper beside
+     `stallDismissalKey` in `@shared/inbox`.
+   - Each rule has its own row, so dismissing rule B after rule A leaves A's row in place, and
+     neither rule returns for that session.
+   - `isStallDismissed` hides a stall when the dismissals map holds
+     `stuck:<sessionId>:rule:<stall.kind>`, or when the legacy `stuck:<sessionId>` row matches
+     kind plus fingerprint, so dismissals stored before the flag keep working.
+   - The rule rows of an evicted session are deleted on `session_remove`, with its snooze.
+   - A Stuck row gains **Remind me later ▾**, using the shared `REVIEW_SNOOZE_DELAYS` picker.
 9. **Report Dismiss.** Under the flag, a report row gains **Dismiss**, which writes an
    attention dismissal `report:<rootId>` with occurrence `forever`. The fold drops every report
    whose root is dismissed. The report stays unread, and its conversation entry is unchanged.
@@ -122,8 +135,8 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
 
 - **Migration.** A new empty table, so an upgraded database opens with no snoozes. It follows
   the `addColumn` and `CREATE TABLE IF NOT EXISTS` beside-upgrade pattern from `AGENTS.md`.
-- **Occurrence keys.** `rule:<kind>` and `forever` are new occurrence values on an existing
-  table. Existing rows are untouched.
+- **Dismissal keys.** `stuck:<sessionId>:rule:<kind>` and `report:<rootId>` are new item ids,
+  and `forever` is a new occurrence value, on an existing table. Existing rows are untouched.
 - **Setting key.** `inbox.categories.<category>` is a published key. Never rename it.
 
 ## 7. Tests and verification
@@ -134,8 +147,11 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
   - The `attention_snoozes` migration runs on an existing fixture database.
   - Snooze routes: HTTP tests with `requireFeature` on and off.
   - The fold hides a snoozed Stuck row until `until`, and shows it on a different rule.
-  - A `rule:<kind>` dismissal matches any fingerprint of that kind, and legacy occurrences
-    still match.
+  - A `stuck:<sessionId>:rule:<kind>` dismissal hides any fingerprint of that kind, and
+    legacy kind-plus-fingerprint dismissals still match.
+  - Dismissing rule A, then rule B, on one session leaves both rows stored, and a stall of
+    either kind stays hidden.
+  - Evicting the session deletes its rule rows and its snooze.
   - A `report:<rootId>` dismissal hides the report and its later `replaces` versions.
   - Mutes do not hide reports under the flag.
   - The settings inventory tests: `session-settings-inventory`, `typed-settings-owners` and
@@ -147,6 +163,8 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
   - snooze a Stuck row and see it on Snoozed;
   - use **Show now** to bring it back;
   - dismiss a Stuck row and see it stay gone after the same rule re-fires;
+  - dismiss a second rule on the same session and see the first rule still stay gone when it
+    re-fires;
   - dismiss a report and see it stay gone after a `replaces` post.
   - Follow `e2e/README.md`. No `data-testid`.
 - **Gates:** `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm test`,
@@ -166,7 +184,7 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
 - the `UiConfig.inbox.categories` shape;
 - the `attention_snoozes` table and `GET` route;
 - `AttentionInput.snoozes`;
-- the `rule:<kind>` and `report:<rootId>` keys;
+- the `stuck:<sessionId>:rule:<kind>` and `report:<rootId>` dismissal keys;
 - the semantics of the `snoozed` count.
 
 They must not change these. Phase 4 reads snoozes and categories from daemon state directly,

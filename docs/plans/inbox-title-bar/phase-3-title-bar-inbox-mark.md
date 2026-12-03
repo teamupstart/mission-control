@@ -160,7 +160,11 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   - A click opens Inbox. `i` opens it and closes it, with focus back on the opener.
   - `i` in a conversation selects that session's row.
   - The card flag, the drawer ask row and the conversation Answer each open Inbox on the item.
-  - `need you` equals the header pill with a Board search active.
+  - With no Board search and no residents in the drawer, `need you` equals the Needs you
+    header pill.
+  - With a Board search that hides a Needs you session, `need you` keeps the whole-fleet count
+    and does not drop, the header pill drops, and the `need you` tooltip adds "(the Board is
+    filtered)".
   - With the flag off, `to answer` is present and no mark is drawn.
 
   Re-run `topbar-one-row.spec.ts`, `attention-pills-agree.spec.ts`, `inbox-split.spec.ts` and

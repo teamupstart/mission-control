@@ -17,7 +17,7 @@ includes the revision 1 plan review:
 | Stuck rows depend on the Board's Stalled-section membership (`stalledDrawn`), computed with `orderSessions` over the placed fleet. | `src/web/App.tsx:3124-3135`; `src/web/lib/stalled.ts:56` | `orderSessions`, `stalledInOrder` and `inboxStalls` move in Phase 1 too, so the daemon reproduces the same Stuck set. |
 | The daemon already publishes fleet counts through `reportCounts` and `REPORT_COUNTS_EVENT`, invalidated by `onReportCountsInvalidated`. The tray reads them. | `src/server/report.ts:28`; `src/server/registry.ts:1516-1540`; `src/server/sse.ts:56-90`; `src/main/tray-counts.ts` | Phase 4 extends that path rather than adding a second stream. |
 | UI settings are declared through `uiField(...)` in the typed settings owners, beside `alerts.reportsInInbox`. | `src/server/session-settings-owners.ts:156-165` | Phase 2 declares `inbox.categories.<category>` the same way. |
-| Dismissals are one row per `item_id` with an `occurrence`. A change broadcasts `attention_dismissals_changed`. | `src/server/db.ts:5803`; `src/server/registry.ts:1947` | Phase 2 adds `attention_snoozes` beside it and reuses the event. |
+| Dismissals are one row per unique `item_id` with an `occurrence`, and a write replaces the row for its `item_id`. A change broadcasts `attention_dismissals_changed`. | `src/server/db.ts:5803`; `src/server/attention-dismissals.ts:71-96`; `src/server/registry.ts:1947` | Phase 2 stores each permanent Stuck dismissal under its own `stuck:<sessionId>:rule:<kind>` item id, adds `attention_snoozes` beside the table and reuses the event. |
 | Reports carry `root_id` for replacement chains. | `src/server/reports.ts:189`, `:633` | Report Dismiss keys on `report:<rootId>`. |
 | Specs enable a preview flag through **Settings → Feature flags** (`data-anchor="feature-flags/<id>"`). | `e2e/specs/inspector-review-recovery.spec.ts:7-17` | Phases 2 and 3 enable `inbox-title-bar` the same way. |
 
@@ -89,6 +89,8 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
   key means on. **`AttentionInput.snoozes?`** (Phase 2) holds active Stuck snoozes.
 - **`UiConfig.inbox.categories`** (Phase 2): the setting keys are `inbox.categories.<category>`,
   and every category defaults to `true`.
+- **Rule-scoped Stuck dismissals** (Phase 2): item id `stuck:<sessionId>:rule:<kind>`, occurrence
+  `forever`, one row per session and rule.
 - **`attention_snoozes`** (Phase 2): the table, `GET`, `POST` and `DELETE
   /api/attention/snoozes`, and the `attention_dismissals_changed` broadcast.
 - **The `inbox-title-bar` flag** (Phase 2): `INBOX_TITLE_BAR_FLAG_ID`, a preview with `optIn: true`.
@@ -113,6 +115,7 @@ After Phase 4 and Phase 3 have both merged, on `main`:
   `npm run smoke` and `npm run test:e2e`.
 - With the flag on:
   - the mark's badge equals `/api/report/counts` `inbox.asks`;
-  - `need you` equals the Needs you header pill;
+  - with no Board filter and no drawer residents, `need you` equals the Needs you header pill;
+  - with a Board search active, `need you` keeps the whole-fleet count;
   - the tray title equals the badge.
 - With the flag off, the title bar, tray and every pre-existing spec are unchanged.

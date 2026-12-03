@@ -1,8 +1,16 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 2. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review. This task delivers the plan and its phases only. No product code
-changes here. `phased-plan.md` splits the implementation into four phases.
+Status: revision 3. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revision 3 corrects two
+inconsistencies a completion review found in revision 2, without changing any decision:
+
+- The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
+  filtered Board header (sections 4 and Tests).
+- A permanent Stuck dismissal is stored per session **and** rule, so dismissing a second rule
+  cannot overwrite the first (section 6).
+
+This task delivers the plan and its phases only. No product code changes here.
+`phased-plan.md` splits the implementation into four phases.
 
 ## Goal
 
@@ -271,8 +279,13 @@ computes both:
   runs `orderSessions`, which tones each session with `pipelineSessionDisplay` and places it
   with `fleetColumnOf`, the same functions the Board uses.
 - It runs over **every** session: unfiltered, with drawer residents included.
-- `need you` is the Needs you column's own sessions, the number its header's session pill
-  already shows. `working` is the Working column, frozen sessions included.
+- `need you` is the Needs you column's own sessions over that whole fleet. `working` is the
+  Working column, frozen sessions included.
+- **Bubble and header.** The bubble equals the Needs you header's session pill only when no
+  Board filter is active and no resident is placed in the drawer, because only then does the
+  Board draw the whole fleet. With a filter active, or a Needs you resident in the drawer, the
+  bubble keeps the whole-fleet count and can exceed the header. That is the operator's round 1
+  decision, not a mismatch.
 - Blocked sessions drawn as the Needs you column's lane are **not** counted in `need you`.
   The header already shows them as a separate pill (`board-col-strip-blocked`), and the
   bubble matches the header's primary number.
@@ -324,15 +337,23 @@ The daemon records both rules, so they hold across windows and restarts:
   now**. If the session stalls under a **different rule** before `until`, the row returns at
   once. A change of fingerprint within the same rule does not bring it back. When `until`
   passes, the row returns if the stall persists.
-- **Dismiss.** The occurrence key becomes the rule kind alone (`rule:<kind>`) instead of
-  kind plus fingerprint. The row then never returns for that session and rule, whatever the
-  stall's details become. A different rule surfaces normally. The rule-only key retires when
-  the session is evicted.
+- **Dismiss.** It writes its own `attention_dismissals` row per session and rule: item id
+  `stuck:<sessionId>:rule:<kind>`, occurrence `forever`. `attention_dismissals.item_id` is
+  unique, so one row per rule is what lets each rule's dismissal stand. Dismissing rule B
+  after rule A writes a second row and leaves A's untouched, so neither rule returns for that
+  session, whatever the stall's details become. A rule never dismissed surfaces normally. A
+  Stuck row is hidden when its session holds a rule row for the stall's kind, or when the
+  legacy `stuck:<sessionId>` row matches kind plus fingerprint, so dismissals stored before
+  the flag keep working. The rule rows are deleted when the session is evicted
+  (`session_remove`).
 - **Storage.** Snoozes need a return time, which `attention_dismissals` cannot hold. They go
   in a new table, `attention_snoozes(item_id PRIMARY KEY, rule TEXT, until INTEGER,
   snoozed_at INTEGER)`, created beside its upgrade path in `src/server/db.ts` with the next
   schema number. New routes, `GET` and `POST /api/attention/snoozes` and
-  `DELETE /api/attention/snoozes/:itemId`, take their bodies through `parseBody`. A snooze change broadcasts the existing
+  `DELETE /api/attention/snoozes/:itemId`, take their bodies through `parseBody`. A session
+  holds at most one snooze, keyed `stuck:<sessionId>`, so a newer snooze replaces an older
+  one. That loses nothing: a snooze hides only the rule it names, and any other rule shows
+  the row at once. A snooze change broadcasts the existing
   `attention_dismissals_changed` event, which windows already refetch on, so every window
   agrees.
 
@@ -477,7 +498,8 @@ flowchart LR
   - `boardColumnCounts` against `fleetColumns` for every placement, including frozen
     sessions, drawer residents and filters.
   - The reworded invariant.
-  - Stuck snooze returns (time passes, or a different rule fires) and the rule-scoped dismiss.
+  - Stuck snooze returns (time passes, or a different rule fires) and the rule-scoped dismiss,
+    including two rules dismissed in turn on one session, both of which stay hidden.
   - Report dismissal by root id, across `replaces`.
   - The `attention_snoozes` migration on an existing database.
   - The keybinding round-trip for `i`.
@@ -489,7 +511,9 @@ flowchart LR
   - Clicking it opens Inbox. `i` opens it, closes it, and returns focus to the opener.
   - `i` in a conversation selects that session's row.
   - The card flag, drawer ask row and conversation Answer open Inbox on the item.
-  - The bubbles equal the column headers with a Board filter applied.
+  - With no Board filter and no drawer residents, the bubbles equal the column headers. With
+    a Board search that hides a Needs you session, `need you` keeps the whole-fleet count, the
+    header pill drops, and the tooltip adds "(the Board is filtered)".
   - Stuck snooze and dismiss behave as above.
   - Report Dismiss survives a `replaces`.
   - Turning a category off in Settings removes its rows and lowers the badge.

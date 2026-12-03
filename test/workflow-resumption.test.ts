@@ -340,6 +340,8 @@ function harness(
     },
   });
   const app = buildApp({
+    authorizeWorkflowDecision: async input => "reviewId" in input
+      && input.requestId === "a2345678-1234-4234-8234-123456789abc",
     registry,
     reviews: new ReviewManager(registry),
     tasks: new TaskManager(registry),
@@ -521,7 +523,8 @@ test("auto: an answer after delivered Persona feedback resumes the unchanged che
     { workflowDecisionEligible: true });
   const resolved = await h.app.request(`/api/reviews/${review.id}/resolve`, {
     method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
-    body: JSON.stringify({ action: "answer", by: "human", response }),
+    body: JSON.stringify({ action: "answer", by: "human", response,
+      workflowDecisionRequestId: "a2345678-1234-4234-8234-123456789abc" }),
   });
   assert.equal(resolved.status, 200);
   const { resolvedAt } = await resolved.json() as { resolvedAt: number };

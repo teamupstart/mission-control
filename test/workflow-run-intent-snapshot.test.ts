@@ -464,10 +464,16 @@ for (const [producer, provenance] of [
     assert.equal(loadReview(reviewId)?.workflowDecisionEligible, true);
     const unverifiedReview = reviews.create(sessionId, "input", "Can we stop all automatic recovery?", "", null,
       { workflowDecisionEligible: true });
-    const unverified = await app.request(`/api/reviews/${unverifiedReview.id}/resolve`, {
+    const standalone = buildApp({
+      registry: h.registry, reviews, tasks: new TaskManager(h.registry),
+      queues: new QueueManager(h.registry), workflows: h.manager,
+    });
+    const unverified = await standalone.request(`/api/reviews/${unverifiedReview.id}/resolve`, {
       method: "POST",
       headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
-      body: JSON.stringify({ action: "answer", by: "human", response: "Yes, disable it everywhere." }),
+      body: JSON.stringify({
+        action: "answer", by: "human", response: "Yes, disable it everywhere.", workflowDecisionRequestId: requestId,
+      }),
     });
     assert.equal(unverified.status, 200, "the session still receives the ordinary answer");
     const tampered = await app.request(`/api/reviews/${reviewId}/resolve`, {

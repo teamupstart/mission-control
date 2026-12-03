@@ -6505,14 +6505,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       });
       if (!complete) return c.json({ error: "Answer every decision first." }, 400);
     }
-    const { workflowDecisionRequestId, response, action } = parsed.data;
+    const { response, action } = parsed.data;
     const review = registry.getReview(id);
-    const workflowDecisionVerified = !!(workflowDecisionRequestId && response && action === "answer"
+    // An app attached to a standalone daemon still submits ordinary answers. Only a
+    // daemon with the private desktop channel can verify them for workflow decisions.
+    const decisionRequestId = deps.authorizeWorkflowDecision || process.parentPort
+      ? parsed.data.workflowDecisionRequestId : undefined;
+    const workflowDecisionVerified = !!(decisionRequestId && response && action === "answer"
       && review?.kind === "input" && (review.workflowDecisionEligible ?? review.snoozable)
       && by === "human" && trustedLoopbackJsonRequest(c) && !sessionControlCallerRefusal(c)
       && c.req.header("x-mission-operation-actor") !== "foreman"
-      && await authorizeWorkflowDecision({ reviewId: id, requestId: workflowDecisionRequestId, decision: response }));
-    if (workflowDecisionRequestId && !workflowDecisionVerified) {
+      && await authorizeWorkflowDecision({ reviewId: id, requestId: decisionRequestId, decision: response }));
+    if (decisionRequestId && !workflowDecisionVerified) {
       return c.json({ error: "The desktop could not verify this answer. Try submitting it again." }, 403);
     }
     const result = resolveReview(id, parsed.data, by, workflowDecisionVerified);

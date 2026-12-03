@@ -708,7 +708,7 @@ test("Foreman rejects a decision change after the final read at the completion t
       id: reviewId, sessionId: d.sessionId, kind: "input", title: question, body: "", workflowDecisionEligible: true,
       status: "pending", response: null, createdAt: now + 1, resolvedAt: null,
     });
-    updateReviewStatus(reviewId, "answered", answer, now + 2, null, "human");
+    updateReviewStatus(reviewId, "answered", answer, now + 2, null, "human", null, true);
     return claim(...args);
   });
 

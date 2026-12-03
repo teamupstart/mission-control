@@ -3409,7 +3409,8 @@ export class WorkflowManager {
       const episode = this.registry.recordedWorkEpisodeForSession(binding.sessionId);
       if (!episode || episode.agentSessionId !== binding.noteKey || episode.awaitingAgentRebind) return null;
       url = episode.prUrl;
-      state = episode.mergedAt === null ? null : "merged";
+      state = episode.mergedAt === null ? episode.prObservation?.state ?? null : "merged";
+      at = episode.prObservation?.observedAt ?? null;
     }
     if (!url) return null;
     const identity = parsePrUrl(url);

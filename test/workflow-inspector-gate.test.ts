@@ -1183,6 +1183,32 @@ test("a rejected primary PR observation preserves the episode hold until a succe
   assert.equal(seeded.manager.mergeGate(key), "none");
 });
 
+for (const localState of ["open", "closed"] as const) {
+  test(`startup reconciles a persisted primary PR poll reporting ${localState} against an older Inspector observation`, async t => {
+    const seeded = await seed({ enabled: false, adopted: false });
+    await seeded.manager.stop();
+    const { store, ids, key, url } = seeded;
+    const gate = gateOf(seeded);
+    store.setRunState(ids.run, "blocked", "round_limit", workflowJson(gate));
+    const now = Date.now() + 31 * 86_400_000;
+    t.mock.timers.enable({ apis: ["Date"], now });
+    adoptInspectorPr(inspectorPr(key, url, ids.session, gate.enteredAt + 1));
+    const reopened = localState === "open";
+    updateInspectorPr(key, { state: reopened ? "closed" : "open",
+      observedState: reopened ? "CLOSED" : "OPEN", observedAt: now - 1 }, now);
+    pollSessionPr(seeded, localState);
+    const registry = new Registry();
+    const session = { ...seeded.registry.getSession(ids.session)!, prUrl: null, prState: null };
+    t.mock.method(registry, "getSession", (id: string) => id === ids.session ? session : undefined);
+    registry.applyDiscovery([]);
+    const restarted = new WorkflowManager(registry, store);
+    t.after(() => restarted.stop());
+    assert.equal(restarted.mergeGate(key), reopened ? "pending" : "none");
+    restarted.start();
+    assert.equal(store.getRun(ids.run)?.status, reopened ? "blocked" : "cancelled");
+  });
+}
+
 test("retention preserves a repository-scoped Shipping veto on its unadopted PR until closure", async t => {
   const repoRoot = "/other";
   const seeded = await seed({ adopted: false, enabled: false, scopedRepoRoot: repoRoot });

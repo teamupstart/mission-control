@@ -75,6 +75,7 @@ import type {
   InspectorInspection,
   InspectorPr,
   InspectorPrState,
+  PrState,
   InspectorSeverity,
   NoteDisposition,
   PaneDialogSummary,
@@ -379,7 +380,8 @@ let db: DatabaseSync | undefined;
 // 90: keep manual request identities and external artifact pins after workflow history expires.
 // 91: remember superseding Local Inspector owners after their workflow history expires.
 // 92: preserve the newest expired review owner even before a pull request is adopted.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 92;
+// 93: retain the primary PR poll's disposition and observation time across restarts.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 93;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -780,6 +782,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       branch           TEXT,
       pr_url           TEXT,
       pr_head_sha      TEXT,
+      pr_observed_state TEXT,
+      pr_observed_at    INTEGER,
       merged_at        INTEGER,
       prompted_at      INTEGER,
       awaiting_agent_rebind INTEGER NOT NULL DEFAULT 0,
@@ -4962,6 +4966,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "session_work_episodes", "rebind_from_transcript_path", "TEXT");
   addColumn(d, "session_work_episodes", "merged_at", "INTEGER");
   addColumn(d, "session_work_episodes", "prompted_at", "INTEGER");
+  addColumn(d, "session_work_episodes", "pr_observed_state", "TEXT");
+  addColumn(d, "session_work_episodes", "pr_observed_at", "INTEGER");
   addColumn(d, "task_work_episode_bindings", "merged_at", "INTEGER");
   // Unknown historical end times stay null: a reused branch is not ownership evidence.
   addColumn(d, "historical_task_work_episode_bindings", "ended_at", "INTEGER");
@@ -8537,6 +8543,7 @@ export interface SessionWorkEpisode {
   branch: string | null;
   prUrl: string | null;
   prHeadSha: string | null;
+  prObservation?: { state: PrState; observedAt: number };
   mergedAt: number | null;
   promptedAt: number | null;
   awaitingAgentRebind: boolean;
@@ -8598,6 +8605,8 @@ type SessionWorkEpisodeRow = {
   branch: string | null;
   pr_url: string | null;
   pr_head_sha: string | null;
+  pr_observed_state: PrState | null;
+  pr_observed_at: number | null;
   merged_at: number | null;
   prompted_at: number | null;
   awaiting_agent_rebind: number;
@@ -8629,6 +8638,9 @@ function sessionWorkEpisodeFromRow(row: SessionWorkEpisodeRow): SessionWorkEpiso
     branch: row.branch,
     prUrl: row.pr_url,
     prHeadSha: row.pr_head_sha,
+    ...(row.pr_observed_state && row.pr_observed_at !== null && {
+      prObservation: { state: row.pr_observed_state, observedAt: row.pr_observed_at },
+    }),
     mergedAt: row.merged_at,
     promptedAt: row.prompted_at,
     awaitingAgentRebind: Boolean(row.awaiting_agent_rebind),
@@ -8688,6 +8700,8 @@ function writeSessionWorkEpisode(d: DatabaseSync, episode: SessionWorkEpisode): 
        branch           = excluded.branch,
        pr_url            = excluded.pr_url,
        pr_head_sha       = excluded.pr_head_sha,
+       pr_observed_state = CASE WHEN episode_id = excluded.episode_id AND pr_url = excluded.pr_url THEN pr_observed_state END,
+       pr_observed_at    = CASE WHEN episode_id = excluded.episode_id AND pr_url = excluded.pr_url THEN pr_observed_at END,
        merged_at         = excluded.merged_at,
        prompted_at       = excluded.prompted_at,
        awaiting_agent_rebind = excluded.awaiting_agent_rebind,
@@ -9041,7 +9055,8 @@ export function clearClosedCompletedPr(binding: TaskWorkEpisodeBinding, url: str
           AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'done')`)
         .run(binding.taskId, binding.episodeId, binding.sessionId, binding.agentSessionId, binding.branch, url, binding.taskId).changes);
     }
-    if (changed > 0) d.prepare(`UPDATE session_work_episodes SET pr_url = NULL, pr_head_sha = NULL
+    if (changed > 0) d.prepare(`UPDATE session_work_episodes SET pr_url = NULL, pr_head_sha = NULL,
+      pr_observed_state = NULL, pr_observed_at = NULL
       WHERE session_id = ? AND episode_id = ? AND agent_session_id = ? AND branch IS ?
         AND pr_url = ? AND merged_at IS NULL`)
       .run(binding.sessionId, binding.episodeId, binding.agentSessionId, binding.branch, url);
@@ -9222,16 +9237,17 @@ export function updateWorkEpisodePr(
   branch: string,
   prUrl: string,
   prHeadSha: string | null,
+  state: PrState,
   now: number,
 ): boolean {
   const d = openDb();
   const result = d
     .prepare(
       `UPDATE session_work_episodes
-       SET branch = ?, pr_url = ?, pr_head_sha = ?, updated_at = ?
+       SET branch = ?, pr_url = ?, pr_head_sha = ?, pr_observed_state = ?, pr_observed_at = ?, updated_at = ?
        WHERE session_id = ? AND episode_id = ? AND (pr_url IS NULL OR pr_url = ?)`,
     )
-    .run(branch, prUrl, prHeadSha, now, sessionId, episodeId, prUrl);
+    .run(branch, prUrl, prHeadSha, state, now, now, sessionId, episodeId, prUrl);
   if (Number(result.changes) === 0) return false;
   d.prepare(
     `UPDATE task_work_episode_bindings

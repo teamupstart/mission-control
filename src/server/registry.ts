@@ -5996,6 +5996,7 @@ export class Registry extends EventEmitter {
         match.branch,
         match.url,
         match.headSha,
+        match.state,
         at,
       )
     ) {
@@ -6028,6 +6029,7 @@ export class Registry extends EventEmitter {
       branch: match.branch,
       prUrl: match.url,
       prHeadSha: match.headSha,
+      prObservation: { state: match.state, observedAt: at },
       updatedAt: at,
     };
   }
@@ -6713,7 +6715,7 @@ export class Registry extends EventEmitter {
       if (!episode || episode.episodeId !== target.binding.episodeId ||
         episode.agentSessionId !== target.binding.agentSessionId || episode.awaitingAgentRebind ||
         match.createdAt < episode.startedAt ||
-        !updateWorkEpisodePr(episode.sessionId, episode.episodeId, match.branch, match.url, match.headSha, at)) return;
+        !updateWorkEpisodePr(episode.sessionId, episode.episodeId, match.branch, match.url, match.headSha, match.state, at)) return;
     }
     this.bindPendingTaskDependencies(target.taskId, { ...target.binding, prUrl: match.url }, at);
     if (match.state === "merged" && match.mergedAt !== null) {

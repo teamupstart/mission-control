@@ -500,7 +500,33 @@ test.describe("repository capture capacity", () => {
         expect(parked.submissions.map(s => s.id)).toEqual(blocked.submissions.map(s => s.id));
         expect(captures(parked)).toEqual(captures(blocked));
       }
-      if (grant) {
+      if (recovery === "parked grant") {
+        await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
+        const header = dashboard.locator("header.wf-run-head");
+        await expect(header.locator("button.btn-primary")).toHaveText("Retry repository capture");
+        const grantRounds = header.getByRole("button", { name: "Grant 2 more rounds" });
+        await expect(grantRounds).toBeEnabled();
+        await shoot(header, "parked-capture-retry-and-grant");
+        await grantRounds.click();
+        const dialog = dashboard.getByRole("dialog");
+        await dialog.getByRole("button", { name: "Grant the rounds" }).click();
+        const start = header.getByRole("button", { name: "Start repair round 3" });
+        await expect(start).toBeEnabled();
+        await expect(grantRounds).toHaveCount(0);
+        await expect(header.locator("button.btn-primary")).toHaveText("Retry repository capture");
+        expect((await detail()).submissions.map(s => s.id)).toEqual(blocked.submissions.map(s => s.id));
+        await start.click();
+        await dialog.getByLabel("Choose workflow evidence images").setInputFiles({
+          name: "fresh-review.png", mimeType: "image/png", buffer: INTACT_PNG,
+        });
+        await dialog.getByLabel("Caption for fresh-review.png").fill("New evidence after the grant");
+        const submitted = dashboard.waitForResponse(r => r.url() === daemon.baseURL + path + "/resubmit" && r.request().method() === "POST");
+        await dialog.getByRole("button", { name: "Start round 3" }).click();
+        const response = await submitted;
+        expect(response.ok()).toBe(true);
+        request = response.request().postDataJSON();
+        expect(request.captureSubmissionId).toBeUndefined();
+      } else if (grant) {
         request = { requestId: "fresh-after-grant" };
         await api(daemon, path + "/grant-rounds", { requestId: "grant-one-round", rounds: 1 });
         await api(daemon, path + "/resubmit", request);
@@ -524,12 +550,17 @@ test.describe("repository capture capacity", () => {
       const recovered = await detail();
       expect(recovered.repositoryReview?.snapshot?.digest).toMatch(/^[a-f0-9]{64}$/);
       expect(recovered.repositoryReview?.snapshot?.digest).not.toBe(initial.repositoryReview?.snapshot?.digest);
-      expect(recovered.run.maxRepairRounds).toBe(grant ? 2 : 1);
+      expect(recovered.run.maxRepairRounds).toBe(recovery === "parked grant" ? 3 : grant ? 2 : 1);
       expect(recovered.submissions).toHaveLength(grant ? 3 : 2);
       const latest = recovered.submissions.at(-1)!;
       if (grant) {
         expect(latest).toMatchObject({ triggerSource: "manual", round: 3 });
         expect(latest.id).not.toBe(failed.id);
+        if (recovery === "parked grant") {
+          expect(recovered.evidenceImages?.find(group => group.submissionId === latest.id)?.images).toContainEqual(
+            expect.objectContaining({ caption: "New evidence after the grant", sha256: createHash("sha256").update(INTACT_PNG).digest("hex") }));
+          expect(images(recovered)).toEqual(reserved);
+        }
         const review = recovered.attempts.find(a => a.submissionId === latest.id && a.nodeId === "reviewer");
         expect(Object.values(recovered.repositoryReview?.citations ?? {})).toContainEqual(expect.objectContaining({
           attemptId: review?.id, operation: "read", path: "submitted.txt", snapshotDigest: recovered.repositoryReview?.snapshot?.digest,

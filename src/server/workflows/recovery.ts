@@ -222,20 +222,21 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
     recovery.triage = "retry";
     return recovery;
   }
-  if (active && !c.external && c.captureNeedsSpace && c.latest?.status === "failed" && supportsRepositoryCaptureRetry(c.bindingId, c.latest)) {
-    recovery.resubmit = {
-      resuming: true, refusal: null, unchanged: null, captureSubmissionId: c.latest.id,
-      requestId: manualWorkflowTriggerRequestId(c.bindingId, c.latest.triggerKey),
-    };
-    recovery.operations.push("resubmit");
-    recovery.primary = "resubmit";
-    return recovery;
-  }
   if (canGrantRepairBudget(c, Boolean(c.captureNeedsSpace)) && c.latest && active && (inspectorOnly || !c.external)
     && c.maxRepairRounds < WORKFLOW_LIMITS.repairRoundsMax) {
     recovery.operations.push("grant-rounds");
     recovery.primary = "grant-rounds";
     recovery.grantRounds = Math.min(2, WORKFLOW_LIMITS.repairRoundsMax - c.maxRepairRounds);
+  }
+  if (active && !c.external && c.captureNeedsSpace && c.latest?.status === "failed" && supportsRepositoryCaptureRetry(c.bindingId, c.latest)) {
+    recovery.resubmit = {
+      resuming: true, refusal: null, unchanged: null, captureSubmissionId: c.latest.id,
+      requestId: manualWorkflowTriggerRequestId(c.bindingId, c.latest.triggerKey),
+      freshRoundAvailable: withinBudget,
+    };
+    recovery.operations.push("resubmit");
+    recovery.primary = "resubmit";
+    return recovery;
   }
   if (c.status === "blocked" && policy === "dismiss") recovery.triage = "cancel";
   if (inspectorOnly) return recovery;

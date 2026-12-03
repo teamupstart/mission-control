@@ -173,6 +173,7 @@ import {
   withRestageFailure,
 } from "./evidence-pane-controller.ts";
 import {
+  captureAlternativeMove,
   copyFeedbackAction,
   deliveryResolutionActions,
   inspectorGateActions,
@@ -3737,6 +3738,7 @@ export function WorkflowRunView({
    * exists - so the header cannot show a primary and an excuse for not having one at once.
    */
   const nextMove = runNextMove(detail);
+  const alternativeMove = captureAlternativeMove(detail);
   const noMoveReason = runNoMoveReason(detail);
   // No `!`: `inspectorGateActions` pushes `open-pr` only when there is a pull request to open,
   // so this is `undefined` on every run with no adopted one - which is most of them.
@@ -3784,7 +3786,7 @@ export function WorkflowRunView({
    * posture sentence IS `runParkedSentence`'s, so the banner is where that sentence now lives.
    */
   const posture = runPosture(detail);
-  const nextMoveOverride = posture?.tone === "auto" && nextMove !== null;
+  const movePending = Boolean((nextMove && isActionPending(nextMove.id)) || (alternativeMove && isActionPending(alternativeMove.id)));
   const refusedSentence = runRefusedSentence(detail);
   const refusedClaimSentence = runRefusedCompletionSentence(detail);
   /*
@@ -3931,41 +3933,22 @@ export function WorkflowRunView({
         </div>
 
         <div className="wf-run-actions">
-          {/* ONE next move, derived rather than assembled.
-              This row used to offer every control the run might accept - five conditional
-              blocks, all `btn` and `btn-ghost` peers, with the one that resolved the run last
-              and furthest right. `runNextMove` answers the question the reader actually has, and
-              because it returns at most one descriptor there is no arrangement of state in which
-              two primaries can appear. */}
-          {nextMove && (
-            <Tooltip label={nextMoveOverride
-              ? runActionTooltip(
-                  { tooltip: overriddenNextMoveTooltip(nextMove) },
-                  isActionPending(nextMove.id),
-                )
-              : runActionTooltip(nextMove, isActionPending(nextMove.id))}>
-              {/* Ghost weight under an `auto` posture, primary otherwise. The move itself is
-                  identical either way - the posture only decides whether the page is
-                  recommending the click or merely permitting it. */}
-              <button
-                className={nextMoveOverride ? "btn btn-ghost wf-run-override" : "btn btn-primary"}
-                disabled={isActionPending(nextMove.id)}
-                onClick={() => {
-                  if (!nextMove.confirm) {
-                    onNextMove(nextMove);
-                    return;
-                  }
-                  onConfirm({
-                    ...nextMove.confirm,
-                    onConfirm: (evidence) => onNextMove(nextMove, evidence),
-                  });
-                }}
-              >
-                {nextMove.label}
-                {nextMoveOverride && <span className="wf-run-override-tag">override</span>}
-              </button>
-            </Tooltip>
-          )}
+          {[nextMove, alternativeMove].map(move => {
+            if (!move) return null;
+            const override = move === nextMove && posture?.tone === "auto";
+            const style = move === alternativeMove ? "btn btn-ghost" : override ? "btn btn-ghost wf-run-override" : "btn btn-primary";
+            return (
+              <Tooltip key={move.id} label={runActionTooltip(override ? { tooltip: overriddenNextMoveTooltip(move) } : move, isActionPending(move.id))}>
+                <button className={style} disabled={movePending} onClick={() => {
+                  if (move.confirm) onConfirm({ ...move.confirm, onConfirm: evidence => onNextMove(move, evidence) });
+                  else onNextMove(move);
+                }}>
+                  {move.label}
+                  {override && <span className="wf-run-override-tag">override</span>}
+                </button>
+              </Tooltip>
+            );
+          })}
           <Tooltip label={feedbackAction.tooltip}>
             <button
               className="btn btn-ghost"
@@ -5090,9 +5073,8 @@ export function WorkflowRuns({
   };
 
   const resubmit = async (
-    unchanged: boolean,
+    move: RunNextMove,
     evidence: WorkflowUploadEvidenceLocator[] = [],
-    actionId = "resubmit",
   ): Promise<void> => {
     if (!detail) return;
     /*
@@ -5110,15 +5092,12 @@ export function WorkflowRuns({
      * `null` means no revivable submission, which is a correct answer rather than a failure: a
      * fresh id is what the daemon accepts there.
     */
-    if (!unchanged) {
-      const recovery = detail.summary.recovery?.resubmit;
-      actionController.run(actionId, async (requestId) => {
-        await workflowRequest(`/api/workflow-runs/${detail.run.id}/resubmit`, {
-          method: "POST",
-          body: JSON.stringify({ requestId: recovery?.requestId ?? requestId,
-            captureSubmissionId: recovery?.captureSubmissionId, evidence }),
+    if (move.kind === "resubmit") {
+      actionController.run(move.id, async (requestId) => {
+        await workflowRequest(move.path, {
+          method: "POST", body: JSON.stringify({ requestId, ...move.body, evidence }),
         });
-        if (!recovery?.captureSubmissionId && !recovery?.requestId) evidenceDraft.clear();
+        if (move.confirm?.captureEvidence) evidenceDraft.clear();
       });
       return;
     }
@@ -5128,7 +5107,7 @@ export function WorkflowRuns({
     try {
       await workflowRequest(`/api/workflow-runs/${detail.run.id}/resubmit`, {
         method: "POST",
-        body: JSON.stringify({ requestId, resubmitUnchanged: unchanged }),
+        body: JSON.stringify({ requestId, resubmitUnchanged: true }),
       });
       void load();
     } catch (caught) {
@@ -5462,7 +5441,7 @@ export function WorkflowRuns({
              */
             onNextMove={(move, evidence = []) => {
               if (move.kind === "resubmit" || move.kind === "resubmit-unchanged") {
-                void resubmit(move.kind === "resubmit-unchanged", evidence, move.id);
+                void resubmit(move, evidence);
                 return;
               }
               /*

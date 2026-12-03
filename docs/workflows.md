@@ -1415,9 +1415,9 @@ Free space on the volume holding Mission Control state. For the latest failed
 manual or session-triggered submission, **Retry repository capture** reuses the
 same round and its reserved evidence, even at the repair limit. If the operator
 chose **Review it anyway**, retry honors that decision for the same submission.
-The dashboard still offers this retry if a fresh submission request reached the round
-limit. The API can also start a fresh capture with a new resubmission request ID.
-Grant more rounds first if the budget is exhausted. Other submissions keep their usual resubmission
+The dashboard keeps retry as the primary action if a fresh request reaches the round
+limit. To include new evidence, grant more rounds if needed, then start a fresh
+repair round and select its images. Granting rounds alone leaves the reservation intact. Other submissions keep their usual resubmission
 or external-source replay path. Prior review evidence and snapshots remain available
 under the normal retention policy.
 

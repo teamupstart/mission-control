@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
@@ -6,7 +6,7 @@ import type { Locator, Page } from "@playwright/test";
 import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 import type { ResidentLaunchResult, ResidentProfile } from "../../src/shared/residents.ts";
 import type { Session } from "../../src/shared/types.ts";
-import { requestLine } from "../../src/shared/voice-direct-answers.ts";
+import { parseWrittenReply, requestLine } from "../../src/shared/voice-direct-answers.ts";
 import { announcementKey, type SpeakerSummary } from "../../src/shared/voice-announcements.ts";
 import type { VoiceState } from "../../src/shared/voice.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
@@ -101,7 +101,7 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await reports.uncheck();
     await expect(otherReports).not.toBeChecked();
     const saved = async () => (await api<{ config: { spokenReplies: unknown } }>(daemon, "/api/voice/config")).config.spokenReplies;
-    await expect.poll(saved).toEqual({ directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false });
+    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false });
     await otherReports.check();
     await expect(reports).toBeChecked();
     await other.close();
@@ -179,7 +179,7 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await expect(page.getByRole("button", { name: "Spoken announcements: On" })).toBeVisible();
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     await privately.check();
-    await expect.poll(saved).toEqual({ directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: true });
+    await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: true });
     await postReport(daemon, steve, "Secret launch plan");
     await expect.poll(() => heard(speaker.lastAudio), { timeout: 20_000 })
       .toEqual({ voice: identity.voiceId, text: "I published a report in your inbox." });
@@ -224,6 +224,28 @@ test("the resident editor offers the ten built-in voices, saves a choice into th
   await capture(identity, "resident-identity");
 });
 
+async function launchResidentWithPinnedVoice(daemon: DaemonHandle) {
+  const launchVoice = "supertonic-3/M5";
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+    identity: { name: "Release Captain", voice: launchVoice }, persona: { personaId: "builtin:code-risk-reviewer" },
+    workspace: { defaultRepoRoot: daemon.repo },
+  } });
+  const profilePath = "/api/residents/profiles/" + profile.id;
+  const { run } = await api<ResidentLaunchResult>(daemon, profilePath + "/launch", { repoRoot: daemon.repo, requestId: "direct-answer-launch" });
+  let sessionId: string | undefined;
+  await expect.poll(async () => {
+    const sessions = await api<Session[]>(daemon, "/api/sessions");
+    sessionId = sessions.find(session => session.task?.id === run.taskId && session.agentSessionId)?.id;
+    return sessionId;
+  }, { timeout: 60_000 }).toBeTruthy();
+  const updated = await api<ResidentProfile>(daemon, profilePath, { expectedRevision: profile.revision, settings: {
+    ...profile.settings, identity: { ...profile.settings.identity, voice: "supertonic-3/F2" },
+  } }, "PATCH");
+  expect(updated.settings.identity.voice).toBe("supertonic-3/F2");
+  const sourceKey = "resident:" + profile.id;
+  return { launchVoice, sessionId: sessionId!, run, sourceKey };
+}
+
 test("a bound resident answers in its launch voice and verifies a second final silently after profile mute", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
@@ -233,30 +255,13 @@ test("a bound resident answers in its launch voice and verifies a second final s
     const replies = page.getByRole("region", { name: "Spoken replies" });
     await replies.getByRole("button", { name: /^Download/ }).click();
     await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.");
-    const launchVoice = "supertonic-3/M5";
-    const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
-      identity: { name: "Release Captain", voice: launchVoice }, persona: { personaId: "builtin:code-risk-reviewer" },
-      workspace: { defaultRepoRoot: daemon.repo },
-    } });
-    const profilePath = "/api/residents/profiles/" + profile.id;
-    const { run } = await api<ResidentLaunchResult>(daemon, profilePath + "/launch", { repoRoot: daemon.repo, requestId: "direct-answer-launch" });
-    let sessionId: string | undefined;
-    await expect.poll(async () => {
-      const sessions = await api<Session[]>(daemon, "/api/sessions");
-      sessionId = sessions.find(session => session.task?.id === run.taskId && session.agentSessionId)?.id;
-      return sessionId;
-    }, { timeout: 60_000 }).toBeTruthy();
-    const updated = await api<ResidentProfile>(daemon, profilePath, { expectedRevision: profile.revision, settings: {
-      ...profile.settings, identity: { ...profile.settings.identity, voice: "supertonic-3/F2" },
-    } }, "PATCH");
-    expect(updated.settings.identity.voice).toBe("supertonic-3/F2");
-    const sourceKey = "resident:" + profile.id;
+    const { launchVoice, sessionId, run, sourceKey } = await launchResidentWithPinnedVoice(daemon);
     const ask = async (text: string) => {
-      const { pendingTurn } = await api<{ pendingTurn: { id: string } }>(daemon, "/api/sessions/" + encodeURIComponent(sessionId!) + "/send",
+      const { pendingTurn } = await api<{ pendingTurn: { id: string } }>(daemon, "/api/sessions/" + encodeURIComponent(sessionId) + "/send",
         { text, submit: true, answerAloud: true });
       const delivered = (requestId: string, session: string) => withDaemonDb(daemon, db => db.prepare(`SELECT resident_run_id, answer_policy, reply_kind FROM operator_request_deliveries
         WHERE request_id = ? AND session_id = ? AND final_record_id IS NOT NULL AND staged_at IS NOT NULL`).get(requestId, session));
-      await expect.poll(() => delivered(pendingTurn.id, sessionId!), { timeout: 30_000 }).toEqual({
+      await expect.poll(() => delivered(pendingTurn.id, sessionId), { timeout: 30_000 }).toEqual({
         resident_run_id: run.id, answer_policy: "explicit", reply_kind: "information",
       });
       return announcementKey.final(sourceKey, pendingTurn.id);
@@ -668,3 +673,88 @@ for (const visibility of ["buffered", "visible"] as const) {
     } finally { await speaker.exit(); }
   });
 }
+
+test("typed work speaks its start and a private final cue with direct answers off", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
+  const speaker = await beSpeaker(daemon);
+  try {
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    const replies = page.getByRole("region", { name: "Spoken replies" });
+    const peer = await page.context().newPage();
+    await openVoiceTab(peer, "Spoken replies", daemon.baseURL);
+    await replies.getByLabel("Direct answers", { exact: true }).uncheck();
+    for (const name of ["Work started", "Completion acknowledgment"]) {
+      const control = replies.getByRole("checkbox", { name, exact: true });
+      await expect(control).not.toBeChecked();
+      await control.check();
+      await expect(peer.getByRole("checkbox", { name, exact: true })).toBeChecked();
+    }
+    await replies.getByRole("button", { name: /^Download/ }).click();
+    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.");
+    await capture(replies, "work-settings");
+    const session = await runningAgent(page, daemon, "Finch");
+    const identity = await api<SpeakerSummary>(daemon, "/api/voice/speakers?session=" + encodeURIComponent(session.id));
+    await api(daemon, "/api/ui/config", { layout: "console", conversationView: "chat" }, "PUT");
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /Finch/ }).first().click();
+    const composer = page.getByPlaceholder(/^Reply to this session/);
+    await composer.fill("Fix CI for the spoken adapter probe.");
+    await composer.press("Enter");
+    await expect.poll(() => heard(speaker.lastAudio), { timeout: 30_000 }).toEqual({ voice: identity.voiceId, text: "I’m on it." });
+    writeFileSync(join(daemon.recordDir, "release-work-final"), "");
+    await expect(page.getByRole("article").getByText("The probe passed.", { exact: true })).toBeVisible();
+    await expect.poll(() => heard(speaker.lastAudio)).toEqual({ voice: identity.voiceId, text: "My reply is ready." });
+    expect(speaker.audioCount).toBe(2);
+    await peer.close();
+  } finally { await speaker.exit(); }
+});
+
+test("resident work uses its pinned voice for start and final, and live mute silences only the pending final", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
+  const speaker = await beSpeaker(daemon);
+  try {
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    const replies = page.getByRole("region", { name: "Spoken replies" });
+    await replies.getByRole("checkbox", { name: "Direct answers", exact: true }).uncheck();
+    await replies.getByRole("checkbox", { name: "Work started", exact: true }).check();
+    await replies.getByRole("checkbox", { name: "Completion acknowledgment", exact: true }).check();
+    await replies.getByRole("button", { name: /^Download/ }).click();
+    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.");
+    const { launchVoice, sessionId, run, sourceKey } = await launchResidentWithPinnedVoice(daemon);
+    const path = "/api/sessions/" + encodeURIComponent(sessionId);
+    const release = join(daemon.recordDir, "release-work-final");
+    const handoff = (key: string) => withDaemonDb(daemon, db => db.prepare("SELECT handed_at FROM voice_announcements WHERE event_key = ?").get(key));
+    for (const muteBeforeFinal of [false, true]) {
+      const before = speaker.audioCount;
+      const { pendingTurn } = await api<{ pendingTurn: { id: string } }>(daemon, path + "/send",
+        { text: "Fix CI for the spoken adapter probe.", submit: true });
+      await expect.poll(() => speaker.audioCount, { timeout: 30_000 }).toBe(before + 1);
+      expect(heard(speaker.lastAudio)).toEqual({ voice: launchVoice, text: "I’m on it." });
+      expect(handoff(announcementKey.start(sourceKey, pendingTurn.id))?.handed_at).toBeTruthy();
+      if (muteBeforeFinal) await api(daemon, "/api/voice/speakers/mute", { sourceKey, muted: true }, "PUT");
+      writeFileSync(release, "");
+      await expect.poll(async () => {
+        const finalId = withDaemonDb(daemon, db => db.prepare(`SELECT final_record_id FROM operator_request_deliveries
+          WHERE request_id = ? AND session_id = ? AND resident_run_id = ? AND reply_kind = 'work'`)
+          .get(pendingTurn.id, sessionId, run.id)?.final_record_id);
+        if (!finalId) return null;
+        const transcript = await api<{ messages: Array<{ id: string; role: string; text: string }> }>(daemon, path + "/transcript");
+        const final = transcript.messages.find(message => message.id === finalId && message.role === "assistant");
+        return final && (parseWrittenReply(final.text)?.answer ?? final.text);
+      }, { timeout: 30_000 }).toBe("The probe passed.");
+      unlinkSync(release);
+      const key = announcementKey.final(sourceKey, pendingTurn.id);
+      if (muteBeforeFinal) {
+        await speaker.poll();
+        expect(handoff(key)).toBeUndefined();
+        expect(speaker.audioCount).toBe(before + 1);
+      } else {
+        await expect.poll(() => heard(speaker.lastAudio)).toEqual({ voice: launchVoice, text: "My reply is ready." });
+        expect(handoff(key)?.handed_at).toBeTruthy();
+        expect(speaker.audioCount).toBe(before + 2);
+      }
+    }
+  } finally { await speaker.exit(); }
+});

@@ -93,6 +93,8 @@ export const DIRECT_ANSWER_INTENTS = ["questions", "invitations"] as const;
 export type DirectAnswerIntent = (typeof DIRECT_ANSWER_INTENTS)[number];
 
 const spokenReplyFields = {
+  workStarted: z.boolean(),
+  completionAcknowledgment: z.boolean(),
   directAnswers: z.boolean(),
   scope: z.enum(DIRECT_ANSWER_SCOPES),
   intent: z.enum(DIRECT_ANSWER_INTENTS),
@@ -101,6 +103,8 @@ const spokenReplyFields = {
   privateAnnouncements: z.boolean(),
 };
 const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
+  workStarted: spokenReplyFields.workStarted.default(false),
+  completionAcknowledgment: spokenReplyFields.completionAcknowledgment.default(false),
   directAnswers: spokenReplyFields.directAnswers.default(true),
   scope: spokenReplyFields.scope.default("addressed"),
   intent: spokenReplyFields.intent.default("questions"),

@@ -197,7 +197,7 @@ function claudeReplyEvidence(o: unknown, emit: EmitReplyRecord) {
   } else if (role === "user" && /^\[Request interrupted by user(?: for tool use)?\]$/u.test(text)) {
     emit({ kind: "abort" });
   } else {
-    emit({ kind: "message", id, role, text, parentId, final, takenMidTurn });
+    emit({ kind: "message", id, role, text, parentId, final, confirmsUptake: takenMidTurn });
   }
 }
 

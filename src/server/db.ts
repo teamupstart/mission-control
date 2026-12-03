@@ -372,7 +372,10 @@ let db: DatabaseSync | undefined;
 // 83: retain the digest of a plain final proposed before a Codex turn received another input.
 // 84: maintain history aggregates and index workflow resumption and repository probe reads.
 // 85: journal snapshot removal and retain released repository summaries.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 85;
+// 86: consume the first authenticated work-start receipt per operator delivery.
+// 87: retain the observed end of a work turn independently of its verified written final.
+// 88: keep untagged legacy reply evidence until its owning Codex turn confirms the final.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 88;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4088,8 +4091,16 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     addColumn(d, "pending_turns", "operator_scan_offset", "INTEGER");
     d.exec(`CREATE INDEX IF NOT EXISTS idx_operator_reply_scan_session ON operator_request_deliveries(session_id)
       WHERE final_record_id IS NULL AND cancelled_at IS NULL`);
+    addColumn(d, "operator_request_deliveries", "work_started_at", "INTEGER");
+    addColumn(d, "operator_request_deliveries", "work_turn_ended_at", "INTEGER");
     addColumn(d, "operator_request_deliveries", "legacy_final_hash", "TEXT");
     addColumn(d, "operator_request_deliveries", "proposed_final_hash", "TEXT");
+    if (addColumn(d, "operator_request_deliveries", "legacy_untagged_hash", "TEXT")) {
+      // v87 stored provisional ordinary prose as a bare digest and tagged prose as digest/id.
+      d.exec(`UPDATE operator_request_deliveries SET legacy_untagged_hash = legacy_final_hash, legacy_final_hash = NULL
+        WHERE final_record_id IS NULL AND receipt IS NULL AND proposed_final_hash IS NULL
+          AND native_reply_cursor LIKE 'turn:%' AND instr(legacy_final_hash, '/') = 0`);
+    }
     addColumn(d, "pending_turns", "operator_initial_identity", "TEXT");
     addColumn(d, "pending_turns", "answer_command", "INTEGER");
     addColumn(d, "pending_turns", "answer_choice", "INTEGER");

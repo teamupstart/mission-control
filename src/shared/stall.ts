@@ -195,9 +195,7 @@ export function workflowOwnsNextMove(
  * change. A run is not a property of a session - it outlives one, a session can have several,
  * and `orphanBinding` nulls the link when the session goes - so denormalising it onto the
  * shared `Session` type would put a fleet-wide collection behind every session that crosses
- * the SSE wire. The daemon already holds both halves at the one call site that matters:
- * `registry.snapshot()` returns `workflowRunSummaries` beside `sessions`, and the away
- * watcher reads them together.
+ * the SSE wire. The away watcher reads the run summaries alongside the sessions.
  *
  * The first match wins rather than the newest. A session with two parked runs is stuck for
  * one reason, and naming either of them gets a person to the same place.
@@ -490,9 +488,18 @@ export function detectStalls(
   now: number,
   th: StallThresholds = DEFAULT_STALL_THRESHOLDS,
 ): Stall[] {
+  const runsBySession = new Map<string, WorkflowRunSummary[]>();
+  for (const run of runs) {
+    if (run.sessionId === null) continue;
+    const bound = runsBySession.get(run.sessionId);
+    if (bound) bound.push(run);
+    else runsBySession.set(run.sessionId, [run]);
+  }
+
+  const noRuns: readonly WorkflowRunSummary[] = [];
   const out: Stall[] = [];
   for (const s of sessions) {
-    const stall = detectStall(s, sessions, runs, unpushed, now, th);
+    const stall = detectStall(s, sessions, runsBySession.get(s.id) ?? noRuns, unpushed, now, th);
     if (stall) out.push(stall);
   }
   return out;

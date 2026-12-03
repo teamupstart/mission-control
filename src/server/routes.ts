@@ -1,3 +1,4 @@
+import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -4635,7 +4636,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     };
     return result.ok ? c.json(body) : c.json(body, result.status as 404 | 409 | 502 | 504);
   });
-  app.get("/api/reviews", (c) => c.json(registry.snapshot().reviews));
+  app.get("/api/reviews", (c) => c.json(registry.reviewList()));
   // One review by id, settled or not: the earlier version of a revised plan form, which leaves
   // the live snapshot at the next restart. The registry copy first, for what it derives.
   app.get("/api/reviews/:id", (c) => {
@@ -4716,13 +4717,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!resolved) return c.json({ error: `not a git repository: ${parsed.data.path}` }, 400);
     return c.json(resolved);
   });
-  // Roundup report (/bearings): a projection of the live snapshot, as JSON or a
-  // copy-pasteable markdown digest. Localhost reads, like /api/sessions.
-  // Read by a person, so built from the snapshot as the dashboard sees it: agent-written
-  // lines with task ids shown as titles (`task-titles.ts`).
-  const reportSnapshot = () => taskTitlePresenter(registry).snapshot(registry.snapshot());
-  app.get("/api/report", (c) => c.json(buildReport(reportSnapshot())));
-  app.get("/api/report.md", (c) => c.text(renderReportMarkdown(buildReport(reportSnapshot()))));
+  // Roundup report (/bearings). The registry readers supply just the data the report folds.
+  // Resolve task references in activity and reasons as each report item is built.
+  const roundup = () => {
+    const presenter = taskTitlePresenter(registry);
+    return buildReport({
+      sessions: registry.sessionList(),
+      tasks: registry.listTasks(),
+      pipelineRuns: registry.listPipelineRuns(),
+      pipelineCommissions: registry.listPipelineCommissions(),
+    }, Date.now(), (text) => presenter.text(text));
+  };
+  app.get("/api/report/counts", (c) => c.json(registry.reportCountsNow()));
+  app.get("/api/report", (c) => c.json(roundup()));
+  app.get("/api/report.md", (c) => c.text(renderReportMarkdown(roundup())));
 
   const backupUnavailable = (c: Context) => c.json({
     error: "service_unavailable" as const,
@@ -5881,12 +5889,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const caller = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
     const identity = caller && registry.operatorReplyIdentity(caller);
     if (!caller || !identity) return c.json({ error: "A live registered caller is required." }, 403);
+    if (!parsed.data.final && parsed.data.kind !== "work") return c.json({ error: "Only work can announce a start." }, 409);
     const session = registry.getSession(caller);
+    if (!parsed.data.final) {
+      const start = admitWorkStart(registry, caller, identity, parsed.data.requestId);
+      if (start === "pending") return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
+      if (start) return c.json({ instruction: "work-started", receipt: null });
+    }
     const proposal = stageWrittenReply(caller, identity, parsed.data, session && sessionMessages(session), session?.agentSessionId);
     if (proposal && "pending" in proposal) return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
     if (proposal && "needsWrittenAnswer" in proposal) return c.json({ error: "Call spoken_reply again with writtenAnswer set to the exact full final you will write." }, 409);
     if (proposal) return c.json(proposal);
-    if (parsed.data.final && session && operatorDeliveryPending(caller, registry.taskForSession(caller, session.cwd)?.id ?? null, parsed.data.requestId)) {
+    if (session && operatorDeliveryPending(caller, registry.taskForSession(caller, session.cwd)?.id ?? null, parsed.data.requestId)) {
       return c.json({ error: "This request is awaiting delivery confirmation." }, 425);
     }
     return c.json({ error: "No matching delivered request awaiting a final." }, 409);
@@ -8143,7 +8157,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.put("/api/away", async (c) => {
     const parsed = await parseBody(c, AwayConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
-    return c.json(applyAwayPreferences(parsed.data));
+    const next = applyAwayPreferences(parsed.data);
+    registry.emitSettingsConfigChanged("away");
+    return c.json(next);
   });
 
   /** Currently-stalled sessions. Empty when stall detection is off. */

@@ -1,3 +1,4 @@
+import { workingTreeStatusDigest, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { RepositoryCaptureChanged } from "./repository-artifact/format.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
 import { captureCodeRabbitConfig, CODERABBIT_YAML } from "./coderabbit-config.ts";
@@ -1677,7 +1678,7 @@ export async function readWorkflowEvidenceProbe(
 /** Whether a probe describes the same work a captured snapshot's evidence already did. */
 export function probeMatchesEvidence(
   probe: WorkflowEvidenceProbe,
-  evidence: WorkflowContextSnapshot["evidence"],
+  evidence: RepositoryProbeEvidence | WorkflowContextSnapshot["evidence"],
 ): boolean {
   return probeMatchesRepositoryContent(probe, evidence)
     && (probe.stagedImageGeneration ?? 0) === (evidence.stagedImageGeneration ?? 0);
@@ -1686,7 +1687,7 @@ export function probeMatchesEvidence(
 /** Repository work alone, independent of proof registered for a review round. */
 export function probeMatchesRepositoryContent(
   probe: WorkflowEvidenceProbe,
-  evidence: WorkflowContextSnapshot["evidence"],
+  evidence: RepositoryProbeEvidence | WorkflowContextSnapshot["evidence"],
 ): boolean {
   const retained = evidence.publication?.localArtifacts ?? [];
   const hashes = probe.localArtifactHashes ?? [];
@@ -1695,8 +1696,8 @@ export function probeMatchesRepositoryContent(
     && hashes.length === retained.length
     && retained.every((artifact) => hashes.some((hash) => hash.path === artifact.path && hash.sha256 === artifact.sha256))
     && probe.headSha === evidence.headSha
-    && probe.workingTreeStatus.length === evidence.workingTreeStatus.length
-    && probe.workingTreeStatus.every((line, index) => line === evidence.workingTreeStatus[index])
+    && workingTreeStatusDigest(probe.workingTreeStatus) === ("workingTreeStatusDigest" in evidence
+      ? evidence.workingTreeStatusDigest : workingTreeStatusDigest(evidence.workingTreeStatus))
     && probe.diffFingerprint === evidence.diffFingerprint;
 }
 

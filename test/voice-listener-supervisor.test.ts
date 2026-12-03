@@ -306,3 +306,40 @@ test("recovery stops a verified prior process, preserves a live peer, and handle
   await supervisor.recoverPrevious();
   assert.equal(existsSync(peer), false);
 });
+
+test("the shell writes ordered timestamped edges to the running listener without a daemon acknowledgement", async () => {
+  const messages: string[] = [];
+  const stdin = Object.assign(new EventEmitter(), { writable: true, write: (line: string) => messages.push(line) });
+  const child = Object.assign(new EventEmitter(), { stdin, kill() { queueMicrotask(() => child.emit("close")); } });
+  const listener = new VoiceListener(() => child as unknown as ChildProcess, () => {});
+  listener.update({ mode: "waiting-for-key", model: { status: "ready", backend: "fluidaudio", directory: "/model" } }, true);
+  listener.holdEdge({ session: "session", press: 1001, action: "start" });
+  listener.holdEdge({ session: "session", press: 1001, action: "release", release: 2002 });
+  listener.holdEdge({ session: "session", press: 3003, action: "start" });
+  listener.holdEdge({ session: "session", press: 3003, action: "cancel" });
+  assert.deepEqual(messages.map(line => JSON.parse(line)), [
+    { session: "session", press: 1001, action: "start" },
+    { session: "session", press: 1001, action: "release", release: 2002 },
+    { session: "session", press: 3003, action: "start" },
+    { session: "session", press: 3003, action: "cancel" },
+  ]);
+  await listener.stop();
+});
+
+test("a pipe write error terminates the current listener and blocks further edges during shutdown", async () => {
+  const signals: string[] = [];
+  const writes: string[] = [];
+  const stdin = Object.assign(new EventEmitter(), { writable: true, write: (line: string) => writes.push(line) });
+  const child = Object.assign(new EventEmitter(), { stdin, kill: (signal: string) => signals.push(signal) });
+  const listener = new VoiceListener(() => child as unknown as ChildProcess, () => {});
+  listener.update({ mode: "waiting-for-key", model: { status: "ready", backend: "fluidaudio", directory: "/model" } }, true);
+  listener.holdEdge({ session: "session", press: 1, action: "start" });
+  stdin.emit("error", Object.assign(new Error("broken pipe"), { code: "EPIPE" }));
+  assert.deepEqual(signals, ["SIGTERM"]);
+  listener.holdEdge({ session: "session", press: 1, action: "cancel" });
+  listener.holdEdge({ session: "session", press: 2, action: "start" });
+  assert.equal(writes.length, 1);
+  const stopped = listener.stop();
+  child.emit("close", null, "SIGTERM");
+  await stopped;
+});

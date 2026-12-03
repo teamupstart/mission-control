@@ -1,12 +1,14 @@
+import { repositoryProbeEvidence } from "./workflows/repository-probe-evidence.ts";
 import { workflowGraphFingerprint } from "./workflows/graph-fingerprint.ts";
 import { RETENTION_OBSERVE_INTERVAL_MS, worktreeRetentionCutoff } from "@shared/worktree-retention.ts";
 import type { SdkUsage, TranscriptBoundary, TranscriptSession } from "./harness/types.ts";
 import { cumulativeUsageBaseline, cumulativeUsageDelta, cumulativeUsageReset, cumulativeModelUsageReset } from "./sdk/cumulative-usage.ts";
 import { randomUUID } from "node:crypto";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { CodeRabbitRecordSchema, type CodeRabbitRecord } from "./inspector/code-rabbit-state.ts";
 import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.ts";
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
 import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
 import { taskHasWorktrees } from "@shared/task-repos.ts";
@@ -25,6 +27,10 @@ import {
   type AppConfigValue,
 } from "@shared/app-config-entries.ts";
 import { DB_PATH, envVar } from "./config.ts";
+import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
+import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
+import { installSessionUsageTotals } from "./session-usage-totals.ts";
+import { RESUMPTION_INDEX } from "./workflows/resumption-query.ts";
 import { createTelemetryTables, migrateTelemetry } from "./telemetry/schema.ts";
 import { assertTestStateIsolation } from "./state/isolation.ts";
 import { DatabaseBackupService, type DatabaseBackupRecord } from "./database-backups/service.ts";
@@ -364,7 +370,14 @@ let db: DatabaseSync | undefined;
 // 81: bind generated operator request markers to the native user records that received them.
 // 82: retain native request-to-final ancestry while scanning and stage replies with or without a receipt.
 // 83: retain the digest of a plain final proposed before a Codex turn received another input.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 83;
+// 84: maintain history aggregates and index workflow resumption and repository probe reads.
+// 85: journal snapshot removal and retain released repository summaries.
+// 86: consume the first authenticated work-start receipt per operator delivery.
+// 87: retain the observed end of a work turn independently of its verified written final.
+// 88: keep untagged legacy reply evidence until its owning Codex turn confirms the final.
+// 89: retain the OTel session identity for resumed Persona turns and refresh fleet attribution triggers.
+// 90: keep unrelated session spend visible when a Claude correction returns the wrong session.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 90;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -490,16 +503,15 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   // client.ts`, whose outbox is a FILE for exactly this reason), the MCP server, both agent
   // hooks, the statusline, and the Electron main process - which runs the daemon as a forked
   // utility process rather than in-process. `scripts/db-shell.mjs` opens the file `-readonly`,
-  // which in WAL never blocks a writer. Within this process there is one connection, cached
-  // below, and `DatabaseSync` is fully synchronous, so two statements cannot interleave.
-  // There is nobody to wait for, and a timeout would buy nothing.
+  // which in WAL allows the daemon to keep writing. The daemon serializes operations on
+  // its cached writer connection. The fleet worker's read-only WAL transaction sees one
+  // snapshot across its queries, even when the writer commits between them.
   //
   // The daemon entry acquires the state-directory ownership lock before reaching this call,
   // so the one-writer contract does not depend on the API port. A second daemon pointed at
-  // this home exits before SQLite is opened, even if it names a different port. Every
-  // transaction here is still `BEGIN IMMEDIATE`, which takes the write lock up front and,
-  // with no timeout, fails on the spot instead of retrying if a non-daemon process violates
-  // that boundary.
+  // this home exits before SQLite is opened, even if it names a different port. On the
+  // writer, `BEGIN IMMEDIATE` takes the write lock up front and fails immediately if
+  // another process already holds it.
   //
   // A timeout would turn those into a wait, which is why it reads as the missing line. It is
   // deliberately not added: it would make a second writer look supported when the answer is
@@ -538,6 +550,11 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   }
   migrateTelemetry(d);
   migrate(d);
+  installSessionUsageTotals(d);
+  installFleetUsageTotals(d, version < 90);
+  if (version < 89) d.exec("DROP INDEX IF EXISTS idx_ledger_automation_window");
+  if (version < 90) restoreMismatchedSessionSpend(d);
+  installPrAdoptionTotals(d);
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
   if (databaseSchemaVersion(d) < 63) {
@@ -1622,6 +1639,23 @@ function createSchemaObjects(d: DatabaseSync): void {
       created_at INTEGER NOT NULL, verified_at INTEGER, verification_error TEXT, cleanup_requested_at INTEGER,
       cleanup_attempted_at INTEGER, cleanup_error TEXT
     );
+    -- A superseded removal can outlive the newly published artifact for the same digest.
+    CREATE TABLE IF NOT EXISTS workflow_repository_manifest_objects (
+      digest TEXT PRIMARY KEY NOT NULL, object_hashes_json TEXT NOT NULL, published_device TEXT, published_inode TEXT
+    );
+    CREATE TABLE IF NOT EXISTS workflow_repository_digest_removals (
+      id TEXT PRIMARY KEY NOT NULL, digest TEXT NOT NULL, device TEXT, inode TEXT, byte_count INTEGER NOT NULL,
+      detached INTEGER NOT NULL DEFAULT 0, superseded INTEGER NOT NULL DEFAULT 0, cleanup_attempted_at INTEGER, cleanup_error TEXT,
+      directory_removed INTEGER NOT NULL DEFAULT 0, receipt_inode TEXT, transit_guard TEXT,
+      transit_revision INTEGER NOT NULL DEFAULT 0, rollback_nonce TEXT, rollback_phase TEXT NOT NULL DEFAULT 'reserved',
+      rollback_entry TEXT NOT NULL DEFAULT 'previous', quarantined INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS workflow_repository_removal_files (
+      removal_id TEXT PRIMARY KEY NOT NULL REFERENCES workflow_repository_digest_removals(id) ON DELETE CASCADE,
+      inventory_json TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, phase TEXT NOT NULL DEFAULT 'reserved' CHECK(phase IN ('reserved','moving','staged'))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_repository_current_removal
+      ON workflow_repository_digest_removals(digest) WHERE superseded=0;
     CREATE TABLE IF NOT EXISTS workflow_repository_snapshot_claims (
       submission_id TEXT PRIMARY KEY REFERENCES workflow_submissions(id) ON DELETE CASCADE,
       digest TEXT NOT NULL REFERENCES workflow_repository_artifacts(digest) ON DELETE RESTRICT,
@@ -2007,6 +2041,9 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_workflow_events_run
       ON workflow_events(run_id, id);
+    -- Reconciliation needs only the latest reattachment or fresh round, even on a long run.
+    CREATE INDEX IF NOT EXISTS idx_workflow_events_reattachment_boundary
+      ON workflow_events(run_id, id) WHERE event_kind IN ('binding_reattached','submission_created','inspector_persona_bypass_used');
     -- The fleet-wide read: the newest events OF ONE KIND, across every run. The run index
     -- above cannot serve it - it is ordered by run first - so the test_evidence_audit
     -- aggregate would otherwise scan the busiest table this subsystem writes on every poll.
@@ -2250,6 +2287,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
       note_key      TEXT NOT NULL,           -- agentSessionId (OTel session.id)
       session_id    TEXT,                    -- provenance only; never joined on
+      otel_session_id TEXT,                  -- automation's OTel identity when it differs from its turn key
       agent         TEXT NOT NULL DEFAULT 'claude',
       -- Both NOT NULL with an empty-string "unknown", and that is load-bearing rather
       -- than tidiness: SQLite treats NULLs as DISTINCT inside a UNIQUE index, so a
@@ -2275,9 +2313,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       -- The DEFAULT is what makes the migration correct on an existing database: every row
       -- written before this column existed came from a session's OTel or rollout stream.
       --
-      -- An automation row keys window_end_ns to the RUN's own id (claude's session_id,
-      -- codex's thread_id) rather than an export window, which is what makes a retried
-      -- report idempotent and what lets SESSION_SPEND_ONLY find a claude run's OTel twin.
+      -- Automation stores its per-turn spend key in window_end_ns for idempotent delivery.
+      -- A resumed Claude turn keeps its original OTel identity in otel_session_id.
       spend_kind    TEXT NOT NULL DEFAULT 'session',
       -- Which ingest wrote the row: 'otel' | 'driver' | 'rollout' | 'report' | 'conductor'.
       -- See the addColumn in migrate() for why this cannot be derived from the columns
@@ -2574,6 +2611,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       adopted_at       INTEGER NOT NULL,
       updated_at       INTEGER NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS idx_inspector_prs_adopted ON inspector_prs(adopted_at);
     CREATE INDEX IF NOT EXISTS idx_inspector_prs_state ON inspector_prs(state);
 
     -- One immutable recovery receipt per PR, independent of review and workflow history.
@@ -3975,6 +4013,9 @@ export function closeDb(): void {
   if (!db) return;
   db.close();
   db = undefined;
+  taskTitleLookup = undefined;
+  taskTitleCache.clear();
+  notATask.clear();
   checkSpokenReleases = true;
 }
 
@@ -4057,8 +4098,16 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     addColumn(d, "pending_turns", "operator_scan_offset", "INTEGER");
     d.exec(`CREATE INDEX IF NOT EXISTS idx_operator_reply_scan_session ON operator_request_deliveries(session_id)
       WHERE final_record_id IS NULL AND cancelled_at IS NULL`);
+    addColumn(d, "operator_request_deliveries", "work_started_at", "INTEGER");
+    addColumn(d, "operator_request_deliveries", "work_turn_ended_at", "INTEGER");
     addColumn(d, "operator_request_deliveries", "legacy_final_hash", "TEXT");
     addColumn(d, "operator_request_deliveries", "proposed_final_hash", "TEXT");
+    if (addColumn(d, "operator_request_deliveries", "legacy_untagged_hash", "TEXT")) {
+      // v87 stored provisional ordinary prose as a bare digest and tagged prose as digest/id.
+      d.exec(`UPDATE operator_request_deliveries SET legacy_untagged_hash = legacy_final_hash, legacy_final_hash = NULL
+        WHERE final_record_id IS NULL AND receipt IS NULL AND proposed_final_hash IS NULL
+          AND native_reply_cursor LIKE 'turn:%' AND instr(legacy_final_hash, '/') = 0`);
+    }
     addColumn(d, "pending_turns", "operator_initial_identity", "TEXT");
     addColumn(d, "pending_turns", "answer_command", "INTEGER");
     addColumn(d, "pending_turns", "answer_choice", "INTEGER");
@@ -4096,6 +4145,34 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
  * idempotent - this block runs on every start, not just on an upgrade.
  */
 function migrate(d: DatabaseSync): void {
+  // Preview databases already have these tables. Enforce the key invariant there
+  // without rebuilding tables that own outstanding removal charges.
+  if (databaseSchemaVersion(d) < 85) {
+    for (const [table, key] of [
+      ["workflow_repository_manifest_objects", "digest"],
+      ["workflow_repository_digest_removals", "id"],
+      ["workflow_repository_removal_files", "removal_id"],
+    ] as const) {
+      if (d.prepare(`SELECT 1 FROM pragma_table_info(?) WHERE name=? AND "notnull"=0`).get(table, key)) {
+        for (const [suffix, event] of [["insert", "INSERT"], ["update", `UPDATE OF ${key}`]]) {
+          d.exec(`CREATE TRIGGER IF NOT EXISTS ${table}_require_key_${suffix} BEFORE ${event} ON ${table}
+            WHEN NEW.${key} IS NULL BEGIN SELECT RAISE(ABORT, 'repository key is required'); END`);
+        }
+      }
+    }
+  }
+  addColumn(d, "workflow_repository_manifest_objects", "published_device", "TEXT");
+  addColumn(d, "workflow_repository_manifest_objects", "published_inode", "TEXT");
+  addColumn(d, "workflow_repository_removal_files", "verified", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_digest_removals", "directory_removed", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_digest_removals", "quarantined", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_digest_removals", "rollback_nonce", "TEXT");
+  addColumn(d, "workflow_repository_digest_removals", "rollback_entry", "TEXT NOT NULL DEFAULT 'previous'");
+  addColumn(d, "workflow_repository_digest_removals", "rollback_phase", "TEXT NOT NULL DEFAULT 'reserved'");
+  addColumn(d, "workflow_repository_digest_removals", "receipt_inode", "TEXT");
+  addColumn(d, "workflow_repository_digest_removals", "transit_guard", "TEXT");
+  addColumn(d, "workflow_repository_digest_removals", "transit_revision", "INTEGER NOT NULL DEFAULT 0");
+  d.exec("CREATE INDEX IF NOT EXISTS idx_repository_removal_transit ON workflow_repository_digest_removals(transit_guard) WHERE transit_guard IS NOT NULL");
   addColumn(d, "terminal_launch_warnings", "unread_names", "TEXT");
   addColumn(d, "workflow_versions", "source_snapshot_fingerprint", "TEXT");
   const pending = d.prepare(`SELECT id, graph_json FROM workflow_versions
@@ -4467,6 +4544,10 @@ function migrate(d: DatabaseSync): void {
   // Nullable with no default and no backfill: a run written before this column existed has
   // no streak, which is exactly what it had in memory.
   addColumn(d, "workflow_runs", "resumption_failure_json", "TEXT");
+  d.exec(`CREATE INDEX IF NOT EXISTS ${RESUMPTION_INDEX.name}
+    ON workflow_runs(updated_at DESC, id DESC) WHERE ${RESUMPTION_INDEX.predicate};
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption;
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v79`);
   // A parked run's streak ends with the parked state, in the same write that ends it, whoever
   // makes that write. Without this, a run that left `waiting_for_session` and came back before
   // the sweep next looked would carry its old count into the new parked state.
@@ -4496,6 +4577,23 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_submissions", "evidence_group_key", "TEXT NOT NULL DEFAULT ''");
   addColumn(d, "workflow_submissions", "staged_image_generation", "INTEGER NOT NULL DEFAULT 0");
   migrateCoverageRetirements(d);
+  d.exec("SAVEPOINT repository_probe_migration");
+  try {
+    if (addColumn(d, "workflow_submissions", "repository_probe_json", "TEXT")) {
+      const update = d.prepare("UPDATE workflow_submissions SET repository_probe_json=? WHERE id=?");
+      for (const row of d.prepare("SELECT id, context_json FROM workflow_submissions WHERE json_valid(context_json) ORDER BY rowid").iterate()) {
+        const evidence = repositoryProbeEvidence(JSON.parse(String(row.context_json)));
+        if (evidence) update.run(JSON.stringify(evidence), String(row.id));
+      }
+    }
+    // Keep probe reads on compact index pages, including for rows with overflow payloads.
+    d.exec(`CREATE INDEX IF NOT EXISTS idx_workflow_submission_probe
+      ON workflow_submissions(id,round,evidence_fingerprint,repository_probe_json)`);
+    d.exec("RELEASE repository_probe_migration");
+  } catch (error) {
+    d.exec("ROLLBACK TO repository_probe_migration; RELEASE repository_probe_migration");
+    throw error;
+  }
   // The same capture hashed without its transcript anchor, so "has the work changed since the
   // round that asked for a fix?" stops being answered by the submission's identity. Nullable
   // with no default and no backfill on purpose: a row written before this column existed has
@@ -4503,6 +4601,7 @@ function migrate(d: DatabaseSync): void {
   // guard falls back to the full fingerprint for those rows, which is exactly what it did
   // before, so an upgraded database keeps its historical behaviour on historical rows.
   addColumn(d, "workflow_submissions", "repository_fingerprint", "TEXT");
+  addColumn(d, "workflow_submissions", "repository_snapshot_summary_json", "TEXT");
   addColumn(d, "workflow_evidence_owners", "continuation_packet", "TEXT");
   addColumn(d, "workflow_evidence_owners", "continuation_checkout", "TEXT");
   addColumn(d, "workflow_evidence_owners", "all_generation", "INTEGER NOT NULL DEFAULT 0");
@@ -4878,10 +4977,10 @@ function migrate(d: DatabaseSync): void {
   // existed; those stay counted as session spend, because relabelling them would mean
   // guessing which uuid was a headless run from the shape of its rows.
   addColumn(d, "usage_ledger", "spend_kind", "TEXT NOT NULL DEFAULT 'session'");
-  // Created HERE, not in the CREATE TABLE block, because that block runs first and an
-  // upgraded database has no spend_kind column until the line above. Automation rows are a
-  // small minority of the table, but every fleet read now filters on them - twice, since
-  // the session total also has to exclude their OTel twins.
+  addColumn(d, "usage_ledger", "otel_session_id", "TEXT");
+  // Look up the OTel session even when the correction has a distinct per-turn spend key.
+  d.exec(`CREATE INDEX IF NOT EXISTS idx_ledger_automation_twin
+    ON usage_ledger(COALESCE(otel_session_id, window_end_ns)) WHERE spend_kind = 'automation'`);
   d.exec("CREATE INDEX IF NOT EXISTS idx_ledger_kind ON usage_ledger(spend_kind, ts)");
   // WHICH INGEST PRODUCED THE ROW. Not provenance for its own sake: it is the only way to
   // answer "has Claude Code's OTel export ever delivered anything", and that question has to
@@ -8284,6 +8383,8 @@ export function upsertTask(
     // session, so the binding never lands without it (see `currentShaping`).
     if (binding) d.prepare(`UPDATE tasks SET shaping_delivery = ? WHERE id = ?`).run(binding.shapingDelivery, t.id);
     if (ownsTransaction) d.exec("COMMIT");
+    taskTitleCache.delete(t.id);
+    notATask.delete(t.id);
     return displaced;
   } catch (error) {
     if (ownsTransaction && d.isTransaction) d.exec("ROLLBACK");
@@ -8312,18 +8413,50 @@ export function storedTaskWorkUnitId(taskId: string): string | null {
   return isWorkUnitId(row?.work_unit_id) ? row.work_unit_id : null;
 }
 
+const TASK_TITLE_CACHE_LIMIT = 4096;
+const taskTitleCache = new Map<string, string>();
+// Unknown IDs have their own budget so a burst of misses cannot evict saved titles.
+const notATask = new Set<string>();
+let taskTitleLookup: StatementSync | undefined;
+
 /**
  * The titles of whichever of `ids` name a task, in any status. Ids that name nothing are
- * absent from the result. Reads two columns rather than building whole `Task`s, because the
- * only caller wants a name to print in place of an id.
+ * absent from the result. Keep hits and misses beside the writes that invalidate them, including
+ * writes to archived tasks that may never appear in the live registry.
  */
 export function getTaskTitles(ids: readonly string[]): Map<string, string> {
-  const unique = [...new Set(ids)];
-  if (unique.length === 0) return new Map();
-  const rows = openDb()
-    .prepare(`SELECT id, title FROM tasks WHERE id IN (${unique.map(() => "?").join(", ")})`)
-    .all(...unique) as unknown as { id: string; title: string }[];
-  return new Map(rows.map((row) => [row.id, row.title]));
+  const titles = new Map<string, string>();
+  if (ids.length === 0) return titles;
+  const d = openDb();
+  // A read inside a caller's transaction can see a title that rolls back.
+  const cacheable = !d.isTransaction;
+  const missing = new Set<string>();
+  for (const id of ids) {
+    if (cacheable && notATask.has(id)) continue;
+    const title = cacheable ? taskTitleCache.get(id) : undefined;
+    if (title === undefined) missing.add(id);
+    else titles.set(id, title);
+  }
+  if (missing.size === 0) return titles;
+
+  const lookup = taskTitleLookup ??= d.prepare(
+    `SELECT id, title FROM tasks WHERE id IN (SELECT value FROM json_each(?))`,
+  );
+  const rows = lookup.all(JSON.stringify([...missing])) as unknown as { id: string; title: string }[];
+  for (const row of rows) titles.set(row.id, row.title);
+  if (cacheable) {
+    for (const id of missing) {
+      const title = titles.get(id);
+      if (title === undefined) {
+        if (notATask.size >= TASK_TITLE_CACHE_LIMIT) notATask.delete(notATask.values().next().value!);
+        notATask.add(id);
+      } else {
+        if (taskTitleCache.size >= TASK_TITLE_CACHE_LIMIT) taskTitleCache.delete(taskTitleCache.keys().next().value!);
+        taskTitleCache.set(id, title);
+      }
+    }
+  }
+  return titles;
 }
 
 /** This journal belongs to the attempt. The task write that records a home or failure clears it atomically. */
@@ -9481,6 +9614,7 @@ export function deleteTask(id: string): boolean {
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
     if (ownsTransaction) d.exec("COMMIT");
+    taskTitleCache.delete(id);
     return deleted;
   } catch (error) {
     if (ownsTransaction && d.isTransaction) d.exec("ROLLBACK");
@@ -15332,16 +15466,17 @@ export function recordAutomationUsage(input: {
   role: string;
   agent: string;
   runId: string;
+  otelSessionId?: string;
   ts: number;
   models: AutomationUsageRow[];
 }): void {
   const d = openDb();
   const insert = d.prepare(
     `INSERT INTO usage_ledger
-       (note_key, session_id, agent, model_id, query_source, window_end_ns, ts,
+       (note_key, session_id, agent, model_id, query_source, window_end_ns, otel_session_id, ts,
         cost_usd, cost_basis, cost_known, pricing_version, input, output,
         reasoning_output, cache_read, cache_write, spend_kind, writer)
-     VALUES (?, NULL, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'automation', 'report')
+     VALUES (?, NULL, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'automation', 'report')
      ON CONFLICT(note_key, model_id, query_source, window_end_ns) DO NOTHING`,
   );
   try {
@@ -15352,6 +15487,7 @@ export function recordAutomationUsage(input: {
         input.agent,
         m.modelId,
         input.runId,
+        input.otelSessionId ?? null,
         input.ts,
         m.costUsd ?? 0,
         m.costUsd === null ? "unpriced" : m.basis,
@@ -15735,10 +15871,9 @@ export function hasClaudeSessionUsageSince(tsMs: number): boolean {
  * this existed; now that the same run is recorded properly under its role, counting them
  * too would bill it twice.
  *
- * Matching on `window_end_ns` is what makes this exact rather than a heuristic: an
- * automation row stores the run's own id there, and that id IS the note key its OTel twin
- * arrived under. No prefix guessing, no timing assumption - the twin can arrive before or
- * after the report, since this is resolved at read time.
+ * A resumed turn records its provider's OTel session ID alongside its distinct spend key.
+ * Historical and first-turn reports already use the session ID as their spend key.
+ * The lookup works regardless of which report arrives first.
  *
  * `sessionCostFor` applies the first clause only. A card cannot hold a role as its note key,
  * so the filter is belt-and-braces rather than load-bearing - but it makes "automation
@@ -15746,9 +15881,7 @@ export function hasClaudeSessionUsageSince(tsMs: number): boolean {
  * callers happen to pass. The twin subquery is deliberately NOT added there: that is a
  * per-card read on a hot path, and a twin's note key is a uuid no session ever holds.
  */
-const SESSION_SPEND_ONLY =
-  `spend_kind = 'session'
-     AND note_key NOT IN (SELECT window_end_ns FROM usage_ledger WHERE spend_kind = 'automation')`;
+const SESSION_SPEND_ONLY = `spend_kind = 'session' AND ${sessionHasNoAutomationTwin("usage_ledger.note_key")}`;
 
 /** One role's headless spend over a window. */
 export interface AutomationRoleSpend {
@@ -15782,27 +15915,7 @@ export function sessionSpendSince(noteKeys: readonly string[], tsMs: number): {
  * `fleetEstimatedCostSince` uses: a subtotal of the priced rows would read as a total.
  */
 export function automationSpendSince(tsMs: number): AutomationRoleSpend[] {
-  const rows = openDb()
-    .prepare(
-      `SELECT note_key AS role,
-              SUM(CASE WHEN cost_known = 1 THEN cost_usd ELSE 0 END) AS cost,
-              SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) AS unknown,
-              SUM(input + output + cache_read + cache_write) AS tokens,
-              COUNT(DISTINCT window_end_ns) AS runs
-         FROM usage_ledger
-        WHERE spend_kind = 'automation' AND ts >= ?
-        GROUP BY note_key
-        ORDER BY cost DESC, tokens DESC`,
-    )
-    .all(tsMs) as unknown as Array<{
-      role: string; cost: number | null; unknown: number | null; tokens: number | null; runs: number;
-    }>;
-  return rows.map((r) => ({
-    role: r.role,
-    costUsd: (r.unknown ?? 0) > 0 ? null : (r.cost ?? 0),
-    tokens: r.tokens ?? 0,
-    runs: r.runs,
-  }));
+  return automationRoles(openDb(), tsMs);
 }
 
 /**
@@ -15821,11 +15934,13 @@ export function automationSpendSince(tsMs: number): AutomationRoleSpend[] {
 export function sessionCostFor(noteKey: string): SessionCost | null {
   const rows = openDb()
     .prepare(
-      `SELECT cost_basis, cost_known, cost_usd, input, output, reasoning_output,
-              cache_read, cache_write, model_id, pricing_version, ts
-         FROM usage_ledger WHERE note_key = ? AND spend_kind = 'session'`,
+      `SELECT cost_basis, unknown = 0 AS cost_known, cost_usd, input, output, reasoning_output,
+              cache_read, cache_write, model_id, pricing_version,
+              (SELECT ts FROM usage_ledger INDEXED BY idx_session_usage_latest
+                WHERE note_key = $key AND spend_kind = 'session' ORDER BY ts DESC LIMIT 1) AS ts
+         FROM session_usage_totals WHERE note_key = $key`,
     )
-    .all(noteKey) as unknown as Array<{
+    .all({ $key: noteKey }) as unknown as Array<{
       cost_basis: string; cost_known: number; cost_usd: number; input: number; output: number;
       reasoning_output: number; cache_read: number; cache_write: number; model_id: string;
       pricing_version: string; ts: number;
@@ -15848,7 +15963,7 @@ export function sessionCostFor(noteKey: string): SessionCost | null {
     reasoningOutput: rows.reduce((n, r) => n + r.reasoning_output, 0),
     cacheRead: rows.reduce((n, r) => n + r.cache_read, 0),
     cacheWrite: rows.reduce((n, r) => n + r.cache_write, 0),
-    updatedAt: Math.max(...rows.map((r) => r.ts)),
+    updatedAt: rows[0]!.ts,
   };
 }
 
@@ -15865,64 +15980,19 @@ export function sessionCostFor(noteKey: string): SessionCost | null {
  * nobody asked for anything, and there would be no way to see which half had moved.
  */
 export function fleetEstimatedCostSince(tsMs: number): number | null {
-  const r = openDb()
-    .prepare(
-      `SELECT SUM(CASE WHEN cost_known = 1 THEN cost_usd ELSE 0 END) c,
-              SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) unknown
-         FROM usage_ledger WHERE ts >= ? AND ${SESSION_SPEND_ONLY}`,
-    )
-    .get(tsMs) as { c: number | null; unknown: number | null } | undefined;
-  if ((r?.unknown ?? 0) > 0) return null;
-  return r?.c ?? 0;
+  return sessionWindow(openDb(), tsMs).costUsd;
 }
 
-/**
- * The same estimate over automation rows, as one figure for the strip's headline.
- *
- * Separate from the per-role breakdown because the strip asks a different question of it -
- * one number beside the fleet's - and because summing the breakdown in TypeScript would
- * have to re-derive the unpriced rule, which is the sort of duplication that eventually
- * disagrees.
- */
 export function automationEstimatedCostSince(tsMs: number): number | null {
-  const r = openDb()
-    .prepare(
-      `SELECT SUM(CASE WHEN cost_known = 1 THEN cost_usd ELSE 0 END) c,
-              SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) unknown
-         FROM usage_ledger WHERE ts >= ? AND spend_kind = 'automation'`,
-    )
-    .get(tsMs) as { c: number | null; unknown: number | null } | undefined;
-  if ((r?.unknown ?? 0) > 0) return null;
-  return r?.c ?? 0;
+  return automationWindow(openDb(), tsMs).estimatedCostToday;
 }
 
-/** Automation tokens since `tsMs`, every tier summed. The token twin of the figure above. */
 export function automationTokensSince(tsMs: number): number {
-  const r = openDb()
-    .prepare(
-      `SELECT SUM(input + output + cache_read + cache_write) t
-         FROM usage_ledger WHERE ts >= ? AND spend_kind = 'automation'`,
-    )
-    .get(tsMs) as { t: number | null } | undefined;
-  return r?.t ?? 0;
+  return automationWindow(openDb(), tsMs).tokensToday;
 }
 
-/**
- * Fleet-wide tokens since `tsMs`, every tier summed.
- *
- * A separate query from `fleetEstimatedCostSince` rather than one row carrying both, because the
- * two are asked at different times: cost is also read per session, and the strip is the
- * only caller that wants tokens. Two indexed scans of the same rows cost less than the
- * coupling.
- */
 export function fleetTokensSince(tsMs: number): number {
-  const r = openDb()
-    .prepare(
-      `SELECT SUM(input + output + cache_read + cache_write) t
-         FROM usage_ledger WHERE ts >= ? AND ${SESSION_SPEND_ONLY}`,
-    )
-    .get(tsMs) as { t: number | null } | undefined;
-  return r?.t ?? 0;
+  return sessionWindow(openDb(), tsMs).tokens;
 }
 
 /**
@@ -15935,10 +16005,7 @@ export function fleetTokensSince(tsMs: number): number {
  * merely stood next to.
  */
 export function prsOpenedSince(tsMs: number): number {
-  const r = openDb()
-    .prepare(`SELECT COUNT(*) n FROM inspector_prs WHERE adopted_at >= ?`)
-    .get(tsMs) as { n: number } | undefined;
-  return r?.n ?? 0;
+  return adoptedPrCount(openDb(), tsMs);
 }
 
 /** True when the ledger holds any reported or locally-derived usage row. */
@@ -15969,8 +16036,21 @@ export function reportedUsageLedgerHasRows(): boolean {
  * about finished work. Session-scoped pruning would delete the answer at the moment it
  * started to matter.
  */
-export function pruneUsageLedger(cutoff: number): number {
-  return Number(openDb().prepare(`DELETE FROM usage_ledger WHERE ts < ?`).run(cutoff).changes);
+export async function pruneUsageLedger(cutoff: number): Promise<number> {
+  const db = openDb();
+  const batchSize = 32;
+  const expire = db.prepare(`DELETE FROM usage_ledger WHERE id IN (
+    SELECT id FROM usage_ledger INDEXED BY idx_ledger_ts WHERE ts < ? ORDER BY ts LIMIT ?
+  )`);
+  let removed = 0;
+  while (db.isOpen) {
+    const count = Number(expire.run(cutoff, batchSize).changes);
+    removed += count;
+    if (count < batchSize) break;
+    // Each statement commits its ledger and bucket changes before serving other work.
+    await yieldToEventLoop();
+  }
+  return removed;
 }
 
 /** Cursor retention is independent of event retention and deliberately age-only. */

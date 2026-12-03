@@ -178,6 +178,8 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
       field("voice", "whenUnsure", "voice-when-unsure", { choices: choices(VOICE_WHEN_UNSURE) }),
       field("voice", "speech.playback", "voice-spoken-replies", { label: "Speak replies aloud" }),
       ...([
+        ["workStarted", "Work started"],
+        ["completionAcknowledgment", "Completion acknowledgment"],
         ["directAnswers", "Direct answers"],
         ["inboxQuestions", "Announce inbox questions aloud"],
         ["reports", "Announce reports aloud"],

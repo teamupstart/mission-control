@@ -1,6 +1,7 @@
 import { existsSync, statfsSync } from "node:fs";
 import { lstat, mkdir, opendir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { DigestRemoval } from "./ownership.ts";
 
 /** Measure surviving payloads, including partial writes, without reading file contents. */
 async function payloadBytes(path: string, depth: number): Promise<number> {
@@ -20,6 +21,7 @@ async function payloadBytes(path: string, depth: number): Promise<number> {
 export class RepositoryArtifactStorage {
   private readonly accounts = new Map<string, { required: number; total: number; displaced: number }>();
   private temporaryBytes = 0;
+  private quarantinedBytes = 0;
   private writingBytes = 0;
 
   constructor(private readonly requiredLimit = 512 * 1024 ** 2, private readonly temporaryLimit = 2 * 1024 ** 3) {}
@@ -43,31 +45,25 @@ export class RepositoryArtifactStorage {
     };
   }
 
-  private checkTemporary(extra: number) {
-    if (this.temporaryBytes + extra > this.temporaryLimit)
-      throw Object.assign(new Error("Temporary repository artifacts exceed storage limit"), { code: "artifact_storage_limit" });
+  setQuarantinedBytes(bytes: number) {
+    this.quarantinedBytes = bytes;
   }
 
-  trackDisplaced(pending: string, bytes: number) {
-    const account = this.accounts.get(pending) ?? { required: 0, total: 0, displaced: 0 };
-    const delta = bytes - account.displaced;
-    if (delta > 0) this.checkTemporary(delta);
-    this.temporaryBytes += delta;
-    account.total += delta;
-    account.displaced = bytes;
-    this.accounts.set(pending, account);
+  checkTemporary(extra: number) {
+    if (this.temporaryBytes + this.quarantinedBytes + extra > this.temporaryLimit)
+      throw Object.assign(new Error("Temporary repository artifacts exceed storage limit"), { code: "artifact_storage_limit" });
   }
 
   /** An in-process candidate may still carry its original charge. A recovered
    * empty candidate needs a new reservation before the published bytes return. */
-  reclaimPublished(pending: string, bytes: number, move: () => void) {
+  reservePublished<T>(pending: string, bytes: number, move: () => T): T {
     const account = this.accounts.get(pending) ?? { required: 0, total: 0, displaced: 0 };
     const extra = Math.max(0, bytes - (account.total - account.displaced));
     if (extra) this.checkTemporary(extra);
     this.temporaryBytes += extra;
     account.total += extra;
     this.accounts.set(pending, account);
-    try { move(); }
+    try { return move(); }
     catch (error) {
       this.temporaryBytes -= extra;
       account.total -= extra;
@@ -75,20 +71,27 @@ export class RepositoryArtifactStorage {
     }
   }
 
-  reserveUnmeasured(path: string) {
+  retainAllocation(path: string, minimum = this.temporaryLimit) {
     // Fail closed if the surviving payload cannot be measured. The next cleanup
     // can still remove it or replace this conservative charge with a precise one.
     const old = this.accounts.get(path)?.total ?? 0;
-    const reserved = Math.max(old, this.temporaryLimit);
+    const reserved = Math.max(old, minimum);
     this.temporaryBytes += reserved - old;
     this.accounts.set(path, { required: 0, total: reserved, displaced: 0 });
     return reserved;
   }
 
-  async restoreAbandoned(path: string, kind: "pending" | "leases") {
-    const reserved = this.reserveUnmeasured(path);
-    const displaced = kind === "pending" ? await payloadBytes(join(path, "previous"), 1) : 0;
-    const total = kind === "pending" ? displaced + await payloadBytes(join(path, "artifact"), 1)
+  async restoreAbandoned(path: string, kind: "pending" | "leases", rollback?: DigestRemoval | null) {
+    const reserved = this.retainAllocation(path);
+    // A reserved first publication may still be in the digest namespace. Its
+    // durable charge is independent of the temporary allowance for the move.
+    const pendingBytes = async (entry: "previous" | "artifact") => {
+      const measured = await payloadBytes(join(path, entry), 1);
+      if (rollback?.rollback_entry !== entry || (entry === "artifact" && rollback.rollback_phase === "reserved")) return measured;
+      return Math.max(rollback.byte_count, measured);
+    };
+    const displaced = kind === "pending" ? await pendingBytes("previous") : 0;
+    const total = kind === "pending" ? displaced + await pendingBytes("artifact")
       : await payloadBytes(join(path, "objects"), 2) + await payloadBytes(join(path, "shallow"), 0);
     this.temporaryBytes += total - reserved;
     this.accounts.set(path, { required: 0, total, displaced });
@@ -120,6 +123,12 @@ export class RepositoryArtifactStorage {
     } finally {
       this.writingBytes -= blocks;
     }
+  }
+
+  allocationBytes(path: string) {
+    const account = this.accounts.get(path);
+    if (!account) throw new Error("Missing repository allocation");
+    return account.total;
   }
 
   release(allocation: string) {

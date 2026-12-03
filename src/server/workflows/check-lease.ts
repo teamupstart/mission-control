@@ -1,15 +1,40 @@
 import type { DatabaseSync } from "node:sqlite";
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+  type BigIntStats,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type { WorktreeProvider } from "@shared/types.ts";
 import { CHECK_WORKTREES_DIR } from "../config.ts";
 import { openDb } from "../db.ts";
 import { verifyPinnedBase } from "../dispatcher.ts";
 import { verifyHeadIs } from "../git/ensemble-snapshot.ts";
-import { run, stubRun, type RunResult } from "../util/exec.ts";
+import {
+  commandFailureText,
+  describeCommandFailure,
+  run,
+  stubRun,
+  unansweredOutcome,
+  type RunResult,
+} from "../util/exec.ts";
 import { LegacyTreehouseService } from "../worktrees/legacy-treehouse.ts";
+import type { WorktreeClaimWarning } from "../worktrees/claim.ts";
 import { WorktreeManager } from "../worktrees/manager.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
+import { nativePlanFiles } from "../plans/native.ts";
 
 function checkHolderToken(attemptId: string): string {
   return `mission-control-check-${attemptId}`;
@@ -96,6 +121,16 @@ export interface CheckLeaseRow {
   provider: WorktreeProvider;
   /** Opaque native allocator identity. Null for disposable Git and historical Treehouse. */
   leaseId: string | null;
+  /** A disposable Git tree's `<dev>:<ino>` at creation; null for other providers and old rows. */
+  treeIdentity: string | null;
+  /** That tree's registration name under `worktrees/`, read at creation; null when unknown. */
+  treeRegistration: string | null;
+  /** That registration directory's `<dev>:<ino>` at creation; null when unknown. */
+  treeRegistrationIdentity: string | null;
+  /** What a person must do before this lease can settle; null whenever no one is needed. */
+  attention: string | null;
+  /** A pre-identity path barred from git's removal until the lease settles. */
+  guarded: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -178,6 +213,15 @@ function toRow(r: Record<string, unknown>): CheckLeaseRow {
     // hand somebody else's tree to the wrong provider.
     provider: String(r.provider) as WorktreeProvider,
     leaseId: r.lease_id === null || r.lease_id === undefined ? null : String(r.lease_id),
+    treeIdentity: r.tree_identity === null || r.tree_identity === undefined ? null : String(r.tree_identity),
+    treeRegistration: r.tree_registration === null || r.tree_registration === undefined
+      ? null
+      : String(r.tree_registration),
+    treeRegistrationIdentity: r.tree_registration_identity === null || r.tree_registration_identity === undefined
+      ? null
+      : String(r.tree_registration_identity),
+    attention: r.attention === null || r.attention === undefined ? null : String(r.attention),
+    guarded: Number(r.guarded ?? 0) === 1,
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
   };
@@ -203,6 +247,9 @@ export class CheckLeaseStore {
     /** Written at acquisition and read on every release; never re-derived. */
     provider: WorktreeProvider;
     leaseId?: string | null;
+    treeIdentity?: string | null;
+    treeRegistration?: string | null;
+    treeRegistrationIdentity?: string | null;
     now: number;
   }): void {
     this.db
@@ -210,8 +257,8 @@ export class CheckLeaseStore {
         `INSERT INTO workflow_check_leases
            (attempt_id, submission_id, node_id, repo_root, lease_path, holder_token,
             cleanup_state, supervisor_pid, supervisor_start_ticks, provider, lease_id,
-            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?, ?, ?)`,
+            tree_identity, tree_registration, tree_registration_identity, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.attemptId,
@@ -224,6 +271,9 @@ export class CheckLeaseStore {
         NO_SUPERVISOR_TICKS,
         input.provider,
         input.leaseId ?? null,
+        input.treeIdentity ?? null,
+        input.treeRegistration ?? null,
+        input.treeRegistrationIdentity ?? null,
         input.now,
         input.now,
       );
@@ -261,6 +311,17 @@ export class CheckLeaseStore {
     return (rows as Record<string, unknown>[]).map((r) => String(r.lease_path));
   }
 
+  /** Look up durable provenance for a bounded, read-only scan of disposable paths. */
+  statesForPaths(paths: readonly string[]): Map<string, CheckLeaseState> {
+    if (!paths.length) return new Map();
+    const rows = this.db.prepare(`
+      SELECT lease_path, cleanup_state FROM workflow_check_leases
+      WHERE lease_path IN (${paths.map(() => "?").join(",")})
+      ORDER BY updated_at
+    `).all(...paths);
+    return new Map(rows.map((row) => [String(row.lease_path), row.cleanup_state as CheckLeaseState]));
+  }
+
   /** Contract R's answer, from this table alone - never a join retention can break. */
   hasLiveForNode(submissionId: string, nodeId: string): boolean {
     const row = this.db
@@ -271,6 +332,43 @@ export class CheckLeaseStore {
       )
       .get(submissionId, nodeId, ...LIVE_STATES);
     return row !== undefined;
+  }
+
+  /** The live lease's request for a person, for one node of one submission, if it has one. */
+  attentionForNode(submissionId: string, nodeId: string): string | null {
+    const row = this.db
+      .prepare(
+        `SELECT attention FROM workflow_check_leases
+          WHERE submission_id = ? AND node_id = ? AND cleanup_state IN (${LIVE_PLACEHOLDERS})
+            AND attention IS NOT NULL
+          ORDER BY updated_at DESC LIMIT 1`,
+      )
+      .get(submissionId, nodeId, ...LIVE_STATES) as { attention: string } | undefined;
+    return row?.attention ?? null;
+  }
+
+  /** Records a registration found for a row that had none; a recorded one is never replaced. */
+  recordRegistration(attemptId: string, name: string, identity: string, now: number): void {
+    this.db
+      .prepare(
+        `UPDATE workflow_check_leases
+            SET tree_registration = ?, tree_registration_identity = ?, updated_at = ?
+          WHERE attempt_id = ? AND tree_registration IS NULL AND tree_registration_identity IS NULL`,
+      )
+      .run(name, identity, now, attemptId);
+  }
+
+  /** Bars a pre-identity path from git's removal until the lease settles. */
+  recordGuard(attemptId: string, now: number): void {
+    this.db
+      .prepare(`UPDATE workflow_check_leases SET guarded = 1, updated_at = ? WHERE attempt_id = ? AND guarded = 0`)
+      .run(now, attemptId);
+  }
+
+  setAttention(attemptId: string, attention: string | null, now: number): void {
+    this.db
+      .prepare(`UPDATE workflow_check_leases SET attention = ?, updated_at = ? WHERE attempt_id = ?`)
+      .run(attention, now, attemptId);
   }
 
   setState(attemptId: string, state: CheckLeaseState, now: number): void {
@@ -318,6 +416,27 @@ export interface CheckTreeRef {
   leasePath: string;
   holderToken: string;
   leaseId: string | null;
+  /** The identity a provider recorded for the tree when it took it, if it records one. */
+  treeIdentity?: string | null;
+  /** The registration a provider recorded for the tree when it took it, if it records one. */
+  treeRegistration?: string | null;
+  /** That registration directory's identity when it was recorded. */
+  treeRegistrationIdentity?: string | null;
+  /** What an earlier hand-back asked a person to do, still unanswered; null when nothing. */
+  attention?: string | null;
+  /**
+   * Records, once, the registration a lease created before tree registrations were recorded
+   * was found to have, so every later pass checks that very directory rather than scanning.
+   */
+  recordRegistration?: (name: string, identity: string) => void;
+  /** Whether git's removal is barred for this pre-identity path, whatever stands there later. */
+  guarded?: boolean;
+  /** Bars git's removal for this pre-identity path until the lease settles; never shown to anyone. */
+  recordGuard?: () => void;
+  /** Told, before ownership's first git read, what stood at a pre-identity path: identity or null. */
+  observeTree?: (identity: string | null) => void;
+  /** What `observeTree` was told this pass; undefined when nothing was observed. */
+  observedTreeIdentity?: string | null;
 }
 
 /** What a provider found when it asked who holds a tree. See `CheckTreeProvider.ownership`. */
@@ -328,6 +447,56 @@ export type CheckTreeOwnership =
   | { state: "gone" }
   /** Held, under this label. The MANAGER compares it against the row's token, not us. */
   | { state: "held"; holder: string };
+
+/** What a provider is asked for when it takes a tree for one attempt. */
+export interface CheckTreeAcquireInput {
+  repoRoot: string;
+  attemptId: string;
+  baseSha: string;
+  /** Told when a dependency claim is about to run inside the acquisition. See `acquireForAttempt`. */
+  onClaimStart?: () => void;
+  /** Stops the acquisition's dependency claim, whether it is running or has yet to start. */
+  signal?: AbortSignal;
+  /** False takes the tree without the repository's dependency claim. See `acquireForAttempt`. */
+  runClaim?: boolean;
+}
+
+/** A tree a provider took, and what its dependency claim said, when one ran inside the take. */
+export interface CheckTreeTaken {
+  path: string;
+  holderToken: string;
+  leaseId: string | null;
+  /** The created tree's `<dev>:<ino>`, for a provider whose repair needs to know it later. */
+  treeIdentity?: string | null;
+  /** The created tree's registration name, for the same repair. */
+  treeRegistration?: string | null;
+  /** And that registration directory's `<dev>:<ino>`. */
+  treeRegistrationIdentity?: string | null;
+  /** Present only when a claim ran during the take and failed. The tree is still ours. */
+  claimFailure?: CheckClaimFailure;
+}
+
+/** A failed dependency claim, with the fingerprint paths of the claim that ran. */
+export interface CheckClaimFailure {
+  warning: WorktreeClaimWarning;
+  fingerprintPaths: string[];
+}
+
+/**
+ * The dependency claim in an attempt's tree failed, so the check's Command must not run.
+ *
+ * Thrown by `acquireForAttempt` only AFTER the tree is confirmed back, so a caller that catches
+ * it owns no lease and has nothing to clean up. A throw rather than a field on a returned path,
+ * so that no caller can be handed a tree whose dependencies are known to be wrong and run in it
+ * by forgetting to look. Who owns the failure, the change or the machine, is the runtime's
+ * question: see `CheckRuntime`.
+ */
+export class CheckDependencyClaimError extends Error {
+  constructor(readonly failure: CheckClaimFailure) {
+    super(`the dependency claim failed at step ${failure.warning.step} of ${failure.warning.stepCount}`);
+    this.name = "CheckDependencyClaimError";
+  }
+}
 
 /**
  * Everything `CheckLeaseManager` needs from a worktree source, and the only route it has to
@@ -369,11 +538,7 @@ export interface CheckTreeProvider extends CheckTreeReleaseProvider {
    * `baseSha` is passed here anyway because a provider that CREATES a tree (rather than
    * being handed a warm one) can start it at the right commit in one step.
    */
-  acquire(input: {
-    repoRoot: string;
-    attemptId: string;
-    baseSha: string;
-  }): Promise<{ path: string; holderToken: string; leaseId: string | null }>;
+  acquire(input: CheckTreeAcquireInput): Promise<CheckTreeTaken>;
   /** Bring an already-taken tree to `baseSha`, or throw. Called once the row is durable. */
   pin(input: { repoRoot: string; path: string; baseSha: string }): Promise<void>;
 }
@@ -421,7 +586,15 @@ export class LegacyTreehouseCheckTreeProvider implements CheckTreeReleaseProvide
 
 /** Long enough for git to take its shared repository locks on a busy developer machine. */
 const GIT_WORKTREE_ADD_TIMEOUT_MS = 60_000;
-const GIT_WORKTREE_REMOVE_TIMEOUT_MS = 30_000;
+/**
+ * Removing a whole throwaway tree is the slow call. It matches the minute native removal and
+ * dispatch's Git teardown already get, because a loaded machine took more than 30 s here. Only
+ * an acquisition's own unwind and an intact tree of a lease recorded before tree identities are
+ * still removed by git; see `clearInterruptedRemoval`.
+ */
+const GIT_WORKTREE_REMOVE_TIMEOUT_MS = 60_000;
+/** Reading the worktree list and the common directory is quick. */
+const GIT_WORKTREE_READ_TIMEOUT_MS = 30_000;
 
 /**
  * A one-attempt detached Git worktree, used only after native policy is disabled or the
@@ -434,11 +607,18 @@ const GIT_WORKTREE_REMOVE_TIMEOUT_MS = 30_000;
 export class GitCheckTreeProvider implements CheckTreeProvider {
   readonly kind: WorktreeProvider = "git";
 
-  async acquire(input: {
-    repoRoot: string;
-    attemptId: string;
-    baseSha: string;
-  }): Promise<{ path: string; holderToken: string; leaseId: string | null }> {
+  /**
+   * `execute`, `removeEntry` and `beforeRegistrationRemoval` are test seams for the git
+   * subprocesses, for the anchored removal of one directory entry, and for the moment between
+   * finding a registration and removing it; production always uses the defaults.
+   */
+  constructor(
+    private readonly execute: typeof run = run,
+    private readonly removeEntry: EntryRemover = removeEntryAnchored,
+    private readonly beforeRegistrationRemoval: () => Promise<void> | void = () => {},
+  ) {}
+
+  async acquire(input: CheckTreeAcquireInput): Promise<CheckTreeTaken> {
     mkdirSync(CHECK_WORKTREES_DIR, { recursive: true });
     const path = join(CHECK_WORKTREES_DIR, input.attemptId);
     if (existsSync(path)) {
@@ -448,23 +628,30 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
       );
     }
 
-    const added = await run(
+    const added = await this.execute(
       "git",
       ["-C", input.repoRoot, "worktree", "add", "--detach", path, input.baseSha],
       { timeoutMs: GIT_WORKTREE_ADD_TIMEOUT_MS },
     );
     if (added.code !== 0) {
-      throw new Error(`git worktree add failed: ${added.stderr.trim() || `exit ${added.code}`}`);
+      throw new Error(describeCommandFailure("git worktree add", added));
     }
 
     try {
+      const created = realpathSync(path);
       return {
-        path: realpathSync(path),
+        path: created,
         // Git has no holder label. The manager still records its normal per-attempt token so
         // the lifecycle row keeps one shape across providers; `ownership` returns that same
         // token only after proving the unique attempt path is still registered.
         holderToken: checkHolderToken(input.attemptId),
         leaseId: null,
+        // Recorded with the row, so a repair on any later pass, in any later daemon, deletes
+        // only this directory and never whatever has come to occupy its path.
+        treeIdentity: directoryIdentity(lstatSync(created, { bigint: true })),
+        // And the registration git made for it, so a repair interrupted after the tree's own
+        // `.git` is gone still finds it without scanning every other registration.
+        ...createdRegistration(created),
       };
     } catch (err) {
       // The add succeeded but no row can name this tree yet. Remove it here, before the
@@ -475,8 +662,7 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
       throw new Error(
         removed.code === 0
           ? cause
-          : `${cause} - and the git worktree could not be removed: ` +
-              (removed.stderr.trim() || `exit ${removed.code}`),
+          : `${cause} - and the git worktree could not be removed: ${commandFailureText(removed)}`,
       );
     }
   }
@@ -487,26 +673,51 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
   }
 
   async ownership(ref: CheckTreeRef): Promise<CheckTreeOwnership> {
-    const listed = await run(
-      "git",
-      ["-C", ref.repoRoot, "worktree", "list", "--porcelain"],
-      { timeoutMs: GIT_WORKTREE_REMOVE_TIMEOUT_MS },
-    );
-    if (listed.code !== 0 || listed.outcomeUnknown) {
-      return {
-        state: "unreadable",
-        reason:
-          `git worktree list ${listed.outcomeUnknown ? "did not complete" : `exited ${listed.code}`}` +
-          (listed.stderr.trim() ? `: ${listed.stderr.trim()}` : ""),
-      };
+    // Before the first git read of any pass: a pre-identity remnant standing without its
+    // `.git` is protected from here on, so a pointer that appears while git is consulted can
+    // never route it to git's removal.
+    if (!ref.treeIdentity) {
+      // What stands at a pre-identity path before git is consulted. If git's own removal is
+      // the way it ends, it must be this very directory that reaches it.
+      const observed = lstatSync(ref.leasePath, { throwIfNoEntry: false, bigint: true });
+      ref.observeTree?.(observed ? directoryIdentity(observed) : null);
     }
-
-    const wanted = canonicalWorktreePath(ref.leasePath);
-    const present = listed.stdout
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith("worktree "))
-      .some((line) => canonicalWorktreePath(line.slice("worktree ".length)) === wanted);
-    if (!present) return { state: "gone" };
+    if (!ref.treeIdentity && !ref.guarded) {
+      // A pre-identity path standing without its `.git`, or with nothing at all, is barred from
+      // git's removal from here on: whatever appears there later - even with a `.git` naming
+      // the surviving registration - cannot be proven to be the check's tree. Only a guard is
+      // recorded, not a request: nobody is asked anything until a pass finds something a
+      // person can act on, so a path that simply stays empty still settles on its own.
+      const standing = lstatSync(ref.leasePath, { throwIfNoEntry: false });
+      if (!standing || (standing.isDirectory() && !lstatSync(join(ref.leasePath, ".git"), { throwIfNoEntry: false }))) {
+        ref.recordGuard?.();
+      }
+    }
+    const listing = await this.listsPath(ref.repoRoot, ref.leasePath);
+    if (!listing.ok) return { state: "unreadable", reason: listing.reason };
+    if (!listing.listed) {
+      // Git no longer registers it - pruned, or a removal stopped after the registration went -
+      // but the directory this attempt created may still stand there. Its recorded identity
+      // makes it ours to finish, rather than a leftover the lease forgets.
+      const standing = ref.treeIdentity ? lstatSync(ref.leasePath, { throwIfNoEntry: false, bigint: true }) : undefined;
+      if (standing && standing.isDirectory() && directoryIdentity(standing) === ref.treeIdentity) {
+        return { state: "held", holder: ref.holderToken };
+      }
+      // A pre-identity remnant is not forgotten either just because git stopped listing it - pruned
+      // before any pass, or after a person was asked: the hand-back decides, without deleting
+      // anything it cannot prove, and the lease stays open showing what is left until it is gone.
+      if (!ref.treeIdentity && lstatSync(ref.leasePath, { throwIfNoEntry: false })) {
+        return { state: "held", holder: ref.holderToken };
+      }
+      // Nor its recorded registration: a pass stopped after the registration's `gitdir` went
+      // leaves a directory git no longer lists, and only a hand-back removes it.
+      if (ref.treeRegistration && ref.treeRegistrationIdentity) {
+        const stands = await this.registrationStands(ref.repoRoot, ref.treeRegistration, ref.treeRegistrationIdentity);
+        if (stands === null) return { state: "unreadable", reason: "its repository could not be read" };
+        if (stands) return { state: "held", holder: ref.holderToken };
+      }
+      return { state: "gone" };
+    }
 
     // A pool slot is reused, so its path cannot identify its current holder. A git check
     // tree is different: its path contains an attempt id that is unique forever and never
@@ -514,7 +725,88 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
     return { state: "held", holder: ref.holderToken };
   }
 
-  handBack(ref: CheckTreeRef): Promise<RunResult> {
+  /** Whether `git worktree list` lists this path, or why that could not be read. */
+  private async listsPath(
+    repoRoot: string,
+    path: string,
+  ): Promise<{ ok: true; listed: boolean } | { ok: false; reason: string }> {
+    const listed = await this.execute(
+      "git",
+      ["-C", repoRoot, "worktree", "list", "--porcelain"],
+      { timeoutMs: GIT_WORKTREE_READ_TIMEOUT_MS },
+    );
+    if (listed.code !== 0 || listed.outcomeUnknown) {
+      return {
+        ok: false,
+        reason:
+          `git worktree list ${
+            unansweredOutcome(listed) ?? (listed.outcomeUnknown ? "did not complete" : `exited ${listed.code}`)
+          }` +
+          (listed.stderr.trim() ? `: ${listed.stderr.trim()}` : ""),
+      };
+    }
+    const wanted = canonicalWorktreePath(path);
+    return {
+      ok: true,
+      listed: listed.stdout
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith("worktree "))
+        .some((line) => canonicalWorktreePath(line.slice("worktree ".length)) === wanted),
+    };
+  }
+
+  /** Whether the registration directory recorded for a tree is still there, unchanged; null if unknown. */
+  private async registrationStands(repoRoot: string, name: string, identity: string): Promise<boolean | null> {
+    const common = await readCommonDir(this.execute, repoRoot);
+    if (!common.ok) return null;
+    const worktrees = join(common.dir, "worktrees");
+    // At its recorded name, or - moved within `worktrees/` - wherever its identity is.
+    const stands = (entry: string) => {
+      const standing = lstatSync(join(worktrees, entry), { throwIfNoEntry: false, bigint: true });
+      return !!standing && standing.isDirectory() && directoryIdentity(standing) === identity;
+    };
+    if (stands(name)) return true;
+    try {
+      return readdirSync(worktrees).some(stands);
+    } catch (err) {
+      return errorCode(err) === "ENOENT" ? false : null;
+    }
+  }
+
+  async handBack(ref: CheckTreeRef): Promise<RunResult> {
+    const cleared = await clearInterruptedRemoval(
+      ref.repoRoot,
+      ref.leasePath,
+      ref.treeIdentity ?? null,
+      ref.treeRegistration ?? null,
+      ref.treeRegistrationIdentity ?? null,
+      ref.attention ?? null,
+      this.execute,
+      this.removeEntry,
+      this.beforeRegistrationRemoval,
+      ref.recordRegistration,
+      ref.observedTreeIdentity,
+      ref.guarded ?? false,
+      ref.recordGuard,
+    );
+    if (!cleared.ok) return stubRun({ stdout: "", stderr: cleared.reason, code: 1 });
+    if (cleared.cleared) {
+      // Finished only when git itself no longer lists the path. A registration this check did
+      // not make - under another name, still naming the path - is left intact, and the lease
+      // stays open asking a person, rather than settling while git still lists the path.
+      const listing = await this.listsPath(ref.repoRoot, ref.leasePath);
+      if (!listing.ok) return stubRun({ stdout: "", stderr: `${ref.leasePath}: ${listing.reason}`, code: 1 });
+      if (listing.listed) {
+        return stubRun({
+          stdout: "",
+          stderr: `${CHECK_TREE_NEEDS_OPERATOR}Git still lists ${ref.leasePath} through a worktree registration this`
+            + " check did not make, so that registration was left intact. Move it out of the repository's"
+            + " .git/worktrees directory; the next reclamation pass then settles the lease.",
+          code: 1,
+        });
+      }
+      return stubRun({ stdout: "", stderr: "", code: 0 });
+    }
     return this.remove(ref.repoRoot, ref.leasePath);
   }
 
@@ -528,12 +820,925 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
 
   private remove(repoRoot: string, path: string): Promise<RunResult> {
     // Keep this argv identical to dispatch teardown's git-provider arm.
-    return run(
+    return this.execute(
       "git",
       ["-C", repoRoot, "worktree", "remove", "--force", path],
       { timeoutMs: GIT_WORKTREE_REMOVE_TIMEOUT_MS },
     );
   }
+}
+
+/**
+ * Finish a check tree that an interrupted `git worktree remove` left behind.
+ *
+ * Git removes the working directory first and its administrative directory second. A removal
+ * killed part-way, by the timeout above, can delete the tree's `.git` pointer file and leave
+ * some of the files and the registration behind. From then on every `git worktree remove
+ * --force` exits 128 ("validation failed ... .git does not exist"), the registration stays in
+ * `git worktree list`, so `ownership` keeps answering `held`, and the lease could never settle.
+ *
+ * Such a tree is finished here rather than handed back to git, and so is every other tree whose
+ * identity the lease recorded, intact or not, because git only takes a path and resolves it
+ * again: whatever stood at that path when it ran is what it would remove. Only an intact tree of
+ * a lease recorded before identities, which nothing can bind a removal to, is still handed to
+ * `git worktree remove`. The
+ * work git would have done is done instead through held directory descriptors, with the
+ * anchored native operations managed plans use (`src/server/plans/files.ts`), and it is bound to
+ * the directories that were checked rather than to their names:
+ *
+ *  - The remnant is opened without following a symlink, and its missing `.git` is confirmed
+ *    through that descriptor. Exactly one unlocked registration must name the path, every
+ *    registration read completely and without blocking; anything else refuses and keeps every
+ *    file.
+ *  - What is deleted is the CONTENTS of the held remnant, entry by entry through its descriptor,
+ *    so a directory or symlink put at the path meanwhile can never receive a delete meant for
+ *    it. Only then is the now-empty name removed, with `rmdir`, which removes nothing but an
+ *    empty directory: a replacement with anything in it refuses (`ENOTEMPTY`) and stays whole.
+ *  - The registration is removed the same way: its directory is held while its `gitdir` is read
+ *    and checked, emptied through that descriptor, and its name removed only if empty - the
+ *    way `git worktree prune` drops a stale entry, but only this one.
+ *
+ * The remnant must also be the directory this attempt created: its `<dev>:<ino>` is recorded
+ * on the lease row at acquisition, and anything else at the path is refused on every pass. A
+ * row written before that column existed has no identity to compare and no other record of the
+ * directory, so a non-empty remnant on such a row is never deleted: the refusal says whether it
+ * holds files git checked out and what a person should do, and the lease records that request
+ * for the run to show. Its empty remnant, or a missing one, is still finished here.
+ *
+ * Nothing is ever deleted because of the name it has. A failure at any step leaves the lease
+ * `returning`, and the next pass starts again from what is left. It is safe only because this
+ * path belongs to one attempt forever, which is also why it is refused for any path outside the
+ * check worktree directory. A tree whose `.git` is present is left to git.
+ */
+async function clearInterruptedRemoval(
+  repoRoot: string,
+  path: string,
+  treeIdentity: string | null,
+  treeRegistration: string | null,
+  treeRegistrationIdentity: string | null,
+  attention: string | null,
+  execute: typeof run,
+  removeEntry: EntryRemover,
+  beforeRegistrationRemoval: () => Promise<void> | void = () => {},
+  recordRegistration?: (name: string, identity: string) => void,
+  observedTreeIdentity?: string | null,
+  guarded = false,
+  recordGuard?: () => void,
+): Promise<{ ok: true; cleared: boolean } | { ok: false; reason: string }> {
+  const present = lstatSync(path, { throwIfNoEntry: false, bigint: true });
+  const needsOperator = (sentence: string) => ({ ok: false as const, reason: `${CHECK_TREE_NEEDS_OPERATOR}${sentence}` });
+  // A pre-identity remnant a person has been asked about stays theirs until they act: nothing
+  // that appears in it - a `.git` naming the registration included - proves the directory is
+  // the check's, so it is never handed to git, and every refusal keeps asking. The request
+  // alone decides this, never what the directory looks like at some moment: while the path
+  // exists it is removed only by `rmdir`, and only once it is gone does the registration go.
+  // What it is said to hold is still worked out afresh below.
+  const askedBefore = treeIdentity === null && attention !== null;
+  // Barred from git's removal once any look - this pass's included - saw the path without its
+  // `.git`, with nothing there, or with a directory it could not prove. The guard alone bars
+  // it: a request for something else, such as unlocking, does not.
+  const barredFromGit = treeIdentity === null && guarded;
+  // Before EITHER way of removing it - git's, for a tree with its `.git`, or this repair's -
+  // whatever stands at the path must be the directory this attempt created. A replacement is
+  // never handed to `git worktree remove`, even one whose `.git` names this very registration.
+  if (present && treeIdentity !== null && directoryIdentity(present) !== treeIdentity) {
+    return needsOperator(occupiedRequest(path));
+  }
+  const hasGitFile = !!present && !!lstatSync(join(path, ".git"), { throwIfNoEntry: false });
+  // Git removes by path, so it is used only where no identity was recorded to bind a removal
+  // to: an intact tree of a lease from before identities. Every other tree is removed here,
+  // through descriptors of the directory that passed the identity check.
+  if (hasGitFile && !barredFromGit && treeIdentity === null) {
+    // Git removes by path: only the directory ownership saw before it consulted git may go that
+    // way. One that has taken its place since is kept, and a person is asked.
+    if (observedTreeIdentity !== undefined && directoryIdentity(present!) !== observedTreeIdentity) {
+      recordGuard?.();
+      return needsOperator(legacyRequest(path, "it was replaced while this pass checked it, so it"));
+    }
+    // Git refuses a locked worktree, and no later pass would change that: say how to unlock it.
+    const locked = lockedRegistrationOf(path);
+    if (locked !== null) return needsOperator(lockRequest(repoRoot, path, locked, ""));
+    return { ok: true, cleared: false };
+  }
+  // Set once this pass has seen a non-empty pre-identity remnant: from then on any refusal -
+  // a repository that cannot be read, registrations that cannot be scanned - asks a person,
+  // because that request is what keeps the remnant away from git on every later pass.
+  let unverifiedRemnant = false;
+  // A request is always kept; once this pass holds the remnant, it says what this pass found.
+  const refuse = (why: string) => unverifiedRemnant
+    ? needsOperator(legacyRequest(path, `this pass could not finish checking it (${why}), so it`))
+    : askedBefore
+      ? needsOperator(attention!)
+      : {
+        ok: false as const,
+        reason: `${path} ${!present ? "is gone but still registered" : hasGitFile ? "could not be handed back" : "has no .git file"}, and ${why}`,
+      };
+  // Early refusals too: for an asked-about pre-identity lease, every unresolved outcome keeps
+  // asking, so its protection lasts until the lease settles.
+  if (present && !present.isDirectory()) {
+    return askedBefore ? needsOperator(attention!) : { ok: false, reason: `${path} is not a directory - refusing to repair it` };
+  }
+
+  const target = canonicalWorktreePath(path);
+  const checkRoot = canonicalWorktreePath(CHECK_WORKTREES_DIR);
+  if (!target.startsWith(checkRoot + sep)) {
+    return askedBefore
+      ? needsOperator(attention!)
+      : { ok: false, reason: `${path} is outside ${CHECK_WORKTREES_DIR} - refusing to repair it` };
+  }
+  const name = basename(target);
+  const native = nativePlanFiles();
+
+  const opened: number[] = [];
+  const hold = (fd: number) => { opened.push(fd); return fd; };
+  try {
+    let parent: number | null = null;
+    let tree: number | null = null;
+    try {
+      parent = hold(openDirectoryAnchored(dirname(target)));
+    } catch (err) {
+      // The check worktree directory itself is gone, and the tree with it: only the
+      // registration is left to finish. Anything else - a symlink on the way, a non-directory -
+      // is refused.
+      if (errorCode(err) !== "ENOENT") {
+        return refuse(`it could not be opened without following a symlink: ${errorText(err)}`);
+      }
+    }
+    try {
+      if (parent !== null) tree = openEntry(parent, name, constants.O_RDONLY | constants.O_DIRECTORY);
+      if (tree !== null) hold(tree);
+    } catch (err) {
+      return refuse(`it could not be opened without following a symlink: ${errorText(err)}`);
+    }
+    // The tree we will empty is the one this attempt created, wherever a pass finds it. A
+    // directory that has come to occupy the path - on this pass or any earlier one, before or
+    // after a restart - is not ours, and stays whole on every pass.
+    if (tree !== null && treeIdentity !== null && directoryIdentity(fstatSync(tree, { bigint: true })) !== treeIdentity) {
+      return needsOperator(occupiedRequest(path));
+    }
+    // A pre-identity tree that had no `.git` when this pass began, and has one now: whatever put
+    // it there proved nothing about the directory, so the remnant is kept and a person is asked
+    // - which also keeps every later pass, and git, away from it until the lease settles.
+    if (tree !== null && treeIdentity === null && !barredFromGit && !hasGitFile && entryPresent(tree, ".git")) {
+      return needsOperator(legacyRequest(path, "a .git file appeared in it while it was being checked, so it"));
+    }
+    // Observed here, before anything else is awaited: a pre-identity remnant is removed only if
+    // it is empty now, and then only by `rmdir`, which fails rather than delete anything added
+    // to it since.
+    const unprovenEmpty = tree !== null && treeIdentity === null && native.readPlanDirectory(tree).length === 0;
+    // Any pre-identity remnant seen without its `.git` - empty or not - is protected from here
+    // on. An empty one is still removed by `rmdir` later in this pass and settles; but if it
+    // fills, or the pass fails, the request is already on the lease.
+    unverifiedRemnant = tree !== null && treeIdentity === null;
+    // Persisted now, before this pass waits on git: if the daemon stops before the pass ends,
+    // the next one still finds the request and keeps git away from this remnant. The pass's own
+    // outcome replaces the wording once it has one.
+    if (unverifiedRemnant && !barredFromGit) recordGuard?.();
+
+    const common = await readCommonDir(execute, repoRoot);
+    if (!common.ok) return refuse(`its repository could not be read: ${common.reason}`);
+    const commonDir = common.dir;
+    const adminRoot = join(commonDir, "worktrees");
+
+    let gitDirectory: number;
+    try {
+      gitDirectory = hold(openDirectoryAnchored(realpathSync(commonDir)));
+    } catch (err) {
+      return refuse(`its repository could not be opened without following a symlink: ${errorText(err)}`);
+    }
+    // A tree created with its registration recorded goes straight to that registration, which
+    // must still name it back: an unrelated, malformed entry elsewhere in the repository cannot
+    // hold up its hand-back on any pass, however far an earlier one got. Without that record
+    // only a complete scan can establish that exactly one registration names the path.
+    let admin: { name: string; locked: boolean; identity: string | null } | undefined;
+    const replacedRegistration = (name: string) => needsOperator(
+      `The Git worktree registration at ${join(adminRoot, name)} is not the one Git made for this check,`
+        + ` so it was left intact${tree !== null ? `, and so was ${path}` : ""}. Move it out of ${adminRoot}`
+        + (tree === null
+          ? "; the next reclamation pass then settles the lease."
+          : treeIdentity !== null
+            ? `; the next reclamation pass then deletes ${path}, which is still this check's tree, and settles the lease.`
+            // An unverified remnant still stands too, and needs its own step.
+            : `. ${path} was leased before Mission Control recorded check tree identities and cannot be`
+              + ` proven to be this check's tree: if it is the check's leftover, delete ${path}; otherwise`
+              + ` move it out of ${path}. The next reclamation pass then settles the lease.`),
+    );
+    if (treeRegistration !== null && (treeIdentity !== null || treeRegistrationIdentity !== null)) {
+      const recorded = await recordedRegistration(
+        gitDirectory, adminRoot, treeRegistration, treeRegistrationIdentity, target, beforeRegistrationRemoval,
+      );
+      if (!recorded.ok) return recorded.replaced ? replacedRegistration(treeRegistration) : refuse(recorded.reason);
+      admin = recorded.admin;
+    } else {
+      const scanned = registrationsNaming(gitDirectory, adminRoot, target);
+      if (!scanned.ok) return refuse(`its Git worktree registrations could not be read: ${scanned.reason}`);
+      if (scanned.admins.length > 1) {
+        // Named, so a person can tell which ones this check did not make - and asked about now,
+        // in place of whatever an earlier pass asked, since that step may already be done.
+        const names = scanned.admins.map((found) => join(adminRoot, found.name)).sort().join(", ");
+        const remnantStep = tree !== null && treeIdentity === null && !unprovenEmpty
+          ? ` ${path} was leased before Mission Control recorded check tree identities and cannot be proven to be`
+            + ` this check's tree, so it was left intact too: if it is the check's leftover, delete ${path};`
+            + ` otherwise move it out of ${path}.`
+          : "";
+        return needsOperator(
+          `${scanned.admins.length} Git worktree registrations name ${path}: ${names}. None was removed. Move`
+            + ` the ones this check did not make out of ${adminRoot}.${remnantStep}`
+            + " The next reclamation pass then settles the lease.",
+        );
+      }
+      admin = scanned.admins[0];
+      // The registration a lease without a record was found to have is recorded before anything
+      // is removed, so a later pass checks that very directory - and a copy put at its name is
+      // refused on every pass after this one, not taken for the only match.
+      if (admin?.identity && treeRegistration === null) recordRegistration?.(admin.name, admin.identity);
+    }
+    // Confirmed absent - not unreadable, not mismatched, which refuse above. A tree whose
+    // identity was verified is still this attempt's to delete without one; a pre-identity
+    // remnant has nothing else to go on, and is refused.
+    if (tree !== null && !admin && treeIdentity === null && !unprovenEmpty) {
+      // What is left for a person to do now, not what an earlier pass asked: a request about a
+      // registration that has since gone would only repeat a step already taken.
+      return needsOperator(legacyRequest(path, "no Git worktree registration names it any more, so it"));
+    }
+    if (admin?.locked) {
+      // Kept locked - the lock is someone's decision - and the request says how to lift it,
+      // with the remnant's own step while an unverified one still stands, worked out afresh on
+      // every pass so it never repeats a step already taken.
+      const remnantStep = tree !== null && treeIdentity === null && !unprovenEmpty
+        ? `${path} was leased before Mission Control recorded check tree identities and cannot be proven to be`
+          + ` this check's tree, so it was left intact: if it is the check's leftover, delete ${path}; otherwise`
+          + ` move it out of ${path}. `
+        : "";
+      return needsOperator(lockRequest(repoRoot, path, join(adminRoot, admin.name), remnantStep));
+    }
+
+    // A lease recorded before tree identities has no identity to compare, and git keeps no
+    // record of the directory itself - only of the files it wrote into it. A file whose inode
+    // is the one git recorded identifies that FILE, not the directory around it, so it informs
+    // what the operator is told and never authorises a delete. An empty remnant has nothing to
+    // lose, and its name is removed only while it is empty; anything else is kept.
+    const unproven = async (state: string | null): Promise<{ ok: false; reason: string }> => {
+      let evidence = state;
+      if (evidence === null) {
+        let compared: CheckoutComparison;
+        try {
+          compared = await compareWithCheckout(repoRoot, tree!, gitDirectory, admin!.name, execute);
+        } catch (err) {
+          compared = { outcome: "skipped", why: errorText(err) };
+        }
+        evidence = compared.outcome === "holds"
+          ? "it holds files Git checked out for this attempt, but the directory itself"
+          : compared.outcome === "none"
+            ? "none of its files is one Git checked out for this attempt, so it"
+            : `its files were not compared with Git's checkout (${compared.why}), so it`;
+      }
+      return needsOperator(legacyRequest(path, evidence));
+    };
+    if (tree !== null && treeIdentity === null) {
+      if (!unprovenEmpty) return await unproven(null);
+      if (removeEmptyName(parent!, name) !== null) {
+        return await unproven("it was empty when this pass looked but not when it was removed, so it");
+      }
+    } else if (tree !== null) {
+      try {
+        await emptyHeld(tree, removeEntry);
+      } catch (err) {
+        return refuse(`its files could not be deleted: ${errorText(err)}`);
+      }
+      const removed = removeEmptyName(parent!, name);
+      if (removed !== null) return refuse(removed);
+    }
+    if (!admin) return { ok: true, cleared: true };
+
+    await beforeRegistrationRemoval();
+    try {
+      const worktrees = hold(native.openPlanEntry(gitDirectory, "worktrees", constants.O_RDONLY | constants.O_DIRECTORY));
+      // The directory verified earlier - recorded at creation, or for a pre-identity lease the
+      // one the scan matched - and not one put at its name since.
+      const verified = treeRegistrationIdentity ?? admin.identity;
+      let registration = openEntry(worktrees, admin.name, constants.O_RDONLY | constants.O_DIRECTORY);
+      if (registration === null) {
+        // Gone from its name since it was checked. Gone altogether is done; moved within
+        // `worktrees/` is found by its identity and goes through every check below.
+        const moved = verified !== null ? openByIdentity(worktrees, adminRoot, verified) : null;
+        if (moved === null) return { ok: true, cleared: true };
+        registration = moved.fd;
+        admin = { ...admin, name: moved.name };
+      }
+      hold(registration);
+      // Read again through the descriptor that will be emptied, so what was checked is what goes.
+      if (verified !== null
+          && directoryIdentity(fstatSync(registration, { bigint: true })) !== verified) {
+        return replacedRegistration(admin.name);
+      }
+      const still = readRegistrationAt(registration);
+      if (still.state !== "names" || still.locked || namedTree(adminRoot, admin.name, still.target) !== target) {
+        return refuse(`its Git worktree registration ${admin.name} changed before it was removed - refusing to remove it`);
+      }
+      // `gitdir` last: until it goes, an interrupted pass leaves a registration the next can find.
+      try {
+        await emptyHeld(registration, removeEntry, "gitdir");
+      } catch (err) {
+        // Locked while it was being removed: the lock is someone's decision, so say how to lift it.
+        if (err instanceof EntriesArrivedError && err.names.includes("locked")) {
+          return needsOperator(lockRequest(repoRoot, path, join(adminRoot, admin.name), ""));
+        }
+        throw err;
+      }
+      const removed = removeEmptyName(worktrees, admin.name);
+      if (removed !== null) return refuse(`its Git worktree registration ${removed}`);
+      // The name is gone - but was it this directory that went? One moved away while it was
+      // being emptied leaves the verified directory under another name; the next pass finds it.
+      if (verified !== null) {
+        const survivor = openByIdentity(worktrees, adminRoot, verified);
+        if (survivor !== null) {
+          closeSync(survivor.fd);
+          return refuse(`its Git worktree registration moved to ${survivor.name} while it was being removed - the next pass finishes it`);
+        }
+      }
+    } catch (err) {
+      return refuse(`its Git worktree registration ${admin.name} could not be removed: ${errorText(err)}`);
+    }
+    // As `git worktree prune` does: an emptied `worktrees/` goes too. Not empty is fine.
+    try { native.unlinkPlanEntry(gitDirectory, "worktrees", true); } catch { /* Other worktrees remain. */ }
+    return { ok: true, cleared: true };
+  } finally {
+    for (const fd of opened.reverse()) closeSync(fd);
+  }
+}
+
+/**
+ * Marks a hand-back refusal that no later pass can resolve on its own: the text after it says
+ * what a person has to do. The lease manager records it on the row, where the run reads it.
+ */
+export const CHECK_TREE_NEEDS_OPERATOR = "operator action needed: ";
+
+/**
+ * The budget for the pre-identity diagnostic. It only chooses the wording of an instruction
+ * that is already known, so it is kept small: past any of these the comparison is skipped and
+ * the instruction is given without it, rather than stalling the daemon on a large checkout.
+ */
+const CHECKOUT_INDEX_LIMIT = 8 * 1024 * 1024;
+/** `ls-files --debug` output budget for that index: six lines per tracked file. */
+const CHECKOUT_LISTING_LIMIT = 16 * 1024 * 1024;
+/** How many tracked paths one comparison may look up in the remnant. */
+const CHECKOUT_ENTRY_LIMIT = 5_000;
+/** The index keeps the low 32 bits of a file's device and inode. */
+const INDEX_STAT_MASK = 0xffffffffn;
+
+type CheckoutComparison =
+  | { outcome: "holds"; why?: never }
+  | { outcome: "none"; why?: never }
+  | { outcome: "skipped"; why: string };
+
+type IndexEntry = { path: string; dev: bigint; ino: bigint };
+/** What an index lists, within the budget: its first entries, or why it could not be listed. */
+type IndexListing = { entries: IndexEntry[]; truncated: boolean } | { skipped: string };
+
+/**
+ * Index listings already parsed, by registration and index. Listing an index is the expensive
+ * step, and a remnant waiting on a person is retried on every pass, so it is done once per
+ * index rather than once per pass. The remnant is NOT part of this: its files are looked up
+ * again on every pass, so what the operator is told describes the remnant as it is now.
+ */
+const indexListings = new Map<string, IndexListing>();
+const INDEX_LISTINGS_KEPT = 16;
+
+/**
+ * Whether a held remnant holds, right now, at least one file its registration's checkout
+ * wrote: a tracked path whose device and inode are the ones git recorded when it wrote that
+ * file. Evidence about files only, for the operator's diagnostic; git records nothing about the
+ * directory.
+ *
+ * The registration's `index` is read through the held registration directory and handed to
+ * git as a private copy, so git parses it (every index version and object format) without
+ * being given a path anyone else controls. Tracked paths are then looked up inside the held
+ * remnant one at a time, one component at a time without following a symlink, stopping at the
+ * first match. Every step is inside the budget above.
+ */
+async function compareWithCheckout(
+  repoRoot: string,
+  tree: number,
+  gitDirectory: number,
+  adminName: string,
+  execute: typeof run,
+): Promise<CheckoutComparison> {
+  const listing = await listCheckout(repoRoot, gitDirectory, adminName, execute);
+  if ("skipped" in listing) return { outcome: "skipped", why: listing.skipped };
+  for (const entry of listing.entries) {
+    const stat = trackedFileStat(tree, entry.path);
+    if (stat && (stat.dev & INDEX_STAT_MASK) === entry.dev && (stat.ino & INDEX_STAT_MASK) === entry.ino) {
+      return { outcome: "holds" };
+    }
+  }
+  return listing.truncated
+    ? { outcome: "skipped", why: `more than ${CHECKOUT_ENTRY_LIMIT} tracked files to compare` }
+    : { outcome: "none" };
+}
+
+async function listCheckout(
+  repoRoot: string,
+  gitDirectory: number,
+  adminName: string,
+  execute: typeof run,
+): Promise<IndexListing> {
+  const native = nativePlanFiles();
+  const worktrees = native.openPlanEntry(gitDirectory, "worktrees", constants.O_RDONLY | constants.O_DIRECTORY);
+  let index: Buffer;
+  let key: string;
+  try {
+    const registration = native.openPlanEntry(worktrees, adminName, constants.O_RDONLY | constants.O_DIRECTORY);
+    try {
+      const fd = openEntry(registration, "index", constants.O_RDONLY);
+      if (fd === null) return { skipped: "its Git index is missing" };
+      try {
+        const stat = fstatSync(fd, { bigint: true });
+        if (!stat.isFile()) return { skipped: "its Git index is not a regular file" };
+        if (stat.size > BigInt(CHECKOUT_INDEX_LIMIT)) {
+          return { skipped: `its Git index is larger than ${CHECKOUT_INDEX_LIMIT / 1024 / 1024} MiB` };
+        }
+        key = [adminName, directoryIdentity(stat), stat.size, stat.mtimeNs, stat.ctimeNs].join("|");
+        const known = indexListings.get(key);
+        if (known) return known;
+        index = readFileSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    } finally {
+      closeSync(registration);
+    }
+  } finally {
+    closeSync(worktrees);
+  }
+
+  const listing = await parseIndex(repoRoot, index, execute);
+  indexListings.set(key, listing);
+  if (indexListings.size > INDEX_LISTINGS_KEPT) indexListings.delete(indexListings.keys().next().value!);
+  return listing;
+}
+
+async function parseIndex(repoRoot: string, index: Buffer, execute: typeof run): Promise<IndexListing> {
+  const scratch = mkdtempSync(join(tmpdir(), "mission-control-check-index-"));
+  try {
+    const copy = join(scratch, "index");
+    writeFileSync(copy, index, { flag: "wx" });
+    const listed = await execute("git", ["-C", repoRoot, "ls-files", "-z", "--debug"], {
+      timeoutMs: GIT_WORKTREE_READ_TIMEOUT_MS,
+      env: { ...process.env, GIT_INDEX_FILE: copy },
+      maxBuffer: CHECKOUT_LISTING_LIMIT,
+    });
+    if (listed.overflowed) {
+      return { skipped: `its Git index lists more than ${CHECKOUT_LISTING_LIMIT / 1024 / 1024} MiB of files` };
+    }
+    if (listed.code !== 0) return { skipped: `git ls-files: ${commandFailureText(listed)}` };
+    const entries: IndexEntry[] = [];
+    for (const entry of indexEntries(listed.stdout)) {
+      if (entries.length === CHECKOUT_ENTRY_LIMIT) return { entries, truncated: true };
+      entries.push(entry);
+    }
+    return { entries, truncated: false };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The entries of `git ls-files -z --debug`, parsed lazily so only the budgeted number is
+ * kept: each path ends in NUL, and is followed by exactly five newline-ended stat lines -
+ * ctime, mtime, dev and ino, uid and gid, size and flags.
+ */
+function* indexEntries(listing: string): Generator<{ path: string; dev: bigint; ino: bigint }> {
+  let cursor = 0;
+  while (cursor < listing.length) {
+    const end = listing.indexOf("\0", cursor);
+    if (end < 0) return;
+    const path = listing.slice(cursor, end);
+    let next = end + 1;
+    let statLine = "";
+    for (let line = 0; line < 5; line++) {
+      const newline = listing.indexOf("\n", next);
+      if (newline < 0) return;
+      if (line === 2) statLine = listing.slice(next, newline);
+      next = newline + 1;
+    }
+    cursor = next;
+    const ids = /dev: (\d+)\s+ino: (\d+)/.exec(statLine);
+    if (ids) yield { path, dev: BigInt(ids[1]!), ino: BigInt(ids[2]!) };
+  }
+}
+
+/** A tracked path's stat inside a held tree, reached without following a symlink, or null. */
+function trackedFileStat(tree: number, path: string): BigIntStats | null {
+  const parts = path.split("/");
+  const opened: number[] = [];
+  try {
+    let directory = tree;
+    for (const part of parts.slice(0, -1)) {
+      const child = openEntry(directory, part, constants.O_RDONLY | constants.O_DIRECTORY, true);
+      if (child === null) return null;
+      opened.push(child);
+      directory = child;
+    }
+    const file = openEntry(directory, parts.at(-1)!, constants.O_RDONLY, true);
+    if (file === null) return null;
+    try {
+      const stat = fstatSync(file, { bigint: true });
+      return stat.isFile() ? stat : null;
+    } finally {
+      closeSync(file);
+    }
+  } catch {
+    return null;
+  } finally {
+    for (const fd of opened.reverse()) closeSync(fd);
+  }
+}
+
+/**
+ * What a person is asked to do about a locked registration. The unlock command comes last,
+ * with nothing after it, so the text from it to the end is exactly what to paste.
+ */
+/**
+ * The command goes last, on a line of its own, so the line a person copies is the command and
+ * nothing else: no sentence punctuation can end up glued to the quoted path.
+ */
+function lockRequest(repoRoot: string, path: string, registration: string, before: string): string {
+  return `${before}Its Git worktree registration ${registration} is locked, so it was left in place. The next`
+    + " reclamation pass settles the lease once it is unlocked with this command:\n"
+    + `git -C ${shellQuote(repoRoot)} worktree unlock ${shellQuote(path)}`;
+}
+
+/** The registration an intact tree's `.git` names, if that registration is locked; else null. */
+function lockedRegistrationOf(path: string): string | null {
+  try {
+    const named = /^gitdir: (.+?)\r?\n?$/.exec(readFileSync(join(path, ".git"), "utf8"));
+    if (!named) return null;
+    const registration = resolve(path, named[1]!);
+    return lstatSync(join(registration, "locked"), { throwIfNoEntry: false }) ? registration : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One POSIX shell word, so a command shown to a person can be pasted as it reads. */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/** `<dev>:<ino>:<birthtime ns>`, read as bigints so a large inode number keeps every digit. */
+export function directoryIdentity(stat: Pick<BigIntStats, "dev" | "ino" | "birthtimeNs">): string {
+  // The birth time too: a directory deleted and recreated can be given the same inode number,
+  // but never the same moment of creation, so a recreated directory never passes for the one
+  // that was recorded. Where a filesystem keeps no birth time this reads 0 on both sides.
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+/** The repository's common git directory, absolute - or why it could not be read. */
+async function readCommonDir(
+  execute: typeof run,
+  repoRoot: string,
+): Promise<{ ok: true; dir: string } | { ok: false; reason: string }> {
+  const common = await execute(
+    "git",
+    ["-C", repoRoot, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    { timeoutMs: GIT_WORKTREE_READ_TIMEOUT_MS },
+  );
+  if (common.code !== 0) return { ok: false, reason: commandFailureText(common) };
+  // Only git's line terminator: a git directory's own name may end in whitespace.
+  return { ok: true, dir: common.stdout.replace(/\r?\n$/, "") };
+}
+
+/** What a person is asked to do about a directory at a tree's path that is not that tree. */
+function occupiedRequest(path: string): string {
+  return `${path} is occupied by a directory this check did not create, so it was left intact.`
+    + ` Move it out of ${path}; the next reclamation pass then settles the lease.`;
+}
+
+/** What a person is asked to do about a pre-identity remnant that cannot be proven the check's. */
+function legacyRequest(path: string, evidence: string): string {
+  return `${path} was leased before Mission Control recorded check tree identities, and ${evidence}`
+    + " cannot be proven to be this check's tree. It was left intact."
+    + ` If it is the check's leftover, delete ${path}; otherwise move it out of ${path}.`
+    + " The next reclamation pass then settles the lease.";
+}
+
+/** Removes one entry of a held directory, recursively and without following a symlink. */
+export type EntryRemover = (directory: number, name: string) => Promise<void>;
+
+/** A directory entry is removed recursively from its held parent; anything else is unlinked. */
+export async function removeEntryAnchored(directory: number, name: string): Promise<void> {
+  const native = nativePlanFiles();
+  const child = openEntry(directory, name, constants.O_RDONLY | constants.O_DIRECTORY, true);
+  if (child === null) {
+    native.unlinkPlanEntry(directory, name, false);
+    return;
+  }
+  closeSync(child);
+  await native.removePlanDirectory(directory, name);
+}
+
+/**
+ * Delete every entry of a held directory through its descriptor, leaving it empty. `last` goes
+ * after everything else, so a pass interrupted part-way still leaves it to be recognised by.
+ */
+async function emptyHeld(directory: number, removeEntry: EntryRemover, last?: string): Promise<void> {
+  const names = nativePlanFiles().readPlanDirectory(directory);
+  for (const name of names) if (name !== last) await removeEntry(directory, name);
+  if (last === undefined) return;
+  // Listed again before `last` goes: anything that arrived meanwhile - a lock, say - stops the
+  // removal while `last` still identifies the directory, rather than being stranded beside it.
+  const arrived = nativePlanFiles().readPlanDirectory(directory).filter((name) => name !== last);
+  if (arrived.length > 0) throw new EntriesArrivedError(arrived);
+  if (names.includes(last)) await removeEntry(directory, last);
+}
+
+/** Entries that appeared in a directory while it was being emptied. */
+class EntriesArrivedError extends Error {
+  constructor(readonly names: string[]) {
+    super(`${names.join(", ")} appeared while it was being removed`);
+  }
+}
+
+/**
+ * `rmdir` the name a held directory was opened by. It removes only an empty directory, so if
+ * the name now holds something else with anything in it, that is left whole and refused.
+ */
+function removeEmptyName(parent: number, name: string): string | null {
+  try {
+    nativePlanFiles().unlinkPlanEntry(parent, name, true);
+    return null;
+  } catch (err) {
+    return `was replaced after it was validated, and the replacement was left whole - refusing to remove it (${errorText(err)})`;
+  }
+}
+
+/**
+ * The registration a just-created tree's `.git` pointer names - its name and its directory's
+ * identity - or nulls if it cannot be read. Read once, at creation, when the tree is this
+ * attempt's by construction.
+ */
+function createdRegistration(tree: string): { treeRegistration: string | null; treeRegistrationIdentity: string | null } {
+  try {
+    const named = /^gitdir: (.+?)\r?\n?$/.exec(readFileSync(join(tree, ".git"), "utf8"));
+    if (!named) return { treeRegistration: null, treeRegistrationIdentity: null };
+    const registration = resolve(tree, named[1]!);
+    return {
+      treeRegistration: basename(registration) || null,
+      treeRegistrationIdentity: directoryIdentity(lstatSync(registration, { bigint: true })),
+    };
+  } catch {
+    return { treeRegistration: null, treeRegistrationIdentity: null };
+  }
+}
+
+/**
+ * The registration recorded for a tree, re-read through the held `worktrees/` directory. It
+ * must be the directory recorded at creation, still name this tree, and be unlocked. Already gone - or emptied down to its name by an
+ * interrupted pass, whose `gitdir` goes last - it is finished here and reads as no registration.
+ */
+async function recordedRegistration(
+  gitDirectory: number,
+  adminRoot: string,
+  name: string,
+  identity: string | null,
+  target: string,
+  beforeRemoval: () => Promise<void> | void = () => {},
+): Promise<{ ok: true; admin: { name: string; locked: boolean; identity: string | null } | undefined } | { ok: false; reason: string; replaced?: true }> {
+  const native = nativePlanFiles();
+  let worktrees: number | null = null;
+  let registration: number | null = null;
+  try {
+    worktrees = openEntry(gitDirectory, "worktrees", constants.O_RDONLY | constants.O_DIRECTORY);
+    if (worktrees === null) return { ok: true, admin: undefined };
+    registration = openEntry(worktrees, name, constants.O_RDONLY | constants.O_DIRECTORY);
+    let found = name;
+    if (registration === null) {
+      // Nothing at the recorded name. The directory git made may still be in `worktrees/` under
+      // another name - moved there by someone - and still name this tree; it is found by its
+      // identity, never by its name, and checked like any other before it is removed.
+      if (identity === null) return { ok: true, admin: undefined };
+      const moved = openByIdentity(worktrees, adminRoot, identity);
+      if (moved === null) return { ok: true, admin: undefined };
+      registration = moved.fd;
+      found = moved.name;
+    } else if (identity !== null && directoryIdentity(fstatSync(registration, { bigint: true })) !== identity) {
+      // The very directory git made, on every pass: one put at its name since - even a copy
+      // that still names this tree - is someone else's, and is left alone however often this asks.
+      return { ok: false, reason: `its Git worktree registration ${name} was replaced`, replaced: true };
+    }
+    const back = readRegistrationAt(registration);
+    if (back.state !== "names") {
+      if (native.readPlanDirectory(registration).length === 0) {
+        await beforeRemoval();
+        // `rmdir` by name removes only an empty directory - possibly one put there since. It is
+        // done only once no directory with the verified identity remains; otherwise the
+        // verified one moved, and the next pass finds it.
+        try { native.unlinkPlanEntry(worktrees, found, true); } catch { /* Not empty now: left for the next pass. */ }
+        if (identity !== null) {
+          const survivor = openByIdentity(worktrees, adminRoot, identity);
+          if (survivor !== null) {
+            closeSync(survivor.fd);
+            return { ok: false, reason: `its Git worktree registration moved to ${survivor.name} while it was being removed - the next pass finishes it` };
+          }
+        }
+        return { ok: true, admin: undefined };
+      }
+      return { ok: false, reason: `its Git worktree registration ${found} has no gitdir - refusing to remove it` };
+    }
+    if (namedTree(adminRoot, found, back.target) !== target) {
+      return { ok: false, reason: `its Git worktree registration ${found} does not name it back - refusing to remove it` };
+    }
+    return { ok: true, admin: { name: found, locked: back.locked, identity } };
+  } catch (err) {
+    return { ok: false, reason: `its Git worktree registration ${name} could not be read: ${errorText(err)}` };
+  } finally {
+    if (registration !== null) closeSync(registration);
+    if (worktrees !== null) closeSync(worktrees);
+  }
+}
+
+/**
+ * The entry of a held directory that is the directory with this identity, held, or null.
+ *
+ * Identities are compared with `lstat` on each name, so unrelated entries are never opened: one
+ * that cannot be opened - unreadable to this user, say - cannot fail a search that is not about
+ * it. Only a match is opened, and its descriptor must show the same identity.
+ */
+function openByIdentity(directory: number, directoryPath: string, identity: string): { fd: number; name: string } | null {
+  for (const entry of nativePlanFiles().readPlanDirectory(directory)) {
+    let seen: BigIntStats | undefined;
+    try {
+      seen = lstatSync(join(directoryPath, entry), { throwIfNoEntry: false, bigint: true });
+    } catch {
+      continue;
+    }
+    if (!seen?.isDirectory() || directoryIdentity(seen) !== identity) continue;
+    const candidate = openEntry(directory, entry, constants.O_RDONLY | constants.O_DIRECTORY, true);
+    if (candidate === null) continue;
+    if (directoryIdentity(fstatSync(candidate, { bigint: true })) === identity) return { fd: candidate, name: entry };
+    closeSync(candidate);
+  }
+  return null;
+}
+
+/** Whether a held directory has an entry by this name, of any kind. Only ENOENT is absence. */
+function entryPresent(directory: number, name: string): boolean {
+  try {
+    closeSync(nativePlanFiles().openPlanEntry(directory, name, constants.O_RDONLY));
+    return true;
+  } catch (err) {
+    return errorCode(err) !== "ENOENT";
+  }
+}
+
+/**
+ * Open an entry of a held directory without following a symlink, or null if it is absent.
+ * With `nonDirectoryAbsent`, an entry that is not a directory, or is a symlink, also reads as
+ * absent; otherwise that is thrown.
+ */
+function openEntry(directory: number, name: string, flags: number, nonDirectoryAbsent = false): number | null {
+  try {
+    return nativePlanFiles().openPlanEntry(directory, name, flags);
+  } catch (err) {
+    const code = errorCode(err) ?? "";
+    if (code === "ENOENT" || (nonDirectoryAbsent && (code === "ENOTDIR" || code === "ELOOP"))) return null;
+    throw err;
+  }
+}
+
+/** Open an absolute directory one component at a time, refusing a symlink anywhere on the way. */
+function openDirectoryAnchored(absolute: string): number {
+  const native = nativePlanFiles();
+  let parent = openSync("/", constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    for (const name of absolute.split("/").filter(Boolean)) {
+      const child = native.openPlanEntry(parent, name, constants.O_RDONLY | constants.O_DIRECTORY);
+      closeSync(parent);
+      parent = child;
+    }
+    return parent;
+  } catch (err) {
+    closeSync(parent);
+    throw err;
+  }
+}
+
+/** The most a `gitdir` file may hold: one path and its terminator. */
+const REGISTRATION_GITDIR_LIMIT = 64 * 1024;
+
+type Registration =
+  | { state: "absent" }
+  | { state: "names"; target: string; locked: boolean; identity?: string };
+
+/**
+ * One registration, read through its held directory without blocking.
+ *
+ * Git skips an entry with no `gitdir`, and so does this. Any other failure - including a
+ * `gitdir` that is not a regular file, such as a FIFO, which is opened non-blocking and refused
+ * rather than read - is thrown, because it leaves the scan unable to establish a unique match.
+ */
+function readRegistrationAt(admin: number): Registration {
+  const native = nativePlanFiles();
+  const file = openEntry(admin, "gitdir", constants.O_RDONLY);
+  if (file === null) return { state: "absent" };
+  let recorded: string;
+  try {
+    const stat = fstatSync(file);
+    if (!stat.isFile()) throw new Error("not a regular file");
+    if (stat.size > REGISTRATION_GITDIR_LIMIT) throw new Error(`larger than ${REGISTRATION_GITDIR_LIMIT} bytes`);
+    recorded = readFileSync(file, "utf8").replace(/\r?\n$/, "");
+  } finally {
+    closeSync(file);
+  }
+  if (!recorded) return { state: "absent" };
+  let locked = true;
+  try {
+    closeSync(native.openPlanEntry(admin, "locked", constants.O_RDONLY));
+  } catch (err) {
+    if (errorCode(err) !== "ENOENT") throw err;
+    locked = false;
+  }
+  return { state: "names", target: recorded, locked };
+}
+
+/** As `readRegistrationAt`, opening the entry of `worktrees/`; a non-directory is no registration. */
+function readRegistration(worktrees: number, name: string): Registration {
+  let admin: number | null;
+  try {
+    admin = openEntry(worktrees, name, constants.O_RDONLY | constants.O_DIRECTORY);
+  } catch (err) {
+    if (errorCode(err) === "ENOTDIR") return { state: "absent" };
+    throw err;
+  }
+  if (admin === null) return { state: "absent" };
+  try {
+    const read = readRegistrationAt(admin);
+    return read.state === "names"
+      ? { ...read, identity: directoryIdentity(fstatSync(admin, { bigint: true })) }
+      : read;
+  } finally {
+    closeSync(admin);
+  }
+}
+
+/**
+ * The tree a registration's `gitdir` names. It names the tree's `.git` file, relative to
+ * `worktrees/<id>` when the repository uses relative worktree paths.
+ */
+function namedTree(adminRoot: string, name: string, recorded: string): string {
+  return canonicalWorktreePath(dirname(resolve(adminRoot, name, recorded)));
+}
+
+/**
+ * The registrations whose `gitdir` names `target`, or why they could not all be read.
+ *
+ * Only absence is absence: a repository with no linked worktrees has no `worktrees/`, and an
+ * entry can vanish or hold no `gitdir` while git works on it. Any other failure means the scan
+ * cannot establish a unique match, so it is returned rather than read as "no registration".
+ */
+function registrationsNaming(
+  gitDirectory: number,
+  adminRoot: string,
+  target: string,
+): { ok: true; admins: { name: string; locked: boolean; identity: string | null }[] } | { ok: false; reason: string } {
+  const native = nativePlanFiles();
+  let worktrees: number;
+  try {
+    worktrees = native.openPlanEntry(gitDirectory, "worktrees", constants.O_RDONLY | constants.O_DIRECTORY);
+  } catch (err) {
+    if (errorCode(err) === "ENOENT") return { ok: true, admins: [] };
+    return { ok: false, reason: `${adminRoot}: ${errorText(err)}` };
+  }
+  try {
+    const admins: { name: string; locked: boolean; identity: string | null }[] = [];
+    for (const name of native.readPlanDirectory(worktrees)) {
+      let registration: Registration;
+      try {
+        registration = readRegistration(worktrees, name);
+      } catch (err) {
+        return { ok: false, reason: `${join(adminRoot, name, "gitdir")}: ${errorText(err)}` };
+      }
+      if (registration.state === "names" && namedTree(adminRoot, name, registration.target) === target) {
+        admins.push({ name, locked: registration.locked, identity: registration.identity ?? null });
+      }
+    }
+    return { ok: true, admins };
+  } catch (err) {
+    return { ok: false, reason: `${adminRoot}: ${errorText(err)}` };
+  } finally {
+    closeSync(worktrees);
+  }
+}
+
+function errorCode(err: unknown): string | undefined {
+  return (err as NodeJS.ErrnoException | null)?.code;
+}
+
+function errorText(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const code = errorCode(err);
+  return code && !message.startsWith(code) ? `${code}: ${message}` : message;
 }
 
 class NativeCheckNotAcquiredError extends Error {}
@@ -545,16 +1750,17 @@ export class MissionCheckTreeProvider implements CheckTreeProvider {
 
   constructor(private readonly manager: WorktreeManager) {}
 
-  async acquire(input: {
-    repoRoot: string;
-    attemptId: string;
-    baseSha: string;
-  }): Promise<{ path: string; holderToken: string; leaseId: string | null }> {
+  async acquire(input: CheckTreeAcquireInput): Promise<CheckTreeTaken> {
     const acquired = await this.manager.acquire({
       repositoryPath: input.repoRoot,
       baseSha: input.baseSha,
       owner: { kind: "check", key: input.attemptId },
       awaitingDomainRecord: true,
+      // The pool's claim runs inside this lease under the same rules as a task's: skipped on a
+      // matching fingerprint, handed over with a warning when it fails.
+      runClaim: input.runClaim ?? true,
+      ...(input.onClaimStart ? { onClaimStart: input.onClaimStart } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
     });
     if (acquired.outcome === "notAcquired") {
       throw new NativeCheckNotAcquiredError(acquired.reason);
@@ -566,6 +1772,14 @@ export class MissionCheckTreeProvider implements CheckTreeProvider {
       path: acquired.lease.path,
       holderToken: acquired.lease.leaseId,
       leaseId: acquired.lease.leaseId,
+      ...(acquired.claimWarning
+        ? {
+            claimFailure: {
+              warning: acquired.claimWarning,
+              fingerprintPaths: acquired.claimFingerprintPaths ?? [],
+            },
+          }
+        : {}),
     };
   }
 
@@ -758,6 +1972,11 @@ export class CheckLeaseManager {
     return this.store.hasLiveForNode(submissionId, nodeId);
   }
 
+  /** What a person must do before that node's unresolved lease can settle, if anything. */
+  cleanupAttentionForNode(submissionId: string, nodeId: string): string | null {
+    return this.store.attentionForNode(submissionId, nodeId);
+  }
+
   /**
    * Stop claiming an attempt's lease WITHOUT returning its tree.
    *
@@ -787,7 +2006,10 @@ export class CheckLeaseManager {
    * the check still produces a real verdict. An ambiguous native outcome remains
    * infrastructure and never attempts a second acquisition.
    *
-   * Every failure here is infrastructure and never a verdict.
+   * Every failure here is infrastructure and never a verdict, with one exception the caller
+   * decides: the repository's dependency claim, which runs inside the native lease and against
+   * the cold fallback's tree alike. A claim that fails hands the tree straight back and throws
+   * `CheckDependencyClaimError`, so a returned path always has its claim behind it.
    */
   async acquireForAttempt(input: {
     attemptId: string;
@@ -795,8 +2017,27 @@ export class CheckLeaseManager {
     nodeId: string;
     repoRoot: string;
     headSha: string;
+    /**
+     * Told once when a dependency claim is about to run for this attempt, synchronously and
+     * never for a claim the fingerprint skips. The check runtime gives up its check slot here.
+     */
+    onClaimStart?: () => void;
+    /**
+     * Aborted when the attempt's run is cancelled. An attempt already aborted takes no tree at
+     * all. Otherwise the dependency claim follows the signal in a pool slot and in the cold
+     * fallback alike: a running claim stops, and one that registers after the abort stops before
+     * its first step. Either way the attempt ends with the dependency failure a stop produces.
+     */
+    signal?: AbortSignal;
+    /**
+     * False for a Command that installs and runs nothing from the tree's dependencies - a
+     * CodeRabbit review reads the commit only - so neither the pool slot nor the cold fallback
+     * runs the repository's claim for it. Defaults to true.
+     */
+    runClaim?: boolean;
   }): Promise<string> {
     const { attemptId, repoRoot } = input;
+    const runClaim = input.runClaim ?? true;
     // Claimed SYNCHRONOUSLY, before the first await, and this ordering is the guard rather
     // than a detail. Every check below reads state that a concurrent call for the same
     // attempt could still change: two callers that both got past `store.get` would each
@@ -811,6 +2052,9 @@ export class CheckLeaseManager {
     }
     this.busy.add(attemptId);
     try {
+      if (input.signal?.aborted) {
+        throw new Error(`check attempt ${attemptId} was cancelled before it took a worktree`);
+      }
       // Resolved BEFORE anything is leased, so a caller naming a commit this repository does
       // not have costs an error rather than a pool slot that then has to be unwound.
       const baseSha = await this.verifyBase(repoRoot, input.headSha);
@@ -830,9 +2074,18 @@ export class CheckLeaseManager {
       // before reservation degrades once to disposable Git; an ambiguous native outcome
       // fails closed so the same attempt cannot acquire twice.
       let provider = this.mission;
-      let taken: Awaited<ReturnType<CheckTreeProvider["acquire"]>>;
+      let taken: CheckTreeTaken;
+      const onClaimStart = input.onClaimStart;
+      const signal = input.signal;
       try {
-        taken = await provider.acquire({ repoRoot, attemptId, baseSha });
+        taken = await provider.acquire({
+          repoRoot,
+          attemptId,
+          baseSha,
+          ...(onClaimStart ? { onClaimStart } : {}),
+          ...(signal ? { signal } : {}),
+          runClaim,
+        });
       } catch (error) {
         if (!(error instanceof NativeCheckNotAcquiredError)) throw error;
         provider = this.git;
@@ -868,6 +2121,9 @@ export class CheckLeaseManager {
             holderToken: taken.holderToken,
             provider: provider.kind,
             leaseId: taken.leaseId,
+            treeIdentity: taken.treeIdentity ?? null,
+            treeRegistration: taken.treeRegistration ?? null,
+            treeRegistrationIdentity: taken.treeRegistrationIdentity ?? null,
             now: this.now(),
           });
           inserted = true;
@@ -877,6 +2133,28 @@ export class CheckLeaseManager {
           // exist before it starts - and the unwind below distinguishes "we could not record
           // it" from "we could not prepare it" on exactly that basis.
           await provider.pin({ repoRoot, path, baseSha });
+          // The cold fallback runs the repository's claim too, against its own disposable
+          // tree, once that tree is recorded and pinned: a failure or a stop in it then unwinds
+          // through the same hand-back below as any other preparation failure.
+          let claimFailure = taken.claimFailure;
+          if (provider === this.git && runClaim) {
+            const claimed = await this.missionManager.claimDisposableTree({
+              repositoryPath: repoRoot,
+              path,
+              baseSha,
+              owner: { kind: "check", key: attemptId },
+              ...(onClaimStart ? { onClaimStart } : {}),
+              ...(signal ? { signal } : {}),
+            });
+            if (claimed.kind === "unproven") throw new Error(claimed.reason);
+            if (claimed.kind === "failed") {
+              claimFailure = { warning: claimed.warning, fingerprintPaths: claimed.fingerprintPaths };
+            }
+          }
+          // A failed claim does not run the Command, so the tree has no further use to this
+          // attempt. It goes back through the unwind below, which confirms the return before
+          // the typed error reaches the caller.
+          if (claimFailure) throw new CheckDependencyClaimError(claimFailure);
         } catch (err) {
           // The lease is LIVE and we are about to throw, so nothing downstream will ever
           // record this tree - the pool would lose the slot permanently. Hand it back while
@@ -897,6 +2175,9 @@ export class CheckLeaseManager {
           if (returned.code === 0) {
             if (inserted) this.store.delete(attemptId);
             this.justAcquired.delete(path);
+            // A dependency failure keeps its type, and only here, once the tree is confirmed
+            // back: the caller turns it into a verdict, which it may only do with no lease left.
+            if (err instanceof CheckDependencyClaimError) throw err;
             throw new Error(cause);
           }
           if (inserted) this.store.setState(attemptId, "returning", this.now());
@@ -907,7 +2188,7 @@ export class CheckLeaseManager {
               : "git worktree";
           throw new Error(
             `${cause} - and the ${mechanism} could not be returned: ` +
-              `${returned.stderr.trim() || `exit ${returned.code}`} (${path} is still held` +
+              `${commandFailureText(returned)} (${path} is still held` +
               // A tree we could neither record nor return. Naming it is all we can do: there
               // is no row to reclaim it from, so a human has to hand it back.
               (inserted ? ")" : ", and no lease row could be written for it)"),
@@ -960,7 +2241,15 @@ export class CheckLeaseManager {
     row: CheckLeaseRow,
     provider: CheckTreeReleaseProvider,
   ): Promise<CheckLeaseRelease> {
-    const owner = await provider.ownership(row);
+    // What a provider may record about this lease while it looks and while it hands back.
+    let observedTreeIdentity: string | null | undefined;
+    const records = {
+      recordRegistration: (name: string, identity: string) =>
+        this.store.recordRegistration(row.attemptId, name, identity, this.now()),
+      observeTree: (identity: string | null) => { observedTreeIdentity = identity; },
+      recordGuard: () => this.store.recordGuard(row.attemptId, this.now()),
+    };
+    const owner = await provider.ownership({ ...row, ...records });
     if (owner.state === "unreadable") {
       // A source we could not READ is not a return we attempted, and the difference is
       // load-bearing rather than pedantic. `returning` means AUTHORISED - startup recovery
@@ -995,9 +2284,11 @@ export class CheckLeaseManager {
       this.settle(row, "lost");
       return { outcome: "lost", holder: owner.holder };
     }
-    const returned = await provider.handBack(row);
+    // Read again: what ownership recorded while it looked is in force for the hand-back too.
+    const current = this.store.get(row.attemptId) ?? row;
+    const returned = await provider.handBack({ ...current, ...records, observedTreeIdentity });
     if (returned.code !== 0) {
-      return this.failedReturn(row, returned.stderr.trim() || `exit ${returned.code}`);
+      return this.failedReturn(current, commandFailureText(returned));
     }
     this.settle(row, "returned");
     return { outcome: "returned" };
@@ -1013,7 +2304,17 @@ export class CheckLeaseManager {
     // Authorised: we read the pool, proved the tree was ours, issued the return, and it
     // failed. That verdict survives a restart, which is what `returning` records.
     this.store.setState(row.attemptId, "returning", this.now());
-    return this.retryLater(row, reason);
+    // A refusal only a person can resolve is recorded where the blocked run reads it. Another
+    // outcome clears it on a lease whose tree identity guards every later pass. On a lease
+    // recorded before tree identities the request IS the guard - it keeps git and recursive
+    // deletion away from a directory nobody has proven is the check's - so nothing short of
+    // the lease settling clears it.
+    const needsOperator = reason.startsWith(CHECK_TREE_NEEDS_OPERATOR);
+    const said = needsOperator ? reason.slice(CHECK_TREE_NEEDS_OPERATOR.length) : reason;
+    const guarded = row.treeIdentity === null && row.attention !== null;
+    const next = needsOperator ? said : guarded ? row.attention : null;
+    if (next !== row.attention) this.store.setAttention(row.attemptId, next, this.now());
+    return this.retryLater(row, said);
   }
 
   /**
@@ -1035,6 +2336,8 @@ export class CheckLeaseManager {
   /** Move a row to a terminal state and stop pinning its path. */
   private settle(row: CheckLeaseRow, state: "returned" | "lost"): void {
     this.store.setState(row.attemptId, state, this.now());
+    // A settled lease asks nobody anything, whatever a pass recorded on the way.
+    this.store.setAttention(row.attemptId, null, this.now());
     this.forget(row.attemptId, row.leasePath);
   }
 

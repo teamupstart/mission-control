@@ -1,11 +1,11 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ScheduleDefinition } from "../src/shared/schedules.ts";
 import type { Task } from "../src/shared/types.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: this is the exactly-once ledger for work that costs money. A claim
 // that can run twice files the same agent task twice; a claim that can be lost drops a
@@ -22,7 +22,7 @@ import type { Task } from "../src/shared/types.ts";
 // MISSION_HOME *is* the state dir, so the db lands at <home>/harness.db - the file db.ts
 // opens below. It must be set before anything that resolves it is imported, which is why
 // every server import in this file is dynamic.
-const home = mkdtempSync(join(tmpdir(), "mission-schedule-db-"));
+const home = tempDir("mission-schedule-db-");
 process.env.MISSION_HOME = home;
 
 /**
@@ -154,6 +154,7 @@ function mkSchedule(
 function mkTask(over: Partial<Task> = {}): Task {
   return {
     id: uid("task"),
+    workUnitId: null,
     title: "T",
     intent: "do it",
     kind: "ship",
@@ -181,6 +182,7 @@ function mkTask(over: Partial<Task> = {}): Task {
     advisorModel: "opus",
     personaId: "persona-round-trip",
     source: { sourceId: "gh", externalId: "org/repo#1", url: "https://example.invalid/1" },
+    sourceParent: null,
     repoRoot: "/repo",
     baseSha: null,
     extraRepos: [],
@@ -416,13 +418,13 @@ test("a template priority or effort from a newer build fails closed, it does not
   }
 });
 
-test("a persisted chat template is unreadable because schedules only produce backlog work", () => {
+test("a persisted resident template is unreadable because no mission may file one", () => {
   const s = mkSchedule();
   const row = db
     .openDb()
     .prepare(`SELECT template_json AS t FROM mission_schedule_revisions WHERE schedule_id = ?`)
     .get(s.id) as { t: string };
-  const template = { ...(JSON.parse(row.t) as Record<string, unknown>), kind: "chat" };
+  const template = { ...(JSON.parse(row.t) as Record<string, unknown>), kind: "resident" };
   db.openDb()
     .prepare(`UPDATE mission_schedule_revisions SET template_json = ? WHERE schedule_id = ?`)
     .run(JSON.stringify(template), s.id);

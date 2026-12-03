@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { ENVIRONMENT_CHECK_IDS } from "@shared/environment-checks.ts";
 import {
+  ENVIRONMENT_ROW_METADATA,
   SETUP_FAMILY_IDS,
   SETUP_FAMILY_INFO,
+  SETUP_REPOSITORY_ANCHORS,
   SETUP_SERVICE_INFO,
   homeRelative,
+  setupFamilyFlagOn,
   setupRowAnchor,
   type SetupCommandPurpose,
   type SetupDependencyId,
@@ -15,6 +19,15 @@ import type {
   PipelineInstallerCandidatesResult,
   PipelineProviderId,
 } from "@shared/pipeline.ts";
+import { visibleSetupFamilyIds } from "@shared/conductor-integration.ts";
+import { resolveFeatureFlag, type FeatureFlagId } from "@shared/feature-flags.ts";
+import { formatBytes } from "@shared/format-bytes.ts";
+import { VoiceModelProgress } from "./VoiceModelProgress.tsx";
+import type { VoiceState } from "@shared/voice.ts";
+import { formatChord } from "@shared/keyboard-chords.ts";
+import { confirmedVoiceHotkey } from "./VoiceIndicators.tsx";
+import { voiceModelSetupStatus } from "@shared/voice-models.ts";
+import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import {
   MULTIPLEXER_IDS,
   resolveEmulatorBackend,
@@ -23,17 +36,19 @@ import {
   type TerminalBackendId,
   type TerminalTargetView,
 } from "@shared/terminal.ts";
-import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../lib/clipboard.ts";
 import {
+  api,
   fetchPipelineInstallers,
   openSetupInstaller,
   startSetupService,
   type SetupInstallerLaunchResult,
   type SetupServiceStartResult,
 } from "../lib/api.ts";
-import { useTerminalTargets, type TerminalTargetsState } from "../lib/terminalTargets.ts";
+import { initialTerminalTarget, useTerminalTargets, type TerminalTargetsState } from "../lib/terminalTargets.ts";
 import { useTerminalsConfig, type TerminalsConfigState } from "../useTerminalsConfig.ts";
 import type { SetupChecksState } from "../useSetupChecks.ts";
+import { useRepoIndex } from "../useRepoIndex.ts";
+import { RepositoriesPanel } from "./RepositoriesPanel.tsx";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 import {
   EMULATOR_GROUPS,
@@ -41,24 +56,7 @@ import {
   TerminalPreferencePicker,
 } from "./TerminalPreferencePicker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-
-function CopyCommand({ argv, note }: { argv: readonly string[]; note: string }): React.JSX.Element {
-  const text = argv.join(" ");
-  const copy = useCopyFeedback({ resetOn: text });
-  return (
-    <>
-      <div className="setup-command">
-        <code>{text}</code>
-        <Tooltip label={copy.copied ? COPY_FEEDBACK_LABEL : note}>
-          <button type="button" className="btn btn-ghost" onClick={() => void copy.copy(text)}>
-            {copy.copied ? COPY_FEEDBACK_LABEL : "Copy"}
-          </button>
-        </Tooltip>
-      </div>
-      {copy.error && <span className="settings-error">{copy.error}</span>}
-    </>
-  );
-}
+import { CopyCommand, RemedyNotice, SetupStatusPill } from "./SetupParts.tsx";
 
 function OwnedIntegrationRepair(): React.JSX.Element | null {
   const [busy, setBusy] = useState(false);
@@ -85,17 +83,25 @@ interface TerminalChoice {
   select(id: TerminalBackendId): void;
 }
 
+/**
+ * The panel's own terminal read, which Re-check refreshes. Every installer picker reads it, so
+ * a Re-check that finds the system default reaches pickers already on screen; a picker mounted
+ * outside the panel falls back to the shared memoized read.
+ */
+const SetupTerminalTargetsContext = createContext<TerminalTargetsState | null>(null);
+
 function useTerminalChoice(): TerminalChoice {
-  const terminals = useTerminalTargets();
-  const [selectedId, setSelectedId] = useState<TerminalBackendId | null>(null);
+  const shared = useContext(SetupTerminalTargetsContext);
+  const own = useTerminalTargets();
+  const terminals = shared ?? own;
+  // Only an operator's pick is stored. The automatic choice is derived from the catalog as it
+  // stands now, so a later read that marks the system default moves an untouched picker to it
+  // instead of leaving it on whatever the first read happened to list first.
+  const [pickedId, setPickedId] = useState<TerminalBackendId | null>(null);
   const available = terminals.targets?.filter((target) => target.unavailable === null) ?? [];
-  const selected = available.find((target) => target.id === selectedId) ?? available[0] ?? null;
+  const selected = available.find((target) => target.id === pickedId) ?? initialTerminalTarget(available);
 
-  useEffect(() => {
-    if (selected && selected.id !== selectedId) setSelectedId(selected.id);
-  }, [selected, selectedId]);
-
-  return { ...terminals, selected, select: setSelectedId };
+  return { ...terminals, selected, select: setPickedId };
 }
 
 function TerminalPicker({
@@ -122,7 +128,7 @@ function TerminalPicker({
             {!choice.targets && <option value="">Checking terminals...</option>}
             {choice.targets?.map((target) => (
               <option key={target.id} value={target.id} disabled={target.unavailable !== null}>
-                {target.label}{target.unavailable ? `: ${target.unavailable}` : ""}
+                {target.label}{target.systemDefault ? " (system default)" : ""}{target.unavailable ? `: ${target.unavailable}` : ""}
               </option>
             ))}
           </select>
@@ -139,23 +145,6 @@ function TerminalPicker({
         </ul>
       )}
     </>
-  );
-}
-
-function RemedyNotice({
-  tone,
-  detail,
-  hint,
-}: {
-  tone: "attention" | "error";
-  detail: string;
-  hint?: string;
-}): React.JSX.Element {
-  return (
-    <div className={`setup-launch-notice is-${tone}`} role="status">
-      <strong>{detail}</strong>
-      {hint && <span>{hint}</span>}
-    </div>
   );
 }
 
@@ -374,6 +363,67 @@ function ServiceRemedy({
   );
 }
 
+/**
+ * Install Mission Control's own Claude integrations with one press, then re-read the machine.
+ *
+ * The desktop shell owns the installer, so a dashboard opened in a plain browser has no button
+ * to offer. It says where the button is instead, and keeps the checkout command copyable for
+ * an operator who runs Mission Control from one.
+ */
+function IntegrationsRemedy({
+  note,
+  fallback,
+  onRepaired,
+}: {
+  note: string;
+  fallback: { argv: readonly string[]; note: string };
+  onRepaired(): void;
+}): React.JSX.Element {
+  const [installing, setInstalling] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const install = typeof window !== "undefined" ? window.missionDesktop?.installIntegrations : undefined;
+
+  if (!install) {
+    return (
+      <div className="setup-remedy-actions">
+        <p className="setup-remedy-hint">
+          Open Settings &gt; Setup in the Mission Control desktop app and press Install, or run this
+          from a Mission Control checkout:
+        </p>
+        <CopyCommand argv={fallback.argv} note={fallback.note} />
+      </div>
+    );
+  }
+
+  async function run(): Promise<void> {
+    setInstalling(true);
+    setResult(null);
+    try {
+      const next = await install!();
+      setResult(next);
+      // Re-read even after a refusal: a partial install can still have repaired this row.
+      onRepaired();
+    } catch {
+      setResult({ ok: false, message: "The install could not finish. Check the app log and retry." });
+    } finally {
+      setInstalling(false);
+    }
+  }
+
+  return (
+    <div className="setup-remedy-actions">
+      <div className="setup-run-controls">
+        <Tooltip label={note}>
+          <button type="button" className="btn btn-primary" disabled={installing} onClick={() => void run()}>
+            {installing ? "Installing..." : "Install"}
+          </button>
+        </Tooltip>
+      </div>
+      {result && <RemedyNotice tone={result.ok ? "attention" : "error"} detail={result.message} />}
+    </div>
+  );
+}
+
 interface ProviderRead {
   loading: boolean;
   result: PipelineInstallerCandidatesResult | null;
@@ -484,8 +534,119 @@ function ProviderInstallerRemedy({
   );
 }
 
-function Remedy({ row, onRepaired }: { row: SetupRowView; onRepaired(): void }): React.JSX.Element {
+/**
+ * The voice state from the event stream, so the speech model's row follows a download as it runs
+ * instead of waiting for a Re-check. Null outside Settings or before the first snapshot.
+ */
+const SetupVoiceContext = createContext<VoiceState | null>(null);
+
+/**
+ * The daemon owns the download; this draws `VoiceState.model` as the event stream delivers it, so
+ * every window shows the same bar.
+ */
+function VoiceModelRemedy({ label, note }: { label: string; note: string }): React.JSX.Element | null {
+  const voice = useContext(SetupVoiceContext);
+  const model = voice?.model ?? null;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function start(): Promise<void> {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api.startVoiceModelDownload();
+      if (!result.ok) setError(result.reason ?? result.error ?? "The download could not start.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function cancel(): Promise<void> {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api.cancelVoiceModelDownload();
+      if (!result.ok) setError(result.error ?? "The download could not be cancelled.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  // Nothing to download for this backend: the row's sentence says so, and a button would fail.
+  if (model && model.status === "missing" && model.revision === null) return null;
+  const notice = error && <RemedyNotice tone="error" detail={error} hint="Press Re-check, then try again." />;
+  if (model && (model.status === "downloading" || model.status === "verifying")) {
+    return <><VoiceModelProgress model={model} busy={busy} onCancel={() => void cancel()} />{notice}</>;
+  }
+  const failed = model?.status === "failed";
+  return (
+    <div className="setup-remedy-actions">
+      <div className="setup-run-controls">
+        <Tooltip label={note}>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void start()}>
+            {failed ? "Retry" : label}
+          </button>
+        </Tooltip>
+        {model && model.totalBytes > 0 && (
+          <span className="voice-model-figures">{formatBytes(model.totalBytes)} from Hugging Face</span>
+        )}
+      </div>
+      {notice}
+    </div>
+  );
+}
+
+function MicrophoneRemedy({ label, note, action, onRepaired }: {
+  label: string; note: string; action?: "settings" | "ask"; onRepaired(): void;
+}): React.JSX.Element {
+  const desktop = typeof window !== "undefined" ? window.missionDesktop : undefined;
+  const fix = desktop?.fixVoiceMicrophone;
+  const check = desktop?.checkVoiceMicrophone;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function apply(run: NonNullable<typeof fix>) {
+    setBusy(true);
+    setError("");
+    try {
+      if (await run() === "unavailable") setError("Desktop microphone controls are unavailable. Check that Voice is enabled.");
+      else onRepaired();
+    }
+    catch { setError("Could not access the macOS microphone controls."); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="setup-remedy-actions">
+      {!fix && <p className="setup-remedy-note">{desktop?.isDesktop ? "Microphone controls are unavailable in this desktop app." : note}</p>}
+      <div className="setup-run-controls">
+        {fix && action && (
+          <Tooltip label={action === "settings" ? "Open the macOS Microphone privacy pane" : "Ask macOS to allow Mission Control to use the microphone"}>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void apply(fix)}>
+              {action === "settings" ? "Open System Settings" : "Ask macOS"}
+            </button>
+          </Tooltip>
+        )}
+        {(!fix || action !== "ask") && <Tooltip label="Read the microphone permission again">
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={check ? () => void apply(check) : onRepaired}>{label}</button>
+        </Tooltip>}
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </div>
+  );
+}
+
+/** The pill a row reads while the live state is mid-way through something the snapshot cannot say. */
+function liveStatusLabel(row: SetupRowView, voice: VoiceState | null): string | null {
+  if (row.remedy.kind !== "voice-model-download" || !voice) return null;
+  if (voice.model.status === "downloading") return "Downloading";
+  if (voice.model.status === "verifying") return "Verifying";
+  return null;
+}
+
+function Remedy({ row, onRepaired }: { row: SetupRowView; onRepaired(): void }): React.JSX.Element | null {
   const remedy = row.remedy;
+  if (remedy.kind === "voice-model-download") {
+    return <VoiceModelRemedy label={remedy.label} note={remedy.note} />;
+  }
+  if (remedy.kind === "microphone-access") {
+    return <MicrophoneRemedy action={remedy.action} label={remedy.label} note={remedy.note} onRepaired={onRepaired} />;
+  }
   if (remedy.kind === "service") {
     return (
       <ServiceRemedy
@@ -495,6 +656,9 @@ function Remedy({ row, onRepaired }: { row: SetupRowView; onRepaired(): void }):
         onRepaired={onRepaired}
       />
     );
+  }
+  if (remedy.kind === "integrations") {
+    return <IntegrationsRemedy note={remedy.note} fallback={remedy.fallback} onRepaired={onRepaired} />;
   }
   if (remedy.kind === "command") {
     return row.rowId.source === "dependency"
@@ -656,6 +820,49 @@ function MultiplexerTerminal({
   );
 }
 
+/** Where the outside-sessions switch is, for a deep link or the settings palette. */
+export const SETUP_EXTERNAL_SESSIONS_ANCHOR = "setup/external-sessions";
+
+/** The warning shown under the outside-sessions setting, always, whether it is on or off. */
+export const EXTERNAL_SESSIONS_WARNING =
+  "Off by default. When on, Mission Control also shows Claude, Codex, and Pi sessions you " +
+  "started yourself in a terminal. This works poorly on some setups: cards can show the wrong " +
+  "state, name, or pane, and sending to them can fail. Sessions Mission Control starts are " +
+  "always shown.";
+
+/**
+ * The Terminals family's one switch that is not about a multiplexer: whether passive discovery
+ * shows sessions Mission Control did not start (`TerminalsConfig.externalSessions`). Workers in
+ * an observed pipeline worktree are shown either way.
+ *
+ * The warning is outside the label and always rendered, so it is read before anyone turns
+ * this on rather than discovered after. Disabled until the config has been read, like the
+ * multiplexer choosers beside it, so the box never shows a guess as the stored value.
+ */
+export function ExternalSessionsSetting({ terminals }: { terminals: TerminalsConfigState }): React.JSX.Element {
+  const on = terminals.config?.externalSessions === true;
+  return (
+    <div className="setup-external-sessions" data-anchor={SETUP_EXTERNAL_SESSIONS_ANCHOR}>
+      <label className={`settings-toggle${on ? " is-on" : ""}`}>
+        <Tooltip label="Also show Claude, Codex, and Pi sessions you started yourself in a terminal">
+          <input
+            type="checkbox"
+            checked={on}
+            disabled={terminals.config === null}
+            aria-label="Show sessions started outside Mission Control"
+            aria-describedby="setup-external-sessions-warning"
+            onChange={(e) => { void terminals.update({ externalSessions: e.target.checked }); }}
+          />
+        </Tooltip>
+        <span className="settings-toggle-text">
+          <span className="settings-toggle-label">Show sessions started outside Mission Control</span>
+        </span>
+      </label>
+      <p className="settings-warn" id="setup-external-sessions-warning">{EXTERNAL_SESSIONS_WARNING}</p>
+    </div>
+  );
+}
+
 function SetupRow({
   row,
   home,
@@ -670,6 +877,9 @@ function SetupRow({
 }): React.JSX.Element {
   const status = row.status;
   const satisfied = status.state === "satisfied";
+  const voice = useContext(SetupVoiceContext);
+  const liveLabel = liveStatusLabel(row, voice);
+  const hotkey = row.remedy.kind === "microphone-access" && voice ? confirmedVoiceHotkey(voice) : null;
   const main = (
     <div className="setup-row-main">
       <div className="setup-row-title">
@@ -688,7 +898,7 @@ function SetupRow({
             worth repeating on a row that is already fine - "recommended" on ten healthy
             rows describes a decision made long ago and says nothing about now. */}
         {!satisfied && (
-          <span className={`setup-status setup-status-${status.state}`}>{STATUS_LABEL[status.state]}</span>
+          <SetupStatusPill state={status.state}>{liveLabel ?? STATUS_LABEL[status.state]}</SetupStatusPill>
         )}
         {(!satisfied || row.requirement === "required") && (
           <span className={`setup-requirement setup-requirement-${row.requirement}`}>{row.requirement}</span>
@@ -710,6 +920,7 @@ function SetupRow({
           <Remedy row={row} onRepaired={onRepaired} />
         </>
       )}
+      {hotkey && <p className="setup-source">{voice?.pushToTalkSession ? "Hold" : "Tap"} <kbd>{formatChord(hotkey)}</kbd> {voice?.pushToTalkSession ? "to talk" : "to mute voice"} from any app.</p>}
       {row.guide && (
         <div className="setup-guide">
           <Tooltip label={row.guide.label}>
@@ -764,8 +975,8 @@ function tally(rows: readonly SetupRowView[]): FamilyTally {
  * answer behind a click - and the Setup banner links straight here precisely when something
  * required is unsatisfied.
  */
-function defaultFamily(rows: readonly SetupRowView[]): SetupFamilyId {
-  const byFamily = SETUP_FAMILY_IDS.map((family) => ({
+function defaultFamily(rows: readonly SetupRowView[], flagOn?: (flag: FeatureFlagId) => boolean): SetupFamilyId {
+  const byFamily = visibleSetupFamilyIds(rows, undefined, flagOn).map((family) => ({
     family,
     tally: tally(rows.filter((row) => row.family === family)),
   }));
@@ -785,10 +996,32 @@ function defaultFamily(rows: readonly SetupRowView[]): SetupFamilyId {
  * so a jump to one has to select that family first, or the page's flash observer waits for
  * an element that will never mount and silently lights nothing.
  */
-export function familyForAnchor(anchor: string, rows: readonly SetupRowView[]): SetupFamilyId | null {
-  const named = SETUP_FAMILY_IDS.find((family) => anchor === `setup/family-${family}`);
+export function familyForAnchor(
+  anchor: string,
+  rows: readonly SetupRowView[],
+  /** The resolved flags, so a link to a family behind an off flag (Voice) names nothing. */
+  flagOn?: (flag: FeatureFlagId) => boolean,
+): SetupFamilyId | null {
+  // Only a family the rail draws: a link to one hidden with its integration names nothing.
+  const named = visibleSetupFamilyIds(rows, undefined, flagOn).find((family) => anchor === `setup/family-${family}`);
   if (named) return named;
-  return rows.find((row) => setupRowAnchor(row.rowId) === anchor)?.family ?? null;
+  // The Repositories family's directory editor is not a row, but it is only mounted while
+  // that family is selected, so its controls resolve the same way a row anchor does.
+  if ((Object.values(SETUP_REPOSITORY_ANCHORS) as string[]).includes(anchor)) return "repositories";
+  // Likewise the Terminals family's outside-sessions switch, which is not a row either.
+  if (anchor === SETUP_EXTERNAL_SESSIONS_ANCHOR) return "terminals";
+  const listed = rows.find((row) => setupRowAnchor(row.rowId) === anchor)?.family;
+  if (listed) return listed;
+  // An environment-check row exists only while its check warns, and the snapshot on screen
+  // may predate the warning that sent the operator here (the dispatch form re-reads the
+  // machine on every open; this panel reads it at startup and on Re-check). Its family is
+  // fixed by the catalog, so the rail moves now and the page's flash waits for the row to
+  // mount once the refreshed snapshot lands, rather than the request being consumed
+  // unresolved against rows that do not carry it yet.
+  const check = ENVIRONMENT_CHECK_IDS.find(
+    (id) => anchor === setupRowAnchor({ source: "environment-check", id }),
+  );
+  return check ? ENVIRONMENT_ROW_METADATA[check].family : null;
 }
 
 /** Which family the rail is showing, and which deep-link request settled it. */
@@ -815,16 +1048,20 @@ export function nextSetupSelection(
   current: SetupSelection,
   input: SetupSelectionInput,
 ): SetupSelection | null {
-  // Nothing to decide from. The request is deliberately left unconsumed: the panel starts
-  // fetching as it mounts, so a link from the command palette or Foreman routinely arrives
-  // before the rows that would resolve it.
-  if (input.rows.length === 0) return null;
-
   const unseen = input.jumpRequestId !== current.seenRequest;
-  // A fresh deep link outranks the default and the operator's last click alike.
+  // A fresh deep link outranks the default and the operator's last click alike. Latched as
+  // soon as it resolves, rows or not: an environment-check anchor resolves from the catalog
+  // before the snapshot lands (`familyForAnchor`), and the page stops handing the jump down
+  // once it has started waiting for the control. Waiting for rows here as well let a slow
+  // first read lose the jump and open the default family instead.
   if (unseen && input.jumpFamily) {
     return { chosen: input.jumpFamily, seenRequest: input.jumpRequestId };
   }
+
+  // Nothing else to decide from. An unresolved request is deliberately left unconsumed: the
+  // panel starts fetching as it mounts, so a link from the command palette or Foreman
+  // routinely arrives before the rows that would resolve it.
+  if (input.rows.length === 0) return null;
 
   // An unresolvable request is consumed rather than waited on, so a link to a row this build
   // does not render cannot pin the rail forever.
@@ -917,10 +1154,13 @@ function VerdictHeader({
 
 export function SetupPanel({
   state,
+  voice = null,
   jumpAnchor = null,
   jumpRequestId = null,
 }: {
   state: SetupChecksState;
+  /** `MissionState.voice`, which the Voice family's speech model row follows live. */
+  voice?: VoiceState | null;
   /** A deep link asking for one row or one family. See `familyForAnchor`. */
   jumpAnchor?: string | null;
   jumpRequestId?: number | null;
@@ -946,13 +1186,39 @@ export function SetupPanel({
 
   // `NO_ROWS` rather than a fresh `[]`: this array is an effect dependency and a memo input,
   // and a new identity every render makes both of them run every render.
-  const rows = state.view?.rows ?? NO_ROWS;
+  // The event stream's flags, so a family behind a preview flag (Voice) appears and leaves the
+  // rail the moment it is switched, in every window.
+  const flags = useContext(FeatureFlagsContext);
+  const flagOn = useCallback((flag: FeatureFlagId) => resolveFeatureFlag(flag, flags), [flags]);
+  // A snapshot read while a family's flag was on still holds its rows after the flag goes off,
+  // until the re-read lands. The live flag wins: those rows leave the rail, the pane and the
+  // verdict's counts at once, so no repair button outlives the feature it repairs.
+  const readRows = state.view?.rows ?? NO_ROWS;
+  // The speech model's row reads the live model state over the snapshot's: a download runs for
+  // minutes, and the bar, the rail's count and the verdict should all move with it, in every
+  // window, rather than at the next Re-check. The daemon's probe gives the same reading.
+  const liveModel = voice && voice.mode !== "off" && voice.model.backend !== null ? voice.model : null;
+  const rows = useMemo(() => {
+    const shown = readRows.filter((row) => setupFamilyFlagOn(row.family, flagOn));
+    const flagged = shown.length === readRows.length ? readRows : shown;
+    if (!liveModel) return flagged;
+    return flagged.map((row) => (row.remedy.kind === "voice-model-download" ? { ...row, status: voiceModelSetupStatus(liveModel) } : row));
+  }, [readRows, flagOn, liveModel]);
   const home = state.view?.home ?? "";
+  const families = useMemo(() => visibleSetupFamilyIds(rows, undefined, flagOn), [rows, flagOn]);
 
   // A remedy that settles in the daemon re-reads the machine itself, so the row it repaired
   // reports the new truth rather than waiting for the operator to press Re-check on a
   // question they have already answered.
   const refresh = state.refresh;
+  // The shell can obtain or lose access after Setup's initial probe, including while
+  // macOS has focus. Re-read the daemon's merged listener/shell reading on a transition.
+  const microphone = voice?.capabilities.microphone;
+  const microphoneStatus = microphone && (microphone.available ? "granted" : microphone.reason ?? "unknown");
+  useEffect(() => {
+    if (microphoneStatus !== undefined) void refresh();
+  }, [microphoneStatus, refresh]);
+
   const onRepaired = useCallback(() => { void refresh(); }, [refresh]);
 
   // Chosen, not derived on every read. `null` means "nobody has chosen", which is the only
@@ -965,8 +1231,8 @@ export function SetupPanel({
   // explicit request to look at one thing. Keyed on the request id so the same anchor asked
   // for twice still moves the rail back after the operator has clicked elsewhere.
   const jumpFamily = useMemo(
-    () => (jumpAnchor ? familyForAnchor(jumpAnchor, rows) : null),
-    [jumpAnchor, rows],
+    () => (jumpAnchor ? familyForAnchor(jumpAnchor, rows, flagOn) : null),
+    [jumpAnchor, rows, flagOn],
   );
 
   // Applied during render rather than only in the effect below, and both are needed.
@@ -977,7 +1243,10 @@ export function SetupPanel({
   // The effect is what makes it STICK: the page clears the jump as soon as it has flashed the
   // control, so a family held only by the live prop would snap back the moment it went away.
   const unseenJump = jumpRequestId !== seenRequest ? jumpFamily : null;
-  const active = unseenJump ?? chosen ?? (rows.length > 0 ? defaultFamily(rows) : SETUP_FAMILY_IDS[0]);
+  const picked = unseenJump ?? chosen ?? (rows.length > 0 ? defaultFamily(rows, flagOn) : SETUP_FAMILY_IDS[0]);
+  // A family chosen while its flag was on stops being drawn when the flag goes off; the pane
+  // follows the rail rather than showing a family nothing selects.
+  const active = families.includes(picked) ? picked : families[0] ?? SETUP_FAMILY_IDS[0];
 
   // One effect applying one decision, because the jump and the opening default both write
   // `chosen`: as two effects they fire in the same commit and the loser is decided by
@@ -991,8 +1260,13 @@ export function SetupPanel({
 
   const info = SETUP_FAMILY_INFO[active];
   const activeRows = rows.filter((row) => row.family === active);
+  // Polled only while its family is on screen, like every other Settings reader: the index
+  // walks the filesystem, and nothing else in Setup needs its directory list.
+  const repoIndex = useRepoIndex(active === "repositories");
 
   return (
+    <SetupVoiceContext.Provider value={voice}>
+    <SetupTerminalTargetsContext.Provider value={terminalTargets}>
     <section className="settings-section setup-panel">
       {/* No standing intro paragraph. It spent the top of the panel restating the question
           ("see what Mission Control can use on this machine") that the verdict now answers
@@ -1006,7 +1280,9 @@ export function SetupPanel({
       {state.error && <p className="settings-error">{state.error}</p>}
       <div className="setup-split" ref={dependenciesTourRef}>
         <nav className="setup-rail" aria-label="Setup families">
-          {SETUP_FAMILY_IDS.map((family) => {
+          {/* A family emptied by a hidden integration (Pipelines, while ai-conductor is
+              hidden) is not drawn at all, rather than drawn as a family with nothing in it. */}
+          {families.map((family) => {
             const familyRows = rows.filter((row) => row.family === family);
             const counts = tally(familyRows);
             const label = SETUP_FAMILY_INFO[family].label;
@@ -1115,8 +1391,16 @@ export function SetupPanel({
                 </div>
               )
             : <p className="setup-loading">{state.error ? "No result" : "Checking this machine..."}</p>}
+          {/* Outside the row list, so it is there before the machine check answers: it is a
+              setting about what the dashboard shows, not a dependency of this machine. */}
+          {active === "terminals" && <ExternalSessionsSetting terminals={terminals} />}
+          {/* Below the row that requires a detected repository, so the check and the list it
+              reads are one screen: an edit here re-reads the machine and the row follows. */}
+          {active === "repositories" && <RepositoriesPanel state={repoIndex} onChanged={onRepaired} />}
         </div>
       </div>
     </section>
+    </SetupTerminalTargetsContext.Provider>
+    </SetupVoiceContext.Provider>
   );
 }

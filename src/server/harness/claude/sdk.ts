@@ -1,3 +1,4 @@
+import { injectionFingerprint } from "../../injections.ts";
 import { cumulativeUsageBaseline, cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 export { cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 import { resolveTranscriptPath } from "./transcript.ts";
@@ -21,6 +22,7 @@ import type {
   SdkEvent,
   ResidentMcpEntry,
   SdkLaunchOptions,
+  LaunchedSdkSession,
   SdkSessionHandle,
   SdkSpec,
   SdkTurn,
@@ -45,9 +47,21 @@ import type {
   ClaudeSdkUserMessage,
 } from "./sdk-types.ts";
 import { defaultClaudeSdkDeps } from "./sdk-deps.ts";
+import { boundedAuthDetail, claudeAuthProblem, isClaudeAuthFailureText } from "./auth-diagnosis.ts";
 import { withAgentTraceContext } from "../../agent-trace-context.ts";
+import { withWorkUnit } from "../../agent-work-unit.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
+import { sdkAskChannel } from "../../ask-channel-prompt.ts";
+import { SubagentEmitter } from "../../sdk/subagent-emitter.ts";
+import {
+  claudeSubagentSummary,
+  emptyClaudeSubagents,
+  foldClaudeSubagents,
+  isClaudeSubagentFrame,
+  observeClaudeSubagentFrame,
+  type ClaudeSubagentState,
+} from "./subagents.ts";
 
 // Claude Code, driven EMBEDDED - the `@anthropic-ai/claude-agent-sdk` behind `SdkSpec`.
 //
@@ -125,6 +139,9 @@ export function claudeSdkRateLimits(
 ): RateLimits | null {
   if (!usage.rate_limits_available || !usage.rate_limits) return null;
   const fiveHour = sdkUsageWindow(usage.rate_limits.five_hour);
+  // A seven-day-only reading tells the registry the account has no five-hour limit, so a
+  // five-hour window that is present but unreadable rejects the whole reading instead.
+  if (usage.rate_limits.five_hour != null && !fiveHour) return null;
   const sevenDay = sdkUsageWindow(usage.rate_limits.seven_day);
   if (!fiveHour && !sevenDay) return null;
   return { fiveHour, sevenDay, updatedAt: now };
@@ -335,10 +352,13 @@ class TurnStream {
  * request map, the turn stream and the query object all have to outlive `launch()`.
  */
 class ClaudeSdkSession implements SdkSessionHandle {
+  acceptedPromptFingerprint: string | null = null;
   private readonly pending = new Map<string, Pending>();
   private readonly out = new EventStream();
   private turns = new TurnStream();
   private query: ClaudeSdkQuery | null = null;
+  private latestQueryStart?: Promise<ClaudeSdkQuery | null>;
+  private priorQueryClosure: Promise<void> | undefined = Promise.resolve();
   private queryPump: Promise<void> | null = null;
   /** The current query ended after an auth failure but remains the stale recovery source. */
   private queryEnded = false;
@@ -346,6 +366,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
     prompt: AsyncIterable<ClaudeSdkUserMessage>,
     resume: string,
     modelOverride: string | null,
+    onFailedStartClosure: (closed: Promise<void>) => void,
   ) => Promise<ClaudeSdkQuery> = async () => {
     throw new Error("this Claude SDK session cannot be relaunched");
   };
@@ -410,6 +431,14 @@ class ClaudeSdkSession implements SdkSessionHandle {
   /** Serialize the experimental control so a slow older reading cannot land after a newer one. */
   private rateLimitRefresh: Promise<void> = Promise.resolve();
   private stopped = false;
+  /**
+   * This CLI process's background sub-agents, and the coalescing door their summary leaves
+   * through. Per process: the CLI's live task set starts empty whenever it (re)starts.
+   */
+  private subagents: ClaudeSubagentState = emptyClaudeSubagents();
+  private readonly subagentEvents = new SubagentEmitter((subagents) =>
+    this.out.emit({ kind: "subagents", subagents }),
+  );
 
   /**
    * Closes the turn an `authentication_failed` frame opened when no `result` follows it.
@@ -421,12 +450,89 @@ class ClaudeSdkSession implements SdkSessionHandle {
    * ever comes, describes a turn already reported done and must not be reported again.
    */
   private authenticationClosedTurn: ClaudeSdkQuery | null = null;
+  /**
+   * What each process's own stream said when it could not authenticate, by query. Read by the
+   * start check, whose MCP verdict would otherwise blame a server an unauthenticated process
+   * never got far enough to report. Kept per query so a replacement is judged on its own
+   * output, never on the failure that caused it to be started.
+   */
+  private readonly startAuthFailures = new WeakMap<ClaudeSdkQuery, string>();
+  /**
+   * Settles, per query, once its process has said how its first turn went: an authentication
+   * failure, a healthy assistant answer, a `result`, or the end of its stream. A start check about
+   * to refuse waits on this, bounded, so a failure frame that lands after the servers were read
+   * still names the login.
+   */
+  private readonly startOutcomes = new WeakMap<ClaudeSdkQuery, { settled: Promise<void>; settle: () => void }>();
+  /** The check every start of this session is held to (`configureStartCheck`), or none. */
+  private startCheck: ((query: ClaudeSdkQuery, observed: ClaudeStartObservation) => Promise<void>) | null = null;
 
   constructor(
     private readonly cwd: string,
     private readonly resumedConversation: string | null,
     private readonly authTiming: ClaudeAuthTiming = DEFAULT_AUTH_TIMING,
   ) {}
+
+  /** Note the first authentication failure a process reported about itself. */
+  private noteStartAuthFailure(query: ClaudeSdkQuery, text: string): void {
+    if (!this.startAuthFailures.has(query)) {
+      this.startAuthFailures.set(query, boundedAuthDetail(text) || "Claude Code could not authenticate");
+    }
+    this.settleStartOutcome(query);
+  }
+
+  private startOutcome(query: ClaudeSdkQuery): { settled: Promise<void>; settle: () => void } {
+    let outcome = this.startOutcomes.get(query);
+    if (!outcome) {
+      let settle: () => void = () => {};
+      const settled = new Promise<void>((resolve) => { settle = resolve; });
+      outcome = { settled, settle };
+      this.startOutcomes.set(query, outcome);
+    }
+    return outcome;
+  }
+
+  private settleStartOutcome(query: ClaudeSdkQuery): void {
+    this.startOutcome(query).settle();
+  }
+
+  /** Hold every start of this session - the launch and each relaunch - to `check`. */
+  configureStartCheck(check: (query: ClaudeSdkQuery, observed: ClaudeStartObservation) => Promise<void>): void {
+    this.startCheck = check;
+  }
+
+  /**
+   * Run the start check on a query that is already attached, so its pump is reading the
+   * process's own output and the check can see an authentication failure in it. A refusal ends
+   * the session with the check's reason BEFORE the process is closed: closing first would let the
+   * pump end the session with a generic reason of its own.
+   */
+  async checkStart(query: ClaudeSdkQuery): Promise<void> {
+    if (!this.startCheck) return;
+    try {
+      await this.startCheck(query, {
+        authFailure: () => this.startAuthFailures.get(query) ?? null,
+        outcome: this.startOutcome(query).settled,
+      });
+    } catch (error) {
+      this.finish(error instanceof Error ? error.message : String(error));
+      await query.return(undefined).catch(() => {});
+      throw error;
+    }
+  }
+
+  get runtimeClosed(): Promise<void> | undefined {
+    if (!this.stopped || !this.priorQueryClosure || !this.latestQueryStart) return undefined;
+    // Stop can win while a replacement is starting. The start promise also waits
+    // for children abandoned by a rejected constructor before it supplies closure.
+    const latestClosed = this.latestQueryStart.then(query => {
+      if (!query) return;
+      const closed = query.runtimeClosed;
+      if (!closed) throw new Error("Claude query has no runtime closure evidence");
+      return closed;
+    });
+    return Promise.all([this.priorQueryClosure, latestClosed]).then(() => {});
+  }
 
   get recoveryProcessId(): number | null {
     return this.authenticationRecovery ? null : this.query?.recoveryProcessId ?? null;
@@ -456,11 +562,13 @@ class ClaudeSdkSession implements SdkSessionHandle {
   private readonly compaction = new CompactionCompletion();
   compact = async (focus: string) => {
     if (this.turnActive) throw new Error("Cannot compact a busy session.");
-    const completed = this.compaction.begin();
-    try {
-      const accepted = await this.sendIfIdle({ text: `/compact ${focus}`.trim() });
-      if (!accepted) this.compaction.fail("The driver refused compaction while busy.");
-    } catch (error) { this.compaction.fail(String(error)); }
+    const completed = this.compaction.begin(() => this.interrupt());
+    // Not awaited, for the same reason as Codex: acceptance that never settles must not keep
+    // the stall bound's rejection from the caller.
+    void this.sendIfIdle({ text: `/compact ${focus}`.trim() }).then(
+      (accepted) => { if (!accepted) this.compaction.fail("The driver refused compaction while busy."); },
+      (error: unknown) => this.compaction.fail(String(error)),
+    );
     return completed;
   };
 
@@ -533,12 +641,27 @@ class ClaudeSdkSession implements SdkSessionHandle {
     this.turnActive = false;
     // Resuming the same conversation retains its cumulative counters and baseline.
     try {
-      const fresh = await this.relaunch(this.turns, this.agentSessionId, this.modelOverride);
+      const staleClosure = stale.runtimeClosed;
+      this.priorQueryClosure = this.priorQueryClosure && staleClosure
+        ? Promise.all([this.priorQueryClosure, staleClosure]).then(() => {})
+        : undefined;
+      let failedClosure: Promise<void> | undefined;
+      const start = this.relaunch(this.turns, this.agentSessionId, this.modelOverride, closed => { failedClosure = closed; });
+      this.latestQueryStart = start.catch(async () => { await failedClosure; return null; });
+      const fresh = await start;
       if (this.stopped) {
         await fresh.return(undefined);
         throw new Error("this session's driver has stopped");
       }
+      // The replacement process starts with no live tasks; the stale one's agents died with it.
+      // Reset only now, in the same synchronous step as `attach`: until then the stale process
+      // is still the attached query and its pump keeps feeding task frames, which would refill
+      // a summary cleared any earlier.
+      this.setSubagents(emptyClaudeSubagents());
       this.attach(fresh);
+      // Attached first, so the replacement's own output - an authentication failure included -
+      // is read while it is checked, exactly as the first start's is.
+      await this.checkStart(fresh);
     } catch (error) {
       this.finish(error instanceof Error ? error.message : String(error));
       throw error;
@@ -549,6 +672,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
     this.turns.push({
       type: "user",
       message: { role: "user", content: turnContent(turn) },
+      ...(turn.clientMessageId && { uuid: turn.clientMessageId }),
       parent_tool_use_id: null,
       ...(this.agentSessionId ? { session_id: this.agentSessionId } : {}),
     });
@@ -557,6 +681,15 @@ class ClaudeSdkSession implements SdkSessionHandle {
     // for the first assistant frame is what keeps the card honest during the seconds a
     // model spends thinking before it emits anything. `turn_done` is the other end.
     this.out.emit({ kind: "state", state: "working", activity: null });
+    // The operator's turn, specifically: a finished agent's own notification can start a
+    // parent turn by itself, and folding there would hide a result nobody has seen yet.
+    this.setSubagents(foldClaudeSubagents(this.subagents));
+  }
+
+  private setSubagents(next: ClaudeSubagentState): void {
+    if (next === this.subagents) return;
+    this.subagents = next;
+    this.subagentEvents.update(claudeSubagentSummary(next));
   }
 
   async interrupt(): Promise<void> {
@@ -784,6 +917,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
       message: { role: "user", content: prompt },
       parent_tool_use_id: null,
     });
+    this.acceptedPromptFingerprint = injectionFingerprint(prompt);
     this.turnActive = true;
     this.out.emit({ kind: "state", state: "working", activity: null });
   }
@@ -797,12 +931,14 @@ class ClaudeSdkSession implements SdkSessionHandle {
       prompt: AsyncIterable<ClaudeSdkUserMessage>,
       resume: string,
       modelOverride: string | null,
+      onFailedStartClosure: (closed: Promise<void>) => void,
     ) => Promise<ClaudeSdkQuery>,
   ): void {
     this.relaunch = relaunch;
   }
 
   attach(query: ClaudeSdkQuery): void {
+    this.latestQueryStart = Promise.resolve(query);
     this.query = query;
     this.queryEnded = false;
     this.authenticationClosedTurn = null;
@@ -986,7 +1122,10 @@ class ClaudeSdkSession implements SdkSessionHandle {
       }
     } catch (err) {
       reason = err instanceof Error ? err.message : String(err);
+      if (isClaudeAuthFailureText(reason)) this.noteStartAuthFailure(query, reason);
     } finally {
+      // A process whose stream ended has nothing more to say about its start.
+      this.settleStartOutcome(query);
       if (this.recoveringQuery === query && !this.stopped) {
         this.recoveringQuery = null;
         if (this.query === query) this.query = null;
@@ -1011,6 +1150,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
 
   private finish(reason: string): void {
     this.disarmAuthenticationStall();
+    this.subagentEvents.dispose();
     this.compaction.fail(reason);
     if (this.stopped && this.query === null) return;
     this.stopped = true;
@@ -1031,9 +1171,21 @@ class ClaudeSdkSession implements SdkSessionHandle {
   }
 
   private consume(message: ClaudeSdkMessage): void {
+    if (isClaudeSubagentFrame(message)) {
+      this.setSubagents(observeClaudeSubagentFrame(this.subagents, message, Date.now()));
+    }
     if (message.type === "system" && message.subtype === "compact_boundary") {
       const metadata = message.compact_metadata as { post_tokens?: number } | undefined;
       this.compaction.observe(metadata?.post_tokens ?? null, defaultWindowForModel(this.modelId));
+      // Every boundary, manual or automatic: the history is a summary from here on.
+      this.out.emit({ kind: "compacted" });
+    }
+    if (this.query) {
+      const authText = claudeAuthFailureFrameText(message);
+      if (authText !== null) this.noteStartAuthFailure(this.query, authText);
+      // A healthy answer proves the login works; a `result` closes the turn either way.
+      const answered = message.type === "assistant" && !message.parent_tool_use_id && !message.error;
+      if (answered || message.type === "result") this.settleStartOutcome(this.query);
     }
     if (message.type === "assistant" && message.error === "authentication_failed") {
       this.authenticationFailed = true;
@@ -1071,6 +1223,15 @@ class ClaudeSdkSession implements SdkSessionHandle {
     if (typeof message.session_id === "string") this.bind(message.session_id);
     if (initialized) this.refreshRateLimits();
     if (message.type === "assistant") {
+      // A sub-agent's own frame. A background agent keeps talking after the parent's turn
+      // has ended, and reading its frames as the parent's would flip an idle card back to
+      // working with no turn to close it. While the parent's turn runs they still describe
+      // what the session is doing, so they update the line without arming anything.
+      if (message.parent_tool_use_id) {
+        if (!this.turnActive) return;
+        this.out.emit({ kind: "state", state: "working", activity: assistantActivity(message) });
+        return;
+      }
       // Proof a turn is running, and the reason `turnActive` cannot get stuck on the wrong
       // value: a turn the CLI started for itself - a resumed stream, or a follow-up it chose
       // to dequeue after a `result` we had already read as the end of the work - re-arms the
@@ -1273,6 +1434,21 @@ function claudeResultCapacityFailure(message: ClaudeSdkMessage): SdkTurnFailure 
   return isProviderCapacityMessage(text) ? { kind: "capacity", message: text } : null;
 }
 
+/**
+ * Claude Code's words when a frame reports that it could not authenticate, or null: the
+ * `authentication_failed` assistant frame, or an error `result` whose text says so (the
+ * `api_error` "Failed to authenticate" close of a turn whose login expired).
+ */
+function claudeAuthFailureFrameText(message: ClaudeSdkMessage): string | null {
+  if (message.type === "assistant" && !message.parent_tool_use_id && message.error === "authentication_failed") {
+    return assistantText(message);
+  }
+  if (message.type !== "result" || message.is_error !== true) return null;
+  const errors = Array.isArray(message.errors) ? message.errors.filter((value): value is string => typeof value === "string") : [];
+  const text = [typeof message.result === "string" ? message.result : "", ...errors].filter(Boolean).join("; ");
+  return isClaudeAuthFailureText(text) ? text : null;
+}
+
 function assistantText(message: ClaudeSdkMessage): string {
   const content = (message as { message?: { content?: unknown } }).message?.content;
   if (typeof content === "string") return content.trim();
@@ -1344,7 +1520,8 @@ function claudeResidentServer(entry: ResidentMcpEntry): Record<string, unknown> 
  *
  * A resident whose profile imports all native sources gives the pin up on purpose
  * (`allNativeSources: "lift-strict-mcp-config"`): its snapshot is rendered the same way, but
- * without either switch, so Claude Code also loads its own configuration and connectors.
+ * without strict config, so Claude Code also loads its own configuration. Cloud connectors
+ * remain enabled unless the profile explicitly opts out to work around plugin deduplication.
  */
 function claudeMcpOptions(opts: SdkLaunchOptions): Pick<ClaudeSdkQueryOptions, "mcpServers" | "strictMcpConfig" | "settings"> {
   // No prototype, so every server name - whatever a configuration used - is an own entry.
@@ -1354,7 +1531,15 @@ function claudeMcpOptions(opts: SdkLaunchOptions): Pick<ClaudeSdkQueryOptions, "
   }
   if (opts.residentMcp) for (const entry of opts.residentMcp.forStart()) servers[entry.name] = claudeResidentServer(entry);
   const listed = Object.keys(servers).length > 0 ? { mcpServers: servers } : {};
-  if (!opts.residentMcp || opts.residentMcp.nativeSources === "all") return listed;
+  if (!opts.residentMcp) return listed;
+  if (opts.residentMcp.nativeSources === "all") {
+    // Claude Code's asynchronous connector dedup can suppress both a plugin server and its
+    // cloud counterpart. The opt-in environment switch skips that fetch without disabling
+    // native plugin configuration. Flag-layer settings scope it to this run, including resume.
+    return opts.residentMcp.disableClaudeAiConnectors
+      ? { ...listed, settings: { env: { ENABLE_CLAUDEAI_MCP_SERVERS: "false" } } }
+      : listed;
+  }
   return {
     ...listed,
     strictMcpConfig: true,
@@ -1478,13 +1663,20 @@ async function residentMcpUnconfirmed(
   allowed: ReadonlySet<string>,
   exact: boolean,
   settleMs: number,
+  observedAuth: () => string | null,
 ): Promise<string | null> {
+  const authBefore = observedAuth();
+  if (authBefore) return claudeAuthProblem(authBefore, "session-output");
   if (!query.mcpServerStatus) return "cannot report its MCP servers, so their set cannot be confirmed";
   const whole = Math.max(1, Math.round(settleMs / 1000));
   const seconds = `${whole} second${whole === 1 ? "" : "s"}`;
   const deadline = Date.now() + settleMs;
   for (;;) {
     const answer = await statusesBefore(query, deadline);
+    // The login outranks whatever the servers say: a process that cannot authenticate reports
+    // them missing or unanswered, which is not their fault.
+    const auth = observedAuth();
+    if (auth) return claudeAuthProblem(auth, "session-output");
     if (answer === "rejected") return "could not report its MCP servers, so their set cannot be confirmed";
     if (answer === "timeout") return `did not report its MCP servers within ${seconds}`;
     const problem = residentMcpStatusProblem(answer, allowed, exact);
@@ -1504,59 +1696,148 @@ async function residentMcpUnconfirmed(
  * A resident on all native sources is not pinned, so only what Mission Control put in its set -
  * its own server and the profile's custom servers - must connect. A native server or connector
  * that fails or waits on a login is left to Claude Code, as in a terminal session.
+ *
+ * A Claude Code process that cannot sign in to Claude never initializes far enough to report its
+ * servers, so the server check alone would name whichever one it looked for first. The login is
+ * therefore checked first: `refuseUnauthenticatedResident` before the process starts, and
+ * `observedAuth` - what the process itself reported - before each reading of the servers and
+ * once more before a server refusal, since its failure frame can land while a reading is out.
+ *
+ * A refusal waits, at most `outcomeMs`, for the process's start outcome first (see
+ * `ClaudeStartObservation`), so an authentication failure reported just after the servers were
+ * read still takes priority. Only a start already being refused pays that wait.
+ *
+ * Throws the refusal without closing the query: `ClaudeSdkSession.checkStart`, the one caller,
+ * ends the session with this reason and then closes it.
  */
-async function verifyResidentMcp(query: ClaudeSdkQuery, opts: SdkLaunchOptions, settleMs: number): Promise<void> {
+async function verifyResidentMcp(
+  query: ClaudeSdkQuery,
+  opts: SdkLaunchOptions,
+  settleMs: number,
+  outcomeMs: number,
+  observed: ClaudeStartObservation,
+): Promise<void> {
   const allowed = new Set([...(opts.residentMcp?.names ?? []), ...(opts.mcp ? [opts.mcp.serverName] : [])]);
   const exact = opts.residentMcp?.nativeSources !== "all";
-  const problem = await residentMcpUnconfirmed(query, allowed, exact, settleMs);
+  const problem = await residentMcpUnconfirmed(query, allowed, exact, settleMs, observed.authFailure);
   if (!problem) return;
-  await query.return(undefined).catch(() => {});
-  throw new Error(`this resident's Claude Code session ${problem}`);
+  // A process that cannot authenticate can report its servers missing before its failure frame
+  // arrives. Before blaming a server, wait - bounded - for the process to say how its start went.
+  if (!observed.authFailure()) await settlesWithin(observed.outcome, outcomeMs);
+  const auth = observed.authFailure();
+  throw new Error(`${RESIDENT_SUBJECT} ${auth ? claudeAuthProblem(auth, "session-output") : problem}`);
+}
+
+const RESIDENT_SUBJECT = "this resident's Claude Code session";
+
+/**
+ * How long a refused resident start waits for its process to say how its start went before the
+ * refusal blames a server. An authentication failure lands within the first API round trip.
+ */
+const RESIDENT_AUTH_OUTCOME_MS = 10_000;
+
+/** What a start check can learn from the process it checks, by reading its own output. */
+interface ClaudeStartObservation {
+  /** Claude Code's words for why this process could not authenticate, once it has said so. */
+  authFailure: () => string | null;
+  /** Settles once the process failed to authenticate, answered, closed its turn, or ended. */
+  outcome: Promise<void>;
+}
+
+/**
+ * Refuse a resident's start, before its Claude Code process exists, when `claude auth status`
+ * under the run's own environment says the login cannot be used. Runs ahead of the MCP check on
+ * every start: launch, resume, and the relaunch after a lost login. A status that cannot be read
+ * is no verdict, and the start goes ahead to the checks after it.
+ */
+async function refuseUnauthenticatedResident(
+  deps: ClaudeSdkDeps,
+  executable: string,
+  env: Record<string, string | undefined>,
+  cwd: string,
+): Promise<void> {
+  if (!deps.authProblem) return;
+  const problem = await deps.authProblem(executable, env, cwd).catch(() => null);
+  if (problem) throw new Error(`${RESIDENT_SUBJECT} ${claudeAuthProblem(problem, "login-status")}`);
 }
 
 export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSpec {
   const settleMs = deps.residentMcpSettleMs ?? RESIDENT_MCP_SETTLE_MS;
+  const outcomeMs = deps.residentAuthOutcomeMs ?? RESIDENT_AUTH_OUTCOME_MS;
   const authTiming: ClaudeAuthTiming = {
     turnGraceMs: deps.authFailureTurnGraceMs ?? DEFAULT_AUTH_TIMING.turnGraceMs,
     drainMs: deps.authRecoveryDrainMs ?? DEFAULT_AUTH_TIMING.drainMs,
   };
   return {
+    clientMessageIds: true,
     answersRequests: CLAUDE_ANSWERS_REQUESTS,
-    async launch(opts: SdkLaunchOptions): Promise<SdkSessionHandle> {
+    async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
+      // Every decision a Claude SDK session asks goes through `request_input` - with its
+      // context and per-option tradeoffs - never the built-in `AskUserQuestion`. That needs
+      // the Mission Control MCP server on this very launch, so a launch without it is
+      // REFUSED rather than started: keeping the built-in would let the session ask a
+      // decision with no room for its context, and removing it with no replacement would
+      // leave the agent no way to ask at all. Checked before anything is started.
+      const askChannel = sdkAskChannel(opts.mcp?.serverName ?? null);
+      if (!askChannel) {
+        throw new Error(
+          "Claude sessions on the Agent SDK runtime ask every decision through Mission Control's " +
+            "request_input tool, but this launch was not given Mission Control's MCP server " +
+            "(is the MCP bundle built? run: npm run build)",
+        );
+      }
       const session = new ClaudeSdkSession(opts.cwd, opts.resume, authTiming);
       // Turn one is queued before the query is constructed, so the first thing the CLI
       // reads is the intent - there is no separate "type the prompt" step to race.
       if (opts.prompt) session.seed(opts.prompt);
       const permissionMode = sdkPermissionMode(opts.permissionMode);
-      const options: ClaudeSdkQueryOptions = {
-        cwd: opts.cwd,
-        pathToClaudeCodeExecutable: await deps.executable(),
-        // This session's trace context, which also clears any `TRACEPARENT` the daemon
-        // inherited. Claude Code reads it at each interaction span in an SDK session; it
-        // needs no `CLAUDE_CODE_PROPAGATE_TRACEPARENT`, which governs OUTBOUND headers.
-        env: withAgentTraceContext(
-          withAdvisorEnv(withArtifactTool({ ...deps.env(opts.cwd, opts.stateHome), ...(opts.residentStateDir ? { RESIDENT_STATE_DIR: opts.residentStateDir } : {}) }), opts.advisorModel),
+      // The ask redirect leads and the operator's standing instructions follow, the order the
+      // terminal launch joins them in (`systemPromptAppendArgs`).
+      const systemPromptAppend = [askChannel.redirect, opts.standingInstructions]
+        .filter((part): part is string => !!part)
+        .join("\n\n");
+      const executable = await deps.executable();
+      // This session's trace context, which also clears any `TRACEPARENT` the daemon
+      // inherited. Claude Code reads it at each interaction span in an SDK session; it
+      // needs no `CLAUDE_CODE_PROPAGATE_TRACEPARENT`, which governs OUTBOUND headers.
+      // And this launch's work unit, which also clears any `WORK_UNIT_ID` the daemon
+      // inherited. The in-session relaunch reuses this environment, so it carries the same
+      // value and is not a new decision.
+      const env = withWorkUnit(
+        withAgentTraceContext(
+          withAdvisorEnv(withArtifactTool({ ...deps.env(opts.cwd, opts.stateHome, opts.namedEnvironment), ...(opts.residentStateDir ? { RESIDENT_STATE_DIR: opts.residentStateDir } : {}) }), opts.advisorModel),
           opts.traceContext,
         ),
+        opts.workUnitId,
+      );
+      // A resident's login is checked before anything is started or any MCP credential issued,
+      // so an expired login is reported as itself and never as a server that did not appear.
+      if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
+      const options: ClaudeSdkQueryOptions = {
+        cwd: opts.cwd,
+        pathToClaudeCodeExecutable: executable,
+        env,
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.effort ? { effort: opts.effort } : {}),
         ...(permissionMode ? { permissionMode } : {}),
-        // The operator's repository standing instructions, as a NON-DESTRUCTIVE append.
+        // The ask-channel redirect and the operator's repository standing instructions, as
+        // a NON-DESTRUCTIVE append.
         //
         // The preset object is the only form that can do this. A bare `string` here
         // REPLACES Claude Code's own system prompt, which would turn an embedded session
         // into a different agent from the dispatched pane running the same task. Omitted
-        // entirely when there is nothing to send, so an ordinary session's options object
-        // is exactly what it always was.
-        ...(opts.standingInstructions
+        // entirely when there is nothing to send.
+        ...(systemPromptAppend
           ? {
               systemPrompt: {
                 type: "preset" as const,
                 preset: "claude_code" as const,
-                append: opts.standingInstructions,
+                append: systemPromptAppend,
               },
             }
           : {}),
+        allowedTools: askChannel.allowedTools,
+        disallowedTools: askChannel.disallowedTools,
         // The secondary worktrees of a multi-repo task. Spread conditionally so an
         // ordinary session's options object is exactly what it always was.
         //
@@ -1589,11 +1870,10 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         allowDangerouslySkipPermissions: true,
         ...(opts.resume ? { resume: opts.resume } : {}),
         ...claudeFlagOptions(opts),
-        // The ask channel's disallow + redirect are deliberately NOT rendered here. They
-        // exist because a menu on a child's screen is unreadable to the dashboard; a
-        // driver request IS the dashboard's own control, so the native tool is better
-        // than the MCP stand-in it was approximating. The MCP server still rides along
-        // above, because `report_status` and the rest are not about asking questions.
+        // The ask channel's allow, disallow and redirect are rendered above on every launch
+        // (`sdkAskChannel`; a launch without the Mission server is refused at the top), so a
+        // decision this session asks goes through `request_input` with its context and
+        // tradeoffs, as on every other runtime.
         canUseTool: session.canUseTool,
         hooks: session.hooks(),
         // CLAUDE.md, skills and the operator's settings - the same sources an
@@ -1604,25 +1884,30 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         // kills it). A turn ceiling here would end one mid-work with no way to say so.
         includePartialMessages: false,
       };
-      session.configureRelaunch(async (prompt, resume, modelOverride) => {
+      session.configureRelaunch(async (prompt, resume, modelOverride, onFailedStartClosure) => {
         const { resume: _previousResume, ...base } = options;
+        // The relaunch after a lost login is a start like any other: an operator who has not
+        // signed in again is told so before a replacement process is started.
+        if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
         // A resident's launcher credentials are single-use and were spent by the process being
         // replaced, so the replacement mints its own.
-        const fresh = await deps.query({ prompt, options: {
+        const fresh = await deps.query({ childOwner: opts.childOwner, onFailedStartClosure, prompt, options: {
           ...base,
           ...claudeFlagOptions(opts),
           // The original options predate any accepted live model change.
           ...(modelOverride ? { model: modelOverride } : {}),
           resume,
         } });
-        // The replacement starts its servers again, so it is held to the same check as the first
-        // start; a refusal here ends the session with its reason.
-        if (opts.residentMcp) await verifyResidentMcp(fresh, opts, settleMs);
+        // The replacement starts its servers again, so the session holds it to the same start
+        // check as the first, once it is attached; a refusal there ends the session with its reason.
         return fresh;
       });
-      const query = await deps.query({ prompt: session.input(), options });
+      if (opts.residentMcp) {
+        session.configureStartCheck((query, observed) => verifyResidentMcp(query, opts, settleMs, outcomeMs, observed));
+      }
+      const query = await deps.query({ childOwner: opts.childOwner, prompt: session.input(), options });
       session.attach(query);
-      if (opts.residentMcp) await verifyResidentMcp(query, opts, settleMs);
+      await session.checkStart(query);
       return session;
     },
   };

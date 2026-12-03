@@ -1,9 +1,9 @@
 import { createElement, memo, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import type { PluggableList } from "unified";
-import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
 import rehypeHighlight from "rehype-highlight";
+import { MARKDOWN_REMARK_PLUGINS } from "@shared/markdown-config.ts";
 import { markdownLinkUrl } from "../lib/workspaceLinks.ts";
 import { rehypeWorkspacePaths, WORKSPACE_PATH_CLASS } from "../lib/rehypeWorkspacePaths.ts";
 import { blockRangeFromNode, type MarkdownBlockRange } from "../lib/markdownBlocks.ts";
@@ -34,12 +34,16 @@ export type { MarkdownFindHit } from "../lib/rehypeFindMarks.ts";
 
 const HIGHLIGHT_OPTIONS = { detect: false, ignoreMissing: true };
 
+/** The shared dialect, with chat's single-newline breaks added. */
+const CHAT_REMARK_PLUGINS: PluggableList = [...MARKDOWN_REMARK_PLUGINS, remarkBreaks];
+
 /** A checkout listing the caller has, or nothing yet - see `rehypeWorkspacePaths`. */
 export type WorkspacePaths = ReadonlySet<string> | null;
 
 function WorkspaceAnchor({
   href,
   onLink,
+  children,
   ...props
 }: React.AnchorHTMLAttributes<HTMLAnchorElement> & {
   onLink: WorkspaceLinkHandler;
@@ -92,7 +96,9 @@ function WorkspaceAnchor({
           }
           if (href && shouldOpen && handler.current(href) === true) event.preventDefault();
         }}
-      />
+      >
+        {children}
+      </a>
     </Tooltip>
   );
 }
@@ -273,7 +279,7 @@ function MarkdownBody({
   const findCurrentKey = find?.currentKey ?? null;
   const findHits = find?.onHits;
   const components = useMemo(() => {
-    const anchor = ({ node: _node, href, onClick: _onClick, ...props }: React.ComponentPropsWithoutRef<"a"> & {
+    const anchor = ({ node: _node, href, onClick: _onClick, children, ...props }: React.ComponentPropsWithoutRef<"a"> & {
       node?: unknown;
     }) =>
       linkable ? (
@@ -281,7 +287,9 @@ function MarkdownBody({
           {...props}
           href={href}
           onLink={(link, probe) => linkHandler.current?.(link, probe) ?? false}
-        />
+        >
+          {children}
+        </WorkspaceAnchor>
       ) : (
         <Tooltip label={href || "Blocked link"}>
           <a
@@ -289,7 +297,9 @@ function MarkdownBody({
             href={href}
             target={href?.startsWith("http") ? "_blank" : undefined}
             rel={href?.startsWith("http") ? "noreferrer noopener" : undefined}
-          />
+          >
+            {children}
+          </a>
         </Tooltip>
       );
     const fenced = diagramRenderers
@@ -418,7 +428,7 @@ function MarkdownBody({
   });
   return (
     <ReactMarkdown
-      remarkPlugins={breaks ? [remarkGfm, remarkBreaks] : [remarkGfm]}
+      remarkPlugins={breaks ? CHAT_REMARK_PLUGINS : MARKDOWN_REMARK_PLUGINS}
       rehypePlugins={rehypePlugins}
       urlTransform={(url, key) => key === "href" ? markdownLinkUrl(url) : defaultUrlTransform(url)}
       components={components}

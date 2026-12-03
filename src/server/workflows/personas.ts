@@ -204,6 +204,10 @@ export class PersonaManager {
     );
   }
 
+  setRepositoryAccess(id: string, input: { expectedAccessRevision: number; repositoryAccess: NonNullable<CreatePersona["repositoryAccess"]> }): PersonaMutation {
+    return this.publish(this.store.setPersonaRepositoryAccess(id, input.expectedAccessRevision, input.repositoryAccess, Date.now()));
+  }
+
   update(id: string, input: UpdatePersona, now = Date.now()): PersonaMutation {
     const { expectedRevision, ...patch } = input;
     const refused = this.unsupportedEffort(id, input);
@@ -412,6 +416,21 @@ export class PersonaManager {
     for (const persona of this.store.personaCatalog()) {
       this.registry.upsertPersona(personaView(persona));
     }
+  }
+
+  /**
+   * Write new guidance, compare-and-set, inside whatever transaction the caller holds, and
+   * publish nothing. A resident's approved instruction change commits this together with the
+   * review answer that approved it, then calls `announce` once that transaction has committed:
+   * an SSE frame cannot be rolled back.
+   */
+  writeGuidance(id: string, expectedRevision: number, guidanceMarkdown: string, now = Date.now()): PersonaStoreWrite {
+    return this.store.updatePersonaCas(id, expectedRevision, { guidanceMarkdown }, now);
+  }
+
+  /** Publish a Persona whose write has already committed. */
+  announce(persona: Persona): void {
+    this.registry.upsertPersona(personaView(persona));
   }
 
   private publish(result: PersonaStoreWrite): PersonaMutation {

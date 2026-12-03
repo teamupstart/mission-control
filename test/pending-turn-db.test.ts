@@ -1,11 +1,11 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-pending-turn-db-"));
+const home = tempDir("mission-pending-turn-db-");
 process.env.MISSION_HOME = home;
 
 // Open a database containing the previous outbox schema, as an upgrade would.
@@ -20,6 +20,7 @@ legacy.close();
 
 const {
   claimNextPendingTurn,
+  closeDb,
   clearPendingTurns,
   createPendingTurn,
   deleteClaimedPendingTurn,
@@ -32,6 +33,7 @@ const {
   releasePendingTurn,
   resolveUncertainPendingTurn,
   retryPendingTurn,
+  retireDeliveredPendingTurnKey,
   openDb,
 } = await import("../src/server/db.ts");
 
@@ -48,6 +50,24 @@ test("upgrading the existing outbox keeps old messages on next-turn delivery", (
   assert.equal(row.deadlineAt, null);
   assert.equal(row.interruptAttemptedAt, null);
   clearPendingTurns("legacy");
+});
+
+test("the upgrade remembers live and retired spoken IDs across subsequent opens", () => {
+  const live = { id: "voice:live", noteKey: "upgrade", spokenSessionId: "sdk:upgrade", text: "go", spokenWords: "go", now: 10 };
+  const queued = createPendingTurn(live);
+  openDb().exec(`INSERT INTO session_spoken_turns
+    (id, note_key, fingerprint, spoken_words, received, delivered_at, outbox_turn_id)
+    VALUES ('receipt', 'upgrade', 'print', 'done', 'done', 1, 'voice:retired');
+    DROP TABLE spoken_outbox_ids;
+    PRAGMA user_version = 60`);
+  closeDb();
+  assert.deepEqual(createPendingTurn(live), queued);
+  assert.ok(recallPendingTurn(live.noteKey, live.id, queued.revision));
+  closeDb();
+  for (const id of [live.id, "voice:retired"]) {
+    assert.throws(() => createPendingTurn({ ...live, id }), /already queued/);
+  }
+  assert.deepEqual(listPendingTurns(live.noteKey), []);
 });
 
 test("an unknown stored delivery mode blocks selection of another row", () => {
@@ -180,7 +200,7 @@ test("reset cleanup can preserve only an ambiguous claimed row", () => {
     21,
   )!;
 
-  assert.equal(clearPendingTurns(key, [uncertain.id]), 1);
+  assert.deepEqual(clearPendingTurns(key, [uncertain.id]), { count: 1, spokenIds: [] });
   assert.deepEqual(
     listPendingTurns(key).map((turn) => [turn.id, turn.state]),
     [[uncertain.id, "uncertain"]],
@@ -210,4 +230,43 @@ test("an expedited row survives persistence, uses CAS, and unresolved sends bloc
   markPendingTurnUncertain(claimed.id, claimed.revision, "lost receipt", 202);
   assert.equal(claimNextPendingTurn(key, 203, { id: earlier.id, revision: earlier.revision }), null);
   clearPendingTurns(key);
+});
+
+test("identical operator messages retain separate confirmed recipient bindings through retry and reopen", async () => {
+  const noteKey = "operator-confirmed";
+  const operatorTarget = { sessionId: "sdk:recipient" };
+  for (const id of ["operator-a", "operator-b", "operator-foreign"]) {
+    const input = { noteKey, id, text: "Fix CI", now: 10, operatorTarget: { ...operatorTarget, answerChoice: false, answerCommand: true } };
+    const queued = createPendingTurn(input);
+    assert.equal(queued.answerChoice, false);
+    assert.equal(queued.answerCommand, true);
+    assert.deepEqual(listPendingTurns(noteKey).find(turn => turn.id === id), queued);
+  }
+  const claim = claimNextPendingTurn(noteKey, 20)!;
+  assert.ok(releasePendingTurn(claim.id, claim.revision, "refused", 21));
+  closeDb();
+  for (const id of ["operator-a", "operator-b", "operator-foreign"]) {
+    const row = claimNextPendingTurn(noteKey, 22)!;
+    assert.equal(row.id, id);
+    const sessionId = id === "operator-foreign" ? "sdk:another" : operatorTarget.sessionId;
+    assert.equal(retireDeliveredPendingTurnKey(id, row.revision, 23, null, sessionId, "original-episode"), noteKey);
+    assert.equal(retireDeliveredPendingTurnKey(id, row.revision, 24, null, sessionId), null);
+  }
+  closeDb();
+  const { stageWrittenReply, bindWrittenReply } = await import("../src/server/voice/direct-answer-records.ts");
+  const { toMessage } = await import("../src/server/harness/claude/transcript.ts");
+  for (const requestId of ["operator-b", "operator-a"]) {
+    const receipt = stageWrittenReply(operatorTarget.sessionId, "original-episode", { requestId, kind: "work", final: true })?.receipt;
+    assert.ok(receipt);
+    const text = "Fixed.\n\n[mission-control:final receipt=" + receipt + "]";
+    const final = toMessage({ type: "assistant", uuid: "final-" + requestId,
+      message: { role: "assistant", stop_reason: "end_turn", content: text } })!;
+    assert.equal(bindWrittenReply("original-episode", final), requestId);
+  }
+  closeDb();
+  const rows = openDb().prepare("SELECT * FROM operator_request_deliveries ORDER BY request_id").all();
+  assert.deepEqual(rows.map(row => [row.request_id, row.session_id, row.channel, row.final_record_id, row.answer_policy]), [
+    ["operator-a", operatorTarget.sessionId, "typed", "final-operator-a", null],
+    ["operator-b", operatorTarget.sessionId, "typed", "final-operator-b", null],
+  ]);
 });

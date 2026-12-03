@@ -11,6 +11,10 @@ import {
 } from "../fixtures/conductor.ts";
 import { pipelineRepoKey } from "../../src/shared/pipeline.ts";
 
+import { CONDUCTOR_INTEGRATION_ENABLED } from "../../src/shared/conductor-integration.ts";
+
+test.skip(!CONDUCTOR_INTEGRATION_ENABLED, "the ai-conductor integration is temporarily hidden");
+
 /**
  * The Runs page's Pipelines tab: what an external SDLC engine is driving, read in Mission
  * Control.
@@ -60,7 +64,6 @@ async function shoot(target: Page | Locator, name: string): Promise<void> {
     path: `${EVIDENCE}${name}.png`,
     ...("mouse" in target ? { fullPage: true } : {}),
   });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/runs-pipelines-tab/${name}.png`);
 }
 

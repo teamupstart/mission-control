@@ -1,7 +1,10 @@
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { episodeDeliveryLabel, sessionEndActions } from "../lib/session-end-actions.ts";
 import { useState } from "react";
-import type { Session, Task } from "@shared/types.ts";
+import { taskHasWorktrees } from "@shared/task-repos.ts";
+import { managedEndDisposition, type Session, type Task } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
-import { retroBackstopOffer, retroOutcome } from "../lib/retro-offer.ts";
+import { retroBackstopOffer, retroOutcome, type ResidentRetroContext } from "../lib/retro-offer.ts";
 import { useTourTaskTargetRef } from "../tour/target-context.tsx";
 import { AgentDot } from "./session-bits.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
@@ -29,6 +32,7 @@ export function CompleteModal({
   tasks,
   tourOutcome,
   lead,
+  resident,
   onCompleted,
   onClose,
 }: {
@@ -42,11 +46,15 @@ export function CompleteModal({
   tourOutcome?: string;
   /** Why the dialog opened on its own, when it did - Restart on new profile's offer. */
   lead?: string;
+  /** What the dashboard knows about a resident session's profile, for its retro offer. */
+  resident?: ResidentRetroContext;
   /** Fired once the task is closed and session shutdown is accepted, so App drops detail. */
   onCompleted?: () => void;
   onClose: () => void;
 }): React.JSX.Element {
-  const task = session.task;
+  const actions = sessionEndActions(session, useFeatureFlag("managed-session-completion"));
+  const task = actions.task ?? tasks.find(t => t.id === session.managedEpisode?.taskId);
+  const taskDetails = tasks.find((candidate) => candidate.id === task?.id);
   const tourPreview = tourOutcome !== undefined;
   const [outcome, setOutcome] = useState(tourOutcome ?? "");
   const tourTargetRef = useTourTaskTargetRef<HTMLElement>("see-work:complete-modal", task?.id);
@@ -71,8 +79,9 @@ export function CompleteModal({
   } | null>(null);
   // A modal can stay mounted while its live session snapshot changes. Never let one
   // scout's warning authorize a later task or work episode that happens to reuse it.
+  const episode = session.managedEpisode?.refusal ? null : session.managedEpisode;
   const activeScoutWarning =
-    scoutWarning?.sessionId === session.id && scoutWarning.taskId === task?.id
+    !episode && scoutWarning?.sessionId === session.id && scoutWarning.taskId === task?.id
       ? scoutWarning.problems
       : null;
   /** A success worth saying out loud - today, only the retro that became a backlog task. */
@@ -90,29 +99,44 @@ export function CompleteModal({
    * a turn this session has to take, so completing and killing it first would deliver the
    * instruction into a conversation that is being torn down. Complete is still one click away
    * once the retro has been through its approvals.
+   *
+   * A resident's retro is the other kind: it reviews the resident's conversation and proposes
+   * changes to its standing instructions, which the operator selects from in a review before
+   * coming back here to complete it.
    */
-  const retro = retroBackstopOffer(session);
+  const retro = retroBackstopOffer(session, resident);
   const retroLabel = retro?.label ?? (tourPreview ? "Run a retro first" : null);
 
   // Tasks held up by an operator-declared edge onto this one that no merge has closed.
   // Counted here rather than asked of the server: the dashboard already holds every
   // task, and a number that lagged the snapshot would be a promise about work the
   // confirm is not actually going to release.
-  const dependents = task
+  const confirmedTaskId = session.managedEpisode?.taskId ?? task?.id;
+  const dependents = confirmedTaskId
     ? tasks.filter((candidate) =>
         candidate.dependencies.some(
           (dependency) =>
             dependency.type === "task" &&
-            dependency.taskId === task.id &&
+            dependency.taskId === confirmedTaskId &&
             dependency.satisfiedAt === null,
         ),
       )
     : [];
 
-  const canComplete = Boolean(task) && !busy && !tourPreview;
+  const canComplete = Boolean(task || episode) && !busy && !tourPreview;
 
   async function confirm(): Promise<void> {
-    if (!canComplete || !task) return;
+    if (!canComplete) return;
+    if (episode) {
+      setBusy(true);
+      const result = await api.endEpisode(episode);
+      setBusy(false);
+      if (!result.ok) { setError(result.error ?? "Could not end this episode"); return; }
+      onCompleted?.();
+      close();
+      return;
+    }
+    if (!task) return;
     setBusy(true);
     setError(null);
     // An outcome is useful context, not permission to finish. Keep the wire contract's
@@ -189,7 +213,7 @@ export function CompleteModal({
       onClose={close}
       className="modal complete-modal"
       role="dialog"
-      ariaLabel="Complete task and close session"
+      ariaLabel={episode && !confirmedTaskId ? "Complete session" : "Complete task and close session"}
       surfaceRef={tourTargetRef}
       closable={!busy}
     >
@@ -200,7 +224,7 @@ export function CompleteModal({
         }}
       >
         <header className="modal-head">
-          <h2>Complete {task ? "task" : "session"}</h2>
+          <h2>Complete {confirmedTaskId ? "task" : "session"}</h2>
           <Tooltip label="Close without completing (Escape)">
             <button
               type="button"
@@ -221,12 +245,21 @@ export function CompleteModal({
             <span className="complete-name">{session.name || "(unnamed)"}</span>
           </p>
 
-          {task ? (
+          {episode ? (
+            <p>{task?.title ?? episode.taskId ?? session.name} · {episodeDeliveryLabel(episode)}.
+              {" "}{dependents.length} dependent tasks still waiting. {episode.checkouts.length ? "Checkouts held for guarded recovery: " + episode.checkouts.join(", ") : "Closing this session leaves the files in " + session.cwd + " in place."}</p>
+          ) : task ? (
             <>
               <p className="complete-task">
-                Marks <strong>{task.title}</strong> done, then closes this session. Task-owned
-                worktrees are reset and returned after required archives are saved. Remaining
-                local changes are discarded.
+                Marks <strong>{task.title}</strong> done, then closes this session.{" "}
+                After verified departure, eligible quarantined pool slots and their local work are removed.
+                {taskDetails && taskHasWorktrees(taskDetails) && (
+                  <>
+                    {" "}Other task-owned worktrees follow retention. The retention
+                    window starts when the last tracked session using the worktrees leaves.
+                    Automatic cleanup requires clean worktrees with commits published to origin.
+                  </>
+                )}
               </p>
 
               <label className="complete-field">
@@ -353,9 +386,9 @@ export function CompleteModal({
             >
               {busy
                 ? "Completing…"
-                : activeScoutWarning
-                  ? "Close without report"
-                  : "Complete & close"}
+                : episode
+                  ? (managedEndDisposition(episode) === "Completed" ? "Complete" : "End without shipping")
+                  : activeScoutWarning ? "Close without report" : "Complete & close"}
             </button>
           </Tooltip>
         </footer>

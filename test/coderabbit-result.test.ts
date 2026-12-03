@@ -3,10 +3,11 @@
 // No fixture invokes a real reviewer. Complete stdout and exit must agree independently.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CodeRabbitResultParser, CODERABBIT_RESULT_LIMITS, type CodeRabbitChangedPaths } from "../src/server/workflows/coderabbit-result.ts";
+import { CodeRabbitResultParser, CODERABBIT_RESULT_LIMITS } from "../src/server/workflows/coderabbit-result.ts";
+import type { ReviewChangedPaths } from "../src/server/workflows/review-comparison.ts";
 const finding = { type: "finding", severity: "major", fileName: "src/🙂.ts", title: "Verify this claim", comment: "Details", codegenInstructions: "Inspect before fixing", suggestions: ["untrusted snippet"], startLine: 1, endLine: 2 };
 const complete = { type: "complete", status: "review_completed", outcome: "completed", unreviewedFileCount: 0, findings: 1, gate: { threshold: "major", status: "blocked", blockingFindings: 1 } };
-function parse(events: unknown[], exit = 2, empty = false, paths: CodeRabbitChangedPaths | null = null) {
+function parse(events: unknown[], exit = 2, empty = false, paths: ReviewChangedPaths | null = null) {
   const parser = new CodeRabbitResultParser("attempt", "major", paths);
   parser.push(Buffer.from(events.map(e=>JSON.stringify(e)).join("\n")+"\n"));
   return parser.finish(exit, empty);
@@ -104,7 +105,7 @@ const reviewedFilesComplete = { type: "complete", status: "review_completed", fi
   gate: { threshold: "major", status: "passed", blockingFindings: 0 },
   reviewedFiles: ["docs/task-read.md", "internal/service/task_read.go", "openapi/openapi.yaml"],
   outcome: "completed", message: "Review completed" };
-const changed: CodeRabbitChangedPaths = { required: ["docs/task-read.md", "internal/service/task_read.go", "openapi/openapi.yaml"],
+const changed: ReviewChangedPaths = { required: ["docs/task-read.md", "internal/service/task_read.go", "openapi/openapi.yaml"],
   allowed: ["docs/task-read.md", "internal/service/task_read.go", "openapi/openapi.yaml"] };
 test("a reviewedFiles completion that covers exactly the pinned comparison passes", () => {
   const r = parse([{ type: "heartbeat", status: "reviewing" }, reviewedFilesComplete], 0, false, changed);
@@ -126,7 +127,7 @@ test("reviewedFiles that miss a changed file, or name one outside the comparison
   assert.match(outside.diagnostic, /0 of 3 changed files not reviewed, 1 reviewed files outside/);
 });
 test("deleted and renamed-away paths may be reviewed but are never required", () => {
-  const paths: CodeRabbitChangedPaths = { required: ["src/new.ts"], allowed: ["src/new.ts", "src/old.ts"] };
+  const paths: ReviewChangedPaths = { required: ["src/new.ts"], allowed: ["src/new.ts", "src/old.ts"] };
   for (const reviewedFiles of [["src/new.ts"], ["src/new.ts", "src/old.ts"]]) {
     assert.equal(parse([{ ...reviewedFilesComplete, reviewedFiles }], 0, false, paths).status, "passed");
   }
@@ -150,4 +151,42 @@ test("both coverage shapes together must both agree", () => {
 test("a no-change skip with an empty reviewedFiles list matches an empty comparison", () => {
   const skipped = { ...reviewedFilesComplete, status: "review_skipped", reviewedFiles: [] };
   assert.equal(parse([skipped], 0, true, { required: [], allowed: [] }).status, "skipped");
+});
+
+test("only an explicitly recoverable connection error permits automatic recovery", () => {
+  for (const [errorType, recoverable, expected] of [
+    ["connection", true, true], ["connection", false, undefined],
+    ["connection", "true", undefined], ["authentication", true, undefined],
+    ["rate_limit", true, undefined], ["usage", true, undefined],
+  ] as const) {
+    const result = parse([{ type: "heartbeat", status: "reviewing" },
+      { type: "error", errorType, recoverable, message: "Connection failed: WebSocket closed", retryAfterSeconds: 90 }, complete], 1);
+    assert.equal(result.status, "incomplete");
+    assert.equal(result.retryableConnection, expected);
+    if (expected) assert.match(result.diagnostic, /WebSocket closed/);
+  }
+});
+
+test("auth, credit decisions and malformed output revoke recovery even after a connection failure", () => {
+  const connection = { type: "error", errorType: "connection", recoverable: true };
+  for (const decision of [{ type: "action_required", action: "use-credits" }, { type: "auth" }, { type: "error", errorType: "usage" }]) {
+    for (const events of [[connection, decision], [decision, connection]]) {
+      const result = parse(events, 1);
+      assert.equal(result.status, "incomplete");
+      assert.equal(result.retryableConnection, undefined);
+    }
+  }
+  for (const invalid of [Buffer.from("invalid\n"), Buffer.from([0xff]), Buffer.from("x".repeat(CODERABBIT_RESULT_LIMITS.recordBytes + 1)), Buffer.from("null\n")]) {
+    const parser = new CodeRabbitResultParser("bad", "major", null);
+    parser.push(Buffer.from(JSON.stringify(connection) + "\n"));
+    parser.push(invalid);
+    assert.equal(parser.finish(1, false).retryableConnection, undefined);
+  }
+});
+
+test("connection recovery preserves the longest vendor wait, including waits over a day", () => {
+  const before = Date.now();
+  const result = parse([172800, 60].map(retryAfterSeconds => ({ type: "error", errorType: "connection", recoverable: true, retryAfterSeconds })), 1);
+  assert.ok(result.retryAt! >= before + 172800000);
+  assert.equal(result.retryableConnection, true);
 });

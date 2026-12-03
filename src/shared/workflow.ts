@@ -1,5 +1,9 @@
+import type { LlmSpendModelUsage } from "./llm-spend.ts";
+import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
-import { LLM_IMAGE_LIMITS, LLM_RUNNER_IDS, type LlmRunnerId, type ResolvedLlmRunner } from "./llm.ts";
+import type { KindWorkflowDefaults } from "./task.ts";
+import { LLM_IMAGE_LIMITS, LLM_RUNNER_IDS, resolveLlmEffort } from "./llm.ts";
+import type { LlmRunnerId, ResolvedLlmEffort, ResolvedLlmRunner } from "./llm.ts";
 import type { RasterImageMimeType } from "./images.ts";
 import type { InspectorPosture } from "./inspector.ts";
 import type { PlanPublicationContext } from "./plan-publication.ts";
@@ -15,10 +19,7 @@ import { providerModelDefault } from "./model.ts";
 import { launchEffortLevels } from "./harness-capabilities.ts";
 import type { ThinkingLevel } from "./types.ts";
 import { repoAllowlisted } from "./allowlist.ts";
-import {
-  NO_MISTAKES_REVIEW_WORKFLOW_ID,
-  parseBuiltinWorkflowVersionId,
-} from "./builtin-workflow.ts";
+import { parseBuiltinWorkflowVersionId } from "./builtin-workflow.ts";
 
 // Browser-safe workflow contracts. This module is intentionally data and pure helpers only:
 // the daemon persists and executes these records, while the dashboard renders the same wire
@@ -35,7 +36,7 @@ export type WorkflowNodeAttemptId = string;
 export type WorkflowDeliveryId = string;
 export type WorkflowLlmCallId = string;
 
-export const WORKFLOW_LIMITS = {
+const WORKFLOW_LIMITS_BASE = {
   personaName: 100,
   personaDescription: 500,
   personaGuidanceBytes: 100_000,
@@ -110,7 +111,7 @@ export const WORKFLOW_LIMITS = {
   eventPayloadBytes: 64_000,
   canvasCoordinateAbs: 100_000,
   repairRoundsMin: 1,
-  repairRoundsMax: 20,
+  repairRoundsMax: 40,
   feedbackFieldBytes: 4_000,
   feedbackPayloadBytes: 8_000,
   readinessOverrideReason: 2_000,
@@ -140,6 +141,13 @@ export const WORKFLOW_LIMITS = {
    * operator is least likely to look at.
    */
   commandMaxRunsMin: 1,
+  checkCommandArgs: 32,
+  checkCommandArg: 1_000,
+  checkCommandLength: 4_000,
+} as const;
+
+export const WORKFLOW_LIMITS = {
+  ...WORKFLOW_LIMITS_BASE,
   /**
    * The ceiling on the same budget: `repairRoundsMax` PLUS ONE, and the plus one is the point.
    *
@@ -150,13 +158,10 @@ export const WORKFLOW_LIMITS = {
    * alone would leave the option labelled "every round" one execution short, and the last
    * repair round an operator paid for would skip the gate they asked to run every time.
    *
-   * Derived from the round ceiling rather than written as a number, so the two cannot drift
-   * apart if that ceiling ever moves.
+   * Computed from `repairRoundsMax`, not restated, so the two cannot drift apart when that
+   * ceiling moves.
    */
-  commandMaxRunsMax: 21,
-  checkCommandArgs: 32,
-  checkCommandArg: 1_000,
-  checkCommandLength: 4_000,
+  commandMaxRunsMax: WORKFLOW_LIMITS_BASE.repairRoundsMax + 1,
 } as const;
 
 /**
@@ -178,6 +183,7 @@ export const JSON_UTF8_MAX_BYTES_PER_CHAR = 6;
 export const WORKFLOW_EXECUTION_LIMITS = {
   contextJsonBytes: 2_000_000,
   verdictJsonBytes: 12_000,
+  personaRejectionBytes: 64_000,
   verdictSummary: 2_000,
   verdictReason: 4_000,
   verdictChanges: 20,
@@ -373,6 +379,8 @@ export type WorkflowEvidenceReadinessWarningCode =
   (typeof WORKFLOW_EVIDENCE_READINESS_WARNING_CODES)[number];
 
 export interface WorkflowCanonicalCriterion {
+  /** Absent on legacy criteria; null records a non-publication outcome. Graph ownership still gates deferral. */
+  fulfilledByAction?: "pull_request" | null;
   id: string;
   text: string;
   material: boolean;
@@ -452,6 +460,8 @@ export interface WorkflowEvidenceReadinessLink {
 }
 
 export interface WorkflowEvidenceReadinessCriterion {
+  /** Still owed by a later workflow action, never a claim of satisfaction. */
+  deferredToAction?: "pull_request";
   criterionId: string;
   criterion: string;
   material: boolean;
@@ -634,6 +644,7 @@ export function evaluateWorkflowEvidenceReadiness(input: {
   unavailableReason?: string | null;
   selection?: WorkflowCoverageSelection;
   enforceCoverage?: boolean;
+  pendingPullRequestAction?: boolean;
 }): WorkflowEvidenceReadinessResult {
   const unavailableReason = input.unavailableReason
     ?? (input.coverage.length > 0 && input.canonicalCriteria.length === 0
@@ -680,6 +691,7 @@ export function evaluateWorkflowEvidenceReadiness(input: {
       ?? candidates[0] ?? null;
     const gaps: WorkflowEvidenceReadinessGapCode[] = [];
     const warnings: WorkflowEvidenceReadinessWarningCode[] = [];
+    const deferred = canonical.fulfilledByAction === "pull_request" && input.pendingPullRequestAction;
     if (canonical.material && !claim) gaps.push("missing_coverage");
     if (matchedIds.length > 1) warnings.push("ambiguous_mapping");
     const proof = claim ? resolveCoverageClaimProof(claim, evidence) : null;
@@ -691,6 +703,7 @@ export function evaluateWorkflowEvidenceReadiness(input: {
       && canonical.suggestedProofClass !== claim.proofClass
     ) warnings.push("model_proof_class_disagreement");
     return {
+      ...(deferred ? { deferredToAction: "pull_request" as const } : {}),
       criterionId: canonical.id,
       criterion: canonical.text,
       material: canonical.material,
@@ -699,7 +712,7 @@ export function evaluateWorkflowEvidenceReadiness(input: {
       authorProofClass: claim?.proofClass ?? null,
       suggestedProofClass: canonical.suggestedProofClass,
       links,
-      gaps: canonical.material ? [...new Set(gaps)].sort() : [],
+      gaps: canonical.material && !deferred ? [...new Set(gaps)].sort() : [],
       warnings,
     };
   });
@@ -819,6 +832,13 @@ export interface WorkflowStagedEvidenceList {
 export interface WorkflowSessionEvidenceList extends WorkflowStagedEvidenceList {
   /** Resolved from the current active binding's pinned Persona graph, never task selection. */
   registrationEligible: boolean;
+  /** Read-only Foreman assessment of the entire staged packet, bound to both intent revisions. */
+  continuation?: {
+    episodeKey: string;
+    sourceEpisode: string;
+    status: "revalidated" | "stale" | "unavailable";
+    packet: string;
+  };
 }
 
 export interface WorkflowAgentEvidenceLocator {
@@ -990,7 +1010,12 @@ export interface PersonaDriftView {
   upstream: PersonaUpstreamState;
 }
 
+export const PERSONA_REPOSITORY_ACCESS_MODES = ["none", "read"] as const;
+export type PersonaRepositoryAccess = (typeof PERSONA_REPOSITORY_ACCESS_MODES)[number];
+
 export interface Persona {
+  repositoryAccess?: PersonaRepositoryAccess;
+  repositoryAccessRevision?: number;
   id: PersonaId;
   name: string;
   normalizedName: string;
@@ -1027,18 +1052,7 @@ export interface PersonaExecutionView {
   effort?: ResolvedPersonaEffort;
 }
 
-/**
- * The effort one Persona call runs at.
- *
- * `level` is what is actually passed to the provider; null means no effort flag at all, so the
- * provider's own default applies. `unsupported` is a stored level the resolved provider and
- * model do not offer - reported rather than dropped, so the surface showing the model can say
- * that the configured effort did not apply. It is only ever non-null when `level` is null.
- */
-export interface ResolvedPersonaEffort {
-  level: ThinkingLevel | null;
-  unsupported: ThinkingLevel | null;
-}
+export type ResolvedPersonaEffort = ResolvedLlmEffort;
 
 /**
  * The effort levels a Persona call may name, for one provider/model choice.
@@ -1059,24 +1073,7 @@ export function personaEffortLevels(
     rest.every((id) => launchEffortLevels(id, model).includes(level)));
 }
 
-/**
- * Resolve a stored effort against the provider and model a call will actually use.
- *
- * Capability-checked at run time as well as at write time: a Persona that inherits its
- * provider was validated against every runner, but an app-wide model environment override can
- * still narrow the levels after the fact. An effort the call cannot honour is surfaced as
- * `unsupported` rather than passed to a CLI that would reject it.
- */
-export function resolvePersonaEffort(
-  runner: LlmRunnerId,
-  model: string | null,
-  effort: ThinkingLevel | null | undefined,
-): ResolvedPersonaEffort {
-  if (!effort) return { level: null, unsupported: null };
-  return launchEffortLevels(runner, model).includes(effort)
-    ? { level: effort, unsupported: null }
-    : { level: null, unsupported: effort };
-}
+export const resolvePersonaEffort = resolveLlmEffort;
 
 /**
  * The effort half of a routing line, or null when the provider default applies by choice.
@@ -1428,10 +1425,25 @@ export interface SessionAction {
   updatedAt: number;
   /**
    * Shipped with the application rather than authored here. Exactly `Persona.builtin`:
-   * app data, never a row, neither editable nor archivable, and Duplicate is the path to
-   * a customized copy.
+   * app data, never a row, never archivable, and Duplicate is the path to a customized copy -
+   * except for a built-in `editable` marks, whose instruction is edited in place.
    */
   builtin: boolean;
+  /**
+   * A built-in whose instruction the operator may edit in place and reset to the shipped
+   * text: the Grill action, which Grill me first delivers by id rather than by a stage an
+   * operator chose. Absent on every other action.
+   */
+  editable?: boolean;
+  /**
+   * False for an action a Workflow stage may never run: the Grill action, which runs ahead of a
+   * task through Grill me first and, bound after the work, would tell the agent to start that
+   * finished task over. Absent on every other action. Independent of `editable`, which says who
+   * may change the instruction, not where it may run.
+   */
+  workflowStage?: false;
+  /** An editable built-in whose instruction is the operator's rather than the shipped text. */
+  customized?: boolean;
 }
 
 /** SessionAction names use the same durable Unicode spelling rule as Persona names. */
@@ -1478,10 +1490,16 @@ export function sessionActionsForDisplay<
  * honest "nothing is addable yet" rather than a silent fallback to everything.
  */
 export function addableSessionActions<
-  T extends Pick<SessionAction, "archivedAt" | "builtin" | "completion" | "normalizedName">,
+  T extends Pick<SessionAction, "archivedAt" | "builtin" | "completion" | "normalizedName" | "workflowStage">,
 >(actions: readonly T[], available: ReadonlySet<SessionActionCompletionKind>): T[] {
   return sessionActionsForDisplay(actions)
-    .filter((action) => action.archivedAt === null && available.has(action.completion.kind));
+    .filter((action) =>
+      action.archivedAt === null && available.has(action.completion.kind) && sessionActionIsStage(action));
+}
+
+/** Whether a Workflow stage may run this action. See `SessionAction.workflowStage`. */
+export function sessionActionIsStage(action: Pick<SessionAction, "workflowStage">): boolean {
+  return action.workflowStage !== false;
 }
 
 /**
@@ -1843,6 +1861,8 @@ export interface SessionActionWarning {
  */
 export type SessionActionContinuationExpectation =
   | { kind: "none" }
+  /** A clean checkout whose HEAD is already contained in the observed default branch. */
+  | { kind: "no_change"; headOid: string; treeOid: string; baseOid: string; baseRef: string }
   /**
    * The pull request adapter's observed publication, carried forward for comparison.
    *
@@ -1869,6 +1889,8 @@ export type SessionActionContinuationExpectation =
       expectedHeadOid: string | null;
       /** Complete content tree accepted by the parent judged submission. */
       acceptedContentTreeOid?: string | null;
+      /** Historical merge satisfaction requires this tree at continuation capture too. */
+      mergedContentTreeOid?: string | null;
       /** When that observation was made, so provenance can say how fresh the proof was. */
       observedAt: number;
     };
@@ -1922,6 +1944,11 @@ export interface SessionActionAttemptState {
   blocked: { code: SessionActionBlockCode; detail: string } | null;
   /** Advisories collected before the action advances. Missing on rows from older builds. */
   warnings?: SessionActionWarning[];
+  /**
+   * When the observer first found the bound session unavailable; null or missing while it is
+   * live. Missing on rows from older builds. See `SessionActionAttemptStateSchema`.
+   */
+  sessionMissingSince?: number | null;
 }
 
 /**
@@ -2009,8 +2036,12 @@ export type WorkflowTargetPort = (typeof WORKFLOW_TARGET_PORTS)[number];
  * hard-coding `npm test` would be wrong on every repository that is not the one it was
  * written in. The operator describes the machine; the version describes the gate.
  */
-export const WORKFLOW_CHECK_SLOTS = ["test", "lint", "typecheck", "build", "documentation", "coderabbit"] as const;
+export const WORKFLOW_CHECK_SLOTS = ["test", "lint", "typecheck", "build", "documentation", "coderabbit", "inspector"] as const;
 export type WorkflowCheckSlot = (typeof WORKFLOW_CHECK_SLOTS)[number];
+
+export function workflowCommandName(slot: WorkflowCheckSlot): string {
+  return slot === "inspector" ? "Local Inspector" : slot;
+}
 
 /**
  * The provider and model ONE Persona occurrence runs under, chosen by the workflow.
@@ -2077,7 +2108,43 @@ export interface WorkflowDraftGraph {
   edges: WorkflowEdge[];
 }
 
+export function workflowNodeReadsRepository(node: PublishedWorkflowNode, localInspectorEnabled: boolean): boolean {
+  return (node.kind === "persona" && node.persona.repositoryAccess === "read")
+    || (localInspectorEnabled && node.kind === "check" && node.slot === "inspector");
+}
+
+export function workflowRequiresRepositoryCapture(
+  graph: PublishedWorkflowGraph,
+  localInspectorEnabled = false,
+  submission?: Pick<WorkflowSubmission, "refinementReason" | "continuationNodeId">,
+): boolean {
+  if (submission?.refinementReason !== "session_action" || !submission.continuationNodeId) {
+    return graph.nodes.some(node => workflowNodeReadsRepository(node, localInspectorEnabled));
+  }
+  const start = submission.continuationNodeId;
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  const pending = graph.edges.filter(edge => edge.source === start && edge.sourcePort === "complete").map(edge => edge.target);
+  const visited = new Set([start]);
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const node = nodes.get(id);
+    // Session and Session Action capture their own subsequent submission.
+    if (!node || node.kind === "session" || node.kind === "session_action" || node.kind === "end") continue;
+    if (workflowNodeReadsRepository(node, localInspectorEnabled)) return true;
+    for (const edge of graph.edges) if (edge.source === id) pending.push(edge.target);
+  }
+  return false;
+}
+
+export function workflowCapturedLocalInspector(evidence: WorkflowJson): boolean {
+  return !!evidence && typeof evidence === "object" && !Array.isArray(evidence) && evidence.localInspectorEnabled === true;
+}
+
 export interface PersonaSnapshot {
+  /** Historical graphs omit this field and resolve to none. */
+  repositoryAccess?: PersonaRepositoryAccess;
   sourcePersonaId: PersonaId;
   sourceRevision: number;
   name: string;
@@ -2102,6 +2169,7 @@ export interface PersonaSnapshot {
  */
 export function personaSnapshotOf(persona: Persona): PersonaSnapshot {
   return {
+    ...(persona.repositoryAccess === "read" ? { repositoryAccess: persona.repositoryAccess } : {}),
     sourcePersonaId: persona.id,
     sourceRevision: persona.revision,
     name: persona.name,
@@ -2120,6 +2188,7 @@ export function personaSnapshotIsOutdated(
   current: Persona | null | undefined,
 ): boolean {
   if (!current) return true;
+  if ((snapshot.repositoryAccess ?? "none") !== (current.repositoryAccess ?? "none")) return true;
   if (current.builtin) return snapshot.guidanceMarkdown !== current.guidanceMarkdown;
   return snapshot.sourceRevision !== current.revision;
 }
@@ -2214,7 +2283,7 @@ export function withNodeExecutionOverride<
 export function verdictAuthor(node: WorkflowVerdictNode): string {
   // "Command", not the wire kind. The node is serialized as `check` forever - see
   // `WorkflowCommandView` - and every surface a person reads says Command.
-  return node.kind === "persona" ? node.persona.name : `Command · ${node.slot}`;
+  return node.kind === "persona" ? node.persona.name : `Command · ${workflowCommandName(node.slot)}`;
 }
 
 export type WorkflowSessionActionNode = Extract<PublishedWorkflowNode, { kind: "session_action" }>;
@@ -2267,6 +2336,32 @@ export function sessionActionContinuationReachesOnlyEnd(
   return true;
 }
 
+/** Only successful forward routes count; a repair edge cannot promise future publication. */
+export function workflowHasPendingPullRequestAction(
+  graph: PublishedWorkflowGraph,
+  continuationNodeId: string | null = null,
+): boolean {
+  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
+  const start = continuationNodeId ?? graph.nodes.find((node) => node.kind === "session")?.id;
+  if (!start) return false;
+  const pending = graph.edges.filter((edge) => edge.source === start
+    && edge.sourcePort === (continuationNodeId ? "complete" : "submitted"))
+    .map((edge) => edge.target);
+  const visited = new Set<string>([start]);
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const node = nodes.get(id);
+    if (!node || node.kind === "session" || node.kind === "end") continue;
+    if (node.kind === "session_action" && node.action.completion.kind === "pull_request") return true;
+    pending.push(...graph.edges.filter((edge) => edge.source === id
+      && (edge.sourcePort === "pass" || edge.sourcePort === "complete"))
+      .map((edge) => edge.target));
+  }
+  return false;
+}
+
 export const WORKFLOW_DIAGNOSTIC_CODES = [
   "missing_session",
   "multiple_sessions",
@@ -2302,6 +2397,7 @@ export const WORKFLOW_DIAGNOSTIC_CODES = [
   "session_action_runtime_unavailable",
   "evidence_readiness_not_enforced",
   "unsupported_effort",
+  "session_action_not_a_stage",
 ] as const;
 export type WorkflowDiagnosticCode = (typeof WORKFLOW_DIAGNOSTIC_CODES)[number];
 
@@ -2531,6 +2627,18 @@ export function workflowRunResumesItself(
 export const WORKFLOW_RUN_SPENT_PHASES = ["round_limit", "inspector_round_limit"] as const;
 
 /**
+ * The blocked phases, beside a spent budget, where only the operator or the session can restart
+ * the run, so it stops holding Foreman's PR follow-through (`workflowRunReleasesFollowup`).
+ *
+ * An allowlist on purpose: a blocked phase added later keeps holding the follow-through until
+ * someone decides it belongs here.
+ */
+export const WORKFLOW_FOLLOWUP_RELEASE_PHASES = [
+  "unchanged_evidence_exhausted",
+  "session_disappeared",
+] as const;
+
+/**
  * Has this run given up - stopped in a way that will NEVER clear on its own?
  *
  * The distinction this draws is the whole point of leaving `blocked` non-terminal (see
@@ -2559,6 +2667,25 @@ export function workflowRunGaveUp(run: {
   // step - the existing resume and full-restart moves gate on the same inequality and come
   // back by themselves.
   return workflowRunHasNoRepairsLeft(run);
+}
+
+/**
+ * Has this blocked run stopped where it will deliver nothing until the operator or the session
+ * restarts it, so Foreman's PR follow-through may type into its session again?
+ *
+ * Only the follow-through reads this. The run keeps its Shipping veto and its session
+ * ownership everywhere else; see "Blocked runs are recoverable, not terminal" in
+ * `docs/workflows.md`.
+ */
+export function workflowRunReleasesFollowup(run: {
+  status: WorkflowRunStatus;
+  phase: string;
+  round: number;
+  maxRepairRounds: number;
+}): boolean {
+  if (run.status !== "blocked") return false;
+  return workflowRunGaveUp(run)
+    || (WORKFLOW_FOLLOWUP_RELEASE_PHASES as readonly string[]).includes(run.phase);
 }
 
 /**
@@ -2619,6 +2746,8 @@ export const WORKFLOW_RESUMPTION_WITHHELD_REASONS = [
   "repository_unchanged",
   // Appended: the bound session reported a durable blocker (waiting on someone else).
   "session_blocked",
+  // Appended: the bound session declared a wait on its own background process, inside its deadline.
+  "session_awaiting",
 ] as const;
 
 export type WorkflowResumptionWithheldReason =
@@ -2659,6 +2788,9 @@ export function workflowResumptionWithheldSentence(
     case "session_blocked":
       return "The session is blocked on someone other than you, so it has not been handed another"
         + " round. The next round opens once its blocker is cleared.";
+    case "session_awaiting":
+      return "The session is waiting on a background process it started, such as CI checks, so it"
+        + " has not been handed another round. The next round opens once it wakes or its deadline passes.";
     default:
       return null;
   }
@@ -2677,10 +2809,50 @@ export const WORKFLOW_GATE_WAIT_REASONS = [
   "findings",
   "pr_closed",
   "clean_review_pending",
+  "reviewed_tree_changed",
 ] as const;
 export type WorkflowGateWaitReason = (typeof WORKFLOW_GATE_WAIT_REASONS)[number];
 
+/**
+ * The branch a Local Inspector review compared against, in the form GitHub names a pull
+ * request's base, or null for a ref this cannot read as one branch.
+ *
+ * The review records the ref it resolved: `refs/remotes/origin/main` from `origin/HEAD`, a
+ * stacked parent's `refs/remotes/origin/<branch>`, or an operator's explicit base ref. Null is
+ * the safe answer - it matches no pull request, so the head keeps its GitHub review.
+ */
+export function localReviewBaseBranch(baseRef: string): string | null {
+  const branch = /^refs\/remotes\/[^/]+\/(.+)$/.exec(baseRef)?.[1]
+    ?? /^refs\/heads\/(.+)$/.exec(baseRef)?.[1]
+    ?? /^origin\/(.+)$/.exec(baseRef)?.[1];
+  return branch && branch !== "HEAD" ? branch : null;
+}
+
+/** A pull request head whose Git tree and base match a passed Local Inspector review. */
+// A type alias, not an interface, so a gate state carrying it stays assignable to `WorkflowJson`.
+export type WorkflowLocalReviewMatch = {
+  submissionId: string;
+  attemptId: string;
+  headSha: string;
+  treeOid: string;
+  baseRef: string;
+};
+
 export interface WorkflowInspectorGateState {
+  /** Ignore the saved observation when selecting the first head after a grant. */
+  grantObservation?: { minimumObservedAt: number; requestedAt: number; verifiedHeadSha?: string };
+  /**
+   * Which review satisfied the gate, when it was a local one: the pushed head's tree matched
+   * the publication tree a passed Local Inspector attempt reviewed. Absent on the GitHub path.
+   */
+  localReview?: WorkflowLocalReviewMatch;
+  /** Present when a published shipping continuation differs from its semantic review. */
+  reviewedContent?: {
+    submissionId: string;
+    headSha: string | null;
+    treeOid: string;
+    publishedTreeOid: string;
+  };
   prKey: string | null;
   prUrl: string | null;
   targetHeadSha: string | null;
@@ -2800,6 +2972,8 @@ export const WORKFLOW_LLM_PURPOSES = [
   "context_compaction",
   "persona_review",
   "context_reconciliation",
+  "criterion_fulfillment",
+  "inspector_review",
 ] as const;
 export type WorkflowLlmPurpose = (typeof WORKFLOW_LLM_PURPOSES)[number];
 
@@ -2908,10 +3082,35 @@ export interface WorkflowCommandOverride {
 
 export const CODERABBIT_SEVERITIES = ["critical", "major", "minor", "trivial", "info"] as const;
 export type CodeRabbitSeverity = (typeof CODERABBIT_SEVERITIES)[number];
+export const CODERABBIT_REVIEW_COMMAND = ["coderabbit", "review"] as const;
+export const DEFAULT_CODERABBIT_COMMAND = [...CODERABBIT_REVIEW_COMMAND, "--deep"] as const;
+export const CODERABBIT_COMMAND_HELP = 'Use coderabbit review with optional --deep, --deep "focus text", or --fresh. Mission Control adds the workflow review flags.';
+
+export function isCodeRabbitCommand(argv: readonly string[]): boolean {
+  if (argv[0] !== "coderabbit" || argv[1] !== "review") return false;
+  const flags = new Set<string>();
+  for (let index = 2; index < argv.length; index++) {
+    const flag = argv[index]!;
+    if ((flag !== "--deep" && flag !== "--fresh") || flags.has(flag)) return false;
+    flags.add(flag);
+    const focus = argv[index + 1];
+    if (flag === "--deep" && focus && !focus.startsWith("-")) {
+      if (!focus.trim() || focus.includes("\0") || focus.includes("\r") || focus.includes("\n")) return false;
+      index++;
+    }
+  }
+  return true;
+}
+
+export function codeRabbitReviewArgv(command: readonly string[], severity: CodeRabbitSeverity, mergeBase: string): string[] {
+  return [...command, "--agent", "--gate", severity, "--committed", "--base-commit", mergeBase];
+}
+
 export interface CodeRabbitTuning {
   kind: "coderabbit";
   baseRef: string | null;
   severity: CodeRabbitSeverity;
+  command?: string[];
 }
 export interface CodeRabbitConfigSnapshot {
   source: ".coderabbit.yaml" | ".coderabbit.config.ts";
@@ -2930,6 +3129,8 @@ export interface CodeRabbitComparison {
   head: string | null;
   empty: boolean;
   severity: CodeRabbitSeverity;
+  /** Frozen with the comparison. Earlier submissions used the original command without options. */
+  command?: string[];
   ruleRevision: number;
   timeoutMs: number;
   maxRuns: number;
@@ -2942,6 +3143,7 @@ export interface CodeRabbitReviewSummary {
   diagnostic: string;
   titles: string[];
   remainingRuns?: number;
+  retryableConnection?: true;
   retryAt?: number;
   expectedDuration?: string;
 }
@@ -2961,6 +3163,7 @@ export interface CodeRabbitReviewSummary {
  */
 export interface WorkflowCommandView {
   slot: WorkflowCheckSlot;
+  inspectorSeverity?: LocalInspectorReview["blockingSeverity"];
   /**
    * What this slot runs when no override matches - repository-neutral, and null when the
    * operator has not named one.
@@ -3025,13 +3228,13 @@ export interface WorkflowCommandView {
  */
 export const WORKFLOW_COMMAND_DEFAULT_MAX_RUNS = 1;
 export function defaultWorkflowCommandMaxRuns(slot: WorkflowCheckSlot): number {
-  return slot === "coderabbit" ? 10 : WORKFLOW_COMMAND_DEFAULT_MAX_RUNS;
+  return slot === "coderabbit" || slot === "inspector" ? 10 : WORKFLOW_COMMAND_DEFAULT_MAX_RUNS;
 }
 
 /** Browser-safe result selection; server interpreters consume this descriptor. */
-export const WORKFLOW_COMMAND_INTERPRETERS: Record<WorkflowCheckSlot, "exit_code" | "coderabbit"> = {
+export const WORKFLOW_COMMAND_INTERPRETERS: Record<WorkflowCheckSlot, "exit_code" | "coderabbit" | "inspector"> = {
   test: "exit_code", lint: "exit_code", typecheck: "exit_code", build: "exit_code",
-  documentation: "exit_code", coderabbit: "coderabbit",
+  documentation: "exit_code", coderabbit: "coderabbit", inspector: "inspector",
 };
 
 export const WORKFLOW_COMMAND_FAILURE_POLICIES = ["skip", "block"] as const;
@@ -3049,6 +3252,7 @@ export const WORKFLOW_COMMAND_DEFAULT_TIMEOUT_MS: Record<WorkflowCheckSlot, numb
   build: 10 * 60_000,
   documentation: 10 * 60_000,
   coderabbit: 45 * 60_000,
+  inspector: 20 * 60_000,
 };
 
 export function effectiveWorkflowCommandTimeoutMs(
@@ -3068,8 +3272,9 @@ export function emptyWorkflowCommandView(
     overrides: [],
     maxRuns: defaultWorkflowCommandMaxRuns(slot),
     timeoutMs: null,
-    onUnavailable: slot === "coderabbit" ? "block" : "skip",
-    onBudgetExhausted: "skip",
+    onUnavailable: WORKFLOW_COMMAND_INTERPRETERS[slot] === "exit_code" ? "skip" : "block",
+    onBudgetExhausted: slot === "inspector" ? "block" : "skip",
+    ...(slot === "inspector" ? { inspectorSeverity: DEFAULT_LOCAL_INSPECTOR_SEVERITY } : {}),
     revision: 1,
     createdAt: now,
     updatedAt: now,
@@ -3113,6 +3318,7 @@ export function workflowCommandRunsFact(maxRuns: number): string {
  * feature is built to stop making.
  */
 export const WORKFLOW_COMMAND_PURPOSE: Record<WorkflowCheckSlot, string> = {
+  inspector: "Local Inspector reviews the submitted checkout before the Pull Request action.",
   coderabbit: "Committed CodeRabbit review. Either a root .coderabbit.yaml or .coderabbit.config.ts enables it, unless the YAML turns it off with reviews.auto_review.enabled: false.",
   documentation: "The documentation checks for this repository: links, formatting, generated references, or a docs build.",
   test: "The automated test suite this repository gates on.",
@@ -3169,9 +3375,10 @@ export const CODERABBIT_COMMAND_STATUS_NOTE =
  * flag says - the flag describes an absence, and a slot the stream delivered is not absent.
  */
 export function workflowCommandFact(
-  view: (Pick<WorkflowCommandView, "defaultCommand" | "overrides"> & { slot?: WorkflowCheckSlot }) | null | undefined,
+  view: (Pick<WorkflowCommandView, "defaultCommand" | "overrides" | "inspectorSeverity"> & { slot?: WorkflowCheckSlot }) | null | undefined,
   hasSnapshot: boolean,
 ): string {
+  if (view?.slot === "inspector") return `Blocks at ${view.inspectorSeverity ?? DEFAULT_LOCAL_INSPECTOR_SEVERITY} and above`;
   if (view?.slot === "coderabbit") return `YAML-enabled defaults${view.overrides.length ? ` · ${view.overrides.length} tuning ${view.overrides.length === 1 ? "rule" : "rules"}` : ""}`;
   if (!view && !hasSnapshot) return WORKFLOW_COMMAND_UNKNOWN;
   const overrides = view?.overrides.length ?? 0;
@@ -3205,12 +3412,18 @@ export function workflowCommandFact(
  * carry `COMMAND_AUTHORIZATION_NOTE` instead of a promise.
  */
 export function workflowCommandStatusSentence(
-  view: (Pick<WorkflowCommandView, "defaultCommand" | "overrides"> & { slot?: WorkflowCheckSlot }) | null | undefined,
+  view: (Pick<WorkflowCommandView, "defaultCommand" | "overrides" | "inspectorSeverity"> & { slot?: WorkflowCheckSlot }) | null | undefined,
   hasSnapshot: boolean,
+  slot = view?.slot,
 ): string {
-  if (view?.slot === "coderabbit") return `${CODERABBIT_COMMAND_STATUS_NOTE} ${COMMAND_AUTHORIZATION_NOTE}`;
+  if (slot === "coderabbit") return `${CODERABBIT_COMMAND_STATUS_NOTE} ${COMMAND_AUTHORIZATION_NOTE}`;
   if (!view && !hasSnapshot) {
     return `${WORKFLOW_COMMAND_UNKNOWN}, so what this Command runs here is not known yet.`;
+  }
+  if (slot === "inspector") {
+    const severity = view?.inspectorSeverity ?? DEFAULT_LOCAL_INSPECTOR_SEVERITY;
+    return "When Inspector and Local review are enabled in Settings, this stage reviews the submitted worktree "
+      + `and blocks on findings at ${severity} severity or above. It skips if Local review is off.`;
   }
   const overrides = view?.overrides.length ?? 0;
   // OVERRIDES, never repositories. An override is keyed by path, so a monorepo puts two of
@@ -3249,7 +3462,7 @@ export function legacyCheckCommands(
   const bySlot = new Map(views.map((view) => [view.slot, view]));
   const rows: WorkflowCheckCommand[] = [];
   for (const slot of WORKFLOW_CHECK_SLOTS) {
-    if (slot === "coderabbit") continue;
+    if (WORKFLOW_COMMAND_INTERPRETERS[slot] !== "exit_code") continue;
     for (const override of bySlot.get(slot)?.overrides ?? []) {
       rows.push({ repoRoot: override.repoRoot, slot, command: [...override.command] });
     }
@@ -3286,14 +3499,21 @@ export interface WorkflowPolicy {
   liveEnabled: boolean;
   repoAllowlist: string[];
   /**
-   * Workflow identity preselected for new single-agent dispatches, or null for none.
+   * The after-work Workflow each task kind preselects, overriding
+   * `BUILTIN_KIND_WORKFLOW_DEFAULTS` kind by kind. An absent kind follows the built-in, `null`
+   * is an explicit None, and a string is a workflow identity.
    *
    * The identity is resolved to its then-current immutable published version when the
    * dispatched session is bound. Keeping the workflow id here means publishing a new version
    * updates the default without rewriting machine settings, while each resulting binding still
-   * pins one immutable version.
+   * pins one immutable version. Resolve a kind through `taskDefaultWorkflowId`, never by
+   * reading this map directly.
+   *
+   * Replaced the single `defaultWorkflowId`, which is migrated on read by
+   * `StoredWorkflowPolicySchema`. `PUT /api/workflows/config` still accepts it as a deprecated
+   * alias for the Ship row (`WorkflowConfigSchema`).
    */
-  defaultWorkflowId: WorkflowId | null;
+  kindWorkflowDefaults: KindWorkflowDefaults;
   retention: WorkflowRetentionConfig;
   /**
    * Machine-wide consent for running a configured command from a workflow.
@@ -3334,6 +3554,10 @@ export interface WorkflowPolicy {
  * one authority rather than a second copy of it.
  */
 export interface WorkflowConfig extends WorkflowPolicy {
+  /** Read-only policy used by the daemon to resolve these retention limits. */
+  retentionMode: WorkflowRetentionMode;
+  /** Read-only. Cleanup is paused until the operator saves valid retention limits. */
+  retentionNeedsRepair?: boolean;
   /**
    * A LIST rather than a `Record<repoRoot, …>` for `repoAllowlist`'s reason: repository
    * roots are absolute paths and make poor object keys, and the flat shape is how this
@@ -3344,6 +3568,9 @@ export interface WorkflowConfig extends WorkflowPolicy {
   checkCommands: WorkflowCheckCommand[];
 }
 
+export const WORKFLOW_RETENTION_MODES = ["legacy", "age-only"] as const;
+export type WorkflowRetentionMode = typeof WORKFLOW_RETENTION_MODES[number];
+
 export interface WorkflowRetentionConfig {
   /** Remove raw evidence from eligible terminal runs after this many days. */
   rawEvidenceDays: number;
@@ -3353,19 +3580,26 @@ export interface WorkflowRetentionConfig {
   maxCompletedRuns: number;
 }
 
+/** A decrease can remove content during the next retention sweep. */
+export function retentionShortens(
+  next: Partial<WorkflowRetentionConfig>, current: WorkflowRetentionConfig, mode: WorkflowRetentionMode,
+): boolean {
+  return (Object.keys(current) as (keyof WorkflowRetentionConfig)[])
+    .some(key => (key !== "maxCompletedRuns" || mode === "legacy") && (next[key] ?? current[key]) < current[key]);
+}
+
 export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
   skipPassedJudges: true,
   // Authorised, and gated on `repoAllowlist` being non-empty. See the field's docstring: an
   // empty allowlist authorises nothing, so this changes nothing for a repository nobody named.
   liveEnabled: true,
   repoAllowlist: [],
-  // Store the stable workflow identity, not today's version. A task resolves it to the
-  // newest immutable shipped version when its session is armed (v5 in this build), while
-  // an explicit null in Settings or the dispatch form remains an opt-out.
-  defaultWorkflowId: NO_MISTAKES_REVIEW_WORKFLOW_ID,
+  // Every kind follows its built-in (`BUILTIN_KIND_WORKFLOW_DEFAULTS`) until an operator
+  // sets a row, so an untouched install dispatches exactly as it always has.
+  kindWorkflowDefaults: {},
   retention: {
     rawEvidenceDays: 30,
-    completedRunDays: 180,
+    completedRunDays: 30,
     maxCompletedRuns: 1_000,
   },
   // Authorised, and gated on `repoAllowlist` exactly as `liveEnabled` is - see the field.
@@ -3375,6 +3609,7 @@ export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
 /** The default policy under the legacy wire shape: no commands, because none are stored. */
 export const DEFAULT_WORKFLOW_CONFIG: WorkflowConfig = {
   ...DEFAULT_WORKFLOW_POLICY,
+  retentionMode: "age-only",
   checkCommands: [],
 };
 
@@ -3658,6 +3893,7 @@ export const WORKFLOW_CHECK_STATUSES = [
 export type WorkflowCheckStatus = (typeof WORKFLOW_CHECK_STATUSES)[number];
 
 export interface WorkflowCheckOutcome {
+  localInspector?: LocalInspectorReview;
   status: WorkflowCheckStatus;
   review?: CodeRabbitReviewSummary;
   warning?: string;
@@ -3858,6 +4094,7 @@ export interface WorkflowCompletionClaim {
   summary: string;
   evidenceFingerprint: string;
   expectedIntent: SessionIntentGuard | null;
+  expectedContinuationPacket?: string;
   /** Comparison guard for verified plan ownership; never selects or creates a binding. */
   expectedPlanPublication?: PlanPublicationContext;
 }
@@ -3934,7 +4171,7 @@ export interface WorkflowVersion {
   publishedAt: number;
 }
 
-export type WorkflowVersionMetadata = Omit<WorkflowVersion, "graph">;
+export type WorkflowVersionMetadata = Omit<WorkflowVersion, "graph"> & { readPersonaIds?: string[] };
 
 /** The bounded catalog projection carried over SSE. Graphs and guidance stay on HTTP. */
 export interface WorkflowAssetReferenceSet {
@@ -4275,7 +4512,7 @@ export interface WorkflowRunIntentProvenance {
  * 6, 5, 5, 5, 5, 7, 2 across one observed run) even where the intent behind them had not
  * moved. A submission cannot be repaired against a target that moves while it is being
  * repaired, so the compaction runs once and every later submission of the run reuses the
- * result verbatim.
+ * stable result. Only missing publication timing metadata may be classified once later.
  *
  * Only the STABLE half lives here. Criterion mappings are per-submission by definition - they
  * bridge one submission's author coverage claims onto these criteria - so they stay on the
@@ -4514,6 +4751,8 @@ export function manualWorkflowTriggerRequestId(
 /** Daemon-owned structural facts frozen with a Persona attempt, without authored prose. */
 export interface WorkflowPersonaReviewInput {
   version: 1;
+  /** Ordered submission row IDs. Older review inputs resolve from their captured context. */
+  citationManifest?: { images: string[]; artifacts: string[] };
   operationId: string;
   submissionId: string;
   round: number;
@@ -4524,10 +4763,27 @@ export interface WorkflowPersonaReviewInput {
   criteria: Array<{
     criterionId: string;
     material: boolean;
+    deferredToAction?: "pull_request";
     claimId: string | null;
     evidenceIds: string[];
     gaps: WorkflowEvidenceReadinessGapCode[];
   }>;
+}
+
+export interface WorkflowPersonaRejection {
+  execution: number;
+  basis: string;
+  raw: string;
+  /** Absent on historical records, which retained only the raw prefix. */
+  rawTruncated?: boolean;
+  /** Fitted guidance retained for clipped replies and provider continuations. */
+  correction?: {
+    format?: "exact_paths_v1" | "path_fingerprints_v1" | "direct_manifest_v1" | "direct_conversation_v1";
+    manifestDigest: string;
+    suffix: string;
+    hasCitationIssues?: true;
+    conversation?: { id: string; runner: LlmRunnerId; operationId: string; openingUsage?: LlmSpendModelUsage[] };
+  };
 }
 
 export interface WorkflowNodeAttempt {
@@ -4554,7 +4810,7 @@ export interface WorkflowNodeAttempt {
    */
   checkEvidence?: WorkflowCheckEvidence[];
   reviewInput?: WorkflowPersonaReviewInput;
-  reviewRejections?: Array<{ execution: number; basis: string; raw: string }>;
+  reviewRejections?: WorkflowPersonaRejection[];
   /** Actual provider/model resolved at attempt start. */
   runner: LlmRunnerId | null;
   model: string | null;
@@ -4749,9 +5005,19 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     headSha: string | null;
     /** Complete tracked and nonignored worktree content, independent of commit identity. */
     contentTreeOid?: string | null;
+    /** Daemon-derived publication proof. Older captures retain their strict dirty-tree rule. */
+    publication?: {
+      version: 1;
+      treeOid: string;
+      unpublishedPaths: string[];
+      pathsTruncated: boolean;
+      localArtifacts: Array<{ path: string; sha256: string; bytes: number }>;
+      artifactProblems?: string[];
+    };
     /**
      * The full commit Commands and CodeRabbit are pinned to. HEAD for a clean capture; for an
-     * uncommitted one, a Mission Control review snapshot of `contentTreeOid` parented on HEAD.
+     * uncommitted one, a Mission Control review snapshot of the publication tree parented on
+     * HEAD (the complete content tree for captures made before publication proofs existed).
      * Null for snapshots captured before review snapshots existed, or with no Command to run.
      */
     reviewCommit?: string | null;
@@ -4759,6 +5025,7 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     diff: string;
     diffTruncated: boolean;
     coderabbit?: CodeRabbitConfigSnapshot;
+    localInspectorEnabled?: boolean;
     workingTreeDirty: boolean;
     workingTreeStatus: string[];
     workingTreeStatusTruncated: boolean;
@@ -4820,7 +5087,7 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
  * author whose evidence is machine-produced and exact would weaken the rule for the
  * strongest citation in the system.
  */
-export const EVIDENCE_REF_KINDS = [
+export const CONTEXT_EVIDENCE_REF_KINDS = [
   "diff",
   "transcript",
   "standard",
@@ -4830,10 +5097,18 @@ export const EVIDENCE_REF_KINDS = [
   "image",
   "artifact",
 ] as const;
+export const EVIDENCE_REF_KINDS = [...CONTEXT_EVIDENCE_REF_KINDS, "repository"] as const;
 export type EvidenceRefKind = (typeof EVIDENCE_REF_KINDS)[number];
 
-export interface EvidenceRef {
-  kind: EvidenceRefKind;
+export type EvidenceRef = {
+  kind: "repository";
+  operationId: string;
+  evidenceHandleId: string;
+  quote?: never;
+  path?: never;
+  line?: never;
+} | {
+  kind: (typeof CONTEXT_EVIDENCE_REF_KINDS)[number];
   quote: string;
   path?: string;
   line?: number;
@@ -5021,6 +5296,12 @@ export interface WorkflowRunSummary {
   reviewPosture: InspectorPosture | null;
   uncertainDeliveryCount?: number;
   refusedDeliveryCount?: number;
+  /**
+   * When the run started. Optional and additive: a summary from an older daemon omits it. Headless
+   * mode's inbox reads it to tell a run that started before a task took over a session from the
+   * task's own.
+   */
+  startedAt?: number;
   updatedAt: number;
 }
 
@@ -5036,6 +5317,18 @@ export interface WorkflowInspectorGateDetail {
 }
 
 export interface WorkflowRunDetail {
+  repositoryReview?: {
+    queries: number;
+    bytes: number;
+    denied: number;
+    truncated: number;
+    failed: number;
+    cancelled: number;
+    snapshot: { digest: string; state: string; retainedCommits: number; bounded: boolean } | null;
+    citations: Record<string, import("./repository-access.ts").RepositoryEvidenceHandle & { queryId: number }>;
+  };
+  /** Included in a requested export only. */
+  repositoryQueries?: import("./repository-access.ts").RepositoryQueryAuditMetadata[];
   /** Live sibling ownership of the conversation, independent of paginated event history. */
   deliveryHold?: {
     runId: string;
@@ -5044,7 +5337,7 @@ export interface WorkflowRunDetail {
     kind: WorkflowDeliveryKind;
     state: WorkflowDeliveryState;
   } | null;
-  evidenceRecovery?: { submissionId: string; kind: "mapping" | "selection" | "review"; label: string } | null;
+  evidenceRecovery?: { submissionId: string; kind: "mapping" | "selection" | "review" | "publication"; label: string } | null;
   summary: WorkflowRunSummary;
   binding: WorkflowBinding;
   version: WorkflowVersion | null;

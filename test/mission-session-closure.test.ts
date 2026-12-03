@@ -1,8 +1,7 @@
+import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { ScheduleDefinition } from "../src/shared/schedules.ts";
@@ -10,6 +9,7 @@ import type { SdkEvent, SdkSessionHandle } from "../src/server/harness/types.ts"
 import type { Session } from "../src/shared/types.ts";
 import type { HookIngest } from "../src/shared/protocol.ts";
 import type { ActionResult } from "../src/server/actions.ts";
+import { tempDir } from "./temp-root.mjs";
 
 /**
  * What is at stake: an hourly recurring mission that Foreman concludes, whose agent keeps
@@ -39,7 +39,7 @@ import type { ActionResult } from "../src/server/actions.ts";
  * checkout may hold work, and the session's fate never waits on the tree's.
  */
 
-const home = mkdtempSync(join(tmpdir(), "mission-session-closure-"));
+const home = tempDir("mission-session-closure-");
 process.env.MISSION_HOME = home;
 
 const db = await import("../src/server/db.ts");
@@ -244,6 +244,104 @@ async function until(what: string, ready: () => boolean, budgetMs = 20_000): Pro
 
 // ---- the terminal-session path ----
 
+function observeMissionPr(mission: ReturnType<typeof terminalMission>, state: "open" | "merged" | "closed") {
+  const { registry, taskId, sessionId } = mission;
+  registry.bindTaskToWorkEpisode(taskId, sessionId);
+  const episode = registry.workEpisodeForSession(sessionId)!;
+  assert.ok(episode.branch);
+  const url = "https://github.com/example/repo/pull/1842";
+  registry.reconcilePrs(new Map([[sessionId, {
+    url,
+    state,
+    number: 1842,
+    checks: null,
+    branch: episode.branch,
+    agentSessionId: episode.agentSessionId,
+    episodeId: episode.episodeId,
+    createdAt: episode.startedAt,
+    mergedAt: state === "merged" ? Date.now() : null,
+    headSha: "head",
+    worktreeHeadSha: "head",
+  }]]), new Set());
+  assert.equal(registry.getSession(sessionId)?.prState, state);
+  assert.equal(db.primaryRepoPrForTask(taskId).prUrl, url);
+  return url;
+}
+
+for (const state of ["open", "merged", "closed"] as const) {
+  test(`Foreman's retired verdict leaves a recurring chat running after observing a PR as ${state}`, async () => {
+    const chat = terminalMission({
+      template: { ...definition().template, kind: "chat" },
+    }, killRecorder(), { kind: "chat" });
+    const { registry, tasks, taskId, sessionId, kill } = chat;
+    observeMissionPr(chat, state);
+
+    const before = registry.getTask(taskId);
+    await tasks.concludeScheduledMissionRun(sessionId, {
+      outcome: "retired", summary: "the linked chat task has no explicit Workflow", gaps: [],
+    });
+    await settle();
+
+    assert.deepEqual(registry.getTask(taskId), before);
+    assert.equal(registry.getSession(sessionId)?.state, "idle");
+    assert.equal(db.getTaskSessionClosure(taskId), null);
+    assert.deepEqual(kill.killed, []);
+  });
+}
+
+test("a non-chat recurring mission with a tracked PR completes and closes its session", async () => {
+  const mission = terminalMission();
+  const { registry, tasks, taskId, sessionId, kill } = mission;
+  const url = observeMissionPr(mission, "open");
+  assert.equal(registry.getTask(taskId)?.status, "running");
+
+  await tasks.concludeScheduledMissionRun(sessionId, {
+    outcome: "retired", summary: "the mission finished its work", gaps: [],
+  });
+  await settle();
+
+  assert.equal(registry.getTask(taskId)?.status, "done");
+  assert.equal(registry.getTask(taskId)?.outcomeUrl, url);
+  assert.equal(db.getTaskSessionClosure(taskId)?.sessionId, sessionId);
+  assert.deepEqual(kill.killed, [sessionId]);
+
+  registry.applyDiscovery([]);
+  await until("the concluded session is removed", () => registry.getSession(sessionId) === undefined);
+});
+
+test("a recurring chat without a PR honors automatic completion", async () => {
+  const chat = terminalMission({
+    template: { ...definition().template, kind: "chat" },
+  }, killRecorder(), { kind: "chat" });
+  await chat.tasks.concludeScheduledMissionRun(chat.sessionId, {
+    outcome: "retired", summary: "the linked chat task has no explicit Workflow", gaps: [],
+  });
+  await settle();
+
+  assert.equal(chat.registry.getTask(chat.taskId)?.status, "done");
+  assert.deepEqual(chat.kill.killed, [chat.sessionId]);
+});
+
+test("a recurring chat stays open when the agent reports creating a PR before GitHub is polled", async () => {
+  const { registry, tasks, sessionId, agentSessionId, taskId, kill } = terminalMission({
+    template: { ...definition().template, kind: "chat" },
+  }, killRecorder(), { kind: "chat" });
+  const url = "https://github.com/example/repo/pull/1842";
+  registry.applyHook({
+    agent: "claude", event: "PostToolUse", sessionId: agentSessionId, cwd: "/repo",
+    transcriptPath: null, env: {}, toolName: "Bash", prCreated: true, prUrl: url,
+  });
+  assert.equal(registry.getSession(sessionId)?.prUrl, url);
+  assert.equal(db.primaryRepoPrForTask(taskId).prUrl, null);
+  await tasks.concludeScheduledMissionRun(sessionId, {
+    outcome: "retired", summary: "the linked chat task has no explicit Workflow", gaps: [],
+  });
+  await settle();
+
+  assert.equal(registry.getTask(taskId)?.status, "running");
+  assert.deepEqual(kill.killed, []);
+});
+
 test("concluding a mission run closes its terminal session and clears the ledger", async () => {
   const f = terminalMission();
   await f.tasks.concludeScheduledMissionRun(f.sessionId, EMPTY);
@@ -279,7 +377,7 @@ test("concluding a mission run closes its terminal session and clears the ledger
 test("concluding a mission run stops its embedded driver and lets eviction remove it", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const registry = new Registry();
-  const supervisor = new SdkSupervisor(registry);
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
   const kill = killRecorder();
   const tasks = new TaskManager(registry, kill.deps, supervisor);
   const { schedule, occurrenceId, taskId } = filedRun();
@@ -975,7 +1073,7 @@ test("a late prompt on the SDK path leaves no driver that could finish the turn"
   // The runtime an approval mission actually runs on, and the one where the boundary is
   // absolute: an embedded session has no pane, so the only way in is this daemon's own routes.
   const registry = new Registry();
-  const supervisor = new SdkSupervisor(registry);
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
   const kill = killRecorder();
   const tasks = new TaskManager(registry, kill.deps, supervisor);
   const { schedule, occurrenceId, taskId } = filedRun();
@@ -1502,7 +1600,7 @@ test("SDK restart closes a concluded run without launching another generation", 
     taskId, model: null, effort: null, permissionMode: null, status: "suspended",
     turnInProgress: true,
   });
-  const supervisor = new SdkSupervisor(registry);
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
   const tasks = new TaskManager(registry, killRecorder().deps, supervisor);
   const removed: string[] = [];
   registry.subscribe((event) => { if (event.type === "session_remove") removed.push(event.id); });

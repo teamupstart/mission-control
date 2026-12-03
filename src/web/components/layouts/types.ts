@@ -1,3 +1,7 @@
+import type { IdleRailSections } from "../../lib/idle-rail-sections.ts";
+import type { Stall } from "@shared/stall.ts";
+import type { ReportItem } from "@shared/reports.ts";
+import type { ReportEntryControls } from "../../lib/sessionReports.ts";
 import type {
   BacklogPlan,
   FileCommentReview,
@@ -21,6 +25,7 @@ import {
 } from "@shared/pipeline.ts";
 import type { BacklogTrustView, StackShipping } from "../../lib/backlog-copy.ts";
 import type { ResidentReplacement, ResidentSessionMark } from "../../residents/marker.ts";
+import type { ResidentLoopFeedbackBinding } from "../../residents/ResidentLoopControls.tsx";
 
 /** The Board card's in-place workflow disclosure, registered for App's global shortcut. */
 export interface WorkflowDisclosureHandle {
@@ -38,8 +43,10 @@ export interface WorkflowDisclosureHandle {
 export interface SessionViewProps {
   /** The visible, sorted sessions - already filtered; layouts render exactly these. */
   sessions: Session[];
+  idleRailSections?: IdleRailSections;
   /** Driverless startup rows. Board-only, inert, and excluded from every session total. */
   restoringSessions?: RestoringSession[];
+  managedHistory?: React.ReactNode;
   /**
    * Every known task, unfiltered. Lookups only: resolving a drop's title, and the
    * dependency/ordering reads (`nextUpTaskId`, `backlogIndex`) that are wrong unless
@@ -55,6 +62,12 @@ export interface SessionViewProps {
    * silently skip the Backlog column.
    */
   backlog: Task[];
+  /**
+   * Hibernated tasks (`@shared/hibernation.ts`), narrowed by the same filter as `backlog`. The
+   * Backlog column draws them as their own section; they are not backlog work. Optional so a
+   * layout rendered in isolation needs no hibernation to exist.
+   */
+  hibernated?: Task[];
   /** Reopen the dispatch modal over a backlog task, to correct it or send it now. */
   onEditTask: (taskId: string) => void;
   /**
@@ -84,7 +97,9 @@ export interface SessionViewProps {
    */
   consoleZone: "rail" | "detail";
   onConsoleZoneChange: (zone: "rail" | "detail") => void;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, tab?: "queue") => void;
+  queueTabSession?: string | null;
+  onQueueTabOpened?: () => void;
   /**
    * Move the selection cursor to a session WITHOUT opening its detail.
    *
@@ -222,6 +237,13 @@ export interface SessionViewProps {
    */
   reviews: ReviewItem[];
   /**
+   * The agent reports this window has been told about, the
+   * live half of a conversation's report entries (`useSessionReports`).
+   */
+  reports?: ReportItem[];
+  /** Opening a report entry and marking it read: App's, shared with the inbox. */
+  reportControls?: ReportEntryControls;
+  /**
    * App-owned join from compact run SSE summaries to each live session: EVERY run the session
    * carries, one per repository a multi-repo task changed.
    *
@@ -306,12 +328,35 @@ export interface SessionViewProps {
    */
   cardShortcutBySession?: ReadonlyMap<string, string>;
   /**
+   * The call sign each session's card and rail row draws BESIDE its title while Always-on
+   * listens or the Push-to-talk shortcut is held (`voiceCardsShowCallSigns`), in the operator's
+   * `callSignCardStyle`. App-owned and EMPTY otherwise, so a layout never decides when a spoken
+   * name applies. A card's title is always the session's own.
+   */
+  cardCallSignElementBySession?: ReadonlyMap<string, string>;
+  /**
    * App-owned join from each resident's session to its live run (`residentMarksBySession`):
    * the marker, label and pin from the run's pinned revision. Absent entries are ordinary -
    * every session that is not a resident. Read by the card, the rail row, the Console band
    * and, through `pinnedResidentSessions`, by `orderSessions` in all three orderings.
    */
   residentBySession?: ReadonlyMap<string, ResidentSessionMark>;
+  /** Feedback for a Board resident's controls, shared with the fleet filter. */
+  residentLoopFeedbackFor?: (runId: string) => ResidentLoopFeedbackBinding;
+  /**
+   * The sessions under Idle's Awaiting rule, computed once by App on one clock
+   * (`awaitingSessionIds`) so the views draw the same order the arrow keys walk. A wait's
+   * membership changes at its deadline, and two views reading their own clocks could disagree
+   * for a tick. Absent means none.
+   */
+  awaitingIds?: ReadonlySet<string>;
+  /**
+   * Idle stalls by session (`stalledSessions`), computed once by App so the views draw the
+   * Stalled section in the order the arrow keys walk. Absent or empty means nothing is stalled.
+   */
+  stalledById?: ReadonlyMap<string, Stall>;
+  /** Dismiss one Stalled card's stall: the card returns to free or held until its facts change. */
+  onDismissStall?: (sessionId: string, stall: Stall) => void;
   /**
    * App-owned join from each session Restart on new profile replaced to its replacement
    * (`residentReplacementsBySession`). The replaced run has ended, so these sessions have no

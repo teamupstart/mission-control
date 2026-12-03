@@ -4,10 +4,9 @@ import assert from 'node:assert/strict';
 import { buildSync } from 'esbuild';
 import test from 'node:test';
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { UPDATE_HELPER_FILES } from '../scripts/update-helper-files.mjs';
 import { MIGRATION_ACK, readMigrationJournal } from '../scripts/install-migration.mjs';
@@ -17,9 +16,15 @@ import { cleanupHelperSnapshots } from '../scripts/update-helper-runtime.mjs';
 import { processIdentity, processIsAlive, type ProcessRecord } from '../scripts/update-lock.mjs';
 import { ensureNativeStateLockAddon } from './helpers/native-state-lock.ts';
 import { binaryPreparationScript, createBinaryFixtureArchive, prepareBinaryFixtureRuntime } from './helpers/binary-update-detached.ts';
+import { processesUnder, tempDir } from "./temp-root.mjs";
+import { processLines, teardownFixtureTree } from "./helpers/fixture-tree.ts";
 
 ensureNativeStateLockAddon();
 const require = createRequire(import.meta.url);
+
+/** Every fixture tree this file made, for the final check that nothing outlived teardown. */
+const fixtureRoots: string[] = [];
+
 
 /**
  * What the helper and fixture left behind, for a wait that timed out.
@@ -47,6 +52,21 @@ function fixtureDiagnostic(state: string): string {
     `update.log: ${read('update.log')}`].join('\n');
 }
 
+/**
+ * The journal, read while a helper may be swapping the app. Validating it resolves the app
+ * bundle, and the helper renames that bundle away and back as it works, so a bundle that is
+ * there for `existsSync` can be gone by `realpathSync`. That ENOENT means "not yet": the next
+ * poll reads it again. Any other failure is still a failure.
+ */
+function journalWhileSwapping(state: string): ReturnType<typeof readMigrationJournal> {
+  try {
+    return readMigrationJournal(state);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 async function waitWithDiagnostic(state: string, ...args: Parameters<typeof boundedMigrationWait>): Promise<void> {
   try {
     await boundedMigrationWait(...args);
@@ -59,7 +79,8 @@ for (const mode of ['success', 'binary-success', 'binary-rename', 'binary-alpha'
   const binary = mode.startsWith('binary-');
   const rename = mode === 'binary-rename';
   const failure = mode === 'readiness-failure' || mode === 'interrupted-after-swap';
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'mission-detached-electron-')));
+  const root = realpathSync(tempDir('mission-detached-electron-'));
+  fixtureRoots.push(root);
   const ownedProcesses: ProcessRecord[] = [];
   let interruptedTarget: ProcessRecord | null = null;
   let completed = false;
@@ -78,7 +99,9 @@ for (const mode of ['success', 'binary-success', 'binary-rename', 'binary-alpha'
     for (const record of ownedProcesses) {
       if (record.identity && processIdentity(record.pid) === record.identity && processIsAlive(record.pid)) process.kill(record.pid, 'SIGKILL');
     }
-    rmSync(root, {recursive: true, force: true});
+    // The records above name only the processes this test learned about; the rest are reaped
+    // by path. `test/fixture-tree-teardown.test.ts` proves this for a failure before handoff.
+    teardownFixtureTree(root, mode);
   });
   const state = join(root, 'state'); mkdirSync(state);
   const apps = join(root, 'apps'); mkdirSync(apps);
@@ -131,7 +154,7 @@ for (const mode of ['success', 'binary-success', 'binary-rename', 'binary-alpha'
   writeFileSync(join(resources, 'package.json'), JSON.stringify(pkg));
   writeFileSync(join(resources, 'fixture-main.cjs'), `
     const {app} = require('electron');
-    const {writeFileSync, readFileSync, existsSync} = require('node:fs');
+    const {writeFileSync, readFileSync, existsSync, renameSync} = require('node:fs');
     const {join, resolve} = require('node:path');
     app.whenReady().then(async () => {
       try {
@@ -151,8 +174,12 @@ for (const mode of ['success', 'binary-success', 'binary-rename', 'binary-alpha'
           runningBundle: resolve(__dirname, '../../..'), nonce: process.argv.includes('--mission-migration') ? process.argv[process.argv.indexOf('--mission-migration') + 1] : undefined, port: 59999});
         if (!result.proceed) {app.exit(0); return;}
         const receipt = JSON.parse(readFileSync(join(process.env.MISSION_HOME, 'install-receipt.json')));
-        writeFileSync(join(process.env.MISSION_HOME, 'fixture-ready.json'), JSON.stringify({result, receipt, pid: process.pid,
+        // Whole, then renamed into place. The test parses this file the moment it exists, and a
+        // plain write is visible empty before its bytes land - which a loaded host does show.
+        const ready = join(process.env.MISSION_HOME, 'fixture-ready.json');
+        writeFileSync(ready + '.partial', JSON.stringify({result, receipt, pid: process.pid,
           nodeFlag: process.env.ELECTRON_RUN_AS_NODE ?? null, electron: process.versions.electron}));
+        renameSync(ready + '.partial', ready);
         app.quit();
       } catch (error) {
         writeFileSync(join(process.env.MISSION_HOME, 'fixture-error.txt'), String(error.stack));
@@ -161,8 +188,16 @@ for (const mode of ['success', 'binary-success', 'binary-rename', 'binary-alpha'
           const {readMigrationJournal} = await import('./scripts/install-migration.mjs');
           // Exercise exit after launch identification, rather than racing the
           // helper's first poll and falling into its missing-launch deadline.
-          await boundedMigrationWait(() => readMigrationJournal(process.env.MISSION_HOME)?.targetProcess?.pid === process.pid,
-            'Fixture failed target was not identified', {timeout: 5000});
+          // The helper may be mid-swap: a bundle gone between its exists and realpath checks is
+          // "not yet", the same as in the test's own journal polls.
+          await boundedMigrationWait(() => {
+            try {
+              return readMigrationJournal(process.env.MISSION_HOME)?.targetProcess?.pid === process.pid;
+            } catch (error) {
+              if (error.code === 'ENOENT') return false;
+              throw error;
+            }
+          }, 'Fixture failed target was not identified', {timeout: 5000});
         }
         app.exit(1);
       }
@@ -297,7 +332,7 @@ for (const mode of ['success', 'binary-success', 'binary-rename', 'binary-alpha'
   }
   if (mode === 'interrupted-after-swap') {
     await waitWithDiagnostic(state, () => {
-      const journal = readMigrationJournal(state);
+      const journal = journalWhileSwapping(state);
       return journal?.stage === 'target-staged' && journal.targetProcess !== null && existsSync(join(state, 'fixture-target-waiting'));
     }, 'fixture never reached the post-swap interruption boundary', {timeout: 120_000});
     const journal = readMigrationJournal(state)!;
@@ -417,4 +452,12 @@ for (const mode of ['success', 'binary-success', 'binary-rename', 'binary-alpha'
   console.log(`Detached complete-bundle proof: parent exited; original replaced; ${failure ? `${mode} restored exact prior app and receipt` : 'GUI readiness before state, durable success, dead snapshot reclaimed'}; no host runtime traps.`);
   if (mode === 'preparation-retry') console.log('Snapshot preparation proof: partial copy and digest-verification failures reclaimed; app and receipt unchanged; pre-existing attempt retained; same transaction retried to completion.');
   completed = true;
+});
+
+test('no fixture process outlives the copied-bundle tests', {skip: process.platform !== 'darwin'}, () => {
+  // Runs after every mode above, passed or failed: each teardown reaped its own tree, and this
+  // is the file-level statement that none of them left an app, helper or target running.
+  assert.ok(fixtureRoots.length > 0, 'the copied-bundle tests made no fixture trees');
+  assert.deepEqual(processLines(processesUnder(fixtureRoots, {anywhere: true})), []);
+  for (const root of fixtureRoots) assert.equal(existsSync(root), false, `${root} outlived its test`);
 });

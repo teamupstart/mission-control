@@ -5,7 +5,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -14,19 +13,19 @@ import {
   writeFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SkillCatalogEntry } from "../src/shared/types.ts";
 import type { Catalog } from "../src/server/skills/catalog.ts";
 import type { SkillsConfig } from "../src/shared/protocol.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // The reconciler writes into ~/.claude/skills - the operator's own directory, next to
 // hand-authored skills the harness must never touch. So these run against a REAL
 // directory with real symlinks: the whole safety argument is about what lstat says and
 // what rm does, and a mocked fs would assert the mock.
 
-const home = mkdtempSync(join(tmpdir(), "mission-skills-rec-"));
+const home = tempDir("mission-skills-rec-");
 const claudeSkills = join(home, "claude-skills");
 // The reconciler folds over EVERY harness's skills directory (`skillsDirs()`). These
 // cases are about the walk over one, so they name one explicitly - which also keeps the
@@ -43,7 +42,7 @@ const { reconcileSkillLinks, uninstallSkillLinks, desiredSkillIds, skillDrift, s
 after(() => rmSync(home, { recursive: true, force: true }));
 
 function mkCfg(over: Partial<SkillsConfig> = {}): SkillsConfig {
-  return { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, defaultSkillEnabled: false, skills: {}, generation: 0, generationAt: 0, ...over };
+  return { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, skills: {}, generation: 0, generationAt: 0, ...over };
 }
 
 function mkSkill(id: string): SkillCatalogEntry {
@@ -276,8 +275,8 @@ test("catalog default enables parsed rows, preserves explicit off, and skips mal
     problems: ["skills/alpha/SKILL.md could not be parsed"],
   });
   assert.deepEqual([...desiredSkillIds(mkCfg({ defaultSkillEnabled: true }), unparsed)], ["beta"]);
-  assert.deepEqual([...desiredSkillIds(mkCfg({ alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, defaultSkillEnabled: true, skills: { beta: false } }), CATALOG)], ["alpha"]);
-  assert.deepEqual([...desiredSkillIds(mkCfg({ alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, defaultSkillEnabled: true, skills: { alpha: true } }), unparsed)], ["alpha", "beta"]);
+  assert.deepEqual([...desiredSkillIds(mkCfg({ alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: true, skills: { beta: false } }), CATALOG)], ["alpha"]);
+  assert.deepEqual([...desiredSkillIds(mkCfg({ alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: true, skills: { alpha: true } }), unparsed)], ["alpha", "beta"]);
 });
 
 test("THE regression: a skill we can't PARSE is still desired, and stays linked", () => {

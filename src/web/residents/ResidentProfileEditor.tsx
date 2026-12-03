@@ -1,13 +1,18 @@
 import { ResidentState } from "./ResidentState.tsx";
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { VOICE_FLAG } from "@shared/voice.ts";
+import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { residentModelSpendAvailable } from "@shared/resident-spend.ts";
 import { resolveLaunchModel } from "@shared/kind-defaults.ts";
 import type { HarnessesConfig } from "@shared/protocol.ts";
 import { fetchHarnessesConfig } from "../lib/api.ts";
 import {
-  RESIDENT_PROFILE_SECTIONS,
-  RESIDENT_PROFILE_SECTION_IDS,
+  newResidentMcpSettings,
+  ResidentProfileRevisionSchema,
   ResidentProfileRevisionRequestSchema,
+  type ResidentAgent,
+  type ResidentMcpNativeSources,
   type ResidentProfile,
   type ResidentProfileRevision,
   type ResidentProfileSectionId,
@@ -22,20 +27,13 @@ import {
 } from "./api.ts";
 import { RESIDENT_EDITOR_SECTIONS } from "./editor-sections.tsx";
 import { WorkflowConfirmModal, type WorkflowConfirmRequest } from "../workflows/WorkflowConfirmModal.tsx";
+import { useTourTargetRef } from "../tour/target-context.tsx";
 
-/**
- * A new profile's draft: no name and no Persona yet, and every other section at its schema
- * default - read from the section registry, so a section a later phase appends arrives here
- * with its defaults and no edit to this function.
- */
+const BlankDraftSections = ResidentProfileRevisionSchema.omit({ identity: true, mcp: true });
+
 export function blankResidentDraft(): ResidentProfileRevision {
-  const required = { identity: { name: "", description: "" }, persona: { personaId: "" } };
-  const defaulted = Object.fromEntries(
-    RESIDENT_PROFILE_SECTION_IDS
-      .filter((id) => !(id in required))
-      .map((id) => [id, RESIDENT_PROFILE_SECTIONS[id].parse(undefined)]),
-  );
-  return { ...defaulted, ...required } as ResidentProfileRevision;
+  const sections = BlankDraftSections.parse({});
+  return { ...sections, identity: { name: "", description: "" }, mcp: newResidentMcpSettings(sections.execution.agent) };
 }
 
 /** The first thing wrong with a draft, in the operator's words, or null when it can be saved. */
@@ -86,9 +84,15 @@ export function ResidentProfileEditor({
   const [draft, setDraft] = useState<ResidentProfileRevision>(() => profile?.settings ?? seed ?? blankResidentDraft());
   // A built-in ships with Mission Control and is replaced on upgrade: nothing here can save it.
   const readOnly = profile?.builtin === true;
+  const featureFlags = useContext(FeatureFlagsContext);
   const [dirty, setDirtyState] = useState(profile === null);
+  const [mcpEdited, setMcpEdited] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The residents tour reads the open profile, then points at Duplicate and Launch.
+  const tourEditorRef = useTourTargetRef<HTMLElement>("residents:editor");
+  const tourDuplicateRef = useTourTargetRef<HTMLButtonElement>("residents:duplicate");
+  const tourLaunchRef = useTourTargetRef<HTMLButtonElement>("residents:launch");
   const [confirm, setConfirm] = useState<WorkflowConfirmRequest | null>(null);
   const setDirty = (next: boolean): void => {
     setDirtyState(next);
@@ -110,11 +114,21 @@ export function ResidentProfileEditor({
   }
   const conflict = newer && dirty && !archivedElsewhere ? newer : null;
 
-  const update = <K extends ResidentProfileSectionId>(id: K, value: ResidentProfileRevision[K]): void => {
-    setDraft((current) => ({ ...current, [id]: value }));
+  const editDraft = (edit: (current: ResidentProfileRevision) => ResidentProfileRevision): void => {
+    setDraft(edit);
     setDirty(true);
     setError(null);
   };
+  const update = <K extends ResidentProfileSectionId>(id: K, value: ResidentProfileRevision[K]): void => {
+    if (id === "mcp") setMcpEdited(true);
+    editDraft((current) => ({ ...current, [id]: value }));
+  };
+  const changeHarness = (agent: ResidentAgent, nativeSources: ResidentMcpNativeSources): void =>
+    editDraft((current) => ({
+      ...current,
+      execution: { agent, model: null, effort: null },
+      mcp: { ...current.mcp, nativeSources },
+    }));
 
   // Undefined is still loading; null is a failed read. Neither can verify an inherited cap.
   const [harnesses, setHarnesses] = useState<HarnessesConfig | null | undefined>(undefined);
@@ -137,7 +151,14 @@ export function ResidentProfileEditor({
       ? `Spend cap unavailable for ${spendModel ?? "the harness default model"}. Choose a priced Model, or clear Spend per 24 hours (USD) under Loop and guardrails.`
       : null;
   const spendProblem = draft.loop.spendCapUsd !== null ? spendUnavailable : null;
-  const problem = residentDraftProblem(draft) ?? spendProblem;
+  // When a live flag change hides the field, validate and save the name from the revision
+  // being edited (or overwritten), including a duplicated profile's starting settings.
+  const storedSettings = (conflict ?? base)?.settings ?? seed;
+  const saveDraft = resolveFeatureFlag(VOICE_FLAG, featureFlags) ? draft : {
+    ...draft,
+    identity: { ...draft.identity, referenceName: storedSettings?.identity.referenceName },
+  };
+  const problem = residentDraftProblem(saveDraft) ?? spendProblem;
 
   /** Save the draft, on top of `expectedRevision` - the base, or a newer one the operator chose to overwrite. */
   async function save(expectedRevision = base?.revision ?? null): Promise<void> {
@@ -145,10 +166,9 @@ export function ResidentProfileEditor({
     setBusy(true);
     setError(null);
     try {
-      const parsed = ResidentProfileRevisionRequestSchema.parse(draft);
       const saved = base && expectedRevision !== null
-        ? await updateResidentProfile(base.id, expectedRevision, parsed)
-        : await createResidentProfile(parsed);
+        ? await updateResidentProfile(base.id, expectedRevision, saveDraft)
+        : await createResidentProfile(saveDraft);
       setBase(saved);
       setDraft(saved.settings);
       setDirty(false);
@@ -211,7 +231,7 @@ export function ResidentProfileEditor({
 
   const title = draft.identity.name.trim() || (profile ? profile.name : "New resident");
   return (
-    <section className="resident-editor" aria-label={profile ? `Resident profile ${profile.name}` : "New resident profile"}>
+    <section ref={tourEditorRef} className="resident-editor resident-profile-editor" aria-label={profile ? `Resident profile ${profile.name}` : "New resident profile"}>
       <header className="resident-editor-head">
         <div>
           <h3>{title}</h3>
@@ -233,6 +253,7 @@ export function ResidentProfileEditor({
                 : "Start a new profile from a copy of this one"}
             >
               <button
+                ref={tourDuplicateRef}
                 type="button"
                 className={readOnly ? "btn" : "btn btn-ghost"}
                 disabled={busy || dirty || archivedElsewhere}
@@ -273,6 +294,7 @@ export function ResidentProfileEditor({
                 : "Launch this resident from Dispatch"}
           >
             <button
+              ref={tourLaunchRef}
               type="button"
               className="btn btn-primary"
               disabled={!profile || dirty || busy || archivedElsewhere}
@@ -332,14 +354,20 @@ export function ResidentProfileEditor({
       )}
       {error && <p className="resident-error" role="alert">{error}</p>}
       {!error && dirty && problem && <p className="field-hint resident-problem">{problem}</p>}
-      {RESIDENT_EDITOR_SECTIONS.map(({ id, title: heading, blurb, Body }) => (
-        <section key={id} className="resident-section" aria-labelledby={`resident-section-${id}`}>
-          <h4 id={`resident-section-${id}`}>{heading}</h4>
-          <p className="resident-section-blurb">{blurb}</p>
-          <Body draft={draft} update={update} personas={personas} disabled={busy || readOnly} onCreatePersona={onCreatePersona} spendUnavailable={spendUnavailable} />
-        </section>
-      ))}
-      {profile && <ResidentState key={profile.id} profileId={profile.id} />}
+      <div className="resident-cards">
+        {RESIDENT_EDITOR_SECTIONS.map(({ id, title: heading, blurb, Body }) => (
+          <section key={id} className={`resident-section resident-editor-card resident-editor-card-${id}`} aria-labelledby={`resident-section-${id}`}>
+            <h4 id={`resident-section-${id}`}>{heading}</h4>
+            <p className="resident-section-blurb">
+              {id === "identity" && resolveFeatureFlag(VOICE_FLAG, featureFlags)
+                ? "Residents are addressed by their profile name unless a reference name is set."
+                : blurb}
+            </p>
+            <Body draft={draft} update={update} changeHarness={changeHarness} useMcpDefault={!base && !seed && !mcpEdited} personas={personas} disabled={busy || readOnly} onCreatePersona={onCreatePersona} spendUnavailable={spendUnavailable} profileId={profile?.id ?? null} />
+          </section>
+        ))}
+        {profile && <ResidentState key={profile.id} profileId={profile.id} profileName={profile.name} />}
+      </div>
       {confirm && <WorkflowConfirmModal request={confirm} onClose={() => setConfirm(null)} />}
     </section>
   );

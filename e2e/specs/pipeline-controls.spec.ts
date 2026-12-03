@@ -14,6 +14,10 @@ import {
 } from "../fixtures/conductor.ts";
 import { pipelineRepoKey } from "../../src/shared/pipeline.ts";
 
+import { CONDUCTOR_INTEGRATION_ENABLED } from "../../src/shared/conductor-integration.ts";
+
+test.skip(!CONDUCTOR_INTEGRATION_ENABLED, "the ai-conductor integration is temporarily hidden");
+
 /**
  * Acting on a pipeline from the dashboard, rather than only watching one.
  *
@@ -63,7 +67,6 @@ async function shoot(target: Page | Locator, name: string): Promise<void> {
     path: `${EVIDENCE}${name}.png`,
     ...("mouse" in target ? { fullPage: true } : {}),
   });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/pipeline-controls/${name}.png`);
 }
 

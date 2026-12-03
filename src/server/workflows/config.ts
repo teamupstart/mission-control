@@ -1,14 +1,78 @@
 import type { TaskKind } from "@shared/types.ts";
 import { taskDefaultWorkflowId } from "@shared/task.ts";
-import type { WorkflowPolicyInput } from "@shared/protocol.ts";
-import { StoredWorkflowPolicySchema, WorkflowPolicySchema } from "@shared/protocol.ts";
+import type { WorkflowPolicyInput, WorkflowPolicyPatch } from "@shared/protocol.ts";
+import { storedWorkflowPolicySchema, WorkflowPolicySchema, workflowRetentionSchema, WorkflowPolicyPatchSchema } from "@shared/protocol.ts";
 import type { WorkflowCheckSlot, WorkflowPolicy } from "@shared/workflow.ts";
-import { WORKFLOW_CHECK_SLOTS } from "@shared/workflow.ts";
+import { DEFAULT_WORKFLOW_POLICY, WORKFLOW_CHECK_SLOTS } from "@shared/workflow.ts";
 import { WorkflowCheckCommandSchema } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { getAppConfig, setAppConfig } from "../db.ts";
+import { getAppConfig, hasAppConfig, setAppConfig } from "../db.ts";
+
+import { InvalidSettingValue } from "../settings-dispatcher.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { WORKFLOW_HISTORY_RETENTION_FLAG } from "@shared/feature-flag-registry.ts";
+import type { WorkflowRetentionPolicy } from "./retention.ts";
 
 const CONFIG_ENTRY = APP_CONFIG_ENTRIES.workflows;
+
+export function workflowHistoryMode() {
+  return featureEnabled(WORKFLOW_HISTORY_RETENTION_FLAG) ? "age-only" : "legacy";
+}
+
+function policySchemas(historyDays: number) {
+  const retention = workflowRetentionSchema(historyDays);
+  return { retention, write: WorkflowPolicySchema.extend({ retention }), read: storedWorkflowPolicySchema(retention) };
+}
+
+const schemasByMode = {
+  "age-only": policySchemas(DEFAULT_WORKFLOW_POLICY.retention.completedRunDays),
+  legacy: policySchemas(180),
+};
+
+type StoredWorkflowPolicy = ReturnType<typeof getAppConfig<typeof CONFIG_ENTRY>>;
+
+function unreadableStoredPolicy(stored: StoredWorkflowPolicy): boolean {
+  if (stored === undefined) return hasAppConfig(CONFIG_ENTRY); // An existing row failed JSON parsing.
+  return !stored || typeof stored !== "object" || Array.isArray(stored);
+}
+
+// Undefined uses the active mode's defaults. Null suspends destructive cleanup.
+function storedRetention(stored: StoredWorkflowPolicy) {
+  if (unreadableStoredPolicy(stored)) return null;
+  const limits = stored?.retention;
+  if (limits === undefined) return undefined;
+  return limits && typeof limits === "object" && !Array.isArray(limits) ? limits : null;
+}
+
+export function getWorkflowRetentionForSweep(): WorkflowRetentionPolicy | null {
+  const mode = workflowHistoryMode();
+  const read = schemasByMode[mode].retention.safeParse(storedRetention(getAppConfig(CONFIG_ENTRY)));
+  return read.success ? { mode, limits: read.data } : null;
+}
+
+const retentionOverridesSchema = WorkflowPolicyPatchSchema.shape.retention.unwrap().strip();
+const completeRetentionOverrides = retentionOverridesSchema.required();
+
+function validateRetentionEdit(input: WorkflowPolicyPatch["retention"], base: ReturnType<typeof storedRetention>) {
+  const merged = base === null
+    ? completeRetentionOverrides.safeParse(input)
+    : retentionOverridesSchema.safeParse({ ...base, ...input });
+  if (!merged.success) throw new InvalidSettingValue("Correct the unreadable Workflow retention limits before saving.");
+  return merged.data;
+}
+
+/** The compatibility PUT replaces raw evidence and count limits. An omitted history duration keeps its stored override. */
+export function legacyWorkflowRetention(input: WorkflowPolicyPatch["retention"]) {
+  const prior = storedRetention(getAppConfig(CONFIG_ENTRY));
+  // An unrelated replacement may reset healthy limits, but resuming paused cleanup
+  // requires an explicit retention edit. Validate the saved limits before replacing them.
+  if (!input || Object.keys(input).length === 0) validateRetentionEdit(input, prior);
+  return validateRetentionEdit(input, prior === null ? null : {
+    rawEvidenceDays: DEFAULT_WORKFLOW_POLICY.retention.rawEvidenceDays,
+    maxCompletedRuns: DEFAULT_WORKFLOW_POLICY.retention.maxCompletedRuns,
+    ...(prior?.completedRunDays !== undefined && { completedRunDays: prior.completedRunDays }),
+  });
+}
 
 /**
  * Machine-wide consent for workflow prompt delivery and for running Commands, plus the
@@ -16,13 +80,17 @@ const CONFIG_ENTRY = APP_CONFIG_ENTRIES.workflows;
  * catalog, and this blob is no longer a place one can be stored.
  *
  * Reads through the TOLERANT schema, which the write below deliberately does not: this
- * function is called on every binding gate, every delivery decision, every check and the
- * retention sweep, so a stored value this build cannot parse must degrade to the shipped
- * defaults rather than take all of them down. `setWorkflowPolicy` still refuses a bad
+ * function is called on every binding gate, every delivery decision and every check. An unreadable authorization
+ * field falls back to the shipped consent and empty repository list. `setWorkflowPolicy` still refuses a bad
  * write, so the only way to reach the fallback is a blob some other build wrote.
  */
 export function getWorkflowPolicy(): WorkflowPolicy {
-  return StoredWorkflowPolicySchema.parse(keepPreFieldCommandConsent(getAppConfig(CONFIG_ENTRY)));
+  return schemasByMode[workflowHistoryMode()].read.parse(keepPreFieldCommandConsent(getAppConfig(CONFIG_ENTRY)));
+}
+
+export function getWorkflowPolicyForBackup() {
+  const stored = getAppConfig(CONFIG_ENTRY);
+  return CONFIG_ENTRY.schema.parse(unreadableStoredPolicy(stored) ? null : keepPreFieldCommandConsent(stored));
 }
 
 /**
@@ -57,8 +125,15 @@ function keepPreFieldCommandConsent(blob: unknown): unknown {
   return { ...(blob as Record<string, unknown>), checksEnabled: false };
 }
 
-export function resolveTaskWorkflowId(workflowId: string | null | undefined, kind: TaskKind = "ship", storage: "repository" | "local" = "repository"): string | null {
-  return workflowId === undefined ? taskDefaultWorkflowId(kind, getWorkflowPolicy().defaultWorkflowId, storage) : workflowId;
+/** A creator's explicit choice (a workflow or `null`) wins; an omitted one takes the kind's row. */
+export function resolveTaskWorkflowId(
+  workflowId: string | null | undefined,
+  kind: TaskKind = "ship",
+  storage: "repository" | "local" = "repository",
+): string | null {
+  return workflowId === undefined
+    ? taskDefaultWorkflowId(kind, getWorkflowPolicy().kindWorkflowDefaults, storage)
+    : workflowId;
 }
 
 /**
@@ -70,11 +145,40 @@ export function resolveTaskWorkflowId(workflowId: string | null | undefined, kin
  *
  * `checksEnabled` is the one field a full replace must not take from the schema, and
  * `keepStoredCommandConsent` explains why.
+ *
+ * The stored blob also carries `defaultWorkflowId`, the effective Ship row, so a build from
+ * before per-kind defaults keeps the operator's Ship default after a rollback. This build
+ * never reads it back: the stored read drops it whenever the map is present.
  */
 export function setWorkflowPolicy(input: WorkflowPolicyInput): WorkflowPolicy {
-  const next = WorkflowPolicySchema.parse(keepStoredCommandConsent(input));
-  setAppConfig(CONFIG_ENTRY, next);
+  const next = schemasByMode[workflowHistoryMode()].write.parse(keepStoredCommandConsent(input));
+  setAppConfig(CONFIG_ENTRY, {
+    ...next,
+    // Store only validated overrides the caller supplied. Reads resolve absent fields by mode.
+    retention: retentionOverridesSchema.parse(input.retention ?? {}),
+    defaultWorkflowId: taskDefaultWorkflowId("ship", next.kindWorkflowDefaults),
+  });
   return next;
+}
+
+/** Merge a policy edit at commit time, leaving untouched fields and the command catalog alone. */
+export function patchWorkflowPolicy(patch: WorkflowPolicyPatch): WorkflowPolicy {
+  const stored = getAppConfig(CONFIG_ENTRY);
+  const { retention, kindWorkflowDefaults, ...preferences } = patch;
+  setAppConfig(CONFIG_ENTRY, {
+    // Preserve fresh-install consent as well as the absence that marks a pre-field upgrade.
+    ...(stored ?? { checksEnabled: getWorkflowPolicy().checksEnabled }),
+    ...preferences,
+    // Leave unrelated preferences editable when only the stored limits need repair.
+    // A damaged policy container itself must be repaired before a write can replace it.
+    ...(retention || unreadableStoredPolicy(stored)
+      ? { retention: validateRetentionEdit(retention, storedRetention(stored)) } : {}),
+    ...(kindWorkflowDefaults && {
+      kindWorkflowDefaults,
+      defaultWorkflowId: taskDefaultWorkflowId("ship", kindWorkflowDefaults),
+    }),
+  });
+  return getWorkflowPolicy();
 }
 
 /**
@@ -86,7 +190,7 @@ export function setWorkflowPolicy(input: WorkflowPolicyInput): WorkflowPolicy {
  * `PUT /api/workflows/config` replaces the whole policy, and `WorkflowPolicySchema` fills an
  * omitted field with the shipped default - which is now `true`. Those two facts together
  * meant any write that left the field out armed Commands: a caller adjusting retention, an
- * older client that predates the field, a script setting `defaultWorkflowId`. On a legacy
+ * older client that predates the field, a script setting a kind's default workflow. On a legacy
  * install that already holds grants, an unrelated preference change would have switched on
  * branch-authored execution in every one of them, and it would have quietly undone the read
  * guard above on the first save.

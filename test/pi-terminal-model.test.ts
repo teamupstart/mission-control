@@ -1,10 +1,10 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { seedGitRepo } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: a Bedrock model id that reaches Pi as something else.
 //
@@ -19,7 +19,7 @@ import { mkTask } from "./helpers/session-fixture.ts";
 // id reaches Pi's runtime and is never rewritten"). The two runtimes are the same promise
 // made twice, so they are checked twice.
 
-const home = mkdtempSync(join(tmpdir(), "mission-pi-terminal-model-"));
+const home = tempDir("mission-pi-terminal-model-");
 process.env.MISSION_HOME = home;
 process.env.HERDR_BIN = join(home, "missing-herdr");
 // A binary that exists, so bin resolution can never be what fails a launch. The terminal
@@ -35,13 +35,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 function seedRepo(name: string): string {
   const repo = join(home, name);
-  mkdirSync(repo, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
-  execFileSync("git", ["-C", repo, "config", "user.email", "t@test"]);
-  execFileSync("git", ["-C", repo, "config", "user.name", "t"]);
-  writeFileSync(join(repo, "file.txt"), "base\n");
-  execFileSync("git", ["-C", repo, "add", "-A"]);
-  execFileSync("git", ["-C", repo, "commit", "-qm", "base"]);
+  seedGitRepo(repo, { branch: "main", files: { "file.txt": "base\n" } });
   return repo;
 }
 
@@ -63,6 +57,7 @@ async function terminalArgv(taskId: string, model: string): Promise<string[]> {
   );
   let captured: string[] = [];
   const dispatcher = new Dispatcher(registry, async () => {}, {
+    piExtensionInstalled: () => true,
     missionMcpDescriptor: async () => null,
     spawn: async (_label, _short, _cwd, _bin, args) => {
       captured = [...(args ?? [])];

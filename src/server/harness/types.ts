@@ -1,4 +1,6 @@
+import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import type { HookIngest } from "@shared/protocol.ts";
+import type { HookSubagentSignal } from "./hook-subagents.ts";
 import type {
   AdvisorChoice,
   AgentType,
@@ -198,6 +200,23 @@ export interface TranscriptStreamRead {
   pos: number;
 }
 
+/** File identity and contents through the byte offset recorded for a delivery. */
+export interface TranscriptBoundary {
+  offset: number;
+  proof: string;
+}
+
+/** Proofs from one file revision, prepared off the daemon thread before a spoken write. */
+export interface PreparedTranscriptBoundaries {
+  /** A file read failed. Handoffs can proceed, but display and cleanup must retry verification. */
+  unreadable?: true;
+  fileId?: string;
+  size?: number;
+  version: string | null;
+  eof: TranscriptBoundary | null;
+  proofs: Map<number, TranscriptBoundary>;
+}
+
 /**
  * A contiguous run of turns, and the exact byte range they were read from.
  *
@@ -239,9 +258,9 @@ export interface TranscriptPage {
  * remainder of the file into memory - so a walk that silently stopped short would archive
  * an incomplete record of what a session was told.
  */
-export interface TranscriptForwardPage {
-  /** Turns in chronological order; empty when this page crossed no complete turn. */
-  messages: TranscriptMessage[];
+export interface TranscriptForwardPage<T = TranscriptMessage> {
+  /** Parsed records in chronological order. */
+  messages: T[];
   /** Byte offset the page began at. Equals the requested anchor, clamped to the file. */
   start: number;
   /**
@@ -260,7 +279,30 @@ export interface TranscriptForwardPage {
    * collector against a record that may never be completed.
    */
   atEnd: boolean;
+  /** Strict native read reached this byte at EOF beyond the final newline. */
+  partialTailEnd?: number;
+  /** A complete native record exceeded the parse budget and its contents were not inspected. */
+  skippedRecord?: true;
+  /** A cooperative reader stopped at its parse budget. Resume to locate the newline or verified partial EOF. */
+  finishOversizedRecord?(signal?: AbortSignal): Promise<TranscriptForwardPage<T>>;
 }
+
+/** Native records that can prove ownership of a written final. Lifecycle and parent links
+ * are retained even when they have no representation in the dashboard. A user record with
+ * confirmsUptake proves that input was read even when it joined an already-running turn. */
+export type NativeReplyRecord = { threadId?: string; turnId?: string } & (
+  | { kind: "start"; turnId: string }
+  | { kind: "end"; turnId: string }
+  | { kind: "abort" }
+  | { kind: "complete"; turnId: string; text: string }
+  | { kind: "link"; id: string; parentId: string | null }
+  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; parentId?: string | null; confirmsUptake?: boolean; final?: boolean; awaitsCompletion?: boolean }
+);
+export type EmitReplyRecord = (record: NativeReplyRecord) => void;
+export type ReplyEvidencePage = Omit<TranscriptForwardPage, "messages" | "finishOversizedRecord"> & {
+  records: NativeReplyRecord[];
+  finishOversizedRecord?(signal: AbortSignal): Promise<ReplyEvidencePage>;
+};
 
 /** A live stream's opening history: turns, where to resume, and where to page back from. */
 export interface TranscriptInitialRead extends TranscriptStreamRead {
@@ -299,8 +341,14 @@ export interface TranscriptMessages {
    * item is delivered. Null when the file is missing.
    */
   size(path: string): number | null;
-  /** Recent history for a live stream, plus the offset to resume from. Throws if unreadable. */
-  initial(path: string): TranscriptInitialRead;
+  /** Identify one file revision for a scan that needs to prove a receipt is absent. */
+  snapshot?(path: string): { size: number; version: string; fileId?: string; changedAt?: number } | null;
+  /** Identity of the file and its bytes through an offset, stable across later appends. */
+  boundary?(path: string, offset?: number): TranscriptBoundary | null;
+  /** Batch native prefix proofs off-thread. A dashboard read only needs its supplied offsets. */
+  prepareHandoffBoundaries?(path: string, offsets: number[], includeEof?: boolean): Promise<PreparedTranscriptBoundaries | null>;
+  /** Recent history through the captured EOF (default: current EOF). Throws if unreadable. */
+  initial(path: string, through?: number): TranscriptInitialRead;
   /**
    * The turns immediately BEFORE a byte offset - how the conversation panel scrolls back
    * through history the tail window did not reach.
@@ -328,11 +376,16 @@ export interface TranscriptMessages {
    * Chaining it - each page's `end` becoming the next call's `after` - walks forward from
    * a recorded boundary to the last complete turn without ever holding more than one page.
    * Returns an empty page with `atEnd` when the anchor is already past the last complete
-   * record.
+   * record. A caller that needs proof of a successful read can request `requireReadable`:
+   * an I/O failure then throws, including on an empty file. The cooperative mode also
+   * returns a continuation when locating the end of one record would exceed the page budget.
    */
-  after(path: string, after: number, wantTurns?: number): TranscriptForwardPage;
-  /** Whatever complete turns were appended since `pos`. Throws if unreadable. */
-  appended(path: string, pos: number): TranscriptStreamRead;
+  after(path: string, after: number, wantTurns?: number, requireReadable?: boolean | "cooperative"): TranscriptForwardPage;
+  /** Ordered evidence after the delivery boundary. oversizedThrough resumes an unfinished
+   * oversized line from a verified partial EOF in the same file. */
+  replyEvidenceAfter?(path: string, after: number, wantRecords: number, oversizedThrough?: number): ReplyEvidencePage;
+  /** Complete turns from `pos` to the captured EOF (default: current EOF). Throws if unreadable. */
+  appended(path: string, pos: number, through?: number): TranscriptStreamRead;
   /**
    * The current active narration, or null when there is none. Null is also the right
    * answer for a harness with no such notion. It is a
@@ -340,6 +393,9 @@ export interface TranscriptMessages {
    */
   narration(path: string): string | null;
 }
+
+/** Live or persisted identity sufficient to locate one conversation's native transcript. */
+export type TranscriptSession = Pick<Session, "agent" | "id" | "cwd" | "agentSessionId" | "startedAt" | "transcriptPath">;
 
 /**
  * Reading a harness's own record of a session off disk.
@@ -363,11 +419,15 @@ export interface TranscriptSpec {
    * messages-less harness to locate a file it only holds metadata in is a directory walk
    * for an answer nobody uses.
    */
-  locate(session: Session): string | null;
+  locate(session: TranscriptSession): string | null;
+  /** Locate a native conversation independently of the mutable runtime path hint and its cache. */
+  locateByConversation?(session: TranscriptSession & { agentSessionId: string; cwd: string }): string | null;
   /** One bounded read of that file for the passive poller. Cheap enough for a hot loop. */
   passiveRead(path: string): TranscriptPassiveRead;
   /** Conversation reading, or null when the file carries metadata but no messages. */
   messages: TranscriptMessages | null;
+  /** How the reader presents a submitted user message when its text differs from the sent bytes. */
+  userMessageText?: (raw: string) => string;
   /**
    * Drop cached per-session state for sessions that are no longer live; `null` when
    * `locate` keeps none.
@@ -377,6 +437,20 @@ export interface TranscriptSpec {
    * poller growing a per-vendor cache - which is where that cache started.
    */
   retain: ((live: ReadonlySet<string>) => void) | null;
+  /**
+   * The id of the tool call that launched the background sub-agent `agentId`, as this file
+   * records it, or null when it records none; `null` for a harness whose transcript does not
+   * tie a launching call to the agent it started.
+   *
+   * Read from the FILE on request, not from any batch of turns the dashboard holds: a launch
+   * and the record naming its agent are written apart, so they can arrive in separate streamed
+   * appends or fall either side of a page edge, and only the file always holds both. It is how
+   * "Jump to launch" finds an agent whose source did not name its launching call.
+   *
+   * Asynchronous, and it must not hold the event loop for a whole file: it is asked on a
+   * request path, and a long-running resident's transcript can be large.
+   */
+  subagentLaunch: ((path: string, agentId: string) => Promise<string | null>) | null;
 }
 
 /** What one ingested hook event says about the session that fired it. */
@@ -467,6 +541,16 @@ export interface HookSpec {
    * name it does not own.
    */
   submittedPromptText(evt: HookIngest): string | null;
+  /**
+   * What this event says about a TERMINAL session's background sub-agents, in the neutral
+   * signals `hook-subagents.ts` reduces - or `[]` for the many events that say nothing.
+   *
+   * The harness's answer for the same reason `toState` is: which event starts, launches, ends
+   * or lists an agent, and which counts as the operator's next turn, is its vocabulary. The
+   * registry applies these only to a terminal-runtime session; an SDK session's driver owns its
+   * own sub-agents.
+   */
+  subagentSignals(evt: HookIngest): HookSubagentSignal[];
 }
 
 /**
@@ -664,6 +748,10 @@ export type ControlSpec =
  * pane-backed whatever this slot says. See `docs/plans/agent-sdk-sessions/plan.md`.
  */
 export interface SdkSpec {
+  /** The session runtime lives entirely in its owning daemon and cannot survive that process. */
+  runsInDaemon?: true;
+  /** The SDK accepts a caller-supplied identifier on the native user message. */
+  clientMessageIds?: true;
   /**
    * Start (or resume) an embedded session.
    *
@@ -673,7 +761,7 @@ export interface SdkSpec {
    */
   // A driver may yield at a startup question before native binding. It must retain the
   // intent, accept answers/stop, and report any subsequent startup failure through exited.
-  launch(opts: SdkLaunchOptions): Promise<SdkSessionHandle>;
+  launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession>;
   /**
    * Whether a session this driver runs can SURFACE the asks a human or Foreman must answer.
    *
@@ -789,6 +877,8 @@ export type ResidentMcpEntry = { name: string; options: ResidentMcpOptions } & (
 export interface ResidentMcpLaunch {
   /** From the run's pinned revision. Only a harness with `allNativeSources` is ever handed `all`. */
   nativeSources: ResidentMcpNativeSources;
+  /** Opt-in connector workaround, pinned with the run's profile revision. */
+  disableClaudeAiConnectors?: boolean;
   /** The run's names, for verifying what actually started. Never includes Mission's. */
   names: readonly string[];
   /**
@@ -797,6 +887,12 @@ export interface ResidentMcpLaunch {
    * relaunch - immediately before the harness reads its configuration.
    */
   forStart(): ResidentMcpEntry[];
+  /** Reserve paths for launch flags and issue their single-use tickets after preflight. */
+  prepareStart(): {
+    entries: ResidentMcpEntry[];
+    issue(): void;
+    revoke(): void;
+  };
   /**
    * The same entries without credentials, for configuration that is checked before any server
    * starts. Mints nothing, so a slow check cannot outlive a ticket: a driver that verifies first
@@ -807,7 +903,16 @@ export interface ResidentMcpLaunch {
   privateDir: string;
 }
 
+/** Identifies every child authorized by one supervisor launch, including replacements. */
+export interface SdkChildOwner {
+  driverInstance: string;
+  record(pid: number): () => void;
+}
+
 export interface SdkLaunchOptions {
+  childOwner?: SdkChildOwner;
+  /** Launch-only. Never persist or project the resolved values. */
+  namedEnvironment?: NamedAgentEnvironment;
   /** Profile-owned state, shared across runs and recreated on SDK restore. */
   residentStateDir?: string;
   residentCompaction?: { threshold: number; /** Previously measured native limit, replayed on resume. */ tokenLimit?: number };
@@ -827,6 +932,10 @@ export interface SdkLaunchOptions {
   permissionMode: PermissionMode | null;
   /** Rendered from `mission-mcp.ts`'s single descriptor, or null to register nothing. */
   mcp: MissionMcpDescriptor | null;
+  /** Task-backed extension harnesses must retain healthy Mission tools through replacement. */
+  missionToolsRequired?: boolean;
+  /** Private MCP caller binding for an installed extension running inside the daemon. */
+  missionToolCaller?: { sessionId: string; locator: string };
   /**
    * A resident run's pinned MCP set, or absent for every other launch, which keeps the
    * harness's native MCP behaviour. When present the driver starts exactly `mcp` plus these.
@@ -886,6 +995,14 @@ export interface SdkLaunchOptions {
    * caller that does not name it launches with none.
    */
   traceContext?: AgentTraceContext | null;
+  /**
+   * The work unit this launch carries (`launchWorkUnitId`, decided once by the caller), or null
+   * for none. An adapter that starts an agent process applies it through `withWorkUnit`, which
+   * also removes any `WORK_UNIT_ID` the daemon inherited; Pi, which runs in this process, puts
+   * it in the environment of the tools it runs. Optional so a direct caller that does not name
+   * it launches with none.
+   */
+  workUnitId?: string | null;
 }
 
 /** An image accompanying a turn. A PATH, because that is what an upload durably is. */
@@ -899,7 +1016,16 @@ export interface SdkImage {
 /** One turn of user input. */
 export interface SdkTurn {
   text: string;
+  clientMessageId?: string;
   images?: readonly SdkImage[];
+}
+
+/** The native turn accepted at launch. A driver awaiting a startup answer settles this
+ * after seeding, or with null if startup ends without accepting a turn. */
+export type LaunchedSdkSession = SdkSessionHandle & SdkLaunchReceipt;
+
+export interface SdkLaunchReceipt {
+  readonly acceptedPromptFingerprint: string | null | Promise<string | null>;
 }
 
 /**
@@ -918,6 +1044,8 @@ export interface SdkSessionHandle {
    * Missing/null is unknown, never absence. This is not a signal or eviction target.
    */
   readonly recoveryProcessId?: number | null;
+  /** Positive termination of the owned runtime. An ended event stream alone cannot supply this proof. */
+  readonly runtimeClosed?: Promise<void>;
   /** Structured lifecycle. The supervisor pumps this until it ends. */
   events: AsyncIterable<SdkEvent>;
   /**
@@ -1143,6 +1271,18 @@ export type SdkEvent =
    * decorates the card, which is the scalar this used to carry.
    */
   | { kind: "pr_created"; urls: string[] }
+  /**
+   * The session's background sub-agents, whole: replace semantics, null when there is
+   * nothing to show. Live state only - a driver re-sends it rather than the registry
+   * persisting it, and a driver whose process is replaced starts again from null.
+   */
+  | { kind: "subagents"; subagents: import("@shared/types.ts").SubagentSummary | null }
+  /**
+   * The harness compacted this conversation: its history is now a summary. Emitted for every
+   * compaction the driver observes, whoever asked for it - a maintenance `/compact`, the
+   * harness's own auto-compact or native backstop, or a command the operator typed.
+   */
+  | { kind: "compacted" }
   | { kind: "exited"; reason: string; resumable: boolean };
 
 /**
@@ -1330,4 +1470,13 @@ interface HarnessDaemonSlots {
    * shared capability declares `advisor`.
    */
   advisorEnvironment: (() => import("@shared/protocol.ts").AdvisorEnvironment) | null;
+  /** Guidance carried by terminal dispatch, alongside the launch's standing instructions. */
+  terminalInputGuidance: ((standing: import("@shared/standing-instructions.ts").StandingInstructionsDelivery) =>
+    Promise<{ turnOneSuffix?: string; args?: string[]; env?: Record<string, string> }>) | null;
+  /**
+   * How a dispatched session's turn one reaches it on each runtime, with that path's byte
+   * ceiling: null where the path has none. Task shaping budgets its section against it, so a
+   * launch that works today still launches with a section. See `turn-one-budget.ts`.
+   */
+  turnOne: import("../turn-one-budget.ts").TurnOneDeliverySpec;
 }

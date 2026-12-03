@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { PauseState } from "@shared/pause.ts";
 import { PlanPublicationContextSchema, type PlanPublicationContext } from "@shared/plan-publication.ts";
 import {
   existsSync,
@@ -22,7 +23,14 @@ import {
   isLlmRunnerId,
 } from "@shared/llm.ts";
 import type { ClaudeTransport, CodexTransport, LlmRunnerId } from "@shared/llm.ts";
-import { ForemanConfigSchema, TRANSCRIPT_DEFAULT_TAIL_TURNS } from "@shared/protocol.ts";
+import { z } from "zod";
+import {
+  ForemanConfigSchema,
+  InspectorConfigSchema,
+  InspectorFindingsResponseSchema,
+  InspectorInspectionSchema,
+  TRANSCRIPT_DEFAULT_TAIL_TURNS,
+} from "@shared/protocol.ts";
 import type { ForemanHealthSnapshot } from "@shared/foreman-health.ts";
 import type {
   BacklogPlanInput,
@@ -30,6 +38,8 @@ import type {
   ForemanInstructionsView,
   ForemanLeaseResult,
   ForemanPlannerControl,
+  InspectorConfig,
+  InspectorFindingsResponse,
   PromptedCompletionDisposition,
   PromptedRecoveryClaim,
   PromptedRecoveryDelivery,
@@ -38,12 +48,14 @@ import type {
   SetWorkItemState,
   SpendReportBody,
   SubmitOptions,
+  WrapupAsked,
 } from "@shared/protocol.ts";
 import type { PipelineActionResult, PipelineForemanView, PipelineRun } from "@shared/pipeline.ts";
 import type {
   AssignRefusalScope,
   BacklogPlan,
   ForemanPlannerHealth,
+  InspectorInspection,
   ReviewItem,
   Session,
   SessionDiff,
@@ -1047,6 +1059,11 @@ export class ForemanClient implements ForemanActions {
     return get<BacklogPlan | null>("/api/backlog/plan");
   }
 
+  /** Pause all and the priority session: whether the operator has held automatic launches. */
+  pauseState(): Promise<PauseState> {
+    return get<PauseState>("/api/pause");
+  }
+
   /**
    * Store a fresh plan, replacing whatever was there.
    *
@@ -1192,9 +1209,31 @@ export class ForemanClient implements ForemanActions {
     return PlanPublicationContextSchema.parse(await get(`/api/sessions/${enc(id)}/plan-publication`));
   }
 
+  /**
+   * Every GitHub Inspector finding on one pull request, with whether each reached GitHub.
+   *
+   * Parsed rather than cast: the relay types finding text into a session, so a shape it
+   * cannot vouch for throws like a failed read, and the caller holds the round for the next
+   * pass instead of relaying something half-read.
+   */
+  async inspectorFindings(prKey: string): Promise<InspectorFindingsResponse> {
+    return InspectorFindingsResponseSchema.parse(
+      await get<unknown>(`/api/inspector/findings?pr=${enc(prKey)}`),
+    );
+  }
+
+  /** Every open pull request the Inspector adopted, with tallies. Parsed, as findings are. */
+  async openInspections(): Promise<InspectorInspection[]> {
+    return z.array(InspectorInspectionSchema).parse(await get<unknown>("/api/inspector/prs?state=open"));
+  }
+
+  async inspectorConfig(): Promise<InspectorConfig> {
+    return InspectorConfigSchema.parse(await get<unknown>("/api/inspector/config"));
+  }
+
   /** Registered workflow evidence for a live conversation; 404 means it disappeared. */
-  async workflowEvidence(id: string): Promise<WorkflowSessionEvidenceList | null> {
-    const path = `/api/sessions/${enc(id)}/workflow-evidence`;
+  async workflowEvidence(id: string, completion = false): Promise<WorkflowSessionEvidenceList | null> {
+    const path = `/api/sessions/${enc(id)}/workflow-evidence?view=registered${completion ? "&continuation=check" : ""}`;
     const res = await fetch(BASE_URL + path);
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`GET ${path} -> ${res.status}`);
@@ -1368,11 +1407,11 @@ export class ForemanClient implements ForemanActions {
    * stamped and then invisibly swallowed. The DRAIN path must never pass it: there the
    * answer it would clobber is the answer to the ask being raised.
    */
-  async markWrapupAsked(sessionId: string, opts?: { clearAnswer?: boolean }): Promise<void> {
+  async markWrapupAsked(sessionId: string, opts?: WrapupAsked): Promise<void> {
     const res = await send(
       "POST",
-      `/api/sessions/${enc(sessionId)}/queue/wrapup/asked`,
-      opts?.clearAnswer ? { clearAnswer: true } : undefined,
+      `/api/sessions/${enc(sessionId)}/queue/wrapup/${opts?.expectedIntent === undefined ? "asked" : "drain"}`,
+      opts,
     );
     if (!res.ok) throw new Error(`markWrapupAsked ${sessionId} -> ${res.status}`);
   }

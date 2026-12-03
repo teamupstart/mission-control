@@ -36,14 +36,25 @@ export const test = base.extend<{
    * role selectors remain about the surface they were written to exercise.
    */
   setupReminder: boolean;
+  /**
+   * Turn on **Show sessions started outside Mission Control** before the test runs. A spec that
+   * starts an agent by hand in a terminal (a fake binary in a tmux or Herdr pane) is starting an
+   * outside session, which discovery hides by default. One whose sessions all come from a
+   * dispatch, a resume, or an observed pipeline worktree must NOT set this: those sessions are
+   * shown with it off, and that is what such a spec should keep proving. One that pairs those
+   * with a hand-started control session sets it, because the control is an outside session
+   * (`session-driven-by-engine.spec.ts`); see "outsideSessions" in `e2e/README.md`.
+   */
+  outsideSessions: boolean;
   daemon: DaemonHandle;
   dashboard: Page;
 }>({
   daemonEnv: [{}, { option: true }],
   startupPicker: [false, { option: true }],
   setupReminder: [false, { option: true }],
+  outsideSessions: [false, { option: true }],
 
-  daemon: async ({ daemonEnv, startupPicker, setupReminder }, use, info) => {
+  daemon: async ({ daemonEnv, startupPicker, setupReminder, outsideSessions }, provide, info) => {
     const daemon = await startDaemon(daemonEnv);
     try {
       if (!startupPicker) {
@@ -73,7 +84,15 @@ export const test = base.extend<{
           throw new Error("the daemon should accept the first-launch Setup acknowledgement");
         }
       }
-      await use(daemon);
+      if (outsideSessions) {
+        const shown = await fetch(`${daemon.baseURL}/api/terminals/config`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ externalSessions: true }),
+        });
+        if (!shown.ok) throw new Error("the daemon should accept showing outside sessions");
+      }
+      await provide(daemon);
     } finally {
       if (info.status !== info.expectedStatus) {
         await info.attach("daemon.log", { body: daemon.readLog(), contentType: "text/plain" });
@@ -124,14 +143,14 @@ export const test = base.extend<{
    * next load; the cache write is what the FIRST PAINT reads, synchronously, before that
    * fetch has landed - and the first paint is early enough for a modal to be opened in it.
    */
-  dashboard: async ({ page, daemon }, use) => {
+  dashboard: async ({ page, daemon }, provide) => {
     // Off by default, so an ordinary suite pays nothing for it, and started before the first
     // navigation because V8 counts calls only in functions it compiled with counters in them.
     const stopCoverage = process.env.MC_COVERAGE ? await startBrowserCoverage(page) : null;
     /*
      * Everything after the collector starts is inside the `try`, not only the test body.
      *
-     * `use` runs the test, so an assertion that throws would otherwise skip the final drain and
+     * `provide` runs the test, so an assertion that throws would otherwise skip the final drain and
      * the write, and the coverage file would silently be missing every handler that test pressed
      * - a lower number with no error to explain it. The SETUP below belongs in here for the same
      * reason and one more: a preference pin or a navigation that throws leaves the sampling timer
@@ -172,7 +191,7 @@ export const test = base.extend<{
       // whatever agents the machine is running, and a rail row whose title merely mentions
       // "dispatch" would otherwise make this ready check a strict-mode violation.
       await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
-      await use(page);
+      await provide(page);
     } finally {
       if (stopCoverage) await stopCoverage();
     }

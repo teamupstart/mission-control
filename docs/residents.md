@@ -1,12 +1,15 @@
 # Residents
 
 A **resident** is a long-running agent with a standing role. You author a **resident profile**
-once - an optional Persona, instructions, a harness, model and effort, and a default repository - and
+once - an optional Persona, instructions, a harness, model and effort, and a default repository with
+any repositories attached beside it - and
 launch it from **Dispatch > Resident**. It runs as an ordinary session in the Agent SDK, keeps its
 role through compaction and restarts, and ends only when you choose **Complete & close**.
 
-This page describes profiles, launch, the persistent wake loop, repository-free residents,
-skill sources, session control, MCP servers and their dashboard controls. Skill selection remains a later phase of
+This page describes profiles, launch, [residents across several repositories](#attaching-more-than-one-repository),
+the persistent wake loop and its [active hours](#active-hours), repository-free residents,
+[instruction changes a resident proposes](#changing-instructions-from-the-conversation) and its
+retro, skill sources, session control, MCP servers and their dashboard controls. Skill selection remains a later phase of
 [the residents plan](plans/persistent-agent-profiles/plan.md).
 
 ## Resident profiles
@@ -16,15 +19,25 @@ Open **Residents** from the ⌘K palette, with **Shift+A**, from **Manage reside
 
 | Section | What it decides | Default |
 |---|---|---|
-| Identity | The name (unique among live profiles) and an optional description | required |
+| Identity | The name (unique among live profiles), an optional description, and, with the **Voice addressing** preview on, an optional [reference name](voice.md#reference-names) and, with **Spoken inbox announcements** also on, the speaker voice | required |
 | Persona | The Library Persona whose guidance becomes the resident's standing role | none |
+| Board presence | The marker color, its label, and **Pin to top of column** | first color, label from the name, pinned |
 | Instructions | Markdown added after the Persona's guidance; without a Persona, the whole role | empty |
 | Harness, model and effort | Claude Code or Codex; the model and effort the harness offers | Claude Code, harness defaults |
-| Workspace | The repository Dispatch pre-fills | none |
-| Board presence | The marker color, its label, and **Pin to top of column** | first color, label from the name, pinned |
+| Workspace | The repository Dispatch pre-fills, and any repositories **+ Add another repo** attaches beside it | none |
 | Loop and guardrails | Loop prompt, cadence, requested-delay bounds, rolling caps and compaction | 5 minutes; 1 to 60 minute requests; 200 iterations and $20 per 24 hours; compact at 70% |
+| Active hours | The days and hours the loop may wake the resident; see [Active hours](#active-hours) | off: always awake |
+| MCP servers | A pinned set or [all native sources](#all-native-sources), plus any selected [custom servers](#custom-mcp-servers) | all native sources, no custom servers selected |
 | Authority | **Control other sessions**: whether a desktop Launch click gives the run [session control](#session-control) | off |
-| MCP servers | A pinned set or, on Claude Code, all native sources; whether the harness's global servers ride along, and which global or [custom](#custom-mcp-servers) servers are added; see [MCP servers](#mcp-servers) | pinned, inherit on, none selected |
+
+Each section is a card. When the editor has room, the cards form two columns: identity, Persona,
+instructions and MCP servers on the wide left, with board presence, the runtime, the workspace,
+authority and the profile's durable state beside them, and **Loop and guardrails** across the
+full width between the two bands, its six limits as tiles beside the loop prompt. A narrow
+editor stacks the cards in the order of the table. **Board presence** previews the board card
+the next launch draws: its glow, its label chip, its name and model, and, while pinned, its place
+above the cards around it. Granting **Control other sessions** marks its row in the attention
+color.
 
 A profile needs a Persona, profile instructions, or both: one with neither has no role and is
 refused on save and at launch. Leave the Persona at **No Persona** to run a resident on its
@@ -39,16 +52,41 @@ the list and from Dispatch and frees its name; nothing is deleted.
 resident reads its settings only from that pinned revision. Editing the profile, or the Persona
 it names, never changes a resident that is already running.
 
+The one exception is the **reference name**: what you say to address the resident by
+[voice](voice.md#reference-names), in place of its profile name. It is a spoken name rather than a
+launch setting, so it applies as soon as it is saved, also to a running resident: Settings > Voice
+lists it at once, and with the inbox naming rule on, cards name the resident by it. With the
+preview off, a saved reference name is kept but names nothing. Its field
+checks the name as you type, with the same warnings and meter as a session's call sign, and never
+blocks a save. Cleared, it is saved blank, which means none.
+
+The **speaker voice** (with the **Voice addressing** and **Spoken inbox announcements** previews
+on) is the voice the resident uses for direct answers, work acknowledgments and inbox announcements. Choose from the
+ten built-in Mission Control voices F1 to F5 and M1 to M5. A change applies at the next launch.
+A running resident keeps the voice it launched with. A profile with no choice shows **Assigned**
+and uses a voice drawn once at random for that profile. The **Mute** box beside the voice picker
+immediately silences direct answers, work acknowledgments and inbox announcements across all runs of the resident.
+Messages are still delivered and inbox items are still filed while muted. For eligibility, see
+[Direct spoken answers](voice.md#direct-spoken-answers-preview) and
+[Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview).
+
 Pi is not offered: the first release supports Claude Code and Codex, and a profile can only be
 saved for a harness with an Agent SDK driver.
 
 ## Built-in residents
 
-Mission Control ships one resident ready to launch, installed on every machine:
+Mission Control installs these optional profiles. Choose **Launch** to start one.
 
 | Resident | What it does |
 |---|---|
 | Agent Shepherd | Watches the backlog and running tasks and unblocks stuck work. It removes dependencies on work that already shipped and grants repair rounds while a workflow still finds real bugs. It keeps reviewers within the task's original intent. Decisions only a human can make go to you through `request_input`. It runs Claude Code with Sonnet 5.5 at extra-high effort, and **Control other sessions** is on |
+| Bug Fix Inspector | Helps improve Mission Control over time by checking recent logs, sessions, and workflows for bugs affecting users. Its default voice reference name is **Bugfix**. It runs Claude Sonnet 5.5 at extra-high effort, waits 45 minutes between automatic passes, and has a $20 spend cap per rolling 24 hours. A desktop Launch click grants read-only access to other sessions and workflows. The grant cannot steer sessions or change their workflows. It resumes inspection from a separate checkpoint for each source after an outage. |
+
+Enable **Settings → Feature flags → Bug Fix Inspector** to list and launch the built-in. Switching the preview off hides it from the catalog and prevents new launches. Existing runs keep their pinned revision. The inspector records missed history that its tools can no longer retrieve, including sessions that ended between snapshots. For known live sessions it pages back through the retained transcript to recover older turns. A desktop Launch grant can return after restart with the same run and conversation. Choose **Off** in the session control menu to revoke it. It checks the configured issue destination for duplicates and repeats the search if the destination changes.
+
+The inspector checks spend before each automatic pass. For example, if a turn starts at $19.50 and costs $1, the run records $20.50 and pauses at the next wake. Resume becomes available when enough spend leaves the rolling window.
+
+Launching the built-in inspector requests drafts for confirmed defects on its first and scheduled passes. It uses `report_product_issue` to preview each public report. Choose **Submit public issue** to publish it to the configured GitHub tracker (default `teamupstart/mission-control`). See [public product issue reporting](security.md#public-product-issue-reporting).
 
 Built-ins appear under **Built-in** in the Residents rail, and in the dock and in Dispatch beside
 your own profiles. They are **app data, not your data**. Opening one shows it read-only: Save and
@@ -56,6 +94,9 @@ Archive are absent, every field is locked, and a line says why. **Duplicate to e
 unsaved profile named `<name> copy` with the same settings. Your copy is an ordinary profile:
 editable, archivable, and never touched by an upgrade. Every saved profile also offers
 **Duplicate**.
+
+Agent Shepherd ships with a **$40 spend cap per rolling 24 hours**. New custom profiles default
+to $20.
 
 A built-in launches like any profile. **Upgrading Mission Control updates it**: when a new build
 ships different settings, the daemon writes them as the built-in's next revision at startup. A
@@ -71,8 +112,12 @@ reads `Launch <name> (built-in)`. Neither one hides the other. To run the built-
 your own, launch it, or archive yours once you no longer need it. Built-ins do not count toward the 200
 live-profile limit. Settings snapshots do not carry them, and a restore never archives one.
 
-The instructions are [`residents/agent-shepherd.md`](../residents/agent-shepherd.md), compiled into
-the build. See [`residents/README.md`](../residents/README.md) for how to change or add one.
+The build includes the [Agent Shepherd instructions](../residents/agent-shepherd.md) and [Bug Fix Inspector instructions](../residents/bug-fix-inspector.md). See [`residents/README.md`](../residents/README.md) for how to change or add one.
+
+The **Meet your residents** guided tour walks this page on Agent Shepherd, then opens the
+[Residents drawer](#the-residents-drawer) and points at **Pin**. Start it from **Settings > Help &
+tours** or the palette; the startup tour picker announces it once to profiles that predate it.
+See [guided tours](ui.md#meet-your-residents).
 
 ## Launching a resident
 
@@ -105,16 +150,48 @@ A launch is a task of kind `resident`:
   [repository standing instructions](skills-and-settings.md), on the harness's own channel:
   `systemPrompt.append` for Claude Code and developer instructions for Codex. They are recorded
   once at launch, shown under the session's **See standing instructions** control, and replayed on
-  resume, so compaction or a daemon restart never loses who the agent is.
+  resume, so compaction or a daemon restart never loses who the agent is. After a compaction the
+  next wake also restates them in the conversation; see
+  [Keeping the mission through compaction](#keeping-the-mission-through-compaction).
 - It has no backlog, dependencies, schedule, autopilot, after-work Workflow or task-kind contract.
   Single agent Dispatch, MCP `create_task`, recurring missions and task sources do not offer it.
+
+### Attaching more than one repository
+
+A resident can work across several repositories in one session, the way a
+[multi-repository task](dispatch-and-backlog.md#attaching-more-than-one-repository) does.
+**+ Add another repo** under the profile's **Default repository** attaches secondary
+repositories to every launch of that profile. Dispatch > Resident pre-fills them under
+**Repository**, where you can detach one or attach another for this run alone. Changing the
+repository or its attachments in Dispatch makes the whole set your choice for this run; the
+profile's default is unchanged.
+
+- The primary repository stays the session's working directory and the task's repository.
+  Each attached repository gets its own worktree, and the resident has write access to all of
+  them: Claude Code through the Agent SDK's additional directories, Codex through its sandbox
+  writable roots. Provisioning is all-or-nothing, as for a task.
+- Turn one opens with the repository manifest: where each worktree is, its branch, and the
+  instruction to read each repository's own `AGENTS.md` or `CLAUDE.md` and open one pull request
+  per repository it changed. Because a compaction summarizes that turn away, the
+  [restated wake](#keeping-the-mission-through-compaction) after a compaction repeats the
+  manifest after the resident section.
+- Attached repositories need a primary. **No repository** detaches them, and a launch or
+  profile that names attachments without a primary is refused. A repository named twice, or
+  attached as its own primary, is refused too.
+- The **Launch** button in the [Residents dock](#the-residents-dock) launches with the
+  profile's default repository and its attachments.
+- **Restart on new profile** keeps the replaced run's whole repository set. To change which
+  repositories a running resident can write to, edit its launch and launch again: a running
+  session's write access cannot be widened.
 
 A launch is idempotent. Repeating a request - a second click, or a response lost on the way back
 - returns the same resident rather than starting a second one, including when two identical
 requests race. Reusing a launch for a different profile, repository or set of run instructions
-is refused. An exact repeat is recognized by the repository path as it was typed, even after that
-path stops resolving or a symlink in it is pointed elsewhere; any other spelling is compared by
-the repository it resolves to. If a profile is archived while one of its launches is still
+is refused, as is one that attaches a different set of repositories. An exact repeat is
+recognized by the repository path as it was typed, even after that path stops resolving or a
+symlink in it is pointed elsewhere; any other spelling is compared by the repository it resolves
+to. Attached repositories are recognized the same way: each by its path as typed, and any other
+spelling by the repository it resolves to. If a profile is archived while one of its launches is still
 unanswered, Dispatch keeps that one launch available to retry exactly.
 
 ## Finding a resident
@@ -157,6 +234,19 @@ is already running.
 - **Hiding the marker.** **Settings → Display → Session display → Resident marker** takes the
   glow and chip off cards and rail rows. The pin still applies, and the Console band and the
   dock still name the resident.
+- **Resident name beside the call sign (preview).** While voice can hear you (Always-on listening,
+  or Push-to-talk waiting for the shortcut or held), a resident with a
+  [reference name](voice.md#reference-names) is titled on its Board card by that call sign in
+  double quotes. With the **Resident names on cards** preview (`resident-card-names`) on,
+  **Settings → Display → Board card → Resident name with call sign** offers two checkboxes
+  that also show the profile name on that card. Turn on either, or both. **Subtitle** puts it on a
+  muted line under the call sign and makes the card one short line taller. **Expanding chip**
+  keeps the card's size: the label chip spells the name out while you point at or focus the card,
+  truncating a long name inside the chip so the call sign stays readable, and it needs **Resident
+  marker** on to have a chip to expand. Both start unchecked, which shows the call sign alone. A
+  card titled by its session name, and one whose call sign is the profile name, show one name
+  whatever is checked. Turning the preview off hides the checkboxes and the extra name; what was
+  checked is kept for when it comes back.
 
 In **Drawer** placement there is no card or rail row for the marker or the pin to act on, so
 **Resident marker** and the profile's **Pin to top of column** say they apply only in Board and
@@ -191,25 +281,28 @@ and count.
   **Manage residents**, which opens the Residents page to author, edit and archive profiles.
 - **Cards.** One card per live resident, in its marker color, in the order the dock uses. The
   top line holds the chip, the name, a state dot, the resident's **⌥**-number and a fold caret.
+  While voice can hear you (Always-on listening, or Push-to-talk waiting for the shortcut or held),
+  a configured reference name appears in double quotes as the card title.
+  When live residents share a reference name, their drawer and Console entries include the ordinary
+  title in parentheses. Board Open buttons announce the same distinction.
+  Without a reference name, the card keeps its usual title.
   Under it are tags for the loop's state, iteration and next wake, and any pause or wake
   reason. Every card ends with **Open**, **Run now** and **Pause** or **Resume**, and a
   **Control** badge when the resident's revision asks for session control.
+- **Filter.** Fleet's search box matches words across each live card's name, chip, status,
+  loop details, latest message, pending questions, controls and inline action alerts. Compressed
+  cards are still searchable by their full content. The live count and the Profiles list remain
+  available while you search.
 - **Working and Needs you.** While a resident is working, its card is edged and lightly tinted
   in the color of the Board's **Working** column; while it needs you, in the color of **Needs
   you**. Both colors come from the current skin, so they match that skin's columns. Otherwise
   the card wears its marker color.
 - **Needs you group.** Residents that need you move to the top of the drawer, into a group
   framed in the **Needs you** color under a **Needs you** heading with how many are asking.
-  With keycaps on, the heading prints <kbd>e</kbd>. <kbd>e</kbd> opens the review queue of the
-  first fleet session asking, as it always has, and otherwise addresses the first resident in
-  this group: its review queue, with its card selected, when it asked through a review, or its
-  conversation with the cursor in the reply box when it needs you some other way, such as a menu
-  it is parked on. That holds while a conversation is open and the resident is also a row in the
-  **Needs you** rail, and a fleet session's review still comes first even when that resident is
-  the one selected. <kbd>e</kbd> passes over the resident whose conversation is already open
-  while another is asking, unless it has a review to open; when that one is the only resident
-  asking, it puts the cursor back in its reply box. The rest of the residents follow below the
-  group.
+  With keycaps on, the heading prints <kbd>e</kbd>. On the Board, this opens the
+  [attention inbox](attention-and-alerts.md) when **to answer** is visible. When a resident's
+  conversation is open, the inbox starts at that resident's first pending question if one is
+  listed. The rest of the residents follow below the group.
   A card keeps its **⌥**-number when it moves into or out of the group, so the numbers never
   shift while an ask is open, and <kbd>↑</kbd>/<kbd>↓</kbd> walk the cards in the order drawn.
 - **Compressing a card.** Every card starts open. Clicking a resident's title, or
@@ -232,8 +325,8 @@ and count.
   color, with its kind as the review modal names it (input, decisions, plan or diff), its
   title and a line on what answering takes, such as a question's options. The card never
   draws the form itself.
-  Clicking a row selects the card and opens the review modal on that resident's queue, the same
-  modal <kbd>e</kbd> opens, where the question is answered, dismissed or moved to chat. A menu
+  Clicking a row selects the card and opens the review modal on that resident's queue,
+  where the question is answered, dismissed or moved to chat. A menu
   the session is parked on is one such row too, and clicking it opens the same review modal,
   which shows the menu's rows as the Conversation tab does, so pressing one answers it. Once
   nothing is left pending, the modal closes and the amber state and the visitor card clear.
@@ -242,6 +335,10 @@ and count.
 - **Footer.** **Profiles** lists every live profile with **Launch** or **Launch…**, with the
   same launch behavior the dock has (see below). The dock and the drawer share one launch
   state, so closing either while a launch is starting never starts a second resident.
+  A chevron beside the **Profiles** heading folds the list to its heading, so the live residents
+  above get the room, and opens it again. It works from the keyboard with <kbd>Enter</kbd> or
+  <kbd>Space</kbd>. The fold lasts while the drawer closes and reopens, and a page reload opens
+  the list again.
 - **Pin.** Open, the drawer lasts until it is closed or the page reloads: a refresh or a
   restart closes it. **Pin** keeps it open through those too, and changes nothing on screen.
   The pin is stored per machine. **Unpin** leaves the drawer open until the next reload, and
@@ -287,7 +384,7 @@ any resident is running it shows how many; with none running it shows no number.
   revision asks for session control also shows a **Control** badge at the end of the footer when
   control is granted, or **No control** beside the session control menu when it is not.
 - **Profiles** lists every live profile with **Launch**. A profile with a default repository
-  launches straight away, through the same launch call as Dispatch; while it starts the row reads
+  launches straight away, with any repositories the profile attaches beside it, through the same launch call as Dispatch; while it starts the row reads
   *starting…*, and closing the dock does not lose it - launching again resumes that same launch,
   in the repository it was sent with even if the profile's default has changed since.
   If it is still starting after a minute, the dock stops waiting and the row reads *still
@@ -357,11 +454,46 @@ read. The dashboard's Flag reply and Clear blocker always send it.
 "Check again" is the ordinary `message` action. The built-in Agent Shepherd flags, then
 messages, and never clears a blocker without evidence that its `resumeWhen` condition is met.
 
+### Sessions awaiting a background process
+
+Sessions can declare that they are
+[idle on purpose](sessions.md#sessions-awaiting-a-background-process) while a background process
+they started finishes. `read_sessions` adds an `awaiting` summary (`id`, `what`, `wakeSource`,
+`expectedBy`, `referenceUrl`, `startedAt` and `overdue`) to every row of its list and accepts
+`awaiting: true` to list only sessions with a declared wait, overdue ones included; reading one
+session returns its whole wait, Markdown details included. `control_session` adds
+`{"action":"clear_awaiting","awaitingId":"...","resolution":"..."}`, which ends the wait and
+sends the session nothing. `awaitingId` is required: pass the `id` that `read_sessions`
+returned, so a wait the session declared again since is refused with 409. Leave a wait inside
+its deadline alone: the session resumes on its own, and an overdue one is already back under the
+normal stuck-session rules.
+
+### Completing other sessions
+
+A resident with session control can finish another session the way **Complete** does from its
+card: `control_session` with `{"action":"complete","outcome":"..."}` records the target's task as
+done and closes the session. It takes the dialog's two confirmations, `satisfyDependents` and
+`confirmIncompleteScout`, only when set explicitly. See
+[Let a session steer other sessions](sessions.md#let-a-session-steer-other-sessions). Without
+session control the action is refused like every other `control_session` action.
+
 ## Lifecycle
 
 After each completed turn a resident waits for its next wake. Foreman never completes it
-automatically. It ends when you choose **Complete & close** on its session,
-or when its session goes away, which settles its task through the ordinary task lifecycle. A
+automatically, and it is not invited into resident sessions: a resident launches with Foreman
+out of the session, so Foreman writes no Purpose note, queue tick, wrap-up prompt or
+pull-request follow-through there. Invite it from the session's Foreman rail if you want it.
+
+Upgrading from a build where residents were invited by default applies this to residents
+that are already running, too. A resident you had invited Foreman into explicitly keeps that
+invite. One you only restored, by withdrawing Foreman and then inviting it back, does not: that
+earlier re-invite went back to the old default rather than recording an invite of its own, so
+Foreman is out of that session after the upgrade. Invite it again from the Foreman rail.
+
+A resident ends when you choose **Complete & close** on its session,
+or when its session goes away, which settles its task through the ordinary task lifecycle. The
+Complete dialog first offers a [retro](#retro-before-completing) that turns your steering into
+proposed instruction changes. A
 failed launch, or one interrupted by a daemon restart before its session started, is recorded
 with its reason and is never relaunched; launch the profile again.
 
@@ -406,8 +538,28 @@ answering a review. Legacy automatic `needs-you` pauses recover on observation u
 cadence because their old pacing intent was already discarded. Pausing does not interrupt an
 already running turn.
 
+With [Ask without stopping](sessions.md#asking-without-stopping), a resident's `request_input`
+questions are filed and do not hold its wakes: it keeps iterating on
+its cadence while they wait in the attention inbox, and Resume is not refused for them. A question
+still waiting inside a call, a plan or diff review, and a permission dialog hold wakes exactly as
+above. An answer arrives as a message, which counts as human input and preserves pending pacing.
+The loop prompt asks the resident to check whether its earlier questions were answered before it
+asks again, and never to repeat a question that is still open. In the Residents drawer, a resident
+with a filed question open is listed in the **Needs you** group with its question as an ask row,
+while its card keeps the working or idle colour it already wears; the row opens the question, whose
+card reads **Still working**. A resident you paused does not wake to act on its questions, so once
+it is not mid-turn they read **Stopped, waiting on this answer** everywhere they appear, its drawer
+card and the closed drawer's tab turn amber, the inbox lists it with the other stopped sessions,
+and **e** reaches it among them. Its questions still never hold it: Resume is not refused for them.
+
 All four surfaces offer **Pause**, **Resume** and **Run now**. Resume starts a fresh cadence;
 Run now asks for an immediate idle wake, subject to the same human, compaction and budget checks.
+When the resident is busy - a turn in progress, a human message waiting, an open request for
+you, or a compaction - Run now queues the iteration instead of refusing. The status reads
+**run queued** and the control becomes **Cancel queued run**. Whatever had priority finishes
+first; the queued iteration then runs once, on the next idle moment, without waiting for the
+cadence. The request is durable across reloads and daemon restarts. Pausing drops it, and Run
+now on a paused, busy resident resumes the loop and queues.
 After a profile edit, **Restart on new profile** ends the old run, so its session stops waking,
 and launches the latest revision in a new conversation. The old task and session stay open, and
 Restart ends by opening the Complete dialog for the old session, wherever you clicked it: complete
@@ -415,7 +567,7 @@ it there, or cancel to keep it. The old session's Console band also says it was 
 new revision and offers **Open new session** and **Complete & close**, so you decide when the
 replaced conversation closes. The offer stays until that task is completed, even if the new
 session has since ended or never started, and survives a reload or daemon restart. Restart
-preserves the repository choice and run instructions; a repository-free resident receives a fresh
+preserves the repository choice, including any attached repositories, and run instructions; a repository-free resident receives a fresh
 private workspace. New conversation creation ensures every changed launch option takes effect.
 If Restart is interrupted, recovery depends on whether it had reserved its replacement yet. Before
 the reservation no replacement launch exists, so retrying Restart starts it. After the
@@ -429,13 +581,61 @@ revision has **Control other sessions** on. A browser restart or a desktop app a
 daemon it did not start still launches without control; the session control menu can grant it
 for that conversation.
 
+### Active hours
+
+The **Active hours** card sits under **Loop and guardrails**. Check **Sleep outside active hours**, pick the days (Monday to Friday to start
+with, **Weekdays** and **Every day** as shortcuts), the time it **Wakes at** and **Sleeps at**,
+and a time zone. Turning active hours on picks this browser's zone, shown and changeable, so the
+clock that governs the windows is always named. A profile saved without a zone, through the API,
+follows the Mission Control daemon's zone: the editor names it only as that, and every live-run
+surface evaluates it on the daemon's clock even when the dashboard is open in another zone. A week strip draws the awake spans, and a line
+under it says whether the resident would be awake now and when its next window opens.
+
+A window opens at its start time on each chosen day. When **Sleeps at** is at or before
+**Wakes at**, the window runs past midnight into the next day, so 22:00 to 06:00 is a night
+shift and 00:00 to 00:00 is the whole day. Wall-clock times follow the zone through
+daylight-saving changes.
+
+Outside its window a resident keeps running: its session, task and conversation stay open and
+its loop stays **waiting**. It only sleeps. A wake that falls due, at the cadence or one it asked
+for with `schedule_next_iteration`, is held and sent once when the next window opens; no loop
+prompt goes out and no compaction runs before it, so it spends no tokens. A window that closes
+while a compaction is running sends no wake after it; that wake waits for the next window. Whenever a waiting
+resident is outside its window, every live-run surface shows **asleep** with the time its next
+wake goes out: the next opening when that wake was held, or the wake's own time when it is
+already due inside the next window. While the window is still open, a resident whose next wake
+falls after it closes reads as **waiting**, with the time the held wake goes out. Asleep is not paused: nothing
+durable changes, it needs no Resume, and the iteration and spend windows are untouched. Your own
+messages, **Run now** and the launch's opening turn are never held. A resident launched with
+active hours is told them in its standing instructions, so it knows a wake it requests outside
+them waits.
+
+On a daylight-saving night that skips the chosen start time, the window opens when the clock
+jumps past it, never before: a 02:30 start on a spring-forward night opens at 03:00. A start
+time the clocks repeat in autumn opens at its first occurrence.
+
+Like every profile setting, a running resident keeps the hours its launch pinned; **Restart on
+new profile** adopts edited ones. A draft whose active hours cannot be saved, such as one with no
+day chosen, keeps the card on screen with the reason under the editor, and **Save** stays disabled
+until a day is chosen or active hours are turned off, so the problem stays reachable and the draft
+can still be fixed and saved.
+
 ### Compaction and guardrails
 
 Before a wake at or above the context threshold, the daemon asks the harness to compact and
 waits for a measured result below that threshold. Compaction and human turns do not count as
 iterations. Missing or invalid context readings pause before a wake until a fresh measurement
-is available and you resume. An interrupted or unconfirmed compaction also pauses instead of
-sending a loop prompt.
+is available and you resume. A compaction never sends the loop prompt until it is measured
+below the threshold.
+
+A compaction that makes no progress for ten minutes is interrupted, so the harness turn ends
+and the session is idle again instead of working indefinitely. A failed compaction (stalled,
+ended without a measured boundary, or refused by the harness) is retried after 1, 5 and then
+15 minutes; the status names the failure and the next retry. A fourth consecutive failure
+pauses with that reason, and Resume starts a fresh set of retries. A measured compaction resets
+the count. Two failures pause at once: a compaction that could not be interrupted, because the
+session may still be mid-turn, and one that finished above the threshold. A human message that
+arrives during a failing compaction keeps precedence, and the next wake compacts again.
 
 The editor and every live-run surface name the active compaction layers:
 
@@ -451,6 +651,36 @@ The editor and every live-run surface name the active compaction layers:
   Codex's compact operation does not accept a focus instruction;
   the focus field is used by Claude.
 
+#### Keeping the mission through compaction
+
+The standing instructions ride on the harness's own channel, so a compaction never deletes them.
+What a compaction does remove is everything in the conversation that pointed at them. The opening
+turn is only "Begin your standing task." and every wake says "Continue your standing task", so
+once the history is a summary, the most specific thing left is the summary's current work and
+next step. A resident that acted on that alone would carry on with the last item in flight
+instead of its role. Two things keep it on its role:
+
+- **A mission-preserving focus.** Every compaction the daemon starts is sent with a built-in
+  focus that asks the summary to restate the standing task and every instruction, correction or
+  decision you gave in the conversation word for word, and to report the latest item only as
+  current work. The profile's **Compaction focus** is added after it, never instead of it.
+  Claude Code uses the focus; Codex compacts without one.
+- **A restated wake.** The first wake after any compaction opens with **Your standing task,
+  restated after compaction**: a line saying the summary is context rather than the mission,
+  then the run's resident section exactly as its launch composed it (Persona guidance, profile
+  instructions, run instructions and the durable-state note), then, for a resident with
+  [attached repositories](#attaching-more-than-one-repository), the repository manifest, then the
+  loop prompt. That covers
+  compactions the daemon did not start too: Claude Code's own auto-compact, Codex's native
+  backstop, and a `/compact` you typed. Repository standing instructions are not repeated,
+  because they are not the resident's role.
+
+The restatement appears once per compaction, as the resident's wake in the conversation. Only a
+delivered wake settles it. A wake that was released before sending, or whose delivery is
+unconfirmed after a restart, leaves it owed, so the next wake restates it again rather than risk
+none. A compaction during the restated wake's own turn owes another. Restart recovery confirms a
+restated wake by the exact text it recorded, so it is never resent and never counted twice.
+
 The default rolling 24-hour limits are **200 iterations** and **$20**. Clearing either cap in
 the editor disables that cap for new runs. Launch is iteration one only after the session
 actually starts. Claims, sent wakes and uncertain deliveries count toward the iteration window;
@@ -465,7 +695,12 @@ preserves your model and cap until you change them; clearing a cap disables that
 future launches only. When Model is **harness default**, a capped profile cannot be saved until
 the harness settings load and its price availability is known. Pending or failed reads show
 guidance beside both fields; select an explicit priced model or clear the cap to proceed without
-that lookup, or reload to retry a failed read. GPT-6.1 Sol and Terra have verified Standard API pricing, including cached input,
+that lookup, or reload to retry a failed read. GPT-6.2 Sol and Astra support spend caps using
+verified Standard API rates, including cached input, 30-minute cache writes and long-context
+rates ([Sol model reference](https://developers.openai.com/api/docs/models/gpt-6.2-sol),
+[Astra model reference](https://developers.openai.com/api/docs/models/gpt-6.2-astra)). These are
+Standard API-equivalent estimates, not subscription charges or Fast/Ultrafast billing.
+GPT-6.1 Sol and Terra also have verified Standard API pricing, including cached input,
 cache writes and long-context rates ([Sol model reference](https://developers.openai.com/api/docs/models/gpt-6.1-sol),
 [Terra model reference](https://developers.openai.com/api/docs/models/gpt-6.1-terra)).
 Claude uses harness-reported costs, including for Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5;
@@ -487,16 +722,72 @@ Sent and released delivery rows are retained for seven days. Unresolved claims a
 before pruning, and uncertain deliveries stay until the run ends. Pruning never decreases the
 cumulative iteration or reuses a sequence. Pacing receipts remain for the run's lifetime.
 
+## Changing instructions from the conversation
+
+A resident can propose changes to its own standing instructions, so a rule you work out with it
+in conversation does not have to be copied into the editor by hand. Ask it to update its
+instructions and it uses two Mission Control tools:
+
+- `get_resident_instructions` returns the current text of the profile's instructions and of the
+  Persona it names, their revisions, and whether each can be edited.
+- `propose_resident_instruction_changes` asks you, as a `request_input` question, which of its
+  proposed changes to apply, and waits for your answer. Each change replaces one exact passage,
+  removes one, or appends a new one, in the profile instructions or in the Persona's guidance.
+
+The question arrives on the same **input** card as any agent's `request_input` question. It shows
+every change in full, exactly as it would be written, with one checkbox per change. Tick the ones
+you want and choose **Submit**. Mission Control writes exactly those:
+
+- Profile changes become the profile's next revision, as if you had saved them in the editor.
+- Persona changes become the Persona's next revision. Every profile and task that uses that
+  Persona reads it at its next launch.
+
+Text in **Other** goes back to the resident as guidance and is never applied.
+**Dismiss** or **Chat about it** writes nothing.
+
+- **Only your answer applies a proposal.** Foreman and sessions with session control cannot
+  approve one, and no tool lets a resident write its profile or Persona directly (see
+  [security](security.md#resident-instruction-changes)). The answer applies when you give it, even
+  if the resident's tool call timed out first.
+- **Every selection applies.** A proposal is checked against the current text before you see it:
+  each replaced passage must occur exactly once, no two changes may overlap, and even with every
+  growing change applied the result must fit its limit: characters for profile instructions, UTF-8
+  bytes for Persona guidance.
+- **A stale proposal writes nothing.** If the profile or Persona a selected change edits was
+  changed after the proposal was made, or a selected Persona change is for a Persona the profile no
+  longer names, the answer applies none of it and the resident is told to read the text again. A
+  selection that would leave the resident with no role, or exceed the instruction limits, also
+  writes nothing.
+- **Built-ins stay read-only.** A built-in resident's profile and a built-in Persona cannot be
+  edited. Duplicate the resident to shape its instructions.
+
+The running resident keeps the revision it launched with. Its band shows **Profile changed since
+launch (now revision N)**; choose **Restart on new profile** when you want it to run on the change.
+
+### Retro before completing
+
+When you choose **Complete** on a resident that can still take a turn, the Complete dialog offers
+**Run a retro first**. It types a retrospective into the resident's own conversation: the resident
+reads its conversation back, finds where you corrected or redirected it, and proposes changes to
+its instructions or Persona through the same `request_input` question. Choose what to apply,
+then complete it.
+
+The retro completes nothing and needs no skill, because the only write it can make is a proposal
+you approve. It is offered whether or not you steered the resident, because Complete is the last
+time its conversation can be read back. It is not offered for a built-in resident or for one that
+can no longer receive a turn. It never writes [repository memory](repository-memory.md); a
+resident's card does not offer the memory retro.
+
 ## MCP servers
 
 **MCP servers** in the profile editor decides which MCP servers a resident starts with, besides
 Mission Control's own, which every resident always has.
 
-- **Server set** chooses between **Pinned at launch** (the default) and, on Claude Code, **All
-  native sources (not pinned)**; see [All native sources](#all-native-sources). Codex offers only
-  the pinned set, so the choice is not shown for it, and a profile on Codex that makes it is
-  refused on save and at launch.
-- **Inherit harness defaults** (on by default) adds every global server the harness configures
+- **Server set** defaults to [All native sources (not pinned)](#all-native-sources) for new
+  Claude Code and Codex profiles. Choose **Pinned at launch** to fix the server set across
+  starts and resumes. Saved profiles keep their source mode, including older revisions that
+  predate this choice and use the pinned set.
+- In pinned mode, **Inherit harness defaults** (on by default) adds every global server the harness configures
   when the resident launches: the user-scope `mcpServers` in Claude Code's `~/.claude.json` (or
   `$CLAUDE_CONFIG_DIR/.claude.json`), or the `mcp_servers` in Codex's own `config.toml`.
 - **Add an MCP server** adds one of those global servers, or a [custom server](#custom-mcp-servers)
@@ -508,32 +799,53 @@ Dispatch's launch summary says what the launch carries, such as `MCP: defaults +
 
 ### All native sources
 
-**All native sources (not pinned)** starts a Claude Code resident with everything Claude Code
-loads on its own, as a terminal `claude` session on this machine and account would: user, local
-and project MCP servers, plugin servers and claude.ai connectors (such as
-`mcp__claude_ai_Slack__*`), beside Mission Control's own server and any custom server the profile
-selects. Choosing it asks for confirmation first, because it gives up what the pinned set
-guarantees:
+**All native sources (not pinned)** lets the harness load its own servers and saved logins beside
+Mission Control's server and any custom server the profile selects.
 
-- **Not frozen.** Claude Code reads its configuration and fetches the account's connectors at
-  every start, so a server or connector added, changed or removed natively, or in claude.ai's
-  settings, reaches a running resident at its next start or resume. Only the custom servers are
-  snapshotted at launch.
-- **Not checked.** Only Mission Control's own server and the profile's custom servers must connect
-  before the resident starts, as in [What a run starts](#what-a-run-starts). A native server or
-  connector that fails, is switched off or needs a login does not refuse the start; Claude Code
-  reports it the way a terminal session does.
-- **Broader reach.** An autonomous, looping resident can use every connector's account-level
-  access, such as sending Slack messages as you.
-- **Not isolated.** Native servers and connectors start from Claude Code's own configuration with
-  its own stored logins, not through Mission Control's [scoped launcher](#custom-mcp-servers).
+- **Claude Code** loads user, local, project and plugin servers and claude.ai connectors.
+- **Codex** loads its normal Codex home, trusted workspace configuration, system and managed
+  configuration, and enabled plugins. Codex presents its saved OAuth login to servers such as
+  Vercel. For a previously pinned profile, select **All native sources (not pinned)** under
+  **MCP servers**, confirm, save and launch. If a login has expired, sign in again through Codex.
+
+Switching a pinned profile to native sources asks for confirmation. Native configuration is read again at each start or
+resume, and the resident can use the permissions of the harness's saved logins. Mission Control
+requires its own server and the selected custom servers. The harness handles native startup and
+sign-in according to its own configuration. Custom servers are snapshotted at launch, with their
+secret values handled by the [scoped launcher](#custom-mcp-servers).
+
+On a fresh profile, selecting a harness applies that harness's default directly. Once you edit
+the MCP settings, save the profile, or duplicate one, changing its all-native harness asks for
+confirmation for the destination harness. Cancel keeps the current harness. If the destination
+cannot use all native sources, switching selects **Pinned at launch**. API edits that omit
+`mcp.nativeSources` keep the source mode of the revision being edited.
 
 With it chosen, **Inherit harness defaults** and the global servers in **Add an MCP server** are
-hidden: Claude Code loads its global servers itself. A global server already selected stays in the
+hidden because the harness loads its global servers itself. A global server already selected stays in the
 profile, marked *loads natively*, and comes back into the set if you switch to **Pinned at
 launch**. A global server residents cannot carry no longer refuses the launch, because Mission
-Control does not resolve it. A custom server named like one of Claude Code's global servers is
-still refused, because both would load under one name.
+Control leaves it to the native client. A custom server that shares a name with a global server
+is refused. Codex also checks for collisions in active workspace and managed configuration before
+starting the thread. Codex's user `[mcp_servers.mission-control]` table may keep what Mission
+Control's own setup writes there: the `command`, `args` and `env.ELECTRON_RUN_AS_NODE = "1"` from
+installing the integration, and `default_tools_approval_mode = "approve"` from the Setup trust
+action. An `env` key the launch flags also set, such as `MISSION_PORT`, is accepted because the
+launch replaces its value. Any other field or `env` key in that table, or the server defined in
+another layer, refuses the start and names the key to remove. To use **Pinned at launch** while a Codex OAuth server is configured globally,
+turn off **Inherit harness defaults** and select the servers the resident needs.
+
+If plugin MCP tools disappear when the account has a claude.ai connector for the same server,
+enable **Disable claude.ai connectors** under **MCP servers**. Claude Code can suppress both
+copies during non-interactive startup. This opt-in workaround passes
+`ENABLE_CLAUDEAI_MCP_SERVERS=false` through the run's launch-scoped settings, keeping native
+plugin sources enabled. It disables **every** claude.ai connector for that resident, including
+Claude Docs. It does not change the machine's Claude settings or other sessions.
+
+The checkbox is off by default and applies only with **All native sources (not pinned)**.
+Dispatch shows **claude.ai connectors off** when enabled. Save the profile and launch a new
+resident to apply a change; an existing run keeps its launch revision's choice on resume.
+Switching to **Pinned at launch** keeps the checkbox's saved preference for a later switch
+back, but the pinned set continues to exclude native plugins and cloud connectors as before.
 
 ### What a run starts
 
@@ -551,8 +863,11 @@ below apply to them and to Mission Control's server:
   Codex's configuration layers are read again to verify the run before any server starts, but a
   native definition reaches a resident only as its snapshot copy. On Claude Code a repository's
   `.mcp.json`, local-scope servers, plugin servers and claude.ai connectors do not load. On Codex,
-  a server that only a trusted project's `.codex/config.toml` (or a system or managed
-  configuration) defines is switched off for the run.
+  project discovery stops at the resident's working directory, so an ancestor's `~/.codex`
+  cannot reintroduce the global configuration that the run's overlay replaced. This applies
+  with and without a repository, at launch and on resume. A server that only the workspace's
+  trusted `.codex/config.toml` (or a system or managed configuration) defines is switched off
+  for the run.
 - A launch is refused, with the reason, when the set cannot be pinned: an inherited or selected
   global server residents cannot use, a custom server named like a global server of that harness,
   a selected server that no longer exists, a custom secret that is not set, or, on Codex, another
@@ -565,6 +880,19 @@ below apply to them and to Mission Control's server:
   needs a login; sign in to it with `/mcp` in Claude Code and launch again. Claude Code remembers
   that verdict by server name for a while, so a later launch can be refused the same way until
   you sign in.
+  A Claude Code process that cannot sign in to Claude, such as one whose login has expired, never
+  reports its servers, so the login is checked before the servers are. Before each start,
+  including a resume and the relaunch after a lost login, Mission Control runs
+  `claude auth status` under the run's environment. While it confirms the servers, it also reads
+  the run's own output for an authentication failure. Before a start is refused over a server,
+  it waits up to 10 seconds for the process to report how its start went, so a login failure
+  that arrives after the server list still counts. Either one refuses the start with the
+  authentication error instead of an MCP server. An expired or missing claude.ai login found by
+  `claude auth status` says to run `claude auth login`, or `claude setup-token` with
+  `CLAUDE_CODE_OAUTH_TOKEN` for unattended runs. A failure the run reported itself, which an
+  API key or cloud provider credential can also cause, says to check the run's credential with
+  `claude auth status` and fix whichever it uses. A status that cannot be read does not refuse
+  the start.
   When a remote server reached through the launcher does not connect, Claude Code's MCP log for
   the run's workspace has the launcher's reason, with the transport's error code. A code such as `SELF_SIGNED_CERT_IN_CHAIN`
   says the server presented a certificate chain the launcher does not trust; the common cause is
@@ -577,13 +905,24 @@ restarted by the harness; it starts again with the session's next start, such as
 A global server residents cannot use is shown as unavailable, with the reason, in the catalog and
 the picker. That happens when it uses a field residents cannot carry (anything beyond the command,
 arguments, environment, URL, headers, and the timeouts and tool filters each harness maps one to
-one), reads a value from the agent's environment (`env_vars`, `bearer_token_env_var`,
+one), reads an HTTP credential from the agent's environment (`bearer_token_env_var`,
 `env_http_headers`), relies on an OAuth login Codex holds, would send its headers or query
 values over plain `http` to another host, has a credential in an argument,
 or uses a Claude Code `${VAR}` reference. A reference to a variable that is set reads a value the
 resident's agent inherits too, so it would not be private to the server; define that server as a
 custom server with a secret instead. A reference to an unset variable is refused unless it has a
 `:-default`, which is used as written.
+
+Codex stdio servers may use `env_vars` as a list of local environment variable names. At launch,
+Mission Control copies the set values into the run's private secret snapshot, omits unset names,
+and gives explicit `env` values precedence. Inherited and selected servers use the same path.
+An `env_vars` reference to `MISSION_HOME` or `CODEX_HOME` requires an explicit `env` override:
+Mission Control gives each process its own state home and each resident a private Codex overlay,
+so neither the catalog probe's temporary state home nor its operator Codex home can be pinned.
+Resume uses the saved values, even if the daemon's environment changes. Values are never added
+to catalog responses, generated MCP configuration or launcher arguments. Ambient variables may
+already be visible to the agent through its inherited environment; snapshotting does not make
+those existing values exclusive to the server. Remote environment references remain unsupported.
 
 A Claude Code remote (`http` or `sse`) server with no headers, and no query, user name, password,
 fragment or key-shaped path segment in its URL, reached over `https` or over plain `http` to this
@@ -603,6 +942,42 @@ keeps a server on the launcher.
 
 How each harness is held to exactly this set, and what was measured, is in
 [resident MCP isolation](harnesses-and-terminals.md#resident-mcp-isolation).
+
+### The work unit reference
+
+A resident run has no [work unit](work-units.md), so its launch carries no `WORK_UNIT_ID` and its
+MCP calls are never tagged with one. The pinned catalog still recognizes the reference the
+[config guide](work-units.md#mcp-servers-the-worker-calls) recommends, because an MCP config is
+usually shared and must not break a resident:
+
+- **Claude Code.** A header named `x-work-unit-id` (any case) whose whole value is
+  `${WORK_UNIT_ID}` or `${WORK_UNIT_ID:-...}` is dropped before expansion: not stored, not a
+  secret, not sent. Before this, it became an empty header on every call.
+- **Codex.** `env_http_headers` whose only entry maps `x-work-unit-id` to `WORK_UNIT_ID` is
+  accepted and dropped. Before this, the server was unusable ("it uses env_http_headers, which
+  residents cannot carry") and a launch that included it was refused. Any other
+  `env_http_headers` entry is still refused, as before.
+- **A literal value is not the reference.** An `x-work-unit-id` with a non-empty value an
+  operator wrote is kept and sent like any configured header.
+- **Runs launched earlier.** A run's private copy is not rewritten, but an empty
+  `x-work-unit-id` is left out whenever a start or resume redeems the server, so such a run stops
+  sending it from its next start. A non-empty stored value is sent as stored until the resident
+  is launched again. No Codex run holds the refused state: that launch never started, and
+  launching the profile again succeeds.
+
+**Sign-in.** The decision whether Claude Code may sign in to a server itself is made on the
+headers that remain once the reference is dropped. A server whose only header was the reference
+is headerless again, so it is handed to the harness exactly as it was before the reference was
+added, which by Claude Code's program text is the entry its stored sign-in is keyed by. A server
+with another header stays on the launcher, which presents no sign-in, as before. A run launched
+before this change keeps its pinned route until the resident is launched again. Whether a pinned
+resident keeps a server's sign-in once the reference is added is **not verified**: the check
+against a local OAuth fixture could not run on the machine it was attempted on (see
+[What the OAuth check found](work-units.md#what-the-oauth-check-found)). So until it is verified,
+leave the reference off a server a pinned resident signs in to with OAuth.
+
+A resident on [all native sources](#all-native-sources) reads the operator's config with the
+variable unset, like any session outside a work unit.
 
 ### Custom MCP servers
 
@@ -666,9 +1041,11 @@ state folders are not automatically imported. Copy desired notes into the profil
 The [Claude memory reference](https://code.claude.com/docs/en/memory#storage-location) describes
 this setting. Codex receives the directory and instructions for explicit notes and ledgers.
 
-Open a saved profile in **Residents**, then **View state** to see its path and files, including
-text previews up to 256 KiB. **Refresh state** reloads the list. **Reset state** asks before
-permanently clearing the files, including auto-memory. Complete and close every run first;
+Open a saved profile in **Residents**, then **View state** to open the state viewer over the
+editor. It shows the directory path, lists the files, and previews one at a time, up to 256 KiB:
+`MEMORY.md` opens first when it exists, Markdown files are rendered, and any other file is shown
+verbatim. **Refresh** reloads the list and keeps the open file. Viewing never changes the files.
+**Reset state** asks before permanently clearing the files, including auto-memory. Complete and close every run first;
 pausing a loop leaves its session alive, so reset refuses it. Reset keeps profile settings and
 run history. Run completion, pauses, daemon restarts and profile archival retain the state.
 Profiles are archived rather than hard-deleted, so archival retains their state too.

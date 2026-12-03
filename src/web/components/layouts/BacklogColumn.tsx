@@ -3,7 +3,14 @@ import type { BacklogBlocker } from "@shared/backlog.ts";
 import type { AssignResetConfirm, BacklogPlan, Session, Task, TaskPriority } from "@shared/types.ts";
 import type { ReorderTask } from "@shared/protocol.ts";
 import type { WorkflowRunSummary, WorkflowSummary } from "@shared/workflow.ts";
-import { backlogIndex, blockersIn, deadBlockersFor, nextUpTaskId } from "@shared/backlog.ts";
+import {
+  backlogIndex,
+  blockersIn,
+  deadBlockersFor,
+  deadSourceBlockersFor,
+  nextUpTaskId,
+  type DeadSourceBlocker,
+} from "@shared/backlog.ts";
 import { workflowRunIsOpen } from "@shared/workflow.ts";
 import { PRIORITY_LABELS, TASK_PRIORITIES } from "@shared/task.ts";
 import { api } from "../../lib/api.ts";
@@ -34,6 +41,7 @@ import {
 } from "../session-bits.tsx";
 import { Tooltip } from "../Tooltip.tsx";
 import { LaunchFailureNotice } from "../LaunchFailures.tsx";
+import { HibernatedSection } from "../HibernatedTasks.tsx";
 import {
   BacklogFilterButtons,
   BacklogFilterEmpty,
@@ -62,7 +70,7 @@ import { backlogFacetCounts, matchesBacklogFilter } from "../../lib/backlog-filt
  *
  * An empty Backlog leaves the board like an empty tone column does (see BoardView and
  * `backlogColumnMode`). It is a drop target only for its own cards, so with none there is
- * nothing to drop, and the stash keeps it one click away.
+ * nothing to drop, and the first task saved to it brings it back.
  *
  * A card is also a way back INTO the form that wrote it: clicking one reopens the
  * dispatch modal over that task, where it can be corrected and then dispatched from
@@ -104,6 +112,7 @@ import { backlogFacetCounts, matchesBacklogFilter } from "../../lib/backlog-filt
  */
 export function BacklogColumn({
   tasks,
+  hibernated = [],
   allTasks,
   plan,
   width,
@@ -119,9 +128,14 @@ export function BacklogColumn({
   sessions = [],
   workflowSummaries = [],
   stackShipping,
-  onHide,
 }: {
   tasks: Task[];
+  /**
+   * Hibernated tasks, drawn as their own section above the queued work (`HibernatedSection`).
+   * Not part of `tasks`: they are not backlog work, so nothing that orders, selects, filters
+   * or schedules the backlog may see them.
+   */
+  hibernated?: Task[];
   /** Every task, not just the backlog - dependencies point at tasks that already left it. */
   allTasks: Task[];
   /** Foreman's reading of the backlog, or null when it has none. */
@@ -160,11 +174,6 @@ export function BacklogColumn({
   workflowSummaries?: WorkflowSummary[];
   /** The Shipping stacking default and depth cap, so a blocked stack card can say why. */
   stackShipping?: StackShipping;
-  /**
-   * Put an empty Backlog the operator pulled out of the stash back into it. Given only while
-   * the board drew an empty Backlog on request, which is the only time it is stashable.
-   */
-  onHide?: () => void;
 }): React.JSX.Element {
   const nextUp = nextUpTaskId(allTasks, plan);
   const index = backlogIndex(allTasks, plan);
@@ -246,7 +255,7 @@ export function BacklogColumn({
   const startMarquee = (e: React.PointerEvent<HTMLDivElement>): void => {
     // A control in the body (the filter's "Clear") keeps its own click: capturing the pointer
     // here would swallow it.
-    if (e.button !== 0 || (e.target as Element).closest(".bl-card, button")) return;
+    if (e.button !== 0 || (e.target as Element).closest(".bl-card, .bl-hib, button")) return;
     const el = body.current;
     if (!el) return;
     // A press on the column's own scrollbar is a scroll, not a marquee. `clientWidth` stops
@@ -417,7 +426,7 @@ export function BacklogColumn({
       <section className="board-col board-backlog is-collapsed" inert={inert}>
         <CollapsedColumnStrip
           label="Backlog"
-          count={tasks.length}
+          count={tasks.length + hibernated.length}
           onRestore={() => onWidthChange("normal")}
         />
       </section>
@@ -433,6 +442,7 @@ export function BacklogColumn({
       className={`board-col board-backlog${wide ? " is-wide" : ""}${
         inAir === null ? "" : " is-reordering"
       }${selectedTasks.length > 0 ? " has-selection" : ""}`}
+      role="presentation"
       inert={inert}
       // Keys for the selection, only while focus is inside this column, so neither one
       // reaches past it: Escape here does not also close the board's drill-in, and
@@ -463,17 +473,11 @@ export function BacklogColumn({
           <ColumnWidthControl width={width} label="Backlog" onChange={onWidthChange} />
         )}
         <span className="board-col-n">
-          {backlogShownCount(shown.length, tasks.length, filtering.active)}
+          {/* Hibernated tasks are in this column too, so the head counts them with the queue. */}
+          {backlogShownCount(shown.length + hibernated.length, tasks.length + hibernated.length, filtering.active)}
         </span>
         {/* Last, so on a column too narrow for one line they are what wraps, never the count. */}
         {tasks.length > 0 && <BacklogFilterButtons state={filtering} counts={facetCounts} />}
-        {onHide && (
-          <Tooltip label="Hide the empty Backlog column again">
-            <button className="board-restash" aria-label="Hide the empty Backlog column" onClick={onHide}>
-              ×
-            </button>
-          </Tooltip>
-        )}
       </header>
       {tasks.length > 0 && <BacklogFilterStrip state={filtering} />}
       <div
@@ -491,6 +495,8 @@ export function BacklogColumn({
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverGap(null);
         }}
       >
+        <HibernatedSection tasks={hibernated} />
+        {hibernated.length > 0 && tasks.length > 0 && <h3 className="bl-queued-head">Queued</h3>}
         {tasks.length === 0 ? (
           // The message IS the target when there is nothing to drop between, so the first
           // card of an empty backlog has somewhere to land. `bottom` and `top` mean the
@@ -516,6 +522,7 @@ export function BacklogColumn({
                 stacking={index.byId}
                 stackShipping={stackShipping}
                 deadBlockers={deadBlockersFor(t, index)}
+                deadSources={deadSourceBlockersFor(t, index)}
                 nextUp={t.id === nextUp}
                 lifted={t.id === inAir}
                 // The cards this one is drawn BETWEEN, which is what the move controls send
@@ -715,6 +722,7 @@ function BacklogCard({
   task,
   blockers,
   deadBlockers,
+  deadSources,
   nextUp,
   lifted,
   above,
@@ -741,6 +749,8 @@ function BacklogCard({
   stackShipping?: StackShipping;
   /** Cancelled/failed tasks blocking this card, directly or up its chain. */
   deadBlockers: Task[];
+  /** External items closed as not planned blocking this card, directly or up its chain. */
+  deadSources: DeadSourceBlocker[];
   /** True on the item Foreman's autopilot would pick up next. */
   nextUp: boolean;
   /** True while THIS card is the one in the air, so the column can dim it. */
@@ -814,6 +824,13 @@ function BacklogCard({
       true,
     );
     if (!r.ok) onAssignError(r.error ?? "could not complete that task");
+    setBusy(false);
+  }
+  // An external item is resolved on the task that HOLDS the edge, which may be up the chain.
+  async function removeDeadSource(blocker: DeadSourceBlocker): Promise<void> {
+    setBusy(true);
+    const r = await api.removeTaskDependency(blocker.ownerTaskId, blocker.dependency);
+    if (!r.ok) onAssignError(r.error ?? "could not remove that dependency");
     setBusy(false);
   }
 
@@ -914,6 +931,7 @@ function BacklogCard({
   });
 
   return (
+    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- The card-wide click is the pointer half; the title button and the select checkbox are its keyboard route, and the card keeps its article role.
     <article
       className={`bl-card${busy ? " is-busy" : ""}${blocked ? " is-blocked" : ""}${
         nextUp ? " is-next" : ""
@@ -1025,6 +1043,7 @@ function BacklogCard({
             past - the control would work, and look like it had done something else. */}
         <span
           className={`bl-prio${task.priority ? ` prio-${task.priority}` : " is-unset"}`}
+          role="presentation"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
@@ -1075,6 +1094,7 @@ function BacklogCard({
           way past. The group carries both once rather than each button carrying them. */}
       <span
         className="bl-move"
+        role="presentation"
         ref={moveGroup}
         onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
@@ -1143,9 +1163,11 @@ function BacklogCard({
           buried up the chain, which the chip (direct blockers only) cannot name. */}
       <DeadBlockerButton
         deadBlockers={deadBlockers}
+        deadSources={deadSources}
         busy={busy}
         onReschedule={(id) => void rescheduleDead(id)}
         onComplete={(id) => void completeDead(id)}
+        onRemoveSource={(blocker) => void removeDeadSource(blocker)}
         onOpenChange={setDeadBlockerOpen}
       />
       {/* The CONSEQUENCE, not the setting - the switch above already says which way it

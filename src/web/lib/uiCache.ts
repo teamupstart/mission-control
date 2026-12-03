@@ -3,18 +3,26 @@ import {
   LAYOUT_MODES,
   LINE_DENSITIES,
   RESIDENT_PLACEMENTS,
+  BLOCKED_PLACEMENTS,
   seedHiddenDisplayItems,
   TASK_KIND_CARD_STYLES,
+  BACKGROUND_AGENTS_STYLES,
+  CALL_SIGN_CARD_STYLES,
+  residentCardNameStylesOf,
   TASK_KIND_HEADER_STYLES,
   UI_CONFIG_DEFAULTS,
 } from "@shared/protocol.ts";
 import { isSkinId, type SkinId } from "@shared/skins.ts";
+import { VOICE_UI_DEFAULTS, VoiceUiConfigSchema } from "@shared/voice.ts";
 import type {
   ConversationView,
   LayoutMode,
   LineDensity,
   ResidentPlacement,
+  BlockedPlacement,
   TaskKindCardStyle,
+  BackgroundAgentsStyle,
+  CallSignCardStyle,
   TaskKindHeaderStyle,
   UiConfig,
 } from "@shared/protocol.ts";
@@ -138,11 +146,41 @@ function parseTaskKindCard(raw: string | undefined): TaskKindCardStyle {
     : UI_CONFIG_DEFAULTS.taskKindCard;
 }
 
+/** An unknown or missing treatment is Nested sub-cards, exactly as `UiConfigSchema` reads it. */
+function parseBackgroundAgentsStyle(raw: string | undefined): BackgroundAgentsStyle {
+  return (BACKGROUND_AGENTS_STYLES as readonly string[]).includes(raw ?? "")
+    ? (raw as BackgroundAgentsStyle)
+    : UI_CONFIG_DEFAULTS.backgroundAgentsStyle;
+}
+
+/** An unknown or missing call sign style is Subtitle line, exactly as `UiConfigSchema` reads it. */
+function parseCallSignCardStyle(raw: string | undefined): CallSignCardStyle {
+  return (CALL_SIGN_CARD_STYLES as readonly string[]).includes(raw ?? "")
+    ? (raw as CallSignCardStyle)
+    : UI_CONFIG_DEFAULTS.callSignCardStyle;
+}
+
+function parseResidentCardNameStyles(raw: unknown): UiConfig["residentCardNameStyles"] {
+  return Array.isArray(raw) ? residentCardNameStylesOf(raw) : [...UI_CONFIG_DEFAULTS.residentCardNameStyles];
+}
+
 /** An unknown or missing placement is the drawer, exactly as `UiConfigSchema` reads it. */
 function parseResidentPlacement(raw: string | undefined): ResidentPlacement {
   return (RESIDENT_PLACEMENTS as readonly string[]).includes(raw ?? "")
     ? (raw as ResidentPlacement)
     : UI_CONFIG_DEFAULTS.residentPlacement;
+}
+
+/** An unknown or missing blocked placement is In Needs you, exactly as `UiConfigSchema` reads it. */
+function parseBlockedPlacement(raw: string | undefined): BlockedPlacement {
+  return (BLOCKED_PLACEMENTS as readonly string[]).includes(raw ?? "")
+    ? (raw as BlockedPlacement)
+    : UI_CONFIG_DEFAULTS.blockedPlacement;
+}
+
+function parseCachedVoice(raw: unknown): UiConfig["voice"] {
+  const parsed = VoiceUiConfigSchema.safeParse(raw ?? {});
+  return parsed.success ? parsed.data : { ...VOICE_UI_DEFAULTS, indicators: [...VOICE_UI_DEFAULTS.indicators] };
 }
 
 function coerce(raw: Partial<UiConfig> | null): UiConfig {
@@ -151,18 +189,29 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     residentPlacement: parseResidentPlacement(raw?.residentPlacement),
     // Only a stored `true` pins: anything else is the floating default.
     residentDrawerPinned: raw?.residentDrawerPinned === true,
+    blockedPlacement: parseBlockedPlacement(raw?.blockedPlacement),
+    // Only a stored `true` folds: anything else is the open default.
+    blockedFrameCollapsed: raw?.blockedFrameCollapsed === true,
     conversationView: parseConversationView(raw?.conversationView),
     lineDensity: parseLineDensity(raw?.lineDensity),
+    // Only a stored `true` hides the idle row: anything else is the shown default.
+    idleBandHidden: raw?.idleBandHidden === true,
     // A cache written by the build that stored Disabled as `lineDensity: "hidden"` (#1399)
     // still means switched off, exactly as the daemon migrates it.
     lineHidden: raw?.lineHidden === true || (raw?.lineDensity as string | undefined) === "hidden",
     skin: parseSkin(raw?.skin),
     taskKindHeader: parseTaskKindHeader(raw?.taskKindHeader),
     taskKindCard: parseTaskKindCard(raw?.taskKindCard),
+    backgroundAgentsStyle: parseBackgroundAgentsStyle(raw?.backgroundAgentsStyle),
+    callSignCardStyle: parseCallSignCardStyle(raw?.callSignCardStyle),
+    residentCardNameStyles: parseResidentCardNameStyles(raw?.residentCardNameStyles),
     keybindings: raw?.keybindings ?? UI_CONFIG_DEFAULTS.keybindings,
     alerts: {
       notifications: raw?.alerts?.notifications ?? UI_CONFIG_DEFAULTS.alerts.notifications,
       sound: raw?.alerts?.sound ?? UI_CONFIG_DEFAULTS.alerts.sound,
+      // A cache from before the "What notifies you" switches reads as every switch on.
+      notify: { ...UI_CONFIG_DEFAULTS.alerts.notify, ...raw?.alerts?.notify },
+      reportsInInbox: raw?.alerts?.reportsInInbox ?? UI_CONFIG_DEFAULTS.alerts.reportsInInbox,
     },
     richText: raw?.richText ?? UI_CONFIG_DEFAULTS.richText,
     keybindingHints: raw?.keybindingHints ?? UI_CONFIG_DEFAULTS.keybindingHints,
@@ -170,6 +219,12 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     guidedTour: raw?.guidedTour ?? UI_CONFIG_DEFAULTS.guidedTour,
     showToursOnStartup: typeof raw?.showToursOnStartup === "boolean"
       ? raw.showToursOnStartup : UI_CONFIG_DEFAULTS.showToursOnStartup,
+    // A fresh array, like `trustStaged` below. A miss reads as every announced tour already
+    // seen: only the daemon's record can say a profile predates one, and the startup picker
+    // waits for that record before it reads this field at all.
+    announcedTours: Array.isArray(raw?.announcedTours)
+      ? raw.announcedTours.filter((id): id is string => typeof id === "string")
+      : [...UI_CONFIG_DEFAULTS.announcedTours],
     // A fresh array either way: the default is a shared frozen literal, and the cache must
     // hand back something the Trust panel can build its next patch from without mutating it.
     trustStaged: raw?.trustStaged ? [...raw.trustStaged] : [],
@@ -194,14 +249,18 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     // the default - re-grouping the board on every cold paint for the one person who turned it
     // off. The same trap the booleans above avoid the same way.
     groupBoardByRepo: raw?.groupBoardByRepo ?? UI_CONFIG_DEFAULTS.groupBoardByRepo,
-    // `??` for the same reason: a stored `false` is the operator hiding the stash.
-    showEmptyColumnStash: raw?.showEmptyColumnStash ?? UI_CONFIG_DEFAULTS.showEmptyColumnStash,
+    // `??` for the same reason: a stored value is the operator's choice of which state groups
+    // the Board drill-in sidebar lists, and `||` would read a stored `false` as absent.
     boardSidebarAllSessions: raw?.boardSidebarAllSessions ?? UI_CONFIG_DEFAULTS.boardSidebarAllSessions,
+    conversationRailCollapsed: raw?.conversationRailCollapsed === true,
     // A fresh array, like `trustStaged`: the column-width store builds its next patch from
     // what it reads here.
     collapsedBoardColumns: Array.isArray(raw?.collapsedBoardColumns)
       ? raw.collapsedBoardColumns.filter((id): id is string => typeof id === "string")
       : [],
+    // Only a stored `true` folds, as `residentDrawerPinned` reads: anything else is the open
+    // rail every earlier build drew.
+    sessionRailFolded: raw?.sessionRailFolded === true,
     // Fresh arrays, for the reason above: the Top bar panel builds its next patch from what
     // it reads here, and a miss means the shipped bar - nothing hidden, nothing minimized.
     hiddenTopbarItems: Array.isArray(raw?.hiddenTopbarItems)
@@ -210,6 +269,18 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     compactTopbarItems: Array.isArray(raw?.compactTopbarItems)
       ? raw.compactTopbarItems.filter((id): id is string => typeof id === "string")
       : [],
+    // Non-empty defaults, so a miss restores them while a stored [] (every control off) stays.
+    pauseCardControls: Array.isArray(raw?.pauseCardControls)
+      ? raw.pauseCardControls.filter((id): id is string => typeof id === "string")
+      : [...UI_CONFIG_DEFAULTS.pauseCardControls],
+    pauseConsoleControls: Array.isArray(raw?.pauseConsoleControls)
+      ? raw.pauseConsoleControls.filter((id): id is string => typeof id === "string")
+      : [...UI_CONFIG_DEFAULTS.pauseConsoleControls],
+    // Read through the daemon's own schema, so an unknown placement is the pill and a miss is
+    // the shipped status line, exactly as `UiConfigSchema` reads them. `safeParse`, and the
+    // defaults for this field alone on a failure: a cached value this build cannot read (a newer
+    // build's longer indicator list, say) must not throw away every other cached preference.
+    voice: parseCachedVoice(raw?.voice),
   };
 }
 

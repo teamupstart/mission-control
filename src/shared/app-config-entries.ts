@@ -1,17 +1,24 @@
+import { SESSION_SETTINGS_ACCESS } from "./session-settings-metadata.ts";
+import { FeatureFlagsConfigSchema } from "./feature-flags.ts";
+import { ShapingConfigSchema, ShapingSignInConfigSchema } from "./shaping.ts";
+import { VoiceConfigSchema, type VoiceConfig } from "./voice.ts";
 import { z } from "zod";
 import { ResidentSkillSourcesSchema } from "./resident-skills.ts";
 import { ResidentMcpServersDocumentSchema } from "./resident-mcp.ts";
 import {
+  AgentEnvironmentConfigSchema,
   AwayConfigSchema,
   BacklogPlanSchema,
   CostConfigSchema,
   ForemanConfigSchema,
   HarnessesConfigSchema,
+  ReportsSettingsSchema,
   InspectorConfigSchema,
   LlmConfigSchema,
   ShippingConfigSchema,
   SkillsConfigSchema,
   StandingInstructionsConfigSchema,
+  StoredPauseStateSchema,
   StoredWorkflowPolicySchema,
   TerminalsConfigSchema,
   UiConfigSchema,
@@ -24,6 +31,7 @@ import type {
   HarnessesConfig,
   InspectorConfig,
   LlmConfig,
+  ReportsSettings,
   ShippingConfig,
   SkillsConfig,
   TerminalsConfig,
@@ -39,6 +47,16 @@ import { SetupBannerDismissalSchema } from "./setup-catalog.ts";
 import { RepoIndexConfigSchema, type RepoIndexConfig } from "./repo-index.ts";
 import { TelemetryConfigSchema } from "./telemetry.ts";
 import { TelemetryOrganizationRecordSchema } from "./organizations.ts";
+import {
+  DatabaseBackupsConfigSchema,
+  DatabaseBackupStatusSchema,
+  type DatabaseBackupsConfig,
+} from "./database-backups.ts";
+import {
+  StorageAlertStateSchema,
+  StorageLimitsConfigSchema,
+  type StorageLimitsConfig,
+} from "./storage-limits.ts";
 
 export const APP_CONFIG_VALUE_CLASSES = ["setting", "derived", "operational"] as const;
 export type AppConfigValueClass = (typeof APP_CONFIG_VALUE_CLASSES)[number];
@@ -48,6 +66,8 @@ export type AppConfigCaptureKind =
   | "away"
   | "harnesses"
   | "foreman"
+  | "inspector"
+  | "workflows"
   | "ui"
   | "standing";
 
@@ -76,6 +96,12 @@ export interface AppConfigFieldsEntry<
   classification: {
     kind: "fields";
     fields: Record<keyof z.output<Schema>, AppConfigValueClass>;
+    /**
+     * Setting fields a backup written by an older build may still carry, which the entry's
+     * own schema migrates on read. A restore accepts them instead of refusing the snapshot
+     * as holding unexpected fields; they are never written back.
+     */
+    legacyFields?: readonly string[];
   };
   backupDomain: SettingsBackupDomainId;
 }
@@ -91,13 +117,16 @@ function fieldsEntry<
   backupDomain: SettingsBackupDomainId,
   fields: Record<keyof z.output<Schema>, AppConfigValueClass>,
   capture: AppConfigCaptureKind = "generic",
+  legacyFields: readonly string[] = [],
 ): AppConfigFieldsEntry<Key, Schema> {
   return {
     key,
     schema,
     snapshotVersion: 1,
     backupDomain,
-    classification: { kind: "fields", fields },
+    classification: legacyFields.length > 0
+      ? { kind: "fields", fields, legacyFields }
+      : { kind: "fields", fields },
     capture,
   };
 }
@@ -133,9 +162,11 @@ const harnessesFields = {
 
 const terminalsFields = {
   multiplexerTerminal: "setting",
+  externalSessions: "setting",
 } satisfies Record<keyof TerminalsConfig, AppConfigValueClass>;
 
 const worktreesFields = {
+  taskRetentionDays: "setting",
   enabled: "setting",
   maxSlots: "setting",
   repositories: "setting",
@@ -145,6 +176,7 @@ const skillsFields = {
   alwaysDraftPr: "setting",
   commitPlanHtml: "setting",
   planStorage: "setting",
+  grillFirstKinds: "setting",
   enabled: "setting",
   defaultSkillEnabled: "setting",
   skills: "setting",
@@ -187,12 +219,13 @@ const foremanFields = {
   maxSessions: "setting",
   backlogModel: "setting",
   backlogRunner: "setting",
+  efforts: "setting",
 } satisfies Record<keyof ForemanConfig, AppConfigValueClass>;
 
 const workflowFields = {
   liveEnabled: "setting",
   repoAllowlist: "setting",
-  defaultWorkflowId: "setting",
+  kindWorkflowDefaults: "setting",
   retention: "setting",
   checksEnabled: "setting",
   skipPassedJudges: "setting",
@@ -208,6 +241,7 @@ const llmFields = {
   codexTransport: "setting",
   models: "setting",
   runners: "setting",
+  efforts: "setting",
 } satisfies Record<keyof LlmConfig, AppConfigValueClass>;
 
 const awayFields = {
@@ -225,11 +259,13 @@ const standingFields = {
 } satisfies Record<keyof StandingInstructionsConfig, AppConfigValueClass>;
 
 const inspectorFields = {
+  localReview: "setting",
   runner: "setting",
   enabled: "setting",
   mode: "setting",
   repoAllowlist: "setting",
   model: "setting",
+  effort: "setting",
   maxCommentsPerRound: "setting",
 } satisfies Record<keyof InspectorConfig, AppConfigValueClass>;
 
@@ -256,9 +292,13 @@ const uiFields = {
   conversationView: "setting",
   lineDensity: "setting",
   lineHidden: "setting",
+  idleBandHidden: "setting",
   skin: "setting",
   taskKindHeader: "setting",
   taskKindCard: "setting",
+  backgroundAgentsStyle: "setting",
+  callSignCardStyle: "setting",
+  residentCardNameStyles: "setting",
   keybindings: "setting",
   alerts: "setting",
   richText: "setting",
@@ -266,22 +306,78 @@ const uiFields = {
   guidedDispatch: "setting",
   guidedTour: "setting",
   showToursOnStartup: "setting",
+  announcedTours: "setting",
   trustStaged: "setting",
   hiddenDisplayItems: "setting",
   hiddenDisplayItemsSeed: "setting",
   groupBoardByRepo: "setting",
-  showEmptyColumnStash: "setting",
   boardSidebarAllSessions: "setting",
+  conversationRailCollapsed: "setting",
   residentPlacement: "setting",
   residentDrawerPinned: "setting",
+  blockedPlacement: "setting",
+  blockedFrameCollapsed: "setting",
   collapsedBoardColumns: "setting",
+  sessionRailFolded: "setting",
   hiddenTopbarItems: "setting",
   compactTopbarItems: "setting",
+  pauseCardControls: "setting",
+  pauseConsoleControls: "setting",
+  voice: "setting",
 } satisfies Record<keyof UiConfig, AppConfigValueClass>;
+
+/**
+ * Voice settings. `muted` is `operational`, like `away.away`: it is what the tray, the hotkey or
+ * the dashboard last did on this machine, and a restored snapshot must not mute or unmute it.
+ */
+const voiceFields = {
+  muted: "operational",
+  listeningMode: "setting",
+  hotkey: "setting",
+  autoMuteDuringCalls: "setting",
+  captureSeconds: "setting",
+  endOfSpeechMs: "setting",
+  separatorWord: "setting",
+  showTranscript: "setting",
+  transcriptStyle: "setting",
+  transcriptCorner: "setting",
+  transcriptWords: "setting",
+  cancelWindow: "setting",
+  speech: "setting",
+  spokenReplies: "setting",
+  whenUnsure: "setting",
+  planFormsByVoice: "setting",
+  inputDevice: "setting",
+  decisionProvider: "setting",
+  backend: "setting",
+} satisfies Record<keyof VoiceConfig, AppConfigValueClass>;
 
 const repoIndexFields = {
   directories: "setting",
 } satisfies Record<keyof RepoIndexConfig, AppConfigValueClass>;
+
+const backupsFields = {
+  scheduledCount: "setting",
+  preMigrationCount: "setting",
+  intervalHours: "setting",
+  scheduledMaxAgeDays: "setting",
+  preMigrationMaxAgeDays: "setting",
+  maxTotalBytes: "setting",
+} satisfies Record<keyof DatabaseBackupsConfig, AppConfigValueClass>;
+
+const storageLimitsFields = {
+  limitBytes: "setting",
+  warnAtPercent: "setting",
+  freeFloorBytes: "setting",
+  fleetBanner: "setting",
+  desktopNotification: "setting",
+  poolIdleBudgetBytes: "setting",
+  poolKeepWarm: "setting",
+} satisfies Record<keyof StorageLimitsConfig, AppConfigValueClass>;
+
+const reportsFields = {
+  guidance: "setting",
+} satisfies Record<keyof ReportsSettings, AppConfigValueClass>;
 
 const ForemanLeaseSchema = z.object({
   workerId: z.string(),
@@ -294,7 +390,21 @@ const TelemetryIdentitySchema = z.object({
   epoch: z.number().int().min(1),
 });
 
+// Earlier preview builds allowed CODEX_HOME. Preserve the other names on read and restore.
+const StoredAgentEnvironmentSchema = AgentEnvironmentConfigSchema.extend({
+  names: z.array(z.string()).transform((names) => names.filter((name) => name !== "CODEX_HOME"))
+    .pipe(AgentEnvironmentConfigSchema.shape.names),
+}).default({ names: [] });
+
 const StoredBacklogPlanSchema = BacklogPlanSchema.extend({ generatedAt: z.number() });
+
+/**
+ * The Keep awake switch as the operator last left it on this Mac. A saved CHOICE, never an
+ * observation: whether the OS holds the assertion is `KeepAwakeStatus`, which the daemon
+ * derives fresh on every run and never stores.
+ */
+export const KeepAwakePreferenceSchema = z.object({ enabled: z.boolean() });
+export type KeepAwakePreference = z.infer<typeof KeepAwakePreferenceSchema>;
 
 /**
  * The complete supported `app_config` partition.
@@ -303,6 +413,27 @@ const StoredBacklogPlanSchema = BacklogPlanSchema.extend({ generatedAt: z.number
  * service enumerates the same object, so there is no second inclusion list to forget.
  */
 export const APP_CONFIG_ENTRIES = {
+  agentEnvironment: { ...wholeEntry("agentEnvironment", StoredAgentEnvironmentSchema, "setting", "agent-environment"), optionalInSnapshot: true },
+  featureFlags: { ...wholeEntry("featureFlags", FeatureFlagsConfigSchema, "setting", "feature-flags"), optionalInSnapshot: true },
+  // Task shaping: registered shapers, stored choices, order, caller identity and budgets.
+  // Backed up whole because it holds no secret text. A credential-bearing header holds only a
+  // reference such as `{env:NAME}`, a URL carries no userinfo or credential query parameter, and
+  // an argument never hands over a credential: `credentialsAreReferences` in `shaping.ts`
+  // refuses each on write, so the value stays in the daemon's environment and out of snapshots.
+  shaping: { ...wholeEntry("shaping", ShapingConfigSchema, "setting", "shaping"), optionalInSnapshot: true },
+  /**
+   * Shaper sign-in's client registrations (`src/server/shaping/sign-in/service.ts`): issuer,
+   * client id, redirect URI, scope and registration time, at most 16. No token, no secret.
+   * `operational` with no backup domain: a registration names this daemon's loopback redirect
+   * URI, and a settings snapshot restored onto another installation must not hand it clients
+   * registered for another port and state home.
+   */
+  shapingSignIn: wholeEntry("shaping.signIn", ShapingSignInConfigSchema, "operational", null),
+  /**
+   * Voice settings (contract A of the voice plan), behind the `voice` preview flag. Every field
+   * later phases read is declared here from the start, so none of them changes this entry.
+   */
+  voice: { ...fieldsEntry("voice", VoiceConfigSchema, "voice", voiceFields), optionalInSnapshot: true },
   residentSkillSources: { ...fieldsEntry("residents.skillSources", ResidentSkillSourcesSchema, "resident-skill-sources", { directories: "setting" }), optionalInSnapshot: true },
   // Custom MCP server DEFINITIONS only. A field marked secret stores its name here and its
   // value in the write-only `resident_mcp_secrets` table, so a snapshot never carries one.
@@ -321,7 +452,9 @@ export const APP_CONFIG_ENTRIES = {
     "foreman-instructions",
   ),
   workflows: fieldsEntry(
-    "workflows", StoredWorkflowPolicySchema, "workflow-policy", workflowFields,
+    "workflows", StoredWorkflowPolicySchema, "workflow-policy", workflowFields, "workflows",
+    // Ship's dispatch default before per-kind defaults; migrated by the schema.
+    ["defaultWorkflowId"],
   ),
   taskSources: fieldsEntry(
     "taskSources", TaskSourcesConfigSchema, "task-sources", taskSourcesFields,
@@ -335,15 +468,36 @@ export const APP_CONFIG_ENTRIES = {
     standingFields,
     "standing",
   ),
-  inspector: fieldsEntry("inspector", InspectorConfigSchema, "inspector", inspectorFields),
+  inspector: fieldsEntry("inspector", InspectorConfigSchema, "inspector", inspectorFields, "inspector"),
   shipping: fieldsEntry("shipping", ShippingConfigSchema, "shipping", shippingFields),
   pipelines: fieldsEntry("pipelines", PipelinesConfigSchema, "pipelines", pipelinesFields),
   ui: fieldsEntry("ui", UiConfigSchema, "ui", uiFields, "ui"),
+  // Installation consent stays outside settings snapshots, so a restore cannot undo revocation.
+  sessionSettingsAccess: wholeEntry(SESSION_SETTINGS_ACCESS.key, z.boolean(), "operational", null),
   foremanLease: wholeEntry("foreman.lease", ForemanLeaseSchema, "operational", null),
   // This records what one operator has already seen about this machine. Restoring it from
   // another installation could suppress a new break or resurrect a reminder already handled.
   setupBanner: wholeEntry("setup.banner", SetupBannerDismissalSchema, "operational", null),
+  /**
+   * Headless mode's `dispatch.launcher.prompt` (spec 7.4): whether a new Claude session is offered
+   * the launcher. Absent means on. `operational` with no backup domain, so the settings backup
+   * contract is unchanged; `GET /dispatch/config` is its only reader.
+   */
+  dispatchLauncherPrompt: wholeEntry("dispatch.launcher.prompt", z.boolean(), "operational", null),
   backlogPlan: wholeEntry("backlog.plan", StoredBacklogPlanSchema, "derived", null),
+  /**
+   * Whether this Mac should be kept awake (`src/server/keep-awake.ts`). `operational` with no
+   * backup domain, as `away.away` and `voice.muted` are: it is a live power mode of THIS
+   * machine, and a settings snapshot restored from another installation must not be able to
+   * hold a laptop awake that its owner never asked to hold awake.
+   */
+  keepAwake: wholeEntry("keepAwake", KeepAwakePreferenceSchema, "operational", null),
+  /**
+   * Paused sessions, Pause all and the priority session (`src/server/pause/`). `operational`
+   * with no backup domain: it names this machine's live processes by pid, and restored onto
+   * another installation it would describe agents that were never running there.
+   */
+  pauseState: wholeEntry("pause.state", StoredPauseStateSchema, "operational", null),
   costTelemetryEnabledAt: wholeEntry(
     "costTelemetryEnabledAt", z.number().nullable(), "derived", null,
   ),
@@ -352,6 +506,41 @@ export const APP_CONFIG_ENTRIES = {
     "repoIndex", RepoIndexConfigSchema, "repo-index", repoIndexFields,
   ),
   terminals: fieldsEntry("terminals", TerminalsConfigSchema, "terminals", terminalsFields),
+  /**
+   * Full-database backup counts and cadence. `openDb` reads this row straight through its own
+   * handle before migrations run (`src/server/database-backups/service.ts`), so the key and
+   * schema must stay readable on a database that has not been upgraded yet.
+   */
+  backups: {
+    ...fieldsEntry("backups", DatabaseBackupsConfigSchema, "database-backups", backupsFields),
+    optionalInSnapshot: true,
+  },
+  /**
+   * What the full-database backup captures last did: attempts, successes and the current
+   * failure streak per kind. The daemon writes it through the same raw handle as the backup
+   * service reads `backups`. `operational` with no backup domain: it describes this machine's
+   * disk, and restored onto another installation it would report captures that never ran there.
+   */
+  backupsStatus: wholeEntry("backups.status", DatabaseBackupStatusSchema, "operational", null),
+  /**
+   * Settings > Reports: the operator's guidance for when an agent posts a report.
+   * Muted agents are not here: they are rows of `report_mutes`, owned by `ReportManager`.
+   */
+  reports: {
+    ...fieldsEntry("reports", ReportsSettingsSchema, "reports", reportsFields),
+    optionalInSnapshot: true,
+  },
+  /** Settings > Storage's size limit, free-space floor, warning channels and idle-cache budget. */
+  storageLimits: {
+    ...fieldsEntry("storage.limits", StorageLimitsConfigSchema, "storage-limits", storageLimitsFields),
+    optionalInSnapshot: true,
+  },
+  /**
+   * When each storage warning's current occurrence began. `operational` with no backup domain,
+   * as `backups.status` is: it describes this machine's disk, and restored onto another
+   * installation it would date a warning that never happened there.
+   */
+  storageAlerts: wholeEntry("storage.alerts", StorageAlertStateSchema, "operational", null),
   /**
    * General telemetry collection and export.
    *

@@ -41,10 +41,15 @@ async function captureForemanEvidence(
   mkdirSync(FOREMAN_EVIDENCE, { recursive: true });
 
   console.log("OBSERVED Foreman Then exposes Ask and Straight to PR, with no automatic review option");
-  console.log("OBSERVED review-comment and CI follow-through are separate checked controls");
+  console.log("OBSERVED GitHub Inspector findings and CI follow-through are separate checked controls");
   console.log("OBSERVED the CI control says it does not create a PR and requires one to exist");
   await popover.screenshot({ path: join(FOREMAN_EVIDENCE, "foreman-settings.png") });
   console.log("CAPTURED e2e/.artifacts/foreman-pr-follow-through/foreman-settings.png");
+  // The popover scrolls, so its own screenshot stops above the Pull requests group.
+  const pullRequests = popover.getByRole("group", { name: "Pull requests" });
+  await pullRequests.scrollIntoViewIfNeeded();
+  await pullRequests.screenshot({ path: join(FOREMAN_EVIDENCE, "foreman-pull-requests.png") });
+  console.log("CAPTURED e2e/.artifacts/foreman-pr-follow-through/foreman-pull-requests.png");
 
   // The workflow evidence packet can name a binary PNG but cannot display its pixels. Serialize
   // the exact asserted browser DOM beside it and link the dashboard's real stylesheet, giving the
@@ -481,12 +486,10 @@ test("Ship it starts No-Mistakes Review through the workflow route", async ({
 
   if (process.env.MC_E2E_EVIDENCE) {
     mkdirSync(EVIDENCE, { recursive: true });
-    // eslint-disable-next-line no-console
     console.log('OBSERVED Ship it panel exposes "Run No-Mistakes Review" beside the direct shipping path');
     await card.screenshot({
       path: `${EVIDENCE}ship-it-review-control.png`,
     });
-    // eslint-disable-next-line no-console
     console.log("CAPTURED e2e/.artifacts/dispatch-and-converse/ship-it-review-control.png");
   }
 
@@ -506,7 +509,6 @@ test("Ship it starts No-Mistakes Review through the workflow route", async ({
   expect(sent.postDataJSON()).toEqual({ requestId: expect.any(String), evidence: [] });
   if (process.env.MC_E2E_EVIDENCE) {
     mkdirSync(EVIDENCE, { recursive: true });
-    // eslint-disable-next-line no-console
     console.log("OBSERVED POST /api/sessions/:id/workflow-review with a requestId");
   }
 
@@ -539,7 +541,6 @@ test("Ship it starts No-Mistakes Review through the workflow route", async ({
   await expect(dashboard.locator(".wf-run-reader")).toContainText("No-Mistakes Review");
 
   if (process.env.MC_E2E_EVIDENCE) {
-    // eslint-disable-next-line no-console
     console.log(
       `OBSERVED Runs monitor selected the created No-Mistakes Review v${runVersion} run`,
     );
@@ -547,7 +548,6 @@ test("Ship it starts No-Mistakes Review through the workflow route", async ({
       path: `${EVIDENCE}ship-it-review-run.png`,
       fullPage: true,
     });
-    // eslint-disable-next-line no-console
     console.log("CAPTURED e2e/.artifacts/dispatch-and-converse/ship-it-review-run.png");
   }
 });
@@ -599,7 +599,7 @@ test("Foreman completion safeguards default on and persist independently", async
   await expect(recoveryWait).toHaveValue("37");
 });
 
-test("Foreman removes automatic review and separates CI follow-through from review comments", async ({
+test("Foreman removes automatic review and separates CI follow-through from GitHub Inspector findings", async ({
   dashboard,
   daemon,
 }) => {
@@ -620,13 +620,17 @@ test("Foreman removes automatic review and separates CI follow-through from revi
   await expect(popover.getByRole("radio", { name: /Straight to PR/ })).toBeVisible();
 
   const comments = popover.getByRole("checkbox", {
-    name: "Keep sessions on track with review comments",
+    name: "Keep sessions on track with GitHub Inspector findings",
   });
   const ci = popover.getByRole("checkbox", { name: "Keep sessions on track with CI" });
   const recovery = popover.getByRole("checkbox", { name: "Keep pre-PR ship tasks moving" });
   await expect(recovery).toBeChecked();
   await expect(comments).toBeChecked();
   await expect(ci).toBeChecked();
+  await expect(popover).toContainText(
+    "Relays every unresolved finding, including dry-run drafts that were never posted.",
+  );
+  await expect(popover.getByText("Keep sessions on track with review comments")).toHaveCount(0);
   await expect(popover).toContainText(
     "Does not create a PR. Once one exists, sends failing CI back to its session.",
   );
@@ -652,7 +656,7 @@ test("Foreman removes automatic review and separates CI follow-through from revi
   await dashboard.getByRole("button", { name: /Foreman - the auto-responder/ }).click();
   const reopened = dashboard.getByRole("dialog", { name: "Foreman settings" });
   await expect(reopened.getByRole("checkbox", {
-    name: "Keep sessions on track with review comments",
+    name: "Keep sessions on track with GitHub Inspector findings",
   })).toBeChecked();
   await expect(reopened.getByRole("checkbox", {
     name: "Keep sessions on track with CI",
@@ -902,11 +906,8 @@ test("Foreman recovers one settled pre-PR ship turn, records it, and stops at th
     await expect(recoveryRecord).toBeHidden();
     await expect(openPrLink).toBeVisible();
     await detail.screenshot({ path: join(EVIDENCE, "pre-pr-open-pr-boundary.png") });
-    // eslint-disable-next-line no-console
     console.log("OBSERVED one delivered pre-PR recovery in the session ledger and open PR #27");
-    // eslint-disable-next-line no-console
     console.log("CAPTURED e2e/.artifacts/dispatch-and-converse/pre-pr-ship-recovery.png");
-    // eslint-disable-next-line no-console
     console.log("CAPTURED e2e/.artifacts/dispatch-and-converse/pre-pr-open-pr-boundary.png");
   }
 });
@@ -1279,7 +1280,12 @@ test("a managed launch shows only the human task request, and the agent still ge
 }) => {
   await dispatch(dashboard, daemon, { task: HUMAN_REQUEST });
 
-  await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
+  // The launch turn moves this row from the Working group to the Idle one, which remounts it.
+  // A click that lands during that move reaches neither copy and selects nothing, so select it
+  // only once it has regrouped.
+  const row = dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first();
+  await expect(row).toHaveClass(/tone-idle/);
+  await row.click();
   const detail = dashboard.locator(".console-detail");
   // The agent has replied, so the launch turn has certainly been written and read back.
   await expect(detail.locator(".turn").getByText(`Mock reply to: ${HUMAN_REQUEST}`)).toBeVisible();

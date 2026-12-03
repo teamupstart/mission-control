@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { REVIEW_PROMPT_CAPS, buildReplyPrompt, buildReviewPrompt } from "../src/server/inspector/prompt.ts";
+import { REVIEW_PROMPT_CAPS, buildLocalReviewPrompt, buildReplyPrompt, buildReviewPrompt, promptedOpenRows } from "../src/server/inspector/prompt.ts";
 import { InspectorReplySchema } from "../src/server/inspector/verdict.ts";
 import type { ReplyPromptInput, ReviewPromptInput } from "../src/server/inspector/prompt.ts";
 import type { StandardsBundle } from "../src/server/standards.ts";
@@ -206,4 +206,147 @@ test("the reply prompt asks for the object the worker parses, and says what clos
 test("the reply prompt marks a truncated diff, so absence is never read as evidence", () => {
   assert.ok(buildReplyPrompt(replyInput({ diffTruncated: true })).includes("## The diff (truncated)"));
   assert.ok(buildReplyPrompt(replyInput()).includes("## The diff"));
+});
+
+// A drafted row never reached GitHub, so it must not be listed as "already on the pull
+// request": told that, the model never raised it again and nothing posted it after a switch
+// to live. Drafts get their own section, which asks only whether this push fixed them.
+test("drafted findings are listed in their own section, apart from posted ones", () => {
+  const posted = openRow(1, "major");
+  const posting = { ...openRow(2, "minor"), status: "posting" as const };
+  const drafted = { ...openRow(3, "blocker"), status: "drafted" as const };
+  const prompt = buildReviewPrompt(input({ open: [posted, posting, drafted], changedPaths: [drafted.path!] }));
+
+  const postedAt = prompt.indexOf("## Issues you raised earlier that are still open");
+  const draftedAt = prompt.indexOf("## Found earlier but never posted");
+  assert.ok(postedAt >= 0 && draftedAt > postedAt);
+  assert.ok(prompt.includes(
+    "If this push fixes one, put its fingerprint in `resolved`. Otherwise say nothing:\nMission Control posts it.",
+  ));
+  const postedSection = prompt.slice(postedAt, draftedAt);
+  const draftedSection = prompt.slice(draftedAt, prompt.indexOf("## The diff"));
+  assert.ok(postedSection.includes(posted.fingerprint) && postedSection.includes(posting.fingerprint));
+  assert.ok(!postedSection.includes(drafted.fingerprint));
+  assert.ok(draftedSection.includes(drafted.fingerprint));
+  assert.ok(!draftedSection.includes("already on the pull request"));
+
+  const onlyDrafts = buildReviewPrompt(input({ open: [drafted], changedPaths: [drafted.path!] }));
+  assert.ok(!onlyDrafts.includes("## Issues you raised earlier that are still open"));
+  const onlyPosted = buildReviewPrompt(input({ open: [posted] }));
+  assert.ok(!onlyPosted.includes("## Found earlier but never posted"));
+});
+
+// The planner carries a draft only when this cut listed it, so the cut and the prompt's two
+// sections must be the same rows. A draft below the cut is in neither section.
+test("the drafted section lists exactly the drafts the prompted cut keeps", () => {
+  const posted = Array.from({ length: REVIEW_PROMPT_CAPS.openRows }, (_, i) => openRow(i, "major"));
+  const cutDraft = { ...openRow(9999, "minor"), status: "drafted" as const };
+  const keptDraft = { ...openRow(9998, "blocker"), status: "drafted" as const };
+  const open = [...posted, cutDraft, keptDraft];
+
+  const kept = new Set(promptedOpenRows(open).map((c) => c.fingerprint));
+  assert.ok(kept.has(keptDraft.fingerprint));
+  assert.ok(!kept.has(cutDraft.fingerprint), "posted rows of higher severity fill the cap first");
+
+  const prompt = buildReviewPrompt(input({ open, changedPaths: [keptDraft.path!, cutDraft.path!] }));
+  const draftedSection = prompt.slice(prompt.indexOf("## Found earlier but never posted"));
+  assert.ok(draftedSection.includes(keptDraft.fingerprint));
+  assert.ok(!prompt.includes(cutDraft.fingerprint));
+});
+
+// The planner leaves a draft alone when GitHub refused it to the cap, its file left the diff,
+// or no body was kept, so the prompt must not promise to post one.
+test("a draft the planner will not offer is listed apart, with no promise to post it", () => {
+  const offered = { ...openRow(1, "major"), status: "drafted" as const };
+  const refused = { ...openRow(2, "major"), status: "drafted" as const, postRefusals: 3 };
+  const leftDiff = { ...openRow(3, "major"), status: "drafted" as const };
+  const noBody = { ...openRow(4, "major"), status: "drafted" as const, body: null };
+  const prompt = buildReviewPrompt(input({
+    open: [offered, refused, leftDiff, noBody],
+    changedPaths: [offered.path!, refused.path!, noBody.path!],
+  }));
+
+  const offeredAt = prompt.indexOf("## Found earlier but never posted");
+  const heldAt = prompt.indexOf("## Found earlier, never posted, and not offered again");
+  assert.ok(offeredAt >= 0 && heldAt > offeredAt);
+  const offeredSection = prompt.slice(offeredAt, heldAt);
+  const heldSection = prompt.slice(heldAt, prompt.indexOf("## The diff"));
+  assert.ok(offeredSection.includes(offered.fingerprint));
+  for (const row of [refused, leftDiff, noBody]) {
+    assert.ok(heldSection.includes(row.fingerprint), row.fingerprint);
+    assert.ok(!offeredSection.includes(row.fingerprint), row.fingerprint);
+  }
+  assert.ok(!heldSection.includes("Mission Control posts it"));
+  assert.ok(heldSection.includes("Mission Control will not post these"));
+});
+
+// Every round sends the whole diff, so a later round was a first read by a reviewer with no
+// memory of the earlier ones, and each push bought one or two more findings. The round is
+// now stated, and the bar it raises is spelled out.
+test("a first round carries no later-round bar", () => {
+  const prompt = buildReviewPrompt(input({ round: 1 }));
+  assert.ok(!prompt.includes("## This is review round"));
+});
+
+test("a later round names itself and raises the bar before the diff", () => {
+  const prompt = buildReviewPrompt(input({ round: 7 }));
+  const at = prompt.indexOf("## This is review round 7");
+  assert.ok(at >= 0);
+  assert.ok(at < prompt.indexOf("## The diff"));
+  const section = prompt.slice(at, prompt.indexOf("## The diff"));
+  assert.ok(section.includes("It is not another first"));
+  assert.ok(section.includes("Do not raise a narrower variant of an issue that was already fixed."));
+  assert.ok(section.includes("Returning no new findings is the expected result of a later round."));
+});
+
+// "Prefer saying less" held real findings back, and what a round holds back returns on the
+// next push. The policy still asks for few findings, and now asks for all of them at once.
+test("the policy asks for every finding that clears the bar in one review", () => {
+  const prompt = buildReviewPrompt(input());
+  assert.ok(prompt.includes("raise all of it in this review"));
+  assert.ok(!prompt.includes("Prefer saying less"));
+});
+
+test("the GitHub review prompt stays byte-identical with the local subject available", async () => {
+  const { createHash } = await import("node:crypto");
+  const { DEFAULT_BRIEF } = await import("../src/server/inspector/brief.ts");
+  const prompt = buildReviewPrompt({
+    brief: { source: "default", text: DEFAULT_BRIEF, truncated: false },
+    standards: { docs: [{ path: "AGENTS.md", realPath: "/repo/AGENTS.md", text: "House rules", truncated: false }], truncated: false },
+    prTitle: "Verify published content", prBody: "Check the updated file.",
+    diff: "diff --git a/app.ts b/app.ts\n", diffTruncated: false, changedPaths: ["app.ts"], open: [], round: 2,
+  });
+  assert.equal(createHash("sha256").update(prompt).digest("hex"),
+    "f0787a359c906bd25b54e7d82ea7fb8fe220dfc4133c68cb7d4e620872537644");
+});
+
+test("the first local review uses absence-aware reads for optional repository guidance", () => {
+  const { prompt } = buildLocalReviewPrompt({ goal: "Review the change", diff: "", changedPaths: [], open: [], round: 1 });
+  assert.match(prompt, /verifyAbsence: true for optional guidance/);
+  assert.match(prompt, /personas\/INSPECTOR\.md, then INSPECTOR\.md/);
+  assert.match(prompt, /first nonempty brief/);
+  assert.match(prompt, /fall back to the brief below/);
+  assert.match(prompt, /AGENTS\.md, CLAUDE\.md, and applicable directory standards/);
+  assert.match(prompt, /Skip optional guidance paths that report absent: true/);
+});
+
+test("the local policy distinguishes new findings from carried issues outside the diff", () => {
+  const finding = { fingerprint: "older", path: "src/earlier.ts", line: 3,
+    severity: "major" as const, title: "Repair the route", body: "The original defect remains." };
+  const advisory = Array.from({ length: REVIEW_PROMPT_CAPS.openRows }, (_, index) => ({
+    ...finding, fingerprint: `advisory-${index}`, severity: "nit" as const,
+  }));
+  const { prompt, prompted } = buildLocalReviewPrompt({
+    goal: "Update the settings", diff: "diff for settings.ts", changedPaths: ["settings.ts"],
+    open: [...advisory, finding], round: 2,
+  });
+  assert.match(prompt, /Your findings go directly to the author's session/);
+  assert.match(prompt, /Every new finding must name a file changed in the submitted diff/);
+  assert.match(prompt, /Check each finding against this checkout, including files absent from the diff/);
+  assert.match(prompt, /with verifyAbsence set to true/);
+  assert.match(prompt, /older - src\/earlier\.ts:3/);
+  assert.match(prompt, /The rest stay open \(1 omitted\)/);
+  assert.doesNotMatch(prompt, /GitHub|pull request|\bpush\b/);
+  assert.equal(prompted.has(finding.fingerprint), true);
+  assert.equal(prompted.has(advisory.at(-1)!.fingerprint), false);
 });

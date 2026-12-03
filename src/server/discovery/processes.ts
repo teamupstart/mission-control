@@ -1,4 +1,4 @@
-import { run, type RunResult } from "../util/exec.ts";
+import { run, unansweredOutcome, type RunResult } from "../util/exec.ts";
 import { normTty } from "./tty.ts";
 import { allHarnesses, harnessFor } from "../harness/index.ts";
 import type { Harness } from "../harness/types.ts";
@@ -12,6 +12,7 @@ export interface Proc {
   /** Raw `lstart` string, used as a stable component of session identity. */
   startRaw: string;
   startMs: number;
+  zombie?: boolean;
   /** Full argv as reported by ps. */
   command: string;
   /** Which agent this process is, if any. */
@@ -277,6 +278,13 @@ export function daemonOwnedPids(procs: Proc[], daemonPid: number = process.pid):
  */
 const PS_TIMEOUT_MS = 30_000;
 
+/** How a read runs. `timeoutScale` multiplies its usual timeout, for a caller's retry. */
+export interface ReadOptions {
+  timeoutScale?: number;
+  /** Request unambiguous wall-clock births for comparisons with persisted UTC timestamps. */
+  utcStart?: boolean;
+}
+
 /**
  * Which way a `ps` read failed, in words an operator can act on.
  *
@@ -288,6 +296,8 @@ const PS_TIMEOUT_MS = 30_000;
  */
 export function describeFailure(result: RunResult): string {
   if (result.overflowed) return "the process listing was too large to buffer";
+  const unanswered = unansweredOutcome(result);
+  if (unanswered) return `the process listing ${unanswered}`;
   if (result.outcomeUnknown) {
     return "the process listing was killed before it answered (timed out, or stopped from outside)";
   }
@@ -295,9 +305,13 @@ export function describeFailure(result: RunResult): string {
 }
 
 export interface ProcessSnapshot {
+  /** The identity pass contained a nonempty row it could not parse. */
+  incompleteLifetimes?: boolean;
   processes: Proc[];
   /** Non-null when either system-wide ps read did not produce a complete answer. */
   unknownReason: string | null;
+  /** The listing was too large to buffer, which asking again cannot change. */
+  overflowed?: boolean;
   /** Non-zombie PIDs owned by the daemon's effective user, whose cwd it can inspect. */
   cwdScopePids: number[];
   /** Completed ps helpers that may appear in their own system-wide snapshot. */
@@ -308,10 +322,15 @@ export interface ProcessSnapshot {
  * The process snapshot plus the health of the two underlying reads. Discovery may use the
  * partial rows, but destructive worktree decisions must treat `unknownReason` as a refusal.
  */
-export async function listProcessesSnapshot(runCommand: typeof run = run): Promise<ProcessSnapshot> {
+export async function listProcessesSnapshot(
+  runCommand: typeof run = run,
+  options?: ReadOptions,
+): Promise<ProcessSnapshot> {
+  const timeoutMs = PS_TIMEOUT_MS * (options?.timeoutScale ?? 1);
+  const identityEnv = options?.utcStart ? { ...process.env, TZ: "UTC0", LC_ALL: "C" } : undefined;
   const [a, b] = await Promise.all([
-    runCommand("ps", ["-Ao", "uid=,pid=,ppid=,state=,tty=,lstart="], { timeoutMs: PS_TIMEOUT_MS }),
-    runCommand("ps", ["-ww", "-A", "-o", "pid=,command="], { timeoutMs: PS_TIMEOUT_MS }),
+    runCommand("ps", ["-Ao", "uid=,pid=,ppid=,state=,tty=,lstart="], { timeoutMs, env: identityEnv }),
+    runCommand("ps", ["-ww", "-A", "-o", "pid=,command="], { timeoutMs }),
   ]);
 
   const commands = new Map<number, string>();
@@ -322,16 +341,22 @@ export async function listProcessesSnapshot(runCommand: typeof run = run): Promi
   }
 
   const procs: Proc[] = [];
+  let incompleteLifetimes = false;
   const cwdScopePids: number[] = [];
   const effectiveUid = typeof process.geteuid === "function" ? process.geteuid() : null;
   for (const line of a.stdout.split("\n")) {
     // uid pid ppid state tty <lstart: Www Mmm DD HH:MM:SS YYYY>
     const m = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/);
-    if (!m) continue;
+    if (!m) {
+      if (line.trim()) incompleteLifetimes = true;
+      continue;
+    }
     const uid = Number(m[1]);
     const pid = Number(m[2]);
     const state = m[4] ?? "";
     if (effectiveUid !== null && uid === effectiveUid && !state.startsWith("Z")) cwdScopePids.push(pid);
+    const startMs = parseStart(m[6]!.trim() + (options?.utcStart ? " UTC" : ""));
+    if (startMs <= 0) incompleteLifetimes = true;
     const command = commands.get(pid) ?? "";
     const match = matchAgent(command);
     procs.push({
@@ -339,7 +364,8 @@ export async function listProcessesSnapshot(runCommand: typeof run = run): Promi
       ppid: Number(m[3]),
       tty: normTty(m[5] ?? ""),
       startRaw: (m[6] ?? "").trim(),
-      startMs: parseStart((m[6] ?? "").trim()),
+      startMs,
+      ...(state.startsWith("Z") ? {zombie: true} : {}),
       command,
       agent: match?.agent ?? null,
       agentNative: match?.native ?? false,
@@ -350,11 +376,13 @@ export async function listProcessesSnapshot(runCommand: typeof run = run): Promi
   );
   return {
     processes: procs,
+    incompleteLifetimes,
     unknownReason: failed
       ? `process listing failed: ${describeFailure(failed)}`
       : effectiveUid === null
         ? "process listing failed: effective user identity is unavailable"
         : null,
+    overflowed: a.overflowed || b.overflowed,
     cwdScopePids,
     completedCollectorPids: [a.childPid, b.childPid].filter(
       (pid): pid is number => Number.isInteger(pid) && (pid ?? 0) > 0,

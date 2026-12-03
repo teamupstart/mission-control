@@ -1,5 +1,5 @@
 import { WorkflowInspectorGateStateSchema } from "./protocol.ts";
-import type { WorkflowInspectorGateState } from "./workflow.ts";
+import type { WorkflowCompletionPolicy, WorkflowInspectorGateState } from "./workflow.ts";
 import {
   WORKFLOW_RUN_SPENT_PHASES,
   WORKFLOW_RUN_TERMINAL_STATUSES,
@@ -83,6 +83,7 @@ export const WORKFLOW_INSPECTOR_GATE_PHASES = [
   "inspector_unadopted_pr",
   "inspector_working_tree_not_pushed",
   "inspector_clean_review",
+  "inspector_reviewed_tree_changed",
 ] as const;
 
 /**
@@ -104,6 +105,7 @@ export const WORKFLOW_INSPECTOR_ENTRY_PHASE: Record<WorkflowGateWaitReason, Work
   inspector_disabled: "inspector_disabled",
   awaiting_fresh_observation: "inspector_awaiting_fresh_observation",
   working_tree_not_pushed: "inspector_working_tree_not_pushed",
+  reviewed_tree_changed: "inspector_reviewed_tree_changed",
   head_mismatch: "inspector_head_mismatch",
   review_pending: "inspector_review",
   clean_review_pending: "inspector_clean_review",
@@ -179,6 +181,7 @@ export const WORKFLOW_RUN_PHASES = [
   "pr_handoff_prepare_error",
   "preflight_refinement_exhausted",
   "reattached_resubmit_required",
+  "resumption_failed",
   "round_limit",
   "session_action",
   "session_action_blocked",
@@ -280,6 +283,7 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
   pr_handoff_prepare_error: ["blocked"],
   preflight_refinement_exhausted: ["blocked"],
   reattached_resubmit_required: ["waiting_for_session"],
+  resumption_failed: ["blocked"],
   round_limit: ["blocked"],
   session_action: ["waiting_for_action"],
   session_action_blocked: ["blocked"],
@@ -306,6 +310,7 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
   inspector_round_limit: ["blocked"],
   inspector_unadopted_pr: ["waiting_for_pr"],
   inspector_working_tree_not_pushed: ["waiting_for_session"],
+  inspector_reviewed_tree_changed: ["waiting_for_session"],
 };
 
 /**
@@ -372,6 +377,10 @@ const BLOCKED_PHASE_CLAUSES: Record<string, string> = {
   delivery_recovery_error: "packet resend failed",
   stale_capture: "evidence went stale",
   capture_error: "capture failed",
+  // The resumption sweep kept failing to pick up a parked round - eight times in a row for the
+  // same reason, or 32 times in a row for any reasons - so it stopped retrying. Named for what
+  // stopped, because the reason itself is in run detail.
+  resumption_failed: "automatic resumption failed",
   // NOT "evidence image changed", which names one of the dozen codes
   // `WorkflowImageEvidenceError` carries - changed, missing, a symlink, an unsupported MIME
   // type, over the aggregate byte limit. What is true of every one of them is that capture
@@ -532,7 +541,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   capture_error: ["error", "code"],
   capture_interrupted: ["error"],
   capturing: [],
-  check_cleanup_unresolved: ["nodeId", "attempts", "error"],
+  check_cleanup_unresolved: ["nodeId", "attempts", "error", "attention"],
   command_action_required: ["nodeId", "attempts", "error"],
   complete: [...PERSONA_VERDICT_KEYS, "label", "completionPolicy"],
   conversation_changed: ["reason"],
@@ -569,6 +578,9 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   // packet confirmed while the round is parked here lands on this phase.
   preflight_refinement_exhausted: ["submissionId", "round", "refinements", ...DELIVERY_CARRIED_KEYS],
   reattached_resubmit_required: ["priorNoteKey", "noteKey"],
+  // The sweep could not resume a parked round: eight failures in a row for one reason, or 32
+  // in a row for any reasons. `attempts` is the count of the rule that fired.
+  resumption_failed: ["submissionId", "round", "attempts", "code", "error"],
   round_limit: ["maxRepairRounds", "parkedPhase"],
   session_action: ["nodeId", "attemptId", "action", ...DELIVERY_CARRIED_KEYS],
   session_action_blocked: ["nodeId", "attemptId", "code", "detail"],
@@ -595,10 +607,23 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   inspector_round_limit: ["maxRepairRounds", "parkedPhase"],
   inspector_unadopted_pr: [],
   inspector_working_tree_not_pushed: [],
+  inspector_reviewed_tree_changed: [],
 };
 
 /** The reserved key a phase detail carries the sticky gate under. See `withInspectorGate`. */
 export const WORKFLOW_GATE_DETAIL_KEY = "gate";
+
+/**
+ * SQLite prefilter for the two gate locations decoded by decodeWorkflowRunLifecycle.
+ * A null $prKey selects every gate. A JSON null prKey is an unpinned candidate
+ * for any observation; a missing prKey does not identify a gate.
+ */
+export const INSPECTOR_GATE_CANDIDATE_SQL = `CASE WHEN json_valid(gate_state_json) THEN
+  ${["$.prKey", `$.${WORKFLOW_GATE_DETAIL_KEY}.prKey`].map(path => `(
+    json_type(gate_state_json, '${path}') = 'null' OR
+    (json_type(gate_state_json, '${path}') = 'text' AND
+      ($prKey IS NULL OR json_extract(gate_state_json, '${path}') = $prKey)))`).join(" OR ")}
+END`;
 
 /** Longest phase a caller may persist. Generous against every literal; a bound on the blobs. */
 export const WORKFLOW_RUN_PHASE_MAX = 200;
@@ -616,6 +641,11 @@ export interface WorkflowCheckCleanupBlock {
   nodeId: string;
   attempts: number;
   error: string;
+  /**
+   * Set only on `check_cleanup_unresolved`, when the cleanup cannot clear itself: what a
+   * person has to do first. Null while the reclamation pass is expected to finish on its own.
+   */
+  attention: string | null;
 }
 
 /**
@@ -659,16 +689,54 @@ export interface WorkflowPreparationRecovery {
   idleSince: number | null;
 }
 
-export function workflowPreparationRecovery(
-  record: WorkflowRunLifecycleRecord,
-): WorkflowPreparationRecovery | null {
-  if (record.status !== "blocked"
-      || !["image_evidence_capture", "evidence_reconciliation_error"].includes(record.phase)) return null;
-  const value = asRecord(asRecord(record.gateState)?.preparationRecovery ?? null);
+type ResumptionAction = "session" | "readiness" | WorkflowPreparationRecovery["kind"];
+export interface WorkflowResumptionRule {
+  status: WorkflowRunStatus;
+  phase?: WorkflowRunPhase;
+  action: ResumptionAction;
+}
+
+/** These rules also define the daemon's versioned candidate index and gate projection. */
+export const WORKFLOW_RESUMPTION_RULES: readonly WorkflowResumptionRule[] = [
+  { status: "waiting_for_session", action: "session" },
+  { status: "waiting_for_evidence_readiness", action: "readiness" },
+  { status: "capturing", action: "readiness" },
+  { status: "running", phase: "activating", action: "readiness" },
+  { status: "blocked", phase: WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE, action: "readiness" },
+  { status: "blocked", phase: "capture_interrupted", action: "readiness" },
+  { status: "blocked", phase: "image_evidence_capture", action: "capture" },
+  { status: "blocked", phase: "evidence_reconciliation_error", action: "mapping" },
+];
+
+export function needsPreparationGate(action: ResumptionAction): action is WorkflowPreparationRecovery["kind"] {
+  return action === "capture" || action === "mapping";
+}
+
+export function workflowResumption(record: WorkflowRunLifecycleRecord):
+  { action: "session" | "readiness" } | { action: "preparation"; recovery: WorkflowPreparationRecovery } | null {
+  const rule = WORKFLOW_RESUMPTION_RULES.find(r => r.status === record.status && (!r.phase || r.phase === record.phase));
+  if (!rule) return null;
+  if (!needsPreparationGate(rule.action)) return { action: rule.action };
+  const recovery = readPreparationRecovery(record.gateState, rule.action);
+  return recovery && { action: "preparation", recovery };
+}
+
+export function workflowPreparationRecovery(record: WorkflowRunLifecycleRecord): WorkflowPreparationRecovery | null {
+  const resumption = workflowResumption(record);
+  return resumption?.action === "preparation" ? resumption.recovery : null;
+}
+
+export function preparationRecoveryDue(recovery: WorkflowPreparationRecovery, now: number): boolean {
+  return recovery.state === "pending"
+    && (recovery.kind === "capture" || (recovery.retryAt !== null && recovery.retryAt <= now));
+}
+
+function readPreparationRecovery(gate: WorkflowJson | null, expectedKind: WorkflowPreparationRecovery["kind"]): WorkflowPreparationRecovery | null {
+  const value = asRecord(asRecord(gate)?.preparationRecovery ?? null);
   if (!value) return null;
   const { kind, submissionId, attempts, limit, state, retryAt } = value;
   const idleSince = value.idleSince ?? null;
-  if (kind !== (record.phase === "image_evidence_capture" ? "capture" : "mapping")
+  if (kind !== expectedKind
       || typeof submissionId !== "string" || !submissionId
       || typeof attempts !== "number" || !Number.isInteger(attempts) || attempts < 0
       || typeof limit !== "number" || !Number.isInteger(limit) || limit < 1
@@ -792,10 +860,15 @@ function roundLimitBudget(detail: { [key: string]: WorkflowJson }): WorkflowRoun
 function checkCleanupBlock(
   detail: { [key: string]: WorkflowJson },
 ): WorkflowCheckCleanupBlock | null {
-  const { nodeId, attempts, error } = detail;
+  const { nodeId, attempts, error, attention } = detail;
   if (typeof nodeId !== "string" || nodeId === "") return null;
   if (typeof attempts !== "number" || !Number.isInteger(attempts) || attempts < 1) return null;
-  return { nodeId, attempts, error: typeof error === "string" ? error : "" };
+  return {
+    nodeId,
+    attempts,
+    error: typeof error === "string" ? error : "",
+    attention: optionalText(attention),
+  };
 }
 
 /** A string that is actually there. */
@@ -914,6 +987,29 @@ export function workflowInspectorGate(
   record: WorkflowRunLifecycleRecord,
 ): WorkflowInspectorGateState | null {
   return decodeWorkflowRunLifecycle(record).gate;
+}
+
+/** A different visible hold, such as disabling Inspector, cannot erase an unreviewed tree. */
+export function workflowInspectorGateNeedsFreshReview(gate: WorkflowInspectorGateState | null): boolean {
+  return gate?.waitReason === "reviewed_tree_changed" || gate?.reviewedContent != null;
+}
+
+/**
+ * A run blocked on check cleanup never asked for a repair: its checks were withheld while a
+ * worktree hand-back was unresolved. Resubmitting the unchanged repository is its recovery, so
+ * the unchanged-repository refusal does not apply to it.
+ */
+export function workflowResubmitRerunsWithheldChecks(run: { status: string; currentPhase: string }): boolean {
+  return run.status === "blocked" && run.currentPhase === WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE;
+}
+
+/** Inspector-only repair cannot waive an outstanding full review of published content. */
+export function workflowInspectorOnlyRepair(
+  policy: WorkflowCompletionPolicy | undefined,
+  gate: WorkflowInspectorGateState | null,
+): boolean {
+  return policy?.kind === "inspector" && policy.onFindings === "inspector_only"
+    && !workflowInspectorGateNeedsFreshReview(gate);
 }
 
 /** The withheld check retry, only on a run actually blocked in the cleanup phase. */

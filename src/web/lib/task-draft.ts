@@ -12,7 +12,8 @@ import { dependencyInputOf, dependencyInputKey as sharedDependencyInputKey } fro
 
 import type { AdvisorChoice, Task, TaskKind, AgentType, TaskPriority, ThinkingLevel } from "@shared/types.ts";
 import type { TaskDependencyInput, UpdateTask } from "@shared/protocol.ts";
-import { normalizeLabels, taskKindPersonaRefusal } from "@shared/task.ts";
+import { stackStartEdge } from "@shared/stacking.ts";
+import { isGrillFirstTaskKind, normalizeLabels, taskKindPersonaRefusal } from "@shared/task.ts";
 import type { PendingAttachment } from "../components/ImageDrop.tsx";
 
 /**
@@ -75,11 +76,22 @@ export type DispatchDraft = {
    */
   personaId: string;
   /**
-   * After-work Workflow choice. Undefined follows the machine dispatch default on a fresh
+   * The call sign as typed, or "" for none: a short name the operator says to address the
+   * session by voice. Raw text, so a half-typed name with its trailing space survives a
+   * close/reopen; `draftCallSign` is what is sent.
+   */
+  callSign: string;
+  /**
+   * After-work Workflow choice. Undefined follows the task kind's dispatch default on a fresh
    * task, null explicitly opts out, and an id selects that published Workflow.
    */
   workflowId: string | null | undefined;
   planStorage?: "repository" | "local" | null;
+  /**
+   * Grill me first. Undefined follows the kind's default on Settings -> Tasks (the daemon pins
+   * it at creation); a boolean is the operator's choice on this form.
+   */
+  grillFirst: boolean | undefined;
   /** Whether Foreman's backlog autopilot may schedule the shelved task. */
   enabled: boolean;
   /** Selected prerequisite ids; the daemon resolves them to durable dependency edges. */
@@ -109,7 +121,9 @@ export const EMPTY_DISPATCH_DRAFT: DispatchDraft = {
   effort: "",
   advisorModel: "",
   personaId: "",
+  callSign: "",
   workflowId: undefined,
+  grillFirst: undefined,
   enabled: true,
   dependencies: [],
   attachments: [],
@@ -128,6 +142,11 @@ export function parseLabelInput(raw: string): string[] {
   return normalizeLabels(raw.split(/[,\n]/));
 }
 
+/** The Grill me first pin a task holds, as the form reads it: none on a kind that lacks it. */
+function grillFirstPin(task: Task): boolean | undefined {
+  return isGrillFirstTaskKind(task.kind) ? task.grillFirst ?? false : undefined;
+}
+
 /**
  * The same form, seeded from a task already sitting in the backlog.
  *
@@ -139,6 +158,11 @@ export function parseLabelInput(raw: string): string[] {
 /** The Persona this draft would launch with, or null: none chosen, or a kind that cannot carry one. */
 export function draftPersonaId(draft: Pick<DispatchDraft, "kind" | "personaId">): string | null {
   return draft.personaId && !taskKindPersonaRefusal(draft.kind) ? draft.personaId : null;
+}
+
+/** The call sign this draft would save, or null for none: trimmed, whitespace collapsed. */
+export function draftCallSign(draft: Pick<DispatchDraft, "callSign">): string | null {
+  return draft.callSign.trim().replace(/\s+/g, " ") || null;
 }
 
 export function draftFromTask(t: Task): DispatchDraft {
@@ -163,8 +187,12 @@ export function draftFromTask(t: Task): DispatchDraft {
     effort: t.effort ?? "",
     advisorModel: t.advisorModel ?? "",
     personaId: t.personaId ?? "",
+    callSign: t.callSign ?? "",
     workflowId: t.workflowId,
     planStorage: t.kind === "plan" ? t.planPolicy?.storage ?? "repository" : undefined,
+    // A pin reads back as a choice; a kind without Grill me first has none, so switching the
+    // editor to a kind with it shows that kind's Settings default until the box is touched.
+    grillFirst: grillFirstPin(t),
     enabled: t.enabled,
     dependencies: t.dependencies.map(dependencyInputOf),
     attachments: [],
@@ -201,8 +229,10 @@ export function draftsEqual(a: DispatchDraft, b: DispatchDraft): boolean {
     a.effort === b.effort &&
     a.advisorModel === b.advisorModel &&
     a.personaId === b.personaId &&
+    a.callSign === b.callSign &&
     a.workflowId === b.workflowId &&
     a.planStorage === b.planStorage &&
+    a.grillFirst === b.grillFirst &&
     a.enabled === b.enabled &&
     dependencyInputsEqual(a.dependencies, b.dependencies) &&
     a.attachments.length === b.attachments.length &&
@@ -219,9 +249,20 @@ function dependencyInputsEqual(a: TaskDependencyInput[], b: TaskDependencyInput[
   // The same edges AND the same Stack / After merge choice on each: flipping a chip's mode
   // is an edit even though no edge was added or removed.
   const modeOf = (dependency: TaskDependencyInput): string =>
-    dependency.type === "plan" ? "" : dependency.mode ?? "";
+    dependency.type === "task" || dependency.type === "session" ? dependency.mode ?? "" : "";
   const bKeys = new Map(b.map((dependency) => [dependencyInputKey(dependency), modeOf(dependency)]));
   return a.every((dependency) => bKeys.get(dependencyInputKey(dependency)) === modeOf(dependency));
+}
+
+/** An unsaved edit can use the daemon's stack release only for the dependency choices it observed. */
+export function draftStackStartEdge(
+  task: Task,
+  draft: Pick<DispatchDraft, "repoRoot" | "dependencies">,
+  byId: ReadonlyMap<string, Task>,
+) {
+  if (task.status !== "backlog" || draft.repoRoot.trim() !== task.repoRoot) return null;
+  if (!dependencyInputsEqual(draft.dependencies, task.dependencies.map(dependencyInputOf))) return null;
+  return stackStartEdge(task, byId);
 }
 
 /**
@@ -240,8 +281,12 @@ function dependencyInputsEqual(a: TaskDependencyInput[], b: TaskDependencyInput[
  *
  * `intent` is passed in rather than read off the draft: what gets stored is the typed
  * text with any attachment paths appended, which only the modal can compose.
+ *
+ * `spokenNames` is the `voice` flag. The call sign is voice's field and is drawn only while voice
+ * is on, so with it off the draft's call sign is not the operator's answer: the stored one is
+ * kept, even when an edit was typed before voice was turned off. Off unless the caller says.
  */
-export function taskUpdatePatch(task: Task, draft: DispatchDraft, intent: string): UpdateTask | null {
+export function taskUpdatePatch(task: Task, draft: DispatchDraft, intent: string, spokenNames = false): UpdateTask | null {
   const patch: UpdateTask = {};
   const repoRoot = draft.repoRoot.trim();
   if (repoRoot !== task.repoRoot) patch.repoRoot = repoRoot;
@@ -285,6 +330,9 @@ export function taskUpdatePatch(task: Task, draft: DispatchDraft, intent: string
   // sends: the field is disabled there, so the draft's value is not the operator's answer.
   const personaId = draftPersonaId(draft);
   if (personaId !== task.personaId) patch.personaId = personaId;
+  // Null takes a call sign off. Compared trimmed, so a stray space is not an edit.
+  const callSign = draftCallSign(draft);
+  if (spokenNames && callSign !== (task.callSign ?? null)) patch.callSign = callSign;
   const becomesPlan = draft.kind === "plan" && task.kind !== "plan";
   if (draft.workflowId !== undefined && (becomesPlan || draft.workflowId !== task.workflowId)) {
     patch.workflowId = draft.workflowId;
@@ -295,6 +343,12 @@ export function taskUpdatePatch(task: Task, draft: DispatchDraft, intent: string
     && (task.kind !== "plan" || draft.planStorage !== (task.planPolicy?.storage ?? "repository"))
   ) {
     patch.planStorage = draft.planStorage;
+  }
+  // Compared like every other field: a choice on the box is sent when it is not the pin the
+  // task holds, and a kind without Grill me first holds none. Whatever the daemon does with an
+  // omitted pin (`resolveGrillFirstPin`) is its business, not a rule restated here.
+  if (isGrillFirstTaskKind(draft.kind) && draft.grillFirst !== undefined && draft.grillFirst !== grillFirstPin(task)) {
+    patch.grillFirst = draft.grillFirst;
   }
   if (draft.enabled !== task.enabled) patch.enabled = draft.enabled;
   const storedDependencies: TaskDependencyInput[] = task.dependencies.map(dependencyInputOf);

@@ -9,14 +9,14 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { QueueManager } from "../src/server/queue.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import type { SdkSupervisor } from "../src/server/sdk/supervisor.ts";
 import type { PipelineRun } from "../src/shared/pipeline.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-pipeline-adoption-http-"));
+const home = tempDir("mission-pipeline-adoption-http-");
 process.env.MISSION_HOME = home;
 
 const { ensureToken } = await import("../src/server/auth.ts");
@@ -29,6 +29,10 @@ const {
 } = await import("../src/shared/pipeline.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 const { pipelineCredentialFromDescriptor } = await import("./helpers/pipeline-credential.ts");
+// This file exercises the hidden ai-conductor integration itself, so it runs with the
+// switch on. `test/conductor-integration-switch.test.ts` pins the shipped, hidden state.
+const { overrideConductorIntegrationForTests } = await import("../src/server/pipelines/availability.ts");
+overrideConductorIntegrationForTests(true);
 
 after(() => rmSync(home, { recursive: true, force: true }));
 

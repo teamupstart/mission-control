@@ -17,6 +17,7 @@ import {
   removeResidentMcpRunState,
   residentMcpStateToRemove,
   resolveResidentMcpSet,
+  residentNativeMcpProblem,
   sweepResidentMcpCredentials,
 } from "./mcp-launch.ts";
 import {
@@ -36,7 +37,10 @@ import {
   normalizeRunInstructions,
   residentLaunchInput,
   residentRoleProblem,
+  residentGrantScope,
+  type SessionGrantScope,
   residentRunControlRecorded,
+  residentRepoSetProblem,
   residentRunSummary,
   type ResidentRunControl,
   type ResidentRunSummary,
@@ -46,6 +50,7 @@ import {
   type ResidentPersonaSnapshot,
   type ResidentProfile,
   type ResidentProfileRevision,
+  type ResidentProfileRevisionRequest,
   type ResidentRun,
 } from "@shared/residents.ts";
 import type { StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
@@ -53,7 +58,7 @@ import { isTerminalTask } from "@shared/task-status.ts";
 import type { Persona } from "@shared/workflow.ts";
 import type { ServerEvent, Session, SessionRuntime, Task } from "@shared/types.ts";
 import { getTask as getDurableTask, logEvent } from "../db.ts";
-import { resolveTaskRepoRoot } from "../repos.ts";
+import { resolveTaskExtraRepoRoots, resolveTaskRepoRoot } from "../repos.ts";
 import { getSdkSession, sdkSessionIdsForTask } from "../sdk/store.ts";
 import { residentLaunchAuthorization, type AuthorizeResidentLaunch } from "../session-control-authorization.ts";
 import type { CreateTaskInput, InternalCreateOptions } from "../tasks.ts";
@@ -69,7 +74,7 @@ import {
   endResidentRun,
   endedResidentWorkspaces,
   clearResidentWorkspace,
-  getResidentProfile,
+  getAvailableResidentProfile,
   getResidentRun,
   listOpenResidentRuns,
   listPendingResidentRuns,
@@ -78,6 +83,7 @@ import {
   recordResidentRunControlAuthorized,
   recordResidentRunControlGrant,
   reserveResidentRun,
+  residentProfileRevision,
   residentRunForTask,
   residentRunIdentityByRequest,
   updateResidentProfile,
@@ -106,6 +112,23 @@ function knownRepoForSpelling(known: ResidentRunIdentity | null, spelling: strin
   if (!known || !spelling || known.repoSpelling !== spelling) return null;
   const stored = known.launchInput as { repoRoot?: unknown } | null;
   return typeof stored?.repoRoot === "string" ? stored.repoRoot : null;
+}
+
+/**
+ * The attached repositories a stored run resolved, when a replay spells them exactly as the
+ * original request did, or null. The `knownRepoForSpelling` rule for each attachment: it wins
+ * over resolving the spellings again, because an attachment named through a symlink may since
+ * have stopped resolving or been pointed elsewhere. Any other spelling is compared by the
+ * repositories it resolves to.
+ */
+function knownExtrasForSpelling(known: ResidentRunIdentity | null, spelled: readonly string[]): string[] | null {
+  if (!known || spelled.length === 0) return null;
+  const original = known.extraRepoSpellings;
+  if (original.length !== spelled.length || original.some((path, index) => path !== spelled[index])) return null;
+  const stored = (known.launchInput as { additionalRepoRoots?: unknown } | null)?.additionalRepoRoots;
+  return Array.isArray(stored) && stored.length === spelled.length && stored.every((path) => typeof path === "string")
+    ? (stored as string[])
+    : null;
 }
 
 /**
@@ -140,7 +163,7 @@ export interface ResidentRegistry {
   sessionControlIdentity(id: string): string | null;
   workEpisodeForSession(id: string): { episodeId: string } | null;
   taskForSession(sessionId: string, cwd: string | null): Task | undefined;
-  setSessionControlEnabled(id: string, enabled: boolean): boolean;
+  setSessionControlEnabled(id: string, enabled: boolean, scope?: SessionGrantScope): boolean;
 }
 
 /**
@@ -152,8 +175,8 @@ export interface ResidentRegistry {
  *   restored session's conversation, working directory, work episode and task all match.
  */
 type GrantWatch =
-  | { taskId: string; kind: "launch" }
-  | { taskId: string; kind: "restore"; recorded: ResidentRunControl };
+  | { taskId: string; kind: "launch"; scope: SessionGrantScope }
+  | { taskId: string; kind: "restore"; scope: SessionGrantScope; recorded: ResidentRunControl };
 
 export interface ResidentManagerDeps {
   registry: ResidentRegistry;
@@ -312,7 +335,7 @@ export class ResidentManager {
     }
     this.retryTimers.clear();
     for (const unsubscribe of this.subscriptions.splice(0)) unsubscribe();
-    for (const runId of [...this.grantWatches.keys()]) this.dropGrantWatch(runId);
+    for (const runId of Array.from(this.grantWatches.keys())) this.dropGrantWatch(runId);
     await Promise.all(this.cleaningWorkspaces.values());
   }
 
@@ -333,6 +356,9 @@ export class ResidentManager {
     if (!harnessOffersRuntime(settings.execution.agent, "sdk")) {
       return `${settings.execution.agent} has no Agent SDK driver, so it cannot run a resident`;
     }
+    if (settings.workspace.additionalRepoRoots.length > 0 && !capabilitiesFor(settings.execution.agent).multiRepoDispatch) {
+      return `${AGENT_IDENTITY[settings.execution.agent].label} cannot be given write access to more than one repo`;
+    }
     return residentSpendProblem(settings) ?? this.mcpProblem(settings);
   }
 
@@ -343,10 +369,9 @@ export class ResidentManager {
   private mcpProblem(settings: ResidentProfileRevision): string | null {
     const agent = settings.execution.agent;
     const label = AGENT_IDENTITY[agent].label;
-    const { inheritDefaults, selected, nativeSources } = settings.mcp;
-    if (nativeSources === "all" && !capabilitiesFor(agent).mcpSelection?.allNativeSources) {
-      return `${label} cannot start a resident on all of its native MCP sources, so a profile on it must keep a pinned set`;
-    }
+    const { inheritDefaults, selected } = settings.mcp;
+    const nativeProblem = residentNativeMcpProblem(settings);
+    if (nativeProblem) return nativeProblem;
     if (capabilitiesFor(agent).mcpSelection === null && (selected.length > 0 || !inheritDefaults)) {
       return `${label} cannot pin a resident's MCP servers, so a profile on it cannot choose them`;
     }
@@ -402,8 +427,14 @@ export class ResidentManager {
   updateProfile(
     id: string,
     expectedRevision: number,
-    settings: ResidentProfileRevision,
+    request: ResidentProfileRevisionRequest,
   ): ResidentProfileOutcome {
+    // A client that omits the mode inherits it from the immutable revision it edited.
+    // The store rejects a missing or stale base before writing.
+    const nativeSources = request.mcp.nativeSources
+      ?? residentProfileRevision(id, expectedRevision)?.mcp.nativeSources
+      ?? "pinned";
+    const settings = { ...request, mcp: { ...request.mcp, nativeSources } };
     const problem = this.settingsProblem(settings);
     if (problem) return { ok: false, status: 400, error: problem };
     let write;
@@ -461,7 +492,7 @@ export class ResidentManager {
   private readonly resettingState = new Set<string>();
 
   async resetState(id: string): Promise<void> {
-    const profile = getResidentProfile(id);
+    const profile = getAvailableResidentProfile(id);
     if (!profile || profile.archivedAt !== null) throw new Error("No live resident profile.");
     if (this.resettingState.has(id)) throw new Error("State reset is already in progress.");
     if (residentProfileTasks(id).some((run) => run.open || this.runtimeStillRunning(run.taskId))) {
@@ -486,7 +517,12 @@ export class ResidentManager {
     options: ResidentLaunchOptions = {},
   ): Promise<ResidentLaunchOutcome> {
     const spelling = input.repoRoot?.trim() ?? "";
-    const resolved = spelling ? await this.resolveRepoRoot(spelling) : { ok: true as const, repoRoot: null };
+    const extraSpellings = (input.additionalRepoRoots ?? []).map((path) => path.trim());
+    const setProblem = residentRepoSetProblem(spelling || null, extraSpellings);
+    if (setProblem) return { ok: false, status: 400, code: "invalid", error: setProblem };
+    const resolved = spelling
+      ? await this.resolveRepoSet(spelling, extraSpellings)
+      : { ok: true as const, repoRoot: null, extraRepoRoots: [] };
     if (this.resettingState.has(profileId)) return { ok: false, status: 409, code: "conflict", error: "State reset is in progress; retry launch." };
     // A replay first, from the run row alone, read AFTER the await: a racing request with the
     // same id may have reserved while this one resolved its repository, and its run - not this
@@ -497,17 +533,25 @@ export class ResidentManager {
     const request = residentLaunchInput(
       knownRepoForSpelling(known, spelling) ?? (resolved.ok ? resolved.repoRoot : spelling),
       input.instructions,
+      knownExtrasForSpelling(known, extraSpellings) ?? (resolved.ok ? resolved.extraRepoRoots : extraSpellings),
     );
     if (known) return this.replay(known, profileId, request, input.answerWhen);
     if (!resolved.ok) return { ok: false, status: 400, code: "invalid", error: resolved.error };
 
-    const profile = getResidentProfile(profileId);
+    const profile = getAvailableResidentProfile(profileId);
     if (!profile) return { ok: false, status: 404, code: "not_found", error: "no such resident profile" };
     if (profile.archivedAt !== null) {
       return { ok: false, status: 409, code: "conflict", error: "this resident profile is archived" };
     }
     const problem = this.settingsProblem(profile.settings);
     if (problem) return { ok: false, status: 400, code: "invalid", error: problem };
+    // Refused here, with the harness named, rather than by the dispatcher after a task exists:
+    // a resident that started with fewer repositories than it was sent with would quietly do
+    // less than the operator asked for.
+    if (request.additionalRepoRoots.length > 0 && !capabilitiesFor(profile.settings.execution.agent).multiRepoDispatch) {
+      const label = AGENT_IDENTITY[profile.settings.execution.agent].label;
+      return { ok: false, status: 400, code: "invalid", error: `${label} cannot be given write access to more than one repo` };
+    }
     const persona = profile.settings.persona.personaId === ""
       ? null
       : this.deps.persona(profile.settings.persona.personaId)!;
@@ -527,6 +571,7 @@ export class ResidentManager {
       launchRequestId: input.requestId,
       launchInput: request,
       repoSpelling: spelling,
+      extraRepoSpellings: extraSpellings,
       workspaceDir: request.repoRoot === null ? residentWorkspaceDir(runId) : null,
       persona: snapshot,
       runInstructions: normalizeRunInstructions(input.instructions),
@@ -563,6 +608,18 @@ export class ResidentManager {
     return this.answer(runId);
   }
 
+  /** Resolve a launch's primary repository and its attached ones, as one answer. */
+  private async resolveRepoSet(
+    primary: string,
+    extras: readonly string[],
+  ): Promise<{ ok: true; repoRoot: string; extraRepoRoots: string[] } | { ok: false; error: string }> {
+    const resolved = await this.resolveRepoRoot(primary);
+    if (!resolved.ok) return resolved;
+    const attached = await resolveTaskExtraRepoRoots(resolved.repoRoot, extras, this.resolveRepoRoot);
+    if (!attached.ok) return attached;
+    return { ok: true, repoRoot: resolved.repoRoot, extraRepoRoots: attached.repoRoots };
+  }
+
   /**
    * Consume the desktop Launch click, when the run may have one, then create and settle.
    *
@@ -578,7 +635,7 @@ export class ResidentManager {
     accepted: () => void,
   ): Promise<void> {
     // Authority comes from the run's pinned revision, never the profile as it reads now.
-    if (mayConsumeControlClick && run.settings.authority.controlOtherSessions) {
+    if (mayConsumeControlClick && residentGrantScope(run.settings.authority)) {
       await this.consumeLaunchClick(run);
     }
     await this.createAndSettle(run, request, accepted);
@@ -619,10 +676,11 @@ export class ResidentManager {
     } catch (error) {
       console.error(`[residents] could not consume the Launch click for resident run ${run.id}:`, error);
     }
-    if (!authorized) return;
+    const scope = residentGrantScope(run.settings.authority);
+    if (!authorized || !scope) return;
     try {
       if (recordResidentRunControlAuthorized(run.id, this.now())) {
-        this.grantWatches.set(run.id, { taskId: run.taskId, kind: "launch" });
+        this.grantWatches.set(run.id, { taskId: run.taskId, kind: "launch", scope });
       }
     } catch (error) {
       console.error(`[residents] could not record the Launch click for resident run ${run.id}; it starts without control:`, error);
@@ -696,6 +754,7 @@ export class ResidentManager {
       this.deps.createTask(
         {
           repoRoot: run.workspaceDir ?? request.repoRoot!,
+          ...(request.additionalRepoRoots.length > 0 ? { extraRepoRoots: request.additionalRepoRoots } : {}),
           intent: RESIDENT_OPENING_TURN,
           title: run.settings.identity.name,
           kind: "resident",
@@ -1046,14 +1105,15 @@ export class ResidentManager {
     for (const { run } of listOpenResidentRuns()) {
       if (run.launchState !== "launched") continue;
       if (this.decidedGrants.has(run.id) || this.grantWatches.has(run.id)) continue;
-      if (!residentRunControlRecorded(run.control) || !run.settings.authority.controlOtherSessions) {
+      const scope = residentGrantScope(run.settings.authority);
+      if (!residentRunControlRecorded(run.control) || !scope) {
         if (run.control.authorizedAt !== null) {
           this.decidedGrants.add(run.id);
           clearResidentRunControl(run.id);
         }
         continue;
       }
-      this.grantWatches.set(run.id, { taskId: run.taskId, kind: "restore", recorded: { ...run.control } });
+      this.grantWatches.set(run.id, { taskId: run.taskId, kind: "restore", scope, recorded: { ...run.control } });
     }
     this.applyWaitingGrants();
   }
@@ -1115,16 +1175,16 @@ export class ResidentManager {
       }
       // A grant this restore cannot apply is forgotten too: otherwise a later restart would apply
       // from a record that this one refused.
-      if (!this.deps.registry.setSessionControlEnabled(sessionId, true)) {
+      if (!this.deps.registry.setSessionControlEnabled(sessionId, true, watch.scope)) {
         clearResidentRunControl(runId);
         return;
       }
-      this.logGrant(sessionId, runId, "restore");
+      this.logGrant(sessionId, runId, "restore", watch.scope);
       return;
     }
     // A grant that could not be applied leaves the run with no record at all, so the launch
     // answers - and Dispatch and the dock say - that it started without control.
-    if (!identity || !this.deps.registry.setSessionControlEnabled(sessionId, true)) {
+    if (!identity || !this.deps.registry.setSessionControlEnabled(sessionId, true, watch.scope)) {
       clearResidentRunControl(runId);
       return;
     }
@@ -1138,13 +1198,13 @@ export class ResidentManager {
       clearResidentRunControl(runId);
       throw error;
     }
-    this.logGrant(sessionId, runId, "launch_click");
+    this.logGrant(sessionId, runId, "launch_click", watch.scope);
   }
 
   /** The grant's audit line. Best effort: the grant and its record already agree without it. */
-  private logGrant(sessionId: string, runId: string, source: "launch_click" | "restore"): void {
+  private logGrant(sessionId: string, runId: string, source: "launch_click" | "restore", scope: SessionGrantScope): void {
     try {
-      logEvent(sessionId, this.now(), "session_control_grant", { enabled: true, residentRun: runId, source });
+      logEvent(sessionId, this.now(), "session_control_grant", { enabled: true, residentRun: runId, source, scope });
     } catch (error) {
       console.error(`[residents] could not log the session-control grant for resident run ${runId}:`, error);
     }

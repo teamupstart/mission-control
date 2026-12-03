@@ -1,11 +1,15 @@
 import { isActiveTask } from "@shared/task-status.ts";
-import { isShippingTaskKind } from "@shared/task.ts";
-import type { PlanPublicationContext } from "@shared/plan-publication.ts";
+import {
+  heldGapRecoveryApplies,
+  planStartsWorkflowOnCompletion,
+  type PlanPublicationContext,
+} from "@shared/plan-publication.ts";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
   ForemanConfig,
+  InspectorFindingsResponse,
   PromptedCompletionDisposition,
   PromptedRecoveryClaim,
 } from "@shared/protocol.ts";
@@ -18,11 +22,13 @@ import {
 } from "@shared/protocol.ts";
 import { taskCompletionContract } from "@shared/task-completion.ts";
 import { planPublicationStillCurrent, withPlanPublicationGuard } from "./plan-publication.ts";
+import { recordCompletionDecision } from "./decision-log.ts";
 import type {
   AgentType,
   PromptedCompletionGap,
   PromptedDirectHandoffKind,
   ReviewItem,
+  SessionIntentGuard,
   Session,
   SessionDiff,
   SessionQueue,
@@ -43,7 +49,7 @@ import {
 import { setLlmSpendSink } from "../llm/spend.ts";
 import { ForemanHealthTracker, ForemanHealthPublisher } from "./health.ts";
 import type { ForemanHealthOperation } from "@shared/foreman-health.ts";
-import { reviewModel, reviewSession } from "./review.ts";
+import { reviewSession } from "./review.ts";
 import { FOREMAN_MODEL_ROLES, resolveForemanRunner, resolveForemanModel } from "@shared/foreman-models.ts";
 import type { ForemanModelRole } from "@shared/foreman-models.ts";
 import { EvaluationDebounce } from "../util/debounce.ts";
@@ -67,7 +73,7 @@ import type { ReviewContext, Verdict } from "./verdict.ts";
 import { cheapActionOf, classifyDivergence, triagePosture, triageSession } from "./triage.ts";
 import type { TriageDeps, TriageOutcome } from "./triage.ts";
 import type { CheapAction, Divergence } from "@shared/foreman.ts";
-import { resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
+import { continuationSource, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import {
   VERIFY_FAILURE_CAP,
   decideQueueTick,
@@ -81,6 +87,7 @@ import {
 import type { QueueConfig } from "./queue-machine.ts";
 import {
   PromptedFailureTracker,
+  PromptedHoldLog,
   decidePromptedWrapup,
   planPromptedWrapup,
   promptedVerificationHistory,
@@ -95,24 +102,32 @@ import {
 } from "./queue-apply.ts";
 import type { QueueActions } from "./queue-apply.ts";
 import {
+  ROUTINE_FOLLOWUP_SKIPS,
   activeWorkflowOwnsSession,
   advanceFollowupMark,
   decideReviewFollowup,
   foremanSettleMs,
   followupPrs,
+  heldFindingsCount,
+  heldSkipReason,
+  reviewFollowupPrs,
+  workflowHoldsReviewFollowup,
+  workflowReleasedFollowupOnly,
 } from "./review-followup.ts";
-import type { FollowupMark, FollowupPr } from "./review-followup.ts";
+import type { AdoptedInspection, FollowupMark, FollowupPr } from "./review-followup.ts";
+import { inspectorSummaryOf } from "@shared/inspector.ts";
 import { PLAN_FAILURE_CAP, assignRefusalParksSession, decideBacklogTick } from "./backlog-machine.ts";
 import type { BacklogConfig } from "./backlog-machine.ts";
 import { backlogModel, planBacklog } from "./backlog-plan.ts";
 import { BacklogPlannerCircuit } from "./planner-circuit.ts";
-import { verifyItem, verifyModel } from "./queue-verify.ts";
+import { verifyItem } from "./queue-verify.ts";
 import type { RegisteredEvidenceInput, RegisteredEvidenceItem } from "./queue-prompt.ts";
 import type { StandardsBundle } from "../standards.ts";
 import { DEFAULT_LLM_RUNNER_ID, llmRunner } from "../llm/index.ts";
 import { configureClaudeRunnerTransport } from "../llm/claude.ts";
 import { configureCodexRunnerTransport } from "../llm/codex.ts";
-import type { ClaudeTransport, CodexTransport, LlmRunnerId } from "@shared/llm.ts";
+import { resolveLlmEffort, type ClaudeTransport, type CodexTransport, type LlmRunnerId } from "@shared/llm.ts";
+import type { ThinkingLevel } from "@shared/types.ts";
 import { installForemanShutdown } from "./shutdown.ts";
 import {
   drainCompletionClaim,
@@ -247,6 +262,21 @@ const evaluations = new EvaluationDebounce(EVAL_DEBOUNCE_MS);
 
 /** Consecutive prompted-wrap-up attempts that got nowhere - see PromptedFailureTracker. */
 const promptedFailures = new PromptedFailureTracker();
+/** One pending-handoff line per held generation; see `PromptedHoldLog`. */
+const promptedHolds = new PromptedHoldLog();
+
+/** Log a held generation once, and forget holds that no longer exist. */
+function notePromptedHold(session: Session, live: readonly Session[], candidate: PromptedCandidate): void {
+  promptedHolds.retainOnly(new Set(live.map((s) => s.agentSessionId ?? s.id)));
+  const cycle = session.workCycle;
+  if (!cycle) return;
+  if (candidate.kind !== "skip" || !candidate.operatorHold) {
+    promptedHolds.forget(cycle.logicalKey);
+    return;
+  }
+  if (!promptedHolds.shouldLog(cycle.logicalKey, cycle.generation)) return;
+  log(`${session.name}: prompted automatic wrap-up pending - ${candidate.why}; send Resume automatic handoff to release it`);
+}
 
 /** Pre-claim reviewer failures are not recovery sends, so bound them separately. */
 const SHIP_RECOVERY_REVIEW_FAILURE_CAP = 3;
@@ -288,16 +318,30 @@ async function consumePromptedCycle(
     promptRevision: candidate.promptRevision,
     episodeKey: candidate.episodeKey,
   };
+  // One bounded value for both the durable write and its audit line, so the log can never
+  // carry a gap id or count the stored decision does not.
+  const bounded = boundedDecision(decision);
   try {
     await client.consumePromptedGeneration(
       session.id,
       candidate.logicalKey,
       candidate.generation,
       expectedIntent,
-      boundedDecision(decision),
+      bounded,
       opts,
     );
     promptedFailures.onConsumed(candidate.logicalKey);
+    noteDecisionLogWrite(recordCompletionDecision({
+      at: Date.now(),
+      sessionId: session.id,
+      sessionName: session.name,
+      taskKind: session.task?.kind ?? null,
+      generation: candidate.generation,
+      episodeKey: candidate.episodeKey,
+      outcome: bounded.outcome,
+      summary: bounded.summary,
+      gaps: bounded.gaps,
+    }));
     return true;
   } catch (err) {
     const failures = promptedFailures.onFailure(candidate.logicalKey, candidate.generation);
@@ -307,6 +351,21 @@ async function consumePromptedCycle(
     );
     return false;
   }
+}
+
+/** The last decision-log write failure reported, so a persistent one is logged once. */
+let decisionLogFailure: string | null = null;
+
+/**
+ * Surface a `foreman.log` write failure without failing the tick that already consumed the
+ * generation. Logged on the first failure, on a different failure, and on recovery - a CHANGE
+ * is news, the same unwritable directory on every decision is not.
+ */
+function noteDecisionLogWrite(error: string | null): void {
+  if (error === decisionLogFailure) return;
+  if (error) log(`could not record a completion decision in foreman.log: ${error}`);
+  else log("recording completion decisions in foreman.log again");
+  decisionLogFailure = error;
 }
 
 /** This process's identity for the lease. New per start, by design. */
@@ -767,6 +826,16 @@ function backlogConfig(cfg: ForemanConfig): BacklogConfig {
 async function runBacklogAutopilot(client: ForemanClient, cfg: ForemanConfig): Promise<boolean> {
   if (!cfg.autoBacklog) return false;
 
+  // The operator's launch hold: Pause all with launches held, or a priority session. Asked
+  // first and on its own, so a paused fleet costs one GET a tick and no plan. A daemon that
+  // predates the route answers with an error, which holds nothing; the daemon's own refusal
+  // in `TaskManager` is the backstop either way.
+  const pause = await client.pauseState().catch(() => null);
+  if (pause && ((pause.fleet?.holdDispatch ?? false) || pause.priority !== null)) {
+    noteBacklog(pause.priority ? "holding launches while a priority session runs" : "holding launches while everything is paused");
+    return false;
+  }
+
   // Three reads, concurrently - all cheap loopback GETs against state the daemon already
   // holds in memory. A failed read decides nothing: the machine's inputs would be
   // partial, and a partial task list reads as spare capacity.
@@ -821,9 +890,13 @@ async function runBacklogAutopilot(client: ForemanClient, cfg: ForemanConfig): P
     }
     const identity = backlogPlanner.health(now);
     if (!identity) return false;
+    const effort = roleEffort(cfg, "backlog", identity.runner, identity.model);
     const result = await workerHealth.observe(
       { operation: "backlog", runner: identity.runner, model: identity.model },
-      () => planBacklog(action.tasks, identity.model, identity.runner),
+      () => planBacklog(
+        action.tasks, identity.model, identity.runner,
+        effort,
+      ),
       // planBacklog builds zero/one-task plans locally. Observe every failure, but only
       // a real provider call can establish recovery from a previous model error.
       { recoverOnSuccess: action.tasks.length >= 2 },
@@ -939,6 +1012,57 @@ async function runBacklogAutopilot(client: ForemanClient, cfg: ForemanConfig): P
 const reviewNudged = new Map<string, Map<string, FollowupMark>>();
 
 /**
+ * The reasons already logged for each session's pull request in its current Inspector round, so
+ * a held PR is logged once per round and reason rather than every pass. Keyed by `noteKeyOf`, so
+ * a re-minted session id does not log the same hold again.
+ */
+const heldLogged = new Map<string, Map<string, { round: number; reasons: Set<string> }>>();
+
+/**
+ * Forget departed sessions, and, once the adoption read succeeded, the held PRs no card follows
+ * through on any more. Pruned against every card sharing a note key, because an exited card and
+ * its re-minted successor can follow different PRs, and pruning each alone would erase the
+ * other's history every pass.
+ */
+function pruneHeldLogged(sessions: readonly Session[], adopted: AdoptedInspection[] | null): void {
+  const followed = new Map<string, Set<string>>();
+  for (const session of sessions) {
+    const key = noteKeyOf(session);
+    const prKeys = followed.get(key) ?? new Set<string>();
+    if (adopted) for (const pr of reviewFollowupPrs(session, adopted)) prKeys.add(pr.prKey);
+    followed.set(key, prKeys);
+  }
+  for (const [key, logged] of heldLogged) {
+    const prKeys = followed.get(key);
+    if (!prKeys) {
+      heldLogged.delete(key);
+      continue;
+    }
+    if (!adopted) continue;
+    for (const prKey of logged.keys()) if (!prKeys.has(prKey)) logged.delete(prKey);
+    if (logged.size === 0) heldLogged.delete(key);
+  }
+}
+
+function logHeldFindings(session: Session, pr: FollowupPr, why: string, open: number): void {
+  if (open === 0 || ROUTINE_FOLLOWUP_SKIPS.has(why)) return;
+  const round = pr.inspector?.round ?? 0;
+  const key = noteKeyOf(session);
+  const logged = heldLogged.get(key) ?? new Map<string, { round: number; reasons: Set<string> }>();
+  heldLogged.set(key, logged);
+  let held = logged.get(pr.prKey);
+  // Rounds only advance; a card whose summary lags would otherwise reset the newer history every pass.
+  if (held && round < held.round) return;
+  if (!held || held.round !== round) {
+    held = { round, reasons: new Set() };
+    logged.set(pr.prKey, held);
+  }
+  if (held.reasons.has(why)) return;
+  held.reasons.add(why);
+  log(`${session.name}: holding ${open} GitHub Inspector finding(s) on ${pr.prKey} (round ${round}) - ${why}`);
+}
+
+/**
  * Fold this pass's observation into every one of a session's open pull requests, and forget
  * the ones that are no longer open. Returns the session's marks, which is also what the map
  * now holds for it.
@@ -947,12 +1071,42 @@ const reviewNudged = new Map<string, Map<string, FollowupMark>>();
  * `advanceFollowupMark` gives: a CI recovery seen while the session was working has to be
  * remembered so the next failure re-arms once it parks.
  */
-function observeFollowupMarks(sessionId: string, prs: FollowupPr[]): Map<string, FollowupMark> {
+function observeFollowupMarks(
+  sessionId: string,
+  prs: FollowupPr[],
+  keepUnseen = false,
+): Map<string, FollowupMark> {
   const prior = reviewNudged.get(sessionId);
-  const next = new Map<string, FollowupMark>();
+  // An unseen PR is not a closed one when the adoption read failed, and dropping its mark
+  // would relay the same round again once the read recovers.
+  const next = new Map<string, FollowupMark>(keepUnseen ? prior : undefined);
   for (const pr of prs) next.set(pr.prKey, advanceFollowupMark(prior?.get(pr.prKey) ?? null, pr));
   reviewNudged.set(sessionId, next);
   return next;
+}
+
+let adoptedReadFailing = false;
+
+/**
+ * The open pull requests the Inspector adopted, projected for `reviewFollowupPrs`, or null when
+ * either read failed. A failure is logged once per streak, and the pass follows through on
+ * session cards alone.
+ */
+async function readAdoptedInspections(client: ForemanClient): Promise<AdoptedInspection[] | null> {
+  try {
+    const [rows, inspectorCfg] = await Promise.all([client.openInspections(), client.inspectorConfig()]);
+    adoptedReadFailing = false;
+    return rows.map((row) => ({ row, inspector: inspectorSummaryOf(row, inspectorCfg) }));
+  } catch (err) {
+    if (!adoptedReadFailing) {
+      log(
+        `could not read the GitHub Inspector's open pull requests - following through on ` +
+          `session cards only until it recovers (${String(err)})`,
+      );
+    }
+    adoptedReadFailing = true;
+    return null;
+  }
 }
 
 /**
@@ -965,6 +1119,18 @@ function observeFollowupMarks(sessionId: string, prs: FollowupPr[]): Map<string,
  * Immediately before each send it re-reads the session and config and repeats the same
  * decision against the fresh fleet.
  *
+ * A nudge that includes findings needs their text, which the snapshot does not carry. That
+ * read happens BEFORE the freshness recheck, never after it: every request between the
+ * recheck and the inject is a window in which the session can start working, need a human,
+ * gain a queue or a workflow, and a gate decided on the older state would not see it. So the
+ * order is read the findings, re-read the fleet, decide once on both, then type. The fresh
+ * decision also refuses findings read for a different Inspector round than the snapshot it
+ * stamps (see `ReviewFollowupInput.findingsRound`).
+ *
+ * A failed findings read is logged and holds: nothing is stamped or typed, and the next pass
+ * reads again. Findings resolved by the time of the read drop out of the decision; with
+ * nothing else new to say it skips, again without stamping.
+ *
  * Returns the ids of the sessions whose pane it claimed this pass - a send that landed,
  * or one that threw but MAY have reached the composer - so the caller can both judge
  * progress (a non-empty set means come straight back) and keep the per-target loop from
@@ -976,9 +1142,10 @@ function observeFollowupMarks(sessionId: string, prs: FollowupPr[]): Map<string,
  * cannot spin either, because its marker is kept, so the next pass sees "already nudged"
  * and does nothing.
  */
-async function runReviewFollowup(
+export async function runReviewFollowup(
   client: ForemanClient,
   cfg: ForemanConfig,
+  holdsLease: () => boolean = () => isLeader,
 ): Promise<Set<string>> {
   const nudged = new Set<string>();
 
@@ -988,23 +1155,24 @@ async function runReviewFollowup(
   // Drop markers for sessions that have gone away, so the map tracks the live fleet.
   const liveIds = new Set(sessions.map((s) => s.id));
   for (const id of reviewNudged.keys()) if (!liveIds.has(id)) reviewNudged.delete(id);
-
+  const adopted = await readAdoptedInspections(client);
+  pruneHeldLogged(sessions, adopted);
   const shipping = await client.shippingConfig().catch(() => null);
   const now = Date.now();
   for (const session of sessions) {
     // No open PR anywhere: forget this session's marks - a merged/closed PR is done, and a
     // later new PR starts fresh. Everything below is scoped to pull requests a mark can be
     // keyed to.
-    const prs = followupPrs(session);
+    const prs = reviewFollowupPrs(session, adopted ?? []);
     if (prs.length === 0) {
-      reviewNudged.delete(session.id);
+      if (adopted) reviewNudged.delete(session.id);
       continue;
     }
 
     // Fold this pass's observation (a CI recovery, or a new PR) into every mark and PERSIST
     // them, for EVERY open pull request - not only the one about to be nudged - because that
     // recovery is what re-arms CI once the session parks. See `advanceFollowupMark`.
-    const marks = observeFollowupMarks(session.id, prs);
+    const marks = observeFollowupMarks(session.id, prs, adopted === null);
 
     // A workflow is another writer to this pane and checkout. Failure to read ownership
     // is a reason to hold, never permission to type across an owner we could not observe.
@@ -1026,25 +1194,41 @@ async function runReviewFollowup(
         // this session is driving from one that needs a human.
         bucket: reportBucket(session, sessions),
         mayActLive: foremanMayActLive(cfg, session.cwd, session.repoRoot),
-        workflowOwnsSession: activeWorkflowOwnsSession(workflowRuns),
+        workflowOwnsSession: workflowHoldsReviewFollowup(workflowRuns),
         mark: marks.get(pr.prKey) ?? null,
+        // A session only a released run owns is followed through on without CodeRabbit and
+        // stack prompts, whose inject guards still refuse while any run is open.
         cfg: {
           trackReviewComments: cfg.trackReviewFeedback,
-          codeRabbitAutoResolve: shipping?.codeRabbitAutoResolve === true,
+          codeRabbitAutoResolve: shipping?.codeRabbitAutoResolve === true && !workflowReleasedFollowupOnly(workflowRuns),
           trackCiFailures: cfg.trackCiFailures,
-          stackPrompts: true,
+          stackPrompts: !workflowReleasedFollowupOnly(workflowRuns),
           settleMs: SETTLE_MS,
         },
         now,
       });
-      if (decision.kind === "skip") continue;
+      if (decision.kind === "skip") {
+        logHeldFindings(session, pr, decision.why, heldFindingsCount(pr));
+        continue;
+      }
 
-      const [freshCfg, freshSessions, freshShipping] = await Promise.all([
+      // The findings' text, read before the freshness recheck below so that recheck is the
+      // last thing observed before typing. A failed read holds the whole session this pass.
+      let read: InspectorFindingsResponse | null = null;
+      if (decision.kind === "read-findings") {
+        read = await readReviewFindings(client, session, decision.prKey);
+        if (!read) break;
+      }
+
+      // The adopted rows are re-read with the fleet, so an adopted-only PR that closed in the
+      // window is noticed exactly as a card PR would be.
+      const [freshCfg, freshSessions, freshShipping, freshAdopted] = await Promise.all([
         client.getConfig().catch(() => null),
         client.sessions().catch(() => null),
         client.shippingConfig().catch(() => null),
+        readAdoptedInspections(client),
       ]);
-      if (!freshCfg || !freshSessions || !isLeader) break;
+      if (!freshCfg || !freshSessions || !holdsLease()) break;
 
       const fresh = resolveLiveSession(freshSessions, noteKeyOf(session));
       if (!fresh || paneKeyOf(fresh) !== paneKeyOf(session)) break;
@@ -1063,10 +1247,10 @@ async function runReviewFollowup(
         if (carried && !reviewNudged.has(fresh.id)) reviewNudged.set(fresh.id, carried);
         reviewNudged.delete(session.id);
       }
-      const freshPrs = followupPrs(fresh);
+      const freshPrs = reviewFollowupPrs(fresh, freshAdopted ?? []);
       const freshPr = freshPrs.find((candidate) => candidate.prKey === pr.prKey);
       if (!freshPr) break;
-      const freshMarks = observeFollowupMarks(fresh.id, freshPrs);
+      const freshMarks = observeFollowupMarks(fresh.id, freshPrs, freshAdopted === null);
       const freshMark = freshMarks.get(freshPr.prKey) ?? null;
 
       const freshDecision = decideReviewFollowup({
@@ -1074,18 +1258,29 @@ async function runReviewFollowup(
         pr: freshPr,
         bucket: reportBucket(fresh, freshSessions),
         mayActLive: foremanMayActLive(freshCfg, fresh.cwd, fresh.repoRoot),
-        workflowOwnsSession: activeWorkflowOwnsSession(freshWorkflowRuns),
+        workflowOwnsSession: workflowHoldsReviewFollowup(freshWorkflowRuns),
         mark: freshMark,
         cfg: {
           trackReviewComments: freshCfg.trackReviewFeedback,
-          codeRabbitAutoResolve: freshShipping?.codeRabbitAutoResolve === true,
+          codeRabbitAutoResolve: freshShipping?.codeRabbitAutoResolve === true && !workflowReleasedFollowupOnly(freshWorkflowRuns),
           trackCiFailures: freshCfg.trackCiFailures,
-          stackPrompts: true,
+          stackPrompts: !workflowReleasedFollowupOnly(freshWorkflowRuns),
           settleMs: SETTLE_MS,
         },
         now: Date.now(),
+        ...(read ? { findings: read.findings, findingsRound: read.pr.round } : {}),
       });
-      if (freshDecision.kind === "skip" || !isLeader) break;
+      // Findings that appeared between the two reads are the next pass's to send: this pass
+      // read none, so it has no text to type.
+      if (freshDecision.kind === "skip") {
+        logHeldFindings(
+          fresh,
+          freshPr,
+          heldSkipReason(freshPr, freshDecision.why, read?.pr.round, freshCfg.trackReviewFeedback),
+          heldFindingsCount(freshPr, read?.findings, read?.pr.round),
+        );
+      }
+      if (freshDecision.kind !== "nudge" || !holdsLease()) break;
 
       // Stamp BEFORE the inject, then retract ONLY on positive evidence nothing landed -
       // the `recentlyActed` discipline. A request whose outcome we never learn keeps the
@@ -1122,6 +1317,26 @@ async function runReviewFollowup(
 }
 
 /**
+ * One pull request's findings for the relay, or null when the read failed. Logged, so a
+ * held follow-through says why; the caller stamps and types nothing on null.
+ */
+async function readReviewFindings(
+  client: ForemanClient,
+  session: Session,
+  prKey: string,
+): Promise<InspectorFindingsResponse | null> {
+  try {
+    return await client.inspectorFindings(prKey);
+  } catch (err) {
+    log(
+      `${session.name}: could not read GitHub Inspector's findings on ${prKey} - ` +
+        `holding the PR follow-through for the next pass (${String(err)})`,
+    );
+    return null;
+  }
+}
+
+/**
  * Keep eligible invited ship sessions moving only until their first task-owned PR.
  *
  * The pure policy decides from one observation. The daemon then repeats that decision and
@@ -1150,7 +1365,15 @@ async function resolveShipRecoveryCandidate(
   deliveryRoute: ShipRecoveryDeliveryRoute,
 ): Promise<ShipRecoveryCandidate | null> {
   const task = session.task;
-  if (!task || !isShippingTaskKind(task.kind)) return null;
+  if (!task) return null;
+  // A plan qualifies only while its `foreman_complete` workflow is still waiting on Foreman's
+  // claim. The ownership read is live, and a failed read holds: it never becomes permission.
+  let planStartsWorkflow = false;
+  if (task.kind === "plan" && isActiveTask(task.status)) {
+    const publication = await client.planPublicationContext(session.id).catch(() => null);
+    planStartsWorkflow = planStartsWorkflowOnCompletion(task, publication);
+  }
+  if (!heldGapRecoveryApplies(task.kind, planStartsWorkflow)) return null;
 
   // Queue and Workflow are durable owners outside the card snapshot. Failure to read
   // either holds this candidate: missing evidence can never become permission to type.
@@ -1168,7 +1391,9 @@ async function resolveShipRecoveryCandidate(
   const diff = await client.diff(session.id).catch(() => null);
   if (!diff?.ok) return null;
 
+  const previous = continuationSource(goal);
   const input = {
+    earlierContinuationEvidence: Boolean(previous && [...evidence.images, ...evidence.artifacts].some(item => item.episodeKey === previous)),
     session,
     queue,
     episodeKey: resolvedSessionIntent(goal)?.episodeKey ?? null,
@@ -1178,6 +1403,7 @@ async function resolveShipRecoveryCandidate(
     workflowOwnsSession: activeWorkflowOwnsSession(workflowRuns),
     workflowEvidenceEligible: evidence.registrationEligible,
     hasTaskOwnedOpenPr: followupPrs(session).length > 0,
+    planStartsWorkflowOnCompletion: planStartsWorkflow,
     diffHasChanges: diff.filesChanged > 0 || diff.insertions > 0 || diff.deletions > 0,
     featureEnabled: cfg.keepShipTasksMoving,
     mayActLive: foremanMayActLive(cfg, session.cwd, session.repoRoot),
@@ -1246,7 +1472,7 @@ async function runShipShepherd(
             reviewFailure = "the bounded task evidence could not be read safely";
           } else {
             const objective = goal.objective;
-            const reviewed = await observeModel("review", cfg, session, () => reviewShipRecovery({
+            const reviewed = await observeModel("review", cfg, session, async () => reviewShipRecovery({
               objective,
               focus: goal.focus,
               diff: diff.patch,
@@ -1259,7 +1485,7 @@ async function runShipShepherd(
               workflowEvidenceEligible: candidate.workflowEvidenceEligible,
               idleMinutes: (Date.now() - (session.lastActivity ?? session.firstSeen)) / 60_000,
               priorRecoverySummary: queue?.promptedRecovery?.payloadSummary ?? null,
-            }, reviewModel(cfg, roleRunnerIds.review), roleRunnerIds.review), "ship-recovery");
+            }, ...roleModelOptions(cfg, "review")), "ship-recovery");
             if (reviewed.kind === "failed") {
               reviewFailure = reviewed.reason;
             } else if (reviewed.verdict.action === "escalate") {
@@ -1777,7 +2003,9 @@ async function processTarget(
   }
 
   const qcfg = queueConfig(cfg);
-  const intent = await client.goal(fresh.id).catch(() => null);
+  const goalRead = await client.goal(fresh.id).then((goal) => ({ goal }), () => null);
+  const intent = goalRead?.goal ?? null;
+  const actions = queueActions(client, cfg, resolvedSessionIntent(intent));
 
   const action = decideQueueTick({
     session: fresh,
@@ -1803,6 +2031,9 @@ async function processTarget(
     return true;
   }
 
+  if (!goalRead && (action.kind === "ask-wrapup" || action.kind === "skip-wrapup" || action.kind === "auto-wrapup")) {
+    return false;
+  }
   if (action.kind === "ask-wrapup" || action.kind === "auto-wrapup") {
     const completionIntent = action.kind === "auto-wrapup"
       ? action.intentGuard
@@ -1829,7 +2060,7 @@ async function processTarget(
       });
       if (block) {
         const outcome = await applyQueueAction(
-          queueActions(client, cfg),
+          actions,
           fresh,
           { kind: "skip-wrapup", queue: action.queue, reason: block.reason },
           qcfg,
@@ -1861,7 +2092,7 @@ async function processTarget(
         // so direct shipping must not race it on the same branch. Degrade to the Ship it?
         // card and let the operator choose which path owns the completion.
         const outcome = await applyQueueAction(
-          queueActions(client, cfg),
+          actions,
           fresh,
           { kind: "ask-wrapup", queue: action.queue },
           qcfg,
@@ -1879,7 +2110,7 @@ async function processTarget(
   ) return false;
 
   const outcome = await applyQueueAction(
-    queueActions(client, cfg),
+    actions,
     fresh,
     action,
     qcfg,
@@ -1918,8 +2149,27 @@ function promptedConfig(cfg: ForemanConfig): PromptedConfig {
   };
 }
 
+function revalidatedPacket(staged: WorkflowSessionEvidenceList, episodeKey: string) {
+  const result = staged.continuation;
+  return result?.status === "revalidated" && result.episodeKey === episodeKey ? result : null;
+}
+
+/** Compare the admitted registration, including identity and bytes, across a verifier call.
+ * Ignore capture timestamps: reserving the same proof does not change what was judged.
+ * Other episodes and coverage-only edits are not inputs to this completion verifier.
+ */
+function promptedEvidenceSnapshot(evidence: WorkflowSessionEvidenceList, episodeKey: string): string {
+  const packet = revalidatedPacket(evidence, episodeKey);
+  const items = [...evidence.images, ...evidence.artifacts]
+    .filter(item => item.episodeKey === episodeKey || (packet && item.episodeKey === packet.sourceEpisode))
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(({ updatedAt: _updatedAt, ...item }) => item);
+  const excludedCount = items.length === 0 ? evidence.images.length + evidence.artifacts.length : 0;
+  return JSON.stringify([evidence.continuation, excludedCount, items]);
+}
+
 /**
- * Admit only evidence registered under the intent episode being verified.
+ * Admit current-episode evidence and an explicitly revalidated continuation packet.
  *
  * A missing stamp is a legacy row, not proof of current work. The split between metadata and
  * content mirrors the prompt's trust fence: only the former may render above it.
@@ -1928,9 +2178,12 @@ function promptedRegisteredEvidence(
   staged: WorkflowSessionEvidenceList,
   episodeKey: string,
 ): RegisteredEvidenceInput {
+  const packet = revalidatedPacket(staged, episodeKey);
+  const admitted = (item: { episodeKey: string | null }) => item.episodeKey === episodeKey ||
+    (packet && item.episodeKey === packet.sourceEpisode);
   const items: Array<{ id: string; item: RegisteredEvidenceItem }> = [
     ...staged.images
-      .filter((item) => item.episodeKey === episodeKey)
+      .filter(admitted)
       .map((item) => ({
         id: item.id,
         item: {
@@ -1948,7 +2201,7 @@ function promptedRegisteredEvidence(
         },
       })),
     ...staged.artifacts
-      .filter((item) => item.episodeKey === episodeKey)
+      .filter(admitted)
       .map((item) => ({
         id: item.id,
         item: {
@@ -1968,6 +2221,8 @@ function promptedRegisteredEvidence(
   ].sort((a, b) => a.item.metadata.createdAt - b.item.metadata.createdAt || a.id.localeCompare(b.id));
   return {
     registrationEligible: staged.registrationEligible,
+    excludedCount: staged.images.length + staged.artifacts.length - items.length,
+    continuationStatus: staged.continuation?.episodeKey === episodeKey ? staged.continuation.status : undefined,
     items: items.map(({ item }) => item), totalCount: items.length, truncated: false,
   };
 }
@@ -2065,6 +2320,7 @@ export async function processPromptedWrapup(
     cfg: pcfg,
     now: Date.now(),
   });
+  notePromptedHold(session, live, candidate);
   if (candidate.kind === "skip") return false;
   if (candidate.kind === "retire") {
     const current = await refreshPromptedCandidate(client, pcfg, candidate);
@@ -2112,7 +2368,7 @@ export async function processPromptedWrapup(
       () => ({ ok: false as const, value: null }),
     ),
     completionContract
-      ? client.workflowEvidence(session.id).then(
+      ? client.workflowEvidence(session.id, true).then(
         (value) => ({ ok: true as const, value }),
         () => ({ ok: false as const, value: null }),
       )
@@ -2214,7 +2470,7 @@ export async function processPromptedWrapup(
   // The SAME verifier the queue uses, deliberately. "Did this diff satisfy the durable
   // objective, in light of the latest focus?" is one question, and a second prompt for it
   // would be a second thing to keep true.
-  const result = await withPlanPublicationGuard(planPublication, () => observeModel("verify", cfg, session, () => verifyItem({
+  const result = await withPlanPublicationGuard(planPublication, () => observeModel("verify", cfg, session, async () => verifyItem({
     session: { name: session.name, cwd: session.cwd, gitBranch: session.gitBranch },
     intent: candidate.objective,
     focus: candidate.focus,
@@ -2245,7 +2501,7 @@ export async function processPromptedWrapup(
     // handoff only under current workflow ownership; personal sessions carry neither.
     completionContract,
     registeredEvidence,
-  }, verifyModel(cfg, roleRunnerIds.verify), roleRunnerIds.verify)), () => client.planPublicationContext(session.id));
+  }, ...roleModelOptions(cfg, "verify"))), () => client.planPublicationContext(session.id));
   if (!result) {
     log(`${session.name}: prompted wrap-up held - plan publication ownership changed during verification`);
     return false;
@@ -2294,13 +2550,27 @@ export async function processPromptedWrapup(
   // A workflow can be attached or removed while the verifier runs. Do not consume a verdict
   // judged against an evidence obligation that no longer applies (or has just become due).
   if (registeredEvidence) {
-    const freshEvidence = await client.workflowEvidence(current.session.id).catch(() => null);
+    const freshEvidence = await client.workflowEvidence(current.session.id, true).catch(() => null);
     if (!freshEvidence || freshEvidence.registrationEligible !== registeredEvidence.registrationEligible) {
       log(`${session.name}: prompted wrap-up held - workflow evidence eligibility changed or is unavailable`);
       return false;
     }
+    if (evidenceRead.value && promptedEvidenceSnapshot(freshEvidence, candidate.episodeKey)
+      !== promptedEvidenceSnapshot(evidenceRead.value, candidate.episodeKey)) {
+      log(`${session.name}: prompted wrap-up held - workflow evidence changed during verification`);
+      return false;
+    }
   }
 
+  // A clean model answer cannot turn excluded registrations into completion proof.
+  if (registeredEvidence?.registrationEligible && registeredEvidence.excludedCount &&
+      registeredEvidence.totalCount === 0 && !result.verdict.gaps.some(gap => gap.severity === "blocking")) {
+    result.verdict.complete = false;
+    result.verdict.summary = "Earlier registrations require verified evidence for the current completion contract.";
+    result.verdict.gaps.push({ id: "workflow-evidence-current-contract", severity: "blocking", kind: "unverified",
+      path: "", detail: "Registered evidence could not be validated for the current contract.",
+      fix: "Check the current checkout and register the verified packet through submit_workflow_evidence." });
+  }
   const blockingGaps = result.verdict.gaps.filter((gap) => gap.severity === "blocking");
   const trackedDecisionGaps = reconcileGaps(
     verificationHistory.priorGaps,
@@ -2312,6 +2582,9 @@ export async function processPromptedWrapup(
     && registeredEvidence
     && registeredEvidence.registrationEligible
     && registeredEvidence.totalCount > 0
+    // A revalidated prior packet can support an ordinary clean verdict. Only registration
+    // in this episode authorizes the separate fallback for still-unverified work.
+    && registeredEvidence.continuationStatus !== "revalidated"
     && blockingGaps.length > 0
     && blockingGaps.every((gap) => gap.kind === "unverified"),
   );
@@ -2332,6 +2605,8 @@ export async function processPromptedWrapup(
         headSha: diff.headSha,
         transcriptAnchor,
         summary: claimSummary,
+        ...(evidenceRead.value?.continuation?.status === "revalidated"
+          ? { expectedContinuationPacket: evidenceRead.value.continuation.packet } : {}),
         ...(planPublication ? { expectedPlanPublication: planPublication } : {}),
       }),
     );
@@ -2340,8 +2615,24 @@ export async function processPromptedWrapup(
       return false;
     }
     if (claim.kind === "claimed") {
+      noteDecisionLogWrite(recordCompletionDecision({
+        at: Date.now(),
+        sessionId: current.session.id,
+        sessionName: current.session.name,
+        taskKind: current.session.task?.kind ?? null,
+        generation: current.candidate.generation,
+        episodeKey: current.candidate.episodeKey,
+        outcome: "workflow_claimed",
+        summary: claimSummary,
+        gaps: [],
+        runId: claim.result.runId,
+      }));
       log(`${session.name}: workflow claimed prompted completion for run ${claim.result.runId}`);
       return true;
+    }
+    if (registeredEvidence?.continuationStatus === "revalidated" && claim.result.reason === "no_binding") {
+      log(`${session.name}: prompted wrap-up held - the workflow owning the revalidated evidence could not claim it`);
+      return false;
     }
     if (planPublication?.owner === "workflow" && claim.result.reason === "no_binding") {
       log(`${session.name}: prompted wrap-up held - the plan workflow was removed before its claim`);
@@ -2445,7 +2736,11 @@ export async function processPromptedWrapup(
   if (plan.kind === "hold") {
     if (
       cfg.keepShipTasksMoving
-      && current.session.task && isShippingTaskKind(current.session.task.kind)
+      && current.session.task
+      && heldGapRecoveryApplies(
+        current.session.task.kind,
+        planStartsWorkflowOnCompletion(current.session.task, planPublication),
+      )
       && isActiveTask(current.session.task.status)
     ) {
       const latestSessions = await client.sessions().catch(() => null);
@@ -2576,7 +2871,7 @@ function queueItemContext(item: WorkItem | null): ReviewInput["queueItem"] {
 }
 
 /** The daemon surface the apply layer needs, bound to this client. */
-function queueActions(client: ForemanClient, _cfg: ForemanConfig): QueueActions {
+function queueActions(client: ForemanClient, _cfg: ForemanConfig, expectedIntent?: SessionIntentGuard | null): QueueActions {
   return {
     sessions: () => client.sessions(),
     getConfig: () => client.getConfig(),
@@ -2585,7 +2880,7 @@ function queueActions(client: ForemanClient, _cfg: ForemanConfig): QueueActions 
     inject: (id, text) => client.inject(id, text),
     markSent: (sid, iid, sha, anchor) => client.markSent(sid, iid, sha, anchor),
     recoverItem: (sid, iid) => client.recoverItem(sid, iid),
-    markWrapupAsked: (id) => client.markWrapupAsked(id),
+    markWrapupAsked: (id, retire) => client.markWrapupAsked(id, { expectedIntent, retire }),
     setWrapupAnswer: (id, answer) => client.setWrapupAnswer(id, answer),
     captureScope: (s) => captureScope(client, s),
     holdsLease: () => isLeader,
@@ -2686,7 +2981,7 @@ async function runVerify(
 
   const { standards, instructions } = await judgingContext(client, session, diff.patch);
 
-  const result = await observeModel("verify", cfg, session, () => verifyItem({
+  const result = await observeModel("verify", cfg, session, async () => verifyItem({
     session: { name: session.name, cwd: session.cwd, gitBranch: session.gitBranch },
     intent: item.intent,
     round: item.round,
@@ -2701,7 +2996,7 @@ async function runVerify(
     standardsTruncated: standards.truncated,
     instructions,
     priorGaps: item.gaps,
-  }, verifyModel(cfg, roleRunnerIds.verify), roleRunnerIds.verify));
+  }, ...roleModelOptions(cfg, "verify")));
 
   if (result.kind === "failed") {
     return void (await failVerify(client, session, item, qcfg, result.reason));
@@ -3217,7 +3512,7 @@ async function fullReview(
   };
 
   const result = await observeModel("review", cfg, session,
-    () => reviewSession(input, reviewModel(cfg, roleRunnerIds.review), roleRunnerIds.review));
+    async () => reviewSession(input, ...roleModelOptions(cfg, "review")));
   if (result.kind === "failed") {
     // A transient reviewer failure (spawn/timeout/parse-miss) must NOT stamp the
     // marker, or the idempotency check would abandon this prompt forever after a
@@ -3286,6 +3581,21 @@ let roleRunnerIds: Record<ForemanModelRole, LlmRunnerId> = Object.fromEntries(
   FOREMAN_MODEL_ROLES.map((role) => [role, DEFAULT_LLM_RUNNER_ID]),
 ) as Record<ForemanModelRole, LlmRunnerId>;
 
+function roleEffort(
+  cfg: ForemanConfig,
+  role: ForemanModelRole,
+  runner: LlmRunnerId,
+  model: string,
+): ThinkingLevel | undefined {
+  return resolveLlmEffort(runner, model, cfg.efforts?.[role]).level ?? undefined;
+}
+
+function roleModelOptions(cfg: ForemanConfig, role: ForemanModelRole): [string, LlmRunnerId, ThinkingLevel?] {
+  const runner = roleRunnerIds[role];
+  const model = resolveForemanModel(role, cfg, process.env, runner).id;
+  return [model, runner, roleEffort(cfg, role, runner, model)];
+}
+
 /**
  * The Claude wire transport this worker process applies to all four Foreman call sites.
  *
@@ -3321,10 +3631,11 @@ function triageDeps(client: ForemanClient, cfg: ForemanConfig, session: Session)
       else workerHealth.success(context);
     },
     transcript: (id, turns) => client.transcript(id, turns),
-    runner: roleRunnerIds.triage,
-    runModel: (prompt, model, schema) =>
-      llmRunner(roleRunnerIds.triage).run(prompt, {
+    runner,
+    runModel: async (prompt, model, schema) =>
+      llmRunner(runner).run(prompt, {
         model,
+        effort: roleEffort(cfg, "triage", runner, model),
         timeoutMs: TRIAGE_TIMEOUT_MS,
         role: "foreman:triage",
         schema,

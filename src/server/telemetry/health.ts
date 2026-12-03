@@ -31,8 +31,8 @@ import { telemetryOrganizationRecord } from "./organization.ts";
 import {
   deliveryCounts,
   getDestination,
-  getProjectionState,
   journalBacklog,
+  projectionCheckpoint,
   listGaps,
   telemetryTransaction,
   usedBytes,
@@ -93,8 +93,7 @@ export function telemetryHealth(now = Date.now()): TelemetryHealth {
     for (const projection of registeredProjections()) {
       for (const profile of TELEMETRY_PROFILE_IDS) {
         if (!profileIsCapturing(config, profile)) continue;
-        const state = getProjectionState(d, projection.id, profile);
-        const consumed = state?.consumedSeq ?? 0;
+        const consumed = projectionCheckpoint(d, projection.id, profile);
         slowest = slowest === null ? consumed : Math.min(slowest, consumed);
       }
     }

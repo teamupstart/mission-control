@@ -3,8 +3,7 @@
 // types and settles the claim on the outcome. The operator's manual send uses the same route.
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mkMuxHandle, mkSession, mkTask } from "./helpers/session-fixture.ts";
 import type { Session } from "../src/shared/types.ts";
@@ -20,8 +19,10 @@ import { decideReviewFollowup, followupPrs, followupSessionBlocker, foremanSettl
 import { stackPromptCandidate } from "../src/server/stacking/delivery.ts";
 import type { StackObservation } from "../src/shared/stacking.ts";
 import { openDb } from "../src/server/db.ts";
-import { useStackGitHub, type StackGitHub } from "../src/server/stacking/github.ts";
+import { replaceStackGitHub, type StackGitHub } from "../src/server/stacking/github.ts";
+import { reportBucket } from "../src/shared/session.ts";
 import type { PrRefs } from "../src/server/inspector/github.ts";
+import { tempDir } from "./temp-root.mjs";
 
 /** A GitHub seam that answers only the parent read the route's recovery recheck makes. */
 function parentReads(parent: PrRefs | null): StackGitHub {
@@ -110,7 +111,7 @@ function terminalFixture(t: TestContext) {
   f.session.runtime = "terminal";
   f.session.terminals = [mkMuxHandle({ session: "stacking", paneId: "%92" })];
   f.refresh();
-  const dir = mkdtempSync(join(tmpdir(), "mission-stack-terminal-"));
+  const dir = tempDir("mission-stack-terminal-");
   const bin = join(dir, "tmux.cjs");
   const previous = process.env.MISSION_TMUX_BIN;
   t.after(() => {
@@ -224,7 +225,7 @@ test("the operator's manual send: refused while the session works, delivered onc
 });
 
 test("a broken-stack action goes through the same route, only from the operator, only when offered", async (t) => {
-  t.after(useStackGitHub(parentReads(CLOSED_PARENT)));
+  t.after(replaceStackGitHub(parentReads(CLOSED_PARENT)));
   const f = fixture({ parentState: "CLOSED", parentMergeCommitSha: null });
   const move = { prKey: f.key, kind: "move-onto-main", tip: null };
   assert.equal((await f.post("foreman", move)).status, 409, "actions are the operator's");
@@ -399,12 +400,12 @@ test("a recovery action is refused, and nothing typed, when the parent changed s
   const f = fixture({ parentState: "CLOSED", parentMergeCommitSha: null });
   const move = { prKey: f.key, kind: "move-onto-main", tip: null };
   // The parent was reopened since the last check.
-  t.after(useStackGitHub(parentReads({ ...CLOSED_PARENT, state: "OPEN" })));
+  t.after(replaceStackGitHub(parentReads({ ...CLOSED_PARENT, state: "OPEN" })));
   const changed = await f.post("human", move);
   assert.equal(changed.status, 409);
   assert.match((await changed.json() as { error: string }).error, /#7 changed since it was last checked/);
   // GitHub cannot be read for it: refused too.
-  t.after(useStackGitHub(parentReads(null)));
+  t.after(replaceStackGitHub(parentReads(null)));
   const unreadable = await f.post("human", move);
   assert.equal(unreadable.status, 409);
   assert.match((await unreadable.json() as { error: string }).error, /could not be read from GitHub/);
@@ -444,7 +445,7 @@ test("saving Foreman's config refreshes the cached stack standings at once", asy
 });
 
 test("a recovery action is claimed: delivered once, never sent again for the same stack state", async (t) => {
-  t.after(useStackGitHub(parentReads(CLOSED_PARENT)));
+  t.after(replaceStackGitHub(parentReads(CLOSED_PARENT)));
   const f = fixture({ parentState: "CLOSED", parentMergeCommitSha: null });
   const move = { prKey: f.key, kind: "move-onto-main", tip: null };
   const first = await f.post("human", move);
@@ -461,7 +462,7 @@ test("a recovery action is claimed: delivered once, never sent again for the sam
   // The stack state changes (the parent was reopened, then closed under a new branch): a new
   // key, so the action is offered and accepted again.
   recordStackObservation(f.key, { ...getInspectorPr(f.key)!.stack!.observation!, parentHeadRefName: "feat/parent-v2" }, 2);
-  t.after(useStackGitHub(parentReads({ ...CLOSED_PARENT, headRefName: "feat/parent-v2" })));
+  t.after(replaceStackGitHub(parentReads({ ...CLOSED_PARENT, headRefName: "feat/parent-v2" })));
   f.refresh();
   assert.deepEqual(f.session.inspector?.stack?.sentActions, []);
   assert.equal((await f.post("human", move)).status, 200);
@@ -469,7 +470,7 @@ test("a recovery action is claimed: delivered once, never sent again for the sam
 });
 
 test("a recovery action whose parent changes while delivery waits for the lock is not typed", async (t) => {
-  t.after(useStackGitHub(parentReads(CLOSED_PARENT)));
+  t.after(replaceStackGitHub(parentReads(CLOSED_PARENT)));
   const f = fixture({ parentState: "CLOSED", parentMergeCommitSha: null });
   // The pre-send read saw #7 closed. While the delivery waits for the session's write lock, the
   // Inspector observes #7 reopened - the guard inside the lock refuses the stale instruction.
@@ -482,4 +483,67 @@ test("a recovery action whose parent changes while delivery waits for the lock i
   assert.deepEqual(f.messages, [], "nothing was typed");
   assert.equal(readStackPromptClaim(f.key, "move-onto-main", "https://github.com/acme/repo/pull/7|CLOSED|feat/parent|OPEN"), null,
     "a positive non-delivery releases the action's claim");
+});
+
+// A child merged by hand into its parent's branch after the parent merged (#1416 / #1417): the
+// recovery prompt rides the same rails automatically. Foreman's decision picks it for the one
+// idle owner, the route types the daemon's text once and claims it against the child's merge
+// commit, and a busy owner or a session that does not own the child receives nothing.
+test("Foreman delivers the recovery prompt for a stray merge to the idle owner exactly once, and to nobody else", async () => {
+  const STRAY = "7".repeat(40);
+  const f = fixture({
+    childState: "MERGED", baseRefName: "feat/parent", childMergeCommitSha: STRAY,
+    parentMergedAt: 1_000, childMergedAt: 23_000,
+  });
+  // The Inspector tick retires a merged row; the poller left the card's pull request open.
+  updateInspectorPr(f.key, { state: "closed", observedState: "MERGED" }, Date.now());
+  f.refresh();
+  const standing = f.session.inspector?.stack;
+  assert.equal(standing?.brokenReason, "merged-into-parent");
+  assert.deepEqual(standing?.prompt, { kind: "recover-merge", tip: STRAY, status: "pending" });
+  const request = { prKey: f.key, kind: "recover-merge", tip: STRAY };
+  const decide = (session: Session) => decideReviewFollowup({
+    session, pr: followupPrs(session)[0]!, bucket: reportBucket(session, f.sessions), mayActLive: true,
+    workflowOwnsSession: false, mark: null, now: Date.now(),
+    cfg: { trackReviewComments: false, trackCiFailures: false, stackPrompts: true, settleMs: 0 },
+  });
+
+  // Busy: Foreman's decision waits, and the daemon refuses its send without typing anything.
+  f.session.state = "working";
+  assert.equal(decide(f.session).kind, "skip");
+  assert.equal((await f.post("foreman", request)).status, 409);
+  assert.deepEqual(f.messages, []);
+  assert.equal(readStackPromptClaim(f.key, "recover-merge", STRAY), null, "a refused send claims nothing");
+  f.session.state = "idle";
+
+  // A live idle session that does not run the child's task carries the pull request too, but is
+  // not its owner: Foreman's send to it is refused.
+  const stranger = { ...f.session, id: `${f.session.id}-other`, agentSessionId: `${f.session.agentSessionId}-other`,
+    task: mkTask({ id: "some-other-task", status: "running" }) as unknown as Session["task"] } as Session;
+  f.sessions.push(stranger);
+  f.refresh();
+  assert.equal((await f.post("foreman", request, stranger)).status, 409);
+  assert.deepEqual(f.messages, []);
+
+  // Idle owner: Foreman's decision picks the recovery, and the route delivers the daemon's text.
+  const decision = decide(f.session);
+  assert.equal(decision.kind, "nudge");
+  assert.deepEqual(decision.kind === "nudge" && decision.stack, request);
+  assert.match(decision.kind === "nudge" ? decision.reason : "", /merged into its finished parent's branch/);
+  const sent = await f.post("foreman", request);
+  assert.equal(sent.status, 200, await sent.clone().text());
+  assert.equal(f.messages.length, 1);
+  assert.doesNotMatch(f.messages[0]!, /UNTRUSTED WORKER TEXT/, "the daemon builds the prompt, never the caller");
+  assert.match(f.messages[0]!, /create a new branch from `origin\/main`/);
+  assert.ok(String(f.messages[0]).includes(`gh pr diff ${f.session.prUrl} | git apply --3way`));
+  assert.match(f.messages[0]!, /gh pr create --base main/);
+  assert.equal(readStackPromptClaim(f.key, "recover-merge", STRAY)?.outcome, "delivered");
+  assert.equal(readStackPromptClaim(f.key, "recover-merge", STRAY)?.sessionId, f.session.id);
+  assert.equal(f.session.inspector?.stack?.label, "Stack broken: merged into #7's branch, not main - recovering");
+
+  // Next pass: nothing new to decide, and a duplicate send is refused without typing.
+  assert.equal(decide(f.session).kind, "skip");
+  assert.equal((await f.post("foreman", request)).status, 409);
+  assert.equal((await f.post("foreman", request, stranger)).status, 409);
+  assert.equal(f.messages.length, 1);
 });

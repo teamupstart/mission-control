@@ -10,7 +10,7 @@ import { expect, test as base } from "../fixtures/test.ts";
 // The placeholder must remain observable until the browser has inspected it. Hold the
 // real worktree setup boundary, then release it to exercise the real session handover.
 const test = base.extend<{ finishSetup: () => void }>({
-  finishSetup: async ({ daemon }, use) => {
+  finishSetup: async ({ daemon }, provide) => {
     const released = join(daemon.home, "release-placeholder-setup");
     const configured = await fetch(`${daemon.baseURL}/api/worktrees/config`, {
       method: "PUT",
@@ -32,7 +32,7 @@ const test = base.extend<{ finishSetup: () => void }>({
     expect(configured.ok).toBe(true);
     const finish = (): void => writeFileSync(released, "");
     try {
-      await use(finish);
+      await provide(finish);
     } finally {
       finish();
     }
@@ -59,14 +59,12 @@ async function shoot(page: Page, name: string, target?: Locator): Promise<void> 
   mkdirSync(EVIDENCE, { recursive: true });
   await page.mouse.move(0, 0);
   await (target ?? page).screenshot({ path: `${EVIDENCE}${name}.png`, animations: "disabled" });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/dispatch-pending-placeholder/${name}.png`);
 }
 
 /** Narrate a state the frames alone cannot prove was ASSERTED rather than merely photographed. */
 function observed(line: string): void {
   if (!process.env.MC_E2E_EVIDENCE) return;
-  // eslint-disable-next-line no-console
   console.log(`OBSERVED ${line}`);
 }
 

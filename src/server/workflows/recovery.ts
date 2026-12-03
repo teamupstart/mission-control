@@ -46,6 +46,7 @@ export const WORKFLOW_PHASE_RECOVERY = {
   pr_handoff_prepare_error: "resume",
   preflight_refinement_exhausted: "resume",
   reattached_resubmit_required: "resume",
+  resumption_failed: "resume",
   round_limit: "dismiss",
   session_action: "resume",
   session_action_blocked: "resume",
@@ -72,6 +73,7 @@ export const WORKFLOW_PHASE_RECOVERY = {
   inspector_round_limit: "dismiss",
   inspector_unadopted_pr: "resume",
   inspector_working_tree_not_pushed: "resume",
+  inspector_reviewed_tree_changed: "resume",
   evidence_reconciliation_error: "resume",
 } satisfies Record<WorkflowRunPhase, PhaseRecovery>;
 
@@ -90,16 +92,43 @@ export interface WorkflowRecoveryContext {
   gate: WorkflowInspectorGateState | null;
   completionPolicy: WorkflowCompletionPolicy | null;
   bindingHasOtherRun: boolean;
+  /** The current block owns a prepared, unsent Inspector feedback packet. */
+  recoverableInspectorFeedback?: boolean;
+  credentialRepairRequired?: boolean;
+  /**
+   * The current block is a `session_lost` session action the run can observe again.
+   *
+   * See `WorkflowStore.recoverableLostSessionAction`. Offered as `retry`, which re-checks the
+   * action in place and spends no repair round - the only move such a run had once its
+   * rounds were used up was `cancel`.
+   */
+  recoverableSessionAction?: boolean;
 }
 
-export function inspectorRecoveryCanRecheck(run: Pick<WorkflowRecoveryContext, "status" | "phase">): boolean {
+/** Whether `retry` re-checks a session action blocked only because its session was away. */
+export function sessionActionRecheckAvailable(
+  run: Pick<WorkflowRecoveryContext, "status" | "phase" | "recoverableSessionAction">,
+): boolean {
+  return run.status === "blocked" && run.phase === "session_action_blocked"
+    && run.recoverableSessionAction === true;
+}
+
+export function inspectorRecoveryCanRecheck(
+  run: Pick<WorkflowRecoveryContext, "status" | "phase" | "recoverableInspectorFeedback">,
+): boolean {
   if (!workflowRunPhaseRecognized(run.phase)) return false;
   return run.status === "waiting_for_pr"
     || run.status === "waiting_for_inspector"
     || run.status === "waiting_for_new_head"
     || (run.status === "waiting_for_session"
       && (run.phase === "pr_handoff" || run.phase === "inspector_head_mismatch"))
-    || (run.status === "blocked" && run.phase === "inspector_disabled");
+    || (run.status === "blocked" && run.phase === "inspector_disabled")
+    // Reopens only on a GitHub read that saw the pull request open, so a recheck of one that
+    // really closed changes nothing. See `reopenClosedInspectorGate`.
+    || (run.status === "blocked" && run.phase === "inspector_pr_closed")
+    // The manager reconciles only positively unsent feedback; other packets stay held.
+    || (run.status === "blocked" && run.phase === "delivery_blocked"
+      && run.recoverableInspectorFeedback === true);
 }
 
 export function infrastructureRecoveryAvailable(
@@ -150,10 +179,26 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
         : recovery.operations.includes("recheck-inspector") ? "recheck-inspector" : null;
       return recovery;
     }
+    // The one non-destructive move a closed-PR block has. Without it the run page offered
+    // only cancel and a full restart, which re-spends every review on an unchanged head - and
+    // the block was not always true. It stays a decision: no resubmission is offered.
+    if (["inspector_pr_closed", "delivery_blocked"].includes(c.phase)
+        && recovery.operations.includes("recheck-inspector")) {
+      recovery.primary = "recheck-inspector";
+    }
   }
   if (c.status !== "blocked" && c.status !== "waiting_for_session") return recovery;
+  // Ahead of the round budget on purpose: re-observing an action whose session was briefly
+  // away is not a repair round, so a run that has spent every round must still be offered it.
+  // Resubmission stays listed beside it for the operator who wants fresh evidence instead.
+  if (active && sessionActionRecheckAvailable(c)) {
+    recovery.operations.push("retry");
+    recovery.primary = "retry";
+    recovery.triage = "retry";
+  }
   if (policy === "retry" && infrastructureRecoveryAvailable(c, c.latest, c.attempts.some((a) => a.state === "error"))) {
     recovery.operations.push("retry");
+    if (c.credentialRepairRequired) return recovery;
     recovery.primary = "retry";
     recovery.triage = "retry";
     return recovery;

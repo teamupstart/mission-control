@@ -33,7 +33,6 @@ async function shoot(target: Page | Locator, name: string): Promise<void> {
   if (!process.env.MC_E2E_EVIDENCE) return;
   mkdirSync(EVIDENCE, { recursive: true });
   await target.screenshot({ path: `${EVIDENCE}${name}.png` });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/workflow-test-evidence-readiness/${name}.png`);
 }
 
@@ -155,7 +154,6 @@ async function seedRejectedRun(
     { message: "the refused round should return to the session", timeout: 40_000 })
       .toBe("waiting_for_session");
   } catch (caught) {
-    // eslint-disable-next-line no-console
     console.log(`DAEMON LOG TAIL:\n${daemon.readLog().split("\n").slice(-60).join("\n")}`);
     throw caught;
   }
@@ -165,8 +163,8 @@ async function seedRejectedRun(
 /**
  * The card, found by its heading rather than by any text it contains.
  *
- * `hasText` matched two cards here: the seeded workflow's NAME appears in the dispatch-default
- * card's options, so a substring match over the panel is not a stable way to name this one.
+ * `hasText` once matched two cards here: the seeded workflow's NAME appeared in another card's
+ * options, so a substring match over the panel is not a stable way to name this one.
  */
 const readinessCard = (page: Page): Locator =>
   page.locator("section.sc-card").filter({

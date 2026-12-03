@@ -199,7 +199,9 @@ test("every field on the form reaches the patch", () => {
     // moved to Settings -> Harnesses, so it is judged against a task that has one.
     advisorModel: "",
     personaId: "persona-reviewer",
+    callSign: "Atlas",
     workflowId: "workflow-review",
+    grillFirst: true,
     enabled: false,
     dependencies: [{ type: "task", taskId: "prerequisite" }],
   };
@@ -225,10 +227,29 @@ test("every field on the form reaches the patch", () => {
     const patch =
       field === "intent"
         ? taskUpdatePatch(t, draftFromTask(t), String(value))
-        : taskUpdatePatch(t, edited(t, { [field]: value }), t.intent);
+        : taskUpdatePatch(t, edited(t, { [field]: value }), t.intent, true);
     assert.ok(patch, `changing ${field} must produce a patch`);
     assert.equal(Object.keys(patch).length, 1, `changing ${field} must send ${field} alone`);
   }
+});
+
+test("a call sign reads back, is sent trimmed, is cleared with null, and a stray space is no edit", () => {
+  const t = mkTask({ callSign: "Alice" });
+  assert.equal(draftFromTask(t).callSign, "Alice");
+  assert.equal(draftFromTask(mkTask()).callSign, "", "no call sign is the empty field");
+  assert.equal(taskUpdatePatch(t, edited(t, { callSign: " Alice " }), t.intent, true), null, "the same name, padded, is not an edit");
+  assert.deepEqual(taskUpdatePatch(t, edited(t, { callSign: "  Atlas   Prime " }), t.intent, true), { callSign: "Atlas Prime" });
+  assert.deepEqual(taskUpdatePatch(t, edited(t, { callSign: "   " }), t.intent, true), { callSign: null });
+  assert.equal(taskUpdatePatch(mkTask(), edited(mkTask(), { callSign: "" }), t.intent, true), null);
+});
+
+test("with voice off a save keeps the stored call sign, even one edited before voice went off", () => {
+  const t = mkTask({ callSign: "Alice" });
+  assert.equal(taskUpdatePatch(t, edited(t, { callSign: "Atlas" }), t.intent), null, "off unless the caller says voice is on");
+  assert.equal(taskUpdatePatch(t, edited(t, { callSign: "Atlas" }), t.intent, false), null);
+  assert.equal(taskUpdatePatch(t, edited(t, { callSign: "" }), t.intent, false), null, "nor is it taken off");
+  assert.deepEqual(taskUpdatePatch(t, edited(t, { callSign: "Atlas", title: "Renamed" }), t.intent, false), { title: "Renamed" },
+    "the rest of the edit is still saved");
 });
 
 test("a Persona reads back, is cleared with null, and follows every kind the form offers", () => {
@@ -276,4 +297,28 @@ test("plan conversion carries an explicit None even when the ship task also had 
   assert.deepEqual(taskUpdatePatch(task, edited(task, { kind: "plan", workflowId: null }), task.intent), {
     kind: "plan", workflowId: null,
   });
+});
+
+test("Grill me first reads back as a task's choice and saves only when it moves", () => {
+  const ship = mkTask({ kind: "ship", grillFirst: true });
+  assert.equal(draftFromTask(ship).grillFirst, true);
+  assert.equal(taskUpdatePatch(ship, draftFromTask(ship), ship.intent), null, "an untouched pin is not resent");
+  assert.deepEqual(taskUpdatePatch(ship, { ...draftFromTask(ship), grillFirst: false }, ship.intent), { grillFirst: false });
+  // A row filed before the column existed reads as off, not as a choice nobody made.
+  assert.equal(draftFromTask(mkTask({ kind: "plan" })).grillFirst, false);
+  // Between kinds that both offer it the pin goes with the task, so the patch is the kind.
+  // (`workflowId: undefined` keeps plan conversion's explicit after-work choice out of it.)
+  assert.deepEqual(taskUpdatePatch(ship, { ...draftFromTask(ship), kind: "plan", workflowId: undefined }, ship.intent), { kind: "plan" });
+  // Pipeline has no pin, so switching it to plan untouched leaves the daemon to pin plan's
+  // default, and a choice made on the switch is sent even when it is off.
+  const pipeline = mkTask({ kind: "pipeline" });
+  assert.equal(draftFromTask(pipeline).grillFirst, undefined);
+  assert.deepEqual(taskUpdatePatch(pipeline, { ...draftFromTask(pipeline), kind: "plan", workflowId: undefined }, pipeline.intent), { kind: "plan" });
+  assert.deepEqual(
+    taskUpdatePatch(pipeline, { ...draftFromTask(pipeline), kind: "plan", workflowId: undefined, grillFirst: false }, pipeline.intent),
+    { kind: "plan", grillFirst: false },
+  );
+  // Leaving for pipeline there is no pin to save, whatever the box last said.
+  assert.deepEqual(taskUpdatePatch(ship, { ...draftFromTask(ship), kind: "pipeline" }, ship.intent), { kind: "pipeline" });
+  assert.ok(!draftsEqual(draftFromTask(ship), draftFromTask(mkTask({ kind: "ship", grillFirst: false }))));
 });

@@ -128,7 +128,6 @@ async function shoot(page: Page, observed: Locator, name: string): Promise<void>
   mkdirSync(EVIDENCE, { recursive: true });
   await page.screenshot({ path: `${EVIDENCE}${name}.png` });
   const seen = (await observed.innerText()).split("\n").map((line) => `  | ${line}`).join("\n");
-  // eslint-disable-next-line no-console
   console.log(
     `CAPTURED e2e/.artifacts/workflow-spent-check-queue/${name}.png\n`
     + `OBSERVED ${name}, as the browser rendered it while both other Commands were running:\n${seen}`,
@@ -160,7 +159,7 @@ test("a spent repair-round Command skips while both execution slots are occupied
     liveEnabled: true,
     checksEnabled: true,
     repoAllowlist: [daemon.repo],
-    defaultWorkflowId: null,
+    kindWorkflowDefaults: { ship: null },
     checkCommands: [
       { repoRoot: daemon.repo, slot: "test", command: ["sh", "-c", "printf 'test passed\\n'"] },
       { repoRoot: daemon.repo, slot: "build", command: waitCommand(buildStarted) },

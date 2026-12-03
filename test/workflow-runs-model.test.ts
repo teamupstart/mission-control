@@ -41,9 +41,6 @@ import {
   humanDecisionSummary,
   humanDecisionsSummary,
   initialRunRecordPane,
-  inspectorFindingLocation,
-  inspectorFindingSeverityStatus,
-  inspectorFindingStatusStatus,
   inheritedAttempts,
   inheritedPasses,
   priorAttemptPassed,
@@ -81,6 +78,7 @@ import {
   spentInspectorGateCondition,
   spentInspectorGateStatus,
   inspectorGateSentence,
+  localReviewGate,
   submissionRoundLabel,
   submissionStatus,
 } from "../src/web/workflows/run-model.ts";
@@ -1805,25 +1803,6 @@ test("a completion claim state is never green by accident, and never invents its
   assert.deepEqual(completionClaimStatus("withdrawn"), { tone: "stopped", label: "withdrawn" });
 });
 
-test("a finding's severity, status and location are spelled once", () => {
-  assert.deepEqual(inspectorFindingSeverityStatus("blocker"), { tone: "failed", label: "blocker" });
-  assert.deepEqual(inspectorFindingSeverityStatus("major"), { tone: "failed", label: "major" });
-  assert.deepEqual(inspectorFindingSeverityStatus("minor"), { tone: "waiting", label: "minor" });
-  assert.deepEqual(inspectorFindingSeverityStatus("nit"), { tone: "waiting", label: "nit" });
-  assert.deepEqual(inspectorFindingStatusStatus("resolved"), { tone: "passed", label: "resolved" });
-  assert.deepEqual(inspectorFindingStatusStatus("posting"), { tone: "waiting", label: "posting" });
-  assert.deepEqual(inspectorFindingStatusStatus("drafted"), { tone: "failed", label: "drafted" });
-  assert.deepEqual(inspectorFindingStatusStatus("open"), { tone: "failed", label: "open" });
-  const located = finding("f1") as unknown as Parameters<typeof inspectorFindingLocation>[0];
-  assert.equal(inspectorFindingLocation(located), "src/gate.ts:42");
-  assert.equal(
-    inspectorFindingLocation({ ...located, line: null }),
-    "src/gate.ts",
-  );
-  // A finding with no path is "general", which is the word the card already used.
-  assert.equal(inspectorFindingLocation({ ...located, path: null, line: null }), "general");
-});
-
 test("the criterion ledger is total over the canonical criteria and sorts the loud ones up", () => {
   const readiness = readinessOf([
     criterion("canon-ok", { matchedClientCriterionId: "c1" }),
@@ -2368,4 +2347,30 @@ test("a repair's reused judge pass links to the original round, including throug
   }
   reused.output = { reusedPassAttemptId: "missing" };
   assert.equal(inheritedPasses(run, repair).size, 0);
+});
+
+test("a gate completed on a local review says so and points at the Local Inspector attempt", () => {
+  const head = "c".repeat(40);
+  const tree = "d".repeat(40);
+  const base = gatedDetail([]);
+  const local = {
+    ...base,
+    run: { ...base.run, status: "completed", currentPhase: "complete" },
+    attempts: [attempt("local-attempt", "s1", "inspect", { output: {
+      slot: "inspector", status: "passed", command: null, exitCode: null, output: "", truncatedBytes: 0, artifacts: [],
+      timeoutMs: null, note: "Local Inspector found no unresolved issues.",
+      localInspector: { status: "passed", publicationTree: tree, baseRef: "refs/remotes/origin/main", mergeBase: null,
+        blockingSeverity: "major", findingCount: 0 },
+    } as never })],
+    inspectorGate: { ...base.inspectorGate!, state: { ...base.inspectorGate!.state, waitReason: null, targetHeadSha: head,
+      localReview: { submissionId: "s1", attemptId: "local-attempt", headSha: head, treeOid: tree, baseRef: "refs/remotes/origin/main" } } },
+  } as WorkflowRunDetail;
+  const view = localReviewGate(local);
+  assert.equal(view?.headSha, head);
+  assert.equal(view?.outcome?.note, "Local Inspector found no unresolved issues.");
+  assert.match(inspectorGateSentence(local), /^Reviewed locally: pull request head cccccccccccc has the tree dddddddddddd/);
+  assert.match(inspectorGateSentence(local), /no GitHub review ran and nothing was posted/);
+  // The GitHub path carries no local record, and its sentence is unchanged.
+  assert.equal(localReviewGate(base), null);
+  assert.doesNotMatch(inspectorGateSentence(base), /Reviewed locally/);
 });

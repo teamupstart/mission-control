@@ -1,8 +1,7 @@
 // A failed/concurrent build may never truncate the machine-wide load target.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { appendFile, cp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { buildPiExtension } from "../scripts/build-pi-extension.ts";
 import { piExtensionPath } from "../src/server/config.ts";
@@ -15,11 +14,12 @@ import { syncBuiltinESMExports } from "node:module";
 import { writePiIntegration } from "./helpers/pi-integration.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { mockSymlinkPublication } from "./helpers/symlink-publication.ts";
+import { tempDirAsync } from "./temp-root.mjs";
 
 ensureNativeStateLockAddon();
 
 test("directory publication refuses to discard unrelated output-directory contents", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-build-foreign-"));
+  const root = await tempDirAsync("pi-build-foreign-");
   const dir = join(root, "integration"); writePiIntegration(dir);
   const prior = verifyPiIntegration(dir);
   await writeFile(join(dir, "operator.txt"), "keep me");
@@ -32,7 +32,7 @@ test("directory publication refuses to discard unrelated output-directory conten
 
 for (const failure of ["swap", "rollback"] as const) {
   test(`failed build ${failure} preserves the previous integration for recovery`, async t => {
-    const root = await mkdtemp(join(tmpdir(), "pi-build-swap-"));
+    const root = await tempDirAsync("pi-build-swap-");
     const dir = join(fs.realpathSync(root), "integration"); writePiIntegration(dir);
     const prior = verifyPiIntegration(dir);
     let calls = 0, retained = "";
@@ -63,7 +63,7 @@ for (const failure of ["swap", "rollback"] as const) {
 }
 
 test("failed final build verification restores the previous complete integration", async t => {
-  const root = await mkdtemp(join(tmpdir(), "pi-build-rollback-"));
+  const root = await tempDirAsync("pi-build-rollback-");
   const dir = join(fs.realpathSync(root), "integration"); writePiIntegration(dir);
   const prior = verifyPiIntegration(dir);
   const read = fs.readFileSync;
@@ -79,7 +79,7 @@ test("failed final build verification restores the previous complete integration
 });
 
 test("configured and explicit non-.js targets are rejected before touching the destination", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "pi-suffix-"));
+  const dir = await tempDirAsync("pi-suffix-");
   const prior = process.env.MISSION_PI_EXTENSION;
   try {
     for (const name of ["index.mjs", "index.cjs", "index", "index.JS", "index.js.map"]) {
@@ -108,7 +108,7 @@ test("configured and explicit non-.js targets are rejected before touching the d
 });
 
 test("configured and explicit .js targets not named extension.js are rejected without filesystem changes", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "pi-output-name-"));
+  const dir = await tempDirAsync("pi-output-name-");
   const prior = process.env.MISSION_PI_EXTENSION;
   const existing = join(dir, "custom.js");
   try {
@@ -129,7 +129,7 @@ test("configured and explicit .js targets not named extension.js are rejected wi
 });
 
 test("concurrent publishers expose only the old or complete .js bundle", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "pi-publish-"));
+  const dir = await tempDirAsync("pi-publish-");
   const output = join(dir, "extension.js");
   await writeFile(output, "previous");
   const samples: string[] = [];
@@ -150,12 +150,11 @@ test("concurrent publishers expose only the old or complete .js bundle", async (
   } finally { clearInterval(poll); await rm(dir, { recursive: true, force: true }); }
 });
 
-// Two complete source copies precede the two independently bounded child waits below.
-// Allow setup and cleanup under suite contention without relaxing either child deadline.
-test("different process builds cannot interleave integration publication", { timeout: 60_000 }, async () => {
-  const dir = await mkdtemp(join(tmpdir(), "pi-build-race-"));
+test("different process builds cannot interleave integration publication", { timeout: 120_000 }, async () => {
+  const dir = await tempDirAsync("pi-build-race-");
   const output = join(dir, "integration", "extension.js");
   const release = join(dir, "release");
+  const startSecond = join(dir, "start-second-publication");
   await mkdir(join(dir, "integration"));
   await symlink(join(dir, "integration"), join(dir, "alias"), "dir");
   for (const tag of ["A", "B"]) {
@@ -166,33 +165,45 @@ test("different process builds cannot interleave integration publication", { tim
       await appendFile(join(source, file), `\nexport const buildRaceTag = ${JSON.stringify(tag)};\n`);
     }
   }
-  // Pause A after its directory swap; B must wait until A verifies the complete set.
+  // Compile B before putting A under the lock. Then wait for B to withdraw its first
+  // claim while A is still inside publication, without relying on build or poll speed.
   const program = `
     import { createRequire, syncBuiltinESMExports } from 'node:module';
     import fs from 'node:fs';
     import promises from 'node:fs/promises';
-    const [tag, output, release, builder] = process.argv.slice(1);
+    const [tag, output, release, startSecond, builder] = process.argv.slice(1);
     const require = createRequire(import.meta.url);
-    const writeFile = promises.writeFile;
-    promises.writeFile = async (...args) => {
-      await writeFile(...args);
-      if (String(args[0]).endsWith('/manifest.json')) console.log('compiled');
-    };
-    const published = to => {
-      if (!String(to).endsWith('/integration')) return;
-      fs.writeSync(1, 'publishing\\n');
-      if (tag === 'A') {
-        const deadline = Date.now() + 10000;
-        while (!fs.existsSync(release)) {
-          if (Date.now() > deadline) throw new Error('release timeout');
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-        }
+    const waitForSignal = (path) => {
+      const deadline = Date.now() + 60000;
+      const buffer = new Int32Array(new SharedArrayBuffer(4));
+      while (!fs.existsSync(path)) {
+        if (Date.now() > deadline) throw new Error('missing signal: ' + path);
+        Atomics.wait(buffer, 0, 0, 10);
       }
     };
+    if (tag === 'B') {
+      const writeFile = promises.writeFile;
+      promises.writeFile = async (...args) => {
+        await writeFile(...args);
+        if (!String(args[0]).endsWith('/manifest.json')) return;
+        fs.writeSync(1, 'compiled\\n');
+        waitForSignal(startSecond);
+      };
+      const remove = fs.rmSync;
+      fs.rmSync = (path, ...args) => {
+        remove(path, ...args);
+        if (String(path).includes('/.integration-build.lock.d/') && String(path).endsWith('-' + process.pid + '.claim')) {
+          fs.writeSync(1, 'withdrew claim\\n');
+        }
+      };
+    }
     const addon = ${JSON.stringify(ensureNativeStateLockAddon())};
     const native = require(addon);
     require.cache[addon].exports = Object.create(native, { exchangePaths: { value: (from, to) => {
-      native.exchangePaths(from, to); published(to);
+      native.exchangePaths(from, to);
+      if (!String(to).endsWith('/integration')) return;
+      fs.writeSync(1, 'publishing\\n');
+      if (tag === 'A') waitForSignal(release);
     }}});
     syncBuiltinESMExports();
     const { buildPiExtension } = await import(builder);
@@ -200,7 +211,7 @@ test("different process builds cannot interleave integration publication", { tim
   `;
   const launch = (tag: string) => {
     const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", program,
-      tag, tag === "B" ? join(dir, "alias", "extension.js") : output, release,
+      tag, tag === "B" ? join(dir, "alias", "extension.js") : output, release, startSecond,
       new URL("../scripts/build-pi-extension.ts", import.meta.url).href], { cwd: join(dir, tag), stdio: ["ignore", "pipe", "pipe"] });
     const lines: string[] = [], outputLines = createInterface({ input: child.stdout });
     outputLines.on("line", line => lines.push(line));
@@ -208,10 +219,10 @@ test("different process builds cannot interleave integration publication", { tim
     const completed = once(child, "exit").then(([code]) => ({ code, errors }));
     return { child, lines, outputLines, completed };
   };
-  const first = launch("A");
-  let second: ReturnType<typeof launch> | undefined;
+  const second = launch("B");
+  let first: ReturnType<typeof launch> | undefined;
   const waitFor = async (run: ReturnType<typeof launch>, line: string) => {
-    const deadline = Date.now() + 10_000;
+    const deadline = Date.now() + 30_000;
     while (!run.lines.includes(line)) {
       if (run.child.exitCode !== null || run.child.signalCode !== null) assert.fail(JSON.stringify(await run.completed));
       assert.ok(Date.now() < deadline, `child did not reach ${line}`);
@@ -219,10 +230,12 @@ test("different process builds cannot interleave integration publication", { tim
     }
   };
   try {
+    await waitFor(second, "compiled");
+    first = launch("A");
     await waitFor(first, "publishing");
     verifyPiIntegration(join(dir, "integration"));
-    second = launch("B"); await waitFor(second, "compiled");
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await writeFile(startSecond, "");
+    await waitFor(second, "withdrew claim");
     assert.equal(second.lines.includes("publishing"), false, "B cannot publish while A holds the output lock");
     await writeFile(release, "");
     for (const run of [first, second]) assert.deepEqual(await run.completed, { code: 0, errors: "" });
@@ -232,6 +245,7 @@ test("different process builds cannot interleave integration publication", { tim
     }
   } finally {
     await writeFile(release, "");
+    await writeFile(startSecond, "");
     for (const run of [first, second]) if (run) { run.child.kill(); await run.completed; run.outputLines.close(); }
     await rm(dir, { recursive: true, force: true });
   }

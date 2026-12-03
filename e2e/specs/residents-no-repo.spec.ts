@@ -7,11 +7,13 @@ import { settled } from "../fixtures/settle.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 
 // The fake otherwise mints its conversation id from its pid, which changes on restart.
-test.use({ daemonEnv: { MC_E2E_CODEX_THREAD_ID: "01999999-7777-7000-8000-000000000001", CODEX_HOME: "" } });
+test.use({ daemonEnv: { MC_E2E_CODEX_THREAD_ID: "01999999-7777-7000-8000-000000000001", CODEX_HOME: "", MC_E2E_CODEX_ACTIVE_HOME_LAYER: "1", MC_E2E_NODE_REPL_TOKEN: "e2e-node-repl-sentinel" } });
 
-for (const agent of ["claude", "codex"] as const) {
-  test(`a ${agent} resident without a repository survives restart and removes its workspace on Complete & close`, async ({ dashboard: page, daemon }) => {
-    const evidence = artifactsDir(process.env.MC_E2E_RESIDENT_EVIDENCE_TOPIC ?? "residents-no-repo");
+for (const [agent, inheritDefaults] of [["claude", true], ["codex", false], ["codex", true]] as const) {
+  const defaults = agent === "codex" && inheritDefaults;
+  test(`a ${agent} resident without a repository survives restart and removes its workspace on Complete & close${defaults ? " with default MCP inheritance" : ""}`, async ({ dashboard: page, daemon }) => {
+    const topic = defaults ? "residents-default-mcp" : "residents-no-repo";
+    const evidence = artifactsDir(process.env.MC_E2E_RESIDENT_EVIDENCE_TOPIC ? `${process.env.MC_E2E_RESIDENT_EVIDENCE_TOPIC}/${topic}` : topic);
     if (process.env.MC_E2E_EVIDENCE) mkdirSync(evidence, { recursive: true });
     const read = async <T,>(path: string): Promise<T> => {
       const response = await fetch(`${daemon.baseURL}${path}`);
@@ -28,6 +30,7 @@ for (const agent of ["claude", "codex"] as const) {
     await editor.getByRole("combobox", { name: "Persona" }).selectOption({ label: "Code Risk Reviewer · built-in" });
     await editor.getByRole("combobox", { name: "Harness" }).selectOption(agent);
     if (agent === "codex") {
+      await editor.getByRole("radio", { name: "Pinned at launch" }).check();
       // Phase 3 requires a priced explicit model and native context metadata. Keep both
       // fixtures inside this daemon's home; every actual agent invocation stays faked.
       await editor.getByRole("combobox", { name: "Model", exact: true }).selectOption("gpt-5.4");
@@ -36,6 +39,12 @@ for (const agent of ["claude", "codex"] as const) {
       writeFileSync(join(codexHome, "models_cache.json"), JSON.stringify({ models: [
         { slug: "gpt-5.4", context_window: 272_000, effective_context_window_percent: 95 },
       ] }));
+      // Setup's own registration must not block launch or resume when Codex would otherwise
+      // rediscover the operator home as an active project layer (issue #1513).
+      writeFileSync(join(codexHome, "config.toml"), '[mcp_servers.mission-control]\ncommand = "native-mission"\n[mcp_servers.node_repl]\ncommand = "native-repl"\nenv_vars = ["MC_E2E_NODE_REPL_TOKEN"]\n');
+      const inheritance = editor.getByRole("checkbox", { name: "Inherit harness defaults" });
+      await expect(inheritance).toBeChecked();
+      if (!inheritDefaults) await inheritance.uncheck();
     }
     // Exercise clearing an existing default in both the editor and Dispatch.
     await editor.getByLabel("Default repository").fill(daemon.repo);
@@ -49,6 +58,7 @@ for (const agent of ["claude", "codex"] as const) {
     const saved = page.getByRole("region", { name: `Resident profile ${name}` });
     await saved.getByRole("button", { name: "Launch" }).click();
     const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+    if (defaults) await expect(dialog).toContainText("MCP: defaults");
     await dialog.getByLabel("Repository").fill(daemon.repo);
     await page.keyboard.press("Escape");
     await dialog.getByRole("button", { name: "No repository" }).click();
@@ -96,9 +106,10 @@ for (const agent of ["claude", "codex"] as const) {
     const stateUrl = `/api/residents/profiles/${profile.id}/state`;
     const state = await read<{ directory: string }>(stateUrl);
     writeFileSync(join(state.directory, "MEMORY.md"), "Do not notify twice: handled reply 42.");
-    const assertMemoryLaunch = () => {
-      const records = readdirSync(join(daemon.recordDir, agent)).filter((f) => f.startsWith("invocation-")).map((f) => JSON.parse(readFileSync(join(daemon.recordDir, agent, f), "utf8")))
-        .filter((r) => r.cwd === task!.repoRoot);
+    const launchRecords = () => readdirSync(join(daemon.recordDir, agent)).filter((f) => f.startsWith("invocation-")).map((file) => ({
+      ...JSON.parse(readFileSync(join(daemon.recordDir, agent, file), "utf8")), file,
+    })).filter((r) => r.cwd === task!.repoRoot);
+    const assertMemoryLaunch = (records = launchRecords()) => {
       expect(records.length).toBeGreaterThan(0);
       for (const record of records) {
         expect(record.residentStateDir).toBe(state.directory);
@@ -108,7 +119,18 @@ for (const agent of ["claude", "codex"] as const) {
           expect(flags.autoMemoryEnabled).toBe(true);
         } else {
           expect(record.argv.join(" ")).toContain(state.directory);
+          expect(record.argv).toContain("project_root_markers=[]");
         }
+      }
+      if (agent === "codex") {
+        const mcpRoot = join(daemon.home, "residents", "mcp");
+        const overlays = readdirSync(mcpRoot).map((run) => join(mcpRoot, run, "codex-home", "config.toml")).filter(existsSync);
+        expect(overlays).toHaveLength(1);
+        const config = readFileSync(overlays[0]!, "utf8");
+        if (defaults) expect(config).toContain('[mcp_servers."node_repl"]');
+        else expect(config).not.toContain('[mcp_servers."node_repl"]');
+        expect(config).not.toContain("e2e-node-repl-sentinel");
+        expect(config).not.toContain("env_vars");
       }
     };
     assertMemoryLaunch();
@@ -118,13 +140,16 @@ for (const agent of ["claude", "codex"] as const) {
     // A restart resumes a bound conversation. Launch acceptance precedes the driver's
     // binding event; crashing before it would correctly take the unresumable exit path.
     await expect.poll(async () => (await read<Session[]>("/api/sessions")).find((candidate) => candidate.id === session.id)?.agentSessionId).toBeTruthy();
+    const beforeRestart = new Set(launchRecords().map((record) => record.file));
     await daemon.crash();
-    await daemon.restart();
+    await daemon.restart(defaults ? { MC_E2E_NODE_REPL_TOKEN: "changed-after-launch" } : undefined);
+    const resumedLaunches = () => launchRecords().filter((record) => !beforeRestart.has(record.file));
+    await expect.poll(() => resumedLaunches().length).toBeGreaterThan(0);
+    assertMemoryLaunch(resumedLaunches());
     await expect.poll(async () => (await read<Session[]>("/api/sessions")).some((candidate) => candidate.id === session.id)).toBeTruthy();
     expect(existsSync(sentinel)).toBeTruthy();
     expect((await read<{ directory: string }>(stateUrl)).directory).toBe(state.directory);
     expect(readFileSync(join(state.directory, "MEMORY.md"), "utf8")).toContain("reply 42");
-    assertMemoryLaunch();
     const restored = (await read<Session[]>("/api/sessions")).find((candidate) => candidate.id === session.id)!;
     expect(restored).toMatchObject({ cwd: task.repoRoot, repoRoot: null, gitRoot: null });
     await page.goto(`${daemon.baseURL}/#/fleet`);
@@ -176,21 +201,25 @@ for (const agent of ["claude", "codex"] as const) {
     await statePanel.getByRole("button", { name: "View state", exact: true }).hover();
     await expect(page.locator(".tooltip")).toHaveText("Browse this profile’s saved notes, watermarks and auto-memory");
     await statePanel.getByRole("button", { name: "View state", exact: true }).click();
-    await statePanel.getByRole("button", { name: "Refresh state", exact: true }).hover();
-    await expect(page.locator(".tooltip")).toHaveText("Reload this profile’s saved state files");
-    await expect(statePanel).toContainText(state.directory);
-    await expect(statePanel.locator(".resident-state-path")).toHaveCSS("font-size", descriptionSize);
-    await statePanel.getByRole("button", { name: "MEMORY.md", exact: true }).hover();
-    await expect(page.locator(".tooltip")).toHaveText("Preview MEMORY.md without changing it");
-    await statePanel.getByRole("button", { name: "MEMORY.md", exact: true }).click();
-    await expect(statePanel.getByRole("region", { name: "State file MEMORY.md" })).toContainText("handled reply 42");
-    await expect(statePanel.locator("pre")).toHaveCSS("font-size", descriptionSize);
+    const stateViewer = page.getByRole("dialog", { name: `Durable state: ${profile.name}` });
+    await expect(stateViewer).toContainText(state.directory);
+    // The viewer opens with focus on Close, whose focus tooltip may stay up beside a hovered one.
+    await stateViewer.getByRole("button", { name: "Refresh", exact: true }).hover();
+    await expect(page.locator(".tooltip", { hasText: "Reload this profile’s saved state files" })).toBeVisible();
+    await stateViewer.getByRole("button", { name: "MEMORY.md", exact: true }).hover();
+    await expect(page.locator(".tooltip", { hasText: "Preview MEMORY.md without changing it" })).toBeVisible();
+    await expect(stateViewer.getByRole("region", { name: "State file MEMORY.md" })).toContainText("handled reply 42");
     if (process.env.MC_E2E_EVIDENCE) {
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await page.mouse.move(0, 0);
       await expect(page.locator(".tooltip")).toHaveCount(0);
-      await statePanel.screenshot({ path: join(evidence, `${agent}-durable-state.png`) });
-      await page.screenshot({ path: join(evidence, `${agent}-state-typography.png`) });
+      await stateViewer.screenshot({ path: join(evidence, `${agent}-durable-state.png`) });
     }
+    await stateViewer.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(stateViewer).toBeHidden();
+    // Closing hands focus back to View state; drop it so its focus tooltip does not cover the next hover.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    if (process.env.MC_E2E_EVIDENCE) await page.screenshot({ path: join(evidence, `${agent}-state-typography.png`) });
     await statePanel.getByRole("button", { name: "Reset state", exact: true }).hover();
     await expect(page.locator(".tooltip")).toHaveText("Clear saved notes, watermarks and auto-memory after closing all runs");
     if (process.env.MC_E2E_EVIDENCE) await page.screenshot({ path: join(evidence, `${agent}-state-reset-tooltip.png`) });
@@ -201,7 +230,7 @@ for (const agent of ["claude", "codex"] as const) {
     expect(existsSync(join(state.directory, "MEMORY.md"))).toBeTruthy();
     await statePanel.getByRole("button", { name: "Reset state", exact: true }).click();
     await resetDialog.getByRole("button", { name: "Delete saved state", exact: true }).click();
-    await expect(statePanel).toContainText("No saved state files.");
+    await expect(statePanel.getByRole("status")).toHaveText("Saved state cleared.");
     expect(existsSync(join(state.directory, "MEMORY.md"))).toBeFalsy();
 
   });

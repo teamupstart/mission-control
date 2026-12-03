@@ -21,8 +21,21 @@ export async function openSetupFamily(page: Page, family: SetupFamilyId): Promis
   const label = SETUP_FAMILY_INFO[family].label;
   // The rail item's accessible name is "<label>: N of M ready", or bare while its rows are
   // still loading, so anchor on the label and accept either.
-  await page.getByRole("button", { name: new RegExp(`^${label}(:|$)`) }).click();
-  await expect(page.locator(`#setup-family-${family}`)).toHaveAttribute("aria-current", "true");
+  const rail = page.getByRole("navigation", { name: "Setup families" });
+  const item = rail.getByRole("button", { name: new RegExp(`^${label}(:|$)`) });
+  await item.click();
+  await expect(item).toHaveAttribute("aria-current", "true");
+}
+
+/**
+ * Open Settings → Setup on its Repositories family, where the indexed-directory editor lives.
+ *
+ * Repositories used to be its own Settings category. It is now a Setup family, so a spec
+ * names the family rather than inheriting whichever one the rail opens on.
+ */
+export async function openRepositorySetup(page: Page, baseURL: string): Promise<void> {
+  await page.goto(`${baseURL}/#/settings/setup`);
+  await openSetupFamily(page, "repositories");
 }
 
 /** One Setup row, by the anchor `setupRowAnchor` gives it. */

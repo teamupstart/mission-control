@@ -1,6 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execPath } from "node:process";
 import type { Locator, Page } from "@playwright/test";
@@ -15,6 +14,11 @@ import {
   writeConductorProjects,
 } from "../fixtures/conductor.ts";
 import { selectConductorRepo, toggleConductorObservation } from "../fixtures/conductor-panel.ts";
+
+import { CONDUCTOR_INTEGRATION_ENABLED } from "../../src/shared/conductor-integration.ts";
+import { tempDir } from "../../test/temp-root.mjs";
+
+test.skip(!CONDUCTOR_INTEGRATION_ENABLED, "the ai-conductor integration is temporarily hidden");
 
 /**
  * A conductor-driven agent, carded - and told apart from an ordinary one.
@@ -56,8 +60,12 @@ import { selectConductorRepo, toggleConductorObservation } from "../fixtures/con
  * Discovery on and brisk, and the engine's files read at the fastest cadence the daemon
  * allows. This file's daemon only - see the header for why that is safe, and
  * `settings-conductor.spec.ts` for why a shared override would be a cost fifty specs pay.
+ *
+ * `outsideSessions` is on because the control agent in the repository root is started by hand,
+ * so it is an outside session and has no card with the setting off. The pipeline worker would
+ * be shown either way; `test/discovery-admission.test.ts` covers that it is with the setting off.
  */
-test.use({ daemonEnv: { MISSION_POLL_MS: "400", MISSION_PIPELINE_TICK_MS: "1000" } });
+test.use({ daemonEnv: { MISSION_POLL_MS: "400", MISSION_PIPELINE_TICK_MS: "1000" }, outsideSessions: true });
 
 const EVIDENCE = artifactsDir("session-driven-by-engine");
 /** Long enough for two discovery sweeps and a watch pass, short enough to fail rather than hang. */
@@ -85,7 +93,7 @@ interface Pane {
  * earlier run - can never be the card this spec drives.
  */
 function startPane(cwd: string, tag: string): Pane {
-  const dir = mkdtempSync(join(tmpdir(), "mc-e2e-engine-"));
+  const dir = tempDir("mc-e2e-engine-");
   const bin = join(dir, "fake-bin");
   mkdirSync(bin);
   // argv0's basename is what `harnessOf` matches, so the LINK's name is the whole disguise.
@@ -120,7 +128,6 @@ async function shoot(page: Page, target: Page | Locator, name: string): Promise<
   // on top of the chip being photographed.
   await page.mouse.move(0, 0);
   await target.screenshot({ path: `${EVIDENCE}${name}.png` });
-  // oxlint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/session-driven-by-engine/${name}.png`);
 }
 

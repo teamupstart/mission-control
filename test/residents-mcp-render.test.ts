@@ -1,11 +1,11 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  checkCodexNativeResidentMcp,
   codexResidentMcpVerdict,
   operatorRolloutPath,
   prepareResidentCodexHome,
@@ -15,14 +15,15 @@ import {
 } from "../src/server/harness/codex/resident-home.ts";
 import { claudeSdkSpec } from "../src/server/harness/claude/sdk.ts";
 import { codexSdkSpec } from "../src/server/harness/codex/sdk.ts";
-import type { AppServerTransport } from "../src/server/harness/codex/app-server/client.ts";
+import { idleQuery, ScriptedServer } from "./helpers/resident-sdk-fakes.ts";
 import type { ResidentMcpEntry, ResidentMcpLaunch, SdkLaunchOptions } from "../src/server/harness/types.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // How a resident's pinned MCP set reaches each harness, and how the scoped launcher hands a
 // secret to its one server. Drivers run against their scripted seams; the launcher runs as a
 // real process against a loopback redemption stand-in and fixture servers.
 
-const root = mkdtempSync(join(tmpdir(), "mission-mcp-render-"));
+const root = tempDir("mission-mcp-render-");
 after(() => rmSync(root, { recursive: true, force: true }));
 
 const SECRET = "render-sentinel-secret-7731";
@@ -126,9 +127,9 @@ test("the overlay links the operator's home, writes an owner-only configuration,
 
 // ---- verifying the layers before any server loads ----
 
-const user = (servers: Record<string, unknown>) => ({ name: { type: "user", file: "/run/codex-home/config.toml" }, config: { mcp_servers: servers } });
-const project = (servers: Record<string, unknown>) => ({ name: { type: "project", dotCodexFolder: "/repo/.codex" }, config: { mcp_servers: servers } });
-const flags = { name: { type: "sessionFlags" }, config: { mcp_servers: { "mission-control": { command: "m" } } } };
+const user = (servers: Record<string, unknown>) => ({ name: { type: "user", file: "/run/codex-home/config.toml" }, version: "user", config: { mcp_servers: servers } });
+const project = (servers: Record<string, unknown>) => ({ name: { type: "project", dotCodexFolder: "/repo/.codex" }, version: "project", config: { mcp_servers: servers } });
+const flags = { name: { type: "sessionFlags" }, version: "flags", config: { mcp_servers: { "mission-control": { command: "m" } } } };
 const input = { overlayConfig: "/run/codex-home/config.toml", names: ["snap"], disabled: [] as string[], missionServer: "mission-control" };
 
 test("Codex's layers decide whether a start is exact, needs foreign servers switched off, or is refused", () => {
@@ -155,6 +156,27 @@ test("another layer that switches off or changes Mission Control's own server re
   assert.match((codexResidentMcpVerdict(absent, input) as { reason: string }).reason, /would not start Mission Control's own MCP server/);
 });
 
+test("disabled Codex layers do not contribute MCP servers, including a rediscovered operator home", () => {
+  const inactive = {
+    name: { type: "project", dotCodexFolder: "/operator/.codex" },
+    config: { mcp_servers: { "mission-control": { enabled: false }, snap: { env: { NATIVE: "1" } }, native: { enabled: true } } },
+    disabledReason: "Project configuration is not trusted",
+  };
+  const result = {
+    config: { mcp_servers: { snap: { command: "s" }, "mission-control": { command: "m" } } },
+    layers: [flags, inactive, user({ snap: { command: "s" } })],
+  };
+  assert.deepEqual(codexResidentMcpVerdict(result, input), { kind: "exact" });
+  for (const disabledReason of [undefined, null, "", false]) {
+    assert.equal(codexResidentMcpVerdict({ ...result, layers: [flags, { ...inactive, disabledReason }, user({ snap: {} })] }, input).kind, "refuse",
+      "a home path alone does not exempt an active or unverifiably disabled layer");
+  }
+  assert.equal(codexResidentMcpVerdict({ ...result, layers: [flags, { ...user({ snap: {} }), disabledReason: "disabled" }] }, input).kind, "refuse",
+    "a disabled overlay cannot prove the generated configuration loaded");
+  assert.equal(codexResidentMcpVerdict({ ...result, config: { mcp_servers: { ...result.config.mcp_servers, native: { command: "n" } } } }, input).kind, "refuse",
+    "the effective server set must still be exact");
+});
+
 // ---- the drivers ----
 
 function residentLaunch(
@@ -173,6 +195,7 @@ function residentLaunch(
       onStart();
       return built();
     },
+    prepareStart: () => ({ entries: built(), issue: () => { launch.forStart(); }, revoke: () => {} }),
     preview: () => built().map((entry) => (entry.shape === "launcher" ? { ...entry, args: [...entry.args.slice(0, -1), "unissued"] } : entry)),
   };
   return launch;
@@ -187,27 +210,14 @@ function sdkOptions(over: Partial<SdkLaunchOptions>): SdkLaunchOptions {
   };
 }
 
-function idleQuery(configured: () => string[]) {
-  let release: () => void = () => {};
-  const closed = new Promise<void>((resolve) => { release = resolve; });
-  return {
-    [Symbol.asyncIterator]() {
-      return { next: async () => { await closed; return { value: undefined, done: true as const }; } };
-    },
-    async return() { release(); return { value: undefined, done: true as const }; },
-    async interrupt() { return undefined; },
-    async setPermissionMode() {},
-    async applyFlagSettings() {},
-    async setModel() {},
-    async usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET() { return {} as never; },
-    async mcpServerStatus() { return configured().map((name) => ({ name, status: "connected" })); },
-  };
-}
 
 test("a Claude advisor pin merges into the one flag-layer settings object and never replaces connectors", async () => {
   const seen: Array<Record<string, unknown>> = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    // These fakes never report how a start went, so a refused start need not wait for it;
+    // every Claude spec in this file sets the same short `residentAuthOutcomeMs`.
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       seen.push(options as unknown as Record<string, unknown>);
@@ -252,6 +262,7 @@ test("Claude starts exactly Mission's server and the snapshot, under strict MCP 
   let configured: string[] = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       seen.push(options as unknown as Record<string, unknown>);
@@ -294,6 +305,7 @@ test("Claude starts exactly Mission's server and the snapshot, under strict MCP 
 test("a Claude session that configured a server outside its snapshot fails the launch", async () => {
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => idleQuery(() => ["mission-control", "snap", "claude.ai Gmail"]) as never,
   });
@@ -306,6 +318,7 @@ test("a Claude session that configured a server outside its snapshot fails the l
 test("a Claude session that did not configure a snapshot server fails the launch", async () => {
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => idleQuery(() => ["mission-control"]) as never,
   });
@@ -318,6 +331,7 @@ test("a Claude session that did not configure a snapshot server fails the launch
 test("a snapshot server Claude reports switched off, failed or waiting on a login refuses the launch, named", async () => {
   const launchWith = (statuses: Array<{ name: string; status: string }>) => claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => ({ ...idleQuery(() => []), mcpServerStatus: async () => statuses }) as never,
   }).launch(sdkOptions({ residentMcp: residentLaunch(["snap"], () => [{ name: "snap", options: {}, shape: "stdio", command: "s", args: [], env: {} }]) }));
@@ -339,6 +353,7 @@ test("a start whose MCP servers cannot be confirmed is refused, naming why", asy
   const snapshot = () => residentLaunch(["snap"], () => [{ name: "snap", options: {}, shape: "stdio", command: "s", args: [], env: {} }]);
   const launchWith = (status: (() => Promise<Array<{ name: string; status: string }>>) | null) => claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     residentMcpSettleMs: 1_000,
     query: async () => {
@@ -361,6 +376,7 @@ test("a snapshot server still pending is asked about again until it settles", as
   };
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => ({ ...idleQuery(() => []), mcpServerStatus: async () => statuses() }) as never,
   });
@@ -375,6 +391,7 @@ test("a resident on all native sources lifts strict MCP config and the connector
   const seen: Array<Record<string, unknown>> = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       seen.push(options as unknown as Record<string, unknown>);
@@ -408,9 +425,61 @@ test("a resident on all native sources lifts strict MCP config and the connector
   await strict.stop();
 });
 
+test("the connector opt-out reaches each Claude start without pinning plugins or losing other settings", async () => {
+  const seen: Array<Record<string, unknown>> = [];
+  const spec = claudeSdkSpec({
+    executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
+    env: () => ({ PATH: "/usr/bin" }),
+    query: async ({ options }) => {
+      seen.push(options as unknown as Record<string, unknown>);
+      return idleQuery(() => Object.keys(options.mcpServers ?? {})) as never;
+    },
+  });
+  for (const resume of [null, "resident-native-id"]) {
+    const handle = await spec.launch(sdkOptions({
+      resume,
+      residentMcp: { ...residentLaunch([], () => [], () => {}, "all"), disableClaudeAiConnectors: true },
+      advisorModel: "opus",
+      residentStateDir: "/state",
+    }));
+    const options = seen.at(-1)!;
+    assert.equal("strictMcpConfig" in options, false, "plugins must still load natively");
+    assert.deepEqual(options.settings, {
+      env: { ENABLE_CLAUDEAI_MCP_SERVERS: "false" },
+      advisorModel: "opus", autoMemoryDirectory: "/state", autoMemoryEnabled: true,
+    });
+    await handle.stop();
+  }
+});
+
+test("a pinned resident keeps strict MCP configuration when its saved connector opt-out is true", async (t) => {
+  const seen: Array<Record<string, unknown>> = [];
+  const spec = claudeSdkSpec({
+    executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
+    env: () => ({ PATH: "/usr/bin" }),
+    query: async ({ options }) => {
+      seen.push(options as unknown as Record<string, unknown>);
+      return idleQuery(() => Object.keys(options.mcpServers ?? {})) as never;
+    },
+  });
+  // Switching back to pinned sources retains the saved preference, but must not apply it.
+  const handle = await spec.launch(sdkOptions({
+    residentMcp: { ...residentLaunch([], () => [], () => {}, "pinned"), disableClaudeAiConnectors: true },
+  }));
+  t.after(() => handle.stop());
+  const options = seen.at(-1)!;
+  assert.equal(options.strictMcpConfig, true);
+  assert.deepEqual(options.settings, { disableClaudeAiConnectors: true }, "pinned settings contain no opt-out environment override");
+  assert.equal((options.env as Record<string, string | undefined>).ENABLE_CLAUDEAI_MCP_SERVERS, undefined,
+    "the saved preference must not add the opt-out to the child environment either");
+});
+
 test("a resident on all native sources is checked only for the servers Mission Control put in its set", async () => {
   const launchWith = (statuses: Array<{ name: string; status: string }>) => claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async () => ({ ...idleQuery(() => []), mcpServerStatus: async () => statuses }) as never,
   }).launch(sdkOptions({
@@ -437,6 +506,7 @@ test("a resident on all native sources is checked only for the servers Mission C
   await assert.rejects(
     claudeSdkSpec({
       executable: async () => "/fake/claude",
+      residentAuthOutcomeMs: 50,
       env: () => ({ PATH: "/usr/bin" }),
       query: async () => ({ ...idleQuery(() => []), mcpServerStatus: async () => [mission, linear, { name: "claude.ai Slack", status: "connected" }] }) as never,
     }).launch(sdkOptions({ residentMcp: residentLaunch(["linear"], () => [{ name: "linear", options: {}, shape: "stdio", command: "l", args: [], env: {} }]) })),
@@ -448,6 +518,7 @@ test("a server name that is an Object.prototype key is an own mcpServers entry, 
   let servers: Record<string, unknown> = {};
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ options }) => {
       servers = (options as { mcpServers: Record<string, unknown> }).mcpServers;
@@ -462,48 +533,306 @@ test("a server name that is an Object.prototype key is an own mcpServers entry, 
   await handle.stop();
 });
 
-/** A scripted app-server: replies by method; `config/read` answers from a function. */
-class ScriptedServer implements AppServerTransport {
-  readonly sent: Array<Record<string, unknown>> = [];
-  pid = 1;
-  private queued: unknown[] = [];
-  private waiting: ((value: IteratorResult<unknown>) => void) | null = null;
-  private ended = false;
-  constructor(private readonly replies: Record<string, (params: unknown) => unknown>) {}
-  send(frame: unknown): void {
-    const msg = frame as { id?: number; method?: string; params?: unknown };
-    this.sent.push(msg as Record<string, unknown>);
-    if (msg.id === undefined || !msg.method) return;
-    const reply = this.replies[msg.method];
-    this.push(reply ? { id: msg.id, result: reply(msg.params) } : { id: msg.id, error: { code: -32601, message: msg.method } });
-  }
-  push(frame: unknown): void {
-    if (this.ended) return;
-    const waiter = this.waiting;
-    if (waiter) {
-      this.waiting = null;
-      waiter({ value: frame, done: false });
-    } else this.queued.push(frame);
-  }
-  get frames(): AsyncIterable<unknown> {
-    const next = async (): Promise<IteratorResult<unknown>> => {
-      const queued = this.queued.shift();
-      if (queued !== undefined) return { value: queued, done: false };
-      if (this.ended) return { value: undefined, done: true };
-      return new Promise<IteratorResult<unknown>>((resolve) => { this.waiting = resolve; });
-    };
-    return { [Symbol.asyncIterator]: () => ({ next }) };
-  }
-  async close(): Promise<void> {
-    this.ended = true;
-    this.waiting?.({ value: undefined, done: true });
-  }
-  calls(method: string) {
-    return this.sent.filter((frame) => frame.method === method);
-  }
-}
 
 const THREAD = { thread: { id: "thread-1", path: "/x/rollout.jsonl", status: { type: "idle" }, turns: [] }, model: "gpt-5", modelProvider: "openai", serviceTier: null, cwd: "/wt", instructionSources: [] };
+
+test("Codex native runs keep the normal home, attach the custom snapshot, and read native layers on each start", async () => {
+  const name = "notes.custom";
+  const resident = residentLaunch([name], () => [
+    { name, options: {}, shape: "launcher", command: "/usr/bin/node", args: ["/launcher", "--credential", "/run/credential.json"], env: {} },
+  ], () => {}, "all");
+  const mission = { command: "native-mission", args: ["old"], env: { MISSION_PORT: "2" } };
+  const glean = { url: "https://glean.example.test/mcp" };
+  for (const resume of [null, "thread-1"]) {
+    const startsBeforePreflight = resident.starts;
+    const current = resume ? { added: { command: "new" } } : {};
+    let threadOpened = false;
+    const server = new ScriptedServer({
+      initialize: () => ({}),
+      "config/read": () => {
+        if (!threadOpened) assert.equal(resident.starts, startsBeforePreflight, "preflight must not issue tickets");
+        return {
+          config: { developer_instructions: null, mcp_servers: { glean, ...current, "mission-control": {}, [name]: {} } },
+          layers: [{
+            ...flags,
+            config: { mcp_servers: { "mission-control": { required: true }, [name]: { required: true } } },
+          }, user({ glean, ...current, "mission-control": mission })],
+        };
+      },
+      [resume ? "thread/resume" : "thread/start"]: () => {
+        assert.equal(resident.starts, startsBeforePreflight + 1, "thread startup must have fresh tickets");
+        threadOpened = true;
+        return THREAD;
+      },
+      "turn/start": () => ({ turn: { id: "turn-1", status: "inProgress", items: [] } }),
+    });
+    const handle = await codexSdkSpec({ connect: async (args, _cwd, _home, options) => {
+      assert.equal(resident.starts, startsBeforePreflight, "connecting must not issue launcher tickets");
+      assert.equal(options?.codexHome, undefined);
+      assert.ok(args.includes("project_root_markers=[]"));
+      const override = args.find((arg) => arg.startsWith("mcp_servers=")) ?? "";
+      assert.match(override, /"mission-control" = \{ command = .*\/mcp\.mjs.*required = true/);
+      assert.match(override, /"notes\.custom" = \{ command = .*\/run\/credential\.json.*required = true/);
+      assert.ok(!args.some((arg) => arg.includes("glean")));
+      return server;
+    } }).launch(sdkOptions({ residentMcp: resident, resume }));
+    const methods = server.sent.map((frame) => frame.method);
+    const start = methods.indexOf(resume ? "thread/resume" : "thread/start");
+    const layerRead = server.sent.findIndex((frame) => frame.method === "config/read"
+      && (frame.params as { includeLayers?: boolean }).includeLayers);
+    assert.ok(layerRead >= 0 && layerRead < start);
+    assert.ok(methods.lastIndexOf("config/read") > start && methods.lastIndexOf("config/read") < methods.indexOf("turn/start"));
+    await handle.stop();
+  }
+  assert.equal(resident.starts, 2);
+  assert.equal(existsSync(resident.privateDir), false, "native runs generate no overlay");
+});
+
+const missionRegistrations = {
+  "mission-control": { command: "/usr/bin/node", args: ["/mcp.mjs"], env: { MISSION_PORT: "1" }, required: true },
+};
+
+for (const resume of [null, "thread-1"]) {
+  test(`Codex native ${resume ? "resume" : "launch"} refuses a configuration change during thread startup`, async (t) => {
+    const resident = residentLaunch(["notes"], () => [
+      { name: "notes", options: {}, shape: "stdio", command: "/usr/bin/notes", args: [], env: {} },
+    ], () => {}, "all");
+    const overrides = { ...missionRegistrations, notes: { command: "/usr/bin/notes", required: true } };
+    let threadOpened = false;
+    const server = new ScriptedServer({
+      initialize: () => ({}),
+      "config/read": () => ({
+        config: { developer_instructions: null, mcp_servers: overrides },
+        layers: [
+          { ...flags, version: "flags", config: { mcp_servers: overrides } },
+          { ...user({ glean: { url: "https://glean.example.test/mcp" } }), version: threadOpened ? "new" : "old" },
+        ],
+      }),
+      [resume ? "thread/resume" : "thread/start"]: () => {
+        threadOpened = true;
+        return THREAD;
+      },
+      "turn/start": () => ({ turn: { id: "turn-1", status: "inProgress", items: [] } }),
+    });
+    t.after(() => server.close());
+    await assert.rejects(codexSdkSpec({ connect: async () => server }).launch(sdkOptions({ residentMcp: resident, resume })),
+      /Codex configuration changed during thread startup/);
+    assert.equal(threadOpened, true);
+    assert.equal(server.calls("turn/start").length, 0);
+  });
+}
+
+test("Codex native launch opens a thread with no custom MCP servers selected", async (t) => {
+  const resident = residentLaunch([], () => [], () => {}, "all");
+  const glean = { url: "https://glean.example.test/mcp" };
+  const server = new ScriptedServer({
+    initialize: () => ({}),
+    "config/read": () => ({
+      config: { developer_instructions: null, mcp_servers: { glean, ...missionRegistrations } },
+      layers: [{ ...flags, config: { mcp_servers: missionRegistrations } }, user({ glean })],
+    }),
+    "thread/start": () => THREAD,
+    "turn/start": () => ({ turn: { id: "turn-1", status: "inProgress", items: [] } }),
+  });
+  const handle = await codexSdkSpec({ connect: async (args, _cwd, _home, options) => {
+    assert.equal(options?.codexHome, undefined);
+    assert.match(args.find((arg) => arg.startsWith("mcp_servers=")) ?? "", /"mission-control" = \{ .*required = true/);
+    assert.ok(!args.some((arg) => arg.includes("glean")), "Glean loads from native config");
+    return server;
+  } }).launch(sdkOptions({ residentMcp: resident }));
+  t.after(() => handle.stop());
+
+  const layerRead = server.sent.findIndex((frame) => frame.method === "config/read"
+    && (frame.params as { includeLayers?: boolean }).includeLayers);
+  assert.ok(layerRead >= 0 && layerRead < server.sent.findIndex((frame) => frame.method === "thread/start"));
+  assert.equal(server.calls("thread/start").length, 1);
+  assert.equal(server.calls("turn/start").length, 1);
+});
+
+const nativeRegistrations = { ...missionRegistrations, notes: { command: "/usr/bin/notes", required: true } };
+const optionalNotes = { ...nativeRegistrations, notes: { ...nativeRegistrations.notes, required: false } };
+for (const [failure, name, overrides, effective] of [
+  ["the custom registration is missing from the effective config", "notes", nativeRegistrations, missionRegistrations],
+  ["the custom registration is disabled", "notes", nativeRegistrations,
+    { ...nativeRegistrations, notes: { ...nativeRegistrations.notes, enabled: false } }],
+  ["the custom launch override is missing", "notes", missionRegistrations, nativeRegistrations],
+  ["the custom launch override is optional", "notes", optionalNotes, optionalNotes],
+  ["the Mission Control registration is disabled", "mission-control", nativeRegistrations,
+    { ...nativeRegistrations, "mission-control": { ...nativeRegistrations["mission-control"], enabled: false } }],
+] as const) {
+  test(`Codex native launch refuses before opening a thread when ${failure}`, async (t) => {
+    const resident = residentLaunch(["notes"], () => [
+      { name: "notes", options: {}, shape: "stdio", command: nativeRegistrations.notes.command, args: [], env: {} },
+    ], () => {}, "all");
+    const server = new ScriptedServer({
+      initialize: () => ({}),
+      "config/read": () => ({
+        config: { developer_instructions: null, mcp_servers: effective },
+        layers: [{ ...flags, config: { mcp_servers: overrides } }],
+      }),
+      "thread/start": () => THREAD,
+    });
+    t.after(() => server.close());
+    await assert.rejects(codexSdkSpec({ connect: async () => server }).launch(sdkOptions({ residentMcp: resident })), {
+      message: name === "mission-control"
+        ? "Codex cannot route operator input because mcp_servers.mission-control.enabled disables the server. Update the effective Codex configuration and retry."
+        : `this resident's native MCP servers cannot start: Codex did not load the launch registration for MCP server ${name}`,
+    });
+    assert.equal(server.calls("thread/start").length, 0);
+    assert.equal(server.calls("thread/resume").length, 0);
+    assert.equal(resident.starts, 0, "refused preflight must leave tickets unissued");
+  });
+}
+
+test("Codex native launches refuse custom name collisions and Mission Control config contamination before opening a thread", async () => {
+  const resident = residentLaunch(["notes.custom"], () => [], () => {}, "all");
+  for (const [layer, reason] of [
+    [project({ "Notes.Custom": { command: "x" } }), /already defines the custom MCP server Notes.Custom/],
+    [user({ "mission-control": { command: "m", env: { UNEXPECTED: "demo" } } }), /sets mcp_servers\.mission-control\.env\.UNEXPECTED, which a resident launch cannot override/],
+  ] as const) {
+    const server = new ScriptedServer({
+      initialize: () => ({}),
+      "config/read": () => ({ config: { developer_instructions: null }, layers: [flags, layer] }),
+      "thread/start": () => THREAD,
+    });
+    await assert.rejects(codexSdkSpec({ connect: async () => server }).launch(sdkOptions({ residentMcp: resident })), reason);
+    assert.equal(server.calls("thread/start").length, 0);
+  }
+});
+
+// The operator's ~/.codex/config.toml after Install Claude integrations (packaged app) and
+// the Setup trust action: the shape that refused every native-MCP Codex resident.
+const setupRegistration = {
+  command: "/Applications/Mission Control.app/Contents/MacOS/Mission Control",
+  args: ["/Applications/Mission Control.app/Contents/Resources/app/dist/mcp/server.mjs"],
+  env: { ELECTRON_RUN_AS_NODE: "1" },
+  default_tools_approval_mode: "approve",
+};
+
+test("Codex native launch opens a thread over the registration Mission Control's own setup writes", async (t) => {
+  const resident = residentLaunch([], () => [], () => {}, "all");
+  const server = new ScriptedServer({
+    initialize: () => ({}),
+    "config/read": () => ({
+      config: { developer_instructions: null, mcp_servers: missionRegistrations },
+      layers: [{ ...flags, config: { mcp_servers: missionRegistrations } }, user({ "mission-control": setupRegistration })],
+    }),
+    "thread/start": () => THREAD,
+    "turn/start": () => ({ turn: { id: "turn-1", status: "inProgress", items: [] } }),
+  });
+  // A daemon under plain node: its descriptor carries no ELECTRON_RUN_AS_NODE.
+  const handle = await codexSdkSpec({ connect: async () => server }).launch(sdkOptions({ residentMcp: resident }));
+  t.after(() => handle.stop());
+  assert.equal(server.calls("thread/start").length, 1);
+});
+
+test("Mission Control's own server tolerates only the user-layer fields its setup writes, naming any other key", () => {
+  const mission = { serverName: "mission-control", command: "/usr/bin/node", args: ["/mcp.mjs"], env: { MISSION_PORT: "1" } };
+  const read = (registration: Record<string, unknown>, layer: unknown = user({ "mission-control": registration })) => checkCodexNativeResidentMcp({
+    config: { mcp_servers: missionRegistrations },
+    layers: [{ ...flags, config: { mcp_servers: missionRegistrations } }, layer],
+  }, [], mission);
+  assert.equal(read(setupRegistration).ok, true, "packaged-app registration on a plain-node daemon");
+  assert.equal(read({ ...setupRegistration, env: {} }).ok, true);
+  assert.equal(read({ command: "m" }).ok, true);
+  assert.equal(read({ ...setupRegistration, env: { MISSION_PORT: "9" } }).ok, true, "the flags supply this key");
+  const electronMission = { ...mission, env: { ...mission.env, ELECTRON_RUN_AS_NODE: "1" } };
+  assert.equal(checkCodexNativeResidentMcp({
+    config: { mcp_servers: missionRegistrations },
+    layers: [{ ...flags, config: { mcp_servers: missionRegistrations } }, user({ "mission-control": setupRegistration })],
+  }, [], electronMission).ok, true, "packaged-app registration on the packaged daemon");
+  const refused = (registration: Record<string, unknown>, layer?: unknown) => {
+    const result = read(registration, layer);
+    assert.equal(result.ok, false);
+    return (result as { reason: string }).reason;
+  };
+  const file = "/run/codex-home/config.toml";
+  for (const [registration, key] of [
+    [{ ...setupRegistration, default_tools_approval_mode: "prompt" }, "default_tools_approval_mode"],
+    [{ ...setupRegistration, url: "https://elsewhere.test/mcp" }, "url"],
+    [{ ...setupRegistration, enabled: false }, "enabled"],
+    [{ ...setupRegistration, cwd: "/tmp" }, "cwd"],
+    [{ ...setupRegistration, tools: { request_input: { approval_mode: "prompt" } } }, "tools"],
+    [{ ...setupRegistration, env: { NODE_OPTIONS: "--require /evil.js" } }, "env.NODE_OPTIONS"],
+    [{ ...setupRegistration, env: { ELECTRON_RUN_AS_NODE: "0" } }, "env.ELECTRON_RUN_AS_NODE"],
+    [{ ...setupRegistration, env: "ELECTRON_RUN_AS_NODE=1" }, "env"],
+  ] as const) {
+    const reason = refused(registration);
+    assert.ok(reason.includes(`the user configuration ${file}`), reason);
+    assert.ok(reason.includes(`mcp_servers.mission-control.${key}`), `${key}: ${reason}`);
+    assert.match(reason, /remove it there to launch this resident/);
+  }
+  const reason = refused(setupRegistration, project({ "mission-control": setupRegistration }));
+  assert.match(reason, /the project configuration \/repo\/\.codex also defines Mission Control's own MCP server mission-control; remove it there/);
+});
+
+test("the pinned overlay leaves out the setup registration, so it cannot reach the layer verdict", () => {
+  const toml = [
+    'model = "gpt-5"',
+    "[mcp_servers.mission-control]",
+    `command = ${JSON.stringify(setupRegistration.command)}`,
+    `args = ${JSON.stringify(setupRegistration.args)}`,
+    'default_tools_approval_mode = "approve"',
+    "[mcp_servers.mission-control.env]",
+    'ELECTRON_RUN_AS_NODE = "1"',
+    "",
+  ].join("\n");
+  const generated = residentCodexConfig(toml, [], [], "/home/.codex");
+  assert.doesNotMatch(generated, /mission-control|approval_mode|ELECTRON_RUN_AS_NODE/);
+  assert.match(generated, /model = "gpt-5"/);
+});
+
+test("Codex bounds resident discovery to its workspace on launch and resume, excluding an active operator-home layer", async (t) => {
+  const operator = join(root, "active-home", ".codex");
+  mkdirSync(operator, { recursive: true });
+  const original = '[mcp_servers.mission-control]\ncommand = "native-mission"\nenv = { NATIVE = "must-not-merge" }\n';
+  writeFileSync(join(operator, "config.toml"), original);
+  const previousHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = operator;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousHome;
+  });
+  for (const resume of [null, "thread-1"]) {
+    const resident = residentLaunch([], () => []);
+    const overlayConfig = join(resident.privateDir, "codex-home", "config.toml");
+    let bounded = false;
+    const server = new ScriptedServer({
+      initialize: () => ({}),
+      "config/read": () => ({
+        config: { mcp_servers: { "mission-control": { command: "m", ...(!bounded ? { env: { NATIVE: "must-not-merge" } } : {}) } } },
+        layers: [flags, { name: { type: "user", file: overlayConfig }, config: {} }, ...(!bounded ? [{
+          name: { type: "project", dotCodexFolder: operator },
+          config: { mcp_servers: { "mission-control": { command: "native-mission", env: { NATIVE: "must-not-merge" } } } },
+        }] : [])],
+      }),
+      "thread/start": () => THREAD,
+      "thread/resume": () => THREAD,
+      "turn/start": () => ({ turn: { id: "turn-1", status: "inProgress", items: [] } }),
+    });
+    const spec = codexSdkSpec({ connect: async (args) => {
+      bounded = args.some((arg, i) => arg === "-c" && args[i + 1] === "project_root_markers=[]");
+      return server;
+    } });
+    const handle = await spec.launch(sdkOptions({ residentMcp: resident, resume }));
+    assert.ok(bounded, "ancestors of a resident workspace must not reintroduce the native home");
+    const method = resume ? "thread/resume" : "thread/start";
+    assert.equal(server.calls(method).length, 1);
+    const order = server.sent.map((frame) => frame.method);
+    assert.ok(order.lastIndexOf("config/read") < order.indexOf(method));
+    assert.equal(readFileSync(join(operator, "config.toml"), "utf8"), original);
+    await handle.stop();
+  }
+  const ordinary = new ScriptedServer({
+    initialize: () => ({}), "config/read": () => ({ config: {} }),
+    "thread/start": () => THREAD, "turn/start": () => ({ turn: { id: "turn-1", status: "inProgress", items: [] } }),
+  });
+  const handle = await codexSdkSpec({ connect: async (args) => {
+    assert.ok(!args.some((arg) => arg.startsWith("project_root_markers=")), "ordinary sessions keep native ancestor discovery");
+    return ordinary;
+  } }).launch(sdkOptions({}));
+  await handle.stop();
+});
 
 test("Codex starts on the run's overlay, switches off a foreign server, and verifies before the thread exists", async () => {
   const operator = join(root, "codex-operator");
@@ -531,7 +860,11 @@ test("Codex starts on the run's overlay, switches off a foreign server, and veri
       const disabled = readFileSync(overlayConfig, "utf8").includes('[mcp_servers."proj"]\nenabled = false');
       return {
         config: { mcp_servers: { snap: { command: "s" }, secret: {}, "mission-control": {}, proj: { command: "p", ...(disabled ? { enabled: false } : {}) } } },
-        layers: [flags, project({ proj: { command: "p" } }), user({ snap: { command: "s" }, secret: {}, ...(disabled ? { proj: { enabled: false } } : {}) })]
+        layers: [flags, {
+          name: { type: "project", dotCodexFolder: operator },
+          config: { mcp_servers: { "mission-control": { command: "native-mission" }, native: { command: "n" } } },
+          disabledReason: "Project configuration is not trusted",
+        }, project({ proj: { command: "p" } }), user({ snap: { command: "s" }, secret: {}, ...(disabled ? { proj: { enabled: false } } : {}) })]
           .map((layer) => (layer.name.type === "user" ? { ...layer, name: { type: "user", file: overlayConfig } } : layer)),
       };
     },

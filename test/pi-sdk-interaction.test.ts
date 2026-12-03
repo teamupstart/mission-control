@@ -1,3 +1,5 @@
+import { deferred } from "./helpers/deferred.ts";
+import { injectionFingerprint } from "../src/server/injections.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PiUIBridge } from "../src/server/harness/pi/sdk-ui.ts";
@@ -141,6 +143,7 @@ for (const trusted of [true, false]) {
     assert.equal(sdk.trust, trusted);
     assert.deepEqual(sdk.trustDecisions, [trusted]);
     assert.equal(sdk.runtime.session.deliveries.length, 1);
+    assert.equal(await handle.acceptedPromptFingerprint, injectionFingerprint(launchOptions().prompt!));
     await handle.stop();
     await stream.done;
   });
@@ -151,6 +154,7 @@ test("stop during trust leaves Pi's decision untouched and creates no session", 
   const handle = await piSdkSpec(fakePiSdkDeps(sdk)).launch(launchOptions());
   const stream = collect(handle);
   await handle.stop(); await stream.done;
+  assert.equal(await handle.acceptedPromptFingerprint, null);
   assert.equal(sdk.trust, null);
   assert.equal(sdk.runtime.session.deliveries.length, 0);
   assert.equal(stream.events.some((e) => e.kind === "bound"), false);
@@ -231,6 +235,42 @@ test("stop during extension startup settles its question and disposes the runtim
   assert.equal(answered, undefined);
   assert.equal(sdk.runtime.disposals, 1);
   assert.equal(sdk.runtime.session.deliveries.length, 0);
+});
+
+test("stop during runtime creation retries disposal if the late runtime refuses its first stop", async () => {
+  const sdk = new FakePiSdk();
+  sdk.trustRequiring = true;
+  const creating = deferred();
+  const release = deferred();
+  sdk.createRuntime = async options => {
+    assert.equal(typeof options.projectTrust, "function");
+    if (typeof options.projectTrust === "function") await options.projectTrust();
+    creating.resolve();
+    await release.promise;
+    return sdk.runtime;
+  };
+  const dispose = sdk.runtime.dispose.bind(sdk.runtime);
+  let attempts = 0;
+  sdk.runtime.dispose = async () => {
+    if (++attempts === 1) throw new Error("late runtime refused disposal");
+    await dispose();
+  };
+  const handle = await piSdkSpec(fakePiSdkDeps(sdk)).launch(launchOptions());
+  const stream = collect(handle);
+  await settle();
+  const request = stream.events.find(event => event.kind === "request");
+  assert.ok(request?.kind === "request");
+  await handle.answer(request.request.id, {kind: "option", number: 1, label: "Trust project"});
+  await creating.promise;
+  const stopping = handle.stop();
+  release.resolve();
+  await assert.rejects(stopping, /late runtime refused disposal/);
+  assert.equal(handle.runtimeClosed, undefined);
+  assert.equal(stream.events.some(event => event.kind === "exited"), false);
+  await handle.stop();
+  await stream.done;
+  assert.ok(handle.runtimeClosed);
+  assert.equal(sdk.runtime.disposals, 1);
 });
 
 test("unavailable repository evidence leaves PR provenance absent", async () => {

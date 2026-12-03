@@ -3,10 +3,20 @@ import { ghBin } from "../config.ts";
 import { run } from "../util/exec.ts";
 import type { RunResult } from "../util/exec.ts";
 import { clipUtf8Bytes, utf8Bytes } from "../util/utf8.ts";
-import { BODY_ONLY_FINDINGS_MARKER, isCleanReview, isOurs, parseMarker } from "./marker.ts";
+import {
+  BODY_ONLY_FINDINGS_MARKER,
+  isCleanReview,
+  isOurBodyFindingsReview,
+  isOurs,
+  parseMarker,
+  reviewHeader,
+} from "./marker.ts";
 import type { OurThread } from "./verdict.ts";
 import type { PlannedComment } from "./verdict.ts";
 import type { ChecksState, MergeableState, ReviewDecision } from "@shared/shipping.ts";
+import type { InspectorComment } from "@shared/types.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
+import { CHECK_CONTEXTS, rollUpChecks } from "../github/check-rollup.ts";
 
 // Everything that talks to GitHub, through the `gh` CLI.
 //
@@ -21,6 +31,7 @@ import type { ChecksState, MergeableState, ReviewDecision } from "@shared/shippi
 
 /** Generous next to `pr.ts`'s 8s: these carry a whole PR's thread history or a review body. */
 const GH_TIMEOUT_MS = 20_000;
+const GIT_OBJECT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 /** Full GraphQL connection pages and their validation ceilings share one budget. */
 export const GITHUB_PAGE_SIZE = 100;
@@ -37,6 +48,12 @@ export interface GhResult<T> {
   outcomeUnknown?: boolean;
   /** The response did not fit in the pipe. Retrying the same request cannot produce less. */
   tooLarge?: boolean;
+  /**
+   * Everything `gh` printed to stderr, unclipped. `error` keeps only its first 300 bytes for
+   * the operator, and gh prints the HTTP status at the END of its message, so a long 422
+   * would lose it there. `classifyReviewRefusal` reads this instead.
+   */
+  stderr?: string;
 }
 
 /**
@@ -70,7 +87,79 @@ function fail<T>(what: string, res: RunResult): GhResult<T> {
     error: `${what} failed (exit ${res.code}): ${detail}`,
     outcomeUnknown: res.outcomeUnknown,
     tooLarge: res.overflowed,
+    stderr: res.stderr,
   };
+}
+
+/**
+ * Why GitHub refused a review, as far as attributing the refusal goes.
+ *
+ * - `whole-review`: the refusal says nothing about any one comment in the review - a rate
+ *   limit (429, or a 403 naming a secondary rate limit), an auth refusal (401), an organization's
+ *   SAML SSO refusal (whatever status it carries), a server error (5xx), a head that moved under the
+ *   review, and any other status that is not 422. No finding is ever charged for one.
+ * - `validation`: a 422 on a head that has not moved. GitHub validated the review against
+ *   the commit it names and rejected something in it, most often a line it cannot anchor.
+ */
+export type ReviewRefusalClass = "whole-review" | "validation";
+
+/** gh's wording for an organization's SAML SSO refusal, which GraphQL can report as a 422. */
+const SSO_REFUSAL_RE =
+  /Resource protected by organization SAML enforcement|has enabled or enforced SAML SSO/i;
+
+/**
+ * GitHub's wording when one review comment cannot be anchored: its line, path or position
+ * could not be resolved, or is not in the diff. Other 422s, such as the one-pending-review
+ * limit, are about the review as a whole and say nothing about any draft.
+ */
+const ANCHOR_REFUSAL_RE =
+  /\b(?:line|path|position|start[ _]line)\b[^()\n]*?\b(?:could not be resolved|must be part of the diff|is not part of the diff|is outside the diff|is invalid)/i;
+
+/** gh ends an API error with `(HTTP nnn)`. The last one wins, in case a body quoted another. */
+function httpStatus(stderr: string): number | null {
+  const all = [...stderr.matchAll(/\(HTTP (\d{3})\)/g)];
+  const last = all.at(-1);
+  return last ? Number(last[1]) : null;
+}
+
+/**
+ * Classify a review POST GitHub refused. The one place that decides it: the worker's
+ * drafts-only path and its retry of a mixed review both ask here, and nothing else does.
+ *
+ * Reads the status from gh's stderr, where gh prints it last. A status it
+ * cannot find is `whole-review`, so a change in gh's wording can make the refusal cap
+ * engage less often but can never pin a refusal on the wrong finding. The same holds for
+ * the message: a 422 is `validation` only when it names a comment that could not be
+ * anchored (`ANCHOR_REFUSAL_RE`).
+ *
+ * `headUnmoved` is called only for a 422, and it is the only extra request a refusal costs:
+ * GitHub also answers 422 for a review whose `commit_id` is no longer the pull request's
+ * head, and that says nothing about any finding. A failed read is not proof the head stayed
+ * put, so it reads as moved.
+ *
+ * A result that was not a refusal at all - a lost response, or a success - is
+ * `whole-review` too. It should never be asked, and if it is, nothing gets counted.
+ */
+export async function classifyReviewRefusal(
+  res: GhResult<unknown>,
+  headUnmoved: () => Promise<boolean>,
+): Promise<ReviewRefusalClass> {
+  if (!wasRefused(res)) return "whole-review";
+  const stderr = res.stderr ?? "";
+  if (SSO_REFUSAL_RE.test(stderr)) return "whole-review";
+  if (httpStatus(stderr) !== 422) return "whole-review";
+  if (!ANCHOR_REFUSAL_RE.test(stderr)) return "whole-review";
+  return (await headUnmoved()) ? "validation" : "whole-review";
+}
+
+/**
+ * GitHub's reason for a refusal, as recorded on the finding it was pinned on: what gh
+ * printed, with the `gh:` prefix dropped, whitespace collapsed, secrets scrubbed, and
+ * clipped to 300 bytes like every other GitHub error this subsystem stores.
+ */
+export function refusalReason(res: GhResult<unknown>): string {
+  const raw = (res.stderr || res.error || "GitHub refused the review").replace(/^gh:\s*/, "");
+  return clipUtf8Bytes(scrubSecrets(raw.replace(/\s+/g, " ").trim()), 300);
 }
 
 /**
@@ -136,6 +225,229 @@ export function parsePrUrl(
   };
 }
 
+/** Latest ref update for the source branch of one open PR, including fork PRs. */
+export interface InspectorBranchActivity {
+  prKey: string;
+  repository: string;
+  ref: string;
+  headSha: string;
+  activityId: number;
+  changedAt: number;
+  verifiedForcePushId?: string;
+  refHistory: { prCreatedAt: number; anchorActivityId: number; anchorChangedAt: number; updatesChecked: number };
+}
+
+const refOid = z.string().regex(GIT_OBJECT_ID);
+const recoveryHeadOid = refOid.refine(oid => !/^0+$/.test(oid));
+// GitHub returns the short name of a refs/heads/ ref. Malformed names cannot prove a rename.
+const recoveryBranchName = z.string().min(1).refine(name =>
+  !name.endsWith(".") && !name.includes("..") && !name.includes("@{") && !/[~^:?*[\\]/.test(name)
+  && ![...name].some(char => char.charCodeAt(0) <= 0x20 || char.charCodeAt(0) === 0x7f)
+  && name.split("/").every(part => part.length > 0 && !part.startsWith(".") && !part.endsWith(".lock")));
+
+const recoveryPullRequest = z.object({
+  number: z.number().int(), state: z.enum(["open", "closed"]), created_at: z.iso.datetime(),
+  base: z.object({ repo: z.object({ full_name: z.string() }) }),
+  head: z.object({ ref: recoveryBranchName, sha: recoveryHeadOid,
+    repo: z.object({ full_name: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }) }),
+});
+
+const refUpdate = z.object({
+  id: z.number().int().positive(), ref: z.string(), before: refOid, after: refOid,
+  timestamp: z.iso.datetime().optional(), pushed_at: z.iso.datetime().optional(), activity_type: z.string().optional(),
+}).transform((row, ctx) => {
+  const timestamp = row.timestamp ?? row.pushed_at;
+  if (!timestamp || (row.timestamp && row.pushed_at && row.timestamp !== row.pushed_at)) {
+    ctx.addIssue({ code: "custom", message: "Ambiguous branch activity time" });
+    return z.NEVER;
+  }
+  return { ...row, changedAt: Date.parse(timestamp) };
+});
+
+function verifyRefHistory(
+  updates: z.output<typeof refUpdate>[], ref: string, head: string, prCreatedAt: number,
+): InspectorBranchActivity["refHistory"] | null {
+  // Walk backwards from the current head. A pre-grant observation of this head
+  // identifies its latest arrival only if the ref could not have left it since
+  // the PR opened. Both the start boundary and the activity times are GitHub's.
+  let expectedAfter = head;
+  let newestTime = Infinity;
+  const seen = new Set<number>();
+  for (const update of updates) {
+    if (update.ref !== ref || update.after !== expectedAfter || update.changedAt > newestTime
+        || seen.has(update.id) || (seen.size > 0 && update.after === head)) return null;
+    seen.add(update.id);
+    if (update.changedAt + 1_000 <= prCreatedAt) {
+      return { prCreatedAt, anchorActivityId: update.id, anchorChangedAt: update.changedAt, updatesChecked: seen.size };
+    }
+    if (update.before === head || /^0+$/.test(update.before) || /^0+$/.test(update.after)) return null;
+    expectedAfter = update.before;
+    newestTime = update.changedAt;
+  }
+  return null;
+}
+
+async function readRecoveryApi(endpoint: string, ...args: string[]) {
+  try {
+    const response = await run(ghBin(), ["api", "--hostname", "github.com", "-H", "Cache-Control: no-cache", endpoint, ...args], { timeoutMs: GH_TIMEOUT_MS });
+    return response.overflowed || response.outcomeUnknown ? null : { code: response.code, body: JSON.parse(response.stdout) as unknown };
+  } catch { return null; }
+}
+
+async function readRecoveryRest(endpoint: string) {
+  const response = await readRecoveryApi(endpoint);
+  return response?.code === 0 ? response.body : null;
+}
+
+function readRefActivity(repository: string, ref: string, count: number) {
+  // Include force pushes, merges and branch recreation.
+  const query = new URLSearchParams({ ref, direction: "desc", per_page: String(count) });
+  return readRecoveryRest(`repos/${repository}/activity?${query}`);
+}
+
+async function readRecoveryPull(pr: NonNullable<ReturnType<typeof parsePrUrl>>) {
+  const base = `${pr.owner}/${pr.repo}`;
+  const pull = recoveryPullRequest.safeParse(await readRecoveryRest(`repos/${base}/pulls/${pr.number}`));
+  if (!pull.success || pull.data.number !== pr.number || pull.data.base.repo.full_name.toLowerCase() !== base.toLowerCase()) return null;
+  return pull.data;
+}
+
+const recoveryTip = z.object({
+  prKey: z.string(), headSha: z.string(), repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+  ref: z.string().startsWith("refs/heads/"), activityId: z.number().int().positive(), changedAt: z.number(),
+  verifiedForcePushId: z.string().min(1).optional(),
+});
+
+const recoveryPullQuery = `query RecoveryPull($owner:String!,$repo:String!,$number:Int!,$since:DateTime!){
+  repository(owner:$owner,name:$repo){nameWithOwner pullRequest(number:$number){
+    number state headRefName headRefOid headRepository{nameWithOwner}
+    timelineItems(first:1,since:$since,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT,HEAD_REF_DELETED_EVENT,HEAD_REF_RESTORED_EVENT,CLOSED_EVENT,REOPENED_EVENT]){
+      pageInfo{hasNextPage} nodes{__typename ... on Node{id}
+        ... on HeadRefForcePushedEvent{createdAt beforeCommit{oid} afterCommit{oid} ref{prefix name repository{nameWithOwner}}}}
+    }
+  }}
+}`;
+
+const timelineEvent = z.object({
+  __typename: z.enum(["HeadRefForcePushedEvent", "HeadRefDeletedEvent", "HeadRefRestoredEvent", "ClosedEvent", "ReopenedEvent"]),
+  id: z.string().min(1),
+}).loose();
+const forcePushEvent = timelineEvent.extend({
+  __typename: z.literal("HeadRefForcePushedEvent"), createdAt: z.iso.datetime(),
+  beforeCommit: z.object({ oid: z.string() }), afterCommit: z.object({ oid: z.string() }),
+  ref: z.object({ prefix: z.string(), name: z.string(), repository: z.object({ nameWithOwner: z.string() }) }),
+});
+const recoveryPullSnapshot = z.object({
+  errors: z.array(z.object({ message: z.string(), path: z.array(z.union([z.string(), z.number()])).optional() })).optional(),
+  data: z.object({ repository: z.object({ nameWithOwner: z.string(), pullRequest: z.looseObject({
+    number: z.number().int(),
+  }) }) }),
+});
+const recoveryFields = {
+  state: z.enum(["OPEN", "CLOSED", "MERGED"]),
+  headRefOid: recoveryHeadOid,
+  headRefName: recoveryBranchName,
+  headRepository: z.object({ nameWithOwner: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }),
+  timelineItems: z.object({ nodes: z.array(timelineEvent).max(1), pageInfo: z.object({ hasNextPage: z.boolean() }) }),
+};
+
+async function readRecoveryTimeline(
+  pr: NonNullable<ReturnType<typeof parsePrUrl>>,
+  expected: Pick<InspectorBranchActivity, "changedAt" | "headSha" | "repository" | "ref">,
+) {
+  // Ask GitHub about the entire timestamp bucket containing this ref update.
+  const since = new Date(Math.floor(expected.changedAt / 1_000) * 1_000 - 1);
+  if (!Number.isFinite(since.getTime())) return null;
+  const result = await readRecoveryApi("graphql", "-f", `query=${recoveryPullQuery}`,
+    "-f", `owner=${pr.owner}`, "-f", `repo=${pr.repo}`, "-F", `number=${pr.number}`, "-f", `since=${since.toISOString()}`);
+  if (!result || (result.code !== 0 && result.code !== 1)) return null;
+  const response = recoveryPullSnapshot.safeParse(result.body);
+  if (!response.success) return null;
+  const base = response.data.data.repository;
+  if (base.nameWithOwner.toLowerCase() !== `${pr.owner}/${pr.repo}`.toLowerCase()
+      || base.pullRequest.number !== pr.number) return null;
+  const errors = response.data.errors;
+  const partial = result.code !== 0 || Boolean(errors?.length);
+  if (partial) {
+    // gh writes partial GraphQL data to stdout and exits 1 for field errors.
+    if (!errors?.length || !errors.every(({ path }) => path?.[0] === "repository" && path[1] === "pullRequest"
+        && typeof path[2] === "string" && Object.hasOwn(recoveryFields, path[2]))) return null;
+  }
+  // Each intact field can disprove the receipt independently. A positive match requires all fields.
+  const field = (name: keyof typeof recoveryFields) =>
+    errors?.some(({ path }) => path?.[2] === name) ? undefined : base.pullRequest[name];
+  const state = recoveryFields.state.safeParse(field("state"));
+  const oid = recoveryFields.headRefOid.safeParse(field("headRefOid"));
+  const branch = recoveryFields.headRefName.safeParse(field("headRefName"));
+  const fork = recoveryFields.headRepository.safeParse(field("headRepository"));
+  if ((state.success && state.data !== "OPEN") || (oid.success && oid.data !== expected.headSha)
+      || (branch.success && `refs/heads/${branch.data}` !== expected.ref)
+      || (fork.success && fork.data.nameWithOwner.toLowerCase() !== expected.repository.toLowerCase())) return false;
+
+  const timeline = recoveryFields.timelineItems.safeParse(field("timelineItems"));
+  if (!timeline.success) return null;
+  return { timelineItems: timeline.data, complete: !partial && state.success && oid.success && branch.success && fork.success };
+}
+
+/** Read the PR state, head and evidence of a ref rewrite together at final verification. */
+export async function recheckInspectorRecoveryTip(prUrl: string, head: string, receipt: unknown): Promise<boolean | null> {
+  const pr = parsePrUrl(prUrl);
+  const saved = recoveryTip.safeParse(receipt);
+  if (!pr || !saved.success || saved.data.prKey !== pr.key || saved.data.headSha !== head) return false;
+  const { repository, ref, activityId, changedAt } = saved.data;
+  for (let sample = 0; sample < 2; sample++) {
+    const tip = z.tuple([refUpdate]).safeParse(await readRefActivity(repository, ref, 1));
+    const latest = tip.success && tip.data[0].ref === ref ? tip.data[0] : null;
+    if (latest && (latest.after !== head || latest.id !== activityId || latest.changedAt !== changedAt)) return false;
+    const pull = await readRecoveryTimeline(pr, saved.data);
+    if (pull === false) return false;
+    if (!pull) return null;
+    if (pull.timelineItems.pageInfo.hasNextPage) return false;
+    const [event] = pull.timelineItems.nodes;
+    if (event?.id !== saved.data.verifiedForcePushId || (event && event.__typename !== "HeadRefForcePushedEvent")) return false;
+    if (!latest || !pull.complete) return null;
+  }
+  return true;
+}
+
+export async function readInspectorBranchActivity(prUrl: string, expectedHead: string): Promise<InspectorBranchActivity | null> {
+  const pr = parsePrUrl(prUrl);
+  if (!pr) return null;
+  const source = await readRecoveryPull(pr);
+  if (source?.state !== "open" || source.head.sha !== expectedHead) return null;
+  const repository = source.head.repo.full_name;
+  const ref = `refs/heads/${source.head.ref}`;
+  const first = z.tuple([refUpdate]).safeParse(await readRefActivity(repository, ref, 1));
+  if (!first.success) return null;
+  const [tip] = first.data;
+  if (tip.ref !== ref || tip.after !== expectedHead) return null;
+  let verifiedForcePushId: string | undefined;
+  if (tip.activity_type === "force_push") {
+    const snapshot = await readRecoveryTimeline(pr, { changedAt: tip.changedAt, headSha: expectedHead, repository, ref });
+    if (!snapshot || !snapshot.complete || snapshot.timelineItems.pageInfo.hasNextPage) return null;
+    const event = forcePushEvent.safeParse(snapshot.timelineItems.nodes[0]);
+    if (!event.success) return null;
+    const push = event.data;
+    if (Math.floor(Date.parse(push.createdAt) / 1_000) !== Math.floor(tip.changedAt / 1_000)
+        || push.beforeCommit.oid !== tip.before || push.afterCommit.oid !== tip.after
+        || push.ref.prefix + push.ref.name !== ref || push.ref.repository.nameWithOwner.toLowerCase() !== repository.toLowerCase()) return null;
+    verifiedForcePushId = push.id;
+  }
+  const current = await readRecoveryPull(pr);
+  if (current?.state !== "open" || current.head.sha !== expectedHead || current.head.repo.full_name.toLowerCase() !== repository.toLowerCase()
+      || current.head.ref !== source.head.ref || current.created_at !== source.created_at) return null;
+
+  const history = z.array(refUpdate).max(GITHUB_PAGE_SIZE).safeParse(await readRefActivity(repository, ref, GITHUB_PAGE_SIZE));
+  if (!history.success) return null;
+  const latest = history.data[0];
+  if (!latest || latest.id !== tip.id || latest.changedAt !== tip.changedAt || latest.before !== tip.before
+      || latest.activity_type !== tip.activity_type) return null;
+  const refHistory = verifyRefHistory(history.data, ref, expectedHead, Date.parse(current.created_at));
+  if (!refHistory) return null;
+  return { prKey: pr.key, repository, ref, headSha: expectedHead, activityId: latest.id, changedAt: latest.changedAt, refHistory,
+    ...(verifiedForcePushId && { verifiedForcePushId }) };
+}
+
 export interface GitHubRepositoryIdentity {
   owner: string;
   repo: string;
@@ -191,7 +503,49 @@ export async function configuredGitHubRepositories(
   return [...repositories.values()];
 }
 
+export interface MergedCiWitness {
+  headSha: string;
+  branch: string;
+  mergedAt: number;
+  startedAt: number;
+  finishedAt: number;
+}
+
+// Strict subset of merged publications: one complete green check page for the named
+// commit, with a successful final check whose lifetime can witness the wait/result turns.
+const mergedCiRecord = z.object({
+  state: z.literal("MERGED"), headRefOid: recoveryHeadOid, headRefName: z.string().min(1),
+  mergedAt: z.string().datetime(), isDraft: z.literal(false),
+  reviewDecision: z.enum(["APPROVED"]).nullable(),
+  reviewThreads: z.object({ pageInfo: z.object({ hasNextPage: z.literal(false) }),
+    nodes: z.array(z.object({ isResolved: z.literal(true) })) }),
+  commits: z.object({ nodes: z.tuple([z.object({ commit: z.object({ oid: recoveryHeadOid,
+    statusCheckRollup: z.object({ state: z.literal("SUCCESS"), contexts: z.object({
+      pageInfo: z.object({ hasNextPage: z.literal(false) }),
+      nodes: z.array(z.object({ __typename: z.literal("CheckRun"), status: z.literal("COMPLETED"),
+        conclusion: z.enum(["SUCCESS", "SKIPPED", "NEUTRAL"]), startedAt: z.string().datetime(),
+        completedAt: z.string().datetime() })).min(1).max(100),
+    }) }),
+  }) })]) }),
+});
+
+export function mergedCiWitness(raw: unknown): MergedCiWitness | null {
+  const parsed = mergedCiRecord.safeParse(raw);
+  if (!parsed.success) return null;
+  const pr = parsed.data;
+  const { commit } = pr.commits.nodes[0];
+  if (commit.oid !== pr.headRefOid) return null;
+  const last = commit.statusCheckRollup.contexts.nodes.reduce((a, b) =>
+    Date.parse(a.completedAt) >= Date.parse(b.completedAt) ? a : b);
+  const startedAt = Date.parse(last.startedAt);
+  const finishedAt = Date.parse(last.completedAt);
+  const mergedAt = Date.parse(pr.mergedAt);
+  if (last.conclusion !== "SUCCESS" || !(startedAt < finishedAt && finishedAt <= mergedAt)) return null;
+  return { headSha: pr.headRefOid, branch: pr.headRefName, mergedAt, startedAt, finishedAt };
+}
+
 export interface PrSnapshot {
+  mergedCiWitness?: MergedCiWitness;
   state: "OPEN" | "CLOSED" | "MERGED";
   headSha: string;
   /**
@@ -219,6 +573,8 @@ export interface PrSnapshot {
   baseSha?: string;
   defaultBranch?: string;
   mergeCommitSha?: string | null;
+  /** When it merged (epoch ms), or null. Read so a stacked child's stray merge can be dated. */
+  mergedAt?: number | null;
   title: string;
   body: string;
   isDraft: boolean;
@@ -255,10 +611,11 @@ export interface ThreadSnapshot {
   path: string | null;
   comments: {
     id?: string;
-    url?: string;
     updatedAt?: string;
     actorType?: string | null;
     databaseId: number | null;
+    /** The comment's GitHub link, or null when GitHub did not report one. */
+    url: string | null;
     body: string;
     author: string;
     createdAt: string;
@@ -266,6 +623,8 @@ export interface ThreadSnapshot {
 }
 
 export interface ReviewSnapshot {
+  /** The review's GitHub link, or null when GitHub did not report one. */
+  url: string | null;
   body: string;
   author: string;
   headSha: string;
@@ -311,8 +670,8 @@ const PR_QUERY = (includeCodeRabbitComments: boolean) => `query($owner:String!,$
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
       state headRefOid headRefName isDraft title body createdAt mergeable reviewDecision
-      baseRefName baseRefOid mergeCommit{ oid } repository{ defaultBranchRef{ name } }
-      commits(last:1){ nodes{ commit{ statusCheckRollup{ state } } } }
+      baseRefName baseRefOid mergeCommit{ oid } mergedAt repository{ defaultBranchRef{ name } }
+      commits(last:1){ nodes{ commit{ oid statusCheckRollup{ state ${CHECK_CONTEXTS} } } } }
       reviewThreads(first:${GITHUB_PAGE_SIZE}){
         nodes{
           id isResolved path
@@ -324,7 +683,7 @@ const PR_QUERY = (includeCodeRabbitComments: boolean) => `query($owner:String!,$
       }
       ${includeCodeRabbitComments ? `comments(first:${GITHUB_PAGE_SIZE}){ ${ISSUE_COMMENT_FIELDS} }` : ""}
       reviews(last:${GITHUB_PAGE_SIZE}){
-        nodes{ body author{ login } commit{ oid } }
+        nodes{ url body author{ login } commit{ oid } }
         pageInfo{ hasPreviousPage startCursor }
       }
     }
@@ -335,7 +694,7 @@ const REVIEW_PAGE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$befo
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
       reviews(last:${GITHUB_PAGE_SIZE},before:$before){
-        nodes{ body author{ login } commit{ oid } }
+        nodes{ url body author{ login } commit{ oid } }
         pageInfo{ hasPreviousPage startCursor }
       }
     }
@@ -406,7 +765,13 @@ export async function fetchPr(
     }
     const pr = json.data?.repository?.pullRequest;
     if (!pr) return { ok: false, error: "no such pull request" };
-    return { ok: true, value: { ...toSnapshot(pr),
+    // A read that cannot say which state the pull request is in observed nothing. Defaulting
+    // it to CLOSED retired an open pull request's row for good: the tick stops polling a
+    // retired row, and the workflow gate pinned to it blocked as closed.
+    if (!isPrState(pr.state)) {
+      return { ok: false, error: "GitHub's answer did not say whether the pull request is open" };
+    }
+    return { ok: true, value: { ...toSnapshot(pr, pr.state),
       ...(includeCodeRabbitComments ? { issueComments: issueCommentPage(pr.comments) } : {}),
       responseBytes: utf8Bytes(res.stdout) } };
   } catch (err) {
@@ -437,17 +802,47 @@ function toChecks(state: unknown): ChecksState {
   }
 }
 
-function toSnapshot(pr: Record<string, unknown>): PrSnapshot {
+/**
+ * The head commit's CI, for the merge gate: GitHub's own rollup, except where GitHub says
+ * failing only because of a run a later run of the same check has since re-checked.
+ *
+ * GitHub's aggregate counts every check run the commit ever had, so a title check that failed
+ * and then passed after the title was edited reads FAILURE for good, and the gate held the pull
+ * request on "CI is failing" while GitHub's checks list was green. The override is narrow on
+ * purpose, because this verdict lets a pull request merge itself: it only ever clears a failure,
+ * only when the page of checks is complete, only when a failing run was re-checked by a later run
+ * of the same check - a GitHub Actions run of the same workflow file, triggering event and name, so a
+ * passing `pull_request` run never clears a failed `push` run and another app's failed check is
+ * never cleared at all - and only when every run still counting has a result
+ * `rollUpChecks` recognises: a conclusion GitHub calls a failure and this code does not know
+ * must not read as a pass here.
+ */
+function checksOf(rollup: { state?: unknown; contexts?: unknown } | null | undefined): ChecksState {
+  const github = toChecks(rollup?.state);
+  if (github !== "failing") return github;
+  const contexts = rollup?.contexts as { pageInfo?: { hasNextPage?: unknown }; nodes?: unknown } | null | undefined;
+  if (contexts?.pageInfo?.hasNextPage !== false || !Array.isArray(contexts.nodes)) return github;
+  const current = rollUpChecks(contexts.nodes);
+  return current.retriedFailure && current.recognized && current.checks !== null ? current.checks : github;
+}
+
+function isPrState(value: unknown): value is PrSnapshot["state"] {
+  return value === "OPEN" || value === "CLOSED" || value === "MERGED";
+}
+
+function toSnapshot(pr: Record<string, unknown>, state: PrSnapshot["state"]): PrSnapshot {
+  const ci = state === "MERGED" ? mergedCiWitness(pr) : null;
   const reviewPage = toReviewPage(pr.reviews);
   const firstThreads = threadPage(pr.reviewThreads);
   const headCommit = (
     ((pr.commits as { nodes?: unknown[] } | undefined)?.nodes ?? []) as {
-      commit?: { statusCheckRollup?: { state?: unknown } | null };
+      commit?: { statusCheckRollup?: { state?: unknown; contexts?: unknown } | null };
     }[]
   )[0]?.commit;
   const createdAt = Date.parse(String(pr.createdAt ?? ""));
   return {
-    state: (pr.state as PrSnapshot["state"]) ?? "CLOSED",
+    state,
+    ...(ci ? { mergedCiWitness: ci } : {}),
     headSha: typeof pr.headRefOid === "string" ? pr.headRefOid : "",
     headRefName: typeof pr.headRefName === "string" ? pr.headRefName : "",
     ...refFields(pr),
@@ -467,10 +862,10 @@ function toSnapshot(pr: Record<string, unknown>): PrSnapshot {
       pr.reviewDecision === "REVIEW_REQUIRED"
         ? (pr.reviewDecision as ReviewDecision)
         : null,
-    checks: toChecks(headCommit?.statusCheckRollup?.state),
+    checks: checksOf(headCommit?.statusCheckRollup),
     threads: firstThreads.threads,
     threadError: firstThreads.error
-      ?? (typeof pr.isDraft !== "boolean" || !["OPEN", "CLOSED", "MERGED"].includes(String(pr.state))
+      ?? (typeof pr.isDraft !== "boolean"
         || typeof pr.headRefOid !== "string" || !pr.headRefOid ? "Missing PR identity or state" : null),
     threadsPageInfo: threadPageInfo(pr.reviewThreads),
     reviews: reviewPage.reviews,
@@ -481,16 +876,18 @@ function toSnapshot(pr: Record<string, unknown>): PrSnapshot {
 /** The base, default branch and merge commit of one GraphQL pull request node. */
 function refFields(
   pr: Record<string, unknown>,
-): { baseRefName: string; baseSha: string; defaultBranch: string; mergeCommitSha: string | null } {
+): { baseRefName: string; baseSha: string; defaultBranch: string; mergeCommitSha: string | null; mergedAt: number | null } {
   const mergeCommit = (pr.mergeCommit as { oid?: unknown } | null | undefined)?.oid;
   const defaultBranch = (
     (pr.repository as { defaultBranchRef?: { name?: unknown } | null } | null | undefined)?.defaultBranchRef
   )?.name;
+  const mergedAt = typeof pr.mergedAt === "string" ? Date.parse(pr.mergedAt) : Number.NaN;
   return {
     baseRefName: typeof pr.baseRefName === "string" ? pr.baseRefName : "",
     baseSha: typeof pr.baseRefOid === "string" ? pr.baseRefOid : "",
     defaultBranch: typeof defaultBranch === "string" ? defaultBranch : "",
     mergeCommitSha: typeof mergeCommit === "string" && mergeCommit ? mergeCommit : null,
+    mergedAt: Number.isFinite(mergedAt) ? mergedAt : null,
   };
 }
 
@@ -511,12 +908,14 @@ export interface PrRefs {
   baseSha?: string;
   defaultBranch: string;
   mergeCommitSha: string | null;
+  /** When it merged (epoch ms). Optional only so hand-built fixtures stay valid. */
+  mergedAt?: number | null;
 }
 
 const PR_REFS_QUERY = `query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      state isDraft headRefOid headRefName baseRefName baseRefOid mergeCommit{ oid }
+      state isDraft headRefOid headRefName baseRefName baseRefOid mergeCommit{ oid } mergedAt
       repository{ defaultBranchRef{ name } }
     }
   }
@@ -641,7 +1040,7 @@ export async function mergeBase(
   );
   if (res.code !== 0) return fail("gh api (compare merge base)", res);
   const sha = res.stdout.trim();
-  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) {
+  if (!GIT_OBJECT_ID.test(sha)) {
     return { ok: false, error: `compare reported no merge base ("${sha.slice(0, 40)}")` };
   }
   return { ok: true, value: sha };
@@ -666,6 +1065,11 @@ export async function retargetPr(
   );
   if (res.code !== 0) return fail("gh api (retarget pull request)", res);
   return { ok: true };
+}
+
+/** A link GitHub reported, or null for anything that is not a non-empty string. */
+function linkOf(raw: unknown): string | null {
+  return typeof raw === "string" && raw ? raw : null;
 }
 
 function threadPageInfo(raw: unknown): ThreadPageInfo {
@@ -720,11 +1124,11 @@ function threadPage(raw: unknown): ThreadPage {
         const comment = rawComment as Record<string, unknown>;
         return {
           id: typeof comment.id === "string" ? comment.id : undefined,
-          url: typeof comment.url === "string" ? comment.url : undefined,
           updatedAt: typeof comment.updatedAt === "string" ? comment.updatedAt : undefined,
           actorType: typeof (comment.author as { __typename?: unknown } | null)?.__typename === "string"
             ? (comment.author as { __typename: string }).__typename : null,
           databaseId: typeof comment.databaseId === "number" ? comment.databaseId : null,
+          url: linkOf(comment.url),
           body: typeof comment.body === "string" ? comment.body : "",
           author: String((comment.author as { login?: unknown } | null)?.login ?? "unknown"),
           createdAt: String(comment.createdAt ?? ""),
@@ -747,6 +1151,7 @@ function toReviewPage(raw: unknown): ReviewPage {
     reviews: (connection.nodes ?? []).filter(Boolean).map((item) => {
       const review = item as Record<string, unknown>;
       return {
+        url: linkOf(review.url),
         body: typeof review.body === "string" ? review.body : "",
         author: String((review.author as { login?: unknown } | null)?.login ?? "unknown"),
         headSha: String((review.commit as { oid?: unknown } | null)?.oid ?? ""),
@@ -762,7 +1167,12 @@ function toReviewPage(raw: unknown): ReviewPage {
   };
 }
 
-async function fetchReviewPage(
+/**
+ * One earlier page of reviews, for the traversals that read past the snapshot's newest
+ * hundred. Exported so the worker can see the pages its clean-review traversals load,
+ * and take the links on them, without reading any page a second time.
+ */
+export async function fetchReviewPage(
   cwd: string | null,
   owner: string,
   repo: string,
@@ -804,6 +1214,10 @@ async function fetchReviewPage(
   }
 }
 
+/**
+ * One later page of review threads, past the snapshot's first hundred. Exported for the
+ * same reason as `fetchReviewPage`.
+ */
 export async function fetchThreadPage(
   cwd: string | null,
   owner: string,
@@ -1019,6 +1433,123 @@ export function ourThreads(snapshot: PrSnapshot, login: string | null): Map<stri
   return out;
 }
 
+/** What `findingUrls` needs from a ledger row. */
+export type FindingLinkRow = Pick<InspectorComment, "fingerprint" | "line" | "round" | "githubUrl">;
+
+/**
+ * The GitHub link each ledger row should now hold, for only the rows whose stored link is
+ * missing or different. Read from pages the tick has already loaded, so it costs no call.
+ *
+ * - **A thread finding** links to the first comment of our thread carrying its marker,
+ *   owned by the same two-part `isOurs` rule as `ourThreads`. A finding raised again after
+ *   it was resolved has a thread per post, so the one with the highest marker round wins:
+ *   the newest post, whatever order GitHub lists the threads in.
+ * - **A demoted finding** (`line` null) links to our review for that row's round that
+ *   carries the body-only findings marker (`isOurBodyFindingsReview`). The newest one wins
+ *   if a round somehow has two. A demoted row with no such review in the snapshot falls
+ *   back to its marker thread, which a version raised earlier with a line may have left.
+ *
+ * A row that matches nothing is left out, so its stored link stays as it is. That is what
+ * carries a link forward to a drafted row whose earlier version was posted: the earlier
+ * comment either is still seen, giving the same link, or is not, and nothing overwrites it.
+ * A null `login` matches nothing, the same fail-closed answer as `ourThreads`.
+ *
+ * **Partial reads.** `sources` may hold only some of a pull request's threads or reviews:
+ * the snapshot's first page, plus whatever continuation pages the tick happened to load.
+ * Such a set always FILLS a missing link, but it REPLACES a stored one only when no unread
+ * page could change the answer. Otherwise a finding whose older thread is on the first
+ * page and newer one on a later page would have its link rewritten back and forth, once
+ * per read. The answer is settled when:
+ * - a demoted finding's review for its round was found, since a round has one such review;
+ * - the newest thread seen carries the row's own round, since no later post can exist;
+ * - or every page of that kind was read.
+ * A demoted finding falls back to its thread only once every review has been read, because
+ * an unread page may still hold its review.
+ */
+export function findingUrls(
+  sources: LinkSources,
+  login: string | null,
+  rows: Iterable<FindingLinkRow>,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!login) return out;
+  const threads = newestOwnThreads(sources.threads, login);
+  const threadsComplete = sources.threadsComplete ?? true;
+  const reviewsComplete = sources.reviewsComplete ?? true;
+  for (const row of rows) {
+    const review = row.line === null ? bodyFindingsReviewUrl(sources.reviews, login, row.round) : null;
+    const thread = threads.get(row.fingerprint);
+    let url: string | null;
+    let settled: boolean;
+    if (review) {
+      url = review;
+      settled = true;
+    } else if (row.line === null && !reviewsComplete) {
+      url = null;
+      settled = false;
+    } else {
+      url = thread?.url ?? null;
+      settled = threadsComplete || (thread !== undefined && thread.round >= row.round);
+    }
+    if (!url || url === row.githubUrl) continue;
+    if (row.githubUrl && !settled) continue;
+    out.set(row.fingerprint, url);
+  }
+  return out;
+}
+
+/**
+ * The threads and reviews a tick has read, for `findingUrls`. The completeness flags default
+ * to true, which is right for a snapshot that GitHub reported as a single page.
+ */
+export interface LinkSources {
+  threads: readonly ThreadSnapshot[];
+  reviews: readonly ReviewSnapshot[];
+  /** Every page of review threads was read. */
+  threadsComplete?: boolean;
+  /** Every page of reviews was read, back to the first. */
+  reviewsComplete?: boolean;
+}
+
+/** A snapshot's first page as link sources, complete only where GitHub said there is no more. */
+export function snapshotLinkSources(snapshot: PrSnapshot): Required<LinkSources> {
+  return {
+    threads: [...snapshot.threads],
+    reviews: [...snapshot.reviews],
+    threadsComplete: !snapshot.threadsPageInfo?.hasNextPage,
+    reviewsComplete: !snapshot.reviewsPageInfo.hasPreviousPage,
+  };
+}
+
+/** Our threads with a link, keyed by fingerprint, keeping the highest marker round. */
+function newestOwnThreads(
+  threads: readonly ThreadSnapshot[],
+  login: string,
+): Map<string, { url: string; round: number }> {
+  const out = new Map<string, { url: string; round: number }>();
+  for (const t of threads) {
+    const first = t.comments[0];
+    if (!first?.url || !isOurs(first, login)) continue;
+    const marker = parseMarker(first.body)!;
+    const seen = out.get(marker.fingerprint);
+    if (!seen || marker.round >= seen.round) out.set(marker.fingerprint, { url: first.url, round: marker.round });
+  }
+  return out;
+}
+
+/** The link of our body-only findings review for `round`, the newest if there are two. */
+function bodyFindingsReviewUrl(
+  reviews: readonly ReviewSnapshot[],
+  login: string,
+  round: number,
+): string | null {
+  let url: string | null = null;
+  for (const review of reviews) {
+    if (review.url && isOurBodyFindingsReview(review, login, round)) url = review.url;
+  }
+  return url;
+}
+
 /**
  * How much of a diff we will hold in memory to slice `maxBytes` off the front of it.
  *
@@ -1099,6 +1630,29 @@ export async function postReview(
   );
   if (res.code !== 0) return fail("gh api (create review)", res);
   return { ok: true };
+}
+
+/**
+ * The pull request's current head sha, and nothing else.
+ *
+ * Exists for one caller: `classifyReviewRefusal`'s moved-head check, made only after GitHub
+ * refused a review with a 422. The tick's own `fetchPr` is far larger, and its answer is
+ * from before the POST, which is exactly the instant this question is not about.
+ */
+export async function fetchHeadSha(
+  cwd: string | null,
+  owner: string,
+  repo: string,
+  number: number,
+): Promise<GhResult<string>> {
+  const res = await run(
+    ghBin(),
+    ["api", `repos/${owner}/${repo}/pulls/${number}`, "--jq", ".head.sha"],
+    { cwd: cwd ?? undefined, timeoutMs: GH_TIMEOUT_MS },
+  );
+  if (res.code !== 0) return fail("gh api (head)", res);
+  const sha = res.stdout.trim();
+  return sha ? { ok: true, value: sha } : { ok: false, error: "gh api (head) returned no sha" };
 }
 
 // There is deliberately NO "read back the ids GitHub minted" call here. Everything that
@@ -1225,7 +1779,7 @@ export function renderComment(marker: string, c: PlannedComment): string {
 export function renderCleanReview(marker: string, round: number): string {
   return [
     marker,
-    `**⌕ GitHub Inspector** · round ${round}`,
+    reviewHeader(round),
     "",
     "No further issues found. This pull request is safe to merge.",
   ].join("\n");

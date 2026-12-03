@@ -1,7 +1,6 @@
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import type { QueueManager } from "../src/server/queue.ts";
@@ -13,6 +12,7 @@ import {
   type TelemetryProfileSummary,
   type TelemetrySettingsSummary,
 } from "../src/shared/telemetry.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: the Settings rail dots and the topbar gear are meant to be right
 // whenever the app is open, which is only true if the daemon PUSHES the small status tuple
@@ -29,7 +29,7 @@ import {
 // That branch predates this change; `session-contracts.test.ts` pins the exhaustiveness
 // that keeps the NEW client's own case from silently falling out of the switch.
 
-const home = mkdtempSync(join(tmpdir(), "mission-settings-status-"));
+const home = tempDir("mission-settings-status-");
 const bin = join(home, "bin");
 const fakeGh = join(bin, "gh");
 const previousGhBin = process.env.MISSION_GH_BIN;
@@ -51,7 +51,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { settingsStatus } = await import("../src/server/settings-status.ts");
-const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
+const { getInspectorConfig, setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
 const { setTaskSourcesConfig } = await import("../src/server/task-sources/config.ts");
 const { sweepOnce } = await import("../src/server/task-sources/sweeper.ts");
@@ -63,12 +63,14 @@ after(() => {
   if (previousConductorBin === undefined) delete process.env.MISSION_CONDUCTOR_BIN;
   else process.env.MISSION_CONDUCTOR_BIN = previousConductorBin;
 });
-// A fresh config store per test, so one test's armed YOLO does not read into the next. The
+const { enabled: initialInspectorEnabled, mode: initialInspectorMode } = getInspectorConfig();
+// Reset the config store per test and restore the setting seeded at installation. The
 // sweeper's in-memory health map is process-global and is NOT cleared here, so each source
 // carries a UNIQUE id and the compose reads only sources that are in the (cleared) config.
-beforeEach(() =>
-  openDb().exec("DELETE FROM app_config; DELETE FROM task_source_writeback"),
-);
+beforeEach(() => {
+  openDb().exec("DELETE FROM app_config; DELETE FROM task_source_writeback");
+  setInspectorConfig({ enabled: initialInspectorEnabled, mode: initialInspectorMode });
+});
 
 const HEADERS = { host: "127.0.0.1:7317", "content-type": "application/json" };
 
@@ -110,8 +112,8 @@ function ghSource(id: string): TaskSourceInstance {
   } as TaskSourceInstance;
 }
 
-const ALL_OFF: SettingsStatus = {
-  inspector: { enabled: false, mode: "dry-run" },
+const DEFAULT_STATUS: SettingsStatus = {
+  inspector: { enabled: true, mode: "live" },
   shipping: { autoMerge: false, stacking: "stack", maxStackDepth: 3 },
   taskSources: { failing: 0 },
   // No engine at this test's configured binary path and nothing configured, which is what an
@@ -151,15 +153,15 @@ const ALL_OFF: SettingsStatus = {
   },
 };
 
-const LEGACY_ALL_OFF = {
-  ...ALL_OFF,
+const LEGACY_TELEMETRY_DEFAULT_STATUS = {
+  ...DEFAULT_STATUS,
   telemetry: {
     ...(() => {
-      const { organizationNotice, ...legacy } = ALL_OFF.telemetry!;
+      const { organizationNotice, ...legacy } = DEFAULT_STATUS.telemetry!;
       void organizationNotice;
       return legacy;
     })(),
-    profiles: ALL_OFF.telemetry!.profiles.map((profile) => {
+    profiles: DEFAULT_STATUS.telemetry!.profiles.map((profile) => {
       const { waitingForNetwork, waitingSince, latePointsSent, ...legacy } = profile;
       void waitingForNetwork;
       void waitingSince;
@@ -183,16 +185,16 @@ function telemetry(status: SettingsStatus): TelemetrySettingsSummary {
 // ---- compose ----
 
 test("the compose reads the Inspector and Shipping stores", () => {
-  assert.deepEqual(settingsStatus(), LEGACY_ALL_OFF);
-  setInspectorConfig({ enabled: true, mode: "live" });
+  assert.deepEqual(settingsStatus(), LEGACY_TELEMETRY_DEFAULT_STATUS);
+  setInspectorConfig({ enabled: false, mode: "dry-run" });
   setShippingConfig({ autoMerge: true });
-  assert.deepEqual(settingsStatus().inspector, { enabled: true, mode: "live" });
+  assert.deepEqual(settingsStatus().inspector, { enabled: false, mode: "dry-run" });
   assert.equal(settingsStatus().shipping.autoMerge, true);
 });
 
-test("an untouched installation preserves the legacy settings-status bytes", () => {
+test("an untouched installation preserves the legacy telemetry shape in settings status", () => {
   const frame = JSON.stringify({ type: "settings_status", status: settingsStatus() });
-  const legacyFrame = JSON.stringify({ type: "settings_status", status: LEGACY_ALL_OFF });
+  const legacyFrame = JSON.stringify({ type: "settings_status", status: LEGACY_TELEMETRY_DEFAULT_STATUS });
   assert.equal(frame, legacyFrame);
   assert.equal(frame.includes('"waitingForNetwork"'), false);
   assert.equal(frame.includes('"waitingSince"'), false);
@@ -267,11 +269,11 @@ test("the compose counts a source whose write-back queue is stuck", async () => 
 
 test("PUT /api/inspector/config pushes the new tuple", async () => {
   const { app, statuses } = setup();
-  const res = await put(app, "/api/inspector/config", { enabled: true, mode: "live" });
+  const res = await put(app, "/api/inspector/config", { enabled: false, mode: "dry-run" });
   assert.equal(res.status, 200);
   const last = statuses().at(-1);
   assert.ok(last, "a settings_status should have been emitted");
-  assert.deepEqual(last.status.inspector, { enabled: true, mode: "live" });
+  assert.deepEqual(last.status.inspector, { enabled: false, mode: "dry-run" });
 });
 
 test("PUT /api/shipping/config pushes the new tuple", async () => {
@@ -286,7 +288,8 @@ test("PUT /api/task-sources/config recomposes from all three stores and pushes",
   // patching, so the emitted tuple must carry it.
   setShippingConfig({ autoMerge: true });
   const { app, statuses } = setup();
-  const res = await put(app, "/api/task-sources/config", { sources: [] });
+  const { revision } = await (await app.request("/api/task-sources/config", { headers: { host: "127.0.0.1:7317" } })).json();
+  const res = await put(app, "/api/task-sources/config", { revision, sources: [] });
   assert.equal(res.status, 200);
   const last = statuses().at(-1);
   assert.ok(last, "a settings_status should have been emitted");
@@ -321,7 +324,7 @@ test("the suppression compares every field, so no change can be dropped in silen
   // Walked over the composed tuple rather than over a hand-written list, so a field added to
   // `SettingsStatus` is in this test the moment it exists.
   const registry = new Registry();
-  const base = ALL_OFF;
+  const base = DEFAULT_STATUS;
   const moved: Record<string, SettingsStatus> = {
     "inspector.enabled": { ...base, inspector: { ...base.inspector, enabled: !base.inspector.enabled } },
     "inspector.mode": {

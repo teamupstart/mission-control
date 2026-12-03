@@ -92,7 +92,7 @@ repair anything; only explicit install/repair and enabled startup publish.
 
 The destination resolver is shared with skills: `PI_EXTENSIONS_DIR` first, then `pi-extensions`
 under an explicit `MISSION_HOME` (including supported legacy aliases), then Pi's default home.
-For a custom `PI_CODING_AGENT_DIR`, set `PI_EXTENSIONS_DIR` to that home's `extensions` directory.
+For a custom `PI_CODING_AGENT_DIR`, set `PI_EXTENSIONS_DIR` to that home's `extensions` directory if Pi sessions started outside Mission Control should discover the integration. Mission Control terminal dispatch passes its verified extension link explicitly.
 An isolated daemon never reconciles a real machine's Pi directory against its own empty intent.
 Hook teardown removes only owned links without changing intent; plain hook installation never
 enables Pi integration.
@@ -105,6 +105,11 @@ Tool adapters belong to the extension and resolve the current session's child wh
 Unchanged tool definitions register once; changed descriptions or schemas refresh through Pi's
 replacement-by-name registration API, and newly discovered names register on demand.
 The factory itself starts no processes or timers.
+
+For tools that require a signed live caller, such as `mission_settings`, terminal Pi uses
+the registered parent process. Managed Pi binds the installed extension to its launch and
+gives the private session locator to the bridge child. Pi's shell environment does not
+receive the locator, and a replacement conversation receives the current Registry credential.
 
 Lifecycle events feed the existing hook registry. Only `agent_settled` maps to `Stop`; `agent_end`
 does not complete a work cycle. Human and RPC input start work, while extension-injected input

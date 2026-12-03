@@ -1,7 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   WORKFLOW_CHECK_SLOTS,
@@ -10,6 +9,8 @@ import {
   WORKFLOW_LIMITS,
 } from "../src/shared/workflow.ts";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, WORKFLOW_HISTORY_RETENTION_FLAG } from "../src/shared/feature-flag-registry.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: HTTP is the write boundary for an argv the daemon will EXECUTE, and there
 // are now two doors into one catalog - the dedicated Command routes and the legacy workflow
@@ -18,14 +19,15 @@ import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 // actually run. A second stored list, or a projection that disagreed with resolution, would
 // be a gate an operator believes they configured and a command that never runs.
 
-const home = mkdtempSync(join(tmpdir(), "mission-workflow-commands-http-"));
+const home = tempDir("mission-workflow-commands-http-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb, setAppConfig } = await import("../src/server/db.ts");
+const { getAppConfig, openDb, setAppConfig } = await import("../src/server/db.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowCommandManager } = await import("../src/server/workflows/commands.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
-const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+const { getWorkflowRetentionForSweep, setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 
 const db = openDb();
@@ -90,6 +92,56 @@ test("an unknown slot is 404 on read and on write, rather than minting a fifth s
   });
   assert.equal(written.status, 404);
   assert.equal((await written.json() as { code: string }).code, "workflow_command_not_found");
+});
+
+test("Local Inspector Command reads and writes and local-review writes return 404 with the preview off", async t => {
+  const { commands, request } = fixture();
+  const command = commands.get("inspector");
+  assert.ok(command);
+  const inspectorBefore = getAppConfig(APP_CONFIG_ENTRIES.inspector);
+  const setPreview = (enabled: boolean) => {
+    assert.equal(applyFeatureFlagIntent({ kind: "flag", id: LOCAL_INSPECTOR_FLAG_ID, enabled }).ok, true);
+  };
+  t.after(() => {
+    setPreview(false);
+    setAppConfig(APP_CONFIG_ENTRIES.inspector, inspectorBefore ?? {});
+  });
+
+  const commandPath = "/api/workflow-commands/inspector";
+  const saveCommand = () => request(commandPath, {
+    method: "PUT", body: body({ ...command, expectedRevision: command.revision, inspectorSeverity: "minor" }),
+  });
+  const enableLocalReview = () => request("/api/inspector/config", { method: "PUT", body: body({ localReview: true }) });
+
+  setPreview(false);
+  for (const response of [await request(commandPath), await saveCommand()]) {
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { error: "Local Inspector preview is off" });
+  }
+  const settingDenied = await enableLocalReview();
+  assert.equal(settingDenied.status, 404);
+  assert.deepEqual(await settingDenied.json(), { error: "This feature is disabled.", feature: LOCAL_INSPECTOR_FLAG_ID });
+  assert.deepEqual(commands.get("inspector"), command);
+  assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.inspector), inspectorBefore);
+
+  setPreview(true);
+  assert.equal((await request(commandPath)).status, 200);
+  const savedCommand = await saveCommand();
+  assert.equal(savedCommand.status, 200);
+  assert.partialDeepStrictEqual(await savedCommand.json(), { inspectorSeverity: "minor" });
+  const savedSetting = await enableLocalReview();
+  assert.equal(savedSetting.status, 200);
+  assert.partialDeepStrictEqual(await savedSetting.json(), { localReview: true });
+
+  setPreview(false);
+  const savedMode = await request("/api/inspector/config", { method: "PUT", body: body({ mode: "dry-run" }) });
+  assert.equal(savedMode.status, 200);
+  assert.partialDeepStrictEqual(await savedMode.json(), { mode: "dry-run", localReview: false });
+
+  setPreview(true);
+  const restoredSetting = await request("/api/inspector/config");
+  assert.equal(restoredSetting.status, 200);
+  assert.partialDeepStrictEqual(await restoredSetting.json(), { mode: "dry-run", localReview: true });
 });
 
 test("invalid ordinary recipes name their own slot rather than CodeRabbit", async () => {
@@ -360,6 +412,183 @@ test("a catalog at its ceiling in non-ASCII characters is accepted, not refused 
   assert.deepEqual(reread.overrides[0]?.command, overrides[0]!.command);
 });
 
+for (const method of ["PATCH", "PUT"]) {
+  test(`${method} requires all three limits to repair a null retention container for the sweeper`, async () => {
+    const { request } = fixture();
+    const entry = APP_CONFIG_ENTRIES.workflows;
+    db.prepare("UPDATE app_config SET value = ? WHERE key = ?").run(body({ retention: null }), entry.key);
+    const save = (retention: object) => request("/api/workflows/config", { method, body: body({ retention }) });
+    assert.equal(getWorkflowRetentionForSweep(), null);
+
+    const ages = { rawEvidenceDays: 90, completedRunDays: 365 };
+    const partial = await save(ages);
+    assert.equal(partial.status, 409);
+    assert.match((await partial.json()).error, /unreadable Workflow retention limits/i);
+    assert.deepEqual(getAppConfig(entry), { retention: null });
+    assert.equal(getWorkflowRetentionForSweep(), null);
+
+    const limits = { ...ages, maxCompletedRuns: 1500 };
+    const repaired = await save(limits);
+    assert.equal(repaired.status, 200);
+    assert.deepEqual((await repaired.json()).retention, limits);
+    assert.deepEqual(getAppConfig(entry)?.retention, limits);
+    assert.deepEqual(getWorkflowRetentionForSweep()?.limits, limits);
+  });
+}
+
+test("PATCH refuses a stale retention repair after a policy switch with identical displayed limits", async t => {
+  const { request } = fixture();
+  const path = "/api/workflows/config";
+  const entry = APP_CONFIG_ENTRIES.workflows;
+  const damaged = { rawEvidenceDays: 90, completedRunDays: 365, maxCompletedRuns: -1 };
+  setAppConfig(entry, { retention: damaged });
+  const before = await (await request(path)).json();
+  assert.equal(before.retentionMode, "age-only");
+  assert.equal(before.retentionNeedsRepair, true);
+  assert.deepEqual(before.retention, { ...damaged, maxCompletedRuns: 1000 });
+  const repair = body({
+    retention: before.retention,
+    retentionRepairFrom: { mode: before.retentionMode, limits: before.retention },
+  });
+
+  const flag = { kind: "flag" as const, id: WORKFLOW_HISTORY_RETENTION_FLAG };
+  t.after(() => { applyFeatureFlagIntent({ ...flag, enabled: true }); });
+  assert.ok(applyFeatureFlagIntent({ ...flag, enabled: false }).ok);
+  const afterSwitch = await (await request(path)).json();
+  assert.equal(afterSwitch.retentionMode, "legacy");
+  assert.deepEqual(afterSwitch.retention, before.retention);
+  assert.equal(afterSwitch.retentionNeedsRepair, true);
+  assert.equal(getWorkflowRetentionForSweep(), null);
+
+  const refused = await request(path, { method: "PATCH", body: repair });
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json()).error, "Retention settings changed. Reload Workflow settings before repairing them.");
+  assert.deepEqual(getAppConfig(entry)?.retention, damaged);
+  assert.equal(getWorkflowRetentionForSweep(), null);
+});
+
+test("PATCH refuses a stale repair when a saved limit changes under the same policy while cleanup is paused", async () => {
+  const { request } = fixture();
+  const path = "/api/workflows/config";
+  const entry = APP_CONFIG_ENTRIES.workflows;
+  const damaged = { rawEvidenceDays: 90, completedRunDays: 365, maxCompletedRuns: -1 };
+  setAppConfig(entry, { retention: damaged });
+  const before = await (await request(path)).json();
+  assert.equal(before.retentionNeedsRepair, true);
+  assert.deepEqual(before.retention, { ...damaged, maxCompletedRuns: 1000 });
+  const staleRepair = body({
+    retention: before.retention,
+    retentionRepairFrom: { mode: before.retentionMode, limits: before.retention },
+  });
+
+  const newer = { ...damaged, completedRunDays: 90 };
+  setAppConfig(entry, { retention: newer });
+  const current = await (await request(path)).json();
+  assert.equal(current.retentionMode, before.retentionMode);
+  assert.deepEqual(current.retention, { ...before.retention, completedRunDays: 90 });
+  assert.equal(current.retentionNeedsRepair, true);
+  assert.equal(getWorkflowRetentionForSweep(), null);
+
+  const refused = await request(path, { method: "PATCH", body: staleRepair });
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json()).error, "Retention settings changed. Reload Workflow settings before repairing them.");
+  assert.deepEqual(getAppConfig(entry)?.retention, newer);
+  assert.equal(getWorkflowRetentionForSweep(), null);
+});
+
+test("repairing a damaged retention limit requires confirmation to reduce any active valid saved limit", async t => {
+  const { request } = fixture();
+  const path = "/api/workflows/config";
+  const patch = (data: object) => request(path, { method: "PATCH", body: body(data) });
+  const stored = { rawEvidenceDays: 90, completedRunDays: 365, maxCompletedRuns: -1 };
+  setAppConfig(APP_CONFIG_ENTRIES.workflows, { retention: stored });
+  const repair = { completedRunDays: 30, maxCompletedRuns: 1000 };
+  assert.equal((await patch({ retention: repair })).status, 409);
+  assert.equal((await request(path, { method: "PUT", body: body({ retention: { ...repair, rawEvidenceDays: 90 } }) })).status, 409);
+  assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.retention, stored);
+
+  const current = (await (await request(path)).json()).retention;
+  assert.deepEqual(current, { ...stored, maxCompletedRuns: 1000 });
+  const proposed = { ...current, ...repair };
+  const stale = { ...current, completedRunDays: 90 };
+  assert.equal((await patch({ retention: repair, retentionConfirmation: { mode: "age-only", current: stale, proposed } })).status, 409);
+  assert.equal((await patch({ retention: repair, retentionConfirmation: { mode: "age-only", current, proposed } })).status, 200);
+  assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.retention, proposed);
+
+  // The same repair guard covers evidence age and the count floor when legacy mode is active.
+  applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_HISTORY_RETENTION_FLAG, enabled: false });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_HISTORY_RETENTION_FLAG, enabled: true }); });
+  for (const [damaged, reduction] of [
+    [{ ...stored, completedRunDays: -1, maxCompletedRuns: 2000 }, { completedRunDays: 30, rawEvidenceDays: 30 }],
+    [{ ...stored, rawEvidenceDays: -1, maxCompletedRuns: 2000 }, { rawEvidenceDays: 30, maxCompletedRuns: 1000 }],
+  ] as const) {
+    setAppConfig(APP_CONFIG_ENTRIES.workflows, { retention: damaged });
+    assert.equal((await patch({ retention: reduction })).status, 409);
+    assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.retention, damaged);
+  }
+});
+
+test("age-only PUT can reset the inactive newest-runs limit without confirmation", async () => {
+  const { request } = fixture();
+  setAppConfig(APP_CONFIG_ENTRIES.workflows, { retention: { maxCompletedRuns: 1200 } });
+  const saved = await request("/api/workflows/config", { method: "PUT", body: body({ skipPassedJudges: false }) });
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).retention.maxCompletedRuns, 1000);
+});
+
+test("the compatibility PUT validates replacement limits and the inherited history duration", async () => {
+  const { request } = fixture();
+  const entry = APP_CONFIG_ENTRIES.workflows;
+  const put = (config: object) => request("/api/workflows/config", { method: "PUT", body: body(config) });
+  const paused = { rawEvidenceDays: -1, maxCompletedRuns: -1, completedRunDays: 75 };
+  setAppConfig(entry, { retention: paused });
+  assert.equal(getWorkflowRetentionForSweep(), null);
+  for (const unrelated of [{ skipPassedJudges: false }, { skipPassedJudges: false, retention: {} }]) {
+    const refused = await put(unrelated);
+    assert.equal(refused.status, 409);
+    assert.match((await refused.json()).error, /unreadable Workflow retention/i);
+    assert.deepEqual(getAppConfig(entry)?.retention, paused);
+    assert.equal(getWorkflowRetentionForSweep(), null);
+  }
+  assert.equal((await put({ retention: { rawEvidenceDays: 30, maxCompletedRuns: 1000 } })).status, 200);
+  const replaced = { rawEvidenceDays: 30, maxCompletedRuns: 1000, completedRunDays: 75 };
+  assert.deepEqual(getAppConfig(entry)?.retention, replaced);
+  assert.deepEqual(getWorkflowRetentionForSweep()?.limits, replaced);
+
+  const damaged = { ...replaced, rawEvidenceDays: 90, completedRunDays: -1 };
+  setAppConfig(entry, { retention: damaged });
+  const invalidHistory = await put({ retention: { rawEvidenceDays: 90 } });
+  assert.equal(invalidHistory.status, 409);
+  assert.match((await invalidHistory.json()).error, /unreadable Workflow retention/i);
+  const shortening = await put({ retention: { completedRunDays: 75 } });
+  assert.equal(shortening.status, 409);
+  assert.match((await shortening.json()).error, /shorten/i);
+  assert.deepEqual(getAppConfig(entry)?.retention, damaged);
+  assert.equal((await put({ retention: { rawEvidenceDays: 90, completedRunDays: 75 } })).status, 200);
+  assert.deepEqual(getWorkflowRetentionForSweep()?.limits, { ...replaced, rawEvidenceDays: 90 });
+});
+
+test("the compatibility PUT preserves omitted and explicit history durations across policy switches", async t => {
+  const { request } = fixture();
+  const put = (config: object) => request("/api/workflows/config", { method: "PUT", body: body(config) });
+  const mode = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_HISTORY_RETENTION_FLAG, enabled });
+  t.after(() => { mode(true); });
+  mode(false);
+  const implicit = await put({ skipPassedJudges: false });
+  assert.equal(implicit.status, 200);
+  assert.equal((await implicit.json()).retention.completedRunDays, 180);
+  assert.equal(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.retention?.completedRunDays, undefined);
+  mode(true);
+  assert.equal((await (await request("/api/workflows/config")).json()).retention.completedRunDays, 30);
+  assert.equal((await put({ retention: { completedRunDays: 75 } })).status, 200);
+  assert.equal((await put({ retention: { rawEvidenceDays: 45 } })).status, 200);
+  mode(false);
+  assert.equal((await (await request("/api/workflows/config")).json()).retention.completedRunDays, 75);
+  // The other limits still follow full replacement and its shortening check.
+  assert.equal((await put({ skipPassedJudges: true })).status, 409);
+  assert.equal(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.retention?.completedRunDays, 75);
+});
+
 test("the legacy config route reads overrides out of the catalog and writes back into it", async () => {
   const { request, commands, registry } = fixture();
   setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [] });
@@ -385,7 +614,7 @@ test("the legacy config route reads overrides out of the catalog and writes back
       repoAllowlist: ["/repo"],
       // Null rather than the shipped default: this fixture builds no workflow manager, and
       // the route refuses a dispatch default it cannot verify is published.
-      defaultWorkflowId: null,
+      kindWorkflowDefaults: { ship: null },
       checksEnabled: true,
       checkCommands: [
         { repoRoot: "/repo", slot: "typecheck", command: ["npm", "run", "typecheck"] },
@@ -421,7 +650,7 @@ test("the legacy config route reads overrides out of the catalog and writes back
     body: body({
       liveEnabled: false,
       repoAllowlist: ["/repo"],
-      defaultWorkflowId: null,
+      kindWorkflowDefaults: { ship: null },
       checksEnabled: true,
       checkCommands: config.checkCommands,
     }),
@@ -434,7 +663,7 @@ test("the legacy config route reads overrides out of the catalog and writes back
     body: body({
       liveEnabled: false,
       repoAllowlist: ["/repo"],
-      defaultWorkflowId: null,
+      kindWorkflowDefaults: { ship: null },
       checksEnabled: true,
     }),
   });
@@ -457,7 +686,7 @@ test("a refused legacy write leaves neither policy nor catalog changed", async (
     body: body({
       liveEnabled: false,
       repoAllowlist: ["/repo"],
-      defaultWorkflowId: null,
+      kindWorkflowDefaults: { ship: null },
       checkCommands: [
         { repoRoot: "/repo", slot: "test", command: ["a"] },
         { repoRoot: "/repo", slot: "test", command: ["b"] },

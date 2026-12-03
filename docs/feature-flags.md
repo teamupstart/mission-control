@@ -1,0 +1,353 @@
+# Feature flags
+
+The flag core stores one set of operator choices for this machine. The registry includes
+[Bug Fix Inspector](residents.md#built-in-residents),
+**Headless mode** (`headless-mode`), [Task shaping](task-shaping.md),
+[Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
+[Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
+[Voice addressing](voice.md) (`voice`),
+[Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
+[Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
+[Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) as previews.
+[Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) is on by default.
+Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
+Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`; their features
+are always on.
+
+**Local Inspector** (`local-inspector-opt-in`) exposes the pre-PR workflow stage, its Command
+tuning and the Local review setting in GitHub Inspector. It uses the repository workload
+independently of the Persona repository access preview. Turning the flag off hides its authoring
+controls and skips the stage when a saved workflow reaches it. It is an
+[opt-in flag](#opt-in-flags): only its own switch turns it on. Its id moved from
+`local-inspector`, now retired, so the upgrade that introduced it switched it off for every
+operator, including those on alpha and those who had switched it on, and each turns it on again
+by hand. See [Local Inspector Command](workflows.md#local-inspector-command-preview).
+
+## Operator controls
+
+Open **Settings > Feature flags**, directly after Setup. Preview features appear in one
+searchable list; filter by name, description, keyword or id. Every click applies immediately
+in every open window, with no Save button or restart. A refused write rolls back and shows an
+inline error. Preview features are off until enabled individually or through the master switch.
+With no preview declared the panel shows its empty state instead of a list.
+
+**Headless mode** (`headless-mode`) enables the Claude Code session control preview. It ships off
+until chosen. [Setup and doctor](headless-mode.md) enable the flag, install the mod, and report
+problems. `mctl setup --off` disables the flag without uninstalling the mod. With it off, every
+`/dispatch/*` route answers 404 and the `home-dispatch-v1` health capability is absent. While it is on, its row
+has an expandable `mctl setup` sub-menu that checks and fixes the install; see
+[Set up from Settings](headless-mode.md#set-up-from-settings).
+
+`headless-mode` is the only flag for everything headless. The Workflows and Residents tabs and chat
+in the [Mission Control pane](headless-mode.md#the-mission-control-pane) are part of it: the residents,
+transcript, transcript stream and send routes answer, and `home-dispatch-pane-extras-v1` is listed in
+`GET /api/health`, exactly while Headless mode is on. The earlier `headless-pane-extras` preview is
+retired: its id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is ignored and dropped on the
+next flag write, and Settings no longer lists it. `test/home-dispatch-routes.test.ts` fails if a
+dispatch route answers with the flag off, and `e2e/specs/headless-mode-extras.spec.ts` covers the
+live toggle.
+
+**Enable all feature flags** opts in to current and future preview features, except opt-in flags, while preserving
+individual choices. If you previously switched anything off, enabling it asks: **Keep them
+off**, **Turn them on too**, or **Cancel**. Cancel and Escape write nothing. Turning the master
+off keeps individually enabled flags on. **Advanced** starts collapsed and contains features
+that are on by default, with a count of those switched off. A filter matching only Advanced
+opens it. Settings search can toggle individual flags; the master result opens its panel.
+
+Switching on **Alpha updates** at the top of **Settings → Setup** also switches on
+Enable all, so an alpha operator gets every current and future preview feature by default,
+except [opt-in flags](#opt-in-flags). It is
+the same write as the master switch without "Turn them on too": flags you switched off stay off.
+Switching alpha off changes no flag, and you can still switch Enable all or any flag off while
+on alpha. Alpha is saved first and stays on if that write fails, because the alpha
+switch must keep working while the daemon is down. The message below the checkbox says
+Enable all could not be switched on and offers **Retry**. That failure survives moving between
+Settings categories, and a pending write never locks the alpha switch. A write that gets no
+answer within 10 seconds counts as failed, so Retry is never stuck behind a stalled request.
+
+## Definition and resolution
+
+Declare flags in `src/shared/feature-flag-registry.ts`. It exports `FEATURE_FLAGS`,
+`RETIRED_FEATURE_FLAG_IDS` and one `<FLAG>_ID` constant for each flag whose gates need to name it
+(for example `HEADLESS_MODE_FLAG_ID`, `HEADLESS_PANE_EXTRAS_FLAG_ID` and `SHAPER_SIGN_IN_FLAG_ID`), so a gate imports the id instead
+of respelling it. It holds data
+only, so a test build can substitute it without replacing logic; a substitute keeps those constants.
+Each definition has `id`, `label`, `description`, `stage` and `keywords`. An id is kebab-case,
+at most 64 characters. `FeatureFlagId` is derived from the tuple.
+
+The `featureFlags` app_config entry stores `{ enableAll, overrides }`, defaulting to
+`{ enableAll: false, overrides: {} }`, with at most 512 boolean overrides. There is no database
+migration. `src/shared/feature-flags.ts` owns schemas and all resolution and intent logic.
+
+| Stage | Enable all | Stored choice | Resolved |
+| --- | --- | --- | --- |
+| preview | off | none | off |
+| preview | off | on | on |
+| preview | on | none | on |
+| preview | on | off | off |
+| default-on | either | none | on |
+| default-on | either | off | off |
+
+An opt-in preview (`optIn: true`) ignores Enable all: with no stored choice it resolves off.
+
+A stored choice wins over the stage and master switch. Setting one flag always stores its
+choice, even if it matches its default. On then off with the master off therefore leaves an
+explicit off, which a later master-on keeps. `explicitlyDisabledFeatureFlags` lists known
+flags with that stored false for the confirmation dialog.
+
+Resolution never reads the update channel. Opting in to alpha changes flags only through the
+dashboard, which follows a successful alpha opt-in with the `{ kind: "master", enabled: true }`
+intent below; the daemon still has no reader for the desktop's update preferences. Only Enable
+all makes new preview features come on by themselves.
+
+Unknown ids never enable a feature, but their stored choices survive writes, so downgrading
+and upgrading does not erase preferences. Retired ids are dropped on the next write and must
+never be reused. Otherwise an old choice could disable an unrelated new feature.
+
+### Opt-in flags
+
+Mark a preview `optIn: true` when it must stay off until each operator chooses it, even with
+Enable all or Alpha updates on. Its Settings row says so. To switch an existing flag off for
+everyone, including operators who had turned it on, give it a new id and append the old one to
+`RETIRED_FEATURE_FLAG_IDS`: the old stored choice no longer resolves, and the next write drops
+it. Local Inspector (`local-inspector` to `local-inspector-opt-in`) did both.
+
+## Writes and live gates
+
+`GET /api/feature-flags` and `PUT /api/feature-flags` return `{ config }`. PUT accepts one intent:
+
+- `{ kind: "flag", id, enabled }` records a known flag's choice. Unknown ids return 400.
+- `{ kind: "master", enabled, enableDisabled? }` sets the master and keeps individual choices.
+  With both booleans true it also clears false overrides for known ids, in the same write.
+  Unknown choices remain intact. The Settings panel asks before requesting this clearing.
+
+The daemon's `src/server/feature-flags/index.ts` owns persistence and a cache scoped to its
+SQLite connection. `getFeatureFlagsConfig` returns an immutable value. Successful writes
+update it before notifying listeners. Changes are delivered in commit order: if a listener
+makes another choice, every listener receives the first config before the next config.
+Each callback receives the immutable config for its change; a fresh read can already see a
+newer committed choice. Listener failures are logged without failing the write or stopping
+other listeners. A settings restore reloads that same cache and publishes it.
+
+Daemon startup connects `onFeatureFlagsChanged` to Registry once and unsubscribes on shutdown.
+Every write through `applyFeatureFlagIntent` and every `reloadFeatureFlags` therefore reaches
+open windows through that subscription. Routes and restore code do not publish separately.
+Both intent validation and daemon gates use the imported registry. Tests substitute that
+module for both readers and writers, rather than supplying a separate route definition list.
+
+Every gate takes effect without a restart:
+
+- `featureEnabled(id)` is the daemon reader. Check it for each new operation.
+- `requireFeature(id)` gates a Hono route group, returning 404 with `{ error, feature }` when off.
+- `onFeatureFlagsChanged(listener)` lets a watcher or poller start and stop immediately.
+  Subscribe and reconcile its initial state, and call the returned unsubscribe on shutdown.
+- `useFeatureFlag(id)` reads the dashboard's event-stream config through its provider in App.
+  Pure data builders take resolved flags as arguments instead of freezing them at module load.
+
+Disabling a feature prevents new work and hides its surfaces. It deletes no data, consent or
+configuration. Each feature documents what it does with work already in flight. The Foreman
+worker still never reads SQLite: pass any flags it needs from the daemon. Electron startup
+behavior is outside this system.
+
+The `feature_flags` event carries the whole bounded config; identical frames are suppressed.
+The snapshot's `featureFlags` hydrates reconnecting windows. Before the first snapshot the
+dashboard uses defaults. The `feature-flags` backup domain is optional in older snapshots;
+restoring one without it leaves current choices alone. Its surface is `settings`; the persisted id is unchanged.
+
+## Three pull requests per flag
+
+1. Add a `preview` definition. Gate every daemon and dashboard entry point, and subscribe
+   long-lived work. Test off and on; the suite's default remains previews off. Document the
+   flag in the feature's guide. The first real flag also owes a browser assertion against the
+   shipped registry that its Settings row appears and toggling it changes a second window
+   without reloading.
+2. Change its stage to `default-on`. Untouched installations get the feature, while an
+   explicit off stays off. The panel lists this stage under Advanced. Test the default
+   behavior without enabling the flag first.
+3. Delete the definition and append its id to `RETIRED_FEATURE_FLAG_IDS`. Run typecheck and
+   remove each gate and off path it identifies. Remove off-state tests and obsolete flag
+   documentation. Stored choices disappear on the next flag write.
+
+Do not skip the default-on release: it gives operators a way to disable a problem before the
+feature becomes permanent. Removing a flag makes the feature unconditional by deleting its
+gates, not by resolving an unknown id as on.
+
+### Workflow history retention starts at default-on
+
+The operator approved an exception to the preview stage for `workflow-history-retention`.
+Existing installations enable age-based cleanup on upgrade. A valid saved history duration
+still applies, and installations with no saved duration use 30 days. The first sweep can
+delete eligible history that the legacy newest-runs floor protected and cancel stale blocked
+runs that are eligible for cleanup. Operators can select the legacy policy by turning off
+**Workflow history retention** under **Settings > Feature flags > Advanced**.
+See [workflow retention safeguards](workflows.md#retention-history-exports-and-workflow-health).
+
+### Recorded exception: 23 previews retired without a default-on release
+
+In December 2026 the operator retired 23 previews straight from `preview`, without a
+default-on release, and confirmed the full removal when asked to choose between it and a
+default-on release:
+
+- Session settings through MCP (`session-settings-mcp`)
+- Agent environment (`agent-environment`)
+- Change pinned plan revision (`pinned-plan-change`)
+- Resident active hours (`resident-active-hours`)
+- Automatic PR branch updates (`automatic-pr-branch-update`)
+- Hibernate tasks (`task-hibernation`)
+- Session control requests (`session-control-requests`)
+- Fold the drawer's Profiles (`resident-profiles-fold`)
+- Ask without stopping (`async-input`)
+- Counts on Idle rail sections (`idle-rail-section-counts`)
+- File plan decisions (`filed-plan-decisions`)
+- MCP call attribution (`work-unit-id`)
+- Awaiting background work (`session-awaiting`)
+- Reports and inbox upgrades (`inbox`)
+- Unified split inbox (`inbox-split`)
+- Stalled section in Idle (`idle-stalled`)
+- Recurring missions through MCP (`mcp-schedules`)
+- macOS Terminal (`macos-terminal`)
+- Background reasoning effort (`background-reasoning-effort`)
+- Markdown questions (`markdown-questions`)
+- Seven-day worktree cleanup (`seven-day-worktree-cleanup`)
+- Reclaim orphaned task worktrees (`orphaned-worktree-reclaim`)
+- Return worktree pool slots automatically (`native-lease-auto-return`)
+
+Their ids are in `RETIRED_FEATURE_FLAG_IDS`, so none of them can be switched off from Settings.
+Two brakes remain outside this registry:
+
+- `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates the two worktree reclaim classes
+  with read-only evidence and returns nothing.
+- Settings > Trust still gates session settings through MCP.
+
+This exception does not change the rule for any other flag.
+
+A session reaches settings through MCP only after the operator turns on **Allow sessions to
+access Mission Control settings** in **Settings > Trust** in the desktop app. Trust starts off
+when there is no saved choice.
+
+A permitted session can change individual flags whose registry entries allow session writes.
+For example, setting `featureFlags.resident-card-names` to `true` updates every open
+dashboard. Enable all, override resets, workstation capture flags and flags that confer
+authority require an operator. Each new feature flag declares its session policy in the
+[flag registry](../src/shared/feature-flag-registry.ts).
+
+## Shipped flags
+
+| Id | Stage | Gates | Guide |
+| --- | --- | --- | --- |
+| `pooled-ignored-sweep` | preview | Operator-controlled ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep-preview) |
+| `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
+| `inspector-review-recovery` | opt-in preview | One operator grant per exhausted GitHub pull request | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance-preview) |
+| `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
+| `task-shaping` | preview | `/api/shaping` and `/api/shaping/test`, the shaping engine, the Settings > Task shaping category, and the `shaping_config` event and snapshot field | [Task shaping](task-shaping.md) |
+| `shaper-sign-in` | preview | Whether a remote shaper whose server carries the `auth` marker may be called, the sign-in routes (`/api/shaping/sign-in`, its callback and `/api/shaping/sign-out`), `signIns` in `GET /api/shaping`, and the `shaping_sign_ins` event and snapshot field. While it is off such a shaper is `unavailable` and is not called; while it is on it is still `unavailable` until calls use the sign-in in a later release. The schema accepts the marker either way, so a marked shaper is always a known shaper | [A shaper that signs in](task-shaping.md#a-shaper-that-signs-in) |
+| `resident-card-names` | preview | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |
+| `voice` | preview | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, and the Setup panel's Voice family. A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on | [Voice addressing](voice.md) |
+| `voice-local-holds` | default-on | The macOS desktop sends dedicated Push-to-talk edges to its native listener over stdin. The daemon checks the completed hold against its current capture grant. | [Voice addressing](voice.md#direct-push-to-talk) |
+| `voice-first-preview-hold` | preview | The `firstPreviewVoicedMs` field of the Always-on listener directive, which makes the macOS listener hold a phrase's first live words, in the transcript overlay and a focused editor's dictation preview, until it holds 300 ms of voiced audio. Final decoding, routing, delivery, Push-to-talk and the overlay's expiry are unchanged. Turning it off or on is a live directive edit that keeps the open microphone | [Voice addressing](voice.md#first-preview-hold-preview) |
+
+`test/feature-flags.test.ts` checks every shipped definition against the id rules.
+`e2e/specs/feature-flags.spec.ts` covers the shipped rows, and
+`e2e/specs/task-shaping-flag.spec.ts` is Task shaping's own browser assertion: its row appears,
+a toggle reaches a second window without a reload, and the `/api/shaping` gate follows it.
+`e2e/specs/inbox-display-name.spec.ts` checks the one naming rule: the inbox row, the review
+modal header, the question card, an alert's title, and a resident's board colour.
+`e2e/specs/markdown-questions.spec.ts` checks that a bulleted context renders as list items on the
+review card, in the inbox and in the conversation, and that a path inside it still opens Files.
+`e2e/specs/reports-inbox.spec.ts` checks agent reports: a report posted on the tool's channel
+reaches the inbox and the to read figure, opening it changes no figure, Mark read clears it, a
+replacement shows once with its note, and the session never turns amber.
+`e2e/specs/inbox-split.spec.ts` checks the unified split inbox: one row per question and report,
+the selected row's card in the pane, the next row opening after an answer and a Mark read, J,
+the tabs, and the list and pane stacking below 800 px.
+`e2e/specs/inbox-stuck.spec.ts` checks the Stuck section: a stalled session's row, its count in
+**to answer**, Continue reaching the agent, Mark done opening the Complete dialog, the row leaving when the session works,
+Dismiss holding across a reload, and a queue-only row without Mark done.
+`e2e/specs/task-shaping-settings.spec.ts` covers its Settings category, which follows the flag
+in every open window.
+`e2e/specs/reports-noise-controls.spec.ts` checks the report noise controls: guidance saved in
+Settings > Reports is what the guidance route answers, a muted agent's row and to read count go
+and its next report raises no notification, Unmute brings the row back, Mark all read clears what
+was listed, and a notification raised before a mute still opens its report.
+`e2e/specs/voice-flag-and-settings.spec.ts` checks the `voice` row, its Settings category and Setup
+family, and the voice state reaching the mode line. `e2e/specs/voice-call-sign.spec.ts` and
+`e2e/specs/voice-reference-name.spec.ts` check that the Call sign and Reference name fields appear
+with the flag and that the roster lists what they set.
+
+A Settings category behind a flag declares it as `flag` in `SETTINGS_CATEGORIES`, and
+`settingsCategoryAvailable(id, flags)` is its one gate for the rail, the page, settings search
+and the palette.
+
+## Persona repository access
+
+The `persona-repository-access` preview enables the Persona editor control and repository
+review dispatch. If the preview is off when a queued or retried read-enabled reviewer is
+dispatched, the run blocks before that reviewer can access the checkout. Published grants
+and audit history remain readable. Publish a new workflow version after granting or
+removing read access. [Workflow instructions](workflows.md#give-a-persona-read-access-to-the-submitted-checkout)
+
+**Managed session completion** (`managed-session-completion`) preserves eligible work
+episodes across unexpected exits. The Board's Session history offers Resume or Complete.
+History includes every recoverable episode and pending shutdown, plus the 50 most recent verified shutdowns.
+The original conversation and directory grants, including directories attached when a standalone session gains a task, must still be verifiable before Resume.
+History Resume uses the latest observed model and permission settings for the same conversation. If the source, task binding or directory grants change during preparation, retry Resume from history. A queued terminal rechecks the saved directory identities before starting the agent.
+Live and history confirmations show the last PR state observed for that episode. A task completion inferred from an idle session remains provisional and can reopen when work resumes. Ending with verified delivery records Completed. If the runtime session, task binding or delivery disposition changes before confirmation reaches the daemon,
+review the updated confirmation and submit it again. End without shipping leaves unresolved dependencies waiting. A stop or resume whose
+outcome is uncertain remains pending. Disabling the preview preserves enrolled episodes.
+Continue in terminal carries the same episode, its delivery status and its Complete action to the verified terminal successor. If an enrolled
+session later gains a task, its attached checkouts still pass through the provider admission check.
+Production checkout providers currently lack guarded recovery admission, so tasks with
+owned checkouts retain their existing completion and retention behavior.
+
+When discovery reports a recorded runtime PID as a zombie, the process has exited.
+History can verify its departure while its parent still has to reap it. A verified host reboot also
+proves a tracked SDK child has exited, even if its saved record lacked a start time and another
+process now occupies that PID. If a task-bound
+terminal was enrolled with a PID but no start time, a complete process inventory that
+no longer contains that PID also allows Resume or shutdown. A live process at the
+recorded PID keeps recovery pending when the original start time is unknown.
+
+After a daemon crash, a surviving Claude or Codex SDK child keeps history Resume and
+shutdown pending until the child exits. For an older session with no recorded child identity
+or close receipt, Resume and Retry shutdown check the host process inventory. The daemon
+can confirm departure on the same boot while unrelated services keep running. On macOS it
+checks the kernel's original parent identity. On Linux it checks possible adoptive parents
+and direct systemd service launches. For an orphan under PID 1, recovery requires independent launch evidence even when its POSIX session differs. It can use a retained kernel syscall audit record in the local
+system journal. The record must identify that same process lifetime under PID 1 while the
+former daemon was still writing SDK state. A recorded launch by another SDK driver can also
+identify an unrelated process. An incomplete inventory or a survivor whose origin is
+still ambiguous keeps the episode pending. A verified host reboot also proves departure.
+
+When a complete inventory finds a possible child, history reports its PID and observed
+start time. If the service owner identifies the process as theirs and independent launch
+records are unavailable, they can wait until the new daemon has finished startup and the next wall-clock second has begun, start a replacement, check that the replacement is serving, and retire the old
+process. Retry **Resume** or **Retry shutdown** in history. A fresh, complete inventory
+must verify that every ambiguous older lifetime has exited. The replacement can keep
+serving throughout verification. The service owner controls the rollover.
+
+### Recovering with a Linux launcher's fork record
+
+An administrator can identify a surviving service that shares the former daemon's POSIX
+session when its launcher has exited and PID 1 has adopted the survivor. For a survivor adopted by a subreaper, use the service rollover described above. Use an independent launch
+record that identifies the child's PID and kernel birth and the PID that actually forked
+it. A current process listing shows the adoptive parent and cannot establish the fork.
+The service can stay running throughout recovery.
+
+After checking the launcher's record, the administrator can publish a root-owned regular
+file at `/run/mission-control-fork-origins/<child-pid>.json`. Create the root-owned
+directory with mode 0755 and publish the readable file by rename with mode 0644.
+Use the PID namespace in which the daemon reads the process table. For example, a
+launcher that recorded child 4122, parent 4107 and kernel start tick 812340 would supply:
+
+```json
+{"pid":4122,"parentPid":4107,"namespace":"pid:[4026531836]","birth":"b363fd5e-a892-460e-ad7b-c23e9dd3dd93/812340","source":"jobs supervisor launch event 337"}
+```
+
+`birth` combines the kernel boot ID and field 22 of the child's procfs stat record.
+`namespace` is the link value of `/proc/self/ns/pid` from the observation.
+`parentPid` is the original launcher's own `getpid()` at fork, in its own PID namespace,
+which the daemon can compare with the PID the retired lock holder recorded for itself.
+`source` identifies the administrator-verified fork evidence.
+Retry **Resume** or **Retry shutdown** in history. The daemon
+rechecks the live birth and every other possible child. When no independent evidence
+identifies a survivor, the episode continues waiting for verified departure.

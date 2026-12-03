@@ -2,8 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   captureWorktreeSnapshot,
@@ -17,6 +16,8 @@ import {
   type SnapshotDiffDeps,
 } from "../src/server/git/ensemble-snapshot.ts";
 import { run, stubRun } from "../src/server/util/exec.ts";
+import { seedGitRepo } from "./helpers/git-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: taking a picture of an agent's work without touching the work.
 //
@@ -32,7 +33,7 @@ import { run, stubRun } from "../src/server/util/exec.ts";
 // Plus the two things the artifact exists for: it outlives the worktree, and it restores
 // exactly.
 
-const tmp = mkdtempSync(join(tmpdir(), "mission-ensemble-snapshot-"));
+const tmp = tempDir("mission-ensemble-snapshot-");
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
 function git(dir: string, ...args: string[]): string {
@@ -50,19 +51,17 @@ function indexBytes(dir: string): Buffer {
  */
 function mkRepoWithMember(name: string): { repo: string; member: string; baseSha: string } {
   const repo = join(tmp, name);
-  mkdirSync(repo, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
-  git(repo, "config", "user.email", "t@test");
-  git(repo, "config", "user.name", "t");
-  writeFileSync(join(repo, ".gitignore"), "cache/\n");
-  writeFileSync(join(repo, "keep.txt"), "base\n");
-  writeFileSync(join(repo, "staged.txt"), "before staging\n");
-  writeFileSync(join(repo, "unstaged.txt"), "before editing\n");
-  writeFileSync(join(repo, "doomed.txt"), "about to be deleted\n");
-  writeFileSync(join(repo, "moves.txt"), "this file gets renamed\n");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "base");
-  const baseSha = git(repo, "rev-parse", "HEAD");
+  const baseSha = seedGitRepo(repo, {
+    branch: "main",
+    files: {
+      ".gitignore": "cache/\n",
+      "keep.txt": "base\n",
+      "staged.txt": "before staging\n",
+      "unstaged.txt": "before editing\n",
+      "doomed.txt": "about to be deleted\n",
+      "moves.txt": "this file gets renamed\n",
+    },
+  });
 
   const member = join(tmp, `${name}-member`);
   git(repo, "worktree", "add", "-q", "-b", `member/${name}`, member, baseSha);
@@ -626,7 +625,7 @@ test("a directory this difference never touched is still refused, not read as an
   // hold and neither modified matches no entry at all, so without asking the trees it would
   // take the absent-file path and come back 200 with an empty patch - a directory wearing an
   // untouched file's answer, which is the one reading the exact-file rule exists to prevent.
-  const { repo, member, baseSha } = mkRepoWithMember("unchanged-directory");
+  const { repo, member } = mkRepoWithMember("unchanged-directory");
   mkdirSync(join(member, "untouched"), { recursive: true });
   writeFileSync(join(member, "untouched", "stable.txt"), "committed in the base\n");
   git(member, "add", "-A");

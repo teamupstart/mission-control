@@ -1,8 +1,10 @@
+import { mkTask } from "./helpers/session-fixture.ts";
+import { seedGitRepo } from "./helpers/git-fixture.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: whether the Pi driver actually COMPOSES with the daemon that owns
 // session lifecycle, rather than merely satisfying its interface.
@@ -16,7 +18,7 @@ import { join } from "node:path";
 // Pi's harness slot is pointed at `piSdkSpec` with a SCRIPTED Pi behind it, so this is the
 // shipped adapter throughout. Nothing installs Pi, reads a credential or spends a token.
 
-const home = mkdtempSync(join(tmpdir(), "pi-sdk-supervisor-"));
+const home = tempDir("pi-sdk-supervisor-");
 process.env.HARNESS_HOME = join(home, "state");
 // Resolvable, so the terminal-handoff argv below is composed the way a real one is.
 process.env.MISSION_PI_BIN = "/bin/echo";
@@ -75,6 +77,52 @@ const START = {
   taskId: null,
 };
 
+test("task-backed Pi launches require Mission tools while direct SDK launches keep them optional", async () => {
+  for (const taskId of [null, "pi-task-tools"]) {
+    const sdk = new FakePiSdk();
+    const scripted = withScriptedPi(sdk);
+    const supervisor = new SdkSupervisor(new Registry());
+    try {
+      await supervisor.start({ ...START, taskId });
+      assert.equal(sdk.created[0]!.missionToolsRequired ?? false, taskId !== null);
+    } finally {
+      await supervisor.stopAll(50);
+      scripted.restore();
+    }
+  }
+});
+
+test("a Pi SDK dispatch without standing instructions delivers both operator input rules exactly once", async () => {
+  const repo = join(home, "pi-dispatch");
+  seedGitRepo(repo, { branch: "main", files: { "file.txt": "base\n" } });
+  const { Dispatcher } = await import("../src/server/dispatcher.ts");
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry);
+  const sdk = new FakePiSdk();
+  const scripted = withScriptedPi(sdk);
+  const task = mkTask({ id: "pi-input-guidance", agent: "pi", repoRoot: repo, workflowId: null });
+  registry.upsertTask(task);
+  try {
+    await new Dispatcher(registry, async () => {}, {
+      supervisor,
+      resolveRuntime: () => "sdk",
+      piExtensionInstalled: async () => true,
+      standingInstructions: async () => ({ text: "", mechanism: "none", sources: [] }),
+    }).dispatch(task.id);
+    const dispatched = registry.getTask(task.id)!;
+    assert.equal(dispatched.status, "running", dispatched.error ?? undefined);
+    assert.equal(scripted.calls[0]!.standingInstructions, "");
+    const append = sdk.created[0]!.appendSystemPrompt;
+    assert.equal(append.length, 1);
+    assert.equal(append[0]!.match(/## Requesting operator input/g)?.length, 1);
+    assert.match(append[0]!, /use Mission Control's `request_input` MCP tool/);
+    assert.match(append[0]!, /approval of a plan, use `request_plan_decisions`/);
+  } finally {
+    await supervisor.stopAll(50);
+    scripted.restore();
+  }
+});
+
 /**
  * Let the detached pump run, without a clock.
  *
@@ -85,7 +133,13 @@ async function drain(times = 40): Promise<void> {
   for (let i = 0; i < times; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
-async function waitFor(check: () => boolean, timeoutMs = 2_000): Promise<void> {
+/**
+ * Poll until `check` holds. The cap is a hang guard, never a speed assertion: it returns the
+ * moment the supervisor catches up. A launch through the fake SDK measured up to 912 ms on a
+ * machine at load average 33, and the full suite's concurrency pushed three launches past the
+ * old 2 s cap, so it is sized for a loaded runner rather than an idle one.
+ */
+async function waitFor(check: () => boolean, timeoutMs = 30_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     if (check()) return;
@@ -200,44 +254,47 @@ test("a managed Pi launch persists Pi's own session id as the thing a restart re
   }
 });
 
-test("a daemon restart reopens the EXACT Pi conversation and sends no unsolicited turn", async () => {
-  const sdk = new FakePiSdk();
-  sdk.sessions.set("pi-session-1", "/fake/.pi/agent/sessions/--wt-pi--/ts_pi-session-1.jsonl");
-  const scripted = withScriptedPi(sdk);
-  try {
-    upsertSdkSession({
-      id: "sdk:pi-restore",
-      agent: "pi",
-      agentSessionId: "pi-session-1",
-      cwd: "/wt/pi",
-      taskId: null,
-      model: "amazon-bedrock/deepseek.v3.2",
-      effort: "high",
-      permissionMode: null,
-      status: "running",
-      turnInProgress: false,
-    });
-    const registry = new Registry();
-    const supervisor = new SdkSupervisor(registry, { missionMcpDescriptor: async () => null });
-    await supervisor.restore();
+for (const taskId of [null, "pi-task-tools"]) {
+  test(`a daemon restart reopens the EXACT Pi conversation with ${taskId ? "required" : "optional"} Mission tools`, async () => {
+    const sdk = new FakePiSdk();
+    sdk.sessions.set("pi-session-1", "/fake/.pi/agent/sessions/--wt-pi--/ts_pi-session-1.jsonl");
+    const scripted = withScriptedPi(sdk);
+    try {
+      upsertSdkSession({
+        id: "sdk:pi-restore",
+        agent: "pi",
+        agentSessionId: "pi-session-1",
+        cwd: "/wt/pi",
+        taskId,
+        model: "amazon-bedrock/deepseek.v3.2",
+        effort: "high",
+        permissionMode: null,
+        status: "running",
+        turnInProgress: false,
+      });
+      const registry = new Registry();
+      const supervisor = new SdkSupervisor(registry, { missionMcpDescriptor: async () => null });
+      await supervisor.restore();
 
-    assert.equal(scripted.calls.length, 1);
-    assert.equal(scripted.calls[0]!.resume, "pi-session-1");
-    assert.equal(scripted.calls[0]!.prompt, "");
-    // Resolved through Pi's OWN session listing, to the exact file rather than a look-alike.
-    assert.equal(
-      sdk.created[0]!.sessionPath,
-      "/fake/.pi/agent/sessions/--wt-pi--/ts_pi-session-1.jsonl",
-    );
-    assert.deepEqual(sdk.runtime.session.deliveries, [], "a resumed idle session gets no turn");
-    assert.equal(registry.getSession("sdk:pi-restore")?.agentSessionId, "pi-session-1");
-    // The row keeps the id it is being picked up from rather than being blanked and relearned.
-    assert.equal(getSdkSession("sdk:pi-restore")?.agentSessionId, "pi-session-1");
-    await supervisor.stopAll(50);
-  } finally {
-    scripted.restore();
-  }
-});
+      assert.equal(scripted.calls.length, 1);
+      assert.equal(scripted.calls[0]!.resume, "pi-session-1");
+      assert.equal(scripted.calls[0]!.prompt, "");
+      assert.equal(sdk.created[0]!.missionToolsRequired ?? false, taskId !== null);
+      // Resolved through Pi's OWN session listing, to the exact file rather than a look-alike.
+      assert.equal(
+        sdk.created[0]!.sessionPath,
+        "/fake/.pi/agent/sessions/--wt-pi--/ts_pi-session-1.jsonl",
+      );
+      assert.deepEqual(sdk.runtime.session.deliveries, [], "a resumed idle session gets no turn");
+      assert.equal(registry.getSession("sdk:pi-restore")?.agentSessionId, "pi-session-1");
+      // The row keeps the id it is being picked up from rather than being blanked and relearned.
+      assert.equal(getSdkSession("sdk:pi-restore")?.agentSessionId, "pi-session-1");
+      await supervisor.stopAll(50);
+    } finally {
+      scripted.restore();
+    }
+  });
+}
 
 test("a restart whose Pi conversation is gone shows a card and then takes it away", async (t) => {
   // The eviction is the point. `session_remove` is what settles a task, so a row that
@@ -420,6 +477,29 @@ test("the supervisor refuses a permission-mode change Pi has no way to make", as
     );
   } finally {
     await supervisor.stopAll(50);
+    scripted.restore();
+  }
+});
+
+test("shutdown drains a driver without lifting its pause; stopping the session lifts it", async () => {
+  // `PauseManager.stop()` has already continued the driver and kept the pause record for the
+  // next daemon. Lifting it in the drain would forget the operator's pause on every restart.
+  const sdk = new FakePiSdk();
+  const scripted = withScriptedPi(sdk);
+  const released: string[] = [];
+  const pause = { releaseNow: (id: string): string | null => (released.push(id), null), frozenRefusal: () => null };
+  try {
+    const shutdown = new SdkSupervisor(new Registry(), { pause });
+    await shutdown.start(START);
+    await shutdown.stopAll(50);
+    assert.deepEqual(released, [], "the daemon going down is not the session's pause ending");
+
+    const ending = new SdkSupervisor(new Registry(), { pause });
+    const started = await ending.start(START);
+    await ending.stop(started.id);
+    assert.deepEqual(released, [started.id], "a stop of the session itself still thaws and lifts it first");
+    await ending.stopAll(50);
+  } finally {
     scripted.restore();
   }
 });

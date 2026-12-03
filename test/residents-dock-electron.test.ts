@@ -1,16 +1,16 @@
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ResidentProfile, ResidentRunSummary } from "../src/shared/residents.ts";
-import { assertElectronGuiLaunchAllowed } from "./helpers/electron-gui.ts";
+import { assertElectronGuiLaunchAllowed, electronGuiCommand } from "./helpers/electron-gui.ts";
 import { mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 /**
  * Where the Residents dock lands, measured in a real browser against the real top bar.
@@ -71,7 +71,7 @@ function run(taskId: string, p: ResidentProfile): ResidentRunSummary {
     launchState: "launched",
     personaName: "Fleet Triage",
     compaction: { betweenIterations: true, nativeBackstop: false },
-    loopState: "waiting" as const, iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null,
+    loopState: "waiting" as const, iteration: 1, lastSeq: 1, nextWakeAt: null, consumedGeneration: null, pauseReason: null, wakeReason: null, runRequestedAt: null,
     settings: p.settings,
     createdAt: 1,
   };
@@ -141,9 +141,14 @@ const LONG_PROFILES = [PROFILES[0]!, PROFILES[1]!, profile("p3", LONG_NAME, "amb
  * holds one row down to about 1040px with the dock's button (about 980px before it: one more
  * control's glyph and count). Below that the bar may stack, and the claim left to make there
  * is the one this file owns - the panel still opens inside the window.
+ *
+ * `wide` spends the last rung too since Pause all joined the bar: its glyph is about 44px, and
+ * on Linux font metrics rungs 1 to 4 no longer hold this fleet and the open dock on one row at
+ * 1400px, so the fit steps on to rung 5 there - where the glyph gives way, so every width that
+ * spends the last rung fits exactly as it did before.
  */
 const VIEWPORTS = {
-  wide: { width: 1400, height: 900, rung: "1 2 3 4", oneRow: true },
+  wide: { width: 1400, height: 900, rung: "1 2 3 4 5", oneRow: true },
   narrow: { width: 1100, height: 560, rung: "1 2 3 4 5", oneRow: true },
   tight: { width: 900, height: 520, rung: "1 2 3 4 5", oneRow: false },
   // The narrowest window Settings > Worktrees is checked at. The dock's button made the
@@ -182,8 +187,8 @@ before(() => {
   delete env.ELECTRON_RUN_AS_NODE;
   const styles = readFileSync(fileURLToPath(new URL("../src/web/styles.css", import.meta.url)), "utf8");
   for (const [size, viewport] of Object.entries(VIEWPORTS)) {
-    const dir = mkdtempSync(join(tmpdir(), "mission-residents-dock-"));
-    const userData = mkdtempSync(join(tmpdir(), "mission-residents-dock-profile-"));
+    const dir = tempDir("mission-residents-dock-");
+    const userData = tempDir("mission-residents-dock-profile-");
     try {
       const paths = [
         ["dock", bar(PROFILES)],
@@ -193,7 +198,7 @@ before(() => {
         writeFileSync(path, page(styles, viewport.rung, markup!));
         return path;
       });
-      const output = execFileSync(electron, [
+      const output = execFileSync(...electronGuiCommand(electron, [
         ...(process.platform === "linux" ? ["--no-sandbox"] : []),
         `--user-data-dir=${userData}`,
         fileURLToPath(new URL("fixtures/residents-dock-browser.cjs", import.meta.url)),
@@ -203,7 +208,7 @@ before(() => {
         String(FIXTURE_BUDGET_MS),
         "--pages",
         ...paths,
-      ], { encoding: "utf8", env, timeout: ELECTRON_TIMEOUT_MS });
+      ]), { encoding: "utf8", env, timeout: ELECTRON_TIMEOUT_MS });
       Object.assign(measured, JSON.parse(output.trim()) as Record<string, Measured>);
     } finally {
       rmSync(dir, { force: true, recursive: true });

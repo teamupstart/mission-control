@@ -1,10 +1,14 @@
-import { useState } from "react";
+import type { HintName } from "@shared/inbox.ts";
+import { PlanVoiceHint } from "./VoiceAnswerFooter.tsx";
+import { VoiceIcon } from "./VoiceCardView.tsx";
+import { ordinal, spokenOrdinal, optionLetter } from "@shared/voice-answers.ts";
+import { useRef, useLayoutEffect, useState } from "react";
 import type { PlanDecision, PlanDecisionAnswer } from "@shared/types.ts";
 import { CHAT_ABOUT_IT, formatResponse } from "@shared/review-item.ts";
 import { isAnswered } from "../lib/reviews.ts";
 import { ForemanPickMark } from "./ForemanRecommendation.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import type { DecisionAnswer as Answer, DecisionAnswers as Answers } from "../lib/review-drafts.ts";
+import { readReviewDraft, type DecisionAnswer as Answer, type DecisionAnswers as Answers } from "../lib/review-drafts.ts";
 
 const EMPTY: Answer = { selected: [], other: "", note: "" };
 
@@ -26,12 +30,13 @@ export function decisionChoiceKey(decisionId: string, optionId: string): string 
 function toDecisionAnswers(decisions: PlanDecision[], answers: Answers): PlanDecisionAnswer[] {
   return decisions.map((d) => {
     const a = answers[d.id];
-    // Moved to chat: nothing picked before the move is an answer, only the note travels.
+    // Moved to chat: nothing picked before the move is an answer. The note and anything typed
+    // in the text box travel, because beside a moved question they say what is unclear.
     if (a?.chat) {
       return {
         decisionId: d.id,
         selected: [],
-        other: null,
+        other: a.other.trim() ? a.other.trim() : null,
         chat: true,
         ...(a.note.trim() ? { note: a.note.trim() } : {}),
       };
@@ -103,7 +108,7 @@ export function DecisionForm({
    */
   allowChat = false,
   foremanRecommended,
-  besideSubmit,
+  besideSubmit, footer, voiceLetters, voicePending, planAddress,
   answers: heldAnswers,
   onAnswersChange,
 }: {
@@ -113,7 +118,7 @@ export function DecisionForm({
    * `response` is the agent's tool result, `selections` the record kept beside it. Handed
    * up together, from one derivation, so the two can never describe different answers.
    */
-  onSubmit: (response: string, selections: PlanDecisionAnswer[]) => void;
+  onSubmit: (response: string, selections: PlanDecisionAnswer[], submitId?: string) => void;
   /** Resolve this decision request without sending any of its options as an answer. */
   onDismiss?: () => void;
   lead?: string;
@@ -131,6 +136,10 @@ export function DecisionForm({
   foremanRecommended?: ReadonlySet<string>;
   /** A control drawn next to Submit, such as the final-bundle form's standing approval. */
   besideSubmit?: React.ReactNode;
+  footer?: React.ReactNode;
+  planAddress?: HintName;
+  voiceLetters?: boolean;
+  voicePending?: boolean;
   /**
    * The answers, held by the caller instead of by this mount.
    *
@@ -149,42 +158,79 @@ export function DecisionForm({
     return answers[id] ?? EMPTY;
   }
 
+  function editDecision(id: string, changesChoice: boolean, change: (answer: Answer) => Answer): void {
+    const manualChoiceAt = planAddress && changesChoice ? performance.timeOrigin + performance.now() : undefined;
+    setAnswers(prev => {
+      const answer = change(prev[id] ?? EMPTY);
+      return { ...prev, [id]: manualChoiceAt === undefined ? answer : { ...answer, manualChoiceAt } };
+    });
+  }
+
   function choose(d: PlanDecision, optionId: string, checked: boolean): void {
-    setAnswers((prev) => {
-      const cur = prev[d.id] ?? EMPTY;
+    editDecision(d.id, true, (cur) => {
       let selected: string[];
-      if (d.multiSelect) {
-        selected = checked
-          ? [...cur.selected, optionId]
-          : cur.selected.filter((x) => x !== optionId);
+      if (!checked) {
+        selected = cur.selected.filter((x) => x !== optionId);
+      } else if (d.multiSelect) {
+        selected = [...cur.selected, optionId];
       } else {
         selected = [optionId]; // radio: single choice replaces
       }
-      return { ...prev, [d.id]: { ...cur, selected, chat: false } };
+      return { ...cur, selected, chat: false, voice: false };
     });
+  }
+
+  /**
+   * A click on a radio that was ALREADY checked clears it.
+   *
+   * A browser never fires `change` for that click, so a radio group on its own can only move a
+   * pick, never take it back - the human who picked by mistake had to pick something else or
+   * dismiss the whole ask. `wasChecked` is this render's state, read before the click lands.
+   * Checkboxes toggle natively and need nothing here.
+   */
+  function clearOnReclick(d: PlanDecision, wasChecked: boolean, clear: () => void): void {
+    if (!d.multiSelect && wasChecked) clear();
   }
 
   function moveToChat(id: string, chat: boolean): void {
-    setAnswers((prev) => {
-      const cur = prev[id] ?? EMPTY;
-      return { ...prev, [id]: chat ? { ...cur, selected: [], other: "", chat: true } : { ...cur, chat: false } };
-    });
+    // Moving replaces the picks but keeps the typed context for the conversation.
+    editDecision(id, true, cur => chat ? { ...cur, selected: [], chat: true, voice: false } : { ...cur, chat: false });
   }
 
   function setText(id: string, field: "other" | "note", text: string): void {
-    setAnswers((prev) => {
-      const cur = prev[id] ?? EMPTY;
-      // Typing an answer outside the options is answering, so it leaves chat. A note does
-      // not: beside a moved question it says what is unclear.
-      const chat = field === "other" && text.trim() ? false : cur.chat;
-      return { ...prev, [id]: { ...cur, [field]: text, chat } };
-    });
+    // Typing never changes the pick. The box is an answer of its own only when nothing is
+    // picked; beside a pick, or beside "Chat about it", it is context for that choice.
+    editDecision(id, field === "other", cur => ({ ...cur, [field]: text }));
   }
 
   // Built once per render and used for both the completeness test and the submit, so the
   // button's enabled state is decided over exactly the payload it would send.
   const payload = toDecisionAnswers(decisions, answers);
   const complete = decisions.length > 0 && decisions.every((d, i) => isAnswered(d, payload[i]));
+  const formRef = useRef<HTMLDivElement>(null);
+  const [refused, setRefused] = useState<string>();
+  const missing = decisions.findIndex((d, i) => !isAnswered(d, payload[i]));
+  const marked = missing >= 0 && decisions[missing]?.id === refused;
+  useLayoutEffect(() => {
+    const card = formRef.current?.closest<HTMLElement>("[data-voice-kind=plan]");
+    const reviewId = card?.dataset.voiceId;
+    if (!planAddress || !card || !reviewId) return;
+    const submit = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      if (busy) return;
+      // A fill event can update the parked draft just before this event, between renders.
+      const current = toDecisionAnswers(decisions, readReviewDraft(reviewId).decisions);
+      const firstMissing = decisions.findIndex((d, i) => !isAnswered(d, current[i]));
+      if (firstMissing < 0 && decisions.length) onSubmit(formatResponse(decisions, current, lead), current, id);
+      else if (firstMissing >= 0) {
+        setRefused(decisions[firstMissing]!.id);
+        void fetch("/api/voice/form-submit/" + id + "/refuse", { method: "POST",
+          headers: { "content-type": "application/json" }, body: JSON.stringify({ missing: firstMissing + 1 }) }).catch(() => {});
+      }
+    };
+    card.addEventListener("voice-form-submit", submit);
+    return () => card.removeEventListener("voice-form-submit", submit);
+  });
   const chatCount = allowChat ? payload.filter((a) => a.chat).length : 0;
 
   function chatAboutAll(): void {
@@ -196,20 +242,27 @@ export function DecisionForm({
   }
 
   return (
-    <div className="decisions">
-      {decisions.map((d) => (
+    <div className="decisions" ref={formRef}>
+      {decisions.map((d, position) => (
         <fieldset
           key={d.id}
-          className="decision"
+          className={planAddress && marked && position === missing ? "decision pd-missing" : "decision"}
           aria-label={hideQuestions ? d.question : undefined}
         >
-          {!hideQuestions && <legend className="decision-q">{d.question}</legend>}
-          {d.options.map((o) => {
+          {!hideQuestions && (
+            <legend className="decision-q">
+              {planAddress && <span className={`pd-ord${marked && position === missing ? " is-missing" : get(d.id).voice ? " is-voice" : ""}`}>
+                {get(d.id).voice && <VoiceIcon name="mic" />}{ordinal(position + 1)}
+              </span>}
+              {d.question}
+            </legend>
+          )}
+          {d.options.map((o, index) => {
             const foremanPick = foremanRecommended?.has(decisionChoiceKey(d.id, o.id));
             return (
             <label
               key={o.id}
-              className={`decision-option${foremanPick ? " decision-foreman-pick" : ""}`}
+              className={`decision-option${planAddress && get(d.id).voice && get(d.id).selected.includes(o.id) ? " pd-picked" : ""}${voicePending ? (get(d.id).selected.includes(o.id) ? " av-picked" : " av-dim") : ""}${foremanPick ? " decision-foreman-pick" : ""}`}
             >
               {/*
                 No `Tooltip`: it repeated the detail printed below, and picking an option
@@ -221,8 +274,13 @@ export function DecisionForm({
                 name={`${namePrefix}-${d.id}`}
                 checked={get(d.id).selected.includes(o.id)}
                 onChange={(e) => choose(d, o.id, e.target.checked)}
+                onClick={() =>
+                  clearOnReclick(d, get(d.id).selected.includes(o.id), () => choose(d, o.id, false))
+                }
                 disabled={busy}
               />
+              {planAddress && <span className="pd-key">{optionLetter(index)}</span>}
+              {voiceLetters && <span className="av-key">{optionLetter(index)}</span>}
               <span className="decision-option-body">
                 <span className="decision-option-label">
                   {o.label}
@@ -234,15 +292,6 @@ export function DecisionForm({
             </label>
             );
           })}
-          {d.allowOther && (
-            <input
-              className="decision-other"
-              placeholder="Other…"
-              value={get(d.id).other}
-              onChange={(e) => setText(d.id, "other", e.target.value)}
-              disabled={busy}
-            />
-          )}
           {allowChat && (
             <label className={`decision-option decision-chat${get(d.id).chat ? " is-chat" : ""}`}>
               <Tooltip label="Skip choosing for now: the agent explains this question in the conversation and waits for you">
@@ -250,7 +299,9 @@ export function DecisionForm({
                   type={d.multiSelect ? "checkbox" : "radio"}
                   name={`${namePrefix}-${d.id}`}
                   checked={get(d.id).chat === true}
+                  aria-label={CHAT_ABOUT_IT}
                   onChange={(e) => moveToChat(d.id, e.target.checked)}
+                  onClick={() => clearOnReclick(d, get(d.id).chat === true, () => moveToChat(d.id, false))}
                   disabled={busy}
                 />
               </Tooltip>
@@ -261,6 +312,20 @@ export function DecisionForm({
                 </span>
               </span>
             </label>
+          )}
+          {/*
+            After "Chat about it", not before it: that row is one of the group's choices and
+            belongs with the others, and the text box below qualifies whichever is picked.
+          */}
+          {d.allowOther && (
+            <input
+              className={`decision-other${voicePending ? (get(d.id).other ? " av-picked" : " av-dim") : ""}`}
+              aria-label={`Other answer or context: ${d.question}`}
+              placeholder="Other answer, or add context…"
+              value={get(d.id).other}
+              onChange={(e) => setText(d.id, "other", e.target.value)}
+              disabled={busy}
+            />
           )}
           {allowNote && (
             <textarea
@@ -273,9 +338,10 @@ export function DecisionForm({
               disabled={busy}
             />
           )}
+          {planAddress && marked && position === missing && <p className="pd-miss" role="alert"><VoiceIcon name="warn" />Not sent. The {spokenOrdinal(position + 1)} one has no answer yet.</p>}
         </fieldset>
       ))}
-      <div className="decisions-actions">
+      {footer || <div className="decisions-actions">
         {onDismiss && (
           <Tooltip label="Dismiss this decision request without sending an answer">
             <button className="btn btn-ghost" disabled={busy} onClick={onDismiss}>
@@ -313,7 +379,9 @@ export function DecisionForm({
             {chatCount ? `Submit & chat (${chatCount})` : "Submit"}
           </button>
         </Tooltip>
-      </div>
+      </div>}
+      {planAddress && <PlanVoiceHint address={planAddress} decisions={decisions} missing={missing}
+        answered={payload.filter((answer, i) => isAnswered(decisions[i]!, answer)).length} refused={marked} />}
     </div>
   );
 }

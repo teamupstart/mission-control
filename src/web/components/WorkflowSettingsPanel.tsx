@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { retentionShortens } from "@shared/workflow.ts";
+export { retentionShortens };
+import { useState } from "react";
 import type {
   WorkflowConfig,
   WorkflowStatus,
   WorkflowSummary,
 } from "@shared/workflow.ts";
 import type { WorkflowSettingsState } from "../useWorkflowSettings.ts";
+import type { WorkflowSettingsPatch } from "@shared/protocol.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { TrustGrantSummary } from "./TrustPanel.tsx";
@@ -60,8 +63,9 @@ const COMMANDS_LIBRARY_HASH = missionRouteHash({ page: "library", shelf: "comman
 //
 // So the two halves are split by how often what is in them CHANGES:
 //
-//   - Left, `.sc-controls`: set-once authorization. The dispatch default, the two switches
-//     that act outside this panel, the Trust grant summary, and where Commands are authored.
+//   - Left, `.sc-controls`: set-once authorization. Judge passes, the two switches that act
+//     outside this panel, the Trust grant summary, and where Commands are authored. The
+//     per-kind dispatch defaults live under Settings › Tasks (`TaskSettingsPanel.tsx`).
 //   - Right, `.wf-readings`: everything carrying a live number - the escalation strip, the
 //     health counters, and the Test Evidence Auditor's rates.
 //
@@ -115,6 +119,14 @@ function draftOf(config: WorkflowConfig): RetentionDraft {
   };
 }
 
+const HISTORY_DAYS_FIELD = {
+  key: "completedRunDays",
+  label: "Completed run days",
+  hint: "Days before a finished run family may be removed entirely.",
+  min: 30,
+  max: 3_650,
+} as const;
+
 /**
  * The ranges the daemon's own schema enforces, restated here so the panel refuses locally
  * with a sentence instead of bouncing off a 400. Kept as one table because the number in
@@ -132,13 +144,7 @@ export const RETENTION_FIELDS = [
     min: 1,
     max: 365,
   },
-  {
-    key: "completedRunDays",
-    label: "Completed run days",
-    hint: "Days before a finished run family may be removed entirely.",
-    min: 30,
-    max: 3_650,
-  },
+  HISTORY_DAYS_FIELD,
   {
     key: "maxCompletedRuns",
     label: "Newest completed runs kept",
@@ -175,10 +181,11 @@ export const RETENTION_FIELDS = [
  * is even offered.
  */
 export function readRetention(
-  draft: RetentionDraft,
-): { ok: true; value: WorkflowConfig["retention"] } | { ok: false; error: string } {
-  const out = {} as WorkflowConfig["retention"];
+  draft: Partial<RetentionDraft>,
+): { ok: true; value: Partial<WorkflowConfig["retention"]> } | { ok: false; error: string } {
+  const out: Partial<WorkflowConfig["retention"]> = {};
   for (const field of RETENTION_FIELDS) {
+    if (draft[field.key] === undefined) continue;
     const value = Number(draft[field.key]);
     if (!Number.isInteger(value) || value < field.min || value > field.max) {
       return {
@@ -189,14 +196,6 @@ export function readRetention(
     out[field.key] = value;
   }
   return { ok: true, value: out };
-}
-
-/** Whether the new limits would let the next sweep remove more than the current ones. */
-export function retentionShortens(
-  next: WorkflowConfig["retention"],
-  current: WorkflowConfig["retention"],
-): boolean {
-  return RETENTION_FIELDS.some((field) => next[field.key] < current[field.key]);
 }
 
 /**
@@ -311,18 +310,10 @@ export function workflowStripLinks(status: WorkflowStatus): ConsoleLink[] {
   }));
 }
 
-export function WorkflowSettingsPanel({
-  state,
-  workflows = [],
-  foremanEnabled = false,
-  onNavigate,
-  onOpenRuns,
-}: {
+interface WorkflowSettingsPanelProps {
   state: WorkflowSettingsState;
-  /** Live catalog; only active published workflows are valid dispatch defaults. */
+  /** Live catalog, for the Test Evidence Auditor's readiness card. */
   workflows?: WorkflowSummary[];
-  /** The completion detector that turns the default into an automatic run. */
-  foremanEnabled?: boolean;
   /**
    * Deep-link into Trust, for the grant summary that replaced this panel's repo editor.
    * The same prop Foreman, the Inspector and Shipping take for the same reason.
@@ -337,39 +328,50 @@ export function WorkflowSettingsPanel({
    * tiles are still real links with real hashes, so nothing about them is untestable.
    */
   onOpenRuns?: (filters: WorkflowRunFilters) => void;
-}): React.JSX.Element {
+}
+export function WorkflowSettingsPanel({
+  state, workflows = [], onNavigate, onOpenRuns,
+}: WorkflowSettingsPanelProps): React.JSX.Element {
   const { config, status, testEvidenceAudit, update, error } = state;
+  const ageBased = config?.retentionMode === "age-only";
+  const repair = config?.retentionNeedsRepair === true;
   const [confirm, setConfirm] = useState<WorkflowConfirmRequest | null>(null);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [retention, setRetention] = useState<RetentionDraft>({
-    rawEvidenceDays: "",
-    completedRunDays: "",
-    maxCompletedRuns: "",
-  });
-  // Adopt the daemon's values once, when the first read lands. Keyed on the config object
-  // rather than on its numbers so a later poll cannot overwrite a half-typed box - the
-  // boxes are a draft the operator applies, not a mirror of what is stored.
-  const [adopted, setAdopted] = useState(false);
-  useEffect(() => {
-    if (config && !adopted) {
-      setRetention(draftOf(config));
-      setAdopted(true);
-    }
-  }, [config, adopted]);
+  const [edits, setRetention] = useState<Partial<RetentionDraft>>({});
+  const [customHistory, setCustomHistory] = useState(false);
+  const policy = config ? `${config.retentionMode}-${repair}` : null;
+  const [draftPolicy, setDraftPolicy] = useState(policy);
+  if (policy && draftPolicy !== policy) {
+    // Clear policy-dependent drafts and warnings without remounting deep-linked controls.
+    setDraftPolicy(policy);
+    setRetention({});
+    setCustomHistory(false);
+    setConfirm(null);
+    setLocalError(null);
+  }
+  const retention: RetentionDraft = {
+    rawEvidenceDays: "", completedRunDays: "", maxCompletedRuns: "",
+    ...(config && draftOf(config)),
+    ...edits,
+  };
+  const savedHistoryDays = config?.retention.completedRunDays ?? 30;
+  const draftPeriod = customHistory ? savedHistoryDays : Number(edits.completedRunDays ?? savedHistoryDays);
+  const historyPeriods = [...new Set([30, 60, 90, 180, savedHistoryDays, draftPeriod])]
+    .sort((a, b) => a - b);
 
   const liveEnabled = config?.liveEnabled ?? false;
   const allowlist = config?.repoAllowlist ?? [];
   const checksEnabled = config?.checksEnabled ?? false;
-  const publishedWorkflows = workflows.filter(
-    (workflow) => workflow.archivedAt === null && workflow.currentVersionId !== null,
-  );
 
-  const save = async (next: WorkflowConfig): Promise<void> => {
+  const save = async (patch: WorkflowSettingsPatch): Promise<void> => {
     setBusy(true);
     setLocalError(null);
     try {
-      await update(next);
+      if (await update(patch) && patch.retention) {
+        setRetention({});
+        setCustomHistory(false);
+      }
     } finally {
       setBusy(false);
     }
@@ -378,7 +380,7 @@ export function WorkflowSettingsPanel({
   const toggleLive = (enabled: boolean): void => {
     if (!config) return;
     if (!enabled) {
-      void save({ ...config, liveEnabled: false });
+      void save({ liveEnabled: false });
       return;
     }
     setConfirm({
@@ -389,14 +391,14 @@ export function WorkflowSettingsPanel({
         "bindings stay read-only.",
       confirmLabel: "Enable Live delivery",
       confirmHint: "Allow repair packets to be typed into allowlisted sessions",
-      onConfirm: () => void save({ ...config, liveEnabled: true }),
+      onConfirm: () => void save({ liveEnabled: true }),
     });
   };
 
   const toggleChecks = (enabled: boolean): void => {
     if (!config) return;
     if (!enabled) {
-      void save({ ...config, checksEnabled: false });
+      void save({ checksEnabled: false });
       return;
     }
     // The confirm copy names what is actually being authorized, which is not "running a
@@ -417,33 +419,43 @@ export function WorkflowSettingsPanel({
       confirmLabel: "Allow Commands",
       confirmHint: "Allow branch-authored code to run with the daemon's filesystem authority",
       danger: true,
-      onConfirm: () => void save({ ...config, checksEnabled: true }),
+      onConfirm: () => void save({ checksEnabled: true }),
     });
   };
 
   const applyRetention = (): void => {
     if (!config || busy) return;
-    const read = readRetention(retention);
+    const read = readRetention(repair ? retention : edits);
     if (!read.ok) {
       setLocalError(read.error);
       return;
     }
     setLocalError(null);
-    const next = { ...config, retention: read.value };
-    if (!retentionShortens(read.value, config.retention)) {
-      void save(next);
+    const patch: WorkflowSettingsPatch = {
+      retention: read.value,
+      ...(repair && { retentionRepairFrom: { mode: config.retentionMode, limits: config.retention } }),
+    };
+    if (!retentionShortens(read.value, config.retention, config.retentionMode)) {
+      void save(patch);
       return;
     }
     setConfirm({
       title: "Shorten Workflow retention",
       body:
         "The next sweep can permanently compact evidence, or delete eligible completed and " +
-        "cancelled run history, that today's limits would have kept. Active, waiting, " +
-        "blocked, failed, orphaned and delivery-uncertain work is never age-pruned.",
+        "cancelled run history, that today's limits would have kept. " +
+        (ageBased ? "Blocked runs without recent activity may be cancelled sooner."
+          : "Active, waiting, blocked, failed, orphaned and delivery-uncertain work is never age-pruned."),
       confirmLabel: "Shorten retention",
       confirmHint: "Save the shorter limits and let the next sweep act on them",
       danger: true,
-      onConfirm: () => void save(next),
+      onConfirm: () => void save({
+        ...patch,
+        retentionConfirmation: {
+          mode: config.retentionMode, current: config.retention,
+          proposed: { ...config.retention, ...read.value },
+        },
+      }),
     });
   };
 
@@ -558,9 +570,15 @@ export function WorkflowSettingsPanel({
           </ConsoleCard>
 
           <ConsoleCard title="Run retention" anchor="workflows/retention">
+          {repair && <p className="settings-warn" role="alert">
+            Cleanup is paused because saved retention limits are unreadable. Review all three limits and apply them to resume cleanup.
+            {ageBased && " The newest-runs limit applies only to the legacy policy."}
+          </p>}
           <p className="settings-hint">
-            Active, waiting, blocked, failed, orphaned and delivery-uncertain work is never
-            age-pruned. Completed and cancelled runs go through the two stages below.
+            {ageBased ? "Daily cleanup removes eligible completed and cancelled runs after the selected period. "
+              + "The same period without activity cancels a blocked run. Its history clock starts at cancellation."
+              : "Active, waiting, blocked, failed, orphaned and delivery-uncertain work is never "
+                + "age-pruned. Completed and cancelled runs go through the two stages below."}
           </p>
           {/* One row: three boxes and the Apply that saves them. Stacked, this was 150px to
               ask three questions whose answers are two to four digits each - and the button
@@ -573,11 +591,22 @@ export function WorkflowSettingsPanel({
               WCAG 2.5.3, and the row does not need the space that bought. See
               `RETENTION_FIELDS`. */}
           <div className="wf-retention-inline">
-            {RETENTION_FIELDS.map((field) => (
+            {RETENTION_FIELDS.filter(field => repair || !ageBased || field.key !== "maxCompletedRuns").map((field) => (
               <Tooltip key={field.key} label={field.hint}>
                 <label>
-                  <span>{field.label}</span>
-                  <input
+                  <span>{ageBased && field.key === "completedRunDays" ? "Keep workflow history for" : field.label}</span>
+                  {ageBased && field.key === "completedRunDays" ? (
+                    <select value={customHistory ? "custom" : retention.completedRunDays} disabled={!config || busy}
+                      onChange={event => {
+                        const value = event.target.value;
+                        setCustomHistory(value === "custom");
+                        setRetention({ ...edits, completedRunDays: value === "custom" ? "" : value });
+                        setLocalError(null);
+                      }}>
+                      {historyPeriods.map(days => <option key={days} value={days}>{days} days</option>)}
+                      <option value="custom">Custom…</option>
+                    </select>
+                  ) : <input
                     type="number"
                     min={field.min}
                     max={field.max}
@@ -587,12 +616,23 @@ export function WorkflowSettingsPanel({
                       ...draft,
                       [field.key]: event.target.value,
                     }))}
-                  />
+                  />}
                 </label>
               </Tooltip>
             ))}
+            {customHistory && (
+              <label>
+                <span>Custom history days</span>
+                <input type="number" min={HISTORY_DAYS_FIELD.min} max={HISTORY_DAYS_FIELD.max}
+                  value={retention.completedRunDays} disabled={!config || busy}
+                  onChange={event => {
+                    setRetention({ ...edits, completedRunDays: event.target.value });
+                    setLocalError(null);
+                  }} />
+              </label>
+            )}
             <Tooltip label="Save these retention limits - shortening one asks first">
-              <button className="btn" disabled={!config || busy} onClick={applyRetention}>
+              <button className="btn" disabled={!config || busy || (!repair && !Object.keys(edits).length)} onClick={applyRetention}>
                 Apply
               </button>
             </Tooltip>
@@ -607,10 +647,10 @@ export function WorkflowSettingsPanel({
               like-for-like reading rather than a ratio of two different questions. */}
           <div className="wf-settings-readout">
             <p className="sc-health-row">
-              <span>Finished runs ranked by this limit</span>
+              <span>{ageBased ? "Eligible finished runs" : "Finished runs ranked by this limit"}</span>
               <span className="sc-health-value">
                 {status && config
-                  ? `${status.completedRunCount} of ${config.retention.maxCompletedRuns}`
+                  ? ageBased ? status.completedRunCount : `${status.completedRunCount} of ${config.retention.maxCompletedRuns}`
                   : "unknown"}
               </span>
             </p>
@@ -629,10 +669,10 @@ export function WorkflowSettingsPanel({
               </span>
             </p>
           </div>
-          <p className="settings-hint">
+          {!ageBased && <p className="settings-hint">
             Only finished runs are ranked by the newest-kept limit. Everything still working,
             waiting or failed sits outside that population and is never counted against it.
-          </p>
+          </p>}
         </ConsoleCard>
 
         {/* Beside the health counters, not two screens from them. It is a READING and
@@ -643,58 +683,6 @@ export function WorkflowSettingsPanel({
           <TestEvidenceReadinessCard aggregate={testEvidenceAudit} workflows={workflows} />
         </div>
         <div className="sc-controls">
-          <ConsoleCard title="Dispatch default" anchor="workflows/dispatch-default">
-            <p className="settings-hint">
-              Arm every new single-agent dispatch with a published Workflow. The dispatch form
-              shows this choice inline and can override it per task.
-            </p>
-            <div className="wf-default-row">
-              <span className="wf-default-flow" aria-hidden>task → workflow</span>
-              <Tooltip label="Workflow preselected for every new single-agent dispatch">
-                <select
-                  className="field-input wf-default-select"
-                  value={config?.defaultWorkflowId ?? ""}
-                  disabled={!config || busy}
-                  aria-label="Default after-work Workflow for dispatched tasks"
-                  onChange={(event) => {
-                    if (!config) return;
-                    void save({
-                      ...config,
-                      defaultWorkflowId: event.target.value || null,
-                    });
-                  }}
-                >
-                  <option value="">None</option>
-                  {publishedWorkflows.map((workflow) => (
-                    <option key={workflow.id} value={workflow.id}>
-                      {workflow.name} · v{workflow.publishedVersion}
-                    </option>
-                  ))}
-                  {config?.defaultWorkflowId
-                    && !publishedWorkflows.some(
-                      (workflow) => workflow.id === config.defaultWorkflowId,
-                    )
-                    && (
-                      <option value={config.defaultWorkflowId}>
-                        Unavailable Workflow
-                      </option>
-                    )}
-                </select>
-              </Tooltip>
-            </div>
-            {config?.defaultWorkflowId && !foremanEnabled && (
-              <p className="settings-warn wf-default-warning">
-                Foreman is off. Turn it on before dispatching with this default, or choose None
-                in the dispatch form.
-              </p>
-            )}
-            {publishedWorkflows.length === 0 && (
-              <p className="settings-hint wf-settings-empty">
-                Publish a Workflow before choosing a dispatch default.
-              </p>
-            )}
-          </ConsoleCard>
-
           <ConsoleCard title="Judge passes" anchor="workflows/judge-passes">
             <Tooltip label="Keep earned judge passes across repair rounds. Turn off to review every judge again.">
               <label className="wf-judge-passes">
@@ -703,7 +691,7 @@ export function WorkflowSettingsPanel({
                   checked={config?.skipPassedJudges ?? true}
                   disabled={!config || busy}
                   onChange={(event) => {
-                    if (config) void save({ ...config, skipPassedJudges: event.target.checked });
+                    if (config) void save({ skipPassedJudges: event.target.checked });
                   }}
                 />
                 Skip judges that already passed

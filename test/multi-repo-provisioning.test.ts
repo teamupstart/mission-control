@@ -1,9 +1,10 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { seedGitRepo } from "./helpers/git-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Provisioning a task that attaches more than one repository.
 //
@@ -16,7 +17,7 @@ import { join } from "node:path";
 // The other half is the promise that single-repo dispatch is untouched: slot 0's path is
 // asserted to be the exact legacy join, character for character.
 
-const home = mkdtempSync(join(tmpdir(), "mission-multirepo-provision-"));
+const home = tempDir("mission-multirepo-provision-");
 // Set before importing anything that resolves the state dir - WORKTREES_DIR hangs off it.
 process.env.HARNESS_HOME = join(home, "state");
 // A binary that exists, so bin resolution cannot be what fails. `resolveBinPath` runs at the
@@ -53,13 +54,7 @@ function git(dir: string, ...args: string[]): string {
 
 function mkRepo(name: string): string {
   const repo = join(home, name);
-  mkdirSync(repo, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
-  git(repo, "config", "user.email", "t@test");
-  git(repo, "config", "user.name", "t");
-  writeFileSync(join(repo, "file.txt"), `${name}\n`);
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "first");
+  seedGitRepo(repo, { branch: "main", files: { "file.txt": `${name}\n` }, message: "first" });
   return repo;
 }
 
@@ -207,6 +202,7 @@ test("one tree failing to come back does not strand the others", async () => {
 
 const BASE_TASK = {
   id: "t1",
+  workUnitId: null,
   title: "Ship it",
   intent: "Rename the field everywhere.",
   kind: "ship" as const,
@@ -222,6 +218,7 @@ const BASE_TASK = {
   personaId: null,
   workflowId: null,
   source: null,
+  sourceParent: null,
   pipelineRun: null,
   repoRoot: "/repo/api",
   worktreePath: "/wt/t1",

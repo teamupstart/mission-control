@@ -1,9 +1,11 @@
+import { writtenReplyReceipt } from "@shared/voice-direct-answers.ts";
 import { existsSync, statSync } from "node:fs";
+import { open, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Session, ToolCall, TranscriptAdvisor, TranscriptMessage } from "@shared/types.ts";
-import type { TranscriptSpec } from "../types.ts";
-import { jsonlMessages } from "../../transcript.ts";
+import type { EmitReplyRecord, TranscriptSpec } from "../types.ts";
+import { jsonlMessages, jsonlReplyEvidence } from "../../transcript.ts";
 import { readRange } from "../../util/file-tail.ts";
 import { conversationText } from "./scaffolding.ts";
 import { claudePassiveRead } from "./meta.ts";
@@ -78,6 +80,9 @@ export const TOOL_INPUT_CAP = 1800;
  */
 function toolCall(block: Record<string, unknown>): ToolCall {
   const name = String(block.name ?? "tool");
+  // The block's own id, which is how the Agent SDK names the call that launched a background
+  // sub-agent. Kept only when it is a real string, so a fixture without ids reads as before.
+  const id = typeof block.id === "string" && block.id.length > 0 ? { id: block.id } : {};
   let json: string | undefined;
   try {
     // A tool input is plain JSON off disk, but stringify still throws on a cycle and
@@ -85,10 +90,10 @@ function toolCall(block: Record<string, unknown>): ToolCall {
     // whole window down with it.
     json = JSON.stringify(block.input);
   } catch {
-    return { name };
+    return { name, ...id };
   }
-  if (!json || json === "{}" || json === "null") return { name };
-  return { name, input: json.length > TOOL_INPUT_CAP ? `${json.slice(0, TOOL_INPUT_CAP)}…` : json };
+  if (!json || json === "{}" || json === "null") return { name, ...id };
+  return { name, input: json.length > TOOL_INPUT_CAP ? `${json.slice(0, TOOL_INPUT_CAP)}…` : json, ...id };
 }
 
 /**
@@ -122,12 +127,13 @@ function advisorResult(
   return { model, outcome, ...(text ? { text } : {}) };
 }
 
-/**
- * Turn one parsed JSONL record into a renderable message, or null to drop it.
- * Keeps main-thread user prompts and assistant turns (text, tool calls and/or an advisor
- * result); drops sidechain (subagent) noise and the tool-result user records.
- */
-export function toMessage(o: unknown): TranscriptMessage | null {
+/** Main-thread native fields shared by the transcript and reply readers. */
+interface ClaudeRecord {
+  id: string; ts: number; role: "user" | "assistant"; text: string; tools: ToolCall[];
+  parentId?: string | null; final?: boolean; toolResult?: boolean; advisor?: TranscriptAdvisor; takenMidTurn?: boolean;
+}
+
+function decodeClaudeRecord(o: unknown): ClaudeRecord | null {
   if (!o || typeof o !== "object") return null;
   const rec = o as Record<string, unknown>;
   if (rec.isSidechain) return null;
@@ -139,7 +145,9 @@ export function toMessage(o: unknown): TranscriptMessage | null {
   // 103 skill payload attachments and 62 copies of "Continue from where you left off.",
   // every one of them rendered as something the operator had said.
   if (rec.isMeta === true) return null;
-  if (rec.type === "attachment") return queuedPrompt(rec);
+  if (rec.type === "attachment") {
+    return queuedPrompt(rec);
+  }
   if (rec.type !== "user" && rec.type !== "assistant") return null;
   const m = rec.message as Record<string, unknown> | undefined;
   if (!m || typeof m !== "object") return null;
@@ -166,30 +174,43 @@ export function toMessage(o: unknown): TranscriptMessage | null {
     }
   }
   text = text.trim();
-  // `role === "user"` does not mean a person wrote it: Claude Code delivers its own
-  // local-command plumbing through the same channel, and rendered verbatim it shows up
-  // in the log as the human reciting caveat XML at their agent. A turn that was nothing
-  // BUT scaffolding strips to empty and falls out on the check below.
-  if (role === "user") text = conversationText(text);
-  // A user turn that's purely a tool result is machine noise, not conversation.
-  if (role === "user" && !text && hasToolResult) return null;
-  // An advisor result is a record of its own (see `advisorResult`), so it has no text and no
-  // tool call beside it and must not fall out here.
-  if (!text && tools.length === 0 && !advisor) return null;
-
-  const message = withIdentity(rec, role, text, tools);
-  return advisor ? { ...message, advisor } : message;
+  const parentId = typeof rec.uuid === "string" && rec.uuid && !rec.parent_tool_use_id
+    && (typeof rec.parentUuid === "string" || rec.parentUuid === null) ? rec.parentUuid : undefined;
+  const final = rec.type === "assistant" && role === "assistant" && typeof rec.uuid === "string" && !!rec.uuid
+    && !rec.parent_tool_use_id && m.stop_reason === "end_turn" && !!text && !tools.length && !advisor;
+  return { ...claudeIdentity(rec, role, text), role, text, tools, parentId, final, advisor,
+    toolResult: role === "user" && hasToolResult && !conversationText(text) };
 }
 
-function withIdentity(
-  rec: Record<string, unknown>,
-  role: "user" | "assistant",
-  text: string,
-  tools: ToolCall[],
-): TranscriptMessage {
+function claudeIdentity(rec: Record<string, unknown>, role: string, text: string) {
   const ts = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) : 0;
   const id = typeof rec.uuid === "string" ? rec.uuid : `${role}-${ts}-${text.length}`;
-  return { id, role, text, tools, ts: Number.isNaN(ts) ? 0 : ts };
+  return { id, ts: Number.isNaN(ts) ? 0 : ts };
+}
+
+function claudeReplyEvidence(o: unknown, emit: EmitReplyRecord) {
+  const record = decodeClaudeRecord(o);
+  if (!record) return;
+  const { id, role, text, parentId, final, takenMidTurn } = record;
+  if (record.toolResult) {
+    if (parentId !== undefined) emit({ kind: "link", id, parentId });
+  } else if (role === "user" && /^\[Request interrupted by user(?: for tool use)?\]$/u.test(text)) {
+    emit({ kind: "abort" });
+  } else {
+    emit({ kind: "message", id, role, text, parentId, final, confirmsUptake: takenMidTurn });
+  }
+}
+
+export function toMessage(o: unknown): TranscriptMessage | null {
+  const record = decodeClaudeRecord(o);
+  if (!record || record.toolResult) return null;
+  const { role, tools, ts, id, advisor, takenMidTurn } = record;
+  // Claude emits local-command scaffolding as user prose. Hide it in the conversation.
+  const text = role === "user" ? conversationText(record.text) : record.text;
+  if (!text && !tools.length && !advisor) return null;
+  const receipt = record.final && writtenReplyReceipt(text);
+  return { id, role, text, tools, ts, ...(advisor && { advisor }), ...(takenMidTurn && { takenMidTurn }),
+    ...(receipt && { writtenReplyReceipt: receipt }) };
 }
 
 /**
@@ -205,7 +226,7 @@ function withIdentity(
  * carries background-task completions (`task-notification`) and messages from a peer agent
  * (an `origin` naming it); neither is the operator speaking.
  */
-function queuedPrompt(rec: Record<string, unknown>): TranscriptMessage | null {
+function queuedPrompt(rec: Record<string, unknown>): ClaudeRecord | null {
   const a = rec.attachment as Record<string, unknown> | undefined;
   if (!a || typeof a !== "object" || a.type !== "queued_command") return null;
   if (a.commandMode !== "prompt" || a.origin != null) return null;
@@ -218,8 +239,8 @@ function queuedPrompt(rec: Record<string, unknown>): TranscriptMessage | null {
       }
     }
   }
-  text = conversationText(text.trim());
-  return text ? { ...withIdentity(rec, "user", text, []), takenMidTurn: true } : null;
+  text = text.trim();
+  return { ...claudeIdentity(rec, "user", text), role: "user", text, tools: [], takenMidTurn: true };
 }
 
 // ---- the current TodoWrite narration -------------------------------------
@@ -303,13 +324,250 @@ export function readCurrentTodo(path: string): string | null {
   return latestTodoNarration(text ? text.split("\n") : []);
 }
 
+/** `agentId: <id>` as the CLI writes it into an async launch's tool result text. */
+const AGENT_ID_LINE = /^agentId: ([^\s(]+)/m;
+/**
+ * The sentence that opens that result. Required beside the id line, so a result that only
+ * mentions an agent - continuing one, say - is never read as launching it.
+ */
+const ASYNC_LAUNCHED = "Async agent launched successfully.";
+
+/**
+ * The background agents a record's tool results report launched, as `[tool_use_id, agentId]`.
+ *
+ * Claude Code answers an `Agent` call that went to the background with a tool result naming
+ * the agent: `toolUseResult` carries `{ status: "async_launched", agentId }` beside the
+ * record, and the result text opens "Async agent launched successfully." and carries an
+ * `agentId: <id>` line. That agent id is the key of the
+ * CLI's task registry - the `task_id` its SDK stream reports - so it joins a launching call to
+ * the agent it started by identity. Read from both places, the structured field first; a
+ * record naming none yields nothing.
+ */
+function launchedAgents(o: unknown): Array<[string, string]> {
+  if (!o || typeof o !== "object") return [];
+  const rec = o as Record<string, unknown>;
+  if (rec.type !== "user") return [];
+  const content = (rec.message as Record<string, unknown> | undefined)?.content;
+  if (!Array.isArray(content)) return [];
+  const results = content.filter(
+    (b): b is Record<string, unknown> =>
+      !!b && typeof b === "object" && (b as Record<string, unknown>).type === "tool_result" &&
+      typeof (b as Record<string, unknown>).tool_use_id === "string",
+  );
+  const structured = rec.toolUseResult as Record<string, unknown> | undefined;
+  const out: Array<[string, string]> = [];
+  for (const block of results) {
+    let agentId: string | null = null;
+    // The structured result describes the record's one tool result, never one of several.
+    if (results.length === 1 && structured?.status === "async_launched" && typeof structured.agentId === "string") {
+      agentId = structured.agentId;
+    } else {
+      const text = typeof block.content === "string"
+        ? block.content
+        : Array.isArray(block.content)
+          ? block.content.map((c) => (c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string" ? (c as { text: string }).text : "")).join("\n")
+          : "";
+      agentId = text.includes(ASYNC_LAUNCHED) ? (AGENT_ID_LINE.exec(text)?.[1] ?? null) : null;
+    }
+    if (agentId) out.push([block.tool_use_id as string, agentId]);
+  }
+  return out;
+}
+
+/**
+ * What one transcript file records about background launches, as far as it has been read.
+ *
+ * `size` is the byte offset just past the last COMPLETE line indexed; a line still being
+ * written is left for the next read to finish. `launches` maps each agent id a launch result
+ * named to the call that launched it.
+ */
+interface LaunchIndex {
+  size: number;
+  launches: Map<string, string>;
+  /** The index's identity: a file replaced under the same path starts a new one. */
+  ino: number;
+  /** The file's modification time when last read, so an untouched file costs no check. */
+  mtimeMs: number;
+  /**
+   * The last bytes indexed (up to `LAUNCH_TAIL_BYTES`, ending at `size`). A file truncated and
+   * rewritten in place keeps its inode and can come back as long as before, so neither tells
+   * a rewrite from an append; these bytes do, since an append leaves them where they were.
+   */
+  tail: Buffer;
+}
+
+/** Bytes kept from the end of what was indexed, to recognise the same file on the next read. */
+const LAUNCH_TAIL_BYTES = 512;
+
+/** Files whose launch index is kept. Past this the least recently used is dropped. */
+const LAUNCH_INDEX_FILES = 32;
+/** Bytes read per step. Each step is one awaited read, so the daemon serves others between. */
+const LAUNCH_SCAN_CHUNK = 1 << 20;
+
+const launchIndexes = new Map<string, LaunchIndex>();
+const launchScans = new Map<string, Promise<LaunchIndex | null>>();
+/**
+ * What the index has cost since the last reset: scans started (one per `indexLaunches` run
+ * that found anything new to read) and bytes read. Kept so the efficiency the lookup claims -
+ * appended bytes only, one scan per file at a time - is something a test can measure.
+ */
+const launchScanCost = { scans: 0, bytes: 0, checked: 0 };
+
+/** The agent-id needle a launch line always carries, checked before any JSON is parsed. */
+const AGENT_ID_KEY = Buffer.from("agentId");
+
+/**
+ * Bring `path`'s launch index up to the end of the file, reading only what was appended since
+ * it was last read - the whole file once, then a few bytes per lookup.
+ *
+ * Asynchronous by construction: the file is read in `chunkBytes` steps, each one awaited, so
+ * a first lookup on a long resident's transcript never holds the daemon's event loop for the
+ * whole file, and two lookups on one file share one scan. A file that shrank, was replaced
+ * (a new inode), or was rewritten in place (its last indexed bytes changed) is indexed again
+ * from its start. That last check reads `LAUNCH_TAIL_BYTES` at most, and only when the file
+ * changed since it was indexed.
+ */
+async function indexLaunches(path: string, chunkBytes: number): Promise<LaunchIndex | null> {
+  let info: Awaited<ReturnType<typeof stat>>;
+  try {
+    info = await stat(path);
+  } catch {
+    return null;
+  }
+  const known = launchIndexes.get(path);
+  const untouched = known && known.ino === info.ino && known.size === info.size && known.mtimeMs === info.mtimeMs;
+  let handle: Awaited<ReturnType<typeof open>> | null = null;
+  let index: LaunchIndex | undefined = untouched ? known : undefined;
+  if (!index) {
+    try {
+      handle = await open(path, "r");
+    } catch {
+      return null;
+    }
+    // The same file, unless its last indexed bytes now say otherwise.
+    if (known && known.ino === info.ino && known.size <= info.size && known.tail.length > 0) {
+      const now = Buffer.alloc(known.tail.length);
+      const { bytesRead } = await handle.read(now, 0, now.length, known.size - known.tail.length);
+      launchScanCost.checked += bytesRead;
+      if (bytesRead === now.length && now.equals(known.tail)) index = known;
+    } else if (known && known.ino === info.ino && known.size === 0) {
+      index = known;
+    }
+    index ??= { size: 0, launches: new Map(), ino: info.ino, mtimeMs: 0, tail: Buffer.alloc(0) };
+  }
+  if (index.size < info.size) {
+    launchScanCost.scans += 1;
+    if (!handle) {
+      try {
+        handle = await open(path, "r");
+      } catch {
+        return null;
+      }
+    }
+    try {
+      let pos = index.size;
+      let carry = Buffer.alloc(0);
+      while (pos < info.size) {
+        const length = Math.min(chunkBytes, info.size - pos);
+        const chunk = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(chunk, 0, length, pos);
+        if (bytesRead <= 0) break;
+        launchScanCost.bytes += bytesRead;
+        pos += bytesRead;
+        const joined = Buffer.concat([carry, chunk.subarray(0, bytesRead)]);
+        let lineStart = 0;
+        for (let nl = joined.indexOf(0x0a); nl >= 0; nl = joined.indexOf(0x0a, lineStart)) {
+          const line = joined.subarray(lineStart, nl);
+          lineStart = nl + 1;
+          if (!line.includes(AGENT_ID_KEY)) continue;
+          let record: unknown;
+          try {
+            record = JSON.parse(line.toString("utf8"));
+          } catch {
+            continue;
+          }
+          for (const [toolUseId, agentId] of launchedAgents(record)) index.launches.set(agentId, toolUseId);
+        }
+        carry = joined.subarray(lineStart);
+        // Only complete lines are indexed; the next read resumes at the unfinished one.
+        const indexedEnd = pos - carry.length;
+        if (indexedEnd > index.size) {
+          const done = joined.subarray(0, lineStart);
+          index.tail = Buffer.concat([index.tail, done]).subarray(-LAUNCH_TAIL_BYTES);
+          index.tail = Buffer.from(index.tail);
+        }
+        index.size = indexedEnd;
+      }
+    } finally {
+      await handle.close();
+      handle = null;
+    }
+  }
+  if (handle) await handle.close();
+  index.mtimeMs = info.mtimeMs;
+  launchIndexes.delete(path);
+  launchIndexes.set(path, index);
+  while (launchIndexes.size > LAUNCH_INDEX_FILES) {
+    const oldest = launchIndexes.keys().next().value;
+    if (oldest === undefined) break;
+    launchIndexes.delete(oldest);
+  }
+  return index;
+}
+
+/**
+ * The tool call that launched background agent `agentId`, as the transcript file records it.
+ *
+ * The launch's tool result names the agent (`launchedAgents`), and its `tool_use_id` is the
+ * call. Read from the file rather than from any batch of turns: the call and its result are
+ * written apart, so a live conversation receives them in separate appends and paging can
+ * split them, but the file always holds both. The file is indexed incrementally and without
+ * blocking (`indexLaunches`), so a lookup for an agent no record names - which must read to
+ * the end to say so - costs the bytes appended since the last lookup, not the whole file.
+ */
+export async function claudeSubagentLaunch(
+  path: string,
+  agentId: string,
+  chunkBytes = LAUNCH_SCAN_CHUNK,
+): Promise<string | null> {
+  if (!agentId) return null;
+  let scan = launchScans.get(path);
+  if (!scan) {
+    scan = indexLaunches(path, chunkBytes).finally(() => launchScans.delete(path));
+    launchScans.set(path, scan);
+  }
+  const index = await scan;
+  return index?.launches.get(agentId) ?? null;
+}
+
+/** Forget every launch index and zero its cost. For tests. */
+export function resetLaunchIndexes(): void {
+  launchIndexes.clear();
+  launchScans.clear();
+  launchScanCost.scans = 0;
+  launchScanCost.bytes = 0;
+  launchScanCost.checked = 0;
+}
+
+/**
+ * Scans started and bytes read by the launch index since the last reset, and separately the
+ * bytes read to check that a changed file is still the one indexed. For tests.
+ */
+export function launchScanCostSoFar(): { scans: number; bytes: number; checked: number } {
+  return { ...launchScanCost };
+}
+
 /** Claude Code's transcript capability: a located JSONL file, read as messages and as meta. */
 export const claudeTranscript: TranscriptSpec = {
   metaSource: "transcript",
   locate: (session) => resolveTranscriptPath(session),
+  locateByConversation: (session) => resolveTranscriptPath({ ...session, transcriptPath: null }),
   passiveRead: claudePassiveRead,
-  messages: jsonlMessages({ parse: toMessage, narration: readCurrentTodo }),
+  messages: { ...jsonlMessages({ parse: toMessage, narration: readCurrentTodo }),
+    replyEvidenceAfter: jsonlReplyEvidence(claudeReplyEvidence) },
+  userMessageText: conversationText,
   // Locating is two `existsSync` calls off fields the session already carries, so there
   // is nothing worth caching and nothing to prune.
   retain: null,
+  subagentLaunch: claudeSubagentLaunch,
 };

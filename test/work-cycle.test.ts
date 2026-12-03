@@ -1,16 +1,16 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import type { AgentType } from "@shared/types.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-work-cycle-"));
+const home = tempDir("mission-work-cycle-");
 process.env.MISSION_HOME = home;
 
-const { hooksEverSeen, openDb, workCycleFor } = await import("../src/server/db.ts");
+const { completeWorkCycle, hooksEverSeen, markWorkCycleActive, openDb, workCycleFor } = await import("../src/server/db.ts");
+const { reserveSpokenHandoff } = await import("../src/server/delivery-ledgers.ts");
 const { Registry, SDK_SESSION_ID_PREFIX } = await import("../src/server/registry.ts");
 
 after(() => rmSync(home, { recursive: true, force: true }));
@@ -64,6 +64,65 @@ function applyTerminalHook(input: {
     source: input.source,
   });
 }
+
+for (const [sawStart, priorGeneration] of [[true, 1], [false, 1], [false, 0]] as const) {
+test(`a first native Stop closes a stamped spoken handoff ${sawStart ? "with" : "without"} a preceding start hook at generation ${priorGeneration}`, async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 5 });
+  const db = await import("../src/server/db.ts");
+  const registry = new Registry();
+  const id = `terminal-spoken-before-binding-${sawStart}-${priorGeneration}`;
+  const native = `spoken-bound-by-stop-${sawStart}-${priorGeneration}`;
+  const paneId = "%73";
+  registry.applyDiscovery([discovered("claude", id, paneId)]);
+  // A resumed native conversation already has its own generation counter.
+  if (priorGeneration) {
+    db.markWorkCycleActive(native, 1);
+    db.completeWorkCycle(native, 2, 2);
+  }
+  const row = db.createPendingTurn({ id: "spoken-before-stop", noteKey: id, text: "inspect", spokenWords: "inspect", now: 3 });
+  const claim = db.claimNextPendingTurn(id, 4, row, words => words)!;
+  const reservation = reserveSpokenHandoff({ key: id, transcript: null }, claim, "inspect", false, 0, Date.now())?.id;
+  assert.ok(reservation);
+  assert.equal(db.completeWorkCycle(id, 3, 5), null, "a Stop timestamped before the claim is not its completion");
+  if (sawStart) {
+    registry.applyHook({ agent: "claude", event: "UserPromptSubmit", sessionId: null, cwd: "/repo",
+      transcriptPath: null, env: { tmuxPane: paneId }, ts: 5, prompt: "inspect" });
+    assert.equal(db.workCycleFor(id)?.active, true);
+  }
+  applyTerminalHook({ registry, agent: "claude", event: "Stop", logicalKey: native, paneId, ts: 6 });
+  assert.equal(registry.getSession(id)?.agentSessionId, native);
+  assert.equal(db.workCycleFor(native)?.generation, priorGeneration + 1);
+  assert.ok(!db.workCycleFor(id)?.active);
+  applyTerminalHook({ registry, agent: "claude", event: "Stop", logicalKey: native, paneId, ts: 7 });
+  assert.equal(db.workCycleFor(native)?.generation, priorGeneration + 1, "a repeated Stop cannot close the same handoff twice");
+  db.closeDb();
+  assert.ok(db.retireDeliveredPendingTurn(row.id, claim.revision, 7, reservation));
+  assert.equal(db.hasDeliveredSpokenHold(native), false);
+  assert.equal(db.workCycleFor(native)?.active, false);
+});
+}
+
+test("a delayed Stop between claim and handoff cannot release the receiving turn before or after its receipt", async t => {
+  const db = await import("../src/server/db.ts");
+  t.mock.timers.enable({ apis: ["Date"], now: 20 });
+  for (const receiptFirst of [false, true]) {
+    const key = "handoff-boundary-" + receiptFirst;
+    const turn = db.createPendingTurn({ id: key, noteKey: key, spokenWords: "inspect", text: "inspect", now: 1 });
+    const claim = db.claimNextPendingTurn(key, 10, turn, words => words)!;
+    const reservation = reserveSpokenHandoff({ key, transcript: null }, claim, "inspect", false, 0, Date.now())?.id;
+    assert.ok(reservation);
+    const receive = () => assert.ok(db.retireDeliveredPendingTurn(turn.id, claim.revision, 22, reservation));
+    if (receiptFirst) receive();
+    db.closeDb();
+    db.completeWorkCycle(key, 15, 23);
+    assert.equal(db.workCycleFor(key)?.generation ?? 0, 0);
+    if (!receiptFirst) receive();
+    assert.equal(db.hasDeliveredSpokenHold(key), true);
+    db.completeWorkCycle(key, 25, 25);
+    assert.equal(db.workCycleFor(key)?.generation, 1);
+    assert.equal(db.hasDeliveredSpokenHold(key), false);
+  }
+});
 
 test("Claude and Codex terminal turns share one durable generation contract", () => {
   for (const [index, agent] of (["claude", "codex"] as const).entries()) {
@@ -233,6 +292,73 @@ test("Claude and Codex SDK events use the same transition and do not count as ho
     assert.equal(registry.getSession(id)?.workCycle?.generation, 1);
     assert.equal(hooksEverSeen(id), false, "SDK lifecycle state stays out of session_events");
   }
+});
+
+test("a hook stamped before an SDK turn's completion cannot re-arm it when it lands late", () => {
+  // The incident: a resident's Bash call was refused, the driver read the `result` and
+  // completed the cycle, and that call's PreToolUse hook - fired 0.8s before the result -
+  // landed 2s after it. It re-armed the cycle and flipped the idle card to working, so the
+  // resident loop read a human turn, dropped its scheduled wake, and held every Run now.
+  const id = `${SDK_SESSION_ID_PREFIX}66666666-6666-4666-8666-666666666666`;
+  const logicalKey = "sdk-late-hook-cycle";
+  const registry = new Registry();
+  registry.registerSdkSession({ id, agent: "claude", name: "sdk late hook", cwd: "/repo", agentSessionId: logicalKey });
+  const preToolUse = (ts: number) => registry.applyHook({
+    agent: "claude", event: "PreToolUse", sessionId: logicalKey, cwd: "/repo", transcriptPath: null,
+    env: {}, ts, toolName: "Bash",
+  });
+
+  registry.applyDriverEvent(id, { kind: "state", state: "working", activity: null });
+  const firedAt = Date.now() - 2_000;
+  registry.applyDriverEvent(id, { kind: "turn_done", usage: null });
+  const completed = registry.getSession(id)!.workCycle!;
+  assert.equal(completed.active, false);
+  assert.ok(firedAt < completed.completedAt!, "the hook fired before the completion it now follows");
+
+  preToolUse(firedAt);
+  assert.deepEqual(registry.getSession(id)?.workCycle, completed, "the late hook leaves the completed cycle alone");
+  assert.deepEqual(workCycleFor(logicalKey), completed, "and so does the durable row a restart reads back");
+  assert.equal(registry.getSession(id)?.state, "idle", "the card stays idle for whatever waits on it");
+
+  preToolUse(completed.completedAt!);
+  assert.equal(registry.getSession(id)?.workCycle?.active, true, "work at or after the completion still arms the next cycle");
+  assert.equal(registry.getSession(id)?.state, "working");
+});
+
+test("the durable guard refuses work that occurred before the completion, whenever it arrives", () => {
+  // Direct, so the row's own rule is pinned even where no registry projection screens first.
+  const key = "db-late-arming";
+  markWorkCycleActive(key, 1_000);
+  const completed = completeWorkCycle(key, 2_000, 2_000)!;
+  assert.deepEqual(completed, { logicalKey: key, generation: 1, active: false, completedAt: 2_000, updatedAt: 2_000 });
+
+  // Arrives after the completion, happened before it: the completed row is returned unchanged.
+  assert.deepEqual(markWorkCycleActive(key, 2_500, 1_999), completed);
+  assert.deepEqual(workCycleFor(key), completed, "nothing was written");
+
+  // The boundary is strict: work observed at the completion instant is not provably earlier.
+  const armed = markWorkCycleActive(key, 2_600, 2_000);
+  assert.deepEqual(armed, { logicalKey: key, generation: 1, active: true, completedAt: 2_000, updatedAt: 2_600 });
+
+  // Once armed, an older observation is harmless: it neither disarms nor invents a completion.
+  assert.deepEqual(markWorkCycleActive(key, 2_700, 1_500), { ...armed, updatedAt: 2_700 });
+});
+
+test("a terminal hook that predates the last Stop does not re-arm the cycle", () => {
+  const registry = new Registry();
+  const syntheticId = "terminal-late-hook";
+  const logicalKey = "claude-late-hook";
+  const paneId = "%41";
+  registry.applyDiscovery([discovered("claude", syntheticId, paneId)]);
+  const hook = (event: string, ts: number) =>
+    applyTerminalHook({ registry, agent: "claude", event, logicalKey, paneId, ts, toolName: "Bash" });
+
+  hook("UserPromptSubmit", 5_000);
+  hook("Stop", 5_200);
+  hook("PostToolUse", 5_150);
+  assert.equal(registry.getSession(syntheticId)?.workCycle?.active, false);
+  assert.equal(registry.getSession(syntheticId)?.workCycle?.generation, 1);
+  assert.equal(registry.getSession(syntheticId)?.state, "idle");
 });
 
 test("restart preserves armed work and the latest completed generation", () => {

@@ -1,14 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test as base, expect } from "../fixtures/test.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { tempDir } from "../../test/temp-root.mjs";
 
 // Exercise the actual Kill dialog, route, discovery and tmux target resolver. The only
 // agent is a harmless Node process. All tmux commands use this test's private socket.
 class TmuxFixture {
-  dir = mkdtempSync(join(tmpdir(), "mc-e2e-kill-"));
+  dir = tempDir("mc-e2e-kill-");
   socket = join(this.dir, "tmux.sock");
   name = `kill-${process.pid}-${Date.now()}`;
   constructor() {
@@ -31,12 +31,12 @@ class TmuxFixture {
 const test = base.extend<{ terminal: TmuxFixture }>({
   // Playwright requires fixture dependencies to use an object pattern.
   // oxlint-disable-next-line no-empty-pattern
-  terminal: async ({}, use) => {
+  terminal: async ({}, provide) => {
     const fixture = new TmuxFixture();
-    try { await use(fixture); } finally { fixture.cleanup(); }
+    try { await provide(fixture); } finally { fixture.cleanup(); }
   },
-  daemonEnv: async ({ terminal }, use) => {
-    await use({
+  daemonEnv: async ({ terminal }, provide) => {
+    await provide({
       MISSION_POLL_MS: "400",
       TMUX: `${terminal.socket},${terminal.cmd("display-message", "-p", "#{pid}")},0`,
     });
@@ -44,6 +44,7 @@ const test = base.extend<{ terminal: TmuxFixture }>({
 });
 
 test.describe("Kill in tmux", () => {
+  test.use({ outsideSessions: true });
   test.skip(spawnSync("tmux", ["-V"], { stdio: "ignore" }).status !== 0, "tmux is not installed");
 
   for (const shared of [true, false]) {

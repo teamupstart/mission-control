@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { sessionActionsForDisplay } from "@shared/workflow.ts";
 import type {
   SessionAction,
@@ -181,10 +181,11 @@ export function SessionActionLibrary({
   useEffect(() => onSelectionChange?.(selectedId), [onSelectionChange, selectedId]);
   // The blank-draft request, honoured on its edge. `PersonaLibrary` carries the reasoning.
   const newDraftAsked = useRef(startNew);
+  const startAsked = useEffectEvent(() => start(EMPTY_SESSION_ACTION_SEED, false));
   useEffect(() => {
     const asked = startNew && !newDraftAsked.current;
     newDraftAsked.current = startNew;
-    if (asked) start(EMPTY_SESSION_ACTION_SEED, false);
+    if (asked) startAsked();
   }, [startNew]);
   useEffect(() => {
     if (selectedId === null && seed === null && !dirty && active[0]) setSelectedId(active[0].id);
@@ -285,6 +286,20 @@ export function SessionActionLibrary({
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not archive this session action");
+    }
+  }
+
+  async function reset(action: SessionAction, apply: (reset: SessionAction) => void): Promise<void> {
+    try {
+      const restored = await sessionActionRequest<SessionAction>(
+        `/api/session-actions/${action.id}/reset`,
+        { method: "POST", body: JSON.stringify({ expectedRevision: action.revision }) },
+      );
+      apply(restored);
+      setDirty(false);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not reset this session action");
     }
   }
 
@@ -406,6 +421,19 @@ export function SessionActionLibrary({
                 confirmHint: "Retire this action from new workflows, keeping published history",
                 danger: true,
                 onConfirm: () => void archive(action),
+              });
+            }}
+            onReset={(action, apply) => {
+              setConfirm({
+                title: `Reset ${action.name}`,
+                body: `${action.name} goes back to the instruction this build shipped with, and `
+                  + "your edited instruction is discarded"
+                  + (dirty ? ", along with the unsaved changes in the editor." : ".")
+                  + " Tasks already started keep what they were sent.",
+                confirmLabel: "Reset to built-in",
+                confirmHint: "Discard the edited instruction and use the shipped one",
+                danger: true,
+                onConfirm: () => void reset(action, apply),
               });
             }}
             footer={selected ? (

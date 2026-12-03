@@ -1,14 +1,13 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import { mkTask as baseTask } from "./helpers/session-fixture.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { SessionWorkEpisode } from "../src/server/db.ts";
 import type { PrMatch } from "../src/server/registry.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-task-dependencies-"));
+const home = tempDir("mission-task-dependencies-");
 process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
@@ -1621,7 +1620,8 @@ test("an unconfirmed clear preserves the active episode until its PR merges", as
   assert.equal(setup.registry.getTask(setup.prerequisiteId)?.sessionId, setup.id);
   assert.equal(setup.registry.getTask(setup.prerequisiteId)?.status, "running");
   assert.equal(
-    setup.registry.getTask(setup.dependent.id)?.dependencies[0]?.episodeId,
+    (setup.registry.getTask(setup.dependent.id)?.dependencies[0] as { episodeId?: string | null } | undefined)
+      ?.episodeId,
     episodeBefore.episodeId,
   );
 

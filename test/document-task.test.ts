@@ -18,8 +18,8 @@ test("document is a reviewable, schedulable shipping kind with its own default",
   assert.equal(hasReviewableDiff("document"), true);
   assert.equal(taskKindAllowsBacklog("document"), true);
   assert.equal(isShippingTaskKind("document"), true);
-  assert.equal(taskDefaultWorkflowId("document", "machine-choice"), "builtin-workflow:documentation-review");
-  assert.equal(taskDefaultWorkflowId("ship", "machine-choice"), "machine-choice");
+  assert.equal(taskDefaultWorkflowId("document", {}), "builtin-workflow:documentation-review");
+  assert.equal(taskDefaultWorkflowId("ship", { ship: "machine-choice" }), "machine-choice");
   assert.equal(automaticWrapupBlock({ taskKind: "document", workflowId: null, objective: "Write a documentation page", changedPaths: ["docs/setup.md"], skipScoutWrapup: true, skipReviewArtifactWrapup: true }), null);
 });
 
@@ -61,7 +61,9 @@ test("Documentation Review composes the documentation gate and three specialists
   for (const node of version.graph.nodes.filter(node => node.kind === "persona")) {
     assert.equal(node.recheckAfterRepair, true);
   }
-  assert.deepEqual(PublishedWorkflowGraphSchema.parse(version.graph), version.graph);
+  const parsed = PublishedWorkflowGraphSchema.parse(version.graph);
+  assert.deepEqual(parsed, { ...version.graph, nodes: version.graph.nodes.map(node => node.kind === "persona"
+    ? { ...node, persona: { ...node.persona, repositoryAccess: "none" } } : node) });
 });
 
 test("repair policy survives stage edits without changing neighboring judges", () => {

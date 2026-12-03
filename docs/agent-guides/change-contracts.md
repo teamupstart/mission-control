@@ -133,6 +133,37 @@ The daemon is the sole database writer. Foreman and MCP reach it through HTTP.
 
 ## Persisted identifiers
 
+Feature flag tombstones (`RETIRED_FEATURE_FLAG_IDS`) are append-only and never reused. The
+`feature-flags` settings backup domain id is also persisted and final; its surface is
+`settings`, matching the operator controls. See [Feature flags](../feature-flags.md).
+
+The work unit id format and its four carrier names are final, because other services
+query them by exact value: the format `wu_` and a ULID, checked by
+`^wu_[0-9A-HJKMNP-TV-Z]{26}$` (Agent Platform's check); the environment variable
+`WORK_UNIT_ID`; the HTTP header `x-work-unit-id`; the MCP `params._meta` key `work_unit_id`;
+and the span attribute `work_unit_id`. They are spelled once, in `src/shared/work-unit.ts`,
+and nowhere else. Only `TaskManager` mints or copies a work unit id, and no request body may
+choose one. See [Work units](../work-units.md).
+
+What a session emits for its work unit follows its launch record (`session_launch_work_units`).
+The decision is made in one place, `launchWorkUnitId`, once per launch, and that one value goes to the agent's environment and the record. Later readers use
+`launchWorkUnitFor(session)` or `sessionWorkUnitId(session, task)` from
+`src/server/work-unit.ts`. A new launch path computes the decision where it begins, hands it to
+the registry before the session's first event (`registerSdkSession`'s `launchWorkUnitId`, or
+`expectTerminalLaunchWorkUnit` with the launch's own state home before a terminal spawn, then
+`settleTerminalLaunchWorkUnit` with the launch's outcome), and applies it with `withWorkUnit` or
+`workUnitEnv`; it never sets `WORK_UNIT_ID` any other way. A terminal hand-over is never matched
+by checkout path: only the agent beneath that launch's wrapper may take it.
+
+Telemetry exports `work_unit_id` unhashed, the one exception to per-destination `scopedRef`
+hashing. The exception lives in one list, `UNSCOPED_REF_KEYS` in `src/shared/telemetry.ts`, and a
+span exports a listed ref only through its descriptor's `unscopedRefAttributes`. The catalog lint
+(`telemetryCatalogProblems`) refuses an unscoped ref that is not listed, a listed one hashed
+through `refAttributes`, and a span-bearing event with a `session_id` or `task_id` ref that does
+not export `work_unit_id`, so a new session or task event inherits the rule. Capture reads the
+id from the launch record (`launchWorkUnitFor`) or the launch's own decision, never from the flag
+or a task. It is never a metric dimension (`FORBIDDEN_METRIC_DIMENSIONS`).
+
 Persisted ID tuples are append-only. Never rename, reorder, or reuse values. This includes:
 
 - Agent and harness IDs
@@ -179,6 +210,68 @@ Persisted ID tuples are append-only. Never rename, reorder, or reuse values. Thi
   inside `foreman_queues.prompted_recovery` and used in deterministic attempt markers. Append new
   values at the end; never rename, reorder, or reuse one.
 - Schedule enum values
+- Task shaping vocabularies in `src/shared/shaping-registry.ts`: stage ids (`SHAPING_STAGES`),
+  transport ids (`SHAPING_TRANSPORTS`), built-in ids (`SHAPING_BUILTINS`), outcomes
+  (`SHAPING_OUTCOMES`), origins (`SHAPING_ORIGINS`), reference kinds
+  (`SHAPING_REFERENCE_KINDS`), routed-skill lifecycle points (`SHAPING_LIFECYCLE_POINTS`),
+  skill states (`SHAPING_SKILL_STATES`), after-work prompt states (`SHAPING_PROMPT_STATES`),
+  sign-in marker kinds (`SHAPING_AUTH_KINDS`), sign-in states (`SHAPING_SIGN_IN_STATES`) and
+  sign-in storage kinds (`SHAPING_SIGN_IN_STORAGE`), each with its retired tuple where it has
+  one. `route` was appended to the stages after `select`; the after-work prompt's outbox id
+  prefix `AFTER_WORK_SKILLS_TURN_PREFIX` is persisted in `pending_turns` and is final. Stage,
+  transport, built-in and sign-in marker kind ids are stored inside `app_config.shaping` and in
+  shaper manifests. Sign-in states and storage kinds are recorded with no launch and stored in
+  no config: they are values of the published sign-in view (`ShapingSignInView`), which the
+  dashboard reads by exact value, so they are append-only all the same. The other
+  vocabularies are recorded with launches. A stored shaper whose stage, transport or sign-in
+  marker kind this build does not know is kept unchanged and listed as unsupported, never
+  reinterpreted. The `shaping` settings backup domain id is final, and its surface is
+  `settings` (`src/shared/settings-backup-domains.ts`).
+  See [Task shaping](../task-shaping.md)
+- Shaper sign-in's client registrations and signed-out connections, `app_config` key
+  `shaping.signIn` (`ShapingSignInConfigSchema` in `src/shared/shaping.ts`): `{ clients: [{ issuer,
+  clientId, redirectUri, scope, registeredAt }], signedOut: [connectionId], signedOutOverflow }`,
+  at most `SHAPING_SIGN_IN_CLIENTS` (16) clients and `SHAPING_SIGNED_OUT_CONNECTIONS` (64)
+  signed-out ids. The key name and both new field names are final. A sign-out is never undone by
+  a restart, whatever the store does, by these rules. Every removal of a stored record lists its
+  connection id in `signedOut` before the store is asked. A load reads the key before the store,
+  never reads or installs a listed connection's record, and removes it in that connection's
+  store-call turn. An entry holds the id alone, and no rule compares clocks. An entry leaves the
+  list only after the store confirmed a removal, or a write that was still wanted when it ended,
+  and only when no sign-out of that connection was marked since that store call began (a
+  per-connection count in memory). So a write a sign-out cancelled, a write the store refused
+  (`memoryOnly`) and a removal a later sign-out overtook never clear it. An entry whose removal
+  is unconfirmed is never dropped: a sign-out that finds the list full sets `signedOutOverflow`
+  instead, which fails closed. While it is set no stored record loads, and it clears only after a
+  start that listed the whole store removed every record memory does not hold, with no sign-out
+  marked meanwhile. A row that is not JSON or does not match the schema is unreadable, never
+  empty: the daemon's reader answers null, a load rewrites the key to `{ clients: [], signedOut:
+  [], signedOutOverflow: true }` and loads nothing, and a `begin` refuses with `store_unread`
+  without writing. Every write of the key reads it in the same synchronous step and writes the
+  other fields back unchanged. An older build that drops the new fields on write does not honour
+  them either. A sign-out whose entry `app_config` refuses to save is still sent to the store,
+  because a confirmed removal is the other way it holds and not asking would leave the record
+  certain to load. The entry is kept in memory, every later write of the key carries it, and its
+  connection's next store call and the next load try the write again first, and that load
+  treats it as listed whether or not the write succeeds. A sign-in's store write retries an
+  unsaved entry first too, so a refused write leaves the old record covered. A landed write whose
+  entry the key cannot clear is reported as memory-only, because the next start would remove it,
+  and the next write that lands clears the entry. A write that lands while `signedOutOverflow`
+  is set is reported as memory-only too, since the next start removes every stored record, and so
+  is one during which a sign-out of its connection was marked (an expired record removed
+  meanwhile, for example), since that entry stays listed. A load
+  asks the key again after each store call it awaits, and installs no record whose id is listed,
+  unsaved, or covered by the overflow mark at that moment, or while the key is unreadable. A new client registration the key
+  refuses to save is used for that sign-in only, since the key is a reuse cache. Known limit: when
+  `app_config` and the store both refuse, and the daemon stops before either recovers, nothing
+  durable records the sign-out and the next start loads the record again. A test pins this, and
+  it is logged. Value class `operational`, in no backup domain, so a settings snapshot never carries it;
+  it holds no token and no secret. The sign-in service in `src/server/shaping/sign-in/service.ts`
+  is its only writer. The rules for when a registration is reused, kept, dropped, refused or
+  removed belong to the [phased plan](../plans/shaper-oauth-sign-in/phased-plan.md): its "Client
+  registration" contract row and decision 17. The connection id
+  (`connectionId` in `src/server/shaping/sign-in/connection.ts`, the first 32 hex characters of
+  the SHA-256 of the target's canonical JSON) names each stored sign-in and is final too
 - Telemetry export shape ids (`TELEMETRY_EXPORT_SHAPE_IDS` in `src/shared/telemetry.ts`, with
   the records in `src/shared/telemetry-export-shapes.ts`) - persisted as `exportShape` on each
   destination in the telemetry config blob and read back by exact value through the config
@@ -308,8 +401,13 @@ Persisted ID tuples are append-only. Never rename, reorder, or reuse values. Thi
   (`RESIDENT_LAUNCH_STATES` in `src/shared/residents.ts`, written into
   `resident_runs.launch_state`), the profile section keys (`RESIDENT_PROFILE_SECTIONS`, the JSON
   keys every stored revision carries), the `resident-profiles` and `resident-mcp-servers`
-  settings-backup domains, the MCP server reference sources (`global`, `custom`) and the secret
-  field kinds (`env:`, `header:`, `query:`). Append, never rename or reorder. See
+  settings-backup domains, the MCP server reference sources (`global`, `custom`), the secret
+  field kinds (`env:`, `header:`, `query:`), and an instruction proposal's vocabulary in
+  `src/shared/resident-instructions.ts`: its targets (`RESIDENT_INSTRUCTION_TARGETS`) and its
+  outcome statuses (`RESIDENT_INSTRUCTION_OUTCOME_STATUSES`), stored in
+  `resident_instruction_proposals`. Its answer is read through the `request_input` decision and
+  option ids (`REQUEST_INPUT_DECISION_ID`, `o<n>` in `src/shared/request-input.ts`), which every
+  answered `request_input` review row stores. Append, never rename or reorder. See
   [Resident profiles](#resident-profiles)
 - Built-in workflow version ids (`builtinWorkflowVersionId`) - bindings and runs store
   `builtin-workflow:<slug>@<n>` durably. Improving a shipped workflow APPENDS a version;
@@ -822,15 +920,41 @@ A SessionAction is a durable side effect, not an evaluator:
   child already captured - is supplied on `SessionActionAdapterContext` by the manager, which is
   where git and SQLite live. An adapter that fetched its own facts could not be tested without arranging them on a
   real machine, and "we could not look" would stop being distinguishable from "the answer is
-  no". Null means unknown, and unknown always means wait.
+  no". Null means unknown, never proof of success; each adapter owns its retry and recovery policy.
 
 ### The `pull_request` adapter
 
-- Its proof is: an OPEN pull request in Mission Control's adoption ledger, on the same
-  repository root and branch as the bound checkout, whose last observed remote head is the
-  exact commit the continuation captured. That commit's resolved Git tree must also equal the
-  `contentTreeOid` captured on the parent judged submission. `Session.prUrl` is a lookup hint and satisfies
-  nothing; neither does a branch name, nor a pull request merely existing.
+- A settled Pull Request turn may complete with `no_change` when daemon-read Git facts prove
+  a clean checkout (including staged and untracked files) whose HEAD is contained in the locally
+  observed default branch, and its tree matches the accepted content. Base selection follows the
+  review diff's policy; stacked work is conservatively compared against the default branch too.
+  The persisted expectation pins HEAD, tree, base oid and base ref;
+  continuation capture must preserve the clean HEAD and tree. Unknown facts never prove absence.
+  This completion releases the existing conversation hold without creating a PR, including for
+  actions already waiting when the daemon restarts.
+  A sealed no-change continuation also completes an Inspector-policy run at End when there
+  is no candidate PR for that repository. A candidate PR still enters the normal Inspector gate.
+  Missing accepted-tree proof for a clean checkout, unavailable local reads (including timeouts, moving HEAD, and
+  an unresolved base), and clean-checkout mismatches with accepted or captured content all
+  retry for one minute after a settled turn with no adopted PR before a recoverable
+  `expectation_unmet` block with a precise diagnostic. A checkout returned to the default branch
+  after publication gets the same adoption grace period.
+  The persisted `awaiting_proof` wait and its first `settledAt` retain the retry window across
+  sweeps and restart; a recovered read or a new active turn resets it. The lifecycle observer
+  records even a short turn between sweeps without replacing the delivery anchor or first
+  pickup timestamp. Adoption can still complete the action during that window. Both completion and blocking re-offer
+  queued sibling packets after the durable transition; unknown proof must not hold the turn indefinitely.
+  An observation discards its Git reads if the action or session changed while it awaited them.
+  The adapter's shared `settledAt` remains the current observation; only Pull Request reads
+  `proofRetryStartedAt` for the persisted retry window.
+  A missing continuation publication tree or HEAD is `capture_failed`, not evidence of changed content.
+  Known changed work, including commits on a detached HEAD, waits for PR adoption even when
+  the accepted content tree is missing. No timeout or agent assertion is treated as proof of publication.
+- New publication requires a durable adoption in Mission Control's ledger. Repository,
+  branch, head and content comparisons are advisory for a newly opened PR; differences are
+  recorded as warnings. Earlier open adoptions use the existing session/checkout checks.
+  `Session.prUrl` alone proves nothing. Earlier merged publication follows the stricter
+  content proof below.
 - It never talks to a provider. The GitHub Inspector poller is the only thing that does, and
   `inspector_prs.observed_head_sha` / `observed_state` / `head_ref_name` are the durable form
   of what it saw. A second poll loop would double the API cost of every open pull request to
@@ -845,19 +969,41 @@ A SessionAction is a durable side effect, not an evaluator:
   expectation the immutable child can never satisfy, and the action waits forever while the
   head keeps moving.
 - Commit identity is not content identity. A packaging commit may differ from the reviewed
-  commit while preserving the accepted tree. A different published tree blocks with the
-  append-only `published_content_changed` code and must not reach End on the prior verdict.
-  Missing historical tree proof blocks as `capture_failed`; absence is never treated as
-  equivalence.
-- Only a closed or merged pull request AT the reviewed commit blocks. Everything else waits,
-  including a provider that could not be reached: waiting is recoverable and a block is not.
+  commit while preserving the accepted publication tree. Historical merge satisfaction uses
+  that tree and refuses missing proof. If continuation capture discovers unpublished changes
+  or a different tree, `published_content_changed` exposes the existing resubmit recovery.
+- A historical merge can satisfy a later action only with a known matching repository,
+  branch and reviewed publication tree. The continuation persists `mergedContentTreeOid` and
+  rechecks that tree plus unpublished changes. Ordinary new-PR adoption keeps its advisory
+  comparison policy; historical publication never borrows that looser fallback.
+  A PR observed merging during the action wait retains the ordinary earlier-adoption path;
+  adoption time alone does not establish that its merge predates delivery.
+  Ledger reads require an explicit adoption-time/key cursor and use bounded pages. Git lookups run
+  sequentially per action so branch history cannot create an unbounded subprocess burst.
+  Every page remains eligible; a matching historical publication is never truncated away.
+  Successful immutable tree resolutions are cached by repository identity and commit in a
+  bounded manager cache. Unknown objects retry after a one-minute cooldown, held separately
+  until expiry so cache eviction cannot trigger immediate retries. Missing accepted trees
+  skip these lookups.
+  Overlapping sweep and Inspector observations share an in-flight lookup for the same key.
+- Rolled-over task settlement requires the latest terminal run's confirmed action delivery
+  to own the current episode's latest prompt. `reserveInjection` supplies a one-use echo
+  receipt, recorded as `session_action_prompt_observed` in the workflow event ledger after
+  the Registry records the episode. The receipt includes the human Goal revision so an
+  operator follow-up at the same timestamp cannot reuse it. Missing or ambiguous receipts
+  fail closed; retained text labels alone never establish ownership after restart.
+  Driver state events without a prompt hook do not roll an episode; an unchanged merged
+  episode retains the ordinary settlement path. Blocked runs still own recovery and keep
+  the task running until the run completes, fails, or is cancelled.
 - The adapter's view of the ledger is NOT `loadOpenInspectorPrs()`. The poller records a closure
   and retires the row in the next statement, so the open set loses a pull request on the very
-  tick the adapter needed to see it closed - and the one state that blocks becomes unreachable,
-  leaving a durable contradiction reported as an ordinary missing-PR wait for ever. Read through
-  `loadAdoptedInspectorPrsSince(deliveredAt)`, which keeps retired rows visible for exactly the
-  window this action has been waiting. Widening that bound is not free: the caller resolves a
-  repository identity per distinct root, and each one is a git subprocess.
+  tick the adapter needed to see its final state, leaving a completed publication reported
+  as an ordinary missing-PR wait. Read through
+  `loadAdoptedInspectorPrsSince(deliveredAt, branch, null)` for the first page, then pass the
+  preceding page's last row as the cursor. This keeps retired rows visible for exactly the
+  window this action has been waiting, plus older merged observations on its branch. The
+  caller resolves repository identity per distinct root and resolves merged content only
+  inside the matching repository and branch. Closed-unmerged history stays outside the window.
 - A stray pull request is a NAMED state, not the absence of one. `pull_request_wrong_repository`
   and `pull_request_wrong_branch` separate "this turn produced nothing yet" from "this turn
   produced one somewhere else", which look identical from the ledger and are opposite problems.
@@ -873,6 +1019,28 @@ A SessionAction is a durable side effect, not an evaluator:
   either direction. `resolveDelivery`'s `mark_delivered` is the operator's answer and reopens
   the attempt. Recovery never re-prepares a refused packet - that would retry, on every daemon
   start, a write nobody re-authorized.
+- A missing or `exited` bound session is NOT an immediate block once the packet is delivered.
+  A restart or an update makes the session unavailable for a while and then brings it back, so
+  the observer records `sessionMissingSince` on the attempt state and blocks `session_lost`
+  only once the session has stayed away for the grace window
+  (`WORKFLOW_SESSION_ACTION_SESSION_GRACE_MS`). Nothing advances while it is away. The bound
+  session's live `session_upsert` ends that clock, not only an observer sample, so separate
+  brief misses between two samples never add up to the window. A
+  `session_lost` block is the one block besides the delivery ones that can be reopened:
+  `WorkflowStore.recoverableLostSessionAction` is the single predicate for both the recovery
+  projection's round-free `retry` and the runtime. The block is re-checked automatically on the
+  bound session's next live `session_upsert` and once after startup discovery, and by hand
+  through `retry`. Reopening keeps the attempt's delivery, anchor and pickup, types nothing, and
+  spends no repair round. Every completion proof is still required afterwards. A delivered
+  attempt is recoverable only while `runtimeTransferConnects(anchor.sessionId,
+  binding.sessionId, anchor.noteKey)` holds, so a binding moved any way other than a committed
+  runtime transfer is never reopened only to be blocked again. On `session_upsert` the re-check
+  runs BEFORE `noteSessionActionActivity`, because the update that brings the session back can
+  be the only proof of pickup and that recorder reads waiting attempts alone. The block's stored
+  detail (`SESSION_LOST_RECOVERY`) outlives the binding, so it conditions the re-check on the
+  workflow still being bound and names Reattach or Cancel for a detached one. It must stay true
+  after an orphan, when only Cancel is projected. A session that returns in another conversation
+  never reaches Retry at all: the same `session_upsert` pauses the binding.
 - The authored prompt ceiling is DERIVED (`sessionActionPromptBytes` = `sessionActionPacketBytes`
   less `sessionActionEnvelopeBytes`), never set beside it. An action packet is the operator's
   own instruction frozen into an immutable version, so it is refused when it cannot be sent
@@ -1038,8 +1206,9 @@ place the engine's control verbs go; filling it must not restructure the header 
 A session Goal's `objective`, `text`, `source` and `objectiveVersion` have exactly two writers.
 `Registry.captureAcceptedPrompt` seeds a provisional objective (`source: "heuristic"`, version 1)
 from the first substantive instruction, and only while the Goal has no objective yet. After that,
-only the goal refiner changes them, and only when it resolves an `initial`, `amend` or `replace`
-relationship. `steer` and `unclear` never change them, and no other writer does.
+only the goal refiner changes them. Adopting a different deliverable requires an `initial`,
+`amend` or `replace` relationship. The refiner can also record an explicit operator handoff
+restriction and advance the objective version while the relationship stays `unclear`.
 `openingPrompt` is write-once.
 
 `POST /api/sessions/:id/goal/accept` (`Registry.acceptGoalObjective`) is a person's exit from a
@@ -1049,9 +1218,42 @@ rationale prefix `Accepted by you:`, and sets `relationship: "steer"` and
 `resolvedPromptRevision = promptRevision`. Its patch must never name `objective`, `text`,
 `source`, `objectiveVersion` or `openingPrompt`, so the frozen run contract and
 `resolvedSessionIntent` see the same objective and version as before it ran. Its answers are a
-contract a later caller relies on: 404 without a Goal, 409 without an objective, 200 with the
+contract a later caller relies on: 404 without a Goal, 409 without an objective or while an
+unapplied instruction changes handoff authority, 200 with the
 full `SessionGoal`, idempotent on a Goal that is already settled. A "replace the objective"
 action, if one is ever wanted, is a separate route with its own review, not a body on this one.
+
+`context_policy` (`SessionGoal.contextPolicy`) records which goal-context policy judged the
+stored relationship. Only the refiner writes it, through `Registry.resolveGoal`, stamped with
+`GOAL_CONTEXT_POLICY` from `src/server/goal/prompt.ts`. `captureAcceptedPrompt` clears it with
+the verdict it described, and it is not part of `SetGoalSchema`. The refiner offers an already
+resolved revision again only through `clippedVerdictDue`: the latest revision, judged
+`unclear`, nothing pending, and either a policy below the current one with an answered reply
+that the per-message cap clipped, or `context_pending` (`SessionGoal.contextPending`). In both
+cases the reply must now fit `REPLY_CAP` whole. The refiner sets `context_pending` only on a
+final `unclear` judged while the reply was missing for a reason that can clear: no readable
+window, `outside the window`, or `unverifiable`. Any later verdict or captured instruction
+clears it. The offer opens no revision and writes nothing until its verdict, which passes the
+same compare-and-set as a queued revision. A future `GOAL_CONTEXT_POLICY`
+bump must say in `clippedVerdictDue` what the new policy newly shows. A bump alone must never
+re-ask settled verdicts.
+
+`recent_prompts` (`SessionGoal.recentPrompts`) is provenance for telling an instruction's own
+transcript turn from an identical one: revision, `promptDigest` and capture time for each
+instruction accepted in the last ten minutes, at most 32, never its text, stored with `since`
+(`recentPromptsSince`): the record is complete only for captures after it. Only
+`captureAcceptedPrompt` appends to it, through `withRecentPrompt`, which moves `since` past
+every entry it drops by age or count; a row from before the record is seeded with its latest
+instruction only, and is complete only after that instruction's capture instant. No verdict or
+acceptance rewrites it. `promptProvenance` reads it beside the
+pending queue for both the ordinary classification and the parked recheck. A Goal with
+revisions but no record is complete only when `openingPrompt` (revision 1), `prompt` (the
+latest) and the queue account for every revision; otherwise it is complete after nothing. When
+the record cannot cover an instruction's capture band, `answeredReply` attributes a turn only
+when `bandInView` holds: every turn recorded in the band is in the window (a whole transcript,
+or wholly inside the head or the tail) and the transcript reaches past it. Neither path can
+then quote a reply that belongs to another revision with the same words, whether that revision's
+turn is unwritten or elided.
 
 Steering rows always carry `relationship: "steer"` at or below the Goal's resolved revision. The
 refiner writes one through `upsertSessionGoalWithSteering` and the accept route writes several
@@ -1173,6 +1375,15 @@ through App's `detailSession` lookup (passed as `SessionViewProps.detailSession`
 added to a fleet list. The dock and the Residents drawer share one launch state,
 `src/web/residents/useResidentLaunches.ts`.
 
+Blocked placement has one owner too. `orderSessions` (`src/web/lib/fleet-order.ts`) takes idle
+and unconfirmed sessions with `hasBlocker` out of their tone groups into `FleetOrder.blocked`,
+before the pinned, held, repository and run partitions, and lays the result out as
+`FleetOrder.columns` for the `blockedPlacement` UI preference. App's `boardColumns`, the
+⌘-numbers, `BoardView` and `ConsoleView` (through `fleetRailSections`) all read those columns, and
+all three call sites pass the same stored placement. A new placement is an entry in
+`BLOCKED_PLACEMENTS` and a case in `fleetColumns`; it never adds a second ordering. A column id
+that is not a tone (`"blocked"`) is a `FleetColumnId`, never a `Tone`.
+
 Compose surfaces:
 
 | Surface | Draft kind | Images |
@@ -1188,11 +1399,16 @@ Human conversation composer submissions enter the durable pending-turn outbox. O
 
 Route every server-side reset through `resetSession` in `src/server/reset.ts`; it owns pending-turn, work-queue, workflow, work-episode, and cache cleanup. It raises the registry reset marker before asking `PendingTurnManager` to settle a claimed SDK or terminal delivery. A turn refused before runtime acceptance is safe to discard. A turn that may have crossed that boundary is retained as `uncertain` through successful reset cleanup for explicit operator resolution. The UI reset callback separately clears message drafts, transcript history, file buffers, and reply attachments. Keep durable removal cleanup on `session_remove`, not `state === "exited"`.
 
+Trust and Feature flags share the `settings-pane-*`, `settings-search`, and `settings-grant`
+CSS leaves. Keep Trust-specific states and layout in Trust; do not fork the shared rules.
+
 ## Overlays and shortcuts
 
 Register overlays in `OVERLAY_IDS` and render through `OverlayHost`. Use `overlays.anyOpen` and `overlays.onlyOpen`; do not maintain a second list. The overlay owns Escape.
 
 A backdrop click dismisses an overlay only when both the press and the release land on the backdrop. `<Overlay>` applies this to every overlay, so a text selection that starts inside a panel and ends outside it never closes the panel. Do not add a per-modal opt-out or hand-roll a backdrop `onClick`.
+
+Backdrop clicks stop at the overlay, including when it is nested in a clickable tile. Modal overlays (`ariaModal`) move focus inside, contain Tab and Shift+Tab while topmost, and restore their connected opener on dismissal. Existing autofocus inside the panel is preserved. Use the shared behavior instead of adding a separate focus trap to a dialog.
 
 Keyboard shortcuts are registered through `ActionId` and `ACTIONS`, dispatched in `App.tsx`, surfaced in the command bar, documented in README, and tested.
 
@@ -1223,7 +1439,19 @@ Extend existing registries instead of adding parallel lists:
   its panel; engine presence may remain in `SettingsStatus` for wire compatibility, but it
   does not add or remove navigation. A local visibility check is how a panel becomes
   reachable from search but absent from the rail, or how a valid deep link unexpectedly
-  falls back to Display
+  falls back to Display. Visibility may be gated by a build-time switch or a registered feature flag, never by a
+  runtime probe for installed software. A feature flag must feed one shared availability gate
+  for all readers, updated live rather than frozen at module load. That gate is
+  `settingsCategoryAvailable(id, flags)` in `src/web/lib/settings-registry.ts`: it withholds
+  Conductor while `CONDUCTOR_INTEGRATION_ENABLED` in `src/shared/conductor-integration.ts` is off,
+  and a category that declares `flag` (Task shaping's `task-shaping`) while that flag resolves off
+  against the event stream's config. The rail, walk, palette, settings search and `SettingsPage`
+  read it through `visibleSettingsCategories(flags)` or `settingsControls(flags)`, so none of them
+  can disagree and none is frozen at module load. The router reads only `settingsCategoryInBuild`:
+  it parses a hash before the first snapshot says which flags are on, and a flag check there would
+  canonicalize every reload of a flag-gated link to Display. Setup applies the same switch to
+  its catalog through `availableSetupDependencyIds` and `visibleSetupFamilyIds`; the hidden ids
+  stay in the append-only tuples
 - ⌘K palette: `PALETTE_PROVIDERS` and `PALETTE_KIND_INFO` in `src/web/lib/palette-index.ts`. A new
   searchable kind is a provider over an existing client SSE store, never a second index, a
   server-side search endpoint, or a fetch. Its rows may target only routes the router already
@@ -1265,8 +1493,10 @@ them and never edits another phase's entry:
   (`preserveUnknownResidentSettings`), and settings snapshots carry and restore each revision as
   stored.
 - `RESIDENT_EDITOR_SECTIONS` (`src/web/residents/editor-sections.tsx`) - how each section is
-  edited on `#/residents`, keyed by the same section id. `blankResidentDraft` reads section
-  defaults from the schema registry, so a new section needs no edit there.
+  edited on `#/residents`, keyed by the same section id. The editor and create API use the
+  section registry and share the MCP creation default. A new profile defaults to all native
+  sources only when its harness supports that mode. Stored revisions that predate source modes
+  use the pinned set.
 - `RESIDENT_LAUNCH_CONTRIBUTORS` (`src/server/residents/launch.ts`) - what each section adds to an
   SDK launch. Contributors read only the run: its pinned revision, persona snapshot and run
   instructions. Widen `ResidentLaunchContribution` with an optional field; never branch on a
@@ -1317,7 +1547,7 @@ These rules hold across phases:
    `all` widen a pinned profile, and never give a harness `allNativeSources` without saying in
    [security](../security.md#resident-mcp-secrets) what it gives up.
    Secret values are never returned by a route, published, logged, backed up or placed in an
-   argument; `WRITE_ONLY_SECRET_TABLES` (`src/server/database-backups/service.ts`) names the tables
+   argument; `WRITE_ONLY_SECRET_TABLES` (`src/server/database-backups/publication.ts`) names the tables
    a recovery point is scrubbed of, and a new secret table joins that list. See
    [security](../security.md#resident-mcp-secrets).
 7. **Built-in residents are rows the operator cannot write.** A built-in is a `residents/<slug>.md`
@@ -1332,6 +1562,16 @@ These rules hold across phases:
    sentinel, so an operator profile that already held the name keeps it, and both are listed.
    Every surface that offers profiles as choices names a built-in through
    `residentProfileChoiceName`, so the two stay distinguishable. Nothing hides a built-in.
+
+8. **Only an operator's answer edits a profile or Persona from a resident's conversation.**
+   `propose_resident_instruction_changes` asks a `request_input` question, built by
+   `requestInputReview` exactly as the `request_input` tool builds one, and stores the proposal
+   beside that review; it writes nothing. `ResidentInstructionChanges.resolution` is the one path that applies one, and
+   only for a `human` answer, through `updateResidentProfile` and the Persona store's
+   compare-and-set against the revisions the proposal was made against, in the review's own
+   transaction. Foreman and `session:` actors are refused before the answer settles. Never add an
+   agent-facing route or tool that writes `resident_profile_revisions` or a Persona's guidance
+   directly; a live run still reads only its pinned revision (rule 2).
 
 Repo-less residents use the existing workspace section and resident creation capability.
 `tasks.workspace_kind = resident-workspace` is interpreted only by `taskHasRepository`; null
@@ -1365,7 +1605,7 @@ profile is authoring state, and a launched resident reaches the Line as its task
 The `residentRuns` collection carries each live run (`ResidentRunSummary`: not ended, not failed)
 with its pinned revision's settings, and nothing is added to `Session`: the browser joins a
 session to its run through the task id (`residentMarksBySession`). Its `settings` is the pinned
-revision projected to `RESIDENT_RUN_SUMMARY_SECTIONS` (`identity`, `board`, `authority` and `loop`), not the whole
+revision projected to `RESIDENT_RUN_SUMMARY_SECTIONS` (`identity`, `board`, `authority`, `loop` and `schedule`), not the whole
 revision: the profile instructions, Persona id, execution and workspace choices stay on the
 daemon, which reads the full pinned revision through `ResidentStore.revision`. A later phase that
 shows its own pinned section in the browser appends that section id to the list, in one line,

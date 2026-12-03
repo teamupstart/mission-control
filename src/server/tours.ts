@@ -3,6 +3,7 @@ import {
   SEE_WORK_TOUR_PREVIEW_INTENT,
   WORKFLOWS_TOUR_PREVIEW_INTENT,
 } from "@shared/protocol.ts";
+import { providerModelDefault } from "@shared/model.ts";
 import type { Task } from "@shared/types.ts";
 import type { MissionMcpRequirement } from "./mission-mcp.ts";
 import type { CreateTaskInput } from "./tasks.ts";
@@ -48,8 +49,9 @@ const SEE_WORK_DEMO: TourTaskRecipe = {
     intent: SEE_WORK_TOUR_DEMO_INTENT,
     kind: "ship",
     agent: "codex",
-    model: "gpt-6-sol",
+    model: providerModelDefault("codex", "balanced"),
     workflowId: null,
+    grillFirst: false,
     backlog: true,
     dependencies: [],
     priority: null,
@@ -70,6 +72,7 @@ const SEE_WORK_PREVIEW: TourTaskRecipe = {
     kind: "chat",
     agent: "codex",
     workflowId: null,
+    grillFirst: false,
     backlog: false,
     dependencies: [],
     priority: null,
@@ -97,6 +100,7 @@ const WORKFLOWS_PREVIEW: TourTaskRecipe = {
     kind: "chat",
     agent: "codex",
     workflowId: null,
+    grillFirst: false,
     backlog: false,
     dependencies: [],
     priority: null,

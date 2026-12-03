@@ -1,14 +1,12 @@
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  mkdtempSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -29,8 +27,9 @@ import {
   type SettingsBackupEnvelopeV1,
 } from "../src/shared/settings-backups.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-settings-restore-"));
+const home = tempDir("mission-settings-restore-");
 process.env.HARNESS_HOME = join(home, "state");
 process.env.CLAUDE_SETTINGS_PATH = join(home, "claude-settings.json");
 
@@ -47,7 +46,11 @@ const {
   normalizeSessionActionName,
   normalizeWorkflowName,
 } = await import("../src/shared/workflow.ts");
-const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+const { getWorkflowRetentionForSweep, patchWorkflowPolicy, setWorkflowPolicy } =
+  await import("../src/server/workflows/config.ts");
+const { runWorkflowRetention } = await import("../src/server/workflows/retention.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { WORKFLOW_HISTORY_RETENTION_FLAG } = await import("../src/shared/feature-flag-registry.ts");
 const { captureSettingsCatalogs, settingsCatalogCounts } =
   await import("../src/server/settings-backups/catalogs.ts");
 const {
@@ -163,7 +166,7 @@ function seedBaseline(): void {
   setWorkflowPolicy({
     liveEnabled: true,
     repoAllowlist: ["/secret/allowlist"],
-    defaultWorkflowId: "workflow-one",
+    kindWorkflowDefaults: { ship: "workflow-one" },
     retention: { rawEvidenceDays: 14, completedRunDays: 30, maxCompletedRuns: 100 },
     checksEnabled: true,
   });
@@ -299,7 +302,7 @@ function mutateCurrentState(): void {
   setWorkflowPolicy({
     liveEnabled: false,
     repoAllowlist: [],
-    defaultWorkflowId: null,
+    kindWorkflowDefaults: { ship: null },
     retention: { rawEvidenceDays: 15, completedRunDays: 31, maxCompletedRuns: 101 },
     checksEnabled: false,
   });
@@ -506,6 +509,104 @@ test("v1 staging is deterministic, applies schema defaults, and generic merge pr
   );
 });
 
+test("restoring a backup taken before the first workflow settings write keeps cleanup active", async t => {
+  seedBaseline();
+  db.prepare("DELETE FROM app_config WHERE key=?").run(APP_CONFIG_ENTRIES.workflows.key);
+  const setAgeBased = (enabled: boolean) =>
+    applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_HISTORY_RETENTION_FLAG, enabled });
+  setAgeBased(true);
+  t.after(() => { setAgeBased(true); });
+  assert.equal(getAppConfig(APP_CONFIG_ENTRIES.workflows), undefined);
+  const backup = snapshot();
+  const payload = backup.domains.find(row => row.domain === "workflow-policy")!.payload;
+  const limits = (payload as { retention: Record<string, unknown> }).retention;
+  assert.ok(limits);
+  assert.equal(Object.hasOwn(limits, "completedRunDays"), false);
+  const root = join(home, backup.id);
+  new SettingsBackupStore(root).write(backup);
+  setWorkflowPolicy({ retention: { completedRunDays: 365 } });
+  assert.equal((await service(root).restore(backup.id, backup.digest)).status, "restored");
+  assert.equal(getWorkflowRetentionForSweep()?.limits.completedRunDays, 30);
+  setAgeBased(false);
+  assert.equal(getWorkflowRetentionForSweep()?.limits.completedRunDays, 180);
+});
+
+for (const [label, stored, expected] of [
+  ["unreadable history duration", '{"retention":{"rawEvidenceDays":90,"completedRunDays":"bad","maxCompletedRuns":500}}',
+    { rawEvidenceDays: 90, completedRunDays: null, maxCompletedRuns: 500 }],
+  ["unreadable evidence limit", '{"retention":{"rawEvidenceDays":-1,"completedRunDays":365,"maxCompletedRuns":500}}',
+    { rawEvidenceDays: null, completedRunDays: 365, maxCompletedRuns: 500 }],
+  ["unreadable retention container", '{"retention":null}', null],
+  ["unreadable policy JSON", '{', null],
+] as const) {
+  test(`settings restore keeps cleanup paused for an ${label}`, async () => {
+    seedBaseline();
+    const entry = APP_CONFIG_ENTRIES.workflows;
+    db.prepare("UPDATE app_config SET value=? WHERE key=?").run(stored, entry.key);
+    assert.equal(getWorkflowRetentionForSweep(), null);
+    const backup = snapshot();
+    const root = join(home, backup.id);
+    new SettingsBackupStore(root).write(backup);
+    setWorkflowPolicy({ retention: { completedRunDays: 30 } });
+    assert.ok(getWorkflowRetentionForSweep());
+    assert.equal((await service(root).restore(backup.id, backup.digest)).status, "restored");
+    assert.equal(getWorkflowRetentionForSweep(), null);
+    assert.deepEqual(getAppConfig(entry)?.retention, expected);
+    patchWorkflowPolicy({ retention: { rawEvidenceDays: 90, completedRunDays: 365, maxCompletedRuns: 500 } });
+    assert.equal(getWorkflowRetentionForSweep()?.limits.completedRunDays, 365);
+  });
+}
+
+for (const savedDays of [undefined, 30, 75]) {
+  const preference = savedDays === undefined ? "an implicit history duration" : `an explicit ${savedDays}-day history duration`;
+  test(`settings backup and restore preserve ${preference} across policy switches`, async t => {
+    seedBaseline();
+    const setAgeBased = (enabled: boolean) =>
+      applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_HISTORY_RETENTION_FLAG, enabled });
+    setAgeBased(false);
+    t.after(() => { setAgeBased(true); });
+    const retention = {
+      maxCompletedRuns: 100, rawEvidenceDays: 365,
+      ...(savedDays !== undefined && { completedRunDays: savedDays }),
+    };
+    setWorkflowPolicy({ skipPassedJudges: false, retention });
+    const backup = snapshot();
+    const payload = backup.domains.find(row => row.domain === "workflow-policy")!.payload;
+    assert.deepEqual((payload as { retention: unknown }).retention, retention);
+    const root = join(home, `restore-history-${savedDays ?? "implicit"}`);
+    new SettingsBackupStore(root).write(backup);
+    patchWorkflowPolicy({ skipPassedJudges: true });
+    setAgeBased(true);
+    const restore = service(root);
+    assert.equal((await restore.restore(backup.id, backup.digest)).status, "restored");
+    assert.equal(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.skipPassedJudges, false);
+    assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.retention, retention);
+    const policy = getWorkflowRetentionForSweep();
+    assert.ok(policy);
+    assert.equal(policy.mode, "legacy");
+    assert.equal(policy.limits.completedRunDays, savedDays ?? 180);
+    // A sweep already holding the restored policy still uses its legacy mode and limits.
+    setAgeBased(true);
+    assert.deepEqual(getWorkflowRetentionForSweep(), {
+      mode: "age-only", limits: { ...policy.limits, completedRunDays: savedDays ?? 30 },
+    });
+
+    // The 60-day-old run is outside the newest 100, so only its age protects it.
+    const now = Date.now();
+    const insert = db.prepare(`INSERT INTO workflow_runs (
+      id, binding_id, workflow_version_id, status, current_phase, max_repair_rounds,
+      trigger_source, trigger_key, started_at, updated_at, completed_at
+    ) VALUES (?, 'binding', 'version-one', 'completed', 'complete', 3, 'manual', ?, 1, ?, ?)`);
+    for (let i = 0; i <= policy.limits.maxCompletedRuns; i++) {
+      const at = i === 0 ? now - 60 * 86_400_000 : now;
+      insert.run(`run-${i}`, `trigger-${i}`, at, at);
+    }
+    const result = runWorkflowRetention(workflowStore, policy, now);
+    assert.equal(result.failedRunCount, 0);
+    assert.deepEqual(result.deletedRunIds, savedDays === 30 ? ["run-0"] : []);
+  });
+}
+
 test("preview is digest-bound and redacted, and preflight conflicts create no safety snapshot", async () => {
   seedBaseline();
   const root = join(home, "preflight");
@@ -578,6 +679,9 @@ test("restore advances catalogs, preserves immutable history and every excluded 
   };
   const calls: string[] = [];
   const registry = new Registry();
+  const { getInspectorConfig, setInspectorConfig } = await import("../src/server/inspector/config.ts");
+  setInspectorConfig({ enabled: !getInspectorConfig().enabled });
+  registry.onInspectorConfigChanged(() => calls.push("inspector"));
   const restore = service(root, {
     registry,
     reconcileSkills: () => calls.push("skills"),
@@ -590,7 +694,7 @@ test("restore advances catalogs, preserves immutable history and every excluded 
   assert.equal(result.status, "restored");
   if (result.status !== "restored") return;
   assert.match(result.safetySnapshotId, /^pre-restore-/);
-  assert.deepEqual(calls, ["skills", "cost"]);
+  assert.deepEqual(calls, ["inspector", "skills", "cost"]);
   assert.match(result.warnings.join(" "), /post-commit cost failure/);
 
   const skills = SkillsConfigSchema.parse(getAppConfig(APP_CONFIG_ENTRIES.skills));
@@ -751,6 +855,31 @@ test("a Persona's effort survives capture and restore, and a pre-effort backup r
   const legacyRestored = await service(legacyRoot, {}, legacyStore).restore(legacy.id, legacy.digest);
   assert.equal(legacyRestored.status, "restored");
   assert.equal(workflowStore.getPersona("persona-one")!.effort, null);
+});
+
+test("a Local Inspector backup with omitted severity restores the major default", async () => {
+  const legacy = resign(snapshot(), (body) => {
+    const rows = body.domains.find((entry) => entry.domain === "workflow-commands")!.payload as
+      Array<Record<string, unknown>>;
+    const inspector = rows.find(row => row.slot === "inspector");
+    assert.ok(inspector);
+    delete inspector.inspectorSeverity;
+  });
+  const root = join(home, "inspector-severity-restore");
+  const backupStore = new SettingsBackupStore(root);
+  backupStore.write(legacy);
+  const inspector = workflowStore.getWorkflowCommand("inspector")!;
+  assert.ok(workflowStore.replaceWorkflowCommandCas("inspector", inspector.revision, {
+    ...inspector, inspectorSeverity: "minor",
+  }, 100).ok);
+
+  const restore = service(root, {}, backupStore);
+  const preview = restore.previewRestore(legacy.id);
+  assert.equal(preview.status, "ready");
+  assert.equal(preview.preview.workflowCommandsChanged, 1);
+  const result = await restore.restore(legacy.id, legacy.digest);
+  assert.equal(result.status, "restored");
+  assert.equal(workflowStore.getWorkflowCommand("inspector")?.inspectorSeverity, "major");
 });
 
 test("restore preview and mutation preserve installed built-in catalog rows", async () => {

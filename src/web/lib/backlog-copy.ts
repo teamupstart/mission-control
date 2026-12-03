@@ -1,6 +1,7 @@
 import type { BacklogBlocker } from "@shared/backlog.ts";
 import { missingTaskRepoRoots } from "@shared/allowlist.ts";
-import { allowsBacklogAutopilot, PRIORITY_LABELS, priorityRank } from "@shared/task.ts";
+import { PRIORITY_LABELS, priorityRank, taskAllowsBacklogAutopilot } from "@shared/task.ts";
+import { isWorkDependency } from "@shared/task-dependency.ts";
 import type { ForemanStatus, Task } from "@shared/types.ts";
 import { relativeTime, repoLeaf } from "./format.ts";
 import { effectiveEdgeMode, stackCandidate, stackEligibility, stackPrNumber, stackStartEdge, type StackingMode } from "@shared/stacking.ts";
@@ -47,7 +48,10 @@ export function blockedLabel(blockers: BacklogBlocker[]): string {
 export function stackedStartLabel(task: Task, byId: ReadonlyMap<string, Task>): string | null {
   if (task.status !== "backlog") return null;
   const edge = stackStartEdge(task, byId);
-  if (!edge) return null;
+  return edge ? stackEdgeLabel(edge) : null;
+}
+
+export function stackEdgeLabel(edge: Extract<Task["dependencies"][number], { type: "task" }>): string {
   const number = stackPrNumber(edge.stackPrUrl);
   return number === null ? `Stacked on ${edge.title}` : `Stacked on #${number}`;
 }
@@ -74,7 +78,7 @@ export interface StackShipping {
 export function stackWaitLabel(task: Task, byId: ReadonlyMap<string, Task>, shipping: StackShipping = {}): string | null {
   if (task.status !== "backlog") return null;
   const modeOf = (edge: Task["dependencies"][number]): StackingMode | undefined =>
-    edge.type === "plan" ? "merge" : shipping.stacking ? effectiveEdgeMode(edge, { stacking: shipping.stacking }) : edge.mode;
+    !isWorkDependency(edge) ? "merge" : shipping.stacking ? effectiveEdgeMode(edge, { stacking: shipping.stacking }) : edge.mode;
   const wantsStack = task.dependencies.some(
     (edge) => edge.type === "task" && edge.satisfiedAt === null && modeOf(edge) === "stack",
   );
@@ -119,7 +123,7 @@ export interface BacklogTrustView {
  * deliberately absent from this gate: finishing upstream work cannot grant repository trust.
  */
 export function backlogTrustHold(
-  task: Pick<Task, "status" | "enabled" | "error" | "kind" | "repoRoot" | "extraRepos">,
+  task: Pick<Task, "status" | "enabled" | "error" | "kind" | "scheduleId" | "repoRoot" | "extraRepos">,
   view: BacklogTrustView | null,
 ): string[] | null {
   if (
@@ -131,7 +135,7 @@ export function backlogTrustHold(
     || task.status !== "backlog"
     || !task.enabled
     || task.error !== null
-    || !allowsBacklogAutopilot(task.kind)
+    || !taskAllowsBacklogAutopilot(task)
   ) {
     return null;
   }
@@ -170,7 +174,7 @@ export function backlogTrustNoticeText(missingRoots: readonly string[]): string 
  * Trust remains derived browser state and is never copied into `task.error`.
  */
 export function backlogTaskNotice(
-  task: Pick<Task, "status" | "enabled" | "error" | "kind" | "repoRoot" | "extraRepos">,
+  task: Pick<Task, "status" | "enabled" | "error" | "kind" | "scheduleId" | "repoRoot" | "extraRepos">,
   view: BacklogTrustView | null,
 ): BacklogTaskNoticeView | null {
   if (task.error !== null) {

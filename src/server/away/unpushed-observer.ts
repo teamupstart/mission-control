@@ -1,10 +1,10 @@
 import { readUnpushedCommits } from "../git/unpushed.ts";
 import type { UnpushedByRun } from "@shared/stall.ts";
-import type { UnpushedCommits } from "@shared/unpushed.ts";
+import { unpushedClause, type UnpushedCommits } from "@shared/unpushed.ts";
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
 
 // The daemon's standing answer to "does this parked run's checkout hold commits nobody has
-// pushed?", kept fresh enough for the stall rule to quote and cheap enough to sit on a 5s poll.
+// pushed?", refreshed as the away watcher processes changes and checks for stalls.
 //
 // This exists because of a shape mismatch that cannot be papered over at the call site. The
 // stall rule is SYNCHRONOUS and pure - it is shared with the browser, it takes a clock, and it
@@ -15,16 +15,14 @@ import type { WorkflowRunSummary } from "@shared/workflow.ts";
 // it could not read.
 //
 // So the read is moved OFF the tick entirely. `observe` starts reads and returns immediately;
-// `snapshot` hands back whatever has already come back. The tick never blocks, and the answer
-// is at most one refresh interval stale - which costs nothing here, because the sentence it
-// feeds is only ever spoken about a session that has already been idle for twenty minutes.
+// `snapshot` hands back the last completed read. A pass can start a refresh once the prior
+// observation reaches its TTL. Until the refresh returns, the rule uses the prior answer.
 
 /**
  * How long an observation stands before it is read again.
  *
- * Far longer than the 5s watcher tick, because this is a subprocess and the tick is a pure
- * function. Far shorter than the 20-minute stall threshold, so the sentence a person finally
- * reads was measured well after the session went quiet rather than when it was last busy.
+ * This caps how often an active fleet starts subprocesses for the same run. It's short
+ * compared to the 20-minute stall threshold, so the stall can describe a recent observation.
  */
 export const UNPUSHED_TTL_MS = 60_000;
 
@@ -56,6 +54,8 @@ export interface UnpushedObserver {
   observe: (runs: readonly WorkflowRunSummary[]) => void;
   /** What is known right now. Missing keys read as "no claim", never as "nothing unpushed". */
   snapshot: () => UnpushedByRun;
+  /** Wake a consumer when a completed Git read changes what it can say about a run. */
+  subscribeToChanges?: (listener: (runId: string) => void) => () => void;
 }
 
 interface Entry {
@@ -78,7 +78,8 @@ export function createUnpushedObserver(deps: UnpushedObserverDeps): UnpushedObse
   const ttlMs = deps.ttlMs ?? UNPUSHED_TTL_MS;
 
   const entries = new Map<string, Entry>();
-  /** Runs with a read in flight, so a tick every 5s cannot stack reads on a slow checkout. */
+  const listeners = new Set<(runId: string) => void>();
+  /** Runs with a read in flight, so another pass cannot stack reads on a slow checkout. */
   const inFlight = new Set<string>();
   /**
    * The runs the last `observe` saw parked. A read may only commit for a run still in here.
@@ -106,27 +107,32 @@ export function createUnpushedObserver(deps: UnpushedObserverDeps): UnpushedObse
     // Deliberately not awaited, and deliberately cannot reject: `readUnpushedCommits` maps
     // every git failure to an `unknown` observation, and the catch here covers the one thing
     // it cannot - a throw from the seam itself, which a test injects and a real deps bug
-    // would produce. An unhandled rejection inside a 5s poll would take the daemon down.
+    // would produce. An unhandled rejection would take the daemon down.
     void (async () => {
+      let obs: UnpushedCommits | undefined;
       try {
-        const obs = await read(deps.checkoutFor(run));
-        // Still the same run, still parked, still the same park. Anything else and this
-        // answer is about a question that has since been settled - by the very push the
-        // Inspector was waiting for, in the case that matters.
-        if (wanted.has(id) && (generation.get(id) ?? 0) === startedAt) {
-          entries.set(id, { obs, readAt: now() });
-        }
+        obs = await read(deps.checkoutFor(run));
       } catch {
-        // Claim nothing. Leaving the previous entry in place would let a stale `ahead` outlive
-        // the checkout it described, and writing an `unknown` would be a claim we did not make.
-        entries.delete(id);
+        // Claim nothing if the read failed.
       } finally {
         inFlight.delete(id);
+      }
+      // Discard results from before a move out of this parked episode.
+      if (!wanted.has(id) || (generation.get(id) ?? 0) !== startedAt) return;
+      const before = unpushedClause(entries.get(id)?.obs);
+      if (obs) entries.set(id, { obs, readAt: now() });
+      else entries.delete(id);
+      if (before !== unpushedClause(obs)) {
+        for (const listener of listeners) listener(id);
       }
     })();
   };
 
   return {
+    subscribeToChanges(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     observe(runs) {
       const live = new Set<string>();
       for (const run of runs) {

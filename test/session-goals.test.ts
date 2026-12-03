@@ -1,16 +1,15 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import type { HookIngest } from "../src/shared/protocol.ts";
 import type { SessionGoal } from "../src/shared/types.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { GOAL_MAX_CHARS } from "../src/shared/goal.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Isolate the db in a throwaway home before config.ts resolves the state dir.
-const home = mkdtempSync(join(tmpdir(), "mission-goals-"));
+const home = tempDir("mission-goals-");
 process.env.HARNESS_HOME = home;
 const { openDb, getSessionGoal, loadSessionGoals, upsertSessionGoal, pruneSessionGoals, readSessionGoalSteering } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -107,6 +106,107 @@ test("accepted prompts share one capture path and refuse a stale conversation ow
   assert.equal(r.getSession(s.id)?.goal?.text, "capture SDK prompts after acknowledgement");
 });
 
+test("a first standalone release records authority without establishing a Goal", () => {
+  const { r, s } = withSession("first-handoff-release", "%12");
+  const now = Date.now();
+  const released = r.captureAcceptedPrompt(s.id, "Resume automatic handoff.", s.id, now);
+  assert.equal(released?.handoffReleasedAt, now);
+  assert.equal(released?.objective, null);
+  assert.equal(released?.promptRevision, 0);
+  assert.deepEqual(released?.pendingPrompts, []);
+  assert.equal(getSessionGoal(s.id)?.handoffReleasedAt, now);
+  assert.equal(r.getSession(s.id)?.goal, null);
+  const captured = r.captureAcceptedPrompt(s.id, "Implement heading counts.", s.id, now + 10);
+  assert.equal(captured?.openingPrompt, "Implement heading counts.");
+  assert.equal(captured?.deliverableUpdatedAt, now + 10);
+  assert.equal(captured?.promptRevision, 1);
+});
+
+test("a reconciled deliverable uses its accepted instruction time after restart", () => {
+  const { r, s } = withSession("delayed-deliverable", "%12");
+  const now = Date.now();
+  r.captureAcceptedPrompt(s.id, "Consider mockups.", s.id, now);
+  r.upsertGoal(s.id, { objective: "Output: mockups", resolvedPromptRevision: 1, pendingPrompts: [] }, now + 1);
+  r.captureAcceptedPrompt(s.id, "Implement heading counts.", s.id, now + 10);
+
+  const reopened = new Registry();
+  reopened.applyDiscovery([mkDiscovered({ syntheticId: s.id, cwd: s.cwd! })]);
+  assert.deepEqual(reopened.getGoal(s.id)?.pendingPrompts, [
+    { revision: 2, prompt: "Implement heading counts.", acceptedAt: now + 10 },
+  ]);
+  const model = reopened.resolveGoal(s.id, {
+    objective: "Implement selected heading counts.",
+    relationship: "replace",
+    objectiveVersion: 2,
+    resolvedPromptRevision: 2,
+    pendingPrompts: [],
+  }, "Implement heading counts.", now + 30);
+  assert.equal(model?.updatedAt, now + 30);
+  assert.equal(model?.deliverableUpdatedAt, now + 10);
+  assert.equal(getSessionGoal(s.id)?.deliverableUpdatedAt, now + 10);
+});
+
+test("replaying an unclear design selection keeps its acceptance time across restart", () => {
+  const { r, s } = withSession("replayed-design-selection", "%12");
+  const now = Date.now();
+  r.captureAcceptedPrompt(s.id, "Output: mockups", s.id, now);
+  r.resolveGoal(s.id, {
+    relationship: "initial", resolvedPromptRevision: 1, pendingPrompts: [],
+  }, "Output: mockups", now + 1);
+  const selection = "Implement the selected design.";
+  r.captureAcceptedPrompt(s.id, selection, s.id, now + 10);
+  r.resolveGoal(s.id, {
+    relationship: "unclear", resolvedPromptRevision: 2, pendingPrompts: [],
+  }, selection, now + 20);
+
+  const reopened = new Registry();
+  reopened.applyDiscovery([mkDiscovered({ syntheticId: s.id, cwd: s.cwd! })]);
+  const clarification = "The second mockup.";
+  const replay = reopened.captureAcceptedPrompt(s.id, clarification, s.id, now + 30);
+  assert.deepEqual(replay?.pendingPrompts, [
+    { revision: 2, prompt: selection, acceptedAt: now + 10 },
+    { revision: 3, prompt: clarification, acceptedAt: now + 30 },
+  ]);
+  reopened.resolveGoal(s.id, {
+    objective: "Implement heading counts in the second design.",
+    relationship: "replace",
+    objectiveVersion: 2,
+    resolvedPromptRevision: 2,
+    pendingPrompts: replay?.pendingPrompts.slice(1),
+  }, selection, now + 40);
+  reopened.resolveGoal(s.id, {
+    relationship: "steer", resolvedPromptRevision: 3, pendingPrompts: [],
+  }, clarification, now + 50);
+  const goal = getSessionGoal(s.id);
+  assert.equal(goal?.deliverableUpdatedAt, now + 10);
+  assert.equal(goal?.resolvedPromptRevision, 3);
+});
+
+test("a pre-upgrade pending Goal keeps the prior cutoff when its acceptance time is unknown", () => {
+  const { s } = withSession("legacy-deliverable-cutoff", "%12");
+  const now = Date.now();
+  const selection = "Implement the selected design.";
+  upsertSessionGoal({
+    ...persistedGoal(s.id, "Output: mockups", "Output: mockups", now),
+    prompt: selection,
+    promptRevision: 2,
+    pendingPrompts: [{ revision: 2, prompt: selection }],
+  });
+  const reopened = new Registry();
+  reopened.applyDiscovery([mkDiscovered({ syntheticId: s.id, cwd: s.cwd! })]);
+  assert.equal(reopened.getGoal(s.id)?.deliverableUpdatedAt, undefined);
+  const resolved = reopened.resolveGoal(s.id, {
+    relationship: "replace",
+    objective: "Implement heading counts in the selected design.",
+    objectiveVersion: 2,
+    resolvedPromptRevision: 2,
+    pendingPrompts: [],
+  }, selection, now + 20);
+  assert.equal(resolved?.updatedAt, now + 20);
+  assert.equal(resolved?.deliverableUpdatedAt, now);
+  assert.equal(getSessionGoal(s.id)?.deliverableUpdatedAt, now);
+});
+
 test("a background task reporting in never overwrites the captured ask", () => {
   // The common path: 200 of 396 real UserPromptSubmit events are task notifications. If
   // these landed, a goal would be replaced by machinery every time a task finished.
@@ -166,7 +266,7 @@ test("every rapid pending instruction survives a restart in capture order", () =
   const r2 = new Registry();
   r2.applyDiscovery([mkDiscovered({ syntheticId: s.id, cwd: "/wt/g15" })]);
   r2.applyHook(evt({ event: "Stop", env, sessionId: "agent-rapid" }));
-  assert.deepEqual(r2.getGoal(s.id)?.pendingPrompts, [
+  assert.deepEqual(r2.getGoal(s.id)?.pendingPrompts.map(({ revision, prompt }) => ({ revision, prompt })), [
     { revision: 2, prompt: "also show the effective objective in the drawer" },
     { revision: 3, prompt: "then add the focused regression test" },
   ]);
@@ -238,7 +338,7 @@ test("a later instruction becomes focus without replacing the durable objective"
   assert.equal(stored.relationship, null, "the relationship is unknown until reconciliation");
   assert.equal(stored.promptRevision, 2);
   assert.equal(stored.resolvedPromptRevision, 1);
-  assert.deepEqual(stored.pendingPrompts, [
+  assert.deepEqual(stored.pendingPrompts.map(({ revision, prompt }) => ({ revision, prompt })), [
     { revision: 2, prompt: "first add the drawer regression test" },
   ]);
   assert.equal(card.text, "Build objective-aware Foreman completion");
@@ -566,7 +666,7 @@ test("a later prompt re-queues an unclear instruction, so accepting records both
   assert.equal(reopened.resolvedPromptRevision, 1);
   assert.equal(reopened.promptRevision, 3);
   assert.equal(reopened.relationship, null);
-  assert.deepEqual(reopened.pendingPrompts, [
+  assert.deepEqual(reopened.pendingPrompts.map(({ revision, prompt }) => ({ revision, prompt })), [
     { revision: 2, prompt: "maybe also restyle it" },
     { revision: 3, prompt: "then add the regression test" },
   ]);
@@ -632,7 +732,9 @@ test("only an unclear verdict is re-queued; a settled instruction stays resolved
   r.captureAcceptedPrompt(s.id, "then add the regression test", key);
   const goal = r.getGoal(s.id)!;
   assert.equal(goal.resolvedPromptRevision, 2);
-  assert.deepEqual(goal.pendingPrompts, [{ revision: 3, prompt: "then add the regression test" }]);
+  assert.deepEqual(goal.pendingPrompts.map(({ revision, prompt }) => ({ revision, prompt })), [
+    { revision: 3, prompt: "then add the regression test" },
+  ]);
 });
 
 test("accepting is idempotent: a settled goal comes back unchanged", () => {
@@ -661,4 +763,47 @@ test("accepting needs a goal and an objective", () => {
   r.upsertGoal(s.id, { promptRevision: 1, pendingPrompts: [{ revision: 1, prompt: null }] });
   assert.deepEqual(r.acceptGoalObjective(s.id), { accepted: false });
   assert.equal(r.getGoal(s.id)?.resolvedPromptRevision, 0, "a refused accept writes nothing");
+});
+
+test("a Goal written before the recent-instruction record seeds what it knows and no more", async () => {
+  const { promptDigest, promptProvenance } = await import("../src/server/goal/prompt.ts");
+  const { s } = withSession("legacy-recent-prompts", "%12");
+  const accepted = Date.now() - 5_000;
+  // The row an earlier build left: two revisions, the latest's text and capture time, no record.
+  const legacy: SessionGoal = {
+    noteKey: s.id, text: "Investigate the cap", source: "model", objective: "Investigate the cap",
+    openingPrompt: "What is the cap?", prompt: "ok go ahead", focus: "Proceed", relationship: "unclear",
+    rationale: "Not visible.", objectiveVersion: 1, promptRevision: 2, resolvedPromptRevision: 2,
+    pendingPrompts: [], latestPromptAcceptedAt: accepted, updatedAt: accepted,
+  };
+  upsertSessionGoal(legacy);
+  const reopened = new Registry();
+  reopened.applyDiscovery([mkDiscovered({ syntheticId: s.id, cwd: s.cwd! })]);
+  assert.equal(reopened.getGoal(s.id)?.recentPrompts, undefined);
+  // Its two revisions are both accounted for - the opening question and the latest approval -
+  // so its history is complete without the record, and nothing else used the approval's words.
+  assert.deepEqual(promptProvenance(reopened.getGoal(s.id)!, { revision: 2, prompt: "ok go ahead" }), { repeats: [] });
+  // A revision it cannot account for leaves its history unknown.
+  assert.equal(promptProvenance({ ...reopened.getGoal(s.id)!, promptRevision: 3, prompt: "ok go ahead" },
+    { revision: 3, prompt: "ok go ahead" }).completeAfter, Number.POSITIVE_INFINITY);
+  // An accounted-for revision with the same words, and no capture time, is a repeat.
+  assert.deepEqual(promptProvenance({ ...reopened.getGoal(s.id)!, openingPrompt: "ok go ahead" },
+    { revision: 2, prompt: "ok go ahead" }), { repeats: [null] });
+
+  const now = accepted + 5_000;
+  const captured = reopened.captureAcceptedPrompt(s.id, "ok go ahead", s.id, now);
+  // Its latest instruction is seeded, and history is complete only after its capture instant:
+  // another revision captured in that same millisecond would be unrecorded.
+  assert.deepEqual(captured?.recentPrompts, [
+    { revision: 2, digest: promptDigest("ok go ahead"), acceptedAt: accepted },
+    { revision: 3, digest: promptDigest("ok go ahead"), acceptedAt: now },
+  ]);
+  assert.equal(captured?.recentPromptsSince, accepted);
+  assert.deepEqual(promptProvenance(captured!, { revision: 3, prompt: "ok go ahead" }),
+    { repeats: [accepted], completeAfter: accepted });
+  // Durable across a restart.
+  const again = new Registry();
+  again.applyDiscovery([mkDiscovered({ syntheticId: s.id, cwd: s.cwd! })]);
+  assert.deepEqual(again.getGoal(s.id)?.recentPrompts, captured?.recentPrompts);
+  assert.equal(again.getGoal(s.id)?.recentPromptsSince, accepted);
 });

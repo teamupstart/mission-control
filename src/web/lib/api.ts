@@ -1,6 +1,36 @@
+import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
+import { markReportRead, type ReportItem } from "@shared/reports.ts";
+import type { SpeakerSummary } from "@shared/voice-announcements.ts";
+import type { InboxMessageKind } from "@shared/inbox.ts";
+import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
+import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
+import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
+import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
+import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
+import type { VoiceDecisionKeyReport, VoiceKeyProvider } from "@shared/voice-decide.ts";
+import {
+  SHAPING_WRITE_ORDER_HEADER,
+  type ShaperSignInReply,
+  type ShaperSignOutReply,
+  type ShapingConfigView,
+  type ShapingIntent,
+  type ShapingReply,
+  type ShapingRun,
+  type ShapingTestRequest,
+  type TaskShaping,
+  type TaskSkillPrompt,
+} from "@shared/shaping.ts";
+import { readShapingRun } from "./shaping-settings.ts";
 import type { TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
+import type { SessionPauseMode } from "@shared/pause.ts";
 import type { SessionTransferPage, SessionTransferSummary } from "@shared/session-transfer.ts";
 import { actionFetch } from "./experience.ts";
+import type { KindWorkflowDefaults } from "@shared/task.ts";
+import type { DatabaseBackupsSaveRequest } from "@shared/database-backups.ts";
+import type { IdleCachePlan, StorageView } from "@shared/storage-health.ts";
+import type { StorageLimitsConfigPatch } from "@shared/storage-limits.ts";
+import type { ReviewSnoozeDelayId, ReviewSnoozeMeanwhile } from "@shared/review-snooze.ts";
 import type {
   AgentType,
   AssignResetConfirm,
@@ -72,6 +102,7 @@ import type {
   ShippingConfigPatch,
   SetNote,
   SkillsConfigPatch,
+  UiConfig,
   UiConfigPatch,
   UiConfigView,
   PipelinesConfigPatch,
@@ -92,9 +123,13 @@ import type {
   WorktreesConfigPatch,
   AttentionDismissal,
   AttentionDismissalWrite,
+  InspectorFindingsResponse,
+  ReportGuidanceView,
 } from "@shared/protocol.ts";
 import {
   HarnessModelCatalogsSchema,
+  ReportGuidanceViewSchema,
+  InspectorFindingsResponseSchema,
   StandingInstructionsConflictSchema,
   StandingInstructionsViewSchema,
 } from "@shared/protocol.ts";
@@ -160,6 +195,7 @@ import type {
   PipelineRepoRegistrationResponse,
   PipelineReposView,
   PipelineRunDetail,
+  PipelineLaunchRuntime,
   PipelinesView,
 } from "@shared/pipeline.ts";
 import type { Attachment } from "@shared/attachments.ts";
@@ -182,9 +218,12 @@ import type {
   WorkflowLaunchFix,
   WorkflowUploadEvidenceLocator,
 } from "@shared/workflow.ts";
-import type {
-  RepoIndexConfigPatch,
-  RepoIndexView,
+import {
+  REPO_INDEX_IDENTITY_HEADER,
+  REPO_INDEX_IDENTITY_UNKNOWN,
+  REPOS_SCANNED_AT_HEADER,
+  type RepoIndexConfigPatch,
+  type RepoIndexView,
 } from "@shared/repo-index.ts";
 
 export interface ActionResult {
@@ -245,10 +284,28 @@ export interface CompleteTaskResult extends ActionResult {
   problems?: string[];
 }
 
-/** GET a JSON endpoint, returning null on any failure (for optional UI data). */
-async function fetchJson<T>(path: string): Promise<T | null> {
+/**
+ * How a GET that may be retried came out: its value, or a failure that is `definite` when the
+ * server answered with a 4xx (asking again will not change it) and transient otherwise (a network
+ * error or a 5xx).
+ */
+export type JsonRead<T> = { ok: true; value: T } | { ok: false; definite: boolean };
+
+/** GET a JSON endpoint, saying whether a failure is worth retrying. */
+async function readJson<T>(path: string): Promise<JsonRead<T>> {
   try {
     const res = await actionFetch(path);
+    if (!res.ok) return { ok: false, definite: res.status >= 400 && res.status < 500 };
+    return { ok: true, value: (await res.json()) as T };
+  } catch {
+    return { ok: false, definite: false };
+  }
+}
+
+/** GET a JSON endpoint, returning null on any failure (for optional UI data). */
+async function fetchJson<T>(path: string, init?: RequestInit): Promise<T | null> {
+  try {
+    const res = await actionFetch(path, init);
     if (!res.ok) return null;
     return (await res.json()) as T;
   } catch {
@@ -364,6 +421,14 @@ export const executeWorktreeAction = (token: string, acknowledgements: WorktreeR
 export const dismissWorktreeOperation = (id: string) =>
   worktreeRequest<Record<string, never>>(`/api/worktrees/operations/${encodeURIComponent(id)}/dismiss`, "POST", {});
 
+/**
+ * Stop the dependency claim running in a slot. The claim fails and its lease is granted with
+ * the warning, so a dispatch waiting on it continues. The result reaches every card through the
+ * task and worktree events; a 404 means the claim had already finished.
+ */
+export const stopWorktreeClaim = (slotId: string, claimId: string) =>
+  worktreeRequest<Record<string, never>>(`/api/worktrees/${encodeURIComponent(slotId)}/claim/stop`, "POST", { claimId });
+
 export const openWorktreeTerminal = (slotId: string, backend: TerminalBackendId) =>
   worktreeRequest<{ label?: string }>(`/api/worktrees/${encodeURIComponent(slotId)}/open`, "POST", { backend });
 /**
@@ -386,11 +451,27 @@ export const openSetupInstaller = (body: SetupInstallerLaunchBody) =>
 /** Ask the daemon to start one local background service a Setup row offered to start. */
 export const startSetupService = (body: SetupServiceStartBody) =>
   post<SetupServiceStartResult>("/api/setup/service", body);
+
+// ---- Headless mode setup (Settings > Feature flags > Headless mode > mctl setup) ----
+/** The daemon's readiness rows, or null when the read failed or the flag is off. */
+/** `fresh` asks the daemon to forget its short-lived answers first, for a read that follows the person's own action. */
+export const fetchHeadlessSetup = (fresh = false) => fetchJson<HeadlessSetupRead>(HEADLESS_SETUP_ROUTES.readiness + (fresh ? "?fresh=1" : ""));
+/** Write the `mctl` command shim. */
+export const installHeadlessShim = () => post(HEADLESS_SETUP_ROUTES.installShim, {});
+/** Run one `mctl setup` step. A failed step answers `ok: false` with its line's message. */
+export const runHeadlessSetupStep = (id: SetupStepId) =>
+  post<ActionResult & { line?: HeadlessSetupLine }>(HEADLESS_SETUP_ROUTES.runStep, { id });
+/** Run every `mctl setup` step, in order. */
+export const runHeadlessSetup = () =>
+  post<ActionResult & { failed?: number; lines?: HeadlessSetupLine[] }>(HEADLESS_SETUP_ROUTES.runAll, {});
 /**
  * The operator's dashboard preferences, plus whether one was ever saved. `configured` is
  * what gates the one-time adoption of pre-rename `localStorage`; see `lib/uiConfig.ts`.
  */
-export const fetchUiConfig = () => fetchJson<UiConfigView>("/api/ui/config");
+export const fetchSessionSettingsAccess = (signal?: AbortSignal) =>
+  fetchJsonWithSignal<import("@shared/settings-mcp.ts").SessionSettingsAccess>("/api/session-settings-access", signal);
+export const fetchUiSkin = (signal?: AbortSignal) => fetchJsonWithSignal<{ skin: UiConfigView["config"]["skin"] }>("/api/ui/skin", signal);
+export const fetchUiConfig = (signal?: AbortSignal) => fetchJsonWithSignal<UiConfigView>("/api/ui/config", signal);
 /**
  * Cost telemetry: the stored config PLUS what is actually in the user's settings.json.
  * Both, because they diverge for real reasons (a hand-edited file, an install from
@@ -416,6 +497,16 @@ export const fetchInspectorPrs = (adoptedSince?: number) =>
       ? "/api/inspector/prs"
       : `/api/inspector/prs?adoptedSince=${Math.floor(adoptedSince)}`,
   );
+/**
+ * Every GitHub Inspector finding on one pull request, in every status, with whether each
+ * reached GitHub. Parsed through the same schema Foreman's client uses, so the two readers
+ * agree on the shape; null for a failed read, a 400 or 404, or a body that does not parse.
+ */
+export async function fetchInspectorFindings(prKey: string): Promise<InspectorFindingsResponse | null> {
+  const body = await fetchJson<unknown>(`/api/inspector/findings?pr=${encodeURIComponent(prKey)}`);
+  const parsed = InspectorFindingsResponseSchema.safeParse(body);
+  return parsed.success ? parsed.data : null;
+}
 export const fetchInspectorStatus = () => fetchJson<InspectorStatus>("/api/inspector/status");
 /** Which provider the app's offline work uses, and each background job's model override. */
 export const fetchLlmConfig = () => fetchJson<LlmConfig>("/api/llm/config");
@@ -430,6 +521,68 @@ export const fetchLlmStatus = () => fetchJson<LlmStatus>("/api/llm/status");
 export const fetchPersonaDefaults = () => fetchJson<PersonaDefaultsView>("/api/personas/defaults");
 /** YOLO mode: whether adopted PRs may merge themselves, and how long they must soak. */
 export const fetchShippingConfig = () => fetchJson<ShippingConfig>("/api/shipping/config");
+interface AgentEnvironmentSettingsView {
+  names: string[];
+  revision: string;
+  variables: import("@shared/worktrees.ts").WorktreeClaimVariableView[];
+}
+export async function fetchAgentEnvironment(): Promise<AgentEnvironmentSettingsView | null> {
+  const path = "/api/agent-environment";
+  try {
+    const response = await actionFetch(path);
+    // The names changed while the shell probe was running. Read the committed revision
+    // once more, both for an initial load and for recovery from a superseded save.
+    if (response.status === 409) return fetchJson<AgentEnvironmentSettingsView>(path);
+    return response.ok ? await response.json() as AgentEnvironmentSettingsView : null;
+  } catch {
+    return null;
+  }
+}
+export const fetchFeatureFlags = () => fetchJson<{ config: FeatureFlagsConfig }>("/api/feature-flags");
+type VoiceUiWriteResult = ActionResult & Partial<UiConfig["voice"]> & { voiceIndicatorVersion?: VoiceRevision };
+export interface VoiceDashboardSnapshot {
+  providerRevision: string;
+  snapshotOrder: number;
+  serverTime: number;
+  intentReceipt?: string;
+}
+
+export interface VoiceKeyWriteOptions {
+  revision: string;
+  expiresAt: number;
+  signal: AbortSignal;
+}
+
+function keyWriteRequest({ revision, expiresAt, signal }: VoiceKeyWriteOptions) {
+  return { signal, headers: { "x-voice-key-revision": revision, "x-voice-key-expires-at": String(expiresAt) } };
+}
+
+/** Voice settings, or null while the `voice` flag is off (the route answers 404) or on a failed read. */
+export const fetchVoiceConfig = (signal?: AbortSignal) => fetchJson<VoiceDashboardSnapshot & { config: VoiceConfig }>("/api/voice/config",
+  { signal, headers: { "x-voice-provider-revision": "read" } });
+/** A card with an uncertain countdown only needs the daemon clock. Voice settings stay lazy. */
+export async function fetchVoiceCardTime(signal: AbortSignal, header = "X-Voice-Server-Time-Ms"): Promise<number | null> {
+  try {
+    const res = await fetch("/api/voice/config", { method: "HEAD", signal, cache: "no-store" });
+    const stamp = res.headers.get(header);
+    return res.ok && stamp && Number.isFinite(Number(stamp)) ? Number(stamp) : null;
+  } catch {
+    return null;
+  }
+}
+export const fetchRecentlyHeard = (signal: AbortSignal) =>
+  fetchJsonWithSignal<{ entries: HeardEntry[] }>("/api/voice/heard", signal);
+/** The live listener's input devices, or null while the `voice` flag is off or on a failed read. */
+export const fetchVoiceDevices = (signal?: AbortSignal) => fetchJson<{ devices: VoiceInputDevice[]; listener: boolean }>("/api/voice/devices", { signal });
+/** The decision provider in use and each provider's key source; never a key. Null while voice is off. */
+export const fetchVoiceDecisionKey = (signal?: AbortSignal) =>
+  fetchJson<VoiceDashboardSnapshot & VoiceDecisionKeyReport & { selection: VoiceConfig["decisionProvider"]; keyRevisions: Record<VoiceKeyProvider, string> }>("/api/voice/decision-key",
+    { signal, headers: { "x-voice-provider-revision": "read" } });
+
+/** Settings > Storage: the storage aggregate plus the database backup config. */
+export const fetchStorage = () => fetchJson<StorageView>("/api/storage");
+/** Settings > Storage: what the idle-cache budget would remove now. Observes every slot. */
+export const fetchIdleCachePlan = () => fetchJson<IdleCachePlan>("/api/storage/pool-caches");
 /** Machine-local roots that feed every repository picker and name resolver. */
 export const fetchRepoIndex = () => fetchJson<RepoIndexView>("/api/repo-index");
 /**
@@ -451,20 +604,21 @@ export const fetchPipelines = (refresh = false) =>
   fetchJson<PipelinesView>(`/api/pipelines/config${refresh ? "?refresh=1" : ""}`);
 
 /**
- * Replace observation consent and keep the returned pipeline status array intact.
+ * Save pipeline config and keep the returned repository status array intact.
  *
  * This cannot use the generic mutation helper: that helper adds the HTTP `status` number to
  * every answer, while `PipelinesView.status` is the repository health array. Flattening both
  * shapes would replace the array with `200` precisely when a consent write succeeds.
  */
-export async function setPipelinesConfig(
-  config: PipelinesConfigPatch,
+async function writePipelinesConfig(
+  request: { method: "PUT"; config: PipelinesConfigPatch }
+    | { method: "PATCH"; config: { launchRuntime: PipelineLaunchRuntime } },
 ): Promise<{ ok: true; view: PipelinesView } | { ok: false; error: string }> {
   try {
     const res = await actionFetch("/api/pipelines/config", {
-      method: "PUT",
+      method: request.method,
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(config),
+      body: JSON.stringify(request.config),
     });
     const data = (await res.json().catch(() => ({}))) as Partial<PipelinesView> & {
       error?: string;
@@ -479,6 +633,10 @@ export async function setPipelinesConfig(
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+export function setPipelinesConfig(config: PipelinesConfigPatch) {
+  return writePipelinesConfig({ method: "PUT", config });
 }
 // ---- Repository standing instructions ----
 //
@@ -565,6 +723,19 @@ export const fetchResolvedStandingInstructions = (
   if (launch.kind) q.set("kind", launch.kind);
   return fetchJsonWithSignal<StandingInstructionsDelivery>(`/api/instructions/resolved?${q}`, signal);
 };
+
+/** `GET /api/tasks/:id/shaping`: what the task's current session received from task shaping. */
+export interface TaskShapingView {
+  summary: TaskShaping;
+  /** The section delivered in turn one, or null when nothing was kept. */
+  text: string | null;
+  /** The launch's after-work prompt, null until one was written. Absent from an older daemon. */
+  afterWork?: TaskSkillPrompt | null;
+}
+
+/** Null on the route's 404, which is the ordinary answer for a task nothing shaped. */
+export const fetchTaskShaping = (taskId: string, signal?: AbortSignal) =>
+  fetchJsonWithSignal<TaskShapingView>(`/api/tasks/${encodeURIComponent(taskId)}/shaping`, signal);
 
 /** What THIS session was actually sent at launch. `null` covers the route's 404. */
 export const fetchSessionStandingInstructions = (id: string, signal?: AbortSignal) =>
@@ -695,6 +866,12 @@ export const fetchAwayDigest = () => fetchJson<AwayDigest>("/api/away/digest");
  * you are back at the desk, so it can never source a figure shown while you are away.
  */
 export const fetchAwayBuffer = () => fetchJson<AwayBufferSummary>("/api/away/buffer");
+/**
+ * One agent report, read or not, and the latest of its chain when it was replaced. What a report
+ * notification opens when this window no longer holds the report. Null on any failure.
+ */
+export const fetchReport = (id: string) =>
+  fetchJson<{ report: ReportItem; latest: ReportItem | null }>(`/api/reports/${encodeURIComponent(id)}`);
 /**
  * The sessions the daemon currently reads as stuck. Fetched rather than derived:
  * a stall is elapsed silence, and `sessionEqual` keeps `lastActivity` out of the
@@ -992,15 +1169,151 @@ async function acceptGoal(id: string): Promise<AcceptGoalResult> {
   }
 }
 
-/** Fetch the workspace's git repos (dispatch bases). Never throws - [] on failure. */
-export async function fetchRepos(): Promise<string[]> {
+/**
+ * The newest repository list this window has received, with when the daemon's scan behind it
+ * started. Null before the first list lands, and again after the indexed directories change:
+ * a list of other directories is not an answer, and opening a picker on one would offer a
+ * repository the operator just removed.
+ */
+let lastRepos: { repos: string[]; scannedAt: number; identity: string | null } | null = null;
+
+/** Told whenever the window drops its list, so a picker already open stops offering it. */
+const repoListDropListeners = new Set<() => void>();
+
+/** Subscribe to the window dropping its repository list. Returns the unsubscribe. */
+export function onCachedReposDropped(listener: () => void): () => void {
+  repoListDropListeners.add(listener);
+  return () => {
+    repoListDropListeners.delete(listener);
+  };
+}
+
+/** The newest repository list this window has received, for a picker to open on before it asks. */
+export function cachedRepos(): string[] | null {
+  return lastRepos?.repos ?? null;
+}
+
+/** Bumped by `forgetCachedRepos`, so a read sent before the change cannot repopulate the list. */
+let repoCacheGeneration = 0;
+
+/**
+ * The index identity the daemon last announced to this window, or null before the first
+ * announcement and after `forgetCachedRepos`. Tracked even while no list is held: a first
+ * load in flight when the directories change must not be answered by the index that was.
+ * Only an announcement sets it; while it is unknown, any answer is taken.
+ */
+let announcedIdentity: string | null = null;
+
+/**
+ * Forget the window's repository list - the indexed directories changed or were restored.
+ *
+ * Also drops every read already sent (they answer for the directories that were) and the
+ * announced identity, so answers are taken again until the next announcement: the window that
+ * saved hears its own `repo_index_changed` only after its PUT, and must not refuse the new
+ * index meanwhile.
+ */
+export function forgetCachedRepos(): void {
+  lastRepos = null;
+  announcedIdentity = null;
+  repoCacheGeneration += 1;
+  for (const listener of Array.from(repoListDropListeners)) listener();
+}
+
+/**
+ * The daemon named the index it walks now (on the SSE snapshot, and on `repo_index_changed`).
+ * A list answering for any other index is dropped; a list answering for this one is kept -
+ * which is what lets a reconnect under load keep the list the picker most needs, while one
+ * that missed a directory change while disconnected still lets go of a stale list.
+ */
+export function noteRepoIndexIdentity(identity: string): void {
+  if (identity === REPO_INDEX_IDENTITY_UNKNOWN) {
+    // The daemon cannot vouch for any index right now: let go of what is held, and take the
+    // next real answer rather than refuse it against an identity that is not one.
+    if (lastRepos !== null || announcedIdentity !== null) forgetCachedRepos();
+    return;
+  }
+  const superseded = announcedIdentity !== null && announcedIdentity !== identity;
+  const stale = lastRepos !== null && lastRepos.identity !== identity;
+  // A changed index forgets even when no list is held yet: that is what drops a first load
+  // still in flight for the directories that were, and tells an open picker to ask again.
+  if (superseded || stale) forgetCachedRepos();
+  announcedIdentity = identity;
+}
+
+/**
+ * Fetch the workspace's git repos (dispatch bases). Never throws: a read that fails answers
+ * with the newest list this window has, or [] when it has none.
+ *
+ * The daemon answers from its last scan and rescans behind it. `rescan` asks it to wait for
+ * a scan started after the request instead, so a checkout cloned a moment ago is included.
+ *
+ * Answers are ordered by the scan behind them, not by arrival: a caller that sends both
+ * reads can receive the rescan first, and the ordinary one landing after it must not put
+ * the older list back. The answer is always the newest list held, so a caller rendering it
+ * never shows a regression either.
+ */
+export async function fetchRepos(options: { rescan?: boolean } = {}): Promise<string[]> {
+  return (await fetchReposAnswer(options)).repos;
+}
+
+/**
+ * How one repository read ended, for a caller that must tell an empty index from no answer.
+ *
+ * - `answered`: the daemon answered for the current index; `repos` is the newest list held.
+ * - `held`: the read failed, and `repos` is the list the window already had.
+ * - `failed`: the read failed and the window holds no list; `repos` is [] and means nothing.
+ * - `dropped`: the indexed directories changed while it was out (or its answer named another
+ *   index), so it says nothing about the current one. A picker that hears `onCachedReposDropped`
+ *   has already asked again; this answer is not for it.
+ */
+export type RepoReadOutcome = "answered" | "held" | "failed" | "dropped";
+
+/** `fetchRepos`, with how the read ended. Never throws. */
+export async function fetchReposAnswer(
+  options: { rescan?: boolean } = {},
+): Promise<{ repos: string[]; outcome: RepoReadOutcome }> {
+  // Captured before the request: one sent before the directories changed answers for the
+  // directories that were, and is dropped rather than cached or returned.
+  const generation = repoCacheGeneration;
+  // What this window had heard when it asked - see the identity check below.
+  const announcedAtSend = announcedIdentity;
+  const held = (): string[] => lastRepos?.repos ?? [];
+  const failure = (): { repos: string[]; outcome: RepoReadOutcome } =>
+    generation !== repoCacheGeneration
+      ? { repos: held(), outcome: "dropped" }
+      : { repos: held(), outcome: lastRepos ? "held" : "failed" };
   try {
-    const res = await actionFetch("/api/repos");
-    if (!res.ok) return [];
+    const res = await actionFetch(options.rescan ? "/api/repos?rescan=1" : "/api/repos");
+    if (!res.ok || generation !== repoCacheGeneration) return failure();
     const data = (await res.json()) as unknown;
-    return Array.isArray(data) ? (data as string[]) : [];
+    if (!Array.isArray(data) || generation !== repoCacheGeneration) return failure();
+    // The daemon stamps each scan uniquely and increasingly, so only a strictly later stamp
+    // is a newer scan. A daemon too old to stamp is taken in arrival order, as before.
+    const header = res.headers.get(REPOS_SCANNED_AT_HEADER);
+    const stamp = header === null ? Number.NaN : Number(header);
+    const scannedAt = Number.isFinite(stamp) ? stamp : 0;
+    const identity = res.headers.get(REPO_INDEX_IDENTITY_HEADER);
+    // An answer for an index other than the one announced. Which of the two is newer is
+    // decided by whether an announcement landed while this read was out:
+    //  - one did (including the very first): the answer may predate it, so it is dropped -
+    //    the announcement already made the window forget, and an open picker asked again.
+    //  - none did: the daemon answered after everything this window has heard, so the index
+    //    moved on while it was not listening (a dropped event stream). The answer is the
+    //    news: the old list goes, an open picker is told, and this list is the new one.
+    if (announcedIdentity !== null && identity !== null && identity !== announcedIdentity) {
+      if (announcedIdentity !== announcedAtSend) return { repos: held(), outcome: "dropped" };
+      forgetCachedRepos();
+      announcedIdentity = identity;
+      lastRepos = { repos: data as string[], scannedAt, identity };
+      return { repos: held(), outcome: "answered" };
+    }
+    // A list for a different index is never compared by stamp: it replaces the old one.
+    if (!lastRepos || lastRepos.identity !== identity || scannedAt === 0 || scannedAt > lastRepos.scannedAt) {
+      lastRepos = { repos: data as string[], scannedAt, identity };
+    }
+    return { repos: held(), outcome: "answered" };
   } catch {
-    return [];
+    return failure();
   }
 }
 
@@ -1025,6 +1338,24 @@ export async function fetchWorkflowRepoAllowlist(): Promise<string[]> {
 }
 
 /**
+ * The per-kind dispatch defaults from Settings, or null when the config cannot be read.
+ *
+ * The one read of these rows for surfaces that need nothing else from the workflow config.
+ * Null is "not known", never "none configured": a caller must not resolve a kind against it
+ * as though it were `{}`, which would pass a built-in off as the operator's choice.
+ */
+export async function fetchKindWorkflowDefaults(): Promise<KindWorkflowDefaults | null> {
+  try {
+    const res = await actionFetch("/api/workflows/config");
+    if (!res.ok) return null;
+    const data = (await res.json()) as { kindWorkflowDefaults?: KindWorkflowDefaults };
+    return data.kindWorkflowDefaults ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The refusal body is KEPT, not reduced to its message. A route that answers a conflict
  * with structure - what a destructive action would cost, which the caller then renders -
  * would otherwise have that structure thrown away here, and every such route would have
@@ -1034,14 +1365,17 @@ async function request<T extends ActionResult = ActionResult>(
   method: string,
   path: string,
   body?: unknown,
+  options: { signal?: AbortSignal; headers?: Record<string, string> } = {},
 ): Promise<T> {
   try {
     const res = await actionFetch(path, {
       method,
-      headers: body ? { "content-type": "application/json" } : {},
+      headers: { ...(body ? { "content-type": "application/json" } : {}), ...options.headers },
       body: body ? JSON.stringify(body) : undefined,
+      signal: options.signal,
     });
     const data = (await res.json().catch(() => ({}))) as T;
+    options.signal?.throwIfAborted();
     if (!res.ok) {
       return { ...data, ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
     }
@@ -1053,12 +1387,17 @@ async function request<T extends ActionResult = ActionResult>(
   }
 }
 
-const post = <T extends ActionResult = ActionResult>(path: string, body?: unknown) =>
-  request<T>("POST", path, body);
-const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown) =>
-  request<T>("PUT", path, body);
+const post = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
+  request<T>("POST", path, body, options);
+const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal; headers?: Record<string, string> }) =>
+  request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
 const del = (path: string) => request("DELETE", path);
+
+function voiceSpeechRequestOptions(cancel?: AbortSignal): { signal: AbortSignal } {
+  const deadline = AbortSignal.timeout(5000);
+  return { signal: cancel ? AbortSignal.any([cancel, deadline]) : deadline };
+}
 
 // ---- Recurring Missions ----
 //
@@ -1229,7 +1568,7 @@ export async function fetchTranscriptBefore(
   before: number,
   signal?: AbortSignal,
 ): Promise<
-  | { ok: true; messages: TranscriptMessage[]; start: number; end: number; atStart: boolean }
+  | { ok: true; messages: TranscriptMessage[]; start: number; end: number; atStart: boolean; spokenDeferred?: true }
   | { ok: false; error: string }
 > {
   try {
@@ -1241,6 +1580,7 @@ export async function fetchTranscriptBefore(
       messages?: TranscriptMessage[];
       start?: number;
       end?: number;
+      spokenDeferred?: true;
       atStart?: boolean;
       error?: string;
     };
@@ -1252,10 +1592,32 @@ export async function fetchTranscriptBefore(
       messages: data.messages,
       start: data.start,
       end: data.end,
+      ...(data.spokenDeferred && { spokenDeferred: true }),
       // A response that omits the flag is treated as "nothing older", which stops the
       // scroll-back rather than looping on an anchor the server never moved.
       atStart: data.atStart ?? true,
     };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * The tool call that launched a session's background sub-agent, as its transcript file
+ * records it - null when it records none. "Jump to launch" asks this for an agent whose
+ * source did not name its launching call; see the route for why the file answers it.
+ */
+export async function fetchSubagentLaunch(
+  sessionId: string,
+  agentId: string,
+): Promise<{ ok: true; toolUseId: string | null } | { ok: false; error: string }> {
+  try {
+    const res = await actionFetch(
+      `/api/sessions/${encodeURIComponent(sessionId)}/subagents/${encodeURIComponent(agentId)}/launch`,
+    );
+    const data = (await res.json().catch(() => ({}))) as { toolUseId?: unknown; error?: string };
+    if (!res.ok) return { ok: false, error: data.error ?? `HTTP ${res.status}` };
+    return { ok: true, toolUseId: typeof data.toolUseId === "string" && data.toolUseId ? data.toolUseId : null };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
@@ -1528,7 +1890,8 @@ export async function submitProductIssue(
 }
 
 /**
- * Turn the transient Keep Awake mode on or off: `PUT /api/keep-awake`.
+ * Turn the Keep Awake mode on or off: `PUT /api/keep-awake`. The daemon remembers the choice
+ * across restarts and upgrades.
  *
  * Resolves with the daemon's OBSERVED status - never an echo of the request - and never
  * throws into React, like the other mutators here. On a refusal (unsupported host, failed
@@ -1595,9 +1958,13 @@ export interface DispatchInput {
   effort?: import("@shared/types.ts").ThinkingLevel;
   /** Library Persona the agent launches with; omitted launches with none. */
   personaId?: string;
+  /** A short spoken name that addresses the session by voice; omitted is none. */
+  callSign?: string;
   /** After-work Workflow; omitted follows the dispatch default, null explicitly opts out. */
   workflowId?: string | null;
   planStorage?: "repository" | "local" | null;
+  /** Grill me first; omitted follows the Settings -> Tasks default. */
+  grillFirst?: boolean;
   /** Backlog-task or live-session prerequisites. */
   dependencies?: TaskDependencyInput[];
   backlog?: boolean;
@@ -1631,7 +1998,7 @@ export type ArchiveRead<T> =
  */
 async function archiveJson<T>(path: string, signal?: AbortSignal): Promise<ArchiveRead<T>> {
   try {
-    const res = await actionFetch(path, { ...(signal ? { signal } : {}) });
+    const res = await actionFetch(path, signal ? { signal } : {});
     if (!res.ok) {
       const body = (await res.json().catch(() => ({}))) as { error?: string };
       return { ok: false, error: body.error ?? `HTTP ${res.status}`, status: res.status };
@@ -1678,7 +2045,12 @@ export interface ArchiveArtifactBody {
 }
 
 export const api = {
-  setSessionControl: (id: string, enabled: boolean, requestId: string) => request("PUT", `/api/sessions/${encodeURIComponent(id)}/session-control`, { enabled, requestId }),
+  /** `controlRequestId` names the session's own ask when the click is its card's Accept. */
+  setSessionControl: (id: string, enabled: boolean, requestId: string, controlRequestId?: string) =>
+    request("PUT", `/api/sessions/${encodeURIComponent(id)}/session-control`,
+      { enabled, requestId, ...(controlRequestId ? { controlRequestId } : {}) }),
+  declineSessionControlRequest: (id: string, requestId: string) =>
+    request("POST", `/api/sessions/${encodeURIComponent(id)}/session-control/requests/${encodeURIComponent(requestId)}/decline`),
   listFiles: fetchSessionFiles,
   readFile: fetchSessionFile,
   readFileIfChanged: fetchSessionFileIfChanged,
@@ -1697,8 +2069,20 @@ export const api = {
       `/api/sessions/${encodeURIComponent(id)}/file/open`,
       { path, target },
     ),
-  sendText: (id: string, text: string, submit = true) =>
-    post(`/api/sessions/${encodeURIComponent(id)}/send`, { text, submit }),
+  sendText: (id: string, text: string, submit = true, answerAloud?: boolean, answerCommand?: boolean) =>
+    post(`/api/sessions/${encodeURIComponent(id)}/send`, { text, submit, answerAloud, answerCommand }),
+  /** Queue a Stuck row's fixed Nudge, Continue or push message. */
+  sendInboxMessage: (id: string, kind: InboxMessageKind) =>
+    post(`/api/sessions/${encodeURIComponent(id)}/inbox-message`, { kind }),
+  /**
+   * Open a parked run's next repair round, as the Runs page's Resubmit does with a fresh
+   * request id.
+   */
+  resubmitWorkflowRun: (runId: string) =>
+    post(`/api/workflow-runs/${encodeURIComponent(runId)}/resubmit`, {
+      requestId: crypto.randomUUID(),
+      resubmitUnchanged: false,
+    }),
   deliverPendingTurn: (id: string, turnId: string, revision: number, action: "steer" | "interrupt") =>
     post(`/api/sessions/${encodeURIComponent(id)}/pending-turns/${encodeURIComponent(turnId)}/deliver`, { revision, action }),
   reportComposerActivity: (
@@ -1711,10 +2095,10 @@ export const api = {
     focused,
     typed,
   }),
-  recallPendingTurn: (id: string, turnId: string, revision: number) =>
+  recallPendingTurn: (id: string, turnId: string, revision: number, signal?: AbortSignal) =>
     post<ActionResult & { text?: string }>(
       `/api/sessions/${encodeURIComponent(id)}/pending-turns/${encodeURIComponent(turnId)}/recall`,
-      { revision },
+      { revision }, { signal },
     ),
   retryPendingTurn: (id: string, turnId: string, revision: number) =>
     post(
@@ -1762,7 +2146,32 @@ export const api = {
     post(`/api/sessions/${encodeURIComponent(id)}/blocker/reply`, input),
   clearBlocker: (id: string, blockerId: string, resolution?: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/blocker/clear`, { blockerId, ...(resolution ? { resolution } : {}) }),
+  /** End a session's declared wait. `awaitingId` refuses a wait the session re-declared since. */
+  clearAwaiting: (id: string, awaitingId: string) =>
+    post(`/api/sessions/${encodeURIComponent(id)}/awaiting/clear`, { awaitingId }),
+  managedHistory: () => fetchJson<import("@shared/types.ts").ManagedEpisodeView[]>("/api/managed-episodes"),
+  endEpisode: (episode: ManagedEpisodeView) => post(`/api/managed-episodes/${encodeURIComponent(episode.id)}/end`, {
+    expectedSessionId: episode.sessionId, expectedTaskId: episode.taskId, expectedDisposition: managedEndDisposition(episode)
+  }),
+  resumeEpisode: (id: string, backend: string) => post(`/api/managed-episodes/${encodeURIComponent(id)}/resume`, {backend,payload:"agent"}),
   kill: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/kill`),
+  /** Pause one session: freeze it now, or once its current turn ends. */
+  pauseSession: (id: string, mode: SessionPauseMode = "now") =>
+    post(`/api/sessions/${encodeURIComponent(id)}/pause`, { mode }),
+  /** Resume one session, whatever paused it. */
+  resumeSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/resume`),
+  /** Hibernate a task's session: stop its agent and keep its conversation for Resume. */
+  hibernateSession: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/hibernate`),
+  /** Reopen a hibernated task's conversation in its worktree. */
+  resumeHibernatedTask: (taskId: string) => post(`/api/tasks/${encodeURIComponent(taskId)}/resume`),
+  /** Pause every live session; optionally hold automatic launches and resume at a set time. */
+  pauseFleet: (options: { holdDispatch: boolean; resumeAt: number | null }) => post("/api/pause/fleet", options),
+  /** Resume what Pause all paused. Sessions paused one at a time stay paused. */
+  resumeFleet: () => post("/api/pause/fleet/resume"),
+  /** Make one session the priority session: every other live session pauses for it. */
+  setPriority: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/priority`),
+  /** End priority and resume the sessions it paused. */
+  endPriority: () => post("/api/pause/priority/end"),
   /**
    * Stop what the session is doing right now and drop what was queued behind it, leaving
    * the conversation open. Nothing to send: the gesture has one meaning.
@@ -1865,6 +2274,62 @@ export const api = {
     id: string,
   ): Promise<ActionResult & { homeName?: string; sessionId?: string | null; transfer?: SessionTransferSummary }> =>
     post(`/api/sessions/${encodeURIComponent(id)}/handoff`),
+  /** Record that the operator opened an agent report. Idempotent; the first time is kept. */
+  openReport: (id: string) => post(`/api/reports/${encodeURIComponent(id)}/opened`),
+  /** Mark an agent report read. Idempotent; the first time and way are kept. */
+  markReportRead: (id: string) => markReportRead(id, post),
+  /** Reply to an agent report: delivered as the operator's message, and marks it read. */
+  replyToReport: (id: string, text: string) => post(`/api/reports/${encodeURIComponent(id)}/reply`, { text }),
+  /**
+   * Start a report's follow-up task, or dispatch the one an earlier press created. A failure
+   * after the task was created still names it (`taskId`).
+   */
+  followUpReport: (id: string, text: string) =>
+    post<ActionResult & { taskId?: string | null }>(`/api/reports/${encodeURIComponent(id)}/follow-up`, { text }),
+  /**
+   * Mark all read: exactly the reports the Reports section listed when it was pressed, so one
+   * that arrived after the click stays. Answers the reports it cleared.
+   */
+  markAllReportsRead: (ids: readonly string[]) =>
+    post<ActionResult & { reports?: ReportItem[] }>("/api/reports/read-all", { ids }),
+  /** Mute an author's reports from now on. Its reports are hidden, never marked read. */
+  muteReports: (authorKey: string) => post("/api/reports/mutes", { authorKey }),
+  /** Unmute an author: its reports still waiting to be read are listed again. */
+  unmuteReports: (authorKey: string) => del(`/api/reports/mutes/${encodeURIComponent(authorKey)}`),
+  /**
+   * Settings > Reports' guidance: the saved text, the text in force, the default and the limit.
+   * An answer missing any of them is a failed read, never filled in.
+   */
+  reportGuidance: async (): Promise<JsonRead<ReportGuidanceView>> => {
+    const read = await readJson<unknown>("/api/reports/guidance");
+    if (!read.ok) return read;
+    const view = ReportGuidanceViewSchema.safeParse(read.value);
+    return view.success ? { ok: true, value: view.data } : { ok: false, definite: true };
+  },
+  /**
+   * Save the guidance new sessions' `post_report` carries, or null to reset it to the default.
+   * Resolves to the stored view, or to why it failed; an accepted save whose answer is not a
+   * whole view is a failure, never filled in.
+   */
+  saveReportGuidance: async (guidance: string | null): Promise<{ ok: true; view: ReportGuidanceView } | { ok: false; error: string }> => {
+    const result = await put("/api/reports/guidance", { guidance });
+    if (!result.ok) return { ok: false, error: result.error ?? "Could not save the report guidance" };
+    const view = ReportGuidanceViewSchema.safeParse(result);
+    return view.success
+      ? { ok: true, view: view.data }
+      : { ok: false, error: "Mission Control saved the guidance but did not answer with it. Reload to see what is stored" };
+  },
+  /**
+   * Publish as scout: archive the report's stored document. Sends no page: the daemon builds it.
+   * A page the archive's checker refused answers with every problem in `problems`.
+   */
+  publishReport: (id: string) =>
+    post<ActionResult & { archiveKey?: string; problems?: string[] }>(`/api/reports/${encodeURIComponent(id)}/publish`),
+  /** The stored copy of a report's attached document, as text. */
+  reportDocumentUrl: (id: string) => `/api/reports/${encodeURIComponent(id)}/document`,
+  /** Every report a session posted, every version, read or not, for its conversation. */
+  sessionReports: (id: string) =>
+    readJson<{ reports: ReportItem[] }>(`/api/sessions/${encodeURIComponent(id)}/reports`),
   /**
    * `selections` rides along only when a decision form was filled in. It is what the
    * conversation replays afterwards - `response` is the flattened string the agent reads,
@@ -1877,8 +2342,19 @@ export const api = {
     response?: string | null,
     selections?: PlanDecisionAnswer[] | null,
     approveFutureBundles = false,
+    voiceSubmitId?: string,
   ) =>
-    post(`/api/reviews/${encodeURIComponent(id)}/resolve`, { action, response, selections, approveFutureBundles }),
+    post(`/api/reviews/${encodeURIComponent(id)}/resolve`, { action, response, selections, approveFutureBundles, voiceSubmitId }),
+  /**
+   * "Remind me later" on a `request_input` question: park it for `delay` and release the agent
+   * with what to do meanwhile. The daemon adds the delay to its own clock.
+   */
+  snoozeReview: (id: string, delay: ReviewSnoozeDelayId, meanwhile: ReviewSnoozeMeanwhile) =>
+    post(`/api/reviews/${encodeURIComponent(id)}/snooze`, { delay, meanwhile }),
+  /** Answer now: bring a snoozed question back before its time. */
+  wakeReview: (id: string) => post(`/api/reviews/${encodeURIComponent(id)}/wake`),
+  /** One review by id, settled or not: the earlier version a revised plan form links to. */
+  review: (id: string) => readJson<ReviewItem>(`/api/reviews/${encodeURIComponent(id)}`),
   // --- dispatch (agents) ---
   dispatch: (input: DispatchInput) => post<DispatchResult>(`/api/tasks`, input),
   /**
@@ -1914,10 +2390,11 @@ export const api = {
     ),
   /**
    * Launch an existing task. Dashboard callers claim `overrideDisabled` for this manual
-   * action; without that claim the daemon refuses a parked task.
+   * action; without that claim the daemon refuses a parked task. Every dashboard launch is a
+   * person's, so it always claims `overridePauseHold`: a pause holds the autopilot, not you.
    */
   dispatchBacklog: (id: string, overrideDisabled: boolean) =>
-    post<DispatchResult>(`/api/tasks/${encodeURIComponent(id)}/dispatch`, { overrideDisabled }),
+    post<DispatchResult>(`/api/tasks/${encodeURIComponent(id)}/dispatch`, { overrideDisabled, overridePauseHold: true }),
   recheckPipelineReadiness: (id: string) =>
     post(`/api/tasks/${encodeURIComponent(id)}/pipeline/readiness`),
   startPipelineAfterReadiness: (id: string) =>
@@ -1932,6 +2409,11 @@ export const api = {
     post(`/api/tasks/${encodeURIComponent(id)}/pipeline/abandon`, input),
   cancelPipelineCommission: (id: string, input: PipelineRetry) =>
     post(`/api/tasks/${encodeURIComponent(id)}/pipeline/cancel`, input),
+  /** Validate a pinned revision change and return both task snapshots without saving. */
+  previewPlanChange: (id: string, planInputChange: TaskPlanInputChange, signal?: AbortSignal) =>
+    post<ActionResult & { task?: Task; before?: Task }>(`/api/tasks/${encodeURIComponent(id)}/update`, { planInputChange, previewOnly: true }, { signal }),
+  taskPlanDependencies: (id: string) =>
+    fetchJson<TaskPlanDependencyRequirements>(`/api/tasks/${encodeURIComponent(id)}/plan-dependencies`),
   /**
    * Edit a task - the dispatch modal reopened on a card, the backlog column's priority
    * picker, or its enable/disable toggle.
@@ -1940,10 +2422,8 @@ export const api = {
    * a priority/labels-only patch is annotation and is accepted in any status.
    * An omitted key means "leave it"; `priority: null` explicitly clears it to unset.
    */
-  taskPlanDependencies: (id: string) =>
-    fetchJson<TaskPlanDependencyRequirements>(`/api/tasks/${encodeURIComponent(id)}/plan-dependencies`),
   updateTask: (id: string, patch: UpdateTask) =>
-    post(`/api/tasks/${encodeURIComponent(id)}/update`, patch),
+    post<DispatchResult & { task?: Task }>(`/api/tasks/${encodeURIComponent(id)}/update`, patch),
   /**
    * Move a backlog task in the operator's order - the ONLY client entry point for a rank,
    * which is not writable through `updateTask` or any create body.
@@ -1982,6 +2462,8 @@ export const api = {
     post<AssignResult>(`/api/tasks/${encodeURIComponent(id)}/assign`, {
       sessionId,
       overrideDisabled,
+      // A person's handover, so never held by a pause; see `dispatchBacklog`.
+      overridePauseHold: true,
       confirmReset,
     }),
   cancelTask: (id: string) => post(`/api/tasks/${encodeURIComponent(id)}/cancel`),
@@ -2039,6 +2521,12 @@ export const api = {
    * to none. A refusal names the task that stopped it.
    */
   bulkUpdateTasks: (body: BulkUpdateTasksInput) => post(`/api/tasks/bulk-update`, body),
+  /**
+   * Drop one dependency edge from a backlog task. The daemon removes it from the task as it
+   * holds it now, so an edge added after the caller last rendered the task survives.
+   */
+  removeTaskDependency: (id: string, dependency: TaskDependencyInput) =>
+    post(`/api/tasks/bulk-update`, { taskIds: [id], dependencies: { remove: [dependency] } } satisfies BulkUpdateTasksInput),
   /**
    * Delete several backlog tasks. Not atomic (see `TaskManager.bulkRemove`), so a late
    * refusal carries the ids that did and did not go.
@@ -2101,14 +2589,143 @@ export const api = {
 
   // --- Shipping (YOLO mode: merging the clean ones) ---
   setShippingConfig: (cfg: ShippingConfigPatch) => put(`/api/shipping/config`, cfg),
+  /** `expectRemove` is the exact deletion list the page showed; a mismatch answers 409. */
+  setDatabaseBackupsConfig: (request: DatabaseBackupsSaveRequest) =>
+    put<ActionResult & { message?: string }>(`/api/storage/backups/config`, request),
+  /** Back up now: a `manual` database copy. A failure carries the capture's own message. */
+  backUpDatabase: () => post<ActionResult & { message?: string }>(`/api/storage/backups`),
+  /** `signal` lets a caller bound the write; an abort settles as `{ ok: false }`. */
+  setAgentEnvironment: (names: string[], expectedRevision: string) =>
+    put<ActionResult & Partial<AgentEnvironmentSettingsView>>("/api/agent-environment", { names, expectedRevision }),
+  setFeatureFlags: (intent: FeatureFlagIntent, options?: { signal?: AbortSignal }) =>
+    put<ActionResult & { config?: FeatureFlagsConfig }>("/api/feature-flags", intent, options),
+  // --- Voice, behind its preview flag (404 while it is off) ---
+  reserveVoiceProviderWrite: (intent: VoiceProviderIntent, signal: AbortSignal) =>
+    post<ActionResult & { ticket?: string; intentReceipt?: string; config?: VoiceConfig; providerRevision?: string; intentWindow?: { token: string; receipt: string; quietForMs: number; pendingSelection: boolean } }>(
+      "/api/voice/config/provider-intent", intent, { signal }),
+  setVoiceConfig: (patch: VoiceConfigPatch, ticket: string | undefined, signal: AbortSignal, settingsExpiry?: number) =>
+    put<ActionResult & { config?: VoiceConfig; providerRevision?: string }>("/api/voice/config", patch,
+      { signal, headers: { ...(ticket && { "x-voice-provider-ticket": ticket }),
+        ...(settingsExpiry !== undefined && { "x-voice-config-expires-at": String(settingsExpiry) }) } }),
+  voiceFollowUpRepository: (id: string) => request<ActionResult & { repoRoot?: string }>(
+    "GET", `/api/voice/tasks/${encodeURIComponent(id)}/follow-up`, undefined, { signal: AbortSignal.timeout(5000) }),
+  setVoicePlacement: (confirmation: import("@shared/voice.ts").VoiceConfirmationPlacement, expectedVersion: VoiceRevision, writeId: string, signal: AbortSignal) =>
+    put<VoiceUiWriteResult & { writeId?: string }>("/api/voice/confirmation", { confirmation, expectedVersion, writeId }, { signal }),
+  voiceAnswerAction: (id: string, action: "cancel" | "send-now", windowId?: string, editedReview?: string) =>
+    request<ActionResult>("POST", `/api/voice/cards/${encodeURIComponent(id)}/${action}` + (windowId && action === "send-now" ? "?windowId=" + encodeURIComponent(windowId) : ""),
+      undefined, { signal: AbortSignal.timeout(10_000), ...(editedReview && { headers: { "x-voice-edit-review": editedReview } }) }),
+  voiceCardAction: async (id: string, action: "cancel" | "send-now" | "pick", options: {
+    candidate?: VoiceCard["candidates"][number]; deadline?: number | null; answerCompanion?: boolean;
+  } = {}) => {
+    // Leave the transport alive through the possible delivery window, plus a short
+    // grace period for the reply. The card can offer a retry independently.
+    const remaining = options.deadline == null ? 0 : Math.max(0, options.deadline - performance.now());
+    const confirmation = options.candidate?.kind === "question" ? VOICE_DASHBOARD_CONFIRM_MS : 0;
+    const signal = AbortSignal.timeout(Math.max(Math.ceil(remaining), confirmation) + 2000);
+    const source = options.answerCompanion && action === "send-now" ? "?source=card" : "";
+    const result = await post(`/api/voice/cards/${encodeURIComponent(id)}/${action}${source}`,
+      options.candidate ? { id: options.candidate.id } : undefined, { signal });
+    return signal.aborted ? { ok: false, error: "The request timed out." } : result;
+  },
+  clearRecentlyHeard: (signal: AbortSignal) => request("DELETE", "/api/voice/heard", undefined, { signal }),
+  setVoiceIndicator: (id: VoiceIndicatorId, enabled: boolean, signal: AbortSignal) =>
+    put<VoiceUiWriteResult>("/api/voice/indicators", { id, enabled }, { signal }),
+  setVoiceMuted: (muted: boolean, signal: AbortSignal) =>
+    post<ActionResult & { state?: VoiceState }>("/api/voice/mute", { muted }, { signal }),
+  /** A 409 carries `reason` when there is no model to download. */
+  startVoiceModelDownload: () =>
+    post<ActionResult & { model?: VoiceModelState; reason?: string }>("/api/voice/model/download"),
+  cancelVoiceModelDownload: () =>
+    request<ActionResult & { model?: VoiceModelState }>("DELETE", "/api/voice/model/download"),
+  auditionVoiceSpeech: (cancel: AbortSignal) =>
+    post<ActionResult & { id?: string; reason?: string }>("/api/voice/speech/audition", undefined, voiceSpeechRequestOptions(cancel)),
+  startVoiceSpeechDownload: () =>
+    post<ActionResult & { reason?: string }>("/api/voice/speech/model/download", undefined, voiceSpeechRequestOptions()),
+  cancelVoiceSpeechDownload: () => request("DELETE", "/api/voice/speech/model/download", undefined, voiceSpeechRequestOptions()),
+  stopVoiceSpeech: (id: string) => post("/api/voice/speech/stop", { id }, voiceSpeechRequestOptions()),
+  /** Spoken replies (`voice-spoken-replies`): a session's or resident's voice and mute. */
+  getVoiceSpeaker: (of: { session: string } | { resident: string }) =>
+    request<ActionResult & Partial<SpeakerSummary>>("GET", "session" in of
+      ? `/api/voice/speakers?session=${encodeURIComponent(of.session)}`
+      : `/api/voice/speakers?resident=${encodeURIComponent(of.resident)}`),
+  setVoiceSpeakerMuted: (sourceKey: string, muted: boolean) =>
+    put<ActionResult & { sourceKey?: string; muted?: boolean }>("/api/voice/speakers/mute", { sourceKey, muted }),
+  /** Save one provider's decision-model key. The answer is the report, never the key. */
+  saveVoiceDecisionKey: (provider: VoiceKeyProvider, key: string, options: VoiceKeyWriteOptions) =>
+    put<ActionResult & Partial<VoiceDecisionKeyReport> & { reason?: string }>("/api/voice/decision-key", { provider, key },
+      keyWriteRequest(options)),
+  removeVoiceDecisionKey: (provider: VoiceKeyProvider, options: VoiceKeyWriteOptions) =>
+    request<ActionResult & Partial<VoiceDecisionKeyReport> & { reason?: string }>(
+      "DELETE", `/api/voice/decision-key?provider=${encodeURIComponent(provider)}`, undefined, keyWriteRequest(options)),
+  // --- Task shaping, behind its preview flag (404 while it is off) ---
+  /** The config view, the folder's shapers and whether each named variable is set. Never a value. */
+  getShaping: () =>
+    request<ActionResult & Partial<ShapingReply> & { reason?: string }>("GET", "/api/shaping"),
+  /**
+   * Start a sign-in for a shaper that carries the `auth` marker (404 while `shaper-sign-in` is
+   * off). The reply's `authorizationUrl` is the one place the link appears: the sign-in list
+   * never carries it. A refusal carries the daemon's fixed `reason`.
+   */
+  signInShaper: (shaper: string) =>
+    post<ActionResult & Partial<ShaperSignInReply> & { reason?: string }>("/api/shaping/sign-in", { shaper }),
+  /** End a connection's sign-in, pending or held. A refusal carries the daemon's fixed `reason`. */
+  signOutShaper: (connection: string) =>
+    post<ActionResult & Partial<ShaperSignOutReply> & { reason?: string }>("/api/shaping/sign-out", { connection }),
+  /** Apply one intent. A refusal carries the daemon's `reason`. */
+  setShaping: (intent: ShapingIntent, options?: { signal?: AbortSignal; order?: string }) =>
+    put<ActionResult & { config?: ShapingConfigView; reason?: string; floor?: number }>("/api/shaping", intent, {
+      signal: options?.signal,
+      ...(options?.order ? { headers: { [SHAPING_WRITE_ORDER_HEADER]: options.order } } : {}),
+    }),
+  /**
+   * Dry-run one shaper against a checkout. A shaper that fails is an outcome in the reply, not an
+   * error. Aborting `signal` closes the request, and the daemon stops the shaper with it.
+   */
+  testShaper: async (body: ShapingTestRequest, signal?: AbortSignal): Promise<
+    { ok: true; run: ShapingRun } | { ok: false; aborted: boolean; reason: string }
+  > => {
+    try {
+      const res = await actionFetch("/api/shaping/test", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal,
+      });
+      const data = (await res.json().catch(() => undefined)) as unknown;
+      if (!res.ok) {
+        const failure = (data ?? {}) as { error?: string; reason?: string };
+        return { ok: false, aborted: false, reason: failure.reason ?? failure.error ?? `HTTP ${res.status}` };
+      }
+      // A success reply is read against the run's own shape, never padded out: a reply missing a
+      // field must not draw as a run that would add nothing.
+      const run = readShapingRun(data);
+      if (!run) return { ok: false, aborted: false, reason: "The daemon's dry-run reply was incomplete, so its result cannot be shown." };
+      return { ok: true, run };
+    } catch (error) {
+      return { ok: false, aborted: signal?.aborted === true, reason: error instanceof Error ? error.message : String(error) };
+    }
+  },
+  setStorageLimits: (patch: StorageLimitsConfigPatch) =>
+    put<ActionResult & { message?: string }>(`/api/storage/limits`, patch),
+  /** Start measuring the state directory. It finishes in the background. */
+  measureStorage: () => post<ActionResult & { message?: string }>(`/api/storage/usage/measure`),
 
   // --- Repository discovery roots ---
-  setRepoIndex: (cfg: RepoIndexConfigPatch) =>
-    put<ActionResult & RepoIndexView>(`/api/repo-index`, cfg),
+  // Forgets the window's repository list once the save is ACCEPTED: the directories it
+  // answered for have changed, and a picker must not offer a repository just removed. A
+  // refused or failed save changed nothing, so the list, every read in flight and any open
+  // picker are left alone. Forgetting here rather than waiting for `repo_index_changed` also
+  // drops reads sent before the save, and clears the announced identity so this window takes
+  // its new index before its own announcement arrives. A rescan keeps the list - same
+  // directories, and a list that is a few seconds old beats none.
+  setRepoIndex: async (cfg: RepoIndexConfigPatch, revision: string) => {
+    const saved = await put<ActionResult & RepoIndexView>(`/api/repo-index`, { ...cfg, revision });
+    if (saved.ok) forgetCachedRepos();
+    return saved;
+  },
   rescanRepoIndex: () => post<ActionResult & RepoIndexView>(`/api/repo-index/rescan`),
 
   // --- Pipelines (observing an external SDLC engine) ---
   setPipelines: setPipelinesConfig,
+  setPipelineRuntime: (launchRuntime: PipelineLaunchRuntime) =>
+    writePipelinesConfig({ method: "PATCH", config: { launchRuntime } }),
   registerPipelineRepo: (provider: PipelineProviderId, repoRoot: string) =>
     post<ActionResult & PipelineRepoRegistrationResponse>(`/api/pipelines/register`, {
       provider,
@@ -2116,7 +2733,8 @@ export const api = {
     }),
 
   // --- Task sources (pulling work into the backlog) ---
-  setTaskSources: (cfg: TaskSourcesConfigPatch) => put(`/api/task-sources/config`, cfg),
+  setTaskSources: (cfg: TaskSourcesConfigPatch, revision: string) =>
+    put<ActionResult & Pick<TaskSourcesView, "revision">>(`/api/task-sources/config`, { ...cfg, revision }),
   /** Sweep one source now. The report says what it filed, skipped and dropped. */
   sweepTaskSource: (id: string) =>
     post<ActionResult & SweepReport>(`/api/task-sources/${encodeURIComponent(id)}/sweep`),
@@ -2154,7 +2772,9 @@ export const api = {
     ),
 
   // --- Dashboard UI preferences (layout, keybindings, alerts, rich text) ---
-  setUiConfig: (cfg: UiConfigPatch) => put(`/api/ui/config`, cfg),
+  setSessionSettingsAccess: (input: import("@shared/session-control-authorization.ts").SessionSettingsAuthorization, signal: AbortSignal) =>
+    put("/api/session-settings-access", input, { signal }),
+  setUiConfig: (cfg: UiConfigPatch, signal?: AbortSignal) => put(`/api/ui/config`, cfg, { signal }),
   setCostConfig: (cfg: CostConfigPatch) => put(`/api/cost/config`, cfg),
 
   // --- First-run setup reminder ---
@@ -2207,7 +2827,13 @@ export const api = {
    * top of these for immediacy (see `useTimelineReviews`).
    */
   resolvedReviews: (id: string) =>
-    fetchJson<ReviewItem[]>(`/api/sessions/${encodeURIComponent(id)}/resolved-reviews`),
+    readJson<ReviewItem[]>(`/api/sessions/${encodeURIComponent(id)}/resolved-reviews`),
+  /**
+   * The same history for the sessions this conversation was runtime-transferred from. Read only
+   * to draw an answer delivered here whose question a predecessor asked.
+   */
+  lineageReviews: (id: string) =>
+    readJson<ReviewItem[]>(`/api/sessions/${encodeURIComponent(id)}/resolved-reviews?lineage=1`),
 
   // --- Foreman session work queues ---
   addWorkItem: (id: string, intent: string) =>
@@ -2238,8 +2864,8 @@ export const api = {
   reattachQueue: (id: string, noteKey: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/queue/reattach`, { noteKey }),
   /** Deliver a whole multi-line prompt as one bracketed-paste submission. */
-  injectPrompt: (id: string, text: string, buffer = true) =>
-    post(`/api/sessions/${encodeURIComponent(id)}/inject`, { text, buffer }),
+  injectPrompt: (id: string, text: string, buffer = true, answerAloud?: boolean, answerCommand?: boolean) =>
+    post(`/api/sessions/${encodeURIComponent(id)}/inject`, { text, buffer, answerAloud, answerCommand }),
 
   // ---- Archives ----
 
@@ -2273,7 +2899,7 @@ export const api = {
     try {
       const res = await actionFetch(
         `/api/archives/${encodeURIComponent(archiveKey)}/artifacts/${encodeURIComponent(artifactId)}`,
-        { ...(signal ? { signal } : {}) },
+        signal ? { signal } : {},
       );
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };

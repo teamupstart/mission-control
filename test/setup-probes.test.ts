@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -9,17 +8,22 @@ import type { TerminalTargetView } from "../src/shared/terminal.ts";
 import {
   CMUX_APP_REMEDY,
   CMUX_SOCKET_CONTROL_REMEDY,
+  CODERABBIT_CHECK_REMEDY,
   HERDR_SERVER_REMEDY,
-  SETUP_DEPENDENCY_IDS,
+  ACTIVE_SETUP_DEPENDENCY_IDS,
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
-  type SetupDependencyId,
+  setupReadingFlags,
+  type ActiveSetupDependencyId,
 } from "../src/shared/setup-catalog.ts";
 import { SETUP_PROBES, setupChecksView, setupProbeResult } from "../src/server/setup/index.ts";
+import { VOICE_MODEL_STATE_NONE, type VoiceModelState } from "../src/shared/voice.ts";
+import { VOICE_MICROPHONE_NOT_CHECKED, type VoiceMicrophoneReading } from "../src/shared/voice-models.ts";
 import type { SetupDeps } from "../src/server/setup/types.ts";
 import { installedPluginsRead } from "../src/server/plugins/installed-plugins.ts";
 import { stubRun } from "../src/server/util/exec.ts";
 import { ACLI_TIMEOUT_MS } from "../src/server/task-sources/jira-acli.ts";
+import { tempDir } from "./temp-root.mjs";
 
 /** What `acli jira auth status` prints when signed in, with the account address it carries. */
 const ACLI_SIGNED_IN = "✓ Authenticated\n  Site: example.atlassian.net\n  Email: operator@example.invalid\n  Authentication Type: oauth\n";
@@ -60,26 +64,46 @@ function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
     }),
     skills: () => ({ enabled: true, readable: true, configured: 2, directories: ["/home/operator/.claude/skills"], problems: [] }),
     conductorProbe: async () => conductor(),
-    terminalTargets: () => [{ id: "cmux", label: "cmux", glyph: "", blurb: "New workspace.", detail: null, unavailable: null }],
+    terminalTargets: () => [
+      { id: "cmux", label: "cmux", glyph: "", blurb: "New workspace.", detail: null, unavailable: null },
+      { id: "macos-terminal", label: "macOS Terminal", glyph: "", blurb: "New window.", detail: null, unavailable: null },
+    ],
+    repositoryIndex: async () => ({ repoCount: 2, directories: [{ path: "~/workspace", status: "ok", repoCount: 2 }] }),
     environmentChecks: async () => [],
     readBannerDismissal: () => ({ firstLaunchAcknowledged: false, acknowledged: [] }),
     writeBannerDismissal: () => {},
+    // Every probe is under test here, ai-conductor's included, though the shipped build hides
+    // it. `conductor-integration-switch.test.ts` pins the hidden reading.
+    conductorIntegration: () => true,
+    // And every flag-gated family (Voice), with every flag on.
+    flagEnabled: () => true,
+    voiceModel: () => ({
+      status: "ready",
+      backend: "fluidaudio",
+      revision: "fixture-revision",
+      totalBytes: 10,
+      doneBytes: 10,
+      bytesPerSecond: null,
+      directory: "/home/operator/.mission-control/voice/models/fluidaudio/fixture-revision",
+      error: null,
+    }),
+    voiceMicrophone: () => ({ permission: "granted", source: "listener" }),
     ...overrides,
   };
 }
 
 /** One probe, normalized: a probe may answer with a status or with a status and a remedy. */
-async function probed(id: SetupDependencyId, overrides: Partial<SetupDeps> = {}) {
+async function probed(id: ActiveSetupDependencyId, overrides: Partial<SetupDeps> = {}) {
   return setupProbeResult(await SETUP_PROBES[id](deps(overrides)));
 }
 
 /** The status alone, which is what every probe but Herdr's has to say. */
-async function probe(id: SetupDependencyId, overrides: Partial<SetupDeps> = {}) {
+async function probe(id: ActiveSetupDependencyId, overrides: Partial<SetupDeps> = {}) {
   return (await probed(id, overrides)).status;
 }
 
 test("every dependency probe can report satisfied evidence", async () => {
-  for (const id of SETUP_DEPENDENCY_IDS) {
+  for (const id of ACTIVE_SETUP_DEPENDENCY_IDS) {
     const status = await probe(id);
     assert.equal(status.state, "satisfied", id);
     assert.ok("evidence" in status && status.evidence.length > 0, id);
@@ -183,6 +207,45 @@ test("missing, needs-setup, and unknown stay distinct", async () => {
     installedPlugins: async () => ({ ok: false, missing: false, reason: "EACCES", recordPath: "/record" }),
   });
   assert.deepEqual(plugin, { state: "unknown", why: "Claude Code's plugin record could not be read.", evidence: "EACCES" });
+});
+
+test("gh auth names a token the login shell sets but the desktop launch did not inherit", async () => {
+  const loggedOut = async () => stubRun({ stdout: "", stderr: "You are not logged into any GitHub hosts. To log in, run: gh auth login", code: 1 });
+  const asked: string[][] = [];
+  const shellSets = (set: string[]) => async (names: readonly string[]) => {
+    asked.push([...names]);
+    return set.filter((name) => names.includes(name));
+  };
+  const hinted = await probe("gh-auth", { runCommand: loggedOut, processEnv: () => ({}), loginShellVariableNames: shellSets(["GITHUB_TOKEN"]) });
+  assert.equal(hinted.state, "needs-setup");
+  assert.equal(
+    hinted.state === "needs-setup" && hinted.why,
+    "The GitHub CLI is installed but is not authenticated to github.com. Your login shell sets GITHUB_TOKEN, but Mission Control was not started from that shell, so the gh it runs cannot see it. Store the login in gh itself: in a terminal, run `env -u GITHUB_TOKEN gh auth login`, then press Re-check.",
+  );
+  assert.deepEqual(asked, [["GH_TOKEN", "GITHUB_TOKEN"]]);
+
+  const both = await probe("gh-auth", { runCommand: loggedOut, processEnv: () => ({}), loginShellVariableNames: shellSets(["GH_TOKEN", "GITHUB_TOKEN"]) });
+  assert.match(both.state === "needs-setup" ? both.why : "", /sets GH_TOKEN and GITHUB_TOKEN.*cannot see them.*`env -u GH_TOKEN -u GITHUB_TOKEN gh auth login`/);
+
+  // A token the daemon already has, under either name, is one gh rejected rather than the
+  // launch gap, so the login shell is not asked. Unsetting only the shell's name would leave
+  // the daemon's token in place.
+  for (const processEnv of [{ GH_TOKEN: "x", GITHUB_TOKEN: "y" }, { GH_TOKEN: "x" }, { GITHUB_TOKEN: "y" }]) {
+    asked.length = 0;
+    const inherited = await probe("gh-auth", { runCommand: loggedOut, processEnv: () => processEnv, loginShellVariableNames: shellSets(["GH_TOKEN", "GITHUB_TOKEN"]) });
+    assert.equal(inherited.state === "needs-setup" && inherited.why, "The GitHub CLI is installed but is not authenticated to github.com.", JSON.stringify(processEnv));
+    assert.deepEqual(asked, [], JSON.stringify(processEnv));
+  }
+
+  for (const loginShellVariableNames of [shellSets([]), async () => { throw new Error("login shell failed"); }]) {
+    const plain = await probe("gh-auth", { runCommand: loggedOut, processEnv: () => ({}), loginShellVariableNames });
+    assert.equal(plain.state === "needs-setup" && plain.why, "The GitHub CLI is installed but is not authenticated to github.com.");
+  }
+
+  // A signed-in gh never consults the login shell.
+  asked.length = 0;
+  assert.equal((await probe("gh-auth", { processEnv: () => ({}), loginShellVariableNames: shellSets(["GITHUB_TOKEN"]) })).state, "satisfied");
+  assert.deepEqual(asked, []);
 });
 
 test("an unsupported Herdr host is actionable without probing installation", async () => {
@@ -338,7 +401,7 @@ test("an outdated GitHub CLI reports needs-setup, and a current one stays satisf
 });
 
 test("a schema-invalid Claude plugin record is unknown rather than missing", async () => {
-  const pluginsDir = mkdtempSync(join(tmpdir(), "mission-setup-plugins-"));
+  const pluginsDir = tempDir("mission-setup-plugins-");
   try {
     writeFileSync(
       join(pluginsDir, "installed_plugins.json"),
@@ -374,7 +437,7 @@ test("one thrown probe becomes its own unknown row", async () => {
   const view = await setupChecksView(deps({
     conductorProbe: async () => { throw new Error("broken probe"); },
   }));
-  assert.equal(view.rows.length, SETUP_DEPENDENCY_IDS.length + 1);
+  assert.equal(view.rows.length, ACTIVE_SETUP_DEPENDENCY_IDS.length + 2);
   const row = view.rows.find((candidate) => candidate.rowId.source === "dependency" && candidate.rowId.id === "ai-conductor");
   assert.equal(row?.status.state, "unknown");
   assert.match(row?.status.state === "unknown" ? row.status.why : "", /broken probe/);
@@ -395,7 +458,7 @@ test("dependency rows project their catalog requirement without adding a second 
   const view = await setupChecksView(deps());
   const familyIndexes = view.rows.map((row) => SETUP_FAMILY_IDS.indexOf(row.family));
   assert.deepEqual(familyIndexes, [...familyIndexes].sort((a, b) => a - b), "rendered rows remain family-grouped even though stable ids append");
-  for (const id of SETUP_DEPENDENCY_IDS) {
+  for (const id of ACTIVE_SETUP_DEPENDENCY_IDS) {
     const row = view.rows.find((candidate) => candidate.rowId.source === "dependency" && candidate.rowId.id === id);
     assert.equal(row?.requirement, SETUP_DEPENDENCY_INFO[id].requirement, id);
   }
@@ -411,6 +474,51 @@ test("the required terminal pair follows usable composition, not backend presenc
   assert.equal(tmux?.status.state, "satisfied");
   assert.equal(pair?.status.state, "missing");
   assert.equal(pair?.requirement, "required");
+});
+
+function repositoriesRow(view: Awaited<ReturnType<typeof setupChecksView>>) {
+  return view.rows.find((row) => row.rowId.source === "derived" && row.rowId.id === "indexed-repositories");
+}
+
+test("setup passes the repository check once at least one repository is detected", async () => {
+  const view = await setupChecksView(deps());
+  const row = repositoriesRow(view);
+  assert.equal(row?.family, "repositories");
+  assert.equal(row?.requirement, "required");
+  assert.deepEqual(row?.status, { state: "satisfied", evidence: "2 repositories in ~/workspace" });
+  assert.ok(!view.banner.attentionRowIds.some((id) => id.id === "indexed-repositories"));
+});
+
+test("no detected repository is a required setup gap that names what the walk saw", async () => {
+  const empty = await setupChecksView(deps({
+    repositoryIndex: async () => ({
+      repoCount: 0,
+      directories: [
+        { path: "~/workspace", status: "ok", repoCount: 0 },
+        { path: "~/code", status: "missing", repoCount: null },
+      ],
+    }),
+  }));
+  const row = repositoriesRow(empty);
+  assert.equal(row?.status.state, "needs-setup");
+  assert.match(row?.status.state === "needs-setup" ? row.status.why : "", /None of the 2 indexed directories holds a git repository/);
+  assert.equal(row?.status.state === "needs-setup" ? row.status.evidence : null, "~/workspace (0 repositories), ~/code (missing)");
+  assert.ok(empty.banner.attentionRowIds.some((id) => id.source === "derived" && id.id === "indexed-repositories"));
+  assert.equal(empty.banner.visible, true);
+
+  const nothingIndexed = repositoriesRow(await setupChecksView(deps({
+    repositoryIndex: async () => ({ repoCount: 0, directories: [] }),
+  })));
+  assert.equal(nothingIndexed?.status.state, "needs-setup");
+  assert.match(nothingIndexed?.status.state === "needs-setup" ? nothingIndexed.status.why : "", /No directories are indexed/);
+});
+
+test("an unreadable repository index is unknown rather than a pass", async () => {
+  const row = repositoriesRow(await setupChecksView(deps({
+    repositoryIndex: async () => { throw new Error("scan exploded"); },
+  })));
+  assert.equal(row?.status.state, "unknown");
+  assert.match(row?.status.state === "unknown" ? row.status.why : "", /scan exploded/);
 });
 
 test("external Node gaps remain feature-scoped, preserve acknowledgements, and cannot hide required gaps", async () => {
@@ -445,6 +553,129 @@ test("the Atlassian CLI rows report its path, its site, and never the account ad
   assert.equal(remedy.kind, "command");
   assert.equal(remedy.kind === "command" && remedy.purpose, "sign-in");
   assert.deepEqual(remedy.kind === "command" && remedy.argv, ["acli", "jira", "auth", "login", "--web"]);
+});
+
+test("the CodeRabbit rows split install from sign-in, the way acli's do", async () => {
+  // Installed and new enough reads as installed; the sign-in row answers authentication.
+  assert.deepEqual(await probe("coderabbit-cli"), { state: "satisfied", evidence: "/tools/coderabbit (CodeRabbit 0.9.1)" });
+  assert.deepEqual(await probe("coderabbit-auth"), { state: "satisfied", evidence: "Stored CodeRabbit authentication is ready" });
+
+  // No sign-in is offered before the CLI is usable: the route would refuse it while the CLI is
+  // missing, and an obsolete CLI is not one to sign in with. The row carries no command.
+  const absent = await probed("coderabbit-auth", { resolveBinPath: async () => null, executableDiagnostic: async () => null });
+  assert.equal(absent.status.state, "needs-setup");
+  assert.match("why" in absent.status ? absent.status.why : "", /Install the CodeRabbit CLI first/);
+  assert.deepEqual(absent.remedy, CODERABBIT_CHECK_REMEDY);
+
+  const signedOut = (argv: readonly string[]) => stubRun({
+    stdout: argv[0] === "--version" ? "0.9.1" : JSON.stringify({ type: "status", authenticated: false }),
+    stderr: "", code: 0,
+  });
+  // A signed-out CLI is still installed: the install row stays ready, the sign-in row asks.
+  assert.equal((await probe("coderabbit-cli", { runCommand: async (_bin, argv) => signedOut(argv) })).state, "satisfied");
+  const loggedOut = await probe("coderabbit-auth", { runCommand: async (_bin, argv) => signedOut(argv) });
+  assert.deepEqual(loggedOut, { state: "needs-setup", why: "The CodeRabbit CLI is installed but not signed in.", evidence: "/tools/coderabbit" });
+
+  // A probe that cannot tell is not a sign-out. It keeps its own diagnostic, but neither
+  // advises nor offers a login for a sign-in state nobody read: the remedy becomes the CLI
+  // guide, never the sign-in command or a second install.
+  const inconclusive = (why: string) => ({
+    status: { state: "unknown", why, evidence: "/tools/coderabbit" },
+    remedy: CODERABBIT_CHECK_REMEDY,
+  });
+  // The path is shell-quoted, so the suggested command still runs from a path with spaces.
+  const UNAVAILABLE = "CodeRabbit authentication is unavailable. Press Re-check; if it persists, run `'/tools/coderabbit' 'auth' 'status'` to see why.";
+  const UNCONFIRMED = "CodeRabbit stored authentication could not be confirmed. Press Re-check; if it persists, run `'/tools/coderabbit' 'auth' 'status'` to see why.";
+  const answering = (auth: { stdout: string; code: number }) => async (_bin: string, argv: readonly string[]) =>
+    argv[0] === "--version" ? stubRun({ stdout: "0.9.1", stderr: "", code: 0 }) : stubRun({ ...auth, stderr: "boom" });
+  for (const [label, auth, why] of [
+    ["a failing command", { stdout: "", code: 1 }, UNAVAILABLE],
+    ["an unparseable answer", { stdout: "not json", code: 0 }, UNCONFIRMED],
+    // Beside a signed-in status, so the case fails if the error guard is removed.
+    ["an error event", {
+      stdout: [JSON.stringify({ type: "status", authenticated: true }), JSON.stringify({ type: "error", message: "rate limited" })].join("\n"),
+      code: 0,
+    }, UNCONFIRMED],
+  ] as const) {
+    const reading = await probed("coderabbit-auth", { runCommand: answering(auth) });
+    assert.deepEqual(reading, inconclusive(why), label);
+    assert.doesNotMatch(why, /auth login/, label);
+  }
+  // A confirmed sign-out keeps the catalog's sign-in action.
+  assert.equal((await probed("coderabbit-auth", { runCommand: async (_bin, argv) => signedOut(argv) })).remedy, undefined);
+  // Isolates `outcomeUnknown`: the same clean, signed-in answer is Ready without the flag and
+  // Unknown with it, so the test fails if the probe stops honouring a timeout.
+  const signedInAnswer = (outcomeUnknown: boolean) => async (_bin: string, argv: readonly string[]) => argv[0] === "--version"
+    ? stubRun({ stdout: "0.9.1", stderr: "", code: 0 })
+    : { ...stubRun({ stdout: JSON.stringify({ type: "status", authenticated: true }), stderr: "", code: 0 }), outcomeUnknown };
+  assert.equal((await probe("coderabbit-auth", { runCommand: signedInAnswer(false) })).state, "satisfied");
+  assert.deepEqual(await probed("coderabbit-auth", { runCommand: signedInAnswer(true) }), inconclusive(UNAVAILABLE));
+  // An explicit action_required is the CLI saying it needs a login.
+  const actionRequired = await probe("coderabbit-auth", { runCommand: answering({ stdout: JSON.stringify({ type: "action_required" }), code: 0 }) });
+  assert.equal(actionRequired.state, "needs-setup");
+
+  // A version that could not be read is not an old version, and not a reason to install a
+  // second copy or to sign in: both rows read Unknown and offer the CLI guide.
+  const versionTimesOut = async (_bin: string, argv: readonly string[]) => argv[0] === "--version"
+    ? { ...stubRun({ stdout: "0.9.1", stderr: "", code: 0 }), outcomeUnknown: true }
+    : stubRun({ stdout: JSON.stringify({ type: "status", authenticated: true }), stderr: "", code: 0 });
+  assert.deepEqual(await probed("coderabbit-cli", { runCommand: versionTimesOut }), {
+    status: {
+      state: "unknown",
+      why: "The CodeRabbit CLI at /tools/coderabbit did not report a readable version, so Mission Control cannot tell whether it is 0.9.1 or newer. Press Re-check; if it persists, run `'/tools/coderabbit' '--version'` to see why.",
+      evidence: "/tools/coderabbit",
+    },
+    remedy: CODERABBIT_CHECK_REMEDY,
+  });
+  assert.deepEqual(await probed("coderabbit-auth", { runCommand: versionTimesOut }), {
+    status: {
+      state: "unknown",
+      why: "The CodeRabbit CLI did not report a readable version, so its sign-in was not checked. Press Re-check once it answers.",
+      evidence: "/tools/coderabbit",
+    },
+    remedy: CODERABBIT_CHECK_REMEDY,
+  });
+  // A confirmed old version names the binary the daemon selected, since installing the cask
+  // elsewhere would leave a per-user install selected.
+  // Nor is the cask offered for it, which would install a second copy and leave this one selected.
+  const oldCli = await probed("coderabbit-cli", { runCommand: async () => stubRun({ stdout: "0.8.0", stderr: "", code: 0 }) });
+  assert.deepEqual(oldCli, {
+    status: {
+      state: "needs-setup",
+      why: "CodeRabbit 0.8.0 at /tools/coderabbit is older than 0.9.1. Upgrade that binary, or set MISSION_CODERABBIT_BIN to a newer CLI, then press Re-check.",
+      evidence: "/tools/coderabbit",
+    },
+    remedy: CODERABBIT_CHECK_REMEDY,
+  });
+  // A missing CLI still gets the Homebrew install.
+  assert.equal((await probed("coderabbit-cli", { resolveBinPath: async () => null, executableDiagnostic: async () => null })).remedy, undefined);
+
+  const old = await probed("coderabbit-auth", { runCommand: async () => stubRun({ stdout: "0.8.0", stderr: "", code: 0 }) });
+  assert.match("why" in old.status ? old.status.why : "", /Upgrade the CodeRabbit CLI to 0\.9\.1 or newer first/);
+  assert.deepEqual(old.remedy, CODERABBIT_CHECK_REMEDY);
+});
+
+test("one Setup check reads the CodeRabbit version once, so its two rows cannot disagree", async () => {
+  // The first --version answers 0.9.1 and any later one would time out. Both rows must come
+  // from the first: a ready CLI row beside a sign-in row withheld for an unreadable version
+  // is the disagreement this guards.
+  let versionReads = 0;
+  const view = await setupChecksView(deps({
+    runCommand: async (bin, argv) => {
+      if (bin === "/tools/coderabbit" && argv[0] === "--version") {
+        versionReads += 1;
+        return versionReads === 1
+          ? stubRun({ stdout: "0.9.1", stderr: "", code: 0 })
+          : { ...stubRun({ stdout: "", stderr: "", code: 1 }), outcomeUnknown: true };
+      }
+      if (bin === "/tools/coderabbit") return stubRun({ stdout: JSON.stringify({ type: "status", authenticated: true }), stderr: "", code: 0 });
+      return stubRun({ stdout: bin === "/tools/node" ? "24.0.0" : bin === "/tools/acli" ? ACLI_SIGNED_IN : "Logged in to github.com account operator", stderr: "", code: 0 });
+    },
+  }));
+  const row = (id: string) => view.rows.find((r) => r.rowId.source === "dependency" && r.rowId.id === id)!;
+  assert.equal(versionReads, 1);
+  assert.equal(row("coderabbit-cli").status.state, "satisfied");
+  assert.equal(row("coderabbit-auth").status.state, "satisfied");
 });
 
 test("the acli sign-in row names the missing install, the missing login, and the wrong site", async () => {
@@ -525,4 +756,97 @@ test("several other configured sites are all named, with the first one's switch 
     "acli is signed in to example.atlassian.net, but Jira sources read first.atlassian.net, second.atlassian.net. Run `acli jira auth switch --site first.atlassian.net`, or sign in to that site.",
   );
   assert.equal("evidence" in status ? status.evidence : null, "Signed in to example.atlassian.net");
+});
+
+test("the Voice family is probed and listed only while the voice flag is on", async () => {
+  const off = await setupChecksView(deps({ flagEnabled: (id) => id !== "voice" }));
+  assert.equal(off.rows.some((row) => row.family === "voice"), false);
+  // With the Voice family off the reading carries no flags stamp, so the response is unchanged.
+  assert.equal("flagsKey" in off, false);
+  const on = await setupChecksView(deps({
+    flagEnabled: (id) => id === "voice",
+    voiceModel: () => ({ ...VOICE_MODEL_STATE_NONE, backend: "fluidaudio", revision: "r1", totalBytes: 10 }),
+    voiceMicrophone: () => null,
+  }));
+  // With it on, the reading names the flags it was taken under, as the dashboard computes them.
+  assert.equal(on.flagsKey, setupReadingFlags((id) => id === "voice"));
+  assert.equal(on.flagsKey, "1");
+  const rows = on.rows.filter((candidate) => candidate.family === "voice");
+  assert.deepEqual(rows.map((row) => row.rowId), [
+    { source: "dependency", id: "voice-model" },
+    { source: "dependency", id: "voice-microphone" },
+  ], "the model, then the microphone");
+  assert.deepEqual(rows.map((row) => row.label), ["Voice speech model", "Microphone access"]);
+  assert.ok(rows.every((row) => row.requirement === "optional"), "optional rows never raise the Setup banner");
+  assert.deepEqual(rows.map((row) => row.status.state), ["missing", "unknown"]);
+  assert.equal(on.banner.attentionRowIds.some((id) => id.source === "dependency" && id.id.startsWith("voice-")), false);
+});
+
+test("voice-model reads the manager: missing, each stage, a refusal with its reason, and ready", async () => {
+  const model = (overrides: Partial<VoiceModelState>): VoiceModelState => ({
+    ...VOICE_MODEL_STATE_NONE, backend: "fluidaudio", revision: "r1", totalBytes: 100, ...overrides,
+  });
+  const read = (state: VoiceModelState) => probed("voice-model", { voiceModel: () => state });
+  assert.deepEqual((await read(model({ status: "missing" }))).status, { state: "missing" });
+  assert.deepEqual((await read(model({ status: "downloading", doneBytes: 40 }))).status, {
+    state: "needs-setup", why: "Downloading the speech model.", evidence: null,
+  });
+  assert.deepEqual((await read(model({ status: "verifying", doneBytes: 40 }))).status, {
+    state: "needs-setup", why: "Checking the speech model on disk against its pinned checksums.", evidence: null,
+  });
+  const failed = await read(model({ status: "failed", error: "The download of a.bin did not match its checksum and was deleted." }));
+  assert.deepEqual(failed.status, {
+    state: "needs-setup", why: "The download of a.bin did not match its checksum and was deleted.", evidence: null,
+  });
+  assert.equal(failed.remedy, undefined, "the catalog's download remedy stands; the panel draws Retry from the live state");
+  assert.deepEqual((await read(model({ status: "ready", doneBytes: 100, directory: "/state/voice/models/fluidaudio/r1" }))).status, {
+    state: "satisfied", evidence: "/state/voice/models/fluidaudio/r1 · checksum verified",
+  });
+  // A backend with no published model has nothing to download, and says so instead of "Missing".
+  const none = await read({ ...VOICE_MODEL_STATE_NONE, backend: "sherpa-onnx", error: "No speech model for sherpa-onnx is available in this build yet." });
+  assert.deepEqual(none.status, { state: "needs-setup", why: "No speech model for sherpa-onnx is available in this build yet.", evidence: null });
+});
+
+test("voice-microphone reads the latest report, and reads not checked yet until one arrives", async () => {
+  const read = (reading: VoiceMicrophoneReading | null) => probe("voice-microphone", { voiceMicrophone: () => reading });
+  assert.deepEqual(await read(null), { state: "unknown", why: VOICE_MICROPHONE_NOT_CHECKED, evidence: null });
+  assert.ok(VOICE_MICROPHONE_NOT_CHECKED.startsWith("Not checked yet"));
+  assert.deepEqual(await read({ permission: "granted", source: "shell" }), { state: "satisfied", evidence: "Allowed, as the desktop app reports" });
+  assert.deepEqual(await read({ permission: "denied", source: "listener" }), {
+    state: "needs-setup", why: "macOS denied the microphone to Mission Control.", evidence: "As the voice listener reports",
+  });
+  assert.equal((await read({ permission: "not-determined", source: "shell" })).state, "needs-setup");
+  assert.equal((await read({ permission: "restricted", source: "shell" })).state, "needs-setup");
+  assert.deepEqual(await read({ permission: "unknown", source: "listener" }), {
+    state: "unknown", why: "The voice listener could not read the microphone permission.", evidence: null,
+  });
+});
+
+test("a reading uses the flags as they were when it started, even if one switches while probes run", async () => {
+  // Voice is off when the reading starts and switches on while the repository index is read.
+  let voiceOn = false;
+  const view = await setupChecksView(deps({
+    flagEnabled: (id) => (id === "voice" ? voiceOn : false),
+    repositoryIndex: async () => {
+      voiceOn = true;
+      return { repoCount: 2, directories: [{ path: "~/workspace", status: "ok", repoCount: 2 }] };
+    },
+  }));
+  assert.equal(voiceOn, true, "the switch happened mid-reading");
+  // One consistent reading: no Voice rows and no stamp, so the dashboard sees a mismatch with its
+  // live flags and reads again, rather than Voice rows missing under a Voice-on stamp.
+  assert.equal(view.rows.some((row) => row.family === "voice"), false);
+  assert.equal("flagsKey" in view, false);
+
+  // And the other way: Voice on at the start, off by the end, keeps its rows and its stamp.
+  voiceOn = true;
+  const on = await setupChecksView(deps({
+    flagEnabled: (id) => (id === "voice" ? voiceOn : false),
+    repositoryIndex: async () => {
+      voiceOn = false;
+      return { repoCount: 2, directories: [{ path: "~/workspace", status: "ok", repoCount: 2 }] };
+    },
+  }));
+  assert.equal(on.rows.some((row) => row.family === "voice"), true);
+  assert.equal(on.flagsKey, "1");
 });

@@ -34,7 +34,6 @@ async function shoot(target: Locator, page: Page, name: string): Promise<void> {
   mkdirSync(EVIDENCE, { recursive: true });
   await page.mouse.move(0, 0);
   await target.screenshot({ path: `${EVIDENCE}${name}.png` });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/diff-comment-parity/${name}.png`);
 }
 
@@ -85,7 +84,7 @@ async function dispatch(page: Page, daemon: DaemonHandle): Promise<void> {
 }
 
 /** The Diff and Files TABS live in the Console layout. See diff-open-in-files.spec.ts. */
-async function useConsoleLayout(page: Page, daemon: DaemonHandle): Promise<void> {
+async function selectConsoleLayout(page: Page, daemon: DaemonHandle): Promise<void> {
   const response = await fetch(`${daemon.baseURL}/api/ui/config`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
@@ -224,7 +223,7 @@ test("the diff reads, lists and answers comments the way the Files tab does", as
   notes[1] = "Note 2: the retry budget moved to RETRY_BUDGET_SECONDS.";
   writeFileSync(join(session.cwd, "notes.md"), `${notes.join("\n")}\n`);
   writeFileSync(join(session.cwd, "long.ts"), `${LONG.join("\n")}\n`);
-  await useConsoleLayout(page, daemon);
+  await selectConsoleLayout(page, daemon);
 
   const diff = await openDiff(page);
   await select(diff, "README.md");
@@ -374,7 +373,7 @@ test("a thread closed from the diff's index stays in it, and the list counts it 
   await dispatch(page, daemon);
   const session = await theSession(daemon);
   writeFileSync(join(session.cwd, "README.md"), README);
-  await useConsoleLayout(page, daemon);
+  await selectConsoleLayout(page, daemon);
 
   const diff = await openDiff(page);
   await select(diff, "README.md");
@@ -421,7 +420,7 @@ test("a queued comment on a file this diff does not hold opens that file in the 
   await dispatch(page, daemon);
   const session = await theSession(daemon);
   writeFileSync(join(session.cwd, "README.md"), README);
-  await useConsoleLayout(page, daemon);
+  await selectConsoleLayout(page, daemon);
 
   const diff = await openDiff(page);
   await select(diff, "README.md");
@@ -431,9 +430,18 @@ test("a queued comment on a file this diff does not hold opens that file in the 
   await diff.getByRole("button", { name: "Comment on line 3" }).click();
   await diff.getByRole("textbox", { name: "Comment on line 3" }).fill(README_COMMENT);
   await diff.getByRole("button", { name: "Send", exact: true }).click();
+  // Delivered, not merely sent. A `sending` comment whose outbox turn is dropped before the
+  // agent confirms it goes back to the queue by design, and a review paused at that moment
+  // then holds it there for good - which is how this spec once failed under load, with README
+  // still `queued` thirty seconds on. Delivery is the line Pause never reaches back across, so
+  // from `awaiting` - or already past it, since the fake agent can answer at once - the
+  // comment can only finish.
   await expect
-    .poll(() => threadOn(daemon, "README.md").status, { message: "the comment never went out" })
-    .toMatch(/^(sending|awaiting)$/);
+    .poll(() => threadOn(daemon, "README.md").status, {
+      message: "the comment never reached the agent",
+      timeout: 30_000,
+    })
+    .toMatch(/^(awaiting|answered|unanswered)$/);
 
   // Paused from the diff's own queue, so the comment written next stays queued: nothing can go
   // out and take the Files tab to its file on its own. Whatever opens notes.md below is the
@@ -486,7 +494,7 @@ test("the queue's file wins over the comment already out with the agent", async 
   await dispatch(page, daemon);
   const session = await theSession(daemon);
   writeFileSync(join(session.cwd, "README.md"), README);
-  await useConsoleLayout(page, daemon);
+  await selectConsoleLayout(page, daemon);
 
   const diff = await openDiff(page);
   await select(diff, "README.md");
@@ -572,7 +580,7 @@ test("a long review queue in the diff scrolls on its own and reaches its last co
   // Far more comments than the pane has room for.
   const LINES = Array.from({ length: 16 }, (_, i) => 60 + i);
   for (const line of LINES) await queueOnNotes(daemon, session.id, line, file.revision);
-  await useConsoleLayout(page, daemon);
+  await selectConsoleLayout(page, daemon);
 
   const diff = await openDiff(page);
   await select(diff, "notes.md");

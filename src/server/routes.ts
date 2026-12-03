@@ -2924,9 +2924,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   ): boolean => {
     if (!patch) return false;
     const current = getWorkflowPolicy().retention;
-    if (!retentionShortens(patch, current)) return false;
+    const mode = workflowHistoryMode();
+    if (!retentionShortens(patch, current, mode)) return false;
     // Older clients have only seen the legacy warning about blocked runs.
-    if (!confirmation || (confirmation.mode ?? "legacy") !== workflowHistoryMode()) return true;
+    if (!confirmation || (confirmation.mode ?? "legacy") !== mode) return true;
     const proposed = { ...current, ...patch };
     return !isDeepStrictEqual(confirmation.current, current) || !isDeepStrictEqual(confirmation.proposed, proposed);
   };

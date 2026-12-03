@@ -3164,8 +3164,8 @@ retained image bodies, and delivered or refused packet text. Artifact and image 
 scopes, MIME types, byte counts, digests, and pruning timestamps remain, along with the other
 hashes, counts, truncation flags, HEAD, branch, timestamps, goals, decisions, compacted
 constraints, immutable Persona snapshots, verdicts, GitHub Inspector fingerprints, delivery state,
-event history, and model-call records. Both policies require confirmation before shortening a
-retention limit. Workflow health reports sweep failures and the last sweep’s compaction and
+event history, and model-call records. Shortening either duration requires confirmation. Reducing the newest-runs
+count also requires confirmation while the legacy policy is active. Workflow health reports sweep failures and the last sweep’s compaction and
 deletion counts.
 
 Turning off **Workflow history retention** under **Settings → Feature flags** restores hourly

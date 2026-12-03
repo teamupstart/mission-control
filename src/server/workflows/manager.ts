@@ -261,7 +261,6 @@ import {
   loadAdoptedInspectorPrsSince,
   loadInspectorInspection,
   newestOpenInspectorPr,
-  loadOpenInspectorPrs,
   primaryRepoPrForTask,
   workEpisodeRepoPr,
   taskReposFor,
@@ -3423,22 +3422,27 @@ export class WorkflowManager {
     binding: WorkflowBinding,
     session = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined,
   ): ObservedGateCandidate | null {
-    if (!session || session.state === "exited") return null;
-    let url = session.prUrl;
-    let state: string | null = session.prState;
+    if (!binding.sessionId || session?.state === "exited") return null;
+    let url = session?.prUrl ?? null;
+    let state: string | null = session?.prState ?? null;
     let at: number | null = null;
     if (binding.repoRoot) {
       if (!binding.sessionRepoRoot) return null;
-      const episode = this.registry.recordedWorkEpisodeForSession(session.id);
+      const episode = this.registry.recordedWorkEpisodeForSession(binding.sessionId);
       if (!episode || episode.awaitingAgentRebind) return null;
       const pr = workEpisodeRepoPr(episode.episodeId, binding.sessionRepoRoot);
-      if (!pr || pr.sessionId !== session.id) return null;
+      if (!pr || pr.sessionId !== binding.sessionId) return null;
       url = pr.prUrl;
       state = pr.mergedAt !== null ? "merged" : pr.prState;
       at = pr.updatedAt;
-    } else {
-      const poll = this.registry.prObservationFor(session.id);
+    } else if (url) {
+      const poll = this.registry.prObservationFor(binding.sessionId);
       if (poll && poll.url === url && poll.state === state) at = poll.observedAt;
+    } else if (!this.registry.hasPolledSessionPr(binding.sessionId)) {
+      const episode = this.registry.recordedWorkEpisodeForSession(binding.sessionId);
+      if (!episode || episode.agentSessionId !== binding.noteKey || episode.awaitingAgentRebind) return null;
+      url = episode.prUrl;
+      state = episode.mergedAt === null ? null : "merged";
     }
     if (!url) return null;
     const identity = parsePrUrl(url);
@@ -3459,6 +3463,7 @@ export class WorkflowManager {
     const { gate, signalledAdoption } = options;
     // A repository event wakes the gate. The current adoption ledger determines which PR it reviews.
     const adopted = !binding.repoRoot && gate && signalledAdoption && this.matchesUnpinnedGate(binding, gate, signalledAdoption)
+      && !observedPrIsResolved(null, null, signalledAdoption)
       ? signalledAdoption : this.latestRepositoryGateAdoption(binding, gate);
     if (adopted && adopted.key !== observed?.key) {
       // A newer episode still identifies the current PR after it closes.
@@ -3616,23 +3621,21 @@ export class WorkflowManager {
   }
 
   /** Shipping and automatic cancellation must agree on which run owns a pull request. */
-  private *runsHoldingMergeGates(prKey?: string): Generator<WorkflowRun> {
-    const adopted = prKey === undefined ? loadOpenInspectorPrs() : [getInspectorPr(prKey)].filter(pr => pr !== null);
-    const adoptionsByKey = new Map(adopted.map(pr => [pr.key, pr]));
-    for (const binding of this.store.listBindings()) {
+  private *runsHoldingMergeGates(prKey?: string, onlyBinding?: WorkflowBinding): Generator<WorkflowRun> {
+    for (const binding of onlyBinding ? [onlyBinding] : this.store.listBindings()) {
       if (binding.state !== "active") continue;
       const run = this.store.activeRunForBinding(binding.id);
-      const version = run ? this.store.getWorkflowVersionById(run.workflowVersionId) : null;
-      if (!run || version?.completionPolicy.kind !== "inspector") continue;
+      if (!run || this.store.getWorkflowVersionById(run.workflowVersionId)?.completionPolicy.kind !== "inspector") continue;
       const observed = this.observedGateCandidate(binding);
       const gate = this.gateState(run);
       if (gate?.prKey) {
         if (prKey !== undefined && prKey !== gate.prKey) continue;
-        const pin = adoptionsByKey.get(gate.prKey);
-        const open = observed?.key === gate.prKey
-          ? !observed.resolved
-          : pin?.state === "open" && !observedPrIsResolved(null, null, pin);
-        if (open) yield run;
+        if (observed?.key === gate.prKey) {
+          if (!observed.resolved) yield run;
+        } else {
+          const pin = getInspectorPr(gate.prKey);
+          if (pin?.state === "open" && !observedPrIsResolved(null, null, pin)) yield run;
+        }
         continue;
       }
       if (binding.repoRoot) {
@@ -3644,10 +3647,10 @@ export class WorkflowManager {
         yield run;
         continue;
       }
-      // The live observation already accounts for the ledger for its own key.
-      if (gate && adopted.some(pr => pr.key !== observed?.key && this.matchesUnpinnedGate(binding, gate, pr))) {
-        yield run;
-      }
+      if (!gate || !binding.sessionId || !binding.sessionRepoRoot || (prKey && prKey === observed?.key)) continue;
+      // The newest remaining adoption suffices to test the gate-entry cutoff.
+      const adoption = prKey ? getInspectorPr(prKey) : newestOpenInspectorPr(binding.sessionId, binding.sessionRepoRoot, observed?.key);
+      if (adoption && !observedPrIsResolved(null, null, adoption) && this.matchesUnpinnedGate(binding, gate, adoption)) yield run;
     }
   }
 
@@ -9595,6 +9598,7 @@ export class WorkflowManager {
     const now = Date.now();
     if (ageBased && now < this.nextHistorySweepAt) return;
     if (!policy) {
+      this.nextHistorySweepAt = 0;
       this.lastRetentionAt = now;
       this.lastRetentionError = "retention_config_invalid";
       this.lastRetentionCompacted = 0;
@@ -9609,6 +9613,13 @@ export class WorkflowManager {
     this.blockedSweepCursor = blocked.length === WORKFLOW_RETENTION_BATCH_SIZE ? blocked.at(-1) : undefined;
     for (const { id } of blocked) {
       try {
+        if (!this.store.isStaleBlockedRun(id, sweep.completedRunsBefore)) continue;
+        const run = this.store.getRun(id);
+        if (!run) continue;
+        if (this.store.getWorkflowVersionById(run.workflowVersionId)?.completionPolicy.kind === "inspector") {
+          const binding = this.store.getBinding(run.bindingId);
+          if (binding && Array.from(this.runsHoldingMergeGates(undefined, binding)).some(owner => owner.id === id)) continue;
+        }
         if (!this.cancel(id, "history_retention", now).ok) cancellationFailures++;
       } catch {
         cancellationFailures++;

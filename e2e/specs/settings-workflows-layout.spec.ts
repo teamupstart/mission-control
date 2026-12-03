@@ -533,6 +533,25 @@ test("an evidence-only edit preserves a saved 75-day history period", async ({ d
   await shoot(card, "custom-history-after-evidence-edit");
 });
 
+test("a retention draft survives a failed config refresh and can be saved after recovery", async ({ dashboard, daemon }) => {
+  const url = `${daemon.baseURL}/api/workflows/config`;
+  await dashboard.goto(`${daemon.baseURL}/#/settings/workflows`);
+  const card = dashboard.locator('[data-anchor="workflows/retention"]');
+  const history = card.getByRole("combobox", { name: "Keep workflow history for" });
+  await history.selectOption("custom");
+  const days = card.getByRole("spinbutton", { name: "Custom history days" });
+  await days.fill("365");
+  await dashboard.route(url, route => route.fulfill({ status: 503, json: { error: "temporarily unavailable" } }));
+  const apply = card.getByRole("button", { name: "Apply", exact: true });
+  await expect(apply).toBeDisabled({ timeout: 12_000 });
+  await dashboard.unroute(url);
+  await expect(apply).toBeEnabled({ timeout: 12_000 });
+  await expect(days).toHaveValue("365");
+  await apply.click();
+  await expect(history).toHaveValue("365");
+  expect((await (await fetch(url)).json()).retention.completedRunDays).toBe(365);
+});
+
 test("a custom history draft stays selected after a peer changes the saved period", async ({ dashboard, daemon }) => {
   const configUrl = `${daemon.baseURL}/api/workflows/config`;
   expect((await fetch(configUrl, {

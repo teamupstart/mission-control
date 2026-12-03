@@ -340,9 +340,9 @@ export function WorkflowSettingsPanel({
   const [localError, setLocalError] = useState<string | null>(null);
   const [edits, setRetention] = useState<Partial<RetentionDraft>>({});
   const [customHistory, setCustomHistory] = useState(false);
-  const policy = `${config?.retentionMode}-${repair}`;
+  const policy = config ? `${config.retentionMode}-${repair}` : null;
   const [draftPolicy, setDraftPolicy] = useState(policy);
-  if (draftPolicy !== policy) {
+  if (policy && draftPolicy !== policy) {
     // Clear policy-dependent drafts and warnings without remounting deep-linked controls.
     setDraftPolicy(policy);
     setRetention({});
@@ -435,7 +435,7 @@ export function WorkflowSettingsPanel({
       retention: read.value,
       ...(repair && { retentionRepairFrom: { mode: config.retentionMode, limits: config.retention } }),
     };
-    if (!retentionShortens(read.value, config.retention)) {
+    if (!retentionShortens(read.value, config.retention, config.retentionMode)) {
       void save(patch);
       return;
     }

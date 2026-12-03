@@ -18567,12 +18567,13 @@ export function loadOpenInspectorPrs(): InspectorPr[] {
 }
 
 /** Session-scoped adoption hint for a workflow reviewing a secondary checkout. */
-export function newestOpenInspectorPr(sessionId: string, repoRoot: string): InspectorPr | null {
+export function newestOpenInspectorPr(sessionId: string, repoRoot: string, exceptKey?: string): InspectorPr | null {
   const row = openDb().prepare(`
     SELECT * FROM inspector_prs
-    WHERE state = 'open' AND session_id = ? AND repo_root = ?
+    WHERE state = 'open' AND session_id = ? AND repo_root = ? AND key IS NOT ?
+      AND merged_at IS NULL AND observed_state IS NOT 'MERGED'
     ORDER BY adopted_at DESC, rowid ASC LIMIT 1
-  `).get(sessionId, repoRoot) as unknown as InspectorPrRow | undefined;
+  `).get(sessionId, repoRoot, exceptKey ?? null) as unknown as InspectorPrRow | undefined;
   return row ? rowToInspectorPr(row) : null;
 }
 

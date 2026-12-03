@@ -961,7 +961,7 @@ export class Registry extends EventEmitter {
   private managedPipelineCallers = new Map<string, ManagedPipelineCaller>();
   /** Transient provider reservations that cancellation may need to name before host launch. */
   private pipelineEngineerReservations = new Map<string, PipelineEngineerReservationBoundary>();
-  private prObservations = new Map<string, PrObservation>();
+  private prObservations = new Map<string, PrObservation | null>();
   /**
    * Pull requests each session has already been announced as the author of.
    *
@@ -6450,6 +6450,11 @@ export class Registry extends EventEmitter {
     }
   }
 
+  /** A successful negative PR poll is distinct from a session still awaiting its first poll. */
+  hasPolledSessionPr(sessionId: string): boolean {
+    return this.prObservations.has(sessionId);
+  }
+
   prObservationFor(sessionId: string): PrObservation | null {
     return this.prObservations.get(sessionId) ?? null;
   }
@@ -6538,7 +6543,7 @@ export class Registry extends EventEmitter {
           headSha: match.headSha,
         });
       } else {
-        this.prObservations.delete(id);
+        this.prObservations.set(id, null);
       }
       // The PRIMARY repository's live observation, recorded on exactly the rule its
       // secondaries get in `reconcileRepoPrs` - because to the follow-through the primary is

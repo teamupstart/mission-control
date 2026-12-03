@@ -253,6 +253,13 @@ const repositoryCleanupForRun = `SELECT 1 FROM workflow_llm_calls l
   LEFT JOIN workflow_repository_local_owners o ON o.workload_id=w.id
   WHERE l.run_id=r.id AND (o.workload_id IS NOT NULL OR w.state IN ('running','cancellation_pending','interrupted'))`;
 
+const staleBlockEligibility = `r.status = 'blocked' AND r.current_phase IN (${WORKFLOW_RUN_PHASES.map(() => "?").join(", ")})
+  AND r.updated_at <= $before
+  AND NOT EXISTS (SELECT 1 FROM workflow_events e WHERE e.run_id = r.id AND e.ts > $before)
+  AND NOT EXISTS (SELECT 1 FROM workflow_deliveries d
+    WHERE d.run_id = r.id AND d.state IN ('sending', 'uncertain'))
+  AND NOT EXISTS (${repositoryCleanupForRun})`;
+
 // Reaching End records a generation even when the workflow had no publication.
 const completedPublicationAction = `action.submission_id = child.parent_submission_id AND action.state = 'completed'
   AND CASE WHEN json_valid(action.session_action_snapshot_json) AND json_valid(action.output_json) THEN
@@ -353,7 +360,8 @@ function newestReviewOwnerFirst(a: LocalReviewOwner, b: LocalReviewOwner): numbe
 }
 
 function pinnedReviewPr(run: WorkflowRun): string | null {
-  return workflowInspectorGate({ status: run.status, phase: run.currentPhase, gateState: run.gateState })?.prKey ?? null;
+  return workflowInspectorGate({ status: run.status, phase: run.currentPhase, gateState: run.gateState })?.prKey
+    ?? (run.status === "cancelled" ? run.inspectorPrKey : null);
 }
 
 const actionPullRequestKey = `CASE WHEN json_valid(a.output_json)
@@ -5697,9 +5705,9 @@ export class WorkflowStore {
   listRunsNamingGatePr(prKey: string): WorkflowRun[] {
     const rows = this.db.prepare(
       `SELECT * FROM workflow_runs
-        WHERE gate_state_json IS NOT NULL AND instr(gate_state_json, ?) > 0
+        WHERE (status = 'cancelled' AND inspector_pr_key = ?) OR instr(gate_state_json, ?) > 0
         ORDER BY started_at DESC, id DESC`,
-    ).all(JSON.stringify(prKey)) as unknown[];
+    ).all(prKey, JSON.stringify(prKey)) as unknown[];
     return rows.flatMap((row) => {
       try { return [parseWorkflowRunRow(row)]; } catch (error) { diagnose(error); return []; }
     });
@@ -12039,15 +12047,14 @@ export class WorkflowStore {
     // Wrap after the last attempted row so persistent failures cannot monopolize a batch.
     return this.db.prepare(
       `SELECT r.id, r.updated_at AS updatedAt FROM workflow_runs r
-        WHERE r.status = 'blocked' AND r.current_phase IN (${WORKFLOW_RUN_PHASES.map(() => "?").join(", ")})
-          AND r.id NOT IN (SELECT value FROM json_each(?))
-          AND r.updated_at <= ?
-          AND NOT EXISTS (SELECT 1 FROM workflow_events e WHERE e.run_id = r.id AND e.ts > ?)
-          AND NOT EXISTS (SELECT 1 FROM workflow_deliveries d
-            WHERE d.run_id = r.id AND d.state IN ('sending', 'uncertain'))
-          AND NOT EXISTS (${repositoryCleanupForRun})
+        WHERE ${staleBlockEligibility} AND r.id NOT IN (SELECT value FROM json_each(?))
         ORDER BY (r.updated_at, r.id) <= (?, ?), r.updated_at, r.id LIMIT ?`,
-    ).all(...WORKFLOW_RUN_PHASES, JSON.stringify(shippingHolds), before, before, after?.updatedAt ?? null, after?.id ?? null, WORKFLOW_RETENTION_BATCH_SIZE) as RunCursor[];
+    ).all({ $before: before }, ...WORKFLOW_RUN_PHASES, JSON.stringify(shippingHolds), after?.updatedAt ?? null, after?.id ?? null, WORKFLOW_RETENTION_BATCH_SIZE) as RunCursor[];
+  }
+
+  isStaleBlockedRun(id: string, before: number): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM workflow_runs r WHERE r.id = ? AND ${staleBlockEligibility}`)
+      .get({ $before: before }, id, ...WORKFLOW_RUN_PHASES));
   }
 
   runRetention(input: {

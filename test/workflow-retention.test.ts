@@ -937,6 +937,13 @@ test("unreadable retention pauses cleanup until an hourly retry can use the save
     assert.equal(store.getRun("keep")?.evidencePrunedAt, null);
     assert.equal(store.getRun("blocked")?.status, "blocked");
     assert.equal(store.getRun("expire"), null);
+    setAppConfig(entry, { retention: null } as never);
+    await tick();
+    assert.equal(manager.status().lastRetentionError, "retention_config_invalid");
+    setAppConfig(entry, { retention: { completedRunDays: 75 } });
+    await tick();
+    assert.equal(manager.status().lastRetentionError, null);
+    assert.equal(manager.status().lastRetentionAt, Date.now());
   } finally { await manager.stop(); }
 });
 
@@ -1149,6 +1156,28 @@ test("a repository workload and its local owner independently protect a stale bl
   assert.equal(store.getRun("owned")?.status, "blocked");
   db.exec("DELETE FROM workflow_repository_local_owners WHERE workload_id='owned-call'");
   assert.deepEqual(store.staleBlockedRuns(10).map(row => row.id), ["owned"]);
+});
+
+test("a stale block with fresh activity during the cancellation batch stays recoverable", async t => {
+  seedReusableCatalog();
+  insertRun("a-first", "blocked", null);
+  insertRun("b-active-again", "blocked", null);
+  const registry = new Registry();
+  const manager = new WorkflowManager(registry, store);
+  t.after(() => manager.stop());
+  const cancel = manager.cancel.bind(manager);
+  t.mock.method(manager, "cancel", (id: string, reason: string, at: number) => {
+    const result = cancel(id, reason, at);
+    store.appendEvent("b-active-again", "inspector_recheck_requested", {}, at);
+    return result;
+  });
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOW_HISTORY_RETENTION_FLAG: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  registry.applyDiscovery([]);
+  manager.start();
+  assert.equal(store.getRun("a-first")?.status, "cancelled");
+  assert.equal(store.getRun("b-active-again")?.status, "blocked");
 });
 
 for (const scenario of ["full batch", "rejected cancellation", "thrown cancellation"] as const) {

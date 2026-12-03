@@ -496,7 +496,7 @@ test("PATCH refuses a stale repair when a saved limit changes under the same pol
   assert.equal(getWorkflowRetentionForSweep(), null);
 });
 
-test("repairing a damaged retention limit requires confirmation to reduce any valid saved limit", async () => {
+test("repairing a damaged retention limit requires confirmation to reduce any active valid saved limit", async t => {
   const { request } = fixture();
   const path = "/api/workflows/config";
   const patch = (data: object) => request(path, { method: "PATCH", body: body(data) });
@@ -515,7 +515,9 @@ test("repairing a damaged retention limit requires confirmation to reduce any va
   assert.equal((await patch({ retention: repair, retentionConfirmation: { mode: "age-only", current, proposed } })).status, 200);
   assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.retention, proposed);
 
-  // The same repair guard covers evidence age and the legacy count floor.
+  // The same repair guard covers evidence age and the count floor when legacy mode is active.
+  applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_HISTORY_RETENTION_FLAG, enabled: false });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_HISTORY_RETENTION_FLAG, enabled: true }); });
   for (const [damaged, reduction] of [
     [{ ...stored, completedRunDays: -1, maxCompletedRuns: 2000 }, { completedRunDays: 30, rawEvidenceDays: 30 }],
     [{ ...stored, rawEvidenceDays: -1, maxCompletedRuns: 2000 }, { rawEvidenceDays: 30, maxCompletedRuns: 1000 }],
@@ -524,6 +526,14 @@ test("repairing a damaged retention limit requires confirmation to reduce any va
     assert.equal((await patch({ retention: reduction })).status, 409);
     assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.retention, damaged);
   }
+});
+
+test("age-only PUT can reset the inactive newest-runs limit without confirmation", async () => {
+  const { request } = fixture();
+  setAppConfig(APP_CONFIG_ENTRIES.workflows, { retention: { maxCompletedRuns: 1200 } });
+  const saved = await request("/api/workflows/config", { method: "PUT", body: body({ skipPassedJudges: false }) });
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).retention.maxCompletedRuns, 1000);
 });
 
 test("the compatibility PUT validates replacement limits and the inherited history duration", async () => {

@@ -1115,6 +1115,26 @@ for (const source of ["pinned gate", "unpinned adoption", "live session URL", "u
   });
 }
 
+test("startup protects an unadopted primary PR from its durable episode until discovery", async t => {
+  const seeded = await seed({ enabled: false, adopted: false });
+  await seeded.manager.stop();
+  const { registry, ids, store, key } = seeded;
+  pollSessionPr(seeded, "open");
+  assert.equal(registry.recordedWorkEpisodeForSession(ids.session)?.prUrl, seeded.url);
+  store.setRunState(ids.run, "blocked", "round_limit", workflowJson(gateOf(seeded)));
+  // The restarted registry has no PR chip or successful poll yet.
+  const restarted = new Registry();
+  const session = { ...registry.getSession(ids.session)!, prUrl: null, prState: null };
+  t.mock.method(restarted, "getSession", (id: string) => id === ids.session ? session : undefined);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 31 * 86_400_000 });
+  const manager = new WorkflowManager(restarted, store);
+  t.after(() => manager.stop());
+  assert.equal(manager.mergeGate(key), "pending");
+  restarted.applyDiscovery([]);
+  manager.start();
+  assert.equal(store.getRun(ids.run)?.status, "blocked");
+});
+
 test("retention preserves a repository-scoped Shipping veto on its unadopted PR until closure", async t => {
   const repoRoot = "/other";
   const seeded = await seed({ adopted: false, enabled: false, scopedRepoRoot: repoRoot });
@@ -1450,6 +1470,10 @@ test("an unpinned repository gate and Shipping reject a pre-entry fallback and a
 
     const eligible = "owner/unpinned-fallback#43";
     adoptInspectorPr({ ...inspectorPr(eligible, "https://github.com/owner/unpinned-fallback/pull/43", ids.session, enteredAt + 1), repoRoot });
+    const merged = "owner/unpinned-fallback#44";
+    adoptInspectorPr({ ...inspectorPr(merged, "https://github.com/owner/unpinned-fallback/pull/44", ids.session, enteredAt + 2), repoRoot });
+    updateInspectorPr(merged, { mergedAt: enteredAt + 3 }, enteredAt + 3);
+    assert.equal(manager.mergeGate(merged), "none");
     assert.equal(manager.mergeGate(eligible), "pending");
     assert.ok(manager.recheckInspector(ids.run, "eligible-fallback").ok);
     await manager.settleBackgroundWork();
@@ -5857,7 +5881,7 @@ for (const newer of [
   });
 }
 
-for (const ownership of ["pinned gate", "Pull Request action"]) {
+for (const ownership of ["pinned gate", "Pull Request action", "retention-cancelled gate"]) {
   test(`expiring a cancelled ${ownership} owner cannot revive an older local approval`, async t => {
     const seeded = await seedLocal();
     t.after(localTeardown(seeded));
@@ -5865,11 +5889,18 @@ for (const ownership of ["pinned gate", "Pull Request action"]) {
     const ask = (manager: InstanceType<typeof WorkflowManager>) =>
       manager.localReviewMatch(key, { headSha: head, baseRefName: "main" });
     assert.equal((await ask(seeded.manager))?.submissionId, ids.submission);
-    const newer = await newerRunOnSamePullRequest(seeded, { stage: true, status: "cancelled" });
+    const newer = await newerRunOnSamePullRequest(seeded, {
+      stage: true, status: ownership === "retention-cancelled gate" ? undefined : "cancelled",
+    });
     cloneRow("workflow_bindings", ids.binding, { id: "another-binding", note_key: "another-note" });
     db.prepare("UPDATE workflow_runs SET binding_id=? WHERE id=?").run("another-binding", newer);
+    if (ownership === "retention-cancelled gate") {
+      assert.equal(store.getRun(newer)?.inspectorPrKey, key);
+      store.cancelRun(newer, "cancelled:history_retention", Date.now());
+      assert.equal(store.getRun(newer)?.status, "cancelled");
+    }
     if (ownership === "Pull Request action") {
-      db.prepare("UPDATE workflow_runs SET gate_state_json=NULL WHERE id=?").run(newer);
+      db.prepare("UPDATE workflow_runs SET gate_state_json=NULL, inspector_pr_key=NULL WHERE id=?").run(newer);
       store.insertAttempt({ id: "pr-action", submissionId: `${newer}-submission`, nodeId: "pull-request",
         attempt: 1, state: "running", persona: null, inputFingerprint: "pr-action", now: Date.now() });
       store.finishAttempt("pr-action", { state: "completed", output: workflowJson({

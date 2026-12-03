@@ -3141,7 +3141,7 @@ before applying the age cutoff, so the total includes runs still within the sele
 
 Settings backups preserve an explicitly saved history duration. If the duration was unset, restoring the backup uses the restored policy’s default of 30 days for age-based cleanup or 180 days for legacy cleanup.
 
-When a review expires, its adopted pull request remembers the review’s start time and run ID. Shipping can accept a later matching Local Inspector review. An older retained approval stays superseded even if Foreman still needs its history for a handoff.
+When a review expires, cleanup records its start time and run ID against its pull request key, even if Inspector adopts that pull request later. Shipping can accept a later matching Local Inspector review. An older retained approval stays superseded even if Foreman still needs its history for a handoff.
 
 The daemon sweeps after recovery and daily while running. Each sweep validates the stored retention limits independently of other settings. If it cannot read the limits, it pauses evidence compaction, history deletion, and automatic cancellation. Workflow health reports `retention_config_invalid` until a retry reads valid limits.
 

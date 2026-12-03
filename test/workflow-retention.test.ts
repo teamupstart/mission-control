@@ -947,6 +947,29 @@ test("unreadable retention pauses cleanup until an hourly retry can use the save
   } finally { await manager.stop(); }
 });
 
+test("an hourly sweep retries publishing committed deletions before starting the daily interval", async t => {
+  const hour = 3_600_000;
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "workflow-history-retention", enabled: true });
+  seedReusableCatalog();
+  insertRun("expired", "completed", 1);
+  const registry = new Registry();
+  registry.initializeWorkflowRuns(store.listRunSummaries());
+  const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
+  t.after(() => manager.stop());
+  const remove = t.mock.method(registry, "removeWorkflowRun");
+  remove.mock.mockImplementationOnce(() => { throw new Error("publication failed"); });
+  registry.applyDiscovery([]);
+  manager.start();
+  assert.equal(store.getRun("expired"), null);
+  assert.equal(manager.status().lastRetentionError, "retention_failed");
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(hour);
+  assert.deepEqual(remove.mock.calls.map(call => call.arguments[0]), ["expired", "expired"]);
+  assert.equal(manager.status().lastRetentionError, null);
+});
+
 test("manager publishes committed run removals and isolates retention sweep failure", async () => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   applyFeatureFlagIntent({ kind: "flag", id: "workflow-history-retention", enabled: false });

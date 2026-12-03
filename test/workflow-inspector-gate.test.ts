@@ -1089,6 +1089,12 @@ for (const source of ["pinned gate", "unpinned adoption", "live session URL", "u
       if (source === "unadopted live session URL") assert.equal(getInspectorPr(key), null);
       else adoptInspectorPr(inspectorPr(key, url, hintOnly ? "other-session" : ids.session, Date.now()));
     }
+    if (source === "unpinned adoption") {
+      const closed = "owner/repo#100";
+      adoptInspectorPr(inspectorPr(closed, "https://github.com/owner/repo/pull/100", ids.session, Date.now() + 1));
+      updateInspectorPr(closed, { observedState: "CLOSED" }, Date.now() + 2);
+      assert.equal(seeded.manager.mergeGate(closed), "none");
+    }
     if (source !== "unpinned adoption") pollSessionPr(seeded, "open");
     const day = 86_400_000;
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 31 * day });
@@ -1133,6 +1139,24 @@ test("startup protects an unadopted primary PR from its durable episode until di
   restarted.applyDiscovery([]);
   manager.start();
   assert.equal(store.getRun(ids.run)?.status, "blocked");
+});
+
+test("a rejected primary PR observation preserves the episode hold until a successful negative poll", async t => {
+  const seeded = await seed({ enabled: false, adopted: false });
+  t.after(() => seeded.manager.stop());
+  const { registry, ids, key } = seeded;
+  pollSessionPr(seeded, "open");
+  const episode = registry.recordedWorkEpisodeForSession(ids.session)!;
+  const session = registry.getSession(ids.session)!;
+  registry.reconcilePrs(new Map([[ids.session, {
+    url: "https://github.com/owner/repo/pull/999", number: 999, state: "open", checks: null,
+    branch: session.gitBranch!, agentSessionId: session.agentSessionId, episodeId: episode.episodeId,
+    createdAt: episode.startedAt, mergedAt: null, headSha: seeded.head, worktreeHeadSha: seeded.head,
+  }]]), new Set());
+  assert.equal(registry.getSession(ids.session)?.prUrl, null);
+  assert.equal(seeded.manager.mergeGate(key), "pending");
+  registry.reconcilePrs(new Map(), new Set());
+  assert.equal(seeded.manager.mergeGate(key), "none");
 });
 
 test("retention preserves a repository-scoped Shipping veto on its unadopted PR until closure", async t => {
@@ -5881,7 +5905,7 @@ for (const newer of [
   });
 }
 
-for (const ownership of ["pinned gate", "Pull Request action", "retention-cancelled gate"]) {
+for (const ownership of ["pinned gate", "Pull Request action", "retention-cancelled gate", "later adoption"]) {
   test(`expiring a cancelled ${ownership} owner cannot revive an older local approval`, async t => {
     const seeded = await seedLocal();
     t.after(localTeardown(seeded));
@@ -5899,7 +5923,7 @@ for (const ownership of ["pinned gate", "Pull Request action", "retention-cancel
       store.cancelRun(newer, "cancelled:history_retention", Date.now());
       assert.equal(store.getRun(newer)?.status, "cancelled");
     }
-    if (ownership === "Pull Request action") {
+    if (ownership === "Pull Request action" || ownership === "later adoption") {
       db.prepare("UPDATE workflow_runs SET gate_state_json=NULL, inspector_pr_key=NULL WHERE id=?").run(newer);
       store.insertAttempt({ id: "pr-action", submissionId: `${newer}-submission`, nodeId: "pull-request",
         attempt: 1, state: "running", persona: null, inputFingerprint: "pr-action", now: Date.now() });
@@ -5908,10 +5932,13 @@ for (const ownership of ["pinned gate", "Pull Request action", "retention-cancel
       }) }, Date.now());
     }
     assert.equal(await ask(seeded.manager), null);
+    const originalPr = getInspectorPr(key)!;
+    if (ownership === "later adoption") db.prepare("DELETE FROM inspector_prs WHERE key=?").run(key);
     const now = store.getRun(newer)!.completedAt!;
     assert.deepEqual(store.runRetention({ mode: "age-only", rawEvidenceBefore: 0,
       completedRunsBefore: now, maxCompletedRuns: 1000, now }).deletedRunIds, [newer]);
     assert.ok(store.getRun(ids.run));
+    if (ownership === "later adoption") adoptInspectorPr(originalPr);
     const restarted = new WorkflowManager(seeded.registry, new WorkflowStore(db), {
       resolveCommitTree: async () => REVIEWED_TREE,
     });

@@ -938,6 +938,7 @@ export class WorkflowManager {
   private retentionTimer: ReturnType<typeof setInterval> | null = null;
   private retentionRunning = false;
   private nextHistorySweepAt = 0;
+  private readonly pendingRetentionUpdates = new Map<string, "compact" | "remove">();
   private blockedSweepCursor?: RunCursor;
   private retentionMaintenanceFailed = false;
   private resumptionTimer: ReturnType<typeof setInterval> | null = null;
@@ -9634,10 +9635,15 @@ export class WorkflowManager {
     this.lastRetentionCompacted = result.compactedRunIds.length;
     this.lastRetentionDeleted = result.deletedRunIds.length;
     const batchFull = result.finishedBatchFull || blocked.length === WORKFLOW_RETENTION_BATCH_SIZE;
+    for (const id of result.compactedRunIds) this.pendingRetentionUpdates.set(id, "compact");
+    for (const id of result.deletedRunIds) this.pendingRetentionUpdates.set(id, "remove");
+    for (const [id, update] of this.pendingRetentionUpdates) {
+      if (update === "remove") this.registry.removeWorkflowRun(id);
+      else this.publishRun(id);
+      this.pendingRetentionUpdates.delete(id);
+    }
     this.nextHistorySweepAt = ageBased && !failed && !batchFull
       ? now + dayMs : 0;
-    for (const id of result.compactedRunIds) this.publishRun(id);
-    for (const id of result.deletedRunIds) this.registry.removeWorkflowRun(id);
     workflowLog(failed > 0 ? "error" : "info", {
       event: failed > 0
         ? "retention_partial_failure"

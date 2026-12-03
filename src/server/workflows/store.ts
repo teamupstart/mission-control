@@ -595,6 +595,7 @@ export const WORKFLOW_TABLES = [
   "workflow_publish_requests",
   "workflow_bindings",
   "workflow_expired_submission_receipts",
+  "workflow_expired_review_owners",
   "workflow_runs",
   "workflow_submissions",
   "workflow_repository_artifacts",
@@ -5804,8 +5805,8 @@ export class WorkflowStore {
 
 
   private latestExpiredReviewOwner(prKey: string): LocalReviewOwner | undefined {
-    return this.db.prepare(`SELECT expired_review_run_id AS id, expired_review_started_at AS startedAt
-      FROM inspector_prs WHERE key = ? AND expired_review_run_id IS NOT NULL`).get(prKey) as LocalReviewOwner | undefined;
+    return this.db.prepare(`SELECT run_id AS id, started_at AS startedAt
+      FROM workflow_expired_review_owners WHERE pr_key = ?`).get(prKey) as LocalReviewOwner | undefined;
   }
 
   /** Only direct owners newer than the last expired review may vouch for a PR. */
@@ -5820,7 +5821,7 @@ export class WorkflowStore {
       .sort(newestReviewOwnerFirst);
   }
 
-  /** Advance the adopted PR's review boundary in the same transaction that removes its owner. */
+  /** Advance the PR's review boundary in the same transaction that removes its owner. */
   private recordExpiredReviewOwner(run: WorkflowRun): void {
     const rows = this.db.prepare(`SELECT DISTINCT ${actionPullRequestKey} AS prKey
       FROM workflow_submissions s JOIN workflow_node_attempts a ON a.submission_id = s.id
@@ -5831,8 +5832,9 @@ export class WorkflowStore {
     for (const key of keys) {
       const expired = this.latestExpiredReviewOwner(key);
       if (!expired || newestReviewOwnerFirst(run, expired) < 0) {
-        this.db.prepare(`UPDATE inspector_prs SET expired_review_run_id = ?, expired_review_started_at = ?
-          WHERE key = ?`).run(run.id, run.startedAt, key);
+        this.db.prepare(`INSERT INTO workflow_expired_review_owners (pr_key, run_id, started_at) VALUES (?, ?, ?)
+          ON CONFLICT(pr_key) DO UPDATE SET run_id=excluded.run_id, started_at=excluded.started_at`)
+          .run(key, run.id, run.startedAt);
       }
     }
   }

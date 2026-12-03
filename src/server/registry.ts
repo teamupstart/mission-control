@@ -6542,6 +6542,9 @@ export class Registry extends EventEmitter {
           episodeId: acceptedEpisode.episodeId,
           headSha: match.headSha,
         });
+      } else if (found.has(id)) {
+        // A rejected match is inconclusive about the PR already owned by this episode.
+        this.prObservations.delete(id);
       } else {
         this.prObservations.set(id, null);
       }

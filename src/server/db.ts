@@ -374,7 +374,8 @@ let db: DatabaseSync | undefined;
 // 85: retain first-run evidence eligibility on the binding after run history expires.
 // 86: keep manual request identities and external artifact pins after workflow history expires.
 // 87: remember superseding Local Inspector owners after their workflow history expires.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 87;
+// 88: preserve the newest expired review owner even before a pull request is adopted.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 88;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1600,6 +1601,11 @@ function createSchemaObjects(d: DatabaseSync): void {
       ON workflow_submissions(trigger_key);
 
     -- Retained on history expiry, released when the owning binding is reset.
+    CREATE TABLE IF NOT EXISTS workflow_expired_review_owners (
+      pr_key TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      started_at INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS workflow_expired_submission_receipts (
       trigger_key TEXT PRIMARY KEY NOT NULL,
       binding_id TEXT NOT NULL REFERENCES workflow_bindings(id) ON DELETE CASCADE,
@@ -2593,8 +2599,6 @@ function createSchemaObjects(d: DatabaseSync): void {
       stack_state        TEXT,           -- JSON StackObservation: the last lifecycle observation
       stack_await_replacement_at INTEGER, -- the operator chose Wait for a replacement
       local_review_head_sha TEXT,        -- head matched to a passed Local Inspector review
-      expired_review_run_id TEXT,
-      expired_review_started_at INTEGER,
       adopted_at       INTEGER NOT NULL,
       updated_at       INTEGER NOT NULL
     );
@@ -5467,8 +5471,12 @@ function migrate(d: DatabaseSync): void {
   // with no default: a row written before it was never matched, so it reads as reviewed (or
   // not) on GitHub exactly as before.
   addColumn(d, "inspector_prs", "local_review_head_sha", "TEXT");
-  addColumn(d, "inspector_prs", "expired_review_run_id", "TEXT");
-  addColumn(d, "inspector_prs", "expired_review_started_at", "INTEGER");
+  if (databaseSchemaVersion(d) < 88 && hasColumn(d, "inspector_prs", "expired_review_run_id")) {
+    d.exec(`INSERT INTO workflow_expired_review_owners (pr_key, run_id, started_at)
+      SELECT key, expired_review_run_id, expired_review_started_at FROM inspector_prs
+      WHERE expired_review_run_id IS NOT NULL AND expired_review_started_at IS NOT NULL
+      ON CONFLICT(pr_key) DO NOTHING`);
+  }
   // One row per (pull request, prompt kind, condition tip): the claim taken BEFORE a catch-up
   // or restack prompt is typed, exactly as CodeRabbit's receipts are. `outcome` is
   // `uncertain` from the claim until delivery is confirmed (`delivered`); a confirmed
@@ -18571,7 +18579,7 @@ export function newestOpenInspectorPr(sessionId: string, repoRoot: string, excep
   const row = openDb().prepare(`
     SELECT * FROM inspector_prs
     WHERE state = 'open' AND session_id = ? AND repo_root = ? AND key IS NOT ?
-      AND merged_at IS NULL AND observed_state IS NOT 'MERGED'
+      AND merged_at IS NULL AND observed_state IS NOT 'MERGED' AND observed_state IS NOT 'CLOSED'
     ORDER BY adopted_at DESC, rowid ASC LIMIT 1
   `).get(sessionId, repoRoot, exceptKey ?? null) as unknown as InspectorPrRow | undefined;
   return row ? rowToInspectorPr(row) : null;

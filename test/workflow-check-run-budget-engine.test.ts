@@ -285,7 +285,7 @@ function gateOutcome(
   nodeId = "gate",
 ): Record<string, unknown> {
   const attempt = store.latestAttemptForNode(submissionId, nodeId);
-  assert.ok(attempt, `no ${nodeId} attempt in ${submissionId}`);
+  assert.ok(attempt?.output, `no ${nodeId} outcome in ${submissionId}`);
   return attempt.output as Record<string, unknown>;
 }
 

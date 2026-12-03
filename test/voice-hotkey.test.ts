@@ -124,7 +124,7 @@ test("tap toggles, hold during auto-mute publishes physical edges, other holds d
   hardware.stop();
 });
 
-test("an in-call hold expires two minutes from key-down and a late key-up cannot deliver", t => {
+test("an in-call hold expires 120 seconds from key-down and a late key-up cannot deliver", t => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1000 });
   const clock = () => Date.now() * 1000;
   let edge!: (down: boolean, at: number) => void;
@@ -150,17 +150,17 @@ test("dedicated holds start immediately, expire without delivery on lost key-up,
   const hardware = new VoiceHardware({ value: { register(_, cb) { edge = cb; return true; }, unregister() {} } },
     { reason: "Unavailable" }, () => -1, () => assert.fail("dedicated key toggled mute"), () => {}, clock);
   t.after(() => hardware.stop());
-  hardware.update("ctrl+k", "waiting-for-key", false, undefined, undefined, crypto.randomUUID());
+  hardware.update("ctrl+k", "waiting-for-key", false, undefined, undefined, crypto.randomUUID(), 330_000);
   edge(true, clock());
   assert.equal(hardware.report().pushToTalk, true);
-  t.mock.timers.tick(120_000);
+  t.mock.timers.tick(330_000);
   assert.equal(hardware.report().pushToTalk, false);
   assert.equal(hardware.report().pushToTalkReleasedAtHostUs, undefined);
   edge(false, clock());
   t.mock.timers.tick(1);
   edge(true, clock());
   assert.equal(hardware.report().pushToTalk, true);
-  t.mock.timers.tick(119_999);
+  t.mock.timers.tick(329_999);
   assert.equal(hardware.report().pushToTalk, true);
   t.mock.timers.tick(1);
   assert.equal(hardware.report().pushToTalk, false);
@@ -171,6 +171,40 @@ test("dedicated holds start immediately, expire without delivery on lost key-up,
   assert.equal(hardware.report().pushToTalk, true);
   hardware.update("ctrl+k", "listening");
   edge(false, clock());
+  assert.equal(hardware.report().pushToTalkReleasedAtHostUs, undefined);
+});
+
+test("withdrawing extended hold support cancels the active desktop hold and rearms at 120 seconds", t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const clock = () => Date.now() * 1000;
+  let edge!: (down: boolean, at: number) => void;
+  const hardware = new VoiceHardware({ value: { register(_, cb) { edge = cb; return true; }, unregister() {} } },
+    { reason: "Unavailable" }, () => -1, () => assert.fail("dedicated key toggled mute"), () => {}, clock);
+  t.after(() => hardware.stop());
+  const session = crypto.randomUUID();
+  const update = (limitMs?: number) => hardware.update("ctrl+k", "waiting-for-key", false, undefined, undefined, session, limitMs);
+  update(180_000);
+  edge(true, clock());
+  t.mock.timers.tick(120_000);
+  update(180_000);
+  assert.equal(hardware.report().pushToTalk, true);
+
+  update();
+  assert.equal(hardware.report().pushToTalk, false);
+  assert.equal(hardware.report().pushToTalkPressedAtHostUs, undefined);
+  assert.equal(hardware.report().pushToTalkReleasedAtHostUs, undefined);
+  t.mock.timers.tick(1);
+  edge(false, clock());
+  assert.equal(hardware.report().pushToTalkReleasedAtHostUs, undefined);
+
+  t.mock.timers.tick(1);
+  const fresh = clock();
+  edge(true, fresh);
+  t.mock.timers.tick(119_999);
+  assert.equal(hardware.report().pushToTalk, true);
+  assert.equal(hardware.report().pushToTalkPressedAtHostUs, fresh);
+  t.mock.timers.tick(1);
+  assert.equal(hardware.report().pushToTalk, false);
   assert.equal(hardware.report().pushToTalkReleasedAtHostUs, undefined);
 });
 

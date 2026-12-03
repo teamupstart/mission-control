@@ -12,7 +12,7 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "@shared/feature-flag-registry.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
 import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
@@ -3580,6 +3580,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         || c.req.header("x-mission-operation-actor") === "foreman") {
       return c.json({ error: "Only the operator can record a workflow decision" }, 403);
     }
+    if (!featureEnabled(WORKFLOW_DECISION_RECORDING_FLAG)) {
+      return c.json({ error: "Workflow decision recording preview is off" }, 403);
+    }
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, RecordWorkflowDecisionSchema);
@@ -6502,7 +6505,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       });
       if (!complete) return c.json({ error: "Answer every decision first." }, 400);
     }
-    const result = resolveReview(id, parsed.data, by);
+    const { workflowDecisionRequestId, response, action } = parsed.data;
+    const review = registry.getReview(id);
+    const workflowDecisionVerified = !!(workflowDecisionRequestId && response && action === "answer"
+      && review?.kind === "input" && (review.workflowDecisionEligible ?? review.snoozable)
+      && by === "human" && trustedLoopbackJsonRequest(c) && !sessionControlCallerRefusal(c)
+      && c.req.header("x-mission-operation-actor") !== "foreman"
+      && await authorizeWorkflowDecision({ reviewId: id, requestId: workflowDecisionRequestId, decision: response }));
+    if (workflowDecisionRequestId && !workflowDecisionVerified) {
+      return c.json({ error: "The desktop could not verify this answer. Try submitting it again." }, 403);
+    }
+    const result = resolveReview(id, parsed.data, by, workflowDecisionVerified);
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });
 

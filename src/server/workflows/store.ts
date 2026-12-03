@@ -9773,6 +9773,29 @@ export class WorkflowStore {
     return this.operatorDecisionRefreshReason(runId, submissionId) !== null;
   }
 
+  /** Retire a stale feedback packet only while the writer can prove it was never sent. */
+  retireUnsentDecisionFeedback(deliveryId: string, error: string, neverPasted: boolean, now = Date.now()): boolean {
+    return this.transact(() => {
+      const delivery = this.getDelivery(deliveryId);
+      if (delivery?.kind !== "persona_feedback" || delivery.deliveredAt !== null
+          || !(delivery.state === "prepared" || delivery.state === "refused"
+            || (neverPasted && delivery.state === "sending"))) return false;
+      this.setDeliveryState(deliveryId, "cancelled", error, now);
+      const run = this.getRunMetadata(delivery.runId);
+      const latest = this.latestSubmissionMetadata(delivery.runId);
+      if (!run || latest?.id !== delivery.submissionId || latest.status !== "waiting_for_session"
+          || (run.status !== "waiting_for_session" && !(run.status === "blocked"
+            && (run.currentPhase === "delivery_blocked" || run.currentPhase === "delivery_refused")))) return true;
+      const detail = { submissionId: latest.id, error };
+      if (!this.submissionRequiresOperatorDecisionRefresh(run.id, latest.id)) {
+        this.appendEvent(run.id, "submission_operator_decisions_stale", detail, now);
+      }
+      this.setRunState(run.id, "waiting_for_session", WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
+        withInspectorGate(detail, inspectorGateState(run)), now);
+      return true;
+    });
+  }
+
   operatorDecisionRefreshReason(runId: string, submissionId: string): string | null {
     const row = this.db.prepare(`SELECT json_extract(payload_json, '$.error') AS error FROM workflow_events
       WHERE run_id = ? AND event_kind = 'submission_operator_decisions_stale'

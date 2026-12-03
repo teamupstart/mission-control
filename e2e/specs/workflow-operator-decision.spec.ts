@@ -1,7 +1,8 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
+import { WORKFLOW_DECISION_RECORDING_FLAG } from "../../src/shared/feature-flag-registry.ts";
 import { _electron as electron } from "playwright";
 import { test, expect } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
@@ -63,12 +64,19 @@ test("a trusted desktop click records the exact workflow decision once", async (
     });
     const entries = async () => (await api(daemon, runPath)).events.filter((event: { kind: string }) =>
       event.kind === "operator_decision_recorded");
-    expect((await direct({ requestId: crypto.randomUUID(), decision })).status).toBe(403);
-    expect(await entries()).toHaveLength(0);
-
     await page.goto(`${daemon.baseURL}/#/runs/${run.id}`);
     await page.getByRole("tab", { name: /^Intent/ }).click();
-    await page.getByRole("textbox", { name: "Decision for this run" }).fill(decision);
+    const decisionBox = page.getByRole("textbox", { name: "Decision for this run" });
+    await expect(decisionBox).toHaveCount(0);
+    const previewOff = await direct({ requestId: crypto.randomUUID(), decision });
+    expect(previewOff.status).toBe(403);
+    expect(await previewOff.json()).toMatchObject({ error: "Workflow decision recording preview is off" });
+    expect(await entries()).toHaveLength(0);
+
+    await api(daemon, "/api/feature-flags", { kind: "flag", id: WORKFLOW_DECISION_RECORDING_FLAG, enabled: true }, "PUT");
+    await page.reload();
+    await page.getByRole("tab", { name: /^Intent/ }).click();
+    await decisionBox.fill(decision);
     const record = page.getByRole("button", { name: "Record decision", exact: true });
     await record.evaluate((button: HTMLButtonElement) => button.click());
     await expect(page.getByRole("alert").filter({ hasText: "Record this decision from" })).toBeVisible();
@@ -97,6 +105,28 @@ test("a trusted desktop click records the exact workflow decision once", async (
       await page.getByRole("tabpanel", { name: /^Intent/ })
         .screenshot({ path: join(directory, "recorded-decision.png") });
     }
+
+    const question = "Which recovery behavior applies to newly identified leases?";
+    const response = "Recover newly identified leases automatically.";
+    const filed = await fetch(`${daemon.baseURL}/mcp/reviews`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
+      body: JSON.stringify({ env: {}, sessionId: session.id, cwd: session.cwd, kind: "input",
+        title: question, body: question, workflowDecisionEligible: true }),
+    });
+    expect(filed.ok).toBe(true);
+    const { id } = await filed.json();
+    const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+    await expect(async () => {
+      if (!(await inbox.isVisible())) await page.locator("button.pulse-seg", { hasText: "to answer" }).click({ timeout: 3000 });
+      await expect(inbox).toBeVisible({ timeout: 3000 });
+    }).toPass({ timeout: 30_000 });
+    const answerField = inbox.getByPlaceholder("Your answer…");
+    await answerField.fill(response);
+    await answerField.press("Meta+Enter");
+    await expect(answerField).toBeHidden();
+    const answers = await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/workflow-input-decisions`);
+    expect(answers).toEqual(expect.arrayContaining([expect.objectContaining({ reviewId: id, answer: response })]));
   } finally {
     await app.close();
   }

@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useState, type Ref } from "react";
 import type { PaneDialog, PlanDecisionAnswer, ReviewItem, Session, SessionNoteSummary } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
+import { authorizeWorkflowDecision, canAuthorizeWorkflowDecision } from "../lib/session-control-authorization.ts";
 import { DiffView } from "./DiffView.tsx";
 import { PlanView } from "./PlanView.tsx";
 import { ChatGlyph, DecisionForm, decisionChoiceKey } from "./PlanDecisions.tsx";
@@ -285,6 +286,16 @@ export function ReviewCard({
     selections: PlanDecisionAnswer[] | null = null,
     voiceSubmitId?: string,
   ) {
+    let decisionRequestId: string | undefined;
+    if (action === "answer" && response && review.kind === "input" && !selections?.every(answer => answer.chat)
+        && (review.workflowDecisionEligible ?? review.snoozable) && canAuthorizeWorkflowDecision()) {
+      const requestId = crypto.randomUUID();
+      if (!authorizeWorkflowDecision({ requestId, reviewId: review.id, decision: response })) {
+        setErr("The desktop could not verify this answer. Try submitting it again.");
+        return;
+      }
+      decisionRequestId = requestId;
+    }
     setBusy(true);
     setErr(null);
     const r = await api.resolveReview(
@@ -295,6 +306,7 @@ export function ReviewCard({
       // Granted only alongside an approval of this bundle, never with "Needs revision".
       action === "answer" && finalBundle && approveFuture && approvesFinalBundle(selections),
       voiceSubmitId,
+      decisionRequestId,
     );
     setBusy(false);
     if (!r.ok) {

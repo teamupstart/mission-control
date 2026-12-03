@@ -393,7 +393,7 @@ let db: DatabaseSync | undefined;
 // 102: order review answers and direct workflow decisions recorded in the same millisecond.
 // 103: keep eligible review answers linked to their run across session reattachment.
 // 104: record the start of the current attachment for review-answer eligibility.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 104;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 105;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -5355,6 +5355,7 @@ function migrate(d: DatabaseSync): void {
   // which is exactly what every row written before this was.
   addColumn(d, "reviews", "snoozable", "INTEGER");
   addColumn(d, "reviews", "workflow_decision_eligible", "INTEGER");
+  addColumn(d, "reviews", "workflow_decision_verified", "INTEGER NOT NULL DEFAULT 0");
   // Both sources take their sequence from the same table inside the recording statement.
   // Eligibility for evaluation is checked by the reader independently of recording order.
   // Older records keep their deterministic fallback because their cross-source order is unknown.
@@ -6789,14 +6790,17 @@ export function updateReviewStatus(
   resolvedBy: ReviewActor | null = null,
   /** Why the daemon closed it unanswered, written in the same statement as the settle. */
   closedReason: ReviewClosedReason | null = null,
+  workflowDecisionVerified = false,
 ): void {
   openDb()
     .prepare(
       `UPDATE reviews
-          SET status = ?, response = ?, resolved_at = ?, selections = ?, resolved_by = ?, closed_reason = ?
+          SET status = ?, response = ?, resolved_at = ?, selections = ?, resolved_by = ?, closed_reason = ?,
+              workflow_decision_verified = ?
         WHERE id = ?`,
     )
-    .run(status, response, resolvedAt, jsonArrayColumn(selections), resolvedBy, closedReason, id);
+    .run(status, response, resolvedAt, jsonArrayColumn(selections), resolvedBy, closedReason,
+      Number(workflowDecisionVerified), id);
 }
 
 /**
@@ -7246,7 +7250,7 @@ export function workflowDecisionRecordingOrder(db: DatabaseSync = openDb()): num
 // Recording order determines which side of the freeze an answer belongs to when both ordinals exist.
 const operatorReviewAnswerFilter = `
   reviews.kind = 'input' AND COALESCE(workflow_decision_eligible, snoozable) = 1
-    AND status = 'answered' AND resolved_by = 'human'
+    AND status = 'answered' AND resolved_by = 'human' AND workflow_decision_verified = 1
     AND COALESCE(recorded.ordinal > :decisionOrderAtFreeze, resolved_at > :frozenAt)
     AND trim(response) <> ''
 `;

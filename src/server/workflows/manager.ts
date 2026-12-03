@@ -8221,13 +8221,34 @@ export class WorkflowManager {
       return;
     }
     const actionAttemptId = delivery.kind === "session_action" ? delivery.nodeAttemptId : null;
-    const readActionDecisionError = () => {
+    const readDeliveryDecisionError = () => {
       const action = actionAttemptId ? this.resolveSessionAction(actionAttemptId) : null;
-      return action ? this.sessionActionDecisionError(action) : null;
+      if (action) return this.sessionActionDecisionError(action);
+      if (delivery.kind !== "persona_feedback"
+          || this.store.submissionRequiresOperatorDecisionRefresh(delivery.runId, delivery.submissionId)) return null;
+      const run = this.store.getRun(delivery.runId);
+      const binding = run ? this.store.getBinding(run.bindingId) : null;
+      const submission = this.store.latestSubmission(delivery.runId);
+      if (!run || !binding || submission?.id !== delivery.submissionId) return null;
+      const version = this.store.getWorkflowVersionById(run.workflowVersionId);
+      if (!version?.graph.nodes.some(node => node.kind === "persona"
+        && PersonaVerdictSchema.safeParse(this.store.latestAttemptForNode(submission.id, node.id)?.verdict)
+          .data?.verdict === "fail")) return null;
+      return this.operatorAnswersFreshness(run, binding, submission)?.message ?? null;
     };
-    let staleDecisions = readActionDecisionError();
-    if (actionAttemptId && staleDecisions !== null) {
-      this.holdSessionActionForOperatorDecisions(delivery.runId, delivery.submissionId, staleDecisions, { attemptId: actionAttemptId });
+    const retireStaleDelivery = (error: string, neverPasted: boolean) => {
+      if (actionAttemptId) return this.holdSessionActionForOperatorDecisions(delivery.runId, delivery.submissionId,
+        error, { attemptId: actionAttemptId, ...(neverPasted ? { refusedDeliveryId: delivery.id } : {}) });
+      if (!this.store.retireUnsentDecisionFeedback(delivery.id, error, neverPasted)) return false;
+      this.queuedDeliveries.delete(delivery.id);
+      this.scheduleWaitingDelivery(delivery.submissionId);
+      this.scheduleQueuedDeliveries(delivery.noteKey);
+      this.publishRun(delivery.runId);
+      return true;
+    };
+    let staleDecisions = readDeliveryDecisionError();
+    if (staleDecisions !== null) {
+      retireStaleDelivery(staleDecisions, false);
       return;
     }
     // AFTER the consent gate and before the first byte. A packet that is going to be refused
@@ -8265,7 +8286,7 @@ export class WorkflowManager {
         return null;
       }
       if (receipt) return null;
-      staleDecisions = readActionDecisionError();
+      staleDecisions = readDeliveryDecisionError();
       if (staleDecisions !== null) return SESSION_ACTION_DECISIONS_STALE;
       // Sample after the pane mode check or SDK send queue, immediately before writing.
       // A human copy already in the transcript must stay on the earlier side of the offset.
@@ -8320,9 +8341,8 @@ export class WorkflowManager {
     }
     if (!result.ok) {
       if (result.pasted === false) {
-        if (result.error === SESSION_ACTION_DECISIONS_STALE && actionAttemptId && staleDecisions !== null) {
-          const held = this.holdSessionActionForOperatorDecisions(sending.runId, sending.submissionId,
-            staleDecisions, { attemptId: actionAttemptId, refusedDeliveryId: sending.id });
+        if (result.error === SESSION_ACTION_DECISIONS_STALE && staleDecisions !== null) {
+          const held = retireStaleDelivery(staleDecisions, true);
           if (!held) this.store.finishDeliverySend(sending.id, "refused", SESSION_ACTION_DECISIONS_STALE);
           return;
         }

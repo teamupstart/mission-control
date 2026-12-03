@@ -1117,6 +1117,7 @@ export type PlanDecisionAnswerInput = z.infer<typeof PlanDecisionAnswerSchema>;
  */
 export const ResolveReviewSchema = z.object({
   voiceSubmitId: z.uuid().optional(),
+  workflowDecisionRequestId: z.uuid().optional(),
   action: z.enum(["approve", "reject", "answer", "dismiss"]),
   response: z.string().nullable().optional().default(null),
   selections: z.array(PlanDecisionAnswerSchema).max(MAX_PLAN_DECISIONS_WITH_APPROVAL)

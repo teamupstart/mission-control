@@ -41,15 +41,20 @@ export const RecordWorkflowDecisionSchema = z.object({
 });
 export type RecordWorkflowDecision = z.infer<typeof RecordWorkflowDecisionSchema>;
 
-export const WorkflowDecisionAuthorizationSchema = RecordWorkflowDecisionSchema.extend({
-  runId: z.string().min(1).max(256),
-}).strict();
+export const WorkflowDecisionAuthorizationSchema = z.union([
+  RecordWorkflowDecisionSchema.extend({ runId: z.string().min(1).max(256) }).strict(),
+  z.strictObject({
+    requestId: z.uuid(),
+    reviewId: z.string().min(1).max(256),
+    decision: z.string().min(1),
+  }),
+]);
 export type WorkflowDecisionAuthorization = z.infer<typeof WorkflowDecisionAuthorizationSchema>;
 
-export interface WorkflowDecisionAuthorizationMessage extends WorkflowDecisionAuthorization {
+export type WorkflowDecisionAuthorizationMessage = WorkflowDecisionAuthorization & {
   type: "mission:workflow-decision-authorization";
   id: string;
-}
+};
 export interface WorkflowDecisionAuthorizationReply {
   type: "mission:workflow-decision-authorization-reply";
   id: string;

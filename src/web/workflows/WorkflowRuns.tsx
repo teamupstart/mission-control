@@ -1,6 +1,6 @@
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
-import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { repositoryCitationLabel } from "@shared/repository-access.ts";
 import { RepositoryQueryHistory, type RepositoryCitation } from "./RepositoryQueryHistory.tsx";
@@ -3039,10 +3039,12 @@ function RecordWorkflowDecision({ runId }: { runId: string }): React.JSX.Element
         />
       </label>
       <div className="wf-run-actions">
-        <button type="button" className="btn" disabled={saving || !decision.trim()}
-          onClick={(event) => void record(event.nativeEvent.isTrusted)}>
-          {saving ? "Recording…" : "Record decision"}
-        </button>
+        <Tooltip label="Record this decision for the next workflow review">
+          <button type="button" className="btn" disabled={saving || !decision.trim()}
+            onClick={(event) => void record(event.nativeEvent.isTrusted)}>
+            {saving ? "Recording…" : "Record decision"}
+          </button>
+        </Tooltip>
       </div>
       {error && <p role="alert" className="wf-run-error">{error}</p>}
       {recorded && <p role="status">Decision recorded. It will be included in the next review.</p>}
@@ -3654,6 +3656,7 @@ export function WorkflowRunView({
   isActionPending?: (id: RunActionId) => boolean;
 }): React.JSX.Element {
   const version = detail.version;
+  const decisionRecordingPreview = useFeatureFlag(WORKFLOW_DECISION_RECORDING_FLAG);
   // Declared before the scrubber rather than beside the timeline, because a continuation
   // entry names the action it came from and a published action node carries its own snapshot
   // name - so the resolver is the one thing standing between "evidence 2" and "evidence 2,
@@ -4533,7 +4536,7 @@ export function WorkflowRunView({
             render: () => (
               <>
                 {isLatest && detail.run.intent && workflowRunIsOpen(detail.run.status)
-                  && detail.binding.state === "active" && detail.binding.sessionId && canAuthorizeWorkflowDecision()
+                  && detail.binding.state === "active" && detail.binding.sessionId && decisionRecordingPreview && canAuthorizeWorkflowDecision()
                   && <RecordWorkflowDecision key={detail.run.id} runId={detail.run.id} />}
                 <IntentPane
                   detail={detail}

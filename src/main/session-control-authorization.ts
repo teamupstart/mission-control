@@ -43,7 +43,10 @@ const sessionSettings = clickAuthorizations(SessionSettingsAuthorizationSchema,
 const residentLaunch = clickAuthorizations(ResidentLaunchAuthorizationSchema,
   (armed, asked) => armed.profileId === asked.profileId && armed.revision === asked.revision);
 const workflowDecision = clickAuthorizations(WorkflowDecisionAuthorizationSchema,
-  (armed, asked) => armed.runId === asked.runId && armed.decision === asked.decision);
+  (armed, asked) => armed.decision === asked.decision
+    && ("runId" in armed
+      ? "runId" in asked && armed.runId === asked.runId
+      : "reviewId" in asked && armed.reviewId === asked.reviewId));
 
 /** Called only by IPC from the main dashboard's trusted-click preload capability. */
 export function armSessionControlAuthorization(value: unknown, now = Date.now()): boolean {

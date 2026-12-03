@@ -1316,12 +1316,16 @@ New `request_input` reviews mark their answers as eligible for workflow evaluati
 of the reminder setting. A still-running older MCP process signals a `request_input` question
 with the snoozable flag. The daemon accepts that format and records the review's eligibility.
 Existing rows without provenance still use their stored snoozable flag.
+Submit an input-review answer in the Mission Control desktop app to give it authority over
+the run's requirements. The daemon verifies the exact answer through the desktop before
+recording that authority. Other clients can still answer the question for the session.
 When the same run moves between sessions, both reviewers receive eligible answers recorded
 after the original freeze while the answering session was attached. Returning to a session
 keeps its earlier attached answers and excludes answers from the gap.
 
-If a conflict surfaces without a pending question, open the affected active run in the Mission
-Control desktop app. In **Intent**, enter the decision and click **Record decision**. The app's
+If a conflict surfaces without a pending question, enable the **Workflow decision recording**
+preview and open the affected active run in the Mission Control desktop app. In **Intent**,
+enter the decision and click **Record decision**. The app's
 own daemon verifies the click for the exact decision and run before writing it to the run history.
 A fresh resubmission applies the decision even when the checkout has stayed the same. Recording
 a decision neither starts a submission nor changes the run's repair allowance.

@@ -30,6 +30,7 @@ import type { InjectDeps, PromptWriteGuard } from "../src/server/actions.ts";
 import type { WorkflowBinding, WorkflowOperatorAnswer } from "../src/shared/workflow.ts";
 import { emptyWorkflowCommandView, WORKFLOW_LIMITS, WORKFLOW_OPERATOR_ANSWERS_BYTES } from "../src/shared/workflow.ts";
 import { WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE } from "../src/shared/workflow-lifecycle.ts";
+import { WORKFLOW_DECISION_RECORDING_FLAG } from "../src/shared/feature-flag-registry.ts";
 import type { WorkflowEngineOptions } from "../src/server/workflows/engine.ts";
 import type { WorkflowRunIntentInput } from "../src/server/workflows/intent-fingerprint.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -63,9 +64,11 @@ const { QueueManager } = await import("../src/server/queue.ts");
 const { buildVerifyPrompt } = await import("../src/server/foreman/queue-prompt.ts");
 const { classifyWorkflowGoalProvenance } = await import("../src/server/workflows/goal-provenance.ts");
 const { normalizePersonaName, normalizeWorkflowName } = await import("../src/shared/workflow.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 
 const repositoryRoot = process.cwd();
 setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repositoryRoot] });
+applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_DECISION_RECORDING_FLAG, enabled: true });
 
 /** The human's actual request, and the packet that overwrote it on the observed run. */
 const HUMAN_ASK = "Make the diff link stop showing a busy spinner after the diff loads";
@@ -434,6 +437,8 @@ for (const [producer, provenance] of [
     const app = buildApp({
       registry: h.registry, reviews, tasks: new TaskManager(h.registry),
       queues: new QueueManager(h.registry), workflows: h.manager,
+      authorizeWorkflowDecision: async input => "reviewId" in input && input.decision === response
+        && input.requestId === requestId,
     });
     const initial = await h.manager.submit(h.binding.id, { requestId: "initial" }, Date.now() - 1_000);
     assert.ok(initial.ok);
@@ -447,6 +452,7 @@ for (const [producer, provenance] of [
 
     const question = "Can an operator recover a pre-upgrade non-empty remnant manually?";
     const response = "Yes. Keep automatic recovery for newly identified leases.";
+    const requestId = "a2345678-1234-4234-8234-123456789abc";
     const ask = requestInputReview({ question });
     const created = await app.request("/mcp/reviews", {
       method: "POST",
@@ -456,10 +462,25 @@ for (const [producer, provenance] of [
     assert.equal(created.status, 200, await created.clone().text());
     const { id: reviewId } = await created.json() as { id: string };
     assert.equal(loadReview(reviewId)?.workflowDecisionEligible, true);
+    const unverifiedReview = reviews.create(sessionId, "input", "Can we stop all automatic recovery?", "", null,
+      { workflowDecisionEligible: true });
+    const unverified = await app.request(`/api/reviews/${unverifiedReview.id}/resolve`, {
+      method: "POST",
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      body: JSON.stringify({ action: "answer", by: "human", response: "Yes, disable it everywhere." }),
+    });
+    assert.equal(unverified.status, 200, "the session still receives the ordinary answer");
+    const tampered = await app.request(`/api/reviews/${reviewId}/resolve`, {
+      method: "POST",
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      body: JSON.stringify({ action: "answer", response: "Disable all recovery.", workflowDecisionRequestId: requestId }),
+    });
+    assert.equal(tampered.status, 403);
+    assert.equal(loadReview(reviewId)?.status, "pending");
     const resolved = await app.request(`/api/reviews/${reviewId}/resolve`, {
       method: "POST",
       headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
-      body: JSON.stringify({ action: "answer", by: "human", response }),
+      body: JSON.stringify({ action: "answer", by: "human", response, workflowDecisionRequestId: requestId }),
     });
     assert.equal(resolved.status, 200);
     const { resolvedAt } = await resolved.json() as { resolvedAt: number };
@@ -566,7 +587,10 @@ for (const boundary of ["upstream check", "queued Persona", "running Persona", "
       const review = reviews.create(sessionId, "input", "Which hand-back recovery policy applies?", "", null,
         { workflowDecisionEligible: true });
       const resolved = await app.request(`/api/reviews/${review.id}/resolve`, {
-        method: "POST", headers, body: JSON.stringify({ action: "answer", by: "human", response: answer }),
+        method: "POST", headers, body: JSON.stringify({
+          action: "answer", by: "human", response: answer,
+          workflowDecisionRequestId: "f2345678-1234-4234-8234-123456789abc",
+        }),
       });
       assert.equal(resolved.status, 200);
     } else {
@@ -645,6 +669,44 @@ for (const boundary of ["upstream check", "queued Persona", "running Persona", "
     if (upstreamCheck || parallel) assert.equal(checkRuns, 2, "the fresh submission runs its check again");
   });
 }
+
+test("queued Persona feedback is retired after a late decision and Check feedback is delivered", async (t) => {
+  const h = await repairHarness(t, "queued-stale-feedback", async raw => fallbackWorkflowContext(raw, null), undefined, {
+    check: "parallel", liveFeedback: true,
+    engine: {
+      workflowPolicy: () => ({ ...getWorkflowPolicy(), checksEnabled: true }),
+      workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), defaultCommand: ["node", "--version"] }),
+      checkDeps: () => ({
+        execute: async () => ({ kind: "exited", exitCode: 1, output: "Independent hand-back Check failed", truncatedBytes: 0 }),
+      }),
+    },
+  });
+  const sessionId = h.binding.sessionId!;
+  assert.ok(h.registry.setSessionPause(sessionId, {
+    reason: "operator", phase: "frozen", since: Date.now(), interrupted: null, stopped: true,
+  }));
+  const initial = await h.manager.submit(h.binding.id, { requestId: "initial" });
+  assert.ok(initial.ok);
+  const { run } = initial.value;
+  await waitFor(() => h.store.listDeliveries(run.id).length === 1, "feedback did not queue during the pause");
+  const original = h.store.listDeliveries(run.id)[0]!;
+  assert.equal(original.state, "prepared");
+  assert.match(original.payload, /Show the rendered result/);
+  assert.match(original.payload, /Independent hand-back Check failed/);
+  assert.ok(h.manager.recordOperatorDecision(run.id, {
+    requestId: "02345678-1234-4234-8234-123456789abc",
+    decision: "Accept the rendered result. The independent Check must still pass.",
+  }).ok);
+  assert.ok(h.registry.setSessionPause(sessionId, null));
+  await waitFor(() => h.store.listDeliveries(run.id).some(delivery => delivery.state === "delivered"),
+    "the independent Check feedback did not reach the session");
+  assert.equal(h.store.getDelivery(original.id)?.state, "cancelled");
+  const delivered = h.store.listDeliveries(run.id).filter(delivery => delivery.state === "delivered");
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0]!.payload, /Independent hand-back Check failed/);
+  assert.doesNotMatch(delivered[0]!.payload, /Show the rendered result/);
+  assert.equal(h.store.submissionRequiresOperatorDecisionRefresh(run.id, initial.value.submission.id), true);
+});
 
 for (const returnToEarlierCheckout of [false, true]) {
   test(returnToEarlierCheckout
@@ -752,7 +814,7 @@ for (const clock of ["tie", "rollback"] as const) {
         status: "pending", response: null, createdAt: frozenAt - 2, resolvedAt: null,
       });
     }
-    updateReviewStatus(beforeId, "answered", "Automatically recover all remnants.", beforeAnsweredAt, null, "human");
+    updateReviewStatus(beforeId, "answered", "Automatically recover all remnants.", beforeAnsweredAt, null, "human", null, true);
     const initial = await h.manager.submit(h.binding.id, { requestId: "initial" }, frozenAt);
     assert.ok(initial.ok);
     const runId = initial.value.run.id;
@@ -761,11 +823,11 @@ for (const clock of ["tie", "rollback"] as const) {
     await waitFor(() => h.store.getRun(runId)?.status === "waiting_for_session", "initial review did not finish");
     const expected: WorkflowOperatorAnswer[] = [];
     if (clock === "rollback") {
-      // Older reviews can have a resolution time without a recording ordinal.
+      // Simulate verified reviews with a resolution time but no recording ordinal.
       const legacyAnswer = "Keep recording every recovery outcome.";
       const insertLegacyAnswer = openDb().prepare(`
-        INSERT INTO reviews (id, session_id, kind, title, body, snoozable, status, response, resolved_by, created_at, resolved_at)
-        VALUES (?, ?, 'input', ?, '', 1, 'answered', ?, 'human', ?, ?)
+        INSERT INTO reviews (id, session_id, kind, title, body, snoozable, status, response, resolved_by, created_at, resolved_at, workflow_decision_verified)
+        VALUES (?, ?, 'input', ?, '', 1, 'answered', ?, 'human', ?, ?, 1)
       `);
       insertLegacyAnswer.run("legacy-at-freeze", sessionId, question, legacyAnswer, frozenAt - 2, frozenAt);
       insertLegacyAnswer.run("legacy-later", sessionId, question, legacyAnswer, frozenAt - 2, frozenAt + 4);
@@ -781,7 +843,7 @@ for (const clock of ["tie", "rollback"] as const) {
       expected.push(automatic.value);
     }
     const answer = "Recover pre-upgrade non-empty remnants manually. Keep automatic recovery for new leases.";
-    updateReviewStatus(afterId, "answered", answer, afterAnsweredAt, null, "human");
+    updateReviewStatus(afterId, "answered", answer, afterAnsweredAt, null, "human", null, true);
     expected.push({ reviewId: afterId, answeredAt: afterAnsweredAt, answer, question });
 
     const repaired = await h.manager.resubmit(runId, { requestId: "after-freeze-answer" });
@@ -831,7 +893,7 @@ test("a direct run decision alone permits ordinary resubmission of an unchanged 
     registry: h.registry, reviews: new ReviewManager(h.registry), tasks: new TaskManager(h.registry),
     queues: new QueueManager(h.registry), workflows: h.manager,
     authorizeWorkflowDecision: async (input) =>
-      input.runId === runId && input.requestId === requestId && input.decision === decision,
+      "runId" in input && input.runId === runId && input.requestId === requestId && input.decision === decision,
   });
   const recorded = await authorizedApp.request(`/api/workflow-runs/${runId}/record-decision`, {
     method: "POST",
@@ -881,7 +943,7 @@ test("a repair and Foreman read the same late operator answers without rewriting
       createdAt: frozenAt - 5, resolvedAt: frozenAt + 1, ...overrides,
     } satisfies Parameters<typeof insertReview>[0];
     insertReview({ ...review, status: "pending", response: null, resolvedAt: null });
-    updateReviewStatus(id, review.status, review.response, review.resolvedAt, null, review.resolvedBy);
+    updateReviewStatus(id, review.status, review.response, review.resolvedAt, null, review.resolvedBy, null, true);
   };
   record("earlier", { resolvedAt: frozenAt - 1 });
   record("at-freeze", { resolvedAt: frozenAt });
@@ -1064,7 +1126,7 @@ test("a repair and Foreman read the same late operator answers without rewriting
   await waitFor(() => h.store.getRun(runId)?.status === "waiting_for_session", "exact-budget review did not finish");
   const overByOne = { ...boundary, answer: boundary.answer + "x" };
   assert.equal(Buffer.byteLength(JSON.stringify([...operatorAnswers, overByOne])), WORKFLOW_OPERATOR_ANSWERS_BYTES + 1);
-  updateReviewStatus(boundary.reviewId, "answered", overByOne.answer, boundary.answeredAt, null, "human");
+  updateReviewStatus(boundary.reviewId, "answered", overByOne.answer, boundary.answeredAt, null, "human", null, true);
   const overflow = await readDecisions();
   assert.equal(overflow.status, 409);
   assert.match((await overflow.json() as { error: string }).error, /complete operator decision history exceeds/);
@@ -1101,7 +1163,7 @@ test("Foreman uses the primary checkout freeze when an active sibling froze earl
       id: reviewId, sessionId, kind: "input", title: question, body: "", workflowDecisionEligible: true,
       status: "pending", response: null, createdAt: answeredAt - 1, resolvedAt: null,
     });
-    updateReviewStatus(reviewId, "answered", answer, answeredAt, null, "human");
+    updateReviewStatus(reviewId, "answered", answer, answeredAt, null, "human", null, true);
     return { reviewId, answeredAt, answer, question };
   };
   const between = recordAnswer("between-freezes", siblingFrozenAt + 10, "Allow manual recovery for all remnants.");
@@ -1146,7 +1208,7 @@ for (const orphanFirst of [false, true]) {
         id: reviewId, sessionId, kind: "input", title: question, body: "", workflowDecisionEligible: true,
         status: "pending", response: null, createdAt: answeredAt - 1, resolvedAt: null,
       });
-      updateReviewStatus(reviewId, "answered", answer, answeredAt, null, "human");
+      updateReviewStatus(reviewId, "answered", answer, answeredAt, null, "human", null, true);
       return { reviewId, answeredAt, answer, question };
     };
     recordAnswer(sourceId, "before-freeze", frozenAt - 1, "Automatic recovery still applies.");
@@ -1275,13 +1337,13 @@ for (const sameMillisecond of [false, true]) {
     const earlyAnswerAt = frozenAt + (sameMillisecond ? 20 : 10);
     const lateAnswerAt = frozenAt + (sameMillisecond ? 20 : 30);
     const lateAnswer = "Keep manual recovery for pre-upgrade non-empty remnants only.";
-    if (!sameMillisecond) updateReviewStatus(lateReviewId, "answered", lateAnswer, lateAnswerAt, null, "human");
-    updateReviewStatus(earlyReviewId, "answered", "Use automatic recovery.", earlyAnswerAt, null, "human");
+    if (!sameMillisecond) updateReviewStatus(lateReviewId, "answered", lateAnswer, lateAnswerAt, null, "human", null, true);
+    updateReviewStatus(earlyReviewId, "answered", "Use automatic recovery.", earlyAnswerAt, null, "human", null, true);
     const direct = h.manager.recordOperatorDecision(runId, {
       requestId: directId, decision: "Allow manual recovery for all pre-upgrade remnants.",
     }, frozenAt + 20);
     assert.ok(direct.ok);
-    if (sameMillisecond) updateReviewStatus(lateReviewId, "answered", lateAnswer, lateAnswerAt, null, "human");
+    if (sameMillisecond) updateReviewStatus(lateReviewId, "answered", lateAnswer, lateAnswerAt, null, "human", null, true);
 
     const repaired = await h.manager.resubmit(runId, { requestId: "mixed-order-repair" });
     assert.ok(repaired.ok);
@@ -1334,7 +1396,7 @@ for (const offset of [-1, 0]) {
         id: review.reviewId, sessionId, kind: "input", title: review.question, body: "",
         snoozable: true, status: "pending", response: null, createdAt: frozenAt, resolvedAt: null,
       });
-      updateReviewStatus(review.reviewId, "answered", review.answer, review.answeredAt, null, "human");
+      updateReviewStatus(review.reviewId, "answered", review.answer, review.answeredAt, null, "human", null, true);
     }
     const direct = h.manager.recordOperatorDecision(runId, {
       requestId: decisionId, decision: "Keep the verification requirement.",

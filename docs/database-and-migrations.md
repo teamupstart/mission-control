@@ -30,6 +30,10 @@ recording order of the current attachment. The live history and the links saved 
 detachment use that same boundary, so returning to a session does not admit answers
 recorded during the gap.
 
+`reviews.workflow_decision_verified` (schema 105) records whether the desktop verified
+the operator's answer. The daemon writes it with the review resolution. Existing answers
+have no verified attribution under this mechanism.
+
 `claude_rate_limit_cache` holds one validated snapshot of Claude's last reported subscription
 windows, including each window's recording time. The Registry restores it before serving a
 snapshot; terminal statusLine and SDK usage reports update the same record. Expired readings

@@ -97,3 +97,16 @@ test("workflow decision authorization binds one fresh desktop click to the exact
   assert.equal(armWorkflowDecisionAuthorization(input), true);
   assert.equal(await workflowDecisionAuthorization(channel().port as never)(input), false, "restart clears clicks");
 });
+
+test("an authorized input-review answer cannot authorize a direct run decision", async () => {
+  const c = channel();
+  const authorize = workflowDecisionAuthorization(c.port as never);
+  const input = { requestId: randomUUID(), reviewId: "review", decision: "Keep the new lease rule." };
+  assert.equal(armWorkflowDecisionAuthorization(input), true);
+  assert.equal(await authorize({ requestId: input.requestId, runId: input.reviewId, decision: input.decision }), false);
+  assert.equal(armWorkflowDecisionAuthorization(input), true);
+  assert.equal(await authorize({ ...input, reviewId: "other-review" }), false);
+  assert.equal(armWorkflowDecisionAuthorization(input), true);
+  assert.equal(await authorize(input), true);
+  assert.equal(await authorize(input), false);
+});

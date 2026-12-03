@@ -28,17 +28,18 @@ let trustedClick: MouseEvent | null = null;
 window.addEventListener("click", (event) => {
   trustedClick = event;
 }, true);
-// Feedback also accepts the dialog's default-action chord, but only during that exact
-// trusted dispatch. Session-control grants below retain their click-only rule.
-let trustedReportShortcut: KeyboardEvent | null = null;
+// Review answers and feedback also accept the dialog's default-action chord, but only
+// during that exact trusted dispatch. Session-control grants retain their click-only rule.
+let trustedDialogShortcut: KeyboardEvent | null = null;
 window.addEventListener("keydown", (event) => {
-  trustedReportShortcut = event.key === "Enter" && (event.metaKey || event.ctrlKey)
+  trustedDialogShortcut = event.key === "Enter" && (event.metaKey || event.ctrlKey)
     && !event.repeat && !event.isComposing ? event : null;
 }, true);
 
-function authorizeControlClick(capability: string, channel: string, input: unknown): boolean {
+function authorizeControlClick(capability: string, channel: string, input: unknown, allowDialogShortcut = false): boolean {
   if (!sessionControlAuthorizationClaimed || capability !== sessionControlAuthorizationCapability
-    || trustedClick?.isTrusted !== true || trustedClick.eventPhase === Event.NONE) return false;
+    || !((trustedClick?.isTrusted && trustedClick.eventPhase !== Event.NONE)
+      || (allowDialogShortcut && trustedDialogShortcut?.isTrusted && trustedDialogShortcut.eventPhase !== Event.NONE))) return false;
   return ipcRenderer.sendSync(channel, input) === true;
 }
 
@@ -76,8 +77,8 @@ contextBridge.exposeInMainWorld("missionDesktop", {
     input: ProductIssueAuthorizationInput,
   ): boolean => {
     const clickInProgress = trustedClick?.isTrusted === true && trustedClick.eventPhase !== Event.NONE;
-    const shortcutInProgress = trustedReportShortcut?.isTrusted === true
-      && trustedReportShortcut.eventPhase !== Event.NONE;
+    const shortcutInProgress = trustedDialogShortcut?.isTrusted === true
+      && trustedDialogShortcut.eventPhase !== Event.NONE;
     if (
       !productIssueAuthorizationClaimed ||
       capability !== productIssueAuthorizationCapability ||
@@ -97,7 +98,7 @@ contextBridge.exposeInMainWorld("missionDesktop", {
   authorizeResidentLaunch: (capability: string, input: ResidentLaunchAuthorization): boolean =>
     authorizeControlClick(capability, "mission:resident-launch-click", input),
   authorizeWorkflowDecision: (capability: string, input: WorkflowDecisionAuthorization): boolean =>
-    authorizeControlClick(capability, "mission:workflow-decision-click", input),
+    authorizeControlClick(capability, "mission:workflow-decision-click", input, typeof input === "object" && input !== null && "reviewId" in input),
   updates: {
     getState: (): Promise<UpdateSnapshot> => ipcRenderer.invoke("mission:update-get-state"),
     check: (): Promise<UpdateSnapshot> => ipcRenderer.invoke("mission:update-check"),

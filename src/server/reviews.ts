@@ -1033,6 +1033,7 @@ export class ReviewManager {
      * published or any waiter is woken, so a failure leaves the review pending to retry.
      */
     persistWith?: () => void,
+    workflowDecisionVerified = false,
   ): ReviewItem | null {
     const cur = this.registry.getReview(id);
     if (!cur) return null;
@@ -1053,7 +1054,7 @@ export class ReviewManager {
     // The schema already clears them on a dismiss; this covers the approve/reject actions
     // it does not, and holds whether or not the request came through that schema.
     const storedSelections = action === "answer" ? selections : null;
-    return this.settle(cur, status, storedResponse, by, storedSelections, persistWith);
+    return this.settle(cur, status, storedResponse, by, storedSelections, persistWith, workflowDecisionVerified);
   }
 
   /**
@@ -1180,9 +1181,10 @@ export class ReviewManager {
     resolvedBy: ReviewActor | null = null,
     selections: PlanDecisionAnswer[] | null = null,
     persistWith?: () => void,
+    workflowDecisionVerified = false,
   ): ReviewItem {
     const resolvedAt = Date.now();
-    const write = () => updateReviewStatus(cur.id, status, response, resolvedAt, selections, resolvedBy);
+    const write = () => updateReviewStatus(cur.id, status, response, resolvedAt, selections, resolvedBy, null, workflowDecisionVerified);
     if (persistWith) inTransaction(() => { write(); persistWith(); });
     else write();
     return this.publishSettled({ ...cur, status, response, resolvedAt, resolvedBy, selections });

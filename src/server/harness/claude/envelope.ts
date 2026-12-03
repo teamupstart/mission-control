@@ -1,5 +1,10 @@
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 
+export function claudeInitVersion(frame: Record<string, unknown>): string | undefined {
+  if (frame.type === "system" && frame.subtype === "init" && typeof frame.claude_code_version === "string")
+    return frame.claude_code_version;
+}
+
 // How Claude Code reports what a unit of work cost, read in ONE place.
 //
 // Two callers, two transports, one payload shape - which is the entire reason this file

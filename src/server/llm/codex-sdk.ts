@@ -4,6 +4,7 @@ import { Codex } from "@openai/codex-sdk";
 import type { LlmRunOptions } from "@shared/llm.ts";
 import { agentSubprocessEnv, cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
 import { ProviderFailure } from "./provider-failure.ts";
+import { assertReviewResumeId } from "./review-conversation.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
 
 /**
@@ -139,6 +140,7 @@ export interface CodexSdkDeps {
     env: Record<string, string>;
   }) => {
     startThread(options?: unknown): SdkThread;
+    resumeThread?(id: string, options?: unknown): SdkThread;
   };
 }
 
@@ -173,6 +175,7 @@ export async function runCodexSdkOneShot(
   codexBin: string,
   opts: LlmRunOptions = {},
   deps: CodexSdkDeps = {},
+  beforeTurn?: () => void,
 ): Promise<CodexSdkResult> {
   // Images and tool grants are deliberately unsupported on this transport rather than
   // silently dropped. The exec transport refuses grants outright for the reason stated on
@@ -203,15 +206,23 @@ export async function runCodexSdkOneShot(
     // never prompt for approval, no shell, and a working directory outside any checkout. A
     // transport that quietly ran with wider powers than its sibling would make the config
     // choice a security decision, which it must not be.
-    const thread = client.startThread({
+    const threadOptions = {
       ...THREAD_POSTURE,
       ...(opts.model ? { model: opts.model } : {}),
       ...(opts.effort ? { modelReasoningEffort: opts.effort } : {}),
-    });
+    };
+    const resume = opts.reviewConversation?.resume;
+    if (resume && !client.resumeThread) throw new Error("This Codex SDK cannot resume the frozen review conversation");
+    const thread = resume ? client.resumeThread!(resume, threadOptions) : client.startThread(threadOptions);
+    if (resume) {
+      const preparedId = thread.id;
+      if (preparedId != null) assertReviewResumeId(resume, preparedId);
+    }
 
     // `outputSchema` is the SDK's spelling of the exec transport's `--output-schema`. Passing
     // it keeps a structured job answering the same shape on either transport; omitting it made
     // the two paths disagree for exactly the callers that care most.
+    beforeTurn?.();
     const run = runWithProviderEvents(thread, withSystemPrompt(prompt, opts.systemPrompt), {
       signal: opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal,
       ...(opts.schema ? { outputSchema: opts.schema } : {}),

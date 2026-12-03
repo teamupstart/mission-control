@@ -1389,6 +1389,7 @@ test("authenticated spoken replies reject premature, unrelated and non-work star
   const start = (requestId: string, kind: "work" | "information") =>
     f.request("/mcp/spoken-reply", { requestId, kind, final: false }, f.agentHeaders);
   assert.equal((await start(pendingTurn.id, "work")).status, 425);
+  assert.equal((await start(pendingTurn.id, "information")).status, 409);
   assert.equal((await start(randomUUID(), "work")).status, 409);
   assert.equal(open.mock.callCount(), 0);
   confirm();

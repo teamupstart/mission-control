@@ -5889,8 +5889,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const caller = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
     const identity = caller && registry.operatorReplyIdentity(caller);
     if (!caller || !identity) return c.json({ error: "A live registered caller is required." }, 403);
+    if (!parsed.data.final && parsed.data.kind !== "work") return c.json({ error: "Only work can announce a start." }, 409);
     const session = registry.getSession(caller);
-    if (!parsed.data.final && parsed.data.kind === "work") {
+    if (!parsed.data.final) {
       const start = admitWorkStart(registry, caller, identity, parsed.data.requestId);
       if (start === "pending") return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
       if (start) return c.json({ instruction: "work-started", receipt: null });

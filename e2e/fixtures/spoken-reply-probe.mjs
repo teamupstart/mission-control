@@ -71,8 +71,13 @@ export async function probeFinal(prompt, connect, waitForInput) {
       for (let attempt = 0; attempt < 2; attempt++) {
         assert.match(await bridge.call({ requestId: id, kind, final: false }), /^Continue the task/);
       }
-      while (!existsSync(join(process.env.MC_E2E_RECORD_DIR, "release-work-final"))) await delay(50);
     } finally { await bridge.close(); }
+    const release = join(process.env.MC_E2E_RECORD_DIR, "release-work-final");
+    const deadline = performance.now() + 30_000;
+    while (!existsSync(release)) {
+      if (performance.now() >= deadline) throw new Error("Timed out waiting for release-work-final");
+      await delay(50);
+    }
   }
   let marker;
   for (let connection = 0; connection < 2; connection++) {

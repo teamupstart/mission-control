@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ServerEvent, SessionControlRequestView } from "@shared/types.ts";
 import type { SessionControlRequestResult, SessionControlRequestStatus } from "@shared/protocol.ts";
-import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import type { Registry } from "./registry.ts";
 
 // A session's own ask for Control other sessions.
@@ -13,7 +12,6 @@ import type { Registry } from "./registry.ts";
 // `by: "human"`, by Foreman, and by another session through `control_session`, and any of
 // those approving an ask would let one agent grant itself or another agent authority.
 
-export const SESSION_CONTROL_REQUESTS_FLAG = "session-control-requests" as const;
 /** How long one long-poll round waits before answering "still pending". */
 export const SESSION_CONTROL_REQUEST_WAIT_MS = 25_000;
 /** Settled outcomes kept for a late poll. Bounded: the oldest answer is forgotten first. */
@@ -22,7 +20,6 @@ const SETTLED_MAX = 256;
 export const SESSION_CONTROL_REQUEST_EXPIRED = {
   conversation: "this conversation was reset, replaced or reassigned before the operator answered",
   ended: "the session ended before the operator answered",
-  disabled: "session control requests were turned off in Settings > Feature flags",
 } as const;
 
 type Settled = Exclude<SessionControlRequestStatus, "pending">;
@@ -39,27 +36,16 @@ export class SessionControlRequests {
   private readonly pending = new Map<string, PendingAsk>();
   private readonly settled = new Map<string, { sessionId: string; status: Settled; detail?: string }>();
   private readonly waiters = new Map<string, Set<() => void>>();
-  private readonly unsubscribe: Array<() => void>;
+  private readonly unsubscribe: () => void;
 
-  constructor(
-    private readonly registry: Registry,
-    private readonly enabled: () => boolean = () => featureEnabled(SESSION_CONTROL_REQUESTS_FLAG),
-  ) {
-    this.unsubscribe = [
-      // Every way a grant or an identity moves already emits the session, so observing that is
-      // what settles an ask, whichever surface - card, menu or resident launch - granted it.
-      registry.subscribe((event) => this.observe(event)),
-      // Switching the preview off withdraws every card at once and tells each waiting agent so,
-      // rather than leaving an ask to reappear if the flag comes back on.
-      onFeatureFlagsChanged(() => {
-        if (this.enabled()) return;
-        for (const ask of this.pending.values()) this.settle(ask, "expired", SESSION_CONTROL_REQUEST_EXPIRED.disabled);
-      }),
-    ];
+  constructor(private readonly registry: Registry) {
+    // Every way a grant or an identity moves already emits the session, so observing that is
+    // what settles an ask, whichever surface - card, menu or resident launch - granted it.
+    this.unsubscribe = registry.subscribe((event) => this.observe(event));
   }
 
   stop(): void {
-    for (const unsubscribe of this.unsubscribe) unsubscribe();
+    this.unsubscribe();
   }
 
   /**
@@ -74,8 +60,8 @@ export class SessionControlRequests {
     if (existing) return { id: existing.view.id, status: "pending" };
     const identity = this.registry.sessionControlIdentity(sessionId);
     const view: SessionControlRequestView = { id: randomUUID(), reason, requestedAt: now };
-    if (!identity || !this.enabled()) {
-      const detail = identity ? SESSION_CONTROL_REQUEST_EXPIRED.disabled : SESSION_CONTROL_REQUEST_EXPIRED.conversation;
+    if (!identity) {
+      const detail = SESSION_CONTROL_REQUEST_EXPIRED.conversation;
       this.remember(view.id, sessionId, "expired", detail);
       return { id: view.id, status: "expired", detail };
     }
@@ -141,8 +127,8 @@ export class SessionControlRequests {
 
   /**
    * The session's ask, re-validated the way `Registry.sessionControlEnabled` re-validates a
-   * grant: a grant now held settles it `granted`; a changed conversation or a feature switched
-   * off settles it `expired`, so a stale card can never grant a conversation that did not ask.
+   * grant: a grant now held settles it `granted`; a changed conversation settles it `expired`,
+   * so a stale card can never grant a conversation that did not ask.
    */
   private current(sessionId: string): PendingAsk | null {
     const ask = this.pending.get(sessionId);
@@ -155,10 +141,6 @@ export class SessionControlRequests {
       const session = this.registry.getSession(sessionId);
       const ended = !session || session.state === "exited" || session.state === "stopping";
       this.settle(ask, "expired", ended ? SESSION_CONTROL_REQUEST_EXPIRED.ended : SESSION_CONTROL_REQUEST_EXPIRED.conversation);
-      return null;
-    }
-    if (!this.enabled()) {
-      this.settle(ask, "expired", SESSION_CONTROL_REQUEST_EXPIRED.disabled);
       return null;
     }
     return ask;

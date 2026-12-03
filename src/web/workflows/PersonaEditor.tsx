@@ -913,7 +913,7 @@ export function PersonaEditor({
             <Tooltip label="Show eligible files, limits and publication behavior"><summary>What the reviewer can read</summary></Tooltip>
             <p>The reviewer can read eligible committed, staged, unstaged and nonignored untracked files from the submitted checkout.
               Known secret-bearing paths and their blob contents are excluded. Allowed text is scrubbed.</p>
-            <p>History includes up to 2,048 commits and 512 MiB of additional historical blobs.
+            <p>New snapshots expose only HEAD to history queries. Diffs can also use the pinned comparison base.
               Queries beyond the retained history report a boundary. Shell commands, writes, host files,
               Git internals, network access and unrestricted provider tools are unavailable.</p>
             <p>Publish a workflow version to freeze this setting.{builtin && " This local override applies to workflows you publish. Shipped workflow versions keep their original settings."}</p>

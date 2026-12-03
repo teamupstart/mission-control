@@ -1,5 +1,8 @@
+import { DIRECT_ANSWER_SCOPE_LABELS, DIRECT_ANSWER_INTENT_LABELS, type DirectAnswerScope, type DirectAnswerIntent } from "@shared/voice-direct-answers.ts";
 import { useRef, useState } from "react";
-import { VOICE_CONFIG_DEFAULTS, type VoiceState } from "@shared/voice.ts";
+import { VOICE_CONFIG_DEFAULTS, type VoiceConfigPatch, type VoiceState } from "@shared/voice.ts";
+import { SPOKEN_REPLIES_PRIVACY_NOTE, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { VOICE_SPEECH_MODELS, VOICE_SPEECH_NEURAL_VOICES } from "@shared/voice-models.ts";
 import { resolveSpeechVoice, type VoiceSpeechCatalog, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
 import { api } from "../lib/api.ts";
@@ -36,6 +39,83 @@ function speechStatus(voice: VoiceState | null, choice: VoiceSpeechVoice | null)
   return `${reason.replace(/[.]$/u, "")}. Open Voice Setup and check the listener.`;
 }
 
+function SwitchRow({ label, description, checked, disabled, tooltip, onChange }: {
+  label: string; description: string; checked: boolean; disabled: boolean; tooltip: string; onChange(checked: boolean): void;
+}): React.JSX.Element {
+  return <div className="kb-row">
+    <div className="kb-row-text">
+      <span className="kb-row-label">{label}</span>
+      <span className="kb-row-desc">{description}</span>
+    </div>
+    <div className="kb-row-controls">
+      <Tooltip label={tooltip}>
+        <label className="skill-switch">
+          <input type="checkbox" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} aria-label={label} />
+        </label>
+      </Tooltip>
+    </div>
+  </div>;
+}
+
+/**
+ * Inbox announcements (`voice-spoken-replies`): which new inbox items sessions and residents
+ * announce in their own voices, and whether titles may be said. Each switch is its own scoped
+ * patch, so two windows changing different switches never undo each other.
+ */
+function InboxAnnouncements({ config, update, voice }: {
+  config: VoiceConfigState["config"]; update(patch: VoiceConfigPatch): Promise<unknown>; voice: VoiceState | null;
+}): React.JSX.Element {
+  const replies = config?.spokenReplies ?? VOICE_CONFIG_DEFAULTS.spokenReplies;
+  const playback = config?.speech.playback ?? true;
+  const job = voice?.speech.job?.purpose === "announcement" ? voice.speech.job : null;
+  const [error, setError] = useState<string | null>(null);
+  const modelReady = voice?.speech.model.status === "ready";
+  const effective = !playback ? "Off while Speak replies aloud is off. Turn it on to hear announcements."
+    : !modelReady ? "Announcements use the Mission Control voices and stay silent until they are downloaded. No other voice is used."
+    : "Each session and resident speaks in its own Mission Control voice. Mute one from its session toolbar or resident profile.";
+  const set = (patch: NonNullable<VoiceConfigPatch["spokenReplies"]>) => void update({ spokenReplies: patch });
+  return <><div role="group" aria-label="Direct spoken answers">
+    <SwitchRow label="Direct answers" checked={replies.directAnswers} disabled={!config}
+      description="Hear a brief answer from the session or resident you asked."
+      tooltip="Allow sessions and residents to speak a final answer" onChange={checked => set({ directAnswers: checked })} />
+    <div className="kb-row"><label className="kb-row-label" htmlFor="direct-answer-scope">When to answer aloud</label>
+      <div className="kb-row-controls"><Tooltip label="Choose which requests can receive a spoken answer"><select id="direct-answer-scope" className="settings-select" value={replies.scope}
+        disabled={!config || !replies.directAnswers} onChange={e => set({ scope: e.target.value as DirectAnswerScope })}>
+        {Object.entries(DIRECT_ANSWER_SCOPE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></Tooltip></div></div>
+    <div className="kb-row"><label className="kb-row-label" htmlFor="direct-answer-intent">Addressed messages</label>
+      <div className="kb-row-controls"><Tooltip label="Choose which addressed messages can receive a spoken answer"><select id="direct-answer-intent" className="settings-select" value={replies.intent}
+        disabled={!config || !replies.directAnswers || replies.scope !== "addressed"} onChange={e => set({ intent: e.target.value as DirectAnswerIntent })}>
+        {Object.entries(DIRECT_ANSWER_INTENT_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></Tooltip></div></div>
+  </div><div className="voice-inbox-announcements" role="group" aria-labelledby="inbox-announcements-title" data-anchor="voice/inbox-announcements">
+    <h4 className="settings-group-label" id="inbox-announcements-title">Inbox announcements</h4>
+    <p className="settings-hint" role="note">{effective} Only new items are announced: nothing already in the inbox is read out.</p>
+    <SwitchRow label="Announce inbox questions" checked={replies.inboxQuestions} disabled={!config}
+      description="When a session or resident files a question or a decision form. On at first."
+      tooltip={replies.inboxQuestions ? "Stop announcing new inbox questions" : "Announce new inbox questions aloud"}
+      onChange={checked => set({ inboxQuestions: checked })} />
+    <SwitchRow label="Announce reports" checked={replies.reports} disabled={!config}
+      description="When a session or resident publishes a new report to the inbox. On at first."
+      tooltip={replies.reports ? "Stop announcing new reports" : "Announce new reports aloud"}
+      onChange={checked => set({ reports: checked })} />
+    <SwitchRow label="Private inbox announcements" checked={replies.privateAnnouncements} disabled={!config}
+      description="Say only that something arrived, never its topic or title. Off at first."
+      tooltip={replies.privateAnnouncements ? "Let announcements say question topics and report titles" : "Keep topics and titles out of announcements"}
+      onChange={checked => set({ privateAnnouncements: checked })} />
+    <p className="settings-hint">{SPOKEN_REPLIES_PRIVACY_NOTE}</p>
+    {job && <div className="kb-row">
+      <span className="kb-row-desc" role="status">{job.state === "stopping" ? "Stopping the announcement…" : "Playing an inbox announcement."}</span>
+      <Tooltip label="Stop the announcement that is playing now">
+        <button type="button" className="btn btn-ghost" disabled={job.state === "stopping"} onClick={() => void api.stopVoiceSpeech(job.id).then(result => {
+          setError(result.ok ? null : result.error ?? "Could not stop the announcement.");
+        })}>Stop announcement</button>
+      </Tooltip>
+    </div>}
+    {error && <p role="alert" className="settings-error">{error}</p>}
+  </div></>;
+}
+
 function optionValue(choice: VoiceSpeechVoice | null): string {
   return choice ? `${choice.engine}:${choice.id}` : "";
 }
@@ -44,6 +124,7 @@ export function SpokenReplies({ state, voice }: { state: Pick<VoiceConfigState, 
   const [pickerPending, setPickerPending] = useState(false);
   const [stopPending, setStopPending] = useState(false);
   const busy = pickerPending || stopPending;
+  const announcements = useFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG);
   const auditionRequest = useRef<AbortController | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sampleId, setSampleId] = useState<string>();
@@ -123,10 +204,11 @@ export function SpokenReplies({ state, voice }: { state: Pick<VoiceConfigState, 
           </Tooltip>
         </div>
       </div>
+      {announcements && <InboxAnnouncements config={state.config} update={state.update} voice={voice} />}
       <div className="kb-row voice-picker-row">
         <label className="kb-row-label" htmlFor="spoken-voice">Voice</label>
         <div className="kb-row-controls">
-          <Tooltip label="Choose the voice that asks questions aloud">
+          <Tooltip label={announcements ? "Choose the voice that asks routing questions aloud. Sessions and residents keep their own voices." : "Choose the voice that asks questions aloud"}>
             <select className="settings-select" id="spoken-voice" aria-describedby="spoken-voice-status"
               value={optionValue(choice)} disabled={!config || !speech || busy} onChange={e => void perform(() => select(e.target.value))}>
               <option value="">Automatic{automatic && speech ? `: ${voiceName(automatic, speech.catalog)}` : ""}</option>

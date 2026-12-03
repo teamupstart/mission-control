@@ -11,15 +11,13 @@ import type { Session, Task } from "../../src/shared/types.ts";
 /**
  * What is at stake: an agent posts a report with `post_report` and carries on, and the operator
  * reads it. The top bar shows a separate "to read" figure; the inbox lists the report under
- * Reports, after Stuck finalizations and right before Snoozed; opening it changes no figure;
- * Mark read clears it; a replacing report takes the earlier one's place with "updated 1 time";
- * and nothing about the session turns amber. With the `inbox` flag off none of it shows, and the
- * tool's channel refuses.
+ * Reports, after Stuck finalizations and right before Snoozed; selecting it opens it in the pane
+ * and changes no figure; Mark read clears it; a replacing report takes the earlier one's place
+ * with "updated 1 time"; and nothing about the session turns amber.
  *
  * Real daemon, real routes, real SSE and the real built dashboard. Reports are posted on the
  * exact channel the MCP `post_report` tool uses (`/mcp/reports` with the daemon token and the
- * session's own checkout), the agents are the suite's fakes, and the flag is switched through its
- * own route while the page stays open.
+ * session's own checkout), and the agents are the suite's fakes.
  */
 
 const EVIDENCE = artifactsDir("reports");
@@ -44,12 +42,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
-}
-
-async function setInbox(daemon: DaemonHandle, enabled: boolean): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id: "inbox", enabled }, "PUT");
-  expect(config.overrides.inbox).toBe(enabled);
 }
 
 /** Post a report the way the MCP `post_report` tool does. */
@@ -81,6 +73,11 @@ async function ask(daemon: DaemonHandle, cwd: string, question: string): Promise
 }
 
 const toRead = (page: Page) => page.locator("button.pulse-seg", { hasText: "to read" });
+const inboxList = (inbox: Locator) => inbox.getByRole("listbox", { name: "Inbox items" });
+const reportRows = (inbox: Locator) => inboxList(inbox).getByRole("group", { name: "Reports", exact: true });
+/** The list's group headings, in the order they are drawn. */
+const groupNames = (inbox: Locator) =>
+  inboxList(inbox).locator('[role="group"]').evaluateAll((groups) => groups.map((group) => group.getAttribute("aria-label")));
 
 async function openInboxFromToRead(page: Page): Promise<Locator> {
   const inbox = page.getByRole("dialog", { name: "Attention inbox" });
@@ -107,12 +104,6 @@ test("a posted report is read from the inbox: to read, open, reload, replace, Ma
   const detail = page.locator(".console-detail");
   await expect(detail).toBeVisible();
 
-  // Flag off: the tool's channel refuses with the feature named, and no figure appears.
-  const refused = await postReport(daemon, session.cwd!, { title: "Too early", body: "b" });
-  expect(refused.status).toBe(404);
-  expect((await refused.json() as { feature?: string }).feature).toBe("inbox");
-  await setInbox(daemon, true);
-
   const first = await report(daemon, session.cwd!, {
     title: "Build failure diagnosed",
     body: "The **cache key** ignored the lockfile, so CI restored stale modules.",
@@ -128,21 +119,17 @@ test("a posted report is read from the inbox: to read, open, reload, replace, Ma
   expect(live.state).not.toBe("awaiting_input");
   await capture(page.locator("header.topbar"), "01-topbar-to-read", page);
 
-  // The inbox lists it under Reports, collapsed to its title, the agent's name and its age.
+  // The inbox lists it under Reports, by its title, and the selected row opens in the pane.
   let inbox = await openInboxFromToRead(page);
-  await expect(inbox.locator("h4.inbox-section", { hasText: "Reports" })).toBeVisible();
+  await expect(reportRows(inbox).getByRole("option", { name: "Build failure diagnosed" })).toHaveAttribute("aria-selected", "true");
   await expect(inbox.locator(".modal-head")).toContainText("1 to read");
   let row = inbox.getByRole("region", { name: `Reports from ${title}` });
   const toggle = row.getByRole("button", { name: "Build failure diagnosed" });
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(row.getByRole("article", { name: "Report: Build failure diagnosed" })).toContainText(title);
-  await expect(row.getByRole("button", { name: "Mark read" })).toHaveCount(0);
   // A report row has no Dismiss: Mark read is how it leaves.
   await expect(row.getByRole("button", { name: /^Dismiss/ })).toHaveCount(0);
-  await capture(inbox, "02-inbox-report-collapsed", page);
 
-  // Opening shows the body, the link and Mark read, records the first open, and clears nothing.
-  await toggle.click();
+  // Open, it shows the body, the link and Mark read, records the first open, and clears nothing.
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(row.locator(".agent-report-body strong", { hasText: "cache key" })).toBeVisible();
   await expect(row.getByRole("link", { name: "https://github.com/example/repo/pull/42" })).toBeVisible();
@@ -179,15 +166,16 @@ test("a posted report is read from the inbox: to read, open, reload, replace, Ma
   const question = "Should the cache also key on the Node version?";
   const questionId = await ask(daemon, session.cwd!, question);
   await api(daemon, `/api/reviews/${questionId}/snooze`, { delay: "1h", meanwhile: { mode: "judgment" } });
-  await expect(inbox.getByRole("region", { name: `Snoozed: ${question}` })).toBeVisible({ timeout: 15_000 });
-  await expect.poll(async () => inbox.locator("h4.inbox-section").allTextContents()).toEqual(["Reports", "Snoozed"]);
+  await expect(inboxList(inbox).getByRole("group", { name: "Snoozed", exact: true }).getByRole("option", { name: question }))
+    .toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => groupNames(inbox)).toEqual(["Reports", "Snoozed"]);
   await capture(inbox, "04-inbox-replaced-above-snoozed", page);
 
   // Mark read clears the row and the figure, and it stays read.
-  await row.getByRole("button", { name: "Build failure fixed" }).click();
+  await expect(row.getByRole("button", { name: "Build failure fixed" })).toHaveAttribute("aria-expanded", "true");
   await row.getByRole("button", { name: "Mark read" }).click();
   await expect(inbox.getByRole("region", { name: `Reports from ${title}` })).toHaveCount(0);
-  await expect(inbox.locator("h4.inbox-section", { hasText: "Reports" })).toHaveCount(0);
+  await expect(reportRows(inbox)).toHaveCount(0);
   await expect(toRead(page)).toHaveCount(0);
   const history = (await api<{ reports: ReportItem[] }>(daemon, `/api/sessions/${session.id}/reports`)).reports;
   expect(history.map((r) => [r.id, r.version, r.supersededBy, r.readBy])).toEqual([
@@ -198,37 +186,6 @@ test("a posted report is read from the inbox: to read, open, reload, replace, Ma
   await page.keyboard.press("Escape");
   await expect(inbox).toBeHidden();
   await expect(detail.locator(".badge-attention")).toHaveCount(0);
-});
-
-test("with the inbox flag off a stored report shows nothing, and turning it on brings it back without a reload", async ({ dashboard: page, daemon }) => {
-  test.setTimeout(120_000);
-  const title = "Audit the dependency tree";
-  const task = await api<Task>(daemon, "/api/tasks", {
-    repoRoot: daemon.repo, title, intent: "audit the dependency tree", kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
-  });
-  let session!: Session;
-  await expect.poll(async () => {
-    session = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.id === task.id)!;
-    return session?.agentSessionId ? session.state : null;
-  }, { timeout: 60_000 }).toBe("idle");
-  await setInbox(daemon, true);
-  await report(daemon, session.cwd!, { title: "Two unmaintained packages", body: "left-pad and is-odd." });
-  await expect(toRead(page).locator(".pulse-n")).toHaveText("1");
-
-  let navigations = 0;
-  page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) navigations++; });
-  await setInbox(daemon, false);
-  await expect(toRead(page)).toHaveCount(0);
-  const refused = await postReport(daemon, session.cwd!, { title: "Hidden", body: "b" });
-  expect(refused.status).toBe(404);
-  await capture(page.locator("header.topbar"), "06-flag-off-no-figure", page);
-
-  await setInbox(daemon, true);
-  await expect(toRead(page).locator(".pulse-n")).toHaveText("1");
-  const inbox = await openInboxFromToRead(page);
-  await expect(inbox.getByRole("region", { name: `Reports from ${title}` })
-    .getByRole("button", { name: "Two unmaintained packages" })).toBeVisible();
-  expect(navigations, "the figure came back without a reload").toBe(0);
 });
 
 test("a refused Mark read keeps the report and says why beneath it; trying again clears it", async ({ dashboard: page, daemon }) => {
@@ -242,14 +199,13 @@ test("a refused Mark read keeps the report and says why beneath it; trying again
     session = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.id === task.id)!;
     return session?.agentSessionId ? session.state : null;
   }, { timeout: 60_000 }).toBe("idle");
-  await setInbox(daemon, true);
   const posted = await report(daemon, session.cwd!, { title: "Missing index on orders.created_at", body: "Add the index." });
   await expect(toRead(page).locator(".pulse-n")).toHaveText("1");
 
   const inbox = await openInboxFromToRead(page);
   const row = inbox.getByRole("region", { name: `Reports from ${title}` });
   const card = row.getByRole("article", { name: "Report: Missing index on orders.created_at" });
-  await card.getByRole("button", { name: "Missing index on orders.created_at" }).click();
+  await expect(card.getByRole("button", { name: "Missing index on orders.created_at" })).toHaveAttribute("aria-expanded", "true");
 
   // The daemon refuses this one Mark read. Scripted in the browser because a refusal is what is
   // under test here, and every other request still goes to the real daemon.
@@ -284,7 +240,6 @@ test("while the inbox dismissals cannot be read, reports are still counted and l
     session = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.id === task.id)!;
     return session?.agentSessionId ? session.state : null;
   }, { timeout: 60_000 }).toBe("idle");
-  await setInbox(daemon, true);
   await report(daemon, session.cwd!, { title: "Leak is in the image cache", body: "Entries are never evicted." });
 
   // The dashboard's read of the operator's dismissals fails, and keeps failing. Scripted in the
@@ -306,9 +261,7 @@ test("while the inbox dismissals cannot be read, reports are still counted and l
 });
 
 async function postParserReport(daemon: DaemonHandle, title: string): Promise<void> {
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice"]) {
-    await api(daemon, "/api/feature-flags", { kind: "flag", id, enabled: true }, "PUT");
-  }
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: true }, "PUT");
   const task = await api<Task>(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title, callSign: "Alice", intent: title, kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
   });
@@ -339,7 +292,7 @@ test("a muted report author changes between task title and call sign when Voice 
   await postParserReport(daemon, title);
   const inbox = await openInboxFromToRead(page);
   const row = inbox.getByRole("region", { name: "Reports from Alice" });
-  await row.getByRole("button", { name: "Parser checked" }).click();
+  await expect(row.getByRole("button", { name: "Parser checked" })).toHaveAttribute("aria-expanded", "true");
   await row.getByRole("button", { name: "Mute Alice's reports" }).click();
   await expect(row).toHaveCount(0);
   await inbox.getByRole("button", { name: "Close (esc)" }).click();

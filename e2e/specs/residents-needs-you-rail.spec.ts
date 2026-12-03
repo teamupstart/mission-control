@@ -261,8 +261,13 @@ test("with no conversation open, residents that need you stay out of the Needs y
   await page.locator("body").click({ position: { x: 5, y: 400 } });
   await page.keyboard.press("e");
   const inbox = page.getByRole("dialog", { name: "Attention inbox" });
-  await expect(inbox.getByRole("heading", { name: `${ASK_A}: ship it?` })).toBeVisible();
-  await expect(inbox.getByRole("heading", { name: `${ASK_B}: ship it?` })).toBeVisible();
+  // Both residents' questions are listed, and the selected one is drawn in the pane.
+  const questions = inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("group", { name: "Questions from agents" }).getByRole("option");
+  for (const name of [ASK_A, ASK_B]) {
+    await expect(questions.filter({ hasText: `${name}: ship it?` })).toHaveCount(1);
+    await questions.filter({ hasText: `${name}: ship it?` }).click();
+    await expect(inbox.getByRole("region", { name: "Selected item" }).getByRole("heading", { name: `${name}: ship it?` })).toBeVisible();
+  }
   await page.keyboard.press("Escape");
   await expect(inbox).toBeHidden();
 });
@@ -289,7 +294,10 @@ test("e focuses the resident's question when its conversation is open alongside 
   await page.keyboard.press("e");
   const inbox = page.getByRole("dialog", { name: "Attention inbox" });
   await expect(inbox.getByRole("heading", { name: `${ASK_A}: ship it?` })).toBeFocused();
-  await expect(inbox.getByRole("heading", { name: "Fleet neighbour: ship it?" })).toHaveCount(1);
+  // The fleet question waits in the list, unselected, while the resident's fills the pane.
+  const questions = inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("option");
+  await expect(questions.filter({ hasText: `${ASK_A}: ship it?` })).toHaveAttribute("aria-selected", "true");
+  await expect(questions.filter({ hasText: "Fleet neighbour: ship it?" })).toHaveAttribute("aria-selected", "false");
   await capture(page, "06-e-resident-question");
   await page.keyboard.press("Escape");
   await expect(inbox).toBeHidden();

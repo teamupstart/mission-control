@@ -73,7 +73,7 @@ function optionLabel(review: Pick<ReviewItem, "decisions">, optionId: string | n
 
 /**
  * The `judgment` choice, as the sheet and every later line name it for a message-mode question
- * (`async-input`). Its agent never waited: it filed the question and said what it would do
+ *. Its agent never waited: it filed the question and said what it would do
  * meanwhile, so the default is to let it keep doing that, which sends it nothing. The mode id
  * stays `judgment`; only the words differ.
  */
@@ -110,7 +110,7 @@ export function snoozeMeanwhileLabel(
 /**
  * The past-tense line the returned question carries: what the agent has been doing.
  *
- * A message-mode question (`async-input`) snoozed on "Keep doing what it said" is the exception:
+ * A message-mode question snoozed on "Keep doing what it said" is the exception:
  * nothing was sent, so this says only what the operator chose, never that the agent kept working.
  * By the time the question comes back its agent may well have stopped on it, and the card's status
  * line, read live, is the one place that says which.

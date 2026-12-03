@@ -131,6 +131,17 @@ test("a settings search result opens the Voice tab that holds its control and fl
   await expect(planForms).toBeVisible();
   await expect(planForms).toHaveClass(/settings-flash/);
 
+  await page.keyboard.press("Meta+k");
+  await page.getByRole("combobox", { name: "Search everything" }).fill("answer aloud");
+  const spokenReplies = page.getByRole("option", { name: /^Spoken replies, setting/ });
+  await expect(spokenReplies).toContainText("Choose when sessions and residents answer aloud and which inbox items they announce.");
+  if (EVIDENCE) {
+    mkdirSync(EVIDENCE, { recursive: true });
+    await spokenReplies.screenshot({ path: join(EVIDENCE, "spoken-replies-search.png") });
+  }
+  await spokenReplies.click();
+  await expect(page.locator('[data-anchor="voice/spoken-replies"]')).toHaveClass(/settings-flash/);
+
   // From another category, and to a control on a different tab.
   await page.goto(daemon.baseURL + "/#/fleet");
   await search("Recently heard", /^Recently heard, setting/);

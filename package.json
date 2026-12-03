@@ -40,7 +40,8 @@
     "build:keep-awake-native": "node scripts/build-keep-awake-native.mjs",
     "build:keychain-native": "node scripts/build-keychain-native.mjs",
     "build:web": "vite build",
-    "build:server": "esbuild src/server/index.ts --bundle --platform=node --format=esm --target=node22 --main-fields=module,main --alias:@shared=./src/shared --banner:js=\"import{createRequire as __mcCreateRequire}from'node:module';const require=__mcCreateRequire(import.meta.url);\" --outfile=dist/server/index.mjs && npm run build:transcript-boundary && npm run build:backup-publication && npm run build:loop-watchdog",
+    "build:server": "esbuild src/server/index.ts --bundle --platform=node --format=esm --target=node22 --main-fields=module,main --alias:@shared=./src/shared --banner:js=\"import{createRequire as __mcCreateRequire}from'node:module';const require=__mcCreateRequire(import.meta.url);\" --outfile=dist/server/index.mjs && npm run build:transcript-boundary && npm run build:backup-publication && npm run build:loop-watchdog && npm run build:pooled-check-walk",
+    "build:pooled-check-walk": "esbuild src/server/worktrees/pooled-check-walk-worker.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/pooled-check-walk-worker.mjs",
     "build:backup-publication": "esbuild src/server/database-backups/publication-worker.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/publication-worker.mjs",
     "build:loop-watchdog": "esbuild src/server/loop-watchdog-worker.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/loop-watchdog-worker.mjs",
     "build:transcript-boundary": "esbuild src/server/transcript-boundary-worker.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/server/transcript-boundary-worker.mjs",
@@ -177,7 +178,12 @@
       "shell-quote": "^1.11.0"
     },
     "@earendil-works/pi-coding-agent": {
-      "undici": "^8.12.2"
+      "undici": "^8.12.2",
+      "cross-spawn": "^7.1.0",
+      "minimatch": "^11.0.7"
+    },
+    "@earendil-works/pi-mcp": {
+      "cross-spawn": "^7.1.0"
     }
   },
   "electronmon": {

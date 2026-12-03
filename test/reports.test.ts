@@ -34,8 +34,6 @@ const flags = await import("../src/server/feature-flags/index.ts");
 
 after(() => rmSync(home, { recursive: true, force: true }));
 
-flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
-
 let checkoutCount = 0;
 /** A checkout directory for one session, so a document can be attached from inside it. */
 function checkout(): string {
@@ -576,21 +574,13 @@ test("a commit that fails after the document was copied removes the copy, stores
   assert.deepEqual(reports.listForSession("s-commit-fail").map((r) => r.id), [stored.id]);
 });
 
-test("while the inbox flag is off no window is told about a report, and turning it on sends what is waiting", async () => {
+test("the snapshot always carries a report, and every change to it is sent to each window", async () => {
   const { registry, reports, events } = wired();
-  const report = await reports.post(mkSession({ id: "s-flag", cwd: checkout() }), { title: "Behind the flag", body: "b" });
-  flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false });
-  try {
-    assert.equal(registry.snapshot().reports, undefined, "the snapshot omits reports");
-    const before = events.length;
-    reports.markOpened(report.id);
-    assert.equal(upserts(events.slice(before)).length, 0, "no report event while the flag is off");
-    flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
-    assert.ok(upserts(events.slice(before)).some((r) => r.id === report.id), "turning the flag on resends it");
-    assert.ok((registry.snapshot().reports ?? []).some((r) => r.id === report.id));
-  } finally {
-    flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
-  }
+  const report = await reports.post(mkSession({ id: "s-sent", cwd: checkout() }), { title: "Sent", body: "b" });
+  assert.ok((registry.snapshot().reports ?? []).some((r) => r.id === report.id), "the snapshot lists it");
+  const before = events.length;
+  reports.markOpened(report.id);
+  assert.ok(upserts(events.slice(before)).some((r) => r.id === report.id), "opening it is sent");
 });
 
 // ---- The announce stamp ----

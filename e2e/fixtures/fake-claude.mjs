@@ -52,6 +52,26 @@ function argvValue(flag) {
 }
 
 /**
+ * `claude auth status --json`, which the daemon runs before every resident start. Answered
+ * before anything else - it is not a session, so it writes no invocation record and reads no
+ * input - in the real CLI's shape. The login is current unless the spec has written the
+ * `claude-login-expired` marker into the record dir, which stands for a claude.ai login that
+ * reached its time limit and cannot be renewed.
+ */
+if (process.argv[2] === "auth" && process.argv[3] === "status") {
+  const expired = process.env.MC_E2E_RECORD_DIR !== undefined
+    && existsSync(join(process.env.MC_E2E_RECORD_DIR, "claude-login-expired"));
+  const day = 24 * 60 * 60 * 1000;
+  process.stdout.write(`${JSON.stringify({
+    loggedIn: true,
+    authMethod: "claude.ai",
+    apiProvider: "firstParty",
+    loginExpiresAt: new Date(Date.now() + (expired ? -day : 21 * day)).toISOString(),
+  }, null, 2)}\n`);
+  process.exit(0);
+}
+
+/**
  * Stable across a restart, distinct across the isolated worktrees concurrent sessions use.
  * A fixed id made unrelated cards share note, Goal and workflow ownership in multi-session
  * browser tests, which no real Claude conversations do. An explicit fixture id or the id on
@@ -1029,7 +1049,7 @@ const resumedRecordCount = resumedTranscript
   ? readFileSync(transcriptPath, "utf8").split("\n").filter(Boolean).length
   : 0;
 let turn = resumedRecordCount;
-function appendTurn(role, content, record = {}) {
+function appendTurn(role, content, record = {}, messageFields = {}) {
   turn += 1;
   const runtime = role === "assistant"
     ? {
@@ -1058,7 +1078,7 @@ function appendTurn(role, content, record = {}) {
       // usage live. That is where the real CLI puts it, and where the daemon reads it.
       ...(role === "assistant" ? { effort } : {}),
       ...record,
-      message: { role, content, ...runtime },
+      message: { role, content, ...runtime, ...messageFields },
     })}\n`,
   );
 }
@@ -2104,7 +2124,7 @@ async function runResidentRetro(prompt) {
 }
 
 /** Hold an SDK turn open across real I/O, then answer it with the text the work produced. */
-function beginHeldTurn(work) {
+function beginHeldTurn(work, messageFields = {}) {
   const held = { prompts: [] };
   openTurn = held;
   // Tracked so a stdin close cannot exit the process out from under a submission that is
@@ -2112,7 +2132,7 @@ function beginHeldTurn(work) {
   // working straight to exited, which reads as a crash rather than as a race.
   scoutTurn = work.catch((error) => `The turn failed: ${String(error)}`).then((text) => {
     openTurn = null;
-    appendTurn("assistant", [{ type: "text", text }]);
+    appendTurn("assistant", [{ type: "text", text }], {}, messageFields);
     emit({
       type: "assistant",
       session_id: SESSION_ID,
@@ -2277,7 +2297,45 @@ rl.on("line", (line) => {
       waiting.unref();
       return;
     }
-    appendTurn("user", prompt, frame.uuid ? { uuid: frame.uuid } : {});
+    if (prompt.startsWith("Show the fixture receipt example")) {
+      // Put the copied line first: a scan that trusts the first matching marker would
+      // hide the operator's text and leave the actual delivery's marker on screen.
+      appendTurn("user", "I copied this request line from the terminal.\n\n" + prompt.split("\n").at(-1));
+    }
+    if (openTurn?.probeSteer) appendQueuedCommand(prompt);
+    else appendTurn("user", prompt, frame.uuid ? { uuid: frame.uuid } : {});
+    if (prompt.startsWith("Wait for the probe steer")) {
+      openTurn = { prompts: [], probeSteer: true };
+      return;
+    }
+    if (prompt.includes("spoken adapter probe")) {
+      beginHeldTurn(import("./spoken-reply-probe.mjs").then(({ probeFinal, stdioBridge }) =>
+        probeFinal(prompt, stdioBridge(missionMcpDescriptor()))), { stop_reason: "end_turn" });
+      return;
+    }
+    if (prompt.startsWith("Show the fixture receipt example")) {
+      beginHeldTurn(Promise.resolve("An exported receipt looks like this.\n\n[mission-control:final receipt=11111111-2222-4333-8444-555555555555]"),
+        { stop_reason: "end_turn" });
+      return;
+    }
+    const spokenRequest = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt);
+    if (spokenRequest && prompt.includes("fixture build status")) {
+      const invitation = prompt.toLowerCase().includes("share your thoughts on the fixture build status");
+      let line = "The build passed.";
+      if (prompt.includes("second fixture")) line = "The second build passed.";
+      if (prompt.includes("quiet fixture")) line = "The quiet build passed.";
+      if (invitation) line = "The build looks ready.";
+      beginHeldTurn(withMissionMcp(async request => {
+        const called = await request("tools/call", { name: "spoken_reply", arguments: {
+          requestId: spokenRequest[1], kind: invitation ? "invitation" : "information", final: true, takeaway: line,
+        } });
+        const result = called.result?.content?.[0]?.text ?? "";
+        const marker = result.match(/\[mission-control:final receipt=[^\]]+\]$/u)?.[0];
+        if (called.result?.isError || (!marker && !result.startsWith("Write your full final answer as usual"))) throw new Error("Spoken fixture proposal refused: " + result);
+        return marker ? line + "\n\n" + marker : line;
+      }), { stop_reason: "end_turn" });
+      return;
+    }
     if (prompt.includes(SLOW_STOP)) slowStop = true;
 
     if (prompt === EXPIRE_AUTH_TURN) authenticationExpired = true;

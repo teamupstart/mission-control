@@ -26,6 +26,8 @@ export interface SetupDeps {
    * the first `/api/health` reading, the `mod-calls` verdict on the bytes that were published, and
    * the installed-mod listing the mod step verified after installing.
    */
+  /** Shares the live `mods-can-load` check between frequent reads; absent for `mctl` commands, which always probe. */
+  modsProbe?: import("./mods-checks.ts").ModsProbeMemo;
   runCache?: {
     reading?: Promise<import("./checks.ts").HealthReading>;
     modCalls?: import("./types.ts").DoctorCheck;
@@ -56,5 +58,6 @@ export function resolveDeps(partial: Partial<SetupDeps> = {}): SetupDeps {
     stateDir: partial.stateDir ?? resolveStateDir(env, home),
     modSource: partial.modSource ?? defaultModSource(env),
     ...(partial.runCache ? { runCache: partial.runCache } : {}),
+    ...(partial.modsProbe ? { modsProbe: partial.modsProbe } : {}),
   };
 }

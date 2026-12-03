@@ -1,4 +1,5 @@
 import { transferForSource, runtimeTransferSuccessor } from "./session-transfers/store.ts";
+import { guardedInboxAnnouncements, type InboxAnnouncements } from "./voice/inbox-port.ts";
 import { randomUUID } from "node:crypto";
 import type {
   PlanDecision,
@@ -10,9 +11,17 @@ import type {
 } from "@shared/types.ts";
 import { isHumanResolvedReview, deliversContinuation, reviewToolResult } from "@shared/review-item.ts";
 import {
-  ASYNC_INPUT_FLAG, asyncInputAnswer, asyncInputReceipt, filedPlanAnswer, filedPlanReceipt,
-  isAgentAsk, isFiledGate, isRequestInputQuestion, MAX_OPEN_QUESTIONS, questionHoldsCompletion,
-  type ReviewWaitResponse, withdrawnByItsAgent,
+  asyncInputAnswer,
+  asyncInputReceipt,
+  filedPlanAnswer,
+  filedPlanReceipt,
+  isAgentAsk,
+  isFiledGate,
+  isRequestInputQuestion,
+  MAX_OPEN_QUESTIONS,
+  questionHoldsCompletion,
+  type ReviewWaitResponse,
+  withdrawnByItsAgent,
 } from "@shared/async-input.ts";
 import { isStandingFollowUp } from "./plans/publication.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
@@ -181,7 +190,11 @@ export class ReviewManager {
   private owedContinuationSessions = new Set<string>();
   private continuationAddenda: Array<(review: ReviewItem) => string | null> = [];
 
-  constructor(private registry: Registry) {
+  /** Told after a question or decision form commits; spoken announcements, when wired. */
+  private readonly announcements: InboxAnnouncements;
+
+  constructor(private registry: Registry, options: { announcements?: InboxAnnouncements } = {}) {
+    this.announcements = guardedInboxAnnouncements(options.announcements);
     // A review is durable state BOUND TO A SESSION, so it needs the same two halves every
     // other such subscriber has (see `Registry.beginEviction`). Without them a pending row
     // outlived its agent for ever: `remove` clears seven session-scoped maps and never
@@ -372,7 +385,7 @@ export class ReviewManager {
       /**
        * `"message"`: the agent's call returns at once and the answer reaches it as a message.
        * Decided by the route (`decideWaitMode`), applied only to `request_input`'s own asks
-       * (`async-input`) and to plan forms (`filed-plan-decisions`); absent is today's call-mode
+       * and to plan forms; absent is today's call-mode
        * wait.
        */
       waitMode?: "message";
@@ -411,7 +424,7 @@ export class ReviewManager {
         if (options.convertible !== true) throw new VoiceFiledCallRefusal(existing.id);
         return existing;
       }
-      // An older child re-asked a filed question (`async-input`) and is about to long-poll it.
+      // An older child re-asked a filed question and is about to long-poll it.
       // Attach the row now, before this response leaves, so an answer given before its first
       // poll arrives is that poll's result and is never also queued as a message.
       return existing.waitMode === "message" && options.callerPolls === true ? this.attachCall(existing) : existing;
@@ -448,7 +461,7 @@ export class ReviewManager {
     const replaced = this.retriesReplacedBy(review);
     const resolvedAt = Date.now();
     inTransaction(() => {
-      if (isRequestInputQuestion(review) && (review.waitMode === "message" || featureEnabled(ASYNC_INPUT_FLAG))) {
+      if (isRequestInputQuestion(review)) {
         // Count parked and call-mode questions too. A recognized retry replaces its older
         // card in this transaction, so only questions that will remain consume a slot.
         const open = this.openQuestions(sessionId).filter((r) => !replaced.some((older) => older.id === r.id));
@@ -475,6 +488,8 @@ export class ReviewManager {
     for (const older of replaced) {
       this.publishSettled({ ...older, status: "superseded", response: null, resolvedAt, resolvedBy: null, selections: null });
     }
+    // After the commit and its publication: a filing is announced once, and never fails for it.
+    this.announcements.questionFiled(review, replaced);
     return review;
   }
 
@@ -633,7 +648,7 @@ export class ReviewManager {
    * because they chose to park it and its agent was told to carry on, so a later, different
    * question from that agent is expected rather than a retry.
    *
-   * An older message-mode question (`async-input`) is never withdrawn. The withdrawal rests on
+   * An older message-mode question is never withdrawn. The withdrawal rests on
    * the older call being blocking: only a timed-out call leaves a question its agent re-asks. A
    * message-mode ask never times out, so a later, similar question is a new question. A newer
    * message-mode ask CAN withdraw an older call-mode one: a call that timed out before the flag
@@ -975,7 +990,7 @@ export class ReviewManager {
       signal?.addEventListener("abort", early, { once: true });
       try {
         if (!convertible) blockReviewVoiceConversion(id);
-        // A call is waiting on a question filed without one (`async-input`): an MCP child from an
+        // A call is waiting on a question filed without one: an MCP child from an
         // older build re-asked it word for word, was handed the open row, and long-polls it because
         // it cannot read a receipt. From here the row is delivered the way a call-mode question is:
         // its answer is this call's result, and only a later detach (a cancelled or restarted call)
@@ -1055,14 +1070,12 @@ export class ReviewManager {
    * filed plan form as `orphaned`, with the close reason `merged`, at that moment rather than at a
    * later eviction.
    *
-   * The scope is the completion rules' (`questionHoldsCompletion`): pending or snoozed, a
-   * message-mode ask always and a call-mode question while the flag is on. With the flag
-   * off a call-mode question is left exactly as before, to be orphaned without a reason when its
-   * session goes. Merging is the operator's own conclusion, so nothing here holds the
+   * The scope is the completion rules' (`questionHoldsCompletion`): pending or snoozed, in
+   * either wait mode. Merging is the operator's own conclusion, so nothing here holds the
    * completion; it only makes sure no question outlives it unexplained.
    */
-  closeQuestionsForMerge(sessionId: string, flagOn: boolean): ReviewItem[] {
-    const closure = this.mergeClosure(sessionId, flagOn);
+  closeQuestionsForMerge(sessionId: string): ReviewItem[] {
+    const closure = this.mergeClosure(sessionId);
     inTransaction(closure.persist);
     return closure.publish();
   }
@@ -1076,14 +1089,14 @@ export class ReviewManager {
    * the commit. Merge-driven completion persists this with the task's own status write
    * (`TaskManager` `joinCompletion`), so the two land together or not at all.
    */
-  mergeClosure(sessionId: string, flagOn: boolean): { persist: () => void; publish: () => ReviewItem[] } {
+  mergeClosure(sessionId: string): { persist: () => void; publish: () => ReviewItem[] } {
     let closing: ReviewItem[] = [];
     let resolvedAt = 0;
     const noteKeys = new Set<string>();
     return {
       persist: () => {
         noteKeys.clear();
-        closing = this.registry.outstandingReviews(sessionId).filter((review) => questionHoldsCompletion(review, flagOn));
+        closing = this.registry.outstandingReviews(sessionId).filter((review) => questionHoldsCompletion(review));
         if (closing.length === 0) return;
         // Mid runtime transfer the questions are moving to the successor session, so they cannot
         // be closed here. A skipped close is not a success: throw, and the merge settle keeps the
@@ -1113,13 +1126,13 @@ export class ReviewManager {
    * with a live long-poll attached, or whose call has not yet detached. Such an agent cannot go idle until the question
    * settles, which is why a merge has to close it rather than wait for idleness.
    */
-  blockedInRequestInputCall(sessionId: string, flagOn: boolean): boolean {
+  blockedInRequestInputCall(sessionId: string): boolean {
     // Pending in either count: a filed question an older child re-asked is waited on in a call too.
     // A live long-poll proves the call; so does a row whose call has not detached, which covers the
     // moment between the ask and its first `/wait`, when no poll is attached yet. The in-memory
     // filter runs first, so the row is read only for a question that could hold the merge.
     return this.registry.outstandingReviews(sessionId).some((review) =>
-      review.status === "pending" && questionHoldsCompletion(review, flagOn)
+      review.status === "pending" && questionHoldsCompletion(review)
       && ((this.waiters.get(review.id)?.size ?? 0) > 0 || reviewWaitAttached(review.id)));
   }
 

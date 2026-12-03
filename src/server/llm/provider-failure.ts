@@ -39,7 +39,7 @@ export function isProviderCapacityMessage(message: string): boolean {
 }
 
 function classifyProviderFailure(message: string, code?: string | null): ProviderFailureKind {
-  if (/\b(?:not logged in|401 unauthorized|invalid api key|invalid_api_key|authentication_error|missing bearer or basic authentication)\b/i.test(message))
+  if (/\b(?:not logged in|failed to authenticate|401 unauthorized|invalid api key|invalid_api_key|authentication_error|missing bearer or basic authentication)\b/i.test(message))
     return "authentication";
   return isTokenExhaustion(message, code) ? "token_exhausted" : "retryable";
 }

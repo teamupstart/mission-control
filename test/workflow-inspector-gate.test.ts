@@ -716,6 +716,21 @@ test("the automatic missing-PR policy sends one shipping handoff after a passed 
   }
 });
 
+test("a settings wake pins a matching adoption for an unpinned gate without observing its head", async () => {
+  const seeded = await seed({ withHint: false, adopted: false });
+  try {
+    adoptInspectorPr(inspectorPr(seeded.key, seeded.url, seeded.ids.session, Date.now()));
+    seeded.registry.inspectorConfigChanged();
+    await waitFor(() => seeded.store.getRun(seeded.ids.run)?.inspectorPrKey === seeded.key,
+      "the settings wake did not find the session's adopted PR");
+    const state = seeded.store.getRun(seeded.ids.run)?.gateState as unknown as WorkflowInspectorGateState;
+    assert.equal(state.lastObservedAt, null);
+    assert.equal(state.observedHeadSha, null);
+  } finally {
+    await seeded.manager.stop();
+  }
+});
+
 test("durable PR adoption advances a clean handoff without another workflow round", async () => {
   const seeded = await seed({
     withHint: false,
@@ -2171,7 +2186,7 @@ test("a signal that observed nothing never blocks an open pull request as closed
     seeded.registry.inspectionUpdated(seeded.key, null, null);
     await settleGate(seeded);
     assert.equal(phaseOf(seeded), "waiting_for_new_head/inspector_findings", "a failed read");
-    // ...and what an Inspector settings save sends to every adopted pull request.
+    // ...and the settings wake for this gate also carries no fresh observation.
     seeded.registry.inspectorConfigChanged();
     await settleGate(seeded);
     assert.equal(phaseOf(seeded), "waiting_for_new_head/inspector_findings", "a settings save");

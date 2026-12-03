@@ -2,7 +2,6 @@ import { mkdirSync } from "node:fs";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { say } from "../fixtures/voice.ts";
-import { VOICE_REQUIRED_FLAGS } from "../../src/shared/voice.ts";
 import type { Session } from "../../src/shared/types.ts";
 
 // The fake stays busy long enough to prove that steering reaches it before completion.
@@ -36,9 +35,7 @@ async function openSession(dashboard: import("@playwright/test").Page, daemon: i
 }
 
 test("a busy agent's spoken row waits for idle and only the typed row offers delivery overrides", async ({ dashboard, daemon, request }) => {
-  for (const id of [...VOICE_REQUIRED_FLAGS, "voice"]) {
-    expect((await request.put(`${daemon.baseURL}/api/feature-flags`, { data: { kind: "flag", id, enabled: true } })).ok()).toBe(true);
-  }
+  expect((await request.put(`${daemon.baseURL}/api/feature-flags`, { data: { kind: "flag", id: "voice", enabled: true } })).ok()).toBe(true);
   expect((await request.put(`${daemon.baseURL}/api/voice/config`, { data: { muted: false, cancelWindow: { enabled: false } } })).ok()).toBe(true);
   const { card, composer, rail } = await openSession(dashboard, daemon, "codex", "Steve");
   await rail.focus();

@@ -40,7 +40,7 @@ const base: VoiceModeInputs = {
 };
 
 test("voiceMode decides each mode in its order", () => {
-  assert.equal(voiceMode({ ...base, enabled: false, reasons: ["flags"], muted: true }), "off", "off outranks everything");
+  assert.equal(voiceMode({ ...base, enabled: false, reasons: ["listener"], muted: true }), "off", "off outranks everything");
   assert.equal(voiceMode({ ...base, reasons: ["listener"], muted: true }), "unavailable", "a reason outranks mute");
   assert.equal(voiceMode({ ...base, muted: true, callActive: true, pushToTalk: true }), "muted", "mute outranks a call");
   assert.equal(voiceMode({ ...base, callActive: true }), "auto-muted");
@@ -52,25 +52,24 @@ test("voiceMode decides each mode in its order", () => {
 
 test("voiceUnavailableReasons names every reason that holds, in order", () => {
   const loaded = { modelLoaded: true, microphone: "granted" as const };
-  assert.deepEqual(voiceUnavailableReasons({ requiredFlagsOn: true, hello: loaded, shellMicrophone: null }), []);
-  assert.deepEqual(voiceUnavailableReasons({ requiredFlagsOn: false, hello: loaded, shellMicrophone: null }), ["flags"]);
-  assert.deepEqual(voiceUnavailableReasons({ requiredFlagsOn: true, hello: null, shellMicrophone: null }), ["listener"]);
+  assert.deepEqual(voiceUnavailableReasons({ hello: loaded, shellMicrophone: null }), []);
+  assert.deepEqual(voiceUnavailableReasons({ hello: null, shellMicrophone: null }), ["listener"]);
   assert.deepEqual(
-    voiceUnavailableReasons({ requiredFlagsOn: true, hello: { modelLoaded: false, microphone: "granted" }, shellMicrophone: null }),
+    voiceUnavailableReasons({ hello: { modelLoaded: false, microphone: "granted" }, shellMicrophone: null }),
     ["model"],
   );
   assert.deepEqual(
-    voiceUnavailableReasons({ requiredFlagsOn: true, hello: { modelLoaded: true, microphone: "denied" }, shellMicrophone: null }),
+    voiceUnavailableReasons({ hello: { modelLoaded: true, microphone: "denied" }, shellMicrophone: null }),
     ["microphone"],
     "a hello can say access is denied",
   );
   assert.deepEqual(
-    voiceUnavailableReasons({ requiredFlagsOn: false, hello: null, shellMicrophone: "denied" }),
-    ["flags", "listener", "microphone"],
+    voiceUnavailableReasons({ hello: null, shellMicrophone: "denied" }),
+    ["listener", "microphone"],
     "a shell report can say so with no listener at all",
   );
   // Without a hello nothing says whether a model is loaded, so only `listener` holds.
-  assert.ok(!voiceUnavailableReasons({ requiredFlagsOn: true, hello: null, shellMicrophone: null }).includes("model"));
+  assert.ok(!voiceUnavailableReasons({ hello: null, shellMicrophone: null }).includes("model"));
 });
 
 test("the config schema holds every contract A field with its default", () => {
@@ -84,6 +83,7 @@ test("the config schema holds every contract A field with its default", () => {
     showTranscript: true, transcriptWords: 20, transcriptStyle: "card", transcriptCorner: "bottom-right",
     cancelWindow: { enabled: true, seconds: 4 },
     whenUnsure: "show", speech: { voice: null, playback: true },
+    spokenReplies: { directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: false },
     planFormsByVoice: true,
     inputDevice: "built-in",
     decisionProvider: null,
@@ -96,7 +96,7 @@ test("the config schema holds every contract A field with its default", () => {
 
 // ---- the store ----
 
-const ALL_FLAGS = new Set(["voice", "async-input", "inbox", "filed-plan-decisions"]);
+const ALL_FLAGS = new Set(["voice"]);
 const listenerId = crypto.randomUUID();
 const HELLO: VoiceListenerHello = {
   backend: "sherpa-onnx", version: VOICE_LISTENER_PROTOCOL_VERSION, devices: [], modelLoaded: true, microphone: "granted",
@@ -287,7 +287,7 @@ for (const listeningMode of ["always-on", "push-to-talk"] as const) {
 }
 
 test("with the flag off the state is off, whatever was heard", () => {
-  const h = harness({ flags: new Set(["async-input", "inbox", "filed-plan-decisions"]) });
+  const h = harness({ flags: new Set() });
   h.store.acceptHello(listenerId, HELLO);
   assert.deepEqual(h.store.state(), voiceStateOff());
   assert.equal(h.timers.length, 0, "nothing is scheduled while voice is off");
@@ -356,14 +356,6 @@ test("a hello saying no model is loaded, or the microphone denied, gives that re
   assert.deepEqual(h.store.state().reasons, ["model"]);
   h.store.acceptHello(listenerId, { ...HELLO, microphone: "denied" });
   assert.deepEqual(h.store.state().reasons, ["microphone"]);
-});
-
-test("a required flag off reads as the flags reason", () => {
-  const h = harness();
-  h.flags.delete("inbox");
-  h.store.acceptHello(listenerId, HELLO);
-  assert.equal(h.store.state().mode, "unavailable");
-  assert.deepEqual(h.store.state().reasons, ["flags"]);
 });
 
 test("a hello with an unknown major version is refused, and the state says why", () => {
@@ -860,6 +852,30 @@ test("a recent final-only onset shows the live transcript after the next audio o
   h.advance(1);
   assert.equal(h.published.at(-1)?.transcript, undefined);
 });
+
+for (const [kind, text] of [["empty", ""], ["punctuation-only", "..."]] as const) {
+  test(`a same-onset ${kind} final preserves live words until their original deadline`, t => {
+    const speechDirectory = tempDir("transcript-wordless-");
+    t.after(() => rmSync(speechDirectory, { recursive: true, force: true }));
+    const h = harness({ speechDirectory });
+    t.after(() => h.store.reset());
+    h.store.acceptHello(listenerId, HELLO);
+    const { revision } = h.store.directive();
+    const send = (text: string, final?: true) =>
+      assert.equal(h.store.reportTranscript(listenerId, revision, { phase: "words", onset: 1, text, final }), true);
+    send("hello");
+    h.advance(1000);
+    send(text, true);
+    send("late revision");
+    assert.equal(h.store.state().transcript?.text, "hello");
+    h.advance(3999);
+    assert.equal(h.store.state().transcript?.text, "hello");
+    h.advance(1);
+    assert.equal(h.published.at(-1)?.transcript, undefined);
+    send(text, true);
+    assert.equal(h.store.state().transcript, undefined);
+  });
+}
 
 test("a newer wordless final preserves earlier live transcript text until its deadline", t => {
   const speechDirectory = tempDir("transcript-wordless-");

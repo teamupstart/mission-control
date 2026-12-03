@@ -36,6 +36,7 @@ import {
   listGaps,
   telemetryTransaction,
   usedBytes,
+  usedBytesForAdmission,
 } from "./store.ts";
 import { registeredProjections } from "./registration.ts";
 import { HEALTH_EVENT } from "@shared/telemetry-sources/health.ts";
@@ -224,7 +225,9 @@ export function telemetrySettingsSummary(now = Date.now()): TelemetrySettingsSum
       organizationNotice,
       configRevision: config.revision,
       productEnrollment,
-      usedBytes: usedBytes(d),
+      // The cached estimate, not a fresh scan: this summary is composed into every
+      // `registry.snapshot()`, and `usedBytes` scans the whole journal on the event loop.
+      usedBytes: usedBytesForAdmission(d, 0),
       maxBytes: TELEMETRY_LIMITS.maxTotalBytes,
       gaps: listGaps(d).length,
       profiles,

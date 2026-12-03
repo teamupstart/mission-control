@@ -21,21 +21,21 @@ export const VOICE_SETTINGS_TABS = [
   {
     id: "routing",
     label: "Names & routing",
-    hint: "Who can be addressed by name, and what happens when a sentence is unclear",
+    hint: "What happens when a sentence is unclear, and who can be addressed by name",
     anchors: [
-      "voice/roster",
       "voice/when-unsure",
       "voice/faster-routing",
       "voice/decision-provider",
       "voice/key-openai",
       "voice/key-jev",
+      "voice/roster",
     ],
   },
   {
     id: "replies",
     label: "Spoken replies",
     hint: "The voice that speaks questions aloud, and answering forms by voice",
-    anchors: ["voice/spoken-replies", "voice/plan-forms"],
+    anchors: ["voice/spoken-replies", "voice/inbox-announcements", "voice/plan-forms"],
   },
   {
     id: "screen",

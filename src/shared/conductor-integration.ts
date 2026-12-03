@@ -1,9 +1,9 @@
 import {
-  SETUP_DEPENDENCY_IDS,
+  ACTIVE_SETUP_DEPENDENCY_IDS,
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
   setupFamilyFlagOn,
-  type SetupDependencyId,
+  type ActiveSetupDependencyId,
   type SetupFamilyId,
 } from "./setup-catalog.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
@@ -39,7 +39,7 @@ export const CONDUCTOR_UNAVAILABLE_DETAIL =
   "The ai-conductor pipeline integration is temporarily unavailable while it is rebuilt.";
 
 /** Setup dependencies that belong to the ai-conductor integration. */
-const CONDUCTOR_SETUP_DEPENDENCIES: ReadonlySet<SetupDependencyId> = new Set(["ai-conductor"]);
+const CONDUCTOR_SETUP_DEPENDENCIES: ReadonlySet<ActiveSetupDependencyId> = new Set(["ai-conductor"]);
 
 /**
  * Whether Setup reports this dependency.
@@ -48,7 +48,7 @@ const CONDUCTOR_SETUP_DEPENDENCIES: ReadonlySet<SetupDependencyId> = new Set(["a
  * count toward a family's readiness. Its id stays in the append-only catalog.
  */
 export function setupDependencyAvailable(
-  id: SetupDependencyId,
+  id: ActiveSetupDependencyId,
   enabled: boolean = CONDUCTOR_INTEGRATION_ENABLED,
 ): boolean {
   return enabled || !CONDUCTOR_SETUP_DEPENDENCIES.has(id);
@@ -57,8 +57,8 @@ export function setupDependencyAvailable(
 /** The dependency ids Setup probes and lists, in catalog order. */
 export function availableSetupDependencyIds(
   enabled: boolean = CONDUCTOR_INTEGRATION_ENABLED,
-): SetupDependencyId[] {
-  return SETUP_DEPENDENCY_IDS.filter((id) => setupDependencyAvailable(id, enabled));
+): ActiveSetupDependencyId[] {
+  return ACTIVE_SETUP_DEPENDENCY_IDS.filter((id) => setupDependencyAvailable(id, enabled));
 }
 
 /**
@@ -76,7 +76,7 @@ export function setupFamilyAvailable(
   flagOn?: (flag: FeatureFlagId) => boolean,
 ): boolean {
   if (!setupFamilyFlagOn(family, flagOn)) return false;
-  const members = SETUP_DEPENDENCY_IDS.filter((id) => SETUP_DEPENDENCY_INFO[id].family === family);
+  const members = ACTIVE_SETUP_DEPENDENCY_IDS.filter((id) => SETUP_DEPENDENCY_INFO[id].family === family);
   return members.length === 0 || members.some((id) => setupDependencyAvailable(id, enabled));
 }
 

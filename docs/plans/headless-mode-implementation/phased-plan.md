@@ -2,7 +2,7 @@
 
 Source: `docs/plans/headless-mode-implementation/plan.md` (revision 18, section 0 is the minimal plan). Spec: Commonroom `d2cdf331-4f03-4c77-957d-246cfde0017c`, version 21, sha256 `1fd49cff22923784a63151d622d0bcc3b83729f912dce2b6530d059821f661c3`. Design: the round 2 design artifact (claude.ai artifact `2dJEKTxXd9Hzi9zDgDayZo`) and its spike review. The repository wins over the spec where they differ.
 
-Goal: one real end-to-end test. A person opens Claude Code in a repository with the mod installed and no dashboard open. **The Mission Control pane shows their tasks as Claude launches.** They dispatch a task from the conversation, are signalled when something needs them (toast, status entry, band), answer or approve in the pane's Needs you tab, and the task runs to a result that the pane shows. The mod is the display. Everything else is deferred (section 6).
+Goal: one real end-to-end test. A person opens Claude Code in a repository with the mod installed and no dashboard open. **The Mission Control pane shows their tasks as Claude launches.** They dispatch a task from the conversation, are signalled when something needs them (toast, band), answer or approve in the pane's Needs you tab, and the task runs to a result that the pane shows. The mod is the display. Everything else is deferred (section 6).
 
 ## 1. State of main
 
@@ -19,9 +19,9 @@ One pull request per phase, to `main`, behind the `headless-mode` flag. No stack
 
 | Phase | File | Minimum scope | Starts after | Merges after | Gate |
 |---|---|---|---|---|---|
-| P8 | `phase-8-mod-core-and-glance-layer.md` | mod adapter, host, client, flag following, inbox poll, toasts, band with its `1` button, status entry, banner, the real `paneOpen` and `paneClose`, **opens the pane at session start**, `mod-calls` smoke check | P5 merged | P5 | none (S14, S18, S19 soft) |
+| P8 | `phase-8-mod-core-and-glance-layer.md` | mod adapter, host, client, flag following, inbox poll, toasts, band with its `1 Open` button, banner, the real `paneOpen` and `paneClose`, **opens the pane at session start**, `mod-calls` smoke check | P5 merged | P5 | none (S14, S18, S19 soft) |
 | P11 | `phase-11-mod-dispatch-flows-and-tool.md` | `/mission-dispatch` (fast path, description, confirm), `inbox`, `check` and `pane` arguments, `start_dispatch` tool, launcher part gated | P8 merged | P8 | S10 or S11 for the launcher part only |
-| P12 | `phase-12-mission-control-pane.md` | the pane, cut to two tabs: **Needs you** (first) and **Tasks**; answer, approve and request changes in the pane; docked and inline forms | P8 merged | P8 | none (S21, S22 soft) |
+| P12 | `phase-12-mission-control-pane.md` | the pane: **Needs you** (`i`, first) and **Tasks** (`t`) always, and **Workflows** (`w`), **Residents** (`r`) and chat inside Needs you whenever `headless-mode` is on (spec v22 and v23, D63); answer in place, approve a plan with Enter on the focused button, and request changes in the pane; docked and inline forms | P8 merged | P8 | none (S21, S22 soft) |
 | P14 | `phase-14-setup-doctor-and-mod-install.md` | `mctl setup` and `mctl doctor` reduced to: find `claude`, stage and install the mod, version probe, daemon and flag check; plus the Claude-session loop proof | P8 merged | P11 and P12 | none (S17, S18 soft) |
 
 Dependency graph:
@@ -56,7 +56,7 @@ P14 starts with P11 and P12 (staging and install need only P8) and merges last. 
 6. No em dash in prose. No generated-file edits. No evidence artifacts committed.
 7. Open a reviewable pull request through the pull-request skill and follow it to green CI.
 8. A hard gate is satisfied only by the owner's answer posted to Commonroom. The only hard gate left is S10 or S11 for P11's launcher part: without it the launcher stays off and the rest of P11 merges. Soft spikes never block a merge; the pull request says which answers it used or that none was recorded.
-9. Design rules from the spike review: no Alt+I and no second overlay pane (neither works in Claude Code 2.1.329); one pane, with Needs you as its first tab; the band's digit `1` button, `/mission-dispatch inbox` and `ctrl+x tab` then a letter reach it; the status entry is set only while something needs the person; plan approval is a focused button confirmed with Enter showing the revision; a visible Back button beside Esc.
+9. Design rules from the spike review: no Alt+I and no second overlay pane (neither works in Claude Code 2.1.329); one pane, with Needs you as its first tab; the band's digit `1` button, `/mission-dispatch inbox` and `ctrl+x tab` then a letter reach it; there is no status entry (spec v22); plan approval is a focused button confirmed with Enter showing the revision; a visible Back button beside Esc.
 
 ## 5. Sizing
 
@@ -80,7 +80,7 @@ About 2,900 to 4,500 lines in four pull requests, down from about 6,700 to 10,90
 | P10 mctl client and read commands | The mod is the display; `mctl` reads are a second surface. P14 talks to `/api/health` directly. |
 | P13 mctl run, claude and daemon | Terminal entry points, not the Claude-session loop. P14 owns its own `claude` detection in `src/cli/claude-cli.ts`. |
 | P15 subagents and agents step | A nicety on top of the pane. |
-| P16 app packaging of the mod | The person installs with `mctl setup` from a built tree; shipping inside the app comes later. |
+| P16 app packaging of the mod | The person installs with `mctl setup` from a built tree. Partly done in plan revision 20: the app stages the mod at start; the live packaged walkthrough is P18. |
 | P17 docs | Written once the shape settles; each kept phase documents its own part. |
 | P18 full loop and flag-off sweep | Replaced by P14's loop proof; the full sweep follows the later iterations. |
 

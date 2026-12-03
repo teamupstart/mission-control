@@ -167,38 +167,38 @@ directories open while reading and opens the object store relative to the common
 directory handle. Replacing a directory invalidates capture even when all Git
 contents match. Directory identities travel only in the local stability fingerprint.
 
-History starts at HEAD and visits all parents breadth-first in recorded order. The service
-stops before the first revision that would exceed 2,048 commits or 512 MiB of additional
-unique allowed blob bytes. It counts objects already required by base, HEAD, index or
-worktree once, outside the history budget. Capture also caps additional unique commit
-and tree payloads at 64 MiB. A history-only blob over the single-object limit ends the
-prefix before that revision. Before copying a revision, capture checks the sizes of the
-commit and its new trees. If they would exceed this budget, the preceding revision
-remains the end of the retained prefix. A shallow checkout contributes its declared
-boundary commits to the same breadth-first prefix. Traversal stops before the first
-omitted parent, including at a merge, and records the original parent IDs in the frontier.
-Missing objects inside the selected prefix fail sealing. Changing the source's shallow
-boundary also changes the stable capture fingerprint.
+New captures seal the pinned base and HEAD commits and their trees, along with the
+submitted index and worktree. History queries retain only HEAD (zero commits for an
+unborn checkout). HEAD's original parent IDs mark the shallow boundary. To detect
+nonempty submitted blobs that previously appeared at a denied path, capture checks
+ancestor commit and tree metadata. The check visits up to 2,048 commits and reads
+up to 64 MiB of additional unique metadata, subject to path expansion limits and
+shallow boundaries. It compares blob IDs without requesting historical file bodies.
+Finding a matching denied-path blob in the inspected history refuses capture.
+Reaching a scan limit ends inspection and allows capture to proceed with the
+remaining ancestry unchecked.
+Only the submitted layers and their anchors are published. A distinct base remains
+available for diffs. Changing the source's shallow boundary
+still changes the stability fingerprint. HEAD supports up to 100 parents.
 
-The queue holds only distinct revisions that can enter the prefix. The v1 descriptor
-records up to 100 parents per revision. An older merge above that limit ends the prefix,
-and its original commit can still serve as a diff-only base. A HEAD above the limit
-fails capture because its complete parent list is required in the descriptor.
+For a non-root HEAD, log and blame report truncated history. Calling `git_show`
+with `{"revision":"HEAD","patch":true}` returns `history_boundary`. Naming the
+omitted parent by commit ID returns `revision_out_of_range`. Older artifacts
+keep their recorded history policy, revisions and frontier when reopened.
+
+**Rollback compatibility.** New manifests use history policy version 2. A daemon
+that only understands version 1 can mark these artifacts unavailable during
+verification. To preserve post-upgrade snapshots, use a daemon that can verify
+both history policies for as long as version 2 artifacts are retained. To roll
+back to a version 1-only daemon, stop the daemon and restore the workflow
+database and its `workflow-repositories/` directory together from the same
+consistent pre-upgrade backup before starting the older build. This restores
+workflow state and artifact claims to the backup point.
 
 Each tree walk can expand up to 200,000 entries and 64 MiB of raw path names. A
 streamed index and untracked listing enforces the same limits before opening working
 files. The listing counts implicit directories, sensitive names and unaddressable names.
-A subtree mounted at two paths contributes both sets of names. When another revision
-reuses a subtree at the same path, its cached descendant count and path bytes still
-count toward that revision's limits. Across history the same
-limits apply to newly retained leaf paths and tree locations. Editing a known file
-can reuse its path. An oversized HEAD or selected base fails capture. An oversized
-historical revision ends the retained prefix before any of its new paths are published.
-
-During traversal the daemon retains revision metadata and tree IDs. It writes accepted
-commit payloads to the candidate and rereads newly selected trees by ID, verifying their
-bytes before storage. Earlier commit messages and tree payloads can be freed while
-later revisions are still being considered.
+A subtree mounted at two paths contributes both sets of names. An oversized HEAD or selected base fails capture.
 
 `promote` publishes a verified candidate under its digest and attaches a provisional claim
 after capture guards pass. Verification syncs the manifest and every object file before

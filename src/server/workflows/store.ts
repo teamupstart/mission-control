@@ -3,7 +3,7 @@ import type { ReviewComparison } from "./review-comparison.ts";
 import type { EvidenceRef } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
-import { workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
+import { WORKFLOW_RUN_STATUSES, workflowRunIsOpen, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
 import { RepositoryEvidenceHandleSchema, RepositoryQueryAuditMetadataSchema } from "@shared/repository-access.ts";
 import { packetDigest } from "./continuation-evidence.ts";
 import { workflowGraphFingerprint } from "./graph-fingerprint.ts";
@@ -139,6 +139,7 @@ import {
   WORKFLOW_CAPTURE_REPAIR_LIMIT,
   WORKFLOW_MAPPING_RECOVERY_DELAYS,
   WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS,
+  INSPECTOR_GATE_CANDIDATE_SQL,
   withInspectorGate,
   workflowInspectorGate,
   workflowInspectorGateNeedsFreshReview,
@@ -5138,12 +5139,13 @@ export class WorkflowStore {
     try { return parseWorkflowVersionRow(row); } catch (error) { diagnose(error); return null; }
   }
 
-  listBindings(includeArchived = false): WorkflowBinding[] {
+  listBindings(includeArchived = false, sessionId?: string): WorkflowBinding[] {
     const rows = this.db.prepare(
       `SELECT * FROM workflow_bindings
-        ${includeArchived ? "" : "WHERE state <> 'archived'"}
+        WHERE ${includeArchived ? "1" : "state <> 'archived'"}
+          ${sessionId === undefined ? "" : "AND session_id = ?"}
         ORDER BY updated_at DESC, id ASC`,
-    ).all() as unknown[];
+    ).all(...(sessionId === undefined ? [] : [sessionId])) as unknown[];
     return rows.flatMap((row) => {
       try { return [parseWorkflowBindingRow(row)]; } catch (error) { diagnose(error); return []; }
     });
@@ -5591,6 +5593,27 @@ export class WorkflowStore {
     ).all(prKey) as unknown[];
     return rows.flatMap((row) => {
       try { return [parseWorkflowRunRow(row)]; } catch (error) { diagnose(error); return []; }
+    });
+  }
+
+  /** Read gate metadata only. An unpinned gate still needs its binding to match a PR. */
+  inspectorGateCandidates(prKey?: string): Array<{ id: string; bindingId: string; state: WorkflowInspectorGateState }> {
+    const statuses = WORKFLOW_RUN_STATUSES.filter(workflowRunIsOpen);
+    const rows = this.db.prepare(`
+      SELECT id, binding_id, status, current_phase, gate_state_json FROM workflow_runs
+      WHERE status IN (${statuses.map(() => "?").join(", ")})
+        AND ${INSPECTOR_GATE_CANDIDATE_SQL}
+      ORDER BY updated_at DESC`).all({ $prKey: prKey ?? null }, ...statuses);
+    return rows.flatMap(row => {
+      try {
+        const id = String(row.id);
+        const gateState = parseJson("workflow_runs", id, "gate_state_json", String(row.gate_state_json),
+          WorkflowJsonSchema, WORKFLOW_EXECUTION_LIMITS.contextJsonBytes);
+        const state = workflowInspectorGate({ status: WorkflowRunStatusSchema.parse(row.status),
+          phase: String(row.current_phase), gateState });
+        return state && (prKey === undefined || !state.prKey || state.prKey === prKey)
+          ? [{ id, bindingId: String(row.binding_id), state }] : [];
+      } catch (error) { diagnose(error); return []; }
     });
   }
 
@@ -6852,9 +6875,20 @@ export class WorkflowStore {
       return parent ? { source: parent, mode: "refinement" } : null;
     }
     if (submission.refinementReason !== null || submission.segment !== 0) return null;
-    const previous = this.listSubmissions(submission.runId)
-      .filter((row) => row.id !== submission.id && row.round < submission.round)
+    let previous = this.listSubmissions(submission.runId)
+      .filter((row) => row.round < submission.round)
       .at(-1) ?? null;
+    // Publication captures the PR handoff. Its parent holds the evidence the review saw.
+    // Follow that recorded edge, keeping cross-round verification even across several actions.
+    while (previous?.refinementReason === "session_action" && previous.status === "completed"
+      && previous.continuationNodeAttemptId) {
+      const attempt = this.getAttempt(previous.continuationNodeAttemptId);
+      if (attempt?.sessionAction?.completion.kind !== "pull_request") break;
+      const parent = previous.parentSubmissionId ? this.getSubmission(previous.parentSubmissionId) : null;
+      if (!parent || parent.runId !== submission.runId || parent.round !== previous.round
+        || parent.segment >= previous.segment) return null;
+      previous = parent;
+    }
     return previous ? { source: previous, mode: "round" } : null;
   }
 
@@ -7417,10 +7451,69 @@ export class WorkflowStore {
     ).all(evidenceGroupKey) as unknown[]).map(parseWorkflowSubmissionRow);
   }
 
-  listSubmissionsByState(status: WorkflowSubmission["status"]): WorkflowSubmission[] {
+  /**
+   * A running submission records activation even if its parent run has since finished.
+   * Walk from bound sessions through the run and submission indexes so detached history is
+   * skipped before visiting submission rows. Recovery only needs the activation's launch bound.
+   */
+  afterWorkOwedSessions(): Array<{ sessionId: string; submittedAt: number }> {
     return (this.db.prepare(
-      `SELECT * FROM workflow_submissions WHERE status = ? ORDER BY created_at ASC, id ASC`,
-    ).all(status) as unknown[]).map(parseWorkflowSubmissionRow);
+      `SELECT b.session_id AS sessionId, MAX(0, MAX(s.created_at)) AS submittedAt
+         FROM workflow_bindings b
+         CROSS JOIN workflow_runs r ON r.binding_id = b.id
+         CROSS JOIN workflow_submissions s ON s.run_id = r.id
+        WHERE b.session_id <> '' AND s.status = 'running'
+        GROUP BY b.session_id`,
+    ).all() as Array<{ sessionId: string; submittedAt: number }>).map((row) => ({ ...row }));
+  }
+
+  /**
+   * The waiting submissions daemon-restart recovery can still act on, as ids: the newest
+   * evidence snapshot of a run that is not terminal, when that snapshot is in `status`.
+   *
+   * A repair round leaves the round before it in its waiting state, and the round scrubber
+   * reads that status as the round's history, so superseded and terminal-run rows stay
+   * waiting forever. Delivery refuses every one of them, and loading them is what froze
+   * startup: thousands of rows with megabytes of JSON each, parsed on the main thread. This
+   * selects ids through the runs and the `(run_id, round, segment)` index, so neither the
+   * JSON columns nor the `status` column behind them is read for a row recovery skips.
+   */
+  recoverableWaitingSubmissions(
+    status: Extract<WorkflowSubmission["status"], "waiting_for_session" | "waiting_for_evidence_readiness">,
+  ): Array<{ id: string; runId: string }> {
+    return (this.db.prepare(
+      `SELECT s.id AS id, s.run_id AS run_id
+         FROM workflow_runs r
+         JOIN workflow_submissions s ON s.id = (
+           SELECT x.id FROM workflow_submissions x
+            WHERE x.run_id = r.id
+            ORDER BY x.round DESC, x.segment DESC LIMIT 1)
+        WHERE r.status NOT IN (${WORKFLOW_RUN_TERMINAL_STATUSES.map(() => "?").join(", ")})
+          AND s.status = ?
+        ORDER BY s.created_at ASC, s.id ASC`,
+    ).all(...WORKFLOW_RUN_TERMINAL_STATUSES, status) as Array<{ id: string; run_id: string }>).map((row) => ({ id: row.id, runId: row.run_id }));
+  }
+
+  /**
+   * The submissions of one run that daemon-restart recovery must revisit, as ids in evidence
+   * order: those holding an attempt still marked `running`, and, when the run is `running`
+   * or holds such an attempt, those whose own status is `running`. Recovery does nothing for
+   * any other submission, so it reads none of their rows.
+   */
+  restartRecoverySubmissionIds(runId: string, runStatus: WorkflowRun["status"]): string[] {
+    const interrupted = this.db.prepare(
+      `SELECT DISTINCT a.submission_id AS id
+         FROM workflow_node_attempts a
+         JOIN workflow_submissions s ON s.id = a.submission_id
+        WHERE a.state = 'running' AND s.run_id = ?`,
+    ).all(runId) as Array<{ id: string }>;
+    if (runStatus !== "running" && interrupted.length === 0) return [];
+    const ids = new Set(interrupted.map((row) => row.id));
+    return (this.db.prepare(
+      `SELECT id FROM workflow_submissions WHERE run_id = ?
+        AND (status = 'running' OR id IN (${interrupted.map(() => "?").join(", ") || "NULL"}))
+        ORDER BY round ASC, segment ASC`,
+    ).all(runId, ...ids) as Array<{ id: string }>).map((row) => row.id);
   }
 
   /**
@@ -11945,6 +12038,15 @@ export class WorkflowStore {
       }
       if (didDelete) deleted.push(runId);
     }
+    // Once per pass, after the last deletion. No other work interleaves: the loop above and
+    // this sweep run in one synchronous stretch, so nothing observes the orphans in between.
+    if (deleted.length > 0) {
+      try {
+        transaction(this.db, () => this.deleteOrphanedReservedStagingInTransaction());
+      } catch (error) {
+        diagnose(error);
+      }
+    }
     return {
       compactedRunIds: compacted,
       deletedRunIds: deleted,
@@ -12004,6 +12106,17 @@ export class WorkflowStore {
       `DELETE FROM workflow_evidence_reservations
         WHERE submission_id IN (SELECT id FROM workflow_submissions WHERE run_id = ?)`,
     ).run(runId);
+  }
+
+  /**
+   * Drop reserved staging rows that no surviving submission references any more.
+   *
+   * Table-wide rather than per run, so callers that delete many runs run it once after the
+   * last one instead of once per run. Run per run, a retention pass of 100 runs repeated two
+   * full sweeps of both staging tables 100 times inside synchronous transactions on the
+   * daemon's event loop.
+   */
+  private deleteOrphanedReservedStagingInTransaction(): void {
     this.db.prepare(
       `DELETE FROM workflow_evidence_staging
         WHERE state = 'reserved'
@@ -12722,6 +12835,7 @@ export class WorkflowStore {
         this.db.prepare(`DELETE FROM workflow_submissions WHERE run_id = ?`).run(runId);
         this.db.prepare(`DELETE FROM workflow_runs WHERE id = ?`).run(runId);
       }
+      if (runIds.length > 0) this.deleteOrphanedReservedStagingInTransaction();
       // Claims go before their bindings, in the same dependency order as everything above.
       // Left behind, a claim would point at a binding that no longer exists and the next
       // retry of the same external result would resolve to nothing it could open.

@@ -355,13 +355,8 @@ test("on Codex: reasoning effort none, the system prompt ahead of the questions,
   assert.deepEqual(schema.properties.answers.required, ["q1"]);
 });
 
-test("the background effort preview cannot override Luna's measured thinking setting", async (t) => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  applyFeatureFlagIntent({ kind: "flag", id: "background-reasoning-effort", enabled: true });
-  t.after(() => {
-    setLlmConfig({ efforts: { "voice-routing": null } });
-    applyFeatureFlagIntent({ kind: "flag", id: "background-reasoning-effort", enabled: false });
-  });
+test("a background effort override cannot override Luna's measured thinking setting", async (t) => {
+  t.after(() => setLlmConfig({ efforts: { "voice-routing": null } }));
   setLlmConfig({ efforts: { "voice-routing": "high" } });
   await runVoiceRoutingJob([QUESTION], { runner: "codex", timeoutMs: 10_000 });
   const settings = readFileSync(record("codex-argv"), "utf8").split("\n");

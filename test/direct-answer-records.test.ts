@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
+import { deferred } from "./helpers/deferred.ts";
 import test from "node:test";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { claimNextPendingTurn, closeDb, createPendingTurn, retireDeliveredPendingTurnKey } from "../src/server/db.ts";
-import { bindWrittenReply, stageWrittenReply, writtenReplyDisclosure } from "../src/server/voice/direct-answer-records.ts";
+import { bindWrittenReply, stageWrittenReply, writtenReplyDisclosure, type WrittenFinalEvidence } from "../src/server/voice/direct-answer-records.ts";
 import { toMessage } from "../src/server/harness/claude/transcript.ts";
 import { parseCodexMessages } from "../src/server/harness/codex/transcript.ts";
 import { piToMessages } from "../src/server/harness/pi/transcript.ts";
 import type { DirectAnswerPolicy, SpokenReplyKind } from "../src/shared/voice-direct-answers.ts";
+import { ANNOUNCEMENT_FRESH_MS } from "../src/shared/voice-announcements.ts";
 import type { AnnouncementJob } from "../src/server/voice/speech.ts";
 import type { TranscriptMessage } from "../src/shared/types.ts";
 
@@ -155,7 +158,7 @@ test("a verified final rechecks the recipient, live opt-outs and freshness at ha
   t.mock.method(voiceStateStore, "speakerUnavailable", (_voice: string, _state?: unknown, queueDuringTalk?: boolean) => queueDuringTalk ? blocked : "You are holding the talk key.");
   const jobs: AnnouncementJob[] = [];
   t.mock.method(voiceStateStore.speech, "open", (_purpose: string, _text: string, _card: null, job: AnnouncementJob) => { jobs.push(job); return null; });
-  admitWrittenAnswer(registry, sessionId, requestId);
+  admitWrittenAnswer(registry, sessionId, requestId, "receipt");
   const job = jobs[0]!;
   assert.equal(job.priority, "interactive");
   assert.equal(job.eventKey, "final:session:" + sessionId + ":" + requestId);
@@ -172,7 +175,6 @@ test("a verified final rechecks the recipient, live opt-outs and freshness at ha
   for (const [off, on] of [
     [{ muted: true }, { muted: false }],
     [{ speech: { playback: false } }, { speech: { playback: true } }],
-    [{ spokenReplies: { directAnswers: false } }, { spokenReplies: { directAnswers: true } }],
   ] as const) {
     setVoiceConfig(off);
     assert.equal(job.valid(), false);
@@ -182,16 +184,25 @@ test("a verified final rechecks the recipient, live opt-outs and freshness at ha
   setVoiceConfig({ spokenReplies: { scope: "explicit" } });
   assert.equal(job.valid(), true, "changing the scope affects future sends");
   setVoiceConfig({ spokenReplies: { scope: "addressed" } });
-  const later = Date.now() + (await import("../src/shared/voice-announcements.ts")).ANNOUNCEMENT_FRESH_MS + 1;
+  const later = Date.now() + ANNOUNCEMENT_FRESH_MS + 1;
   const clock = t.mock.method(Date, "now", () => later);
   assert.equal(job.valid(), false);
   clock.mock.restore();
   assert.equal(job.valid(), true);
   openDb().prepare("UPDATE operator_request_deliveries SET staged_at = 1 WHERE request_id = ?").run(requestId);
-  admitWrittenAnswer(registry, sessionId, requestId);
+  admitWrittenAnswer(registry, sessionId, requestId, "receipt");
   assert.equal(jobs.length, 1, "a stale final cannot open a job");
-  t.mock.method(registry, "operatorReplyIdentity", () => "replacement");
+  const replacement = t.mock.method(registry, "operatorReplyIdentity", () => "replacement");
   assert.equal(job.valid(), false);
+  replacement.mock.restore();
+  setVoiceConfig({ spokenReplies: { directAnswers: false } });
+  assert.equal(job.valid(), true, "reading eligibility leaves the admission decision intact until refresh");
+  assert.equal(job.render(), "The build passed.");
+  job.refreshPolicy!();
+  assert.equal(job.valid(), false, "an information reply has no completion fallback");
+  setVoiceConfig({ spokenReplies: { directAnswers: true } });
+  job.refreshPolicy!();
+  assert.equal(job.valid(), false, "re-enabling a category cannot replay the queued answer");
   assert.equal(bindWrittenReply(identity, native), null);
 });
 
@@ -231,7 +242,6 @@ test("a resident relaunch cannot stage or settle its predecessor's written final
 
 async function nativeReplyFixture(agent: "claude" | "pi" | "codex") {
   const { appendFileSync, writeFileSync } = await import("node:fs");
-  const { join } = await import("node:path");
   const { tempDir } = await import("./temp-root.mjs");
   const { mkSession } = await import("./helpers/session-fixture.ts");
   const { anchorOperatorRequest } = await import("../src/server/db.ts");
@@ -249,10 +259,13 @@ async function nativeReplyFixture(agent: "claude" | "pi" | "codex") {
   const transcript = sessionMessages(session)!;
   const append = (record: object) => appendFileSync(path, JSON.stringify(record) + "\n");
   const observed: string[] = [];
-  const scan = () => scanWrittenReplies(registry, (_, requestId) => observed.push(requestId));
-  const deliver = (id: string, policy: DirectAnswerPolicy | null = "explicit") => {
-    const prompt = withRequestLine("Did the build pass?", id, policy ? { explicit: policy === "explicit" } : null);
-    createPendingTurn({ noteKey: session.id, id, text: "Did the build pass?", now: 1, operatorTarget: { sessionId: session.id, answerPolicy: policy } });
+  const scan = (onFinal?: (sessionId: string, requestId: string, evidence: WrittenFinalEvidence) => void) => scanWrittenReplies(registry, (sessionId, requestId, evidence) => {
+    observed.push(requestId);
+    onFinal?.(sessionId, requestId, evidence);
+  });
+  const deliver = (id: string, policy: DirectAnswerPolicy | null = "explicit", text = "Did the build pass?") => {
+    const prompt = withRequestLine(text, id, policy ? { explicit: policy === "explicit" } : null);
+    createPendingTurn({ noteKey: session.id, id, text, now: 1, operatorTarget: { sessionId: session.id, answerPolicy: policy } });
     const turn = claimNextPendingTurn(session.id, 2)!;
     const snapshot = transcript.read.snapshot!(path)!;
     anchorOperatorRequest(id, turn.revision, snapshot.fileId!, snapshot.size, injectionFingerprint(prompt));
@@ -260,7 +273,7 @@ async function nativeReplyFixture(agent: "claude" | "pi" | "codex") {
     return prompt;
   };
   const stage = (requestId: string, afterAdditionalInput?: true, writtenAnswer?: string, kind: SpokenReplyKind = "information") => stageWrittenReply(session.id, identity, { requestId, afterAdditionalInput, writtenAnswer, final: true, kind }, transcript, session.agentSessionId);
-  return { append, observed, scan, deliver, stage, transcript };
+  return { append, observed, scan, deliver, stage, transcript, session, identity };
 }
 
 test("a native parent chain survives tool results and restart, while an unrelated final cannot consume the proposal", async () => {
@@ -453,3 +466,915 @@ test("a pending reply yields through an oversized partial record, resumes at its
   scan();
   assert.deepEqual(observed, [id]);
 });
+
+test("identical delivered tasks have independent starts and one final category in reverse reply order", async t => {
+  const { admitWorkStart, admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const registry = new Registry();
+  const session = "sdk:work";
+  registry.registerSdkSession({ id: session, name: "Finch", cwd: "/test", agent: "claude", agentSessionId: "work" });
+  const identity = registry.operatorReplyIdentity(session)!;
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const before = getVoiceConfig().spokenReplies;
+  t.after(() => setVoiceConfig({ spokenReplies: before }));
+  setVoiceConfig({ spokenReplies: { workStarted: true } });
+  t.mock.method(voiceStateStore, "speakerUnavailable", () => null);
+  const jobs: AnnouncementJob[] = [];
+  const withdrawn: string[] = [];
+  t.mock.method(voiceStateStore.speech, "open", (_purpose: string, _text: string, _card: null, job: AnnouncementJob) => jobs.push(job));
+  t.mock.method(voiceStateStore.speech, "withdrawUnplayed", (key: string) => withdrawn.push(key));
+  const finals = [];
+  for (const [i, words] of ["Waiting for CI.", "Access is blocked.", "CI failed.", "The PR is open."].entries()) {
+    const id = "work-" + i;
+    createPendingTurn({ noteKey: session, id, text: "Fix CI", now: 1, operatorTarget: { sessionId: session, answerPolicy: "explicit" } });
+    assert.equal(admitWorkStart(registry, session, identity, id), false, "queued");
+    const claimed = claimNextPendingTurn(session, 2)!;
+    assert.equal(admitWorkStart(registry, session, identity, id), false, "sending");
+    retireDeliveredPendingTurnKey(id, claimed.revision, 3, null, session, identity);
+    assert.equal(admitWorkStart(registry, session, "wrong-run", id), false);
+    assert.equal(admitWorkStart(registry, session, identity, id), true);
+    assert.equal(admitWorkStart(registry, session, identity, id), true, "idempotent retry");
+    const receipt = stageWrittenReply(session, identity, { requestId: id, kind: "work", final: true, takeaway: words })?.receipt;
+    assert.ok(receipt);
+    finals.push({ id, words, directAnswers: !!(i & 1), completionAcknowledgment: !!(i & 2),
+      message: parsers.Claude!("work-final-" + i, words + "\n\n[mission-control:final receipt=" + receipt + "]", true) });
+  }
+  assert.deepEqual(jobs.map(job => job.render()), Array(4).fill("I’m on it."));
+  for (const { id, words, directAnswers, completionAcknowledgment, message } of finals.reverse()) {
+    setVoiceConfig({ spokenReplies: { directAnswers, completionAcknowledgment } });
+    assert.equal(bindWrittenReply(identity, message), id);
+    const count = jobs.length;
+    admitWrittenAnswer(registry, session, id, "receipt");
+    assert.equal(withdrawn.at(-1), "start:session:" + session + ":" + id);
+    assert.equal(jobs.length, count + Number(directAnswers || completionAcknowledgment));
+    if (jobs.length > count) {
+      assert.equal(jobs[count]!.eventKey, "final:session:" + session + ":" + id);
+      assert.equal(jobs[count]!.render(), directAnswers ? words : "My reply is ready.");
+    }
+    assert.equal(bindWrittenReply(identity, message), null);
+  }
+});
+
+async function nativeWorkPlayback(t: import("node:test").TestContext, agent: "codex" | "claude" = "codex") {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const native = await nativeReplyFixture(agent);
+  const { session, identity } = native;
+  const registry = new Registry();
+  t.mock.method(registry, "operatorReplyIdentity", () => identity);
+  t.mock.method(registry, "getSession", () => session);
+  t.mock.method(voiceStateStore, "speakerUnavailable", () => null);
+  const jobs: AnnouncementJob[] = [];
+  t.mock.method(voiceStateStore.speech, "open", (_purpose: string, _text: string, _card: null, job: AnnouncementJob) => jobs.push(job));
+  for (const flag of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: false }));
+  }
+  const before = getVoiceConfig().spokenReplies;
+  t.after(() => setVoiceConfig({ spokenReplies: before }));
+  return { ...native, registry, jobs, setVoiceConfig };
+}
+
+test("an ordinary Codex work reply keeps its start queued until the owning turn's final", async t => {
+  const { admitWorkStart, admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { openDb } = await import("../src/server/db.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, identity, observed } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { workStarted: true, directAnswers: false, completionAcknowledgment: false } });
+  const withdraw = t.mock.method(voiceStateStore.speech, "withdrawUnplayed", () => true);
+  const id = "ordinary-work";
+  const owner = "native-turn-" + id;
+  const prompt = deliver(id, null, "Fix CI");
+  const event = (payload: object) => append({ type: "event_msg", payload: { thread_id: session.agentSessionId, ...payload } });
+  event({ type: "task_started", turn_id: owner });
+  event({ type: "user_message", turn_id: owner, message: prompt });
+  assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+  const [start] = jobs;
+  assert.ok(start);
+  assert.deepEqual(stage(id, undefined, undefined, "work"), { instruction: "ordinary", receipt: null });
+  const onFinal = admitWrittenAnswer.bind(null, registry);
+  const final = (itemId: string, turnId?: string) => event({ type: "item_completed", turn_id: turnId,
+    item: { type: "AgentMessage", id: itemId, phase: "final_answer", content: [{ text: "CI passed." }] } });
+  const finalId = () => openDb().prepare("SELECT final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(id)!.final_record_id;
+  for (const turnId of ["another-turn", undefined]) {
+    final("work-final-" + (turnId ?? "untagged"), turnId);
+    scan(onFinal);
+    assert.equal(finalId(), null);
+    assert.deepEqual(observed, []);
+    assert.equal(withdraw.mock.callCount(), 0);
+    assert.equal(start.valid(), true);
+    assert.equal(start.checkHandoff!(), true);
+  }
+  final("owning-final", owner);
+  scan(onFinal);
+  scan(onFinal);
+  assert.equal(finalId(), "owning-final");
+  assert.deepEqual(observed, [id]);
+  assert.deepEqual(withdraw.mock.calls.map(call => call.arguments), [[start.eventKey]]);
+  assert.equal(start.valid(), false);
+  assert.equal(jobs.length, 1, "only the start was enqueued");
+});
+
+for (const source of ["owned", "untagged", "tagged progress then untagged final"] as const) {
+  test(`ordinary legacy Codex work settles once with ${source} assistant prose and no final audio`, async t => {
+    const { admitWorkStart, admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+    const { openDb } = await import("../src/server/db.ts");
+    const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, identity, observed } = await nativeWorkPlayback(t);
+    setVoiceConfig({ spokenReplies: { workStarted: true, directAnswers: false, completionAcknowledgment: false } });
+    const id = "ordinary-legacy-" + source.replaceAll(" ", "-");
+    const owner = "turn-" + id;
+    const prompt = deliver(id, null, "Fix CI");
+    const event = (payload: object) => append({ type: "event_msg", payload: { thread_id: session.agentSessionId, ...payload } });
+    event({ type: "task_started", turn_id: owner });
+    event({ type: "user_message", turn_id: owner, message: prompt });
+    assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+    assert.deepEqual(stage(id, undefined, undefined, "work"), { instruction: "ordinary", receipt: null });
+    const onFinal = admitWrittenAnswer.bind(null, registry);
+    const delivery = () => openDb().prepare("SELECT legacy_final_hash, legacy_untagged_hash, final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(id)!;
+    if (source !== "owned") {
+      event({ type: "agent_message", turn_id: source === "untagged" ? undefined : owner, message: "Checking CI." });
+      scan(onFinal);
+    }
+    const prose = "CI is still running.";
+    event({ type: "agent_message", turn_id: source === "owned" ? owner : undefined, message: prose });
+    scan(onFinal);
+    const candidates = delivery();
+    assert.equal(candidates.legacy_final_hash !== null, source !== "untagged");
+    assert.equal(candidates.legacy_untagged_hash !== null, source !== "owned");
+    event({ type: "agent_message", turn_id: "another-turn", message: "An unrelated reply." });
+    scan(onFinal);
+    assert.deepEqual(delivery(), candidates);
+    if (source === "owned") {
+      event({ type: "agent_message", message: "Unattributed progress." });
+      scan(onFinal);
+      assert.equal(delivery().legacy_final_hash, candidates.legacy_final_hash);
+    }
+    assert.equal(delivery().final_record_id, null);
+    assert.deepEqual(observed, []);
+    assert.equal(jobs[0]!.valid(), true);
+    closeDb();
+    event({ type: "task_complete", turn_id: "another-turn", last_agent_message: prose });
+    scan(onFinal);
+    assert.equal(delivery().final_record_id, null);
+    event({ type: "task_complete", turn_id: owner, last_agent_message: prose });
+    scan(onFinal);
+    scan(onFinal);
+    assert.equal(delivery().final_record_id, `turn:${owner}:final`);
+    assert.deepEqual(observed, [id]);
+    assert.deepEqual(jobs.map(job => job.eventKey), [`start:session:${session.id}:${id}`]);
+    assert.equal(jobs[0]!.valid(), false);
+  });
+}
+
+test("only the owning Codex turn can spend a work reply's exact-prose completion cue", async t => {
+  const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { openDb } = await import("../src/server/db.ts");
+  const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, observed } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { directAnswers: false, completionAcknowledgment: true } });
+  const id = "exact-prose-work";
+  const owner = "owning-turn";
+  const prompt = deliver(id, null, "Fix CI");
+  const event = (payload: object) => append({ type: "event_msg", payload: { ...payload, thread_id: session.agentSessionId } });
+  event({ type: "task_started", turn_id: owner });
+  event({ type: "user_message", turn_id: owner, message: prompt });
+  const prose = "The build is waiting for a signing key.";
+  assert.deepEqual(stage(id, undefined, prose, "work"), { instruction: "exact-prose", receipt: null });
+  const final = (itemId: string, turnId?: string) => event({ type: "item_completed", turn_id: turnId,
+    item: { type: "AgentMessage", id: itemId, phase: "final_answer", content: [{ text: prose }] } });
+  const finalId = () => openDb().prepare("SELECT final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(id)!.final_record_id;
+  const onFinal = admitWrittenAnswer.bind(null, registry);
+  for (const turnId of ["other-turn", undefined]) {
+    final("unowned-" + (turnId ?? "untagged"), turnId);
+    scan(onFinal);
+    assert.equal(finalId(), null);
+    assert.deepEqual(observed, []);
+    assert.equal(jobs.length, 0);
+  }
+  final("owned-final", owner);
+  scan(onFinal);
+  scan(onFinal);
+  assert.equal(finalId(), "owned-final");
+  assert.deepEqual(observed, [id]);
+  assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), [[`final:session:${session.id}:${id}`, "My reply is ready."]]);
+});
+
+async function stagedCodexWork(t: import("node:test").TestContext, id: string) {
+  const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, observed } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { directAnswers: false, completionAcknowledgment: true } });
+  const owner = "turn-" + id;
+  const prompt = deliver(id, null, "Fix CI");
+  const event = (payload: object) => append({ type: "event_msg", payload: { thread_id: session.agentSessionId, ...payload } });
+  event({ type: "task_started", turn_id: owner });
+  event({ type: "user_message", turn_id: owner, message: prompt });
+  const prose = "CI is still running.";
+  assert.deepEqual(stage(id, undefined, prose, "work"), { instruction: "exact-prose", receipt: null });
+  return { owner, event, prose, scan: () => scan(admitWrittenAnswer.bind(null, registry)), jobs, session, observed };
+}
+
+test("an untagged single-input Codex final waits for the owning completion before speaking", async t => {
+  const id = "untagged-final-with-completion";
+  const { owner, event, prose, scan, jobs, session, observed } = await stagedCodexWork(t, id);
+  event({ type: "item_completed", item: { type: "AgentMessage", id: "untagged", phase: "final_answer", content: [{ text: prose }] } });
+  scan();
+  event({ type: "task_complete", turn_id: "other-turn", last_agent_message: prose });
+  scan();
+  assert.deepEqual(observed, []);
+  assert.equal(jobs.length, 0);
+  closeDb();
+  event({ type: "task_complete", turn_id: owner, last_agent_message: prose });
+  scan();
+  scan();
+  assert.deepEqual(observed, [id]);
+  assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), [[`final:session:${session.id}:${id}`, "My reply is ready."]]);
+});
+
+test("a late steer preserves the confirmed untagged Codex answer for the original request", async t => {
+  const { stageWrittenReply } = await import("../src/server/voice/direct-answer-records.ts");
+  const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { append, deliver, scan, session, identity, transcript, registry, setVoiceConfig, observed, jobs } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { directAnswers: true } });
+  const original = "original-question";
+  const owner = "busy-turn";
+  const prompt = deliver(original);
+  const event = (payload: object) => append({ type: "event_msg", payload });
+  event({ type: "task_started", turn_id: owner });
+  event({ type: "user_message", turn_id: owner, message: prompt });
+  const prose = "The CI build passed.";
+  assert.deepEqual(stageWrittenReply(session.id, identity, { requestId: original, final: true, kind: "information",
+    writtenAnswer: prose, takeaway: prose }, transcript, session.agentSessionId), { instruction: "exact-prose", receipt: null });
+  event({ type: "user_message", turn_id: owner, message: deliver("subsequent-steer", null, "Check deployment too.") });
+  event({ type: "item_completed", item: { type: "AgentMessage", id: "untagged", phase: "final_answer", content: [{ text: prose }] } });
+  const onFinal = admitWrittenAnswer.bind(null, registry);
+  scan(onFinal);
+  event({ type: "task_complete", turn_id: "other-turn", last_agent_message: prose });
+  scan(onFinal);
+  assert.deepEqual(observed, []);
+  assert.equal(jobs.length, 0);
+  event({ type: "task_complete", turn_id: owner, last_agent_message: prose });
+  scan(onFinal);
+  scan(onFinal);
+  assert.deepEqual(observed, [original]);
+  assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), [[`final:session:${session.id}:${original}`, prose]]);
+});
+
+test("an owning completion with different prose cannot confirm an untagged Codex final", async t => {
+  const { owner, event, prose, scan, jobs, observed } = await stagedCodexWork(t, "untagged-final-mismatch");
+  event({ type: "item_completed", item: { type: "AgentMessage", id: "untagged", phase: "final_answer", content: [{ text: prose }] } });
+  event({ type: "task_complete", turn_id: owner, last_agent_message: "A different result." });
+  scan();
+  assert.deepEqual(observed, []);
+  assert.deepEqual(jobs, []);
+});
+
+for (const source of ["foreign", "untagged", "owning"] as const) {
+  test(`legacy Codex completion with the first assistant message ${source}`, async t => {
+    const { openDb } = await import("../src/server/db.ts");
+    const id = "legacy-first-" + source;
+    const { owner, event, prose, scan, jobs, session, observed } = await stagedCodexWork(t, id);
+    const delivery = () => openDb().prepare("SELECT legacy_final_hash, final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(id)!;
+    const turnIds = { foreign: "another-turn", untagged: undefined, owning: owner };
+    const messageId = source + "-message";
+    event({ type: "agent_message", id: messageId, turn_id: turnIds[source], message: prose });
+    scan();
+    const candidate = delivery().legacy_final_hash;
+    if (source === "foreign") assert.equal(candidate, null);
+    else assert.ok(typeof candidate === "string" && candidate.endsWith("/" + messageId));
+    assert.equal(delivery().final_record_id, null);
+    assert.equal(jobs.length, 0);
+
+    event({ type: "task_complete", turn_id: owner, last_agent_message: prose });
+    scan();
+    scan();
+    assert.equal(delivery().final_record_id, source === "foreign" ? null : `turn:${owner}:final`);
+    assert.deepEqual(observed, source === "foreign" ? [] : [id]);
+    assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), source === "foreign" ? []
+      : [[`final:session:${session.id}:${id}`, "My reply is ready."]]);
+  });
+
+  test(`legacy Codex completion after an intervening ${source} assistant message`, async t => {
+    const id = "legacy-work-" + source;
+    const { owner, event, prose, scan, jobs, session, observed } = await stagedCodexWork(t, id);
+    event({ type: "agent_message", turn_id: owner, message: prose });
+    scan();
+    const turnIds = { foreign: "another-turn", untagged: undefined, owning: owner };
+    event({ type: "agent_message", turn_id: turnIds[source], message: "Checking the logs." });
+    scan();
+    assert.deepEqual(observed, []);
+    assert.equal(jobs.length, 0);
+    event({ type: "task_complete", turn_id: owner, last_agent_message: prose });
+    scan();
+    scan();
+    assert.deepEqual(observed, source === "owning" ? [] : [id]);
+    assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), source === "owning" ? []
+      : [[`final:session:${session.id}:${id}`, "My reply is ready."]]);
+  });
+}
+
+test("work without an answer policy uses one generic completion when both final settings are on", async t => {
+  const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, observed } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { directAnswers: true, completionAcknowledgment: true } });
+  const requestId = "work-without-answer-policy";
+  const prompt = deliver(requestId, null, "Fix CI");
+  const event = (payload: object) => append({ type: "event_msg", payload: { ...payload, turn_id: requestId } });
+  event({ type: "task_started" });
+  event({ type: "user_message", message: prompt });
+
+  const prose = "The build still needs a signing key.";
+  assert.deepEqual(stage(requestId, undefined, prose, "work"), { instruction: "exact-prose", receipt: null });
+  const onFinal = admitWrittenAnswer.bind(null, registry);
+  scan(onFinal);
+  assert.equal(jobs.length, 0);
+  event({ type: "item_completed", item: { type: "AgentMessage", id: "written-final", phase: "final_answer", content: [{ text: prose }] } });
+  scan(onFinal);
+  scan(onFinal);
+  assert.deepEqual(observed, [requestId]);
+  assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), [
+    [`final:session:${session.id}:${requestId}`, "My reply is ready."],
+  ]);
+  setVoiceConfig({ spokenReplies: { completionAcknowledgment: false } });
+  jobs[0]!.refreshPolicy!();
+  assert.equal(jobs[0]!.valid(), false, "the queued cue belongs to Completion acknowledgment");
+});
+
+for (const settings of ["completion only", "both final categories", "direct answers only"] as const) {
+  test(`a work final verified after the proposal expires: ${settings}`, async t => {
+    const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+    const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, observed } = await nativeWorkPlayback(t);
+    const completionAcknowledgment = settings !== "direct answers only";
+    setVoiceConfig({ spokenReplies: { directAnswers: settings !== "completion only", completionAcknowledgment } });
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const id = "late-final-" + settings.replaceAll(" ", "-");
+    const prompt = deliver(id, "explicit", "Fix CI");
+    const event = (payload: object) => append({ type: "event_msg", payload: { ...payload, turn_id: id } });
+    event({ type: "task_started" });
+    event({ type: "user_message", message: prompt });
+    const prose = "CI is still running.";
+    assert.deepEqual(stage(id, undefined, prose, "work"), { instruction: "exact-prose", receipt: null });
+
+    now += ANNOUNCEMENT_FRESH_MS + 1;
+    event({ type: "item_completed", item: { type: "AgentMessage", id: id + "-final", phase: "final_answer", content: [{ text: prose }] } });
+    const onFinal = admitWrittenAnswer.bind(null, registry);
+    scan(onFinal);
+    scan(onFinal);
+    assert.deepEqual(observed, [id]);
+    assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), completionAcknowledgment
+      ? [[`final:session:${session.id}:${id}`, "My reply is ready."]] : []);
+    if (completionAcknowledgment) {
+      now += ANNOUNCEMENT_FRESH_MS - 1;
+      assert.equal(jobs[0]!.valid(), true);
+      now++;
+      assert.equal(jobs[0]!.valid(), false, "completion expires one freshness window after verification");
+    }
+  });
+}
+
+test("enabling completion after an ordinary Codex work reply was staged keeps its written final silent", async t => {
+  const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, observed } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { directAnswers: false, completionAcknowledgment: false } });
+  const id = "late-completion-opt-in";
+  const prompt = deliver(id, null, "Fix CI");
+  const event = (payload: object) => append({ type: "event_msg", payload: { ...payload, turn_id: id } });
+  event({ type: "task_started" });
+  event({ type: "user_message", message: prompt });
+  assert.deepEqual(stage(id, undefined, undefined, "work"), { instruction: "ordinary", receipt: null });
+  closeDb();
+  setVoiceConfig({ spokenReplies: { completionAcknowledgment: true } });
+  event({ type: "item_completed", item: { type: "AgentMessage", id: id + "-final", phase: "final_answer",
+    content: [{ text: "CI is waiting on a signing key." }] } });
+  const onFinal = admitWrittenAnswer.bind(null, registry);
+  scan(onFinal);
+  scan(onFinal);
+  assert.deepEqual(observed, [id], "the ordinary written final still settles once");
+  assert.equal(jobs.length, 0, "turn ownership alone cannot authorize a completion cue");
+});
+
+async function readyWorkStart(t: import("node:test").TestContext, id: string) {
+  const { VoiceSpeechManager } = await import("../src/server/voice/speech.ts");
+  const { announcementClaims } = await import("../src/server/voice/announcement-claims.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { admitWorkStart } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { fixtureVoiceSupervisor } = await import("./helpers/voice-supervisor.ts");
+  const { append, scan, deliver, session, identity, registry, setVoiceConfig } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { workStarted: true } });
+  const { instance } = fixtureVoiceSupervisor("dev");
+  const wav = new Uint8Array([1]);
+  const manager = new VoiceSpeechManager({ directory: join(session.cwd!, "voice"), now: Date.now, changed() {},
+    claims: announcementClaims, target: (_purpose, voice) => voice ? { instance, voice } : null,
+    synthesizer: { warm() {}, stop() {}, async synthesize() { return { wav, durationMs: 1000 }; } } });
+  manager.announced.add(instance);
+  t.after(() => manager.dispose());
+  t.mock.getter(voiceStateStore, "speech", () => manager);
+
+  const prompt = deliver(id, null, "Fix CI");
+  const event = (payload: object) => append({ type: "event_msg", payload: { ...payload, turn_id: id } });
+  event({ type: "task_started" });
+  event({ type: "user_message", message: prompt });
+  assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+  await nextTick();
+  const start = manager.live;
+  assert.ok(start);
+  assert.equal(start.text, "I’m on it.");
+  assert.equal(start.state, "ready");
+  assert.ok(announcementClaims.handedOff(`start:session:${session.id}:${id}`));
+  assert.deepEqual(manager.speak(instance), { id: start.id, kind: "audio", durationMs: 1000 });
+  return { manager, instance, start, event, scan, wav };
+}
+
+async function playingWorkStart(t: import("node:test").TestContext, id: string) {
+  const fixture = await readyWorkStart(t, id);
+  const { manager, start, instance, wav } = fixture;
+  assert.deepEqual(manager.audio(start.id, instance), wav);
+  assert.equal(manager.event(start.id, instance, "started"), "accepted");
+  assert.equal(start.state, "speaking");
+  return fixture;
+}
+
+test("a native turn end stops a handed-off work start before the listener fetches audio", async t => {
+  const { manager, instance, start, event, scan } = await readyWorkStart(t, "work-ending-before-audio-fetch");
+  event({ type: "task_complete" });
+  scan();
+  manager.revalidate();
+  assert.deepEqual(manager.speak(instance), { id: start.id, stop: true });
+  assert.equal(manager.audio(start.id, instance), undefined);
+  assert.equal(manager.event(start.id, instance, "started"), "stopping");
+  assert.equal(start.state, "stopping");
+  assert.equal(manager.event(start.id, instance, "ended", "stopped"), "accepted");
+  assert.equal(start.state, "stopped");
+});
+
+for (const boundary of ["unscanned turn end", "scanned newer input"] as const) {
+  test(`the first work-start audio fetch withholds a stale cue: ${boundary}`, async t => {
+    const { manager, instance, start, event, scan } = await readyWorkStart(t, "fetch-" + boundary.replaceAll(" ", "-"));
+    if (boundary === "unscanned turn end") event({ type: "task_complete" });
+    else {
+      event({ type: "user_message", message: "Take this other task." });
+      scan();
+    }
+    assert.equal(manager.audio(start.id, instance), undefined);
+    assert.deepEqual(manager.speak(instance), { id: start.id, stop: true });
+    assert.equal(manager.event(start.id, instance, "started"), "stopping");
+  });
+}
+
+test("the first work-start fetch withholds audio until a bounded ownership check catches up", async t => {
+  const { manager, instance, start, event, wav } = await readyWorkStart(t, "fetch-behind-backlog");
+  for (let i = 0; i < 80; i++) event({ type: "agent_message", message: "x".repeat(8192) });
+  assert.equal(manager.audio(start.id, instance), undefined);
+  assert.notEqual(manager.event(start.id, instance, "started"), "accepted");
+  assert.equal(start.state, "ready");
+  let audio;
+  for (let i = 0; i < 10 && !audio; i++) audio = manager.audio(start.id, instance);
+  assert.deepEqual(audio, wav);
+  assert.equal(manager.event(start.id, instance, "started"), "accepted");
+});
+
+test("a delivered work start finishes normally after its native turn ends during playback", async t => {
+  const { workStartCurrent } = await import("../src/server/voice/direct-answer-records.ts");
+  const id = "work-ending-during-playback";
+  const { manager, instance, start, event, scan } = await playingWorkStart(t, id);
+  event({ type: "task_complete" });
+  scan();
+  assert.equal(workStartCurrent(id), false, "the scanner retired this turn for unplayed starts");
+  manager.revalidate();
+  assert.equal(manager.live, start);
+  assert.equal(start.state, "speaking");
+  assert.equal(manager.event(start.id, instance, "ended", "finished"), "accepted");
+  assert.equal(start.state, "finished");
+  assert.equal(manager.live, null);
+});
+
+test("a matching native abort tells the listener to stop the work start already playing", async t => {
+  const { manager, instance, start, event, scan } = await playingWorkStart(t, "work-aborted-during-playback");
+  event({ type: "turn_aborted", reason: "interrupted" });
+  scan();
+  manager.revalidate();
+  assert.equal(start.state, "stopping");
+  assert.deepEqual(manager.speak(instance), { id: start.id, stop: true });
+  assert.equal(manager.audio(start.id, instance), undefined);
+  assert.equal(manager.event(start.id, instance, "ended", "stopped"), "accepted");
+  assert.equal(start.state, "stopped");
+  assert.equal(manager.live, null);
+});
+
+for (const terminal of ["final answer", "legacy completion", "turn end"] as const) {
+  test(`a held start survives foreign end and complete records until its own unstaged ${terminal}`, async t => {
+    const { VoiceSpeechManager } = await import("../src/server/voice/speech.ts");
+    const { announcementClaims } = await import("../src/server/voice/announcement-claims.ts");
+    const { voiceStateStore } = await import("../src/server/voice/state.ts");
+    const { admitWorkStart, admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+    const { openDb } = await import("../src/server/db.ts");
+    const { append, scan, deliver, session, identity, registry, observed, setVoiceConfig } = await nativeWorkPlayback(t);
+    setVoiceConfig({ spokenReplies: { workStarted: true, completionAcknowledgment: true } });
+    let held = true;
+    const synthesize = t.mock.fn(async () => ({ wav: new Uint8Array([1]), durationMs: 30 }));
+    assert.ok(session.cwd);
+    const manager = new VoiceSpeechManager({ directory: session.cwd, now: Date.now, changed() {}, claims: announcementClaims,
+      holdAnnouncements: () => held, target: (_purpose, voice) => voice ? { instance: "fixture-player", voice } : null,
+      synthesizer: { warm() {}, stop() {}, synthesize } });
+    t.after(() => manager.dispose());
+    t.mock.getter(voiceStateStore, "speech", () => manager);
+
+    const id = "held-start-" + terminal.replaceAll(" ", "-");
+    const ownedTurn = "native-" + id;
+    const event = (turnId: string, payload: object) => append({ type: "event_msg", payload: { turn_id: turnId, ...payload } });
+    const prose = (phase: string) => ({ type: "item_completed", item: { type: "AgentMessage", id: id + "-" + phase,
+      phase, content: [{ text: "The build needs a signing key." }] } });
+    const prompt = deliver(id, null, "Fix CI");
+    event(ownedTurn, { type: "task_started" });
+    event(ownedTurn, { type: "user_message", message: prompt });
+    const onFinal = admitWrittenAnswer.bind(null, registry);
+    scan(onFinal);
+    assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+    const start = manager.live;
+    assert.equal(start?.state, "preparing");
+    event("another-turn", prose("final_answer"));
+    event(ownedTurn, prose("commentary"));
+    event(ownedTurn, { type: "agent_message", message: "The build needs a signing key." });
+    scan(onFinal);
+    manager.revalidate();
+    assert.equal(manager.live, start, "other turns and nonterminal prose leave the start queued");
+    for (const foreign of [{ type: "task_complete" }, { type: "task_complete", last_agent_message: "The build needs a signing key." }]) {
+      event("another-turn", foreign);
+      scan(onFinal);
+      manager.revalidate();
+      assert.equal(manager.live, start, "a foreign terminal record leaves this start queued");
+      const row = openDb().prepare(`SELECT native_reply_cursor, work_turn_ended_at FROM operator_request_deliveries
+        WHERE request_id = ?`).get(id);
+      assert.equal(row?.native_reply_cursor, "turn:" + ownedTurn);
+      assert.equal(row?.work_turn_ended_at, null);
+      assert.deepEqual(observed, []);
+    }
+
+    if (terminal === "final answer") event(ownedTurn, prose("final_answer"));
+    else if (terminal === "legacy completion") event(ownedTurn, { type: "task_complete", last_agent_message: "The build needs a signing key." });
+    else event(ownedTurn, { type: "task_complete" });
+    scan(onFinal);
+    closeDb();
+    held = false;
+    manager.resume();
+    assert.equal(start?.state, "stopped");
+    assert.equal(synthesize.mock.callCount(), 0, "release discarded the obsolete start before synthesis");
+    assert.deepEqual(observed, [], "an unstaged final grants no completion speech");
+    assert.equal(manager.live, null);
+  });
+}
+
+for (const scenario of ["ended while held", "ended during synthesis behind a backlog", "active behind a backlog"] as const) {
+  test(`work-start handoff checks the native turn before the periodic scan: ${scenario}`, async t => {
+    const { VoiceSpeechManager } = await import("../src/server/voice/speech.ts");
+    const { announcementClaims } = await import("../src/server/voice/announcement-claims.ts");
+    const { voiceStateStore } = await import("../src/server/voice/state.ts");
+    const { admitWorkStart } = await import("../src/server/voice/direct-answer-playback.ts");
+    const { fixtureVoiceSupervisor } = await import("./helpers/voice-supervisor.ts");
+    const { append, deliver, session, identity, registry, setVoiceConfig } = await nativeWorkPlayback(t);
+    setVoiceConfig({ spokenReplies: { workStarted: true } });
+    const { instance } = fixtureVoiceSupervisor("dev");
+    const synthesis = deferred();
+    const synthesize = t.mock.fn(async () => {
+      await synthesis.promise;
+      return { wav: new Uint8Array([1]), durationMs: 30 };
+    });
+    let timer: (() => void) | undefined;
+    let held = scenario === "ended while held";
+    const manager = new VoiceSpeechManager({ directory: join(session.cwd!, "voice"), now: Date.now, changed() {}, claims: announcementClaims,
+      setTimer(fn) { timer = fn; return fn; }, clearTimer() { timer = undefined; },
+      holdAnnouncements: () => held, target: (_purpose, voice) => voice ? { instance, voice } : null,
+      synthesizer: { warm() {}, stop() {}, synthesize } });
+    manager.announced.add(instance);
+    t.after(() => manager.dispose());
+    t.mock.getter(voiceStateStore, "speech", () => manager);
+
+    const id = "handoff-" + scenario.replaceAll(" ", "-");
+    const key = `start:session:${session.id}:${id}`;
+    const event = (payload: object) => append({ type: "event_msg", payload: { ...payload, turn_id: id } });
+    const prompt = deliver(id, null, "Fix CI");
+    event({ type: "task_started" });
+    event({ type: "user_message", message: prompt });
+    assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+    const start = manager.live;
+    assert.ok(start);
+    if (!held) {
+      assert.equal(synthesize.mock.callCount(), 1);
+      // Exceed the synchronous scan page so the first handoff check must yield.
+      for (let i = 0; i < 80; i++) event({ type: "agent_message", message: "x".repeat(8192) });
+    }
+    const ended = scenario !== "active behind a backlog";
+    if (ended) event({ type: "task_complete" });
+    held = false;
+    manager.resume();
+    synthesis.resolve();
+    await nextTick();
+    if (scenario !== "ended while held") {
+      assert.equal(start.state, "preparing");
+      assert.equal(manager.speak(instance), null);
+      assert.equal(announcementClaims.handedOff(key), false);
+      for (let i = 0; i < 10 && start.state === "preparing"; i++) {
+        assert.ok(timer, "unfinished transcript reads schedule a continuation");
+        timer();
+      }
+    }
+    assert.equal(start.state, ended ? "stopped" : "ready");
+    assert.equal(announcementClaims.handedOff(key), !ended);
+    assert.equal(manager.speak(instance)?.id ?? null, ended ? null : start.id);
+    assert.equal(!!manager.audio(start.id, instance), !ended);
+    assert.equal(synthesize.mock.callCount(), 1, "a deferred handoff reuses its prepared audio");
+  });
+}
+
+for (const agent of ["claude", "codex"] as const) {
+  test(`${agent} matched steer speaks one start, unread steer stays silent, and the shared turn cannot grant its final`, async t => {
+    const { VoiceSpeechManager } = await import("../src/server/voice/speech.ts");
+    const { announcementClaims } = await import("../src/server/voice/announcement-claims.ts");
+    const { voiceStateStore } = await import("../src/server/voice/state.ts");
+    const { admitWorkStart, admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+    const { fixtureVoiceSupervisor } = await import("./helpers/voice-supervisor.ts");
+    const { session, identity, deliver, append, registry, setVoiceConfig, stage, scan, observed } = await nativeWorkPlayback(t, agent);
+    const { instance } = fixtureVoiceSupervisor("dev");
+    const lines: string[] = [];
+    setVoiceConfig({ spokenReplies: { workStarted: true, completionAcknowledgment: true } });
+    const manager = new VoiceSpeechManager({ directory: join(session.cwd!, "voice"), now: Date.now, changed() {},
+      claims: announcementClaims, target: (_purpose, voice) => voice ? { instance, voice } : null,
+      synthesizer: { warm() {}, stop() {}, async synthesize(text) { lines.push(text); return { wav: new Uint8Array([1]), durationMs: 30 }; } } });
+    manager.announced.add(instance);
+    t.after(() => manager.dispose());
+    t.mock.getter(voiceStateStore, "speech", () => manager);
+    const event = (payload: object) => append({ type: "event_msg", payload });
+    if (agent === "codex") event({ type: "task_started", turn_id: "busy" });
+    const id = "steered-work-" + agent;
+    const prompt = deliver(id, null, "Check CI again");
+    const start = () => admitWorkStart(registry, session.id, identity, id);
+    assert.equal(start(), "pending");
+    assert.equal(manager.speak(instance), null);
+    assert.deepEqual(lines, []);
+    const uptake = (text: string, id: string) => {
+      if (agent === "claude") append({ type: "attachment", uuid: id, attachment: { type: "queued_command", commandMode: "prompt", prompt: text } });
+      else event({ type: "user_message", message: text });
+    };
+    uptake(prompt.replace("Check CI again", "Other work"), "unrelated");
+    assert.equal(start(), "pending", "a copied marker cannot stand in for the delivered payload");
+    uptake(prompt, "taken");
+    if (agent === "claude") append({ type: "user", uuid: "echo", parentUuid: "original-turn", message: { role: "user", content: prompt } });
+    scan();
+    closeDb();
+    assert.equal(start(), true);
+    assert.equal(start(), true);
+    await nextTick();
+    const live = manager.live;
+    assert.ok(live && manager.audio(live.id, instance));
+    assert.deepEqual(lines, ["I’m on it."]);
+    assert.ok(announcementClaims.handedOff(`start:session:${session.id}:${id}`));
+    assert.equal(manager.event(live.id, instance, "ended"), "accepted");
+    const grant = stage(id, undefined, undefined, "work");
+    assert.ok(grant && "instruction" in grant && grant.instruction === "append-receipt");
+    const prose = "Ready.";
+    const final = (text: string) => {
+      if (agent === "claude") append({ type: "assistant", uuid: text, parentUuid: "original-turn", message: { role: "assistant", stop_reason: "end_turn", content: text } });
+      else event({ type: "item_completed", turn_id: "busy", item: { type: "AgentMessage", id: text, phase: "final_answer", content: [{ text }] } });
+      scan(admitWrittenAnswer.bind(null, registry));
+    };
+    final(prose);
+    assert.deepEqual(observed, []);
+    assert.equal(manager.speak(instance), null);
+    final(prose + "\n\n[mission-control:final receipt=" + grant.receipt + "]");
+    await nextTick();
+    assert.deepEqual(observed, [id]);
+    assert.deepEqual(lines, ["I’m on it.", "My reply is ready."]);
+  });
+}
+
+test("an untagged final leaves a known-turn Codex steer's start queued for the listener", async t => {
+  const { VoiceSpeechManager } = await import("../src/server/voice/speech.ts");
+  const { announcementClaims } = await import("../src/server/voice/announcement-claims.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { admitWorkStart } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { openDb } = await import("../src/server/db.ts");
+  const { instance } = (await import("./helpers/voice-supervisor.ts")).fixtureVoiceSupervisor("dev");
+  const { append, scan, deliver, session, identity, registry, setVoiceConfig } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { workStarted: true } });
+  let held = true;
+  const wav = new Uint8Array([1]);
+  const manager = new VoiceSpeechManager({ directory: session.cwd!, now: Date.now, changed() {}, claims: announcementClaims,
+    holdAnnouncements: () => held, target: (_purpose, voice) => voice ? { instance, voice } : null,
+    synthesizer: { warm() {}, stop() {}, async synthesize() { return { wav, durationMs: 30 }; } } });
+  manager.announced.add(instance);
+  t.after(() => manager.dispose());
+  t.mock.getter(voiceStateStore, "speech", () => manager);
+
+  const event = (payload: object) => append({ type: "event_msg", payload });
+  const id = "steer-in-busy-turn";
+  event({ type: "task_started", turn_id: "busy" });
+  const prompt = deliver(id, null, "Check CI again");
+  event({ type: "user_message", turn_id: "busy", message: prompt });
+  assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+  const start = manager.live;
+  assert.ok(start && start.state === "preparing");
+  const binding = () => openDb().prepare(`SELECT native_reply_cursor, native_turn_id, work_turn_ended_at
+    FROM operator_request_deliveries WHERE request_id = ?`).get(id);
+  const taken = binding();
+  assert.equal(taken?.native_reply_cursor, "uptake");
+  assert.equal(taken.native_turn_id, "busy");
+  assert.equal(taken.work_turn_ended_at, null);
+
+  event({ type: "item_completed", item: { type: "AgentMessage", id: "untagged", phase: "final_answer", content: [{ text: "Ready." }] } });
+  scan();
+  assert.deepEqual(binding(), taken);
+  held = false;
+  manager.resume();
+  await nextTick();
+  assert.equal(start.text, "I’m on it.");
+  assert.equal(manager.speak(instance)?.id, start.id);
+  assert.deepEqual(manager.audio(start.id, instance), wav);
+  event({ type: "task_complete", turn_id: "busy" });
+  scan();
+  assert.equal(typeof binding()?.work_turn_ended_at, "number");
+});
+
+test("a later input or terminal record retires a queued steer start before handoff", async () => {
+  const { recordWorkStart, workStartHandoffReady } = await import("../src/server/voice/direct-answer-records.ts");
+  for (const agent of ["claude", "codex"] as const) {
+    for (const boundary of ["next input", "end", "abort"] as const) {
+      const { session, identity, append, deliver } = await nativeReplyFixture(agent);
+      const id = "queued-steer-" + agent + "-" + boundary.replace(" ", "-");
+      const event = (payload: object) => append({ type: "event_msg", payload });
+      if (agent === "codex") event({ type: "task_started", turn_id: id });
+      const prompt = deliver(id, null);
+      if (agent === "claude") append({ type: "attachment", uuid: id, attachment: { type: "queued_command", commandMode: "prompt", prompt } });
+      else event({ type: "user_message", turn_id: boundary === "end" ? undefined : id, message: prompt });
+      assert.ok(recordWorkStart(session, identity, id));
+      const ready = () => workStartHandoffReady(session, identity, id);
+      if (agent === "codex" && boundary !== "end") event({ type: "task_complete", turn_id: "other-turn" });
+      assert.equal(ready(), true);
+      if (agent === "claude") {
+        const role = boundary === "end" ? "assistant" : "user";
+        append({ type: role, uuid: id + "-next", parentUuid: "original-turn", message: { role,
+          content: boundary === "abort" ? "[Request interrupted by user]" : "Next.", stop_reason: role === "assistant" ? "end_turn" : undefined } });
+      } else if (boundary === "next input") event({ type: "user_message", turn_id: id, message: "Another input." });
+      else if (boundary === "abort") event({ type: "turn_aborted", turn_id: id, reason: "interrupted" });
+      else event({ type: "task_complete", turn_id: id });
+      assert.equal(ready(), false, agent + " " + boundary);
+      assert.equal(ready(), false, "a repeated check at EOF stays silent");
+    }
+  }
+});
+
+test("a held Claude start reaches the listener only while its original parent chain is current", async t => {
+  const { VoiceSpeechManager } = await import("../src/server/voice/speech.ts");
+  const { announcementClaims } = await import("../src/server/voice/announcement-claims.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { admitWorkStart } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { fixtureVoiceSupervisor } = await import("./helpers/voice-supervisor.ts");
+  const { openDb } = await import("../src/server/db.ts");
+  const { session, identity, deliver, append, registry, setVoiceConfig } = await nativeWorkPlayback(t, "claude");
+  setVoiceConfig({ spokenReplies: { workStarted: true } });
+  const { instance } = fixtureVoiceSupervisor("dev");
+  let held = true;
+  const manager = new VoiceSpeechManager({ directory: join(session.cwd!, "voice"), now: Date.now, changed() {},
+    claims: announcementClaims, holdAnnouncements: () => held, target: (_purpose, voice) => voice ? { instance, voice } : null,
+    synthesizer: { warm() {}, stop() {}, async synthesize() { return { wav: new Uint8Array([1]), durationMs: 30 }; } } });
+  manager.announced.add(instance);
+  t.after(() => manager.dispose());
+  t.mock.getter(voiceStateStore, "speech", () => manager);
+
+  for (const interveningInput of [true, false]) {
+    held = true;
+    const id = interveningInput ? "work-with-another-input" : "work-with-linked-progress";
+    const userId = id + "-user";
+    const prompt = deliver(id, null, "Fix CI");
+    append({ type: "user", uuid: userId, parentUuid: null, message: { role: "user", content: prompt } });
+    assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+    const job = manager.live;
+    assert.ok(job);
+    const binding = () => openDb().prepare("SELECT request_record_id, native_reply_cursor FROM operator_request_deliveries WHERE request_id = ?").get(id)!;
+    assert.equal(binding().native_reply_cursor, "entry:" + userId);
+    assert.equal(manager.speak(instance), null);
+    const nextId = id + "-next";
+    const role = interveningInput ? "user" : "assistant";
+    append({ type: role, uuid: nextId, parentUuid: userId, message: { role, content: interveningInput ? "One more question." : "Checking the logs." } });
+    held = false;
+    manager.resume();
+    await nextTick();
+    assert.equal(binding().request_record_id, userId, "the delivered user record remains bound");
+    assert.equal(binding().native_reply_cursor, interveningInput ? null : "entry:" + nextId);
+    assert.equal(announcementClaims.handedOff(`start:session:${session.id}:${id}`), !interveningInput);
+    assert.equal(job.state, interveningInput ? "stopped" : "ready");
+    assert.equal(manager.speak(instance)?.id ?? null, interveningInput ? null : job.id);
+    assert.equal(!!manager.audio(job.id, instance), !interveningInput);
+    if (!interveningInput) assert.equal(manager.event(job.id, instance, "ended"), "accepted");
+  }
+});
+
+test("a previously accepted start waits at handoff until its native user record is bound", async () => {
+  const { openDb } = await import("../src/server/db.ts");
+  const { workStartHandoffReady } = await import("../src/server/voice/direct-answer-records.ts");
+  const { session, identity, deliver, append } = await nativeReplyFixture("codex");
+  const id = "start-before-native-binding";
+  const prompt = deliver(id, null, "Fix CI");
+  // A receipt recorded before the binding check was introduced.
+  openDb().prepare("UPDATE operator_request_deliveries SET work_started_at = ? WHERE request_id = ?").run(Date.now(), id);
+  const ready = () => workStartHandoffReady(session, identity, id);
+  const event = (payload: object) => append({ type: "event_msg", payload: { ...payload, turn_id: "native-work" } });
+  event({ type: "task_started" });
+  assert.equal(ready(), "pending", "the turn start alone cannot identify the delivered request");
+  assert.equal(ready(), "pending", "unchanged EOF supplies no new evidence");
+  event({ type: "user_message", message: prompt });
+  assert.equal(ready(), true);
+  event({ type: "task_complete" });
+  assert.equal(ready(), false);
+});
+
+test("a mapped native abort invalidates a waiting work start before any final is staged", async t => {
+  const { recordWorkStart, workStartCurrent } = await import("../src/server/voice/direct-answer-records.ts");
+  const { admitWorkStart } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { append, scan, deliver, session, identity, registry, jobs, setVoiceConfig } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { workStarted: true } });
+  const id = "aborted-task";
+  const prompt = deliver(id, null);
+  const event = (payload: object) => append({ type: "event_msg", payload: { ...payload, turn_id: id } });
+  event({ type: "task_started" });
+  event({ type: "user_message", message: prompt });
+  scan();
+  assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+  assert.equal(jobs.length, 1);
+  const [queuedStart] = jobs;
+  assert.ok(queuedStart);
+  closeDb();
+  assert.equal(recordWorkStart(session, identity, id), "duplicate");
+  assert.equal(workStartCurrent(id), true);
+  assert.equal(queuedStart.valid(), true);
+  event({ type: "turn_aborted", reason: "interrupted" });
+  scan();
+  assert.equal(workStartCurrent(id), false);
+  assert.equal(queuedStart.valid(), false);
+});
+
+test("a mismatched final retires only the unplayed start and cannot settle the proposed reply", async t => {
+  const { admitWorkStart, admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { append, scan, deliver, stage, session, identity, registry, jobs, observed, setVoiceConfig } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { workStarted: true, completionAcknowledgment: true } });
+  const id = "mismatched-started-task";
+  const event = (payload: object) => append({ type: "event_msg", payload: { turn_id: id, ...payload } });
+  const prompt = deliver(id, null, "Fix CI");
+  event({ type: "task_started" });
+  event({ type: "user_message", message: prompt });
+  assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+  assert.deepEqual(stage(id, undefined, "CI passed.", "work"), { instruction: "exact-prose", receipt: null });
+  event({ type: "item_completed", item: { type: "AgentMessage", id: id + "-final", phase: "final_answer",
+    content: [{ text: "CI is still running." }] } });
+  scan(admitWrittenAnswer.bind(null, registry));
+  assert.deepEqual(observed, []);
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0]!.valid(), false);
+  assert.equal(jobs[0]!.valid(true), true, "a start the listener already received may finish");
+});
+
+for (const scenario of ["start only", "completion only", "mismatched work final", "information final"] as const) {
+  test(`independent work controls with Direct answers off: ${scenario}`, async t => {
+    const { admitWorkStart, admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+    const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, identity, observed } = await nativeWorkPlayback(t);
+    const startOnly = scenario === "start only";
+    setVoiceConfig({ spokenReplies: { directAnswers: false, workStarted: startOnly, completionAcknowledgment: !startOnly } });
+    const id = "independent-" + scenario.replaceAll(" ", "-");
+    const kind = scenario === "information final" ? "information" : "work";
+    const prompt = deliver(id, null, kind === "work" ? "Fix CI" : "Did CI pass?");
+    const event = (payload: object) => append({ type: "event_msg", payload: { ...payload, turn_id: id } });
+    event({ type: "task_started" });
+    event({ type: "user_message", message: prompt });
+    if (kind === "work") {
+      assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+      if (scenario === "completion only") {
+        assert.deepEqual(jobs, []);
+        setVoiceConfig({ spokenReplies: { workStarted: true } });
+        assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+        assert.deepEqual(jobs, [], "enabling starts cannot replay an earlier receipt");
+        setVoiceConfig({ spokenReplies: { workStarted: false } });
+      }
+    }
+    const prose = "The PR is open and CI is still running.";
+    if (kind === "work" && !startOnly) {
+      assert.deepEqual(stage(id, undefined, undefined, kind), { needsWrittenAnswer: true });
+      assert.deepEqual(stage(id, undefined, prose, kind), { instruction: "exact-prose", receipt: null });
+    } else {
+      assert.deepEqual(stage(id, undefined, undefined, kind), { instruction: "ordinary", receipt: null });
+    }
+    event({ type: "item_completed", item: { type: "AgentMessage", id: id + "-final", phase: "final_answer",
+      content: [{ text: scenario === "mismatched work final" ? "The build failed." : prose }] } });
+    const onFinal = admitWrittenAnswer.bind(null, registry);
+    scan(onFinal);
+    scan(onFinal);
+    assert.deepEqual(observed, scenario === "mismatched work final" ? [] : [id]);
+    const lines = startOnly ? ["I’m on it."] : scenario === "completion only" ? ["My reply is ready."] : [];
+    assert.deepEqual(jobs.map(job => job.render()), lines);
+  });
+}

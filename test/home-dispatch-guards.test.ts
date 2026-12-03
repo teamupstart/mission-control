@@ -106,10 +106,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/sessions/:id/inbox-message no longer answer 403 or 404 with a preview off.
   // The signed spoken_reply tool adds the preview-gated POST /mcp/spoken-reply route.
   // The tray adds GET /api/report/counts and advertises its counts capability in GET /api/health.
+  // POST /voice/listener/onset-check returns 404 with Voice off.
+  // GET /api/health reports `liveRun: "unbounded"` when no live duration is configured.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 513);
+  assert.equal(others.length, 514);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "1d59d6da12923383df2f4b462ea597056261b4cc0c81a243f3a514dc912369ca");
+    "f4b65f183e16bedb3fa64a7afa7856c5c0b21a941b7622295fb7001ad6ebce7a");
 });
 
 function sourceFiles(dir: string): string[] {

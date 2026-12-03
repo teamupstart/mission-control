@@ -4114,6 +4114,8 @@ test("live duration drains the running Persona, keeps its normal verdict and lea
     }),
   });
   t.after(() => engine.stop());
+  // Expiry leaves queued work behind by design; cancel it so no later engine claims it.
+  t.after(() => { store.cancelRun("run-duration-drain", "test_cleanup"); });
   engine.start();
   engine.activateSubmission("submission-duration-drain");
   await waitFor(() => calls === 1);
@@ -4152,6 +4154,8 @@ test("a Persona claimed before expiry returns to its original queued state when 
     }),
   });
   t.after(() => engine.stop());
+  // Expiry leaves queued work behind by design; cancel it so no later engine claims it.
+  t.after(() => { store.cancelRun("run-duration-claimed", "test_cleanup"); });
   engine.start();
   engine.activateSubmission("submission-duration-claimed");
   await waitFor(() => resolved && !engine.hasInFlightWork());
@@ -4185,6 +4189,8 @@ test("a Persona refused after its call record was created is interrupted, not a 
     }),
   });
   t.after(() => engine.stop());
+  // Expiry leaves queued work behind by design; cancel it so no later engine claims it.
+  t.after(() => { store.cancelRun("run-duration-call", "test_cleanup"); });
   engine.start();
   engine.activateSubmission(submissionId);
   await waitFor(() => !admitting && !engine.hasInFlightWork());

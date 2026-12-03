@@ -16,6 +16,8 @@ import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.
 /** The preview flag for voice addressing. */
 export const VOICE_FLAG = "voice" as const;
 
+export const VOICE_LOCAL_HOLDS_FLAG = "voice-local-holds" as const;
+
 /**
  * The preview flag for the Always-on first-preview hold: a phrase shows no live words until it
  * holds `VOICE_FIRST_PREVIEW_VOICED_MS` of voiced audio. It changes only what the live preview
@@ -91,6 +93,8 @@ export const DIRECT_ANSWER_INTENTS = ["questions", "invitations"] as const;
 export type DirectAnswerIntent = (typeof DIRECT_ANSWER_INTENTS)[number];
 
 const spokenReplyFields = {
+  workStarted: z.boolean(),
+  completionAcknowledgment: z.boolean(),
   directAnswers: z.boolean(),
   scope: z.enum(DIRECT_ANSWER_SCOPES),
   intent: z.enum(DIRECT_ANSWER_INTENTS),
@@ -99,6 +103,8 @@ const spokenReplyFields = {
   privateAnnouncements: z.boolean(),
 };
 const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
+  workStarted: spokenReplyFields.workStarted.default(false),
+  completionAcknowledgment: spokenReplyFields.completionAcknowledgment.default(false),
   directAnswers: spokenReplyFields.directAnswers.default(true),
   scope: spokenReplyFields.scope.default("addressed"),
   intent: spokenReplyFields.intent.default("questions"),
@@ -287,6 +293,11 @@ export function voiceCaptures(mode: VoiceMode): boolean {
   return mode === "listening" || mode === "push-to-talk";
 }
 
+export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPolicy">, callActive: boolean): boolean {
+  return !!state.localHoldPolicy && !(callActive && state.localHoldPolicy.autoMuteDuringCalls) &&
+    (state.mode === "waiting-for-key" || state.mode === "push-to-talk");
+}
+
 /**
  * Whether cards title agents by the names a person says to them: while Always-on listens, and in
  * Push-to-talk between holds as well as during one, since the next hold may address any of them.
@@ -311,6 +322,7 @@ export function voiceCardsShowCallSigns(state: Pick<VoiceState, "mode" | "pushTo
 }
 
 export const VoiceListenerDirectiveSchema = z.object({
+  localHold: z.object({ session: z.uuid(), grant: z.uuid() }).optional(),
   speak: SpeakDirectiveSchema.nullable().default(null),
   capture: z.boolean(),
   roster: z.array(z.string()),
@@ -429,6 +441,7 @@ export interface VoiceHotkeyError {
 export interface VoiceState {
   transcript?: { style: VoiceConfig["transcriptStyle"]; corner: VoiceConfig["transcriptCorner"];
     phase: TranscriptSample["phase"]; text: string };
+  localHoldPolicy?: { autoMuteDuringCalls: boolean };
   /** Present only in dedicated push-to-talk. The desktop echoes this generation on each edge. */
   pushToTalkSession?: string;
   /** Saved manual mute for Always-on, including while unavailable. */
@@ -569,6 +582,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     state.modeVersion?.source,
     state.modeVersion?.revision,
     state.muted ?? false,
+    state.localHoldPolicy?.autoMuteDuringCalls,
     state.pushToTalkSession,
     state.planFormsByVoice ?? true,
     state.reasons,
@@ -662,6 +676,7 @@ export const VoiceListenerHelloSchema = z.object({
   modelLoaded: z.boolean(),
   primingAvailable: z.boolean().optional(),
   reportsSpeechOnset: z.literal(true).optional(),
+  reconcilesDirectOnsets: z.literal(true).optional(),
   microphone: z.enum(VOICE_MICROPHONE_PERMISSIONS),
 });
 export type VoiceListenerHello = z.infer<typeof VoiceListenerHelloSchema>;

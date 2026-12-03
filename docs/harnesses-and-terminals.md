@@ -90,6 +90,12 @@ catalog count and the session round trip. A credentialed model turn provides a
 separate check of account access. The probe is a development entry point for
 [Factory dispatch support](https://github.com/teamupstart/mission-control/issues/1945).
 
+The server-side Factory session client keeps one verified Droid process open for
+a bounded caller. The client can stream text from serial turns. A turn settles
+after Droid acknowledges the prompt and reports a terminal outcome for its
+message ID. If the child exits, the caller aborts, or completion times out,
+the client retires the connection before it can accept another prompt.
+
 ### Terminal registry
 
 Terminal mechanics are similarly collected in the [terminal registry](../src/server/terminal/registry.ts).

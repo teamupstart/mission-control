@@ -47,6 +47,7 @@ export interface AfterWorkSkillsDeps {
   registry: {
     getSession(id: string): Session | undefined;
     getTask(id: string): Task | undefined;
+    listTasks(): readonly Task[];
     subscribe(fn: (event: ServerEvent) => void): () => void;
     onTurnDelivered(fn: (event: TurnDelivered) => void): () => void;
   };
@@ -74,6 +75,8 @@ export interface AfterWorkSkillsDeps {
    * once-per-launch guard makes one already prompted a no-op.
    */
   owedSessions?: () => ReadonlyArray<{ sessionId: string; submittedAt: number }>;
+  /** Durable Foreman wrap-up evidence for a restored conversation without an active workflow. */
+  unboundWrapup?: (session: Session) => { hold: boolean; notAfter: number } | null;
   /** A catalog skill's checked invocation for a live session. */
   catalogCommand?: (session: Session, id: string) => RequiredSkillCommand;
   /** The catalog id behind a routed name, or null for a name Mission Control does not ship. */
@@ -181,6 +184,8 @@ export class AfterWorkSkills {
   private readonly owedPrompts = new Map<string, { hold: boolean; notAfter: number }>();
   /** Sessions `owedSessions` named that were not registered yet, with their submission time. */
   private readonly owedAtStart = new Map<string, number>();
+  /** Current shaped launches still awaiting their restored session and conversation key. */
+  private readonly wrapupAtStart = new Map<string, Task["id"]>();
   private retrying = false;
 
   constructor(deps: AfterWorkSkillsDeps) {
@@ -189,6 +194,7 @@ export class AfterWorkSkills {
       onFlagsChanged: (listener) => onFeatureFlagsChanged(() => listener()),
       now: Date.now,
       owedSessions: () => [],
+      unboundWrapup: () => null,
       schedule: (fn, ms) => {
         const timer = setTimeout(fn, ms);
         timer.unref?.();
@@ -213,6 +219,7 @@ export class AfterWorkSkills {
             this.owedAtStart.delete(event.session.id);
             this.promptOwed(event.session.id, submittedAt);
           }
+          this.recoverWrapup(event.session.id);
           this.pendingChanged(event.session.id);
         }
         else if (event.type === "task_upsert") this.follow(event.task);
@@ -223,6 +230,7 @@ export class AfterWorkSkills {
       this.deps.onFlagsChanged(() => { if (this.deps.enabled()) this.recover(); }),
     ];
     this.recover();
+    this.recoverWrapups();
   }
 
   /** Release or retry what a session that changed is owed. Memory only until it names one. */
@@ -280,6 +288,7 @@ export class AfterWorkSkills {
     } catch (error) {
       console.warn("[shaping] could not read the sessions owed an after-work prompt:", error);
     }
+
     try {
       for (const sessionId of listAnsweredHeldTaskSkillPromptSessions()) this.heldCheck.add(sessionId);
     } catch (error) {
@@ -312,12 +321,41 @@ export class AfterWorkSkills {
     this.prompt(sessionId, { notAfter: submittedAt });
   }
 
+  private recoverWrapups(): void {
+    if (!this.deps.enabled()) return;
+    for (const task of this.deps.registry.listTasks()) {
+      const record = currentShaping(task);
+      if (record?.sessionId && announcedSkills(record).some((skill) => skill.lifecyclePoint === "after-work")) {
+        this.wrapupAtStart.set(record.sessionId, task.id);
+        this.recoverWrapup(record.sessionId);
+      }
+    }
+  }
+
+  private recoverWrapup(sessionId: string): void {
+    const taskId = this.wrapupAtStart.get(sessionId);
+    if (!taskId || !this.deps.enabled()) return;
+    try {
+      const session = this.deps.registry.getSession(sessionId);
+      if (!session || session.state === "exited" || session.task?.id !== taskId) return;
+      const wrapup = this.deps.unboundWrapup(session);
+      // The native conversation key may not be known on the first discovery update.
+      if (!wrapup && !session.agentSessionId) return;
+      // Clear before prompting: queuing a turn can synchronously publish a session update.
+      this.wrapupAtStart.delete(sessionId);
+      if (wrapup) this.prompt(sessionId, wrapup);
+    } catch (error) {
+      console.warn(`[shaping] could not check session ${sessionId}'s durable wrap-up:`, error);
+    }
+  }
+
   stop(): void {
     for (const off of this.unsubscribe.splice(0)) off();
     for (const retry of this.retries.values()) retry.cancel();
     this.retries.clear();
     this.owedPrompts.clear();
     this.owedAtStart.clear();
+    this.wrapupAtStart.clear();
   }
 
   /**
@@ -580,6 +618,7 @@ export class AfterWorkSkills {
     this.clearRetry(`prompt:${sessionId}`);
     this.owedPrompts.delete(sessionId);
     this.owedAtStart.delete(sessionId);
+    this.wrapupAtStart.delete(sessionId);
     this.heldCheck.delete(sessionId);
     try {
       for (const row of listOpenTaskSkillPrompts(sessionId)) {

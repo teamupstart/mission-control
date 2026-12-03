@@ -12345,6 +12345,7 @@ export class Registry extends EventEmitter {
       branch: s.gitBranch,
       wrapupAskedAt: prev?.wrapupAskedAt ?? null,
       wrapupAnswer: prev?.wrapupAnswer ?? null,
+      wrapupAnsweredAt: prev?.wrapupAnsweredAt ?? null,
       promptedGoal: prev?.promptedGoal ?? null,
       promptedEvidence: prev?.promptedEvidence ?? null,
       promptedActivityAt: prev?.promptedActivityAt ?? null,
@@ -12391,6 +12392,7 @@ export class Registry extends EventEmitter {
       ...prev,
       wrapupAskedAt: patch.wrapupAskedAt !== undefined ? patch.wrapupAskedAt : prev.wrapupAskedAt,
       wrapupAnswer: patch.wrapupAnswer !== undefined ? patch.wrapupAnswer : prev.wrapupAnswer,
+      wrapupAnsweredAt: patch.wrapupAnswer === undefined ? prev.wrapupAnsweredAt : patch.wrapupAnswer === null ? null : now,
       promptedGoal: patch.promptedGoal !== undefined ? patch.promptedGoal : prev.promptedGoal,
       promptedEvidence:
         patch.promptedEvidence !== undefined

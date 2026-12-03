@@ -42,6 +42,7 @@ class FakeRegistry extends EventEmitter {
   tasks = new Map<string, Task>();
   getSession(id: string) { return this.sessions.get(id); }
   getTask(id: string) { return this.tasks.get(id); }
+  listTasks() { return [...this.tasks.values()]; }
   subscribe(fn: (event: ServerEvent) => void) { this.on("event", fn); return () => this.off("event", fn); }
   onTurnDelivered(fn: (event: { sessionId: string; turnId: string; deliveredAt: number }) => void) {
     this.on("delivered", fn);
@@ -867,7 +868,21 @@ test("an owed first prompt is forgotten when its session ends or the prompter st
   assert.equal(queued.length, 0);
 });
 
-for (const wrapup of ["asked", "answered", "stale"] as const) {
+test("schema 91 preserves old wrap-up answers without inventing a timestamp", () => {
+  const key = "legacy-wrapup-with-answer";
+  db.openDb().prepare(`INSERT INTO foreman_queues (note_key, wrapup_asked_at, wrapup_answer, updated_at)
+    VALUES (?, 10, 'Old answer', 50)`).run(key);
+  db.closeDb();
+  const raw = new DatabaseSync(join(home, "harness.db"));
+  raw.exec("ALTER TABLE foreman_queues DROP COLUMN wrapup_answered_at; PRAGMA user_version = 90;");
+  raw.close();
+  const row = db.getQueueRow(key);
+  assert.equal(row?.wrapupAskedAt, 10);
+  assert.equal(row?.wrapupAnswer, "Old answer");
+  assert.equal(row?.wrapupAnsweredAt, null);
+});
+
+for (const wrapup of ["asked", "answered", "direct", "direct-after-old-ask", "direct-before-answer", "stale", "stale-generation", "bound"] as const) {
   test(`lost first no-workflow after-work prompt on restart: ${wrapup} wrap-up`, async (t) => {
     const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
     const { QueueManager } = await import("../src/server/queue.ts");
@@ -879,6 +894,9 @@ for (const wrapup of ["asked", "answered", "stale"] as const) {
     const launchAt = 100;
     const askedAt = 200;
     const answer = "Wrap up without opening a pull request.";
+    const oldAsk = wrapup === "direct-after-old-ask" || wrapup === "direct-before-answer";
+    const direct = wrapup === "direct" || wrapup === "stale-generation" || oldAsk;
+    const answered = wrapup === "answered" || (direct && wrapup !== "direct-before-answer");
     const expectedTurnId = afterWorkTurnId(taskId, sessionId, launchAt);
     const scheduled: Array<{ cancelled: boolean }> = [];
     function daemon() {
@@ -902,6 +920,7 @@ for (const wrapup of ["asked", "answered", "stale"] as const) {
         catalogId: () => null,
         workflowSkills: (id): ReadonlySet<string> => workflows.sessionActionSkills(id),
         owedSessions: () => workflows.afterWorkOwedSessions(),
+        unboundWrapup: (session) => workflows.afterWorkUnboundWrapup(session),
         schedule: () => {
           // Park the callback rather than racing a wall-clock restart against the retry.
           const entry = { cancelled: false };
@@ -937,6 +956,10 @@ for (const wrapup of ["asked", "answered", "stale"] as const) {
       VALUES (?, '/repo', 'feature', ?)`).run(noteKey, launchAt);
     const before = daemon();
     before.restore();
+    if (oldAsk) {
+      before.queues.markWrapupAsked(noteKey, launchAt - 10);
+      before.queues.setWrapupAnswer(noteKey, "Earlier wrap-up", launchAt - 5);
+    }
     before.prompts.start();
 
     const d = db.openDb();
@@ -951,8 +974,16 @@ for (const wrapup of ["asked", "answered", "stale"] as const) {
       d.exec("DROP TRIGGER refuse_first_prompt");
     }
     assert.deepEqual(scheduled, [{ cancelled: false }], "the failed insert left a retry pending");
-    before.queues.markWrapupAsked(noteKey, askedAt);
-    if (wrapup === "answered") before.queues.setWrapupAnswer(noteKey, answer, askedAt + 1);
+    if (direct) {
+      db.markWorkCycleActive(noteKey, 160);
+      db.completeWorkCycle(noteKey, 180, 180);
+      assert.equal(db.consumePromptedGeneration({
+        noteKey, generation: 1, sessionCwd: "/repo", ask: false,
+        directHandoff: { kind: "direct-ship", episodeKey: "episode" },
+        decision: { outcome: "direct_handoff", summary: "Done.", gaps: [] }, now: askedAt,
+      }), true);
+    } else before.queues.markWrapupAsked(noteKey, askedAt);
+    if (answered) before.queues.setWrapupAnswer(noteKey, answer, askedAt + 1);
     before.stop();
     assert.deepEqual(scheduled, [{ cancelled: true }], "shutdown discarded the retry without running it");
     if (wrapup === "stale") {
@@ -961,31 +992,41 @@ for (const wrapup of ["asked", "answered", "stale"] as const) {
       const newer = { ...record(sessionId, [["new-retro", "after-work"]]), at: askedAt + 10, deliveryId: "new-delivery" };
       assert.equal(db.commitTaskShaping(taskId, newer, "", newer.at), true);
     }
+    if (wrapup === "stale-generation") {
+      db.markWorkCycleActive(noteKey, 220);
+      db.completeWorkCycle(noteKey, 240, 240);
+    }
+    if (wrapup === "bound") {
+      new WorkflowStore().insertBinding({
+        id: "after-work-recovery-bound", workflowVersionId: "v", noteKey, sessionId,
+        sessionAgent: "claude", sessionName: sessionId, sessionCwd: "/repo", sessionRepoRoot: "/repo",
+        triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 2, now: askedAt + 1,
+      });
+    }
     db.closeDb();
 
     const restarted = daemon();
     const queue = restarted.registry.getQueueByKey(noteKey);
-    assert.equal(queue?.wrapupAskedAt, askedAt);
-    assert.equal(queue?.wrapupAnswer, wrapup === "answered" ? answer : null);
+    assert.equal(queue?.wrapupAskedAt, oldAsk ? launchAt - 10 : direct ? null : askedAt);
+    assert.equal(queue?.wrapupAnswer, answered ? answer : oldAsk ? "Earlier wrap-up" : null);
     assert.deepEqual(rows(), [], "the prompt write never committed, even though wrap-up did");
     assert.deepEqual(turns(), []);
     restarted.prompts.start();
     assert.deepEqual(rows(), [], "startup must wait for the session to be restored");
     const restoredSession = restarted.restore();
-    if (wrapup === "stale") {
-      assert.equal(restarted.registry.getTask(taskId)?.shaping?.at, askedAt + 10);
-      assert.deepEqual(rows(), [], "an earlier launch's wrap-up must not prompt the newer launch");
+    if (wrapup === "stale" || wrapup === "stale-generation" || wrapup === "bound" || wrapup === "direct-before-answer") {
+      assert.deepEqual(rows(), [], "stale wrap-up, unrecorded answers and workflow-bound sessions are ineligible");
       assert.deepEqual(turns(), []);
       return;
     }
-    const state = wrapup === "asked" ? "held" : "queued";
+    const state = answered ? "queued" : "held";
     const recovered = db.getTaskSkillPrompt(taskId, sessionId);
     assert.equal(recovered?.state, state, "startup restores the missing prompt for the current launch");
     assert.deepEqual(rows(), [sessionId]);
     assert.deepEqual(recovered?.skills, ["retro"]);
-    assert.deepEqual(turns(), wrapup === "asked" ? [] : [expectedTurnId]);
+    assert.deepEqual(turns(), answered ? [expectedTurnId] : []);
     assert.deepEqual(restarted.submitted.map((turn) => turn.id), turns());
-    if (wrapup === "answered") {
+    if (answered) {
       const turn = restarted.submitted[0]!;
       assert.equal(turn.deliveryMode, "after-turn");
       assert.deepEqual(deliverySchedule(restoredSession, turn), [], "the recovered turn never steers or interrupts");
@@ -998,8 +1039,13 @@ for (const wrapup of ["asked", "answered", "stale"] as const) {
     again.prompts.start();
     assert.deepEqual(rows(), [sessionId]);
     assert.deepEqual(db.getTaskSkillPrompt(taskId, sessionId), recovered);
-    assert.deepEqual(turns(), wrapup === "asked" ? [] : [expectedTurnId]);
+    assert.deepEqual(turns(), answered ? [expectedTurnId] : []);
     assert.deepEqual(again.submitted, [], "a later startup does not submit the prompt again");
+    if (!answered) {
+      again.queues.setWrapupAnswer(noteKey, answer, 310);
+      assert.equal(db.getTaskSkillPrompt(taskId, sessionId)?.state, "queued");
+      assert.deepEqual(turns(), [expectedTurnId], "answering releases the recovered held prompt exactly once");
+    }
   });
 }
 

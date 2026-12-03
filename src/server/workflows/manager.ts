@@ -260,6 +260,7 @@ import { findingFingerprintAudit } from "./finding-audit.ts";
 import { repeatOffenders } from "./repeat-offender.ts";
 import {
   getInspectorPr,
+  getQueueRow,
   loadInspectorComments,
   loadAdoptedInspectorPrsSince,
   loadInspectorInspection,
@@ -267,6 +268,7 @@ import {
   primaryRepoPrForTask,
   workEpisodeRepoPr,
   taskReposFor,
+  workCycleFor,
 } from "../db.ts";
 import { getInspectorConfig } from "../inspector/config.ts";
 import { type MergedCiWitness, parsePrUrl, readInspectorBranchActivity, recheckInspectorRecoveryTip } from "../inspector/github.ts";
@@ -4498,6 +4500,28 @@ export class WorkflowManager {
    */
   afterWorkOwedSessions(): Array<{ sessionId: string; submittedAt: number }> {
     return this.store.afterWorkOwedSessions();
+  }
+
+  /** Completion recovery for the other caller: Foreman's wrap-up on an unbound conversation. */
+  afterWorkUnboundWrapup(session: Session): { hold: boolean; notAfter: number } | null {
+    const key = noteKeyFor(session);
+    const queue = getQueueRow(key);
+    if (!queue || this.store.activeBindingForNote(key)) return null;
+    const generation = queue.promptedConsumedGeneration;
+    if (generation !== null && workCycleFor(key)?.generation !== generation) return null;
+
+    const hold = queue.wrapupAnswer === null;
+    const decision = queue.promptedDecision;
+    const askedAt = queue.wrapupAskedAt;
+    // Direct delivery does not stamp an ask. A prior launch's ask and answer can still
+    // be on this row; only an answer recorded for this handoff releases its prompt.
+    if (decision?.outcome === "direct_handoff" && (askedAt === null || askedAt < decision.decidedAt)) {
+      const answeredAt = queue.wrapupAnsweredAt;
+      return !hold && answeredAt !== null && answeredAt >= decision.decidedAt
+        ? { hold: false, notAfter: decision.decidedAt } : null;
+    }
+    if (askedAt === null || (decision && askedAt < decision.decidedAt)) return null;
+    return { hold, notAfter: askedAt };
   }
 
   /** The live session a submission's run is bound to, or null. */

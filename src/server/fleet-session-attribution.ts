@@ -1,7 +1,7 @@
 import { bucketShifts, bucketStepBits } from "./fleet-bucket-hierarchy.ts";
 import { fleetRowContribution, sessionAmountFields, signedFleetAmounts } from "./fleet-ledger-contribution.ts";
 import type { DatabaseSync } from "node:sqlite";
-import { REVIEW_CORRECTION_SPEND_SUFFIX } from "@shared/llm-spend.ts";
+import { REVIEW_CORRECTION_SPEND_SUFFIX } from "../shared/llm-spend.ts";
 
 const noteBucketColumns = `note, shift, bucket, included, ${sessionAmountFields.join(", ")}`;
 

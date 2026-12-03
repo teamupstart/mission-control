@@ -166,6 +166,7 @@ test("version and run exports are versioned, complete, and preserve immutable sn
   );
 
   const retained = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 6,
     completedRunsBefore: -1,
     maxCompletedRuns: 100,

@@ -40,6 +40,7 @@ export function transferFixture(t: TestContext, options: { task?: boolean; workf
   const source = registry.getSession(sourceId)!;
   const db = openDb();
   const bindings: string[] = [];
+  const startedAt = Date.now() - 1;
   for (let index = 0; index < (options.workflows ?? 0); index++) {
     const id = `${suffix}-${index}`;
     const graph = JSON.stringify({ nodes: [
@@ -61,10 +62,10 @@ export function transferFixture(t: TestContext, options: { task?: boolean; workf
       sessionCwd: index === 0 ? cwd : `${cwd}/secondary-${index}`, sessionRepoRoot: index === 0 ? null : `/second-${index}`,
       repoRoot: index === 0 ? "" : `/second-${index}`, triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 3, now: 1 });
     bindings.push(binding.id);
-    store.createInitialSubmission({ id: `run-${id}`, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: `trigger-${id}`, now: 2 },
-      { id: `submission-${id}`, triggerSource: "manual", triggerKey: `trigger-${id}`, context: { immutable: "context" }, evidence: { immutable: "evidence" }, now: 2 });
-    store.setSubmissionState(`submission-${id}`, "completed", 3);
-    store.setRunState(`run-${id}`, "blocked", "delivery_refused", null, 3);
+    store.createInitialSubmission({ id: `run-${id}`, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: `trigger-${id}`, now: startedAt },
+      { id: `submission-${id}`, triggerSource: "manual", triggerKey: `trigger-${id}`, context: { immutable: "context" }, evidence: { immutable: "evidence" }, now: startedAt });
+    store.setSubmissionState(`submission-${id}`, "completed", startedAt + 1);
+    store.setRunState(`run-${id}`, "blocked", "delivery_refused", null, startedAt + 1);
   }
   workflows.start();
   let prepared: PreparedResume | null = null;

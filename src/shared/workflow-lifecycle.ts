@@ -541,7 +541,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   capture_error: ["error", "code"],
   capture_interrupted: ["error"],
   capturing: [],
-  check_cleanup_unresolved: ["nodeId", "attempts", "error"],
+  check_cleanup_unresolved: ["nodeId", "attempts", "error", "attention"],
   command_action_required: ["nodeId", "attempts", "error"],
   complete: [...PERSONA_VERDICT_KEYS, "label", "completionPolicy"],
   conversation_changed: ["reason"],
@@ -641,6 +641,11 @@ export interface WorkflowCheckCleanupBlock {
   nodeId: string;
   attempts: number;
   error: string;
+  /**
+   * Set only on `check_cleanup_unresolved`, when the cleanup cannot clear itself: what a
+   * person has to do first. Null while the reclamation pass is expected to finish on its own.
+   */
+  attention: string | null;
 }
 
 /**
@@ -855,10 +860,15 @@ function roundLimitBudget(detail: { [key: string]: WorkflowJson }): WorkflowRoun
 function checkCleanupBlock(
   detail: { [key: string]: WorkflowJson },
 ): WorkflowCheckCleanupBlock | null {
-  const { nodeId, attempts, error } = detail;
+  const { nodeId, attempts, error, attention } = detail;
   if (typeof nodeId !== "string" || nodeId === "") return null;
   if (typeof attempts !== "number" || !Number.isInteger(attempts) || attempts < 1) return null;
-  return { nodeId, attempts, error: typeof error === "string" ? error : "" };
+  return {
+    nodeId,
+    attempts,
+    error: typeof error === "string" ? error : "",
+    attention: optionalText(attention),
+  };
 }
 
 /** A string that is actually there. */
@@ -982,6 +992,15 @@ export function workflowInspectorGate(
 /** A different visible hold, such as disabling Inspector, cannot erase an unreviewed tree. */
 export function workflowInspectorGateNeedsFreshReview(gate: WorkflowInspectorGateState | null): boolean {
   return gate?.waitReason === "reviewed_tree_changed" || gate?.reviewedContent != null;
+}
+
+/**
+ * A run blocked on check cleanup never asked for a repair: its checks were withheld while a
+ * worktree hand-back was unresolved. Resubmitting the unchanged repository is its recovery, so
+ * the unchanged-repository refusal does not apply to it.
+ */
+export function workflowResubmitRerunsWithheldChecks(run: { status: string; currentPhase: string }): boolean {
+  return run.status === "blocked" && run.currentPhase === WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE;
 }
 
 /** Inspector-only repair cannot waive an outstanding full review of published content. */

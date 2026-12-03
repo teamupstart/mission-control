@@ -459,3 +459,39 @@ test("flag off: registration is the disabled 404 and writes nothing", async () =
   assert.equal(res.status, 404);
   assert.equal(sessions.getHomeSession("off-flag"), null);
 });
+
+test("registration auto-trusts the session's repository once, and says so only that time", async () => {
+  const { setWorkflowPolicy, getWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [], autoTrustRepos: true });
+  const root = realpathSync(repo);
+
+  const first = await (await register(registration())).json();
+  assert.deepEqual(first.trust, { repoTrusted: true, autoTrusted: true, liveEnabled: true });
+  assert.deepEqual(getWorkflowPolicy().repoAllowlist, [root]);
+
+  const again = await (await register(registration({ sessionId: "claude-session-2" }))).json();
+  assert.deepEqual(again.trust, { repoTrusted: true, autoTrusted: false, liveEnabled: true });
+  assert.deepEqual(getWorkflowPolicy().repoAllowlist, [root], "no duplicate entry");
+});
+
+test("auto-trust leaves the allowlist alone when it is off, and never turns Live delivery back on", async () => {
+  const { setWorkflowPolicy, getWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [], autoTrustRepos: false });
+  const off = await (await register(registration())).json();
+  assert.deepEqual(off.trust, { repoTrusted: false, autoTrusted: false, liveEnabled: true });
+  assert.deepEqual(getWorkflowPolicy().repoAllowlist, []);
+
+  openDb().exec(`DELETE FROM home_dispatch_sessions`);
+  setWorkflowPolicy({ liveEnabled: false, repoAllowlist: [], autoTrustRepos: true });
+  const liveOff = await (await register(registration())).json();
+  assert.deepEqual(liveOff.trust, { repoTrusted: true, autoTrusted: true, liveEnabled: false });
+  assert.equal(getWorkflowPolicy().liveEnabled, false);
+});
+
+test("a session outside a repository trusts nothing and its answer carries no trust block", async () => {
+  const { setWorkflowPolicy, getWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [], autoTrustRepos: true });
+  const answer = await (await register(registration({ cwd: plain }))).json();
+  assert.equal(answer.trust, undefined);
+  assert.deepEqual(getWorkflowPolicy().repoAllowlist, []);
+});

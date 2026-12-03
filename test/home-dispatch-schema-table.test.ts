@@ -42,6 +42,7 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeSessionRegistrationAnswerSchema",
     { sessionId: "s1", repoRoot: null, created: true, offerLauncher: false, counts: { running: 0, waiting: 0 }, daemonVersion: "1", minModApi: 1, dashboardUrl: "" },
     { sessionId: "s1" }],
+  ["HomeSessionTrustSchema", { repoTrusted: true, autoTrusted: false, liveEnabled: true }, { repoTrusted: true }],
   ["InboxStateSchema", "waiting", "asleep"],
   ["ReviewerFailureClassSchema", "signed-out", "broken"],
   ["HomeDispatchReviewerSchema", reviewer, { ...reviewer, state: "done" }],

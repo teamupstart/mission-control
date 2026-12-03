@@ -78,6 +78,17 @@ export const HomeDispatchGlobalSchema = z.object({
 });
 export type HomeDispatchGlobal = z.infer<typeof HomeDispatchGlobalSchema>;
 
+/**
+ * Where the session's repository stands for workflows after registration. `autoTrusted` is true
+ * only on the registration that added it to the allowlist, so the mod announces it once.
+ */
+export const HomeSessionTrustSchema = z.object({
+  repoTrusted: z.boolean(),
+  autoTrusted: z.boolean(),
+  liveEnabled: z.boolean(),
+});
+export type HomeSessionTrust = z.infer<typeof HomeSessionTrustSchema>;
+
 export const HomeSessionRegistrationAnswerSchema = z.object({
   sessionId: Text,
   repoRoot: z.string().nullable(),
@@ -96,6 +107,8 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
   launcherMenu: z.boolean().optional(),
   /** The start-up banner as plain lines (7.21), present only for a `startup` registration. Additive. */
   banner: z.array(z.string()).optional(),
+  /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */
+  trust: HomeSessionTrustSchema.optional(),
 });
 export type HomeSessionRegistrationAnswer = z.infer<typeof HomeSessionRegistrationAnswerSchema>;
 

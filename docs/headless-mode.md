@@ -12,6 +12,8 @@ Live delivery is how a workflow returns review feedback: when a reviewer finds p
 
 `mctl setup` makes both grants for you, without asking, in its `trust` step after `flag`. It trusts the repository you ran it from, found through git, so run it from the checkout you dispatch into. A worktree or a subdirectory resolves to the repository it belongs to, and the grant covers every worktree of it. The step grants only the Workflows cell: Foreman, Inspector and shipping keep their own grants. It changes only what is missing, so a second run reports `already trusted`. Outside a git repository, or when the app runs setup from the dashboard, the step is skipped and says how to grant later. `mctl setup --off` leaves trust as it is.
 
+A Claude Code session with the mod trusts the repository it starts in, too. When it registers, the daemon adds that repository to the Workflows allowlist if it is not covered yet (`src/server/home-dispatch/trust.ts`), so opening Claude in a new repository is enough to dispatch from it. Only the allowlist changes: if Live delivery was switched off for the machine, it stays off. The registration answer's additive `trust` block (`repoTrusted`, `autoTrusted`, `liveEnabled`) says where the repository stands, and `autoTrusted` is true only on the registration that added it. A dispatched agent never registers as a home session, so it cannot trust a repository by starting in one. The **Trust repositories Claude Code starts in** checkbox in Settings > Workflows (`workflows.autoTrustRepos`) turns this off. It is on by default, upgrades included, and only the operator can change it.
+
 `mctl trust` does the same by hand, for another repository or to take a grant back:
 
 ```sh

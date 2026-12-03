@@ -5,6 +5,7 @@ import { HOST, PORT } from "../config.ts";
 import { inTransaction, openDb } from "../db.ts";
 import { parseBody } from "../http-body.ts";
 import { resolveRepoRoot } from "../repos.ts";
+import { autoTrustRepository } from "./trust.ts";
 import { SERVICE_VERSION } from "../version.ts";
 import {
   HOME_DISPATCH_MIN_MOD_API,
@@ -320,6 +321,7 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
   const written = upsertHomeSession(deps, body, repoRoot, Date.now());
   if ("refusal" in written) return c.json({ error: written.refusal.reason }, written.refusal.status);
   const { created, offered } = written;
+  const trust = autoTrustRepository(repoRoot);
   const counts = sessionCounts(deps, repoRoot, body.sessionId);
   const global = registrationGlobal(deps, repoRoot, body.sessionId);
   const answer: HomeSessionRegistrationAnswer = {
@@ -344,6 +346,7 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
           }),
         }
       : {}),
+    ...(trust ? { trust } : {}),
   };
   return c.json(answer);
 };

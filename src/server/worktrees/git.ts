@@ -44,6 +44,7 @@ type ReturnedInstall = { capture: true } | { expected: string };
 
 export interface WorktreeInspection {
   returnedInstallProof?: string;
+  hasUntrackedDependencies?: boolean;
   path: string;
   head: string;
   dirty: boolean;
@@ -418,11 +419,14 @@ export class NativeWorktreeGit implements WorktreeGit {
     // Only untracked entries can be part of a warm install. Tracked changes
     // inside those same directories still make a checkout dirty.
     let ordinary = untracked;
+    let hasUntrackedDependencies = false;
     let returnedInstallProof: string | undefined;
     if (!tracked && untracked.length && preservePaths) {
       try {
         const inventory = await untrackedDependencyInventory(path, oid, preservePaths, false);
         ordinary = inventory.cleanable;
+        const cleanable = new Set(ordinary);
+        hasUntrackedDependencies = inventory.ordinary.some(entry => !cleanable.has(entry.replace(/\/$/, "")));
         if (returnedInstall && inventory.ordinary.length) {
           if ("capture" in returnedInstall && !ordinary.length) {
             returnedInstallProof = await ordinaryInstallProof(path, oid, inventory.ordinary);
@@ -442,6 +446,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     return {
       ok: true,
       value: { head: oid, detached: branch === "(detached)", dirty: status.value.dirty,
+        ...(hasUntrackedDependencies && { hasUntrackedDependencies }),
         ...(returnedInstallProof && { returnedInstallProof }) },
     };
   }

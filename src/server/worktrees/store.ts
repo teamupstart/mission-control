@@ -156,6 +156,7 @@ export interface WorktreeSlotRow {
   depsState: string | null;
   depsFingerprint: string | null;
   depsInstalledRoots: string | null;
+  depsRequireSelectiveReset: boolean;
   returnedInstallProof: string | null;
   /** The commit the fingerprint was taken at. */
   depsFingerprintSha: string | null;
@@ -184,7 +185,13 @@ function poolRow(row: Record<string, unknown>): WorktreePoolRow {
   };
 }
 
+// A preview grant marks its root proof when the install needs selective cleanup.
+// The marker alone means there was no root proof for a subsequent preview skip.
+const SELECTIVE_INSTALL = "selective:";
+
 function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
+  const storedRoots = nullableString(row.deps_installed_roots);
+  const depsRequireSelectiveReset = storedRoots?.startsWith(SELECTIVE_INSTALL) === true;
   return {
     id: String(row.id),
     poolId: String(row.pool_id),
@@ -215,7 +222,8 @@ function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
     lastError: row.last_error === null ? null : String(row.last_error),
     depsState: nullableString(row.deps_state),
     depsFingerprint: nullableString(row.deps_fingerprint),
-    depsInstalledRoots: nullableString(row.deps_installed_roots),
+    depsInstalledRoots: depsRequireSelectiveReset ? storedRoots.slice(SELECTIVE_INSTALL.length) || null : storedRoots,
+    depsRequireSelectiveReset,
     returnedInstallProof: nullableString(row.returned_install_proof),
     depsFingerprintSha: nullableString(row.deps_fingerprint_sha),
     depsClaimedAt: row.deps_claimed_at === null || row.deps_claimed_at === undefined
@@ -440,11 +448,15 @@ export class WorktreeStore {
     return Number(changed.changes) === 1 ? this.slot(input.slotId) : null;
   }
 
-  finalizeLease(slotId: string, version: number, currentHeadSha: string, now: number, registration: string | null = null): WorktreeSlotRow | null {
+  finalizeLease(slotId: string, version: number, currentHeadSha: string, now: number, registration: string | null = null,
+    requiresSelectiveReset = false): WorktreeSlotRow | null {
     const changed = this.db
       .prepare(
         `UPDATE worktree_slots SET
            state = 'leased', terminal_registration = ?, returned_install_proof = NULL,
+           deps_installed_roots = CASE
+             WHEN ? AND deps_fingerprint IS NOT NULL AND COALESCE(deps_installed_roots, '') NOT LIKE '${SELECTIVE_INSTALL}%'
+             THEN '${SELECTIVE_INSTALL}' || COALESCE(deps_installed_roots, '') ELSE deps_installed_roots END,
            task_claim_lease_id = CASE WHEN active_owner_kind = 'task' THEN active_lease_id END, task_claim_dispatch = NULL,
            released_task_dispatch = NULL, killed_task_attempt = NULL, version = version + 1, current_head_sha = ?, last_used_at = ?,
            last_released_lease_id = NULL, last_released_owner_kind = NULL,
@@ -453,7 +465,7 @@ export class WorktreeStore {
            updated_at = ?
          WHERE id = ? AND state = 'provisioning' AND version = ?`,
       )
-      .run(registration, currentHeadSha, now, now, slotId, version);
+      .run(registration, Number(requiresSelectiveReset), currentHeadSha, now, now, slotId, version);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 

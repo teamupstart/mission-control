@@ -722,7 +722,12 @@ export class WorktreeManager {
   }
 
   private selectiveReset(slot: WorktreeSlotRow, policy?: SweepPolicy, omittedPaths?: readonly string[]) {
-    if (!policy) return undefined;
+    if (!policy) {
+      if (slot.depsFingerprint && (slot.depsRequireSelectiveReset || slot.returnedInstallProof)) {
+        this.store.invalidateClaim(slot.id, slot.version);
+      }
+      return undefined;
+    }
     return { preservePaths: policy.preservePaths, omittedPaths, installedProof: slot.depsInstalledRoots,
       invalidateClaim: () => { if (slot.depsFingerprint) this.store.invalidateClaim(slot.id, slot.version); } };
   }
@@ -1369,6 +1374,7 @@ export class WorktreeManager {
           input.baseSha,
           this.deps.now(),
           input.owner.kind === "task" ? checkoutRegistration(reservation.path, identity.gitCommonDirectory) : null,
+          inspection.value.hasUntrackedDependencies,
         );
         if (!leased) {
           this.quarantine(reservation, "transition", "lease commit lost its slot compare-and-swap");

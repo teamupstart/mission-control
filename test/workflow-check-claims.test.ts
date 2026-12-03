@@ -2174,6 +2174,44 @@ for (const extraOutput of [false, true]) {
   });
 }
 
+test("disabling the sweep invalidates a claim before legacy return cleans its ordinary install", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { origin, clone, sha: ignoredSha } = repository("mission-preview-off-ordinary-");
+  writeFileSync(join(origin, ".gitignore"), "");
+  gitIn(origin, "commit", "-qam", "keep the install as ordinary untracked output");
+  gitIn(clone, "fetch", "origin");
+  const ordinarySha = gitIn(origin, "rev-parse", "HEAD");
+  const claim = steps(({ cwd }) => {
+    mkdirSync(join(cwd, "deps"), { recursive: true });
+    writeFileSync(join(cwd, "deps/installed"), "ready");
+    return ok;
+  });
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps"] }),
+  });
+  const acquire = (baseSha: string) => manager.acquire({ repositoryPath: clone, baseSha, runClaim: true, owner: { kind: "check", key: "build" } });
+  const first = await acquire(ordinarySha);
+  assert.equal(first.outcome, "acquired", JSON.stringify(first));
+  const { path, slotId } = first.lease;
+  assert.equal(gitIn(path, "ls-files", "--others", "--exclude-standard"), "deps/installed");
+  assert.ok(manager.store.slot(slotId)?.depsFingerprint);
+
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+  assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+  assert.equal(existsSync(join(path, "deps/installed")), false);
+  assert.equal(manager.store.slot(slotId)?.depsFingerprint, null);
+  // Same lockfile, with an ignored destination so the legacy install can pass its cleanliness check.
+  const next = await acquire(ignoredSha);
+  assert.equal(next.outcome, "acquired", JSON.stringify(next));
+  assert.equal(next.lease.slotId, slotId);
+  assert.equal(claim.ran.length, 2);
+  assert.equal(readFileSync(join(path, "deps/installed"), "utf8"), "ready");
+  assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+});
+
 for (const ignored of [true, false]) {
   test(`a reset collision inside a warm install invalidates the cached claim (ignored=${ignored})`, async t => {
     const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");

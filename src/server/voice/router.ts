@@ -658,7 +658,7 @@ export class VoiceRouter {
     if (this.recentIds.size > HISTORY_LIMIT) this.recentIds.delete(this.recentIds.values().next().value!);
   }
 
-  async accept(utterance: VoiceUtterance, timing: { heldBeforeRelease?: boolean; startHostUs?: number; speechStartHostUs?: number; captureKey?: string; dictation?: { windowId: string; target: string } | null } = {}): Promise<boolean> {
+  async accept(utterance: VoiceUtterance, timing: { heldBeforeRelease?: boolean; startHostUs?: number; speechStartHostUs?: number; captureKey?: string; dictation?: { windowId: string; target: string } | null; onCapacity?: () => void } = {}): Promise<boolean> {
     const { heldBeforeRelease, startHostUs, speechStartHostUs } = timing;
     const onsetUs = speechStartHostUs ?? startHostUs;
     const { mode, roster, backend, separatorWord } = this.state();
@@ -713,7 +713,7 @@ export class VoiceRouter {
       this.separatedCaptures.set(id, split);
       return this.routeSeparated(utterance, split);
     }
-    return this.route(utterance, time, timing.captureKey);
+    return this.route(utterance, time, timing.captureKey, { onCapacity: timing.onCapacity });
   }
 
   /**
@@ -841,7 +841,7 @@ export class VoiceRouter {
    * is not separated (`undefined`) lets Cancel take the newest pending action.
    */
   private async route(utterance: VoiceUtterance, time: ActionTime, captureKey?: string,
-    options: { roster?: SpokenName[]; cancelTarget?: string | null; heldSends?: Set<string> } = {}): Promise<boolean> {
+    options: { roster?: SpokenName[]; cancelTarget?: string | null; heldSends?: Set<string>; onCapacity?: () => void } = {}): Promise<boolean> {
     const state = this.state();
     const roster = options.roster ?? state.roster;
     const { id, capturedAt } = utterance;
@@ -865,7 +865,10 @@ export class VoiceRouter {
       prefixRecovery: state.prefixRecovery === true });
     // An unsure card reserves its delivery slot so it can still be picked at capacity.
     if ((decision.kind === "addressed" || decision.kind === "needs-model" || decision.kind === "suggest") &&
-        this.open.size + this.delivering.size >= MAX_ACTIVE_CARDS) return false;
+        this.open.size + this.delivering.size >= MAX_ACTIVE_CARDS) {
+      options.onCapacity?.();
+      return false;
+    }
     this.rememberUtterance(id);
     const entry: HeardEntry = { id, time: capturedAt, text: utterance.text, outcome: "ignored",
       rule: decision.kind, matchedName: null, pauseMs: null, detail: "",

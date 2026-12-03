@@ -399,6 +399,18 @@ test("a lost shell-report pair routes once even when the next press arrives befo
       assert.equal(voiceStateStore.directive().capture, false);
     });
   }
+  await t.test("a later shell key-up preserves the direct cutoff awaiting a clipped retry", async () => {
+    const press = voiceHostTimeUs();
+    report(true, press);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const release = voiceHostTimeUs();
+    const cutoff = Math.floor(release / 1000);
+    assert.equal((await post(press, release, cutoff + 1)).headers.get(VOICE_RELEASE_TIME_HEADER), String(cutoff));
+    await new Promise(resolve => setTimeout(resolve, 5));
+    report(false, voiceHostTimeUs());
+    assert.deepEqual(await submit(press, release), { accepted: true });
+    assert.deepEqual(await submit(press, release), { accepted: false });
+  });
 });
 
 for (const listeningMode of ["always-on", "push-to-talk"] as const) {

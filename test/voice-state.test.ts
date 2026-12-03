@@ -971,34 +971,39 @@ test("a Push-to-talk hold never carries the first-preview hold", t => {
   assert.equal(hold.firstPreviewVoicedMs, undefined);
 });
 
-test("FluidAudio 4.2 uses daemon-directed capture with Direct push-to-talk enabled", t => {
-  const h = harness({ config: { backend: "fluidaudio", listeningMode: "push-to-talk", muted: false },
-    flags: new Set([...ALL_FLAGS, VOICE_LOCAL_HOLDS_FLAG]) });
-  t.after(() => h.store.reset());
-  assert.ok(h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.2" }).ok);
-  const registration = { ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
-    capabilities: { hotkey: { available: true, reason: null } }, pushToTalkSession: h.store.state().pushToTalkSession };
-  h.store.acceptShellReport({ ...registration, reportedAtHostUs: h.hostNowUs() });
-  const idle = h.store.directive();
-  assert.equal(h.store.state().mode, "waiting-for-key");
-  assert.equal(idle.localHold, undefined);
-  assert.equal(idle.capture, false);
+for (const version of ["4.2", "4.3"]) {
+  test(`FluidAudio ${version} uses daemon-directed capture for a press before a direct grant is served`, t => {
+    const h = harness({ config: { backend: "fluidaudio", listeningMode: "push-to-talk", muted: false },
+      flags: new Set([...ALL_FLAGS, VOICE_LOCAL_HOLDS_FLAG]) });
+    t.after(() => h.store.reset());
+    assert.ok(h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version }).ok);
+    const registration = { ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+      capabilities: { hotkey: { available: true, reason: null } }, pushToTalkSession: h.store.state().pushToTalkSession };
+    h.store.acceptShellReport({ ...registration, reportedAtHostUs: h.hostNowUs() });
+    const idle = h.store.directive();
+    assert.equal(h.store.state().mode, "waiting-for-key");
+    assert.equal(!!idle.localHold, version === "4.3");
+    assert.equal(idle.capture, false);
 
-  h.advance(1);
-  const press = h.hostNowUs();
-  h.store.acceptShellReport({ ...registration, reportedAtHostUs: press, pushToTalk: true, pushToTalkPressedAtHostUs: press });
-  const held = h.store.directive();
-  assert.equal(held.localHold, undefined);
-  assert.equal(held.capture, true);
+    h.advance(1);
+    const press = h.hostNowUs();
+    h.store.acceptShellReport({ ...registration, reportedAtHostUs: press, pushToTalk: true, pushToTalkPressedAtHostUs: press });
+    const held = h.store.directive();
+    assert.equal(held.localHold, undefined);
+    assert.equal(held.capture, true);
 
-  h.advance(1);
-  const release = h.hostNowUs();
-  h.store.acceptShellReport({ ...registration, reportedAtHostUs: release, pushToTalkReleasedAtHostUs: release });
-  const released = h.store.directive();
-  assert.equal(released.localHold, undefined);
-  assert.equal(released.capture, false);
-  assert.equal(h.store.releasedCapture()?.revision, held.revision);
-});
+    h.advance(1);
+    const release = h.hostNowUs();
+    h.store.acceptShellReport({ ...registration, reportedAtHostUs: release, pushToTalkReleasedAtHostUs: release });
+    const released = h.store.directive();
+    assert.equal(!!released.localHold, version === "4.3");
+    const disposition = h.store.classifyUtterance(held.revision, undefined, Date.now(),
+      { startUs: press, endMs: Math.floor(release / 1000) });
+    assert.equal(disposition.kind, "released");
+    assert.equal(released.capture, false);
+    assert.equal(h.store.releasedCapture()?.revision, held.revision);
+  });
+}
 
 for (const autoMuteDuringCalls of [true, false]) {
   test(`daemon call reports ${autoMuteDuringCalls ? "withdraw and restore" : "preserve"} the direct grant with auto-mute ${autoMuteDuringCalls ? "on" : "off"}`, t => {

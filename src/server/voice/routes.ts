@@ -631,7 +631,7 @@ export function registerVoiceUtteranceRoutes(
     const onsetHeader = c.req.header(VOICE_SPEECH_START_HEADER);
     const onsetUs = onsetHeader === undefined ? undefined : Number(onsetHeader.trim() || NaN);
     const classify = (revision: string | undefined) =>
-      voiceStateStore.classifyUtterance(revision, releaseUs, parsed.data.capturedAt, { startUs, onsetUs, endMs: end });
+      voiceStateStore.classifyUtterance(revision, releaseUs, parsed.data.capturedAt, { startUs, onsetUs, endMs: end }, parsed.data.id);
     let disposition = classify(submitted);
     if (disposition.kind === "held") {
       await waitForDirective(voiceStateStore, disposition.revision, c.req.raw.signal);
@@ -671,7 +671,8 @@ export function registerVoiceUtteranceRoutes(
       const authorized = heldBeforeRelease ? voiceStateStore.releasedCapture(release.revision)?.at === release.at
         : current.capture && voiceStateStore.resolveCaptureRevision(submitted, current) === current.revision;
       if (!authorized) return c.json({ accepted: false });
-      return c.json({ accepted: await router.accept(parsed.data, { heldBeforeRelease, startHostUs: startUs, speechStartHostUs: onsetUs, captureKey, dictation: dictation ?? null }) });
+      return c.json({ accepted: await router.accept(parsed.data, { heldBeforeRelease, startHostUs: startUs, speechStartHostUs: onsetUs,
+        captureKey, dictation: dictation ?? null, onCapacity: disposition.kind === "released" ? disposition.onCapacity : undefined }) });
     } finally {
       if (captureKey) router.speechFinished(captureKey);
     }

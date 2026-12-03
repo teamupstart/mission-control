@@ -1565,6 +1565,36 @@ test("at capacity the router rejects new cards but preserves deadlines, picks, c
   assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.state], ["overflow", "pending"]);
 });
 
+test("a capacity-refused direct hold can retry its ID once when a card slot opens", async () => {
+  await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify({ listeningMode: "push-to-talk", cancelWindow: { enabled: true, seconds: 20 } }) });
+  await post("/voice/listener/hello", { backend: "fluidaudio", version: "4.3", devices: [], microphone: "granted", modelLoaded: true }, token);
+  await post("/voice/shell-report", { registeredHotkey: "cmd+ctrl+alt+v", capabilities: { hotkey: { available: true } },
+    reportedAtHostUs: voiceHostTimeUs(), pushToTalkSession: voiceStateStore.state().pushToTalkSession }, token);
+  const headers = { "x-harness-token": token, "x-voice-listener-id": listenerId };
+  const directive = await (await app.request("/voice/listener/directive", { headers })).json();
+  assert.ok(directive.localHold);
+  async function hold() {
+    const press = voiceHostTimeUs();
+    await new Promise(resolve => setTimeout(resolve, 3));
+    const release = voiceHostTimeUs();
+    const capturedAt = Date.now();
+    return async (id: string) => (await app.request(utterancePath(`${directive.localHold.grant}:${press}`), {
+      method: "POST", headers: { ...headers, "content-type": "application/json", "x-voice-local-release-us": String(release),
+        "x-voice-capture-start-host-us": String(press), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
+      body: JSON.stringify({ ...capture("Will wait", id), capturedAt }),
+    })).json();
+  }
+  for (let i = 0; i < 50; i++) assert.deepEqual(await (await hold())("card-" + i), { accepted: true });
+  const retry = await hold();
+  assert.deepEqual(await retry("overflow"), { accepted: false });
+  await act("card-0", "cancel");
+  assert.deepEqual(await retry("other-id"), { accepted: false });
+  const attempts = await Promise.all([retry("overflow"), retry("overflow")]);
+  assert.equal(attempts.filter(result => result.accepted).length, 1);
+  assert.deepEqual(await retry("overflow"), { accepted: false });
+});
+
 test("out-of-order unsure captures keep the five newest choices, including when the incoming card is oldest", async () => {
   const postUnsure = (id: string, capturedAt: number) =>
     post(utterancePath(), { ...capture("Steven ask Will about the build", id), capturedAt }, token);

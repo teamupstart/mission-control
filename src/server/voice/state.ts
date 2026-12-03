@@ -79,7 +79,8 @@ export function withinReleasedHold(timeUs: number, release: ReleasedHold): boole
 type UtteranceDisposition =
   | { kind: "rejected" | "while-speaking" | "current" }
   | { kind: "held"; revision: string }
-  | { kind: "cutoff" | "released"; release: ReleasedHold };
+  | { kind: "cutoff"; release: ReleasedHold }
+  | { kind: "released"; release: ReleasedHold; onCapacity?: () => void };
 
 export type VoiceHelloResult =
   | { ok: true; protocol: string; captureOffset?: number }
@@ -148,7 +149,7 @@ export class VoiceStateStore {
   private lastDirective?: { pushToTalkSession?: string; issuedAt?: number; holderRevision: string; speechKey: string; directive: VoiceListenerDirective; recipients: string; mode: VoiceState["mode"]; granted: boolean; press: number | null };
   private cancelWindowOpen = false;
   private timingRevision = 0;
-  private releases = new Map<string, { issuedAt?: number; pressedAtUs: number; releasedAtUs: number; at: number }>();
+  private releases = new Map<string, { issuedAt?: number; pressedAtUs: number; releasedAtUs: number; at: number; capacityRetryId?: string }>();
   private localGrantFromUs = 0;
   private lastLocalReleaseUs = -1;
   private clippedRetryRevision?: string;
@@ -307,9 +308,12 @@ export class VoiceStateStore {
     const previousLocal = sameSession && last.granted === granted && last.speechKey === speechKey &&
       last.directive.inputDevice === inputDevice && last.recipients === recipients ? last.directive.localHold : undefined;
     const freshReadings = this.liveHello() && this.freshReport();
-    const armed = !!(freshReadings || previousLocal) && granted && !this.manager?.held &&
+    const eligible = !!(freshReadings || previousLocal) && granted && !this.manager?.held &&
       localHoldAllowed(state, !!this.report?.report.callActive);
-    const capture = (!local || armed) && voiceCaptures(state.mode) && granted && !this.manager?.held;
+    // A press before grant issuance belongs to daemon-directed capture until key-up.
+    const armed = eligible && (press === null ||
+      (!!previousLocal && last?.issuedAt !== undefined && press >= this.localGrantFromUs));
+    const capture = (!local || eligible) && voiceCaptures(state.mode) && granted && !this.manager?.held;
     const sameCapture = sameSession && last.speechKey === speechKey && last.mode === state.mode && last.granted === granted &&
       !!last.directive.localHold === armed && last.directive.capture === capture && last.directive.inputDevice === inputDevice && last.recipients === recipients && last.press === press;
     // Protocol 4.0 reopens its microphone on every revision, dropping the unfinished phrase.
@@ -446,7 +450,7 @@ export class VoiceStateStore {
 
   /** The private pipe can outpace either shell POST. Bind its completed pair to the
    * served grant and consume physical intervals in order, including when both POSTs were lost. */
-  private confirmLocalRelease(directive: VoiceListenerDirective, revision: string | undefined, releaseUs: number): boolean {
+  private confirmLocalRelease(directive: VoiceListenerDirective, revision: string | undefined, releaseUs: number, utteranceId?: string): boolean {
     const local = directive.localHold;
     const issuedAt = this.lastDirective?.issuedAt;
     if (!revision || !local || issuedAt === undefined) return false;
@@ -456,8 +460,9 @@ export class VoiceStateStore {
     // Keep the physical release in key order while the listener re-decodes audio at the returned cutoff.
     const clippedRetry = revision === this.clippedRetryRevision &&
       confirmed?.releasedAtUs === releaseUs && releaseUs === this.lastLocalReleaseUs;
+    const capacityRetry = utteranceId !== undefined && confirmed?.capacityRetryId === utteranceId;
     if (revision !== `${local.grant}:${press}` || !Number.isSafeInteger(press) || !Number.isSafeInteger(releaseUs) ||
-        press < this.localGrantFromUs || (press <= this.lastLocalReleaseUs && !clippedRetry) || releaseUs <= press || releaseUs > now ||
+        press < this.localGrantFromUs || (press <= this.lastLocalReleaseUs && !clippedRetry && !capacityRetry) || releaseUs <= press || releaseUs > now ||
         releaseUs - press >= VOICE_MAX_HOLD_MS * 1000 || now - releaseUs >= VOICE_MAX_HOLD_MS * 1000) return false;
     if (confirmed) {
       if (confirmed.releasedAtUs !== releaseUs) return false;
@@ -469,19 +474,19 @@ export class VoiceStateStore {
         if (press < hold.releasedAtUs && releaseUs > hold.pressedAtUs) return false;
       }
     }
-    this.lastLocalReleaseUs = releaseUs;
-    this.clippedRetryRevision = undefined;
+    this.lastLocalReleaseUs = Math.max(this.lastLocalReleaseUs, releaseUs);
+    if (releaseUs === this.lastLocalReleaseUs) this.clippedRetryRevision = undefined;
     this.recordRelease(revision, press, releaseUs, issuedAt);
     return true;
   }
 
   classifyUtterance(submitted: string | undefined, releaseUs: number | undefined, capturedAt: number,
-    bounds: { startUs?: number; onsetUs?: number; endMs: number }): UtteranceDisposition {
+    bounds: { startUs?: number; onsetUs?: number; endMs: number }, utteranceId?: string): UtteranceDisposition {
     const state = this.state();
     const directive = this.directive(state);
     const revision = this.resolveCaptureRevision(submitted, directive);
     if (releaseUs !== undefined) {
-      if (!this.confirmLocalRelease(directive, revision, releaseUs)) return { kind: "rejected" };
+      if (!this.confirmLocalRelease(directive, revision, releaseUs, utteranceId)) return { kind: "rejected" };
     } else if (directive.localHold && revision?.startsWith(directive.localHold.grant + ":")) {
       return { kind: "rejected" };
     }
@@ -501,6 +506,11 @@ export class VoiceStateStore {
         this.clippedRetryRevision = release.revision;
       }
       return { kind: "cutoff", release };
+    }
+    if (releaseUs !== undefined && utteranceId) {
+      // Each admitted attempt owns its record. Only a capacity refusal reopens it for this ID.
+      const record = this.releases.get(release.revision)!;
+      return { kind: "released", release, onCapacity: () => { record.capacityRetryId = utteranceId; } };
     }
     return { kind: "released", release };
   }
@@ -789,7 +799,7 @@ export class VoiceStateStore {
         report.pushToTalkSession === this.pushToTalkSession && awaitingVoiceHold(this.state().mode)) {
       const issuedAt = this.lastDirective!.issuedAt;
       this.directive();
-      this.recordRelease(held.revision, heldSince, eventAt, issuedAt);
+      if (!this.releases.has(held.revision)) this.recordRelease(held.revision, heldSince, eventAt, issuedAt);
       this.latestRelease = held.revision;
     }
     const trial = this.hotkeyTrial;

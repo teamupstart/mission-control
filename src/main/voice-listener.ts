@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
+import { createInterface } from "node:readline";
 import { MacListenerSupervisor, type VoiceSigner } from "../server/voice/macos-supervisor.ts";
 import { SupervisorStartRefused, type SupervisorReporter } from "../server/voice/supervisor-auth.ts";
 import { stateDir, tokenPath } from "../shared/harness-runtime.mjs";
@@ -84,6 +85,11 @@ export class VoiceListener {
     this.child = child;
     child.stdin?.on("error", () => { if (this.child === child) this.terminate(); });
     const pid = child.pid ?? "none";
+    if (child.stderr) {
+      createInterface({ input: child.stderr }).on("line", line => {
+        if (line === "Voice listener could not open the selected push-to-talk input.") this.log(line);
+      });
+    }
     this.log(`Voice listener launch pid=${pid} modelRevision=${JSON.stringify(basename(directory))}`);
     // close follows both a normal exit and a spawn error (including a missing binary).
     let spawnError: string | undefined;
@@ -141,7 +147,7 @@ export function nativeVoiceListener(executable: string, endpoint: () => { origin
       MISSION_VOICE_MODEL_DIR: directory,
     };
     delete env.MISSION_VOICE_LISTENER_INSTANCE;
-    const captureOnly = () => spawn(executable, [], {stdio: ["pipe", "ignore", "ignore"], env});
+    const captureOnly = () => spawn(executable, [], {stdio: ["pipe", "ignore", "pipe"], env});
     if (!supervisor) return captureOnly();
     return supervisor.start(env).catch(error => {
       // An adopted daemon may trust a different launch service. Its definitive

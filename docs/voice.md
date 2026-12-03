@@ -313,6 +313,9 @@ For each direct hold, set the `revision` query parameter on `POST /voice/utteran
 `<grant>:<pressUs>`, using the grant UUID and the physical key-down time in decimal
 monotonic host microseconds. Send the exact physical key-up time on that same clock in
 `x-voice-local-release-us`. The daemon can admit the utterance before it receives shell key-up.
+A press that predates grant issuance uses daemon-directed capture for that hold. If the
+grant is in transit, the listener remembers a still-held shortcut and opens the input
+when the matching grant arrives.
 
 The daemon accepts a direct release only under the currently valid grant it served to the
 listener. Key-down must be at or after grant issuance. Key-up must be after key-down and
@@ -331,6 +334,10 @@ in `x-voice-release-host-ms`. When the revision matches, clip the audio at that 
 decode it again, and retry with the same revision and exact original `x-voice-local-release-us`.
 Changing the release by even one microsecond invalidates the retry. Once the daemon accepts
 the utterance, it rejects further submissions for that hold.
+If the upload itself times out, the listener retries the same encoded utterance and hold
+identity within its three-attempt, 55-second delivery budget.
+If the router refuses a new card because all slots are occupied, the same utterance ID
+can retry that release while the grant and recorded hold remain valid.
 
 A daemon-directed push-to-talk capture directive identifies its revision in the `x-voice-held-revision`
 response header. During a hold the helper still ends a recognition phrase after 800 ms of

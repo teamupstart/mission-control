@@ -1273,7 +1273,7 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
   let stream: ServerResponse | undefined;
   let poll: ServerResponse | undefined;
   const reports: VoiceShellReport[] = [];
-  const replies: ServerResponse[] = [];
+  const replies = new Map<VoiceShellReport, ServerResponse>();
   const observedReleases: string[] = [];
   let utterances = 0;
   let utterancePid: string | undefined;
@@ -1305,7 +1305,7 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
       const report: VoiceShellReport = JSON.parse(body);
       reports.push(report);
       if (report.pushToTalk || report.pushToTalkReleasedAtHostUs !== undefined) {
-        replies.push(res);
+        replies.set(report, res);
         return; // Neither edge receives a daemon acknowledgement.
       }
     }
@@ -1369,12 +1369,16 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
     assert.equal(heldHello.destroyed, false);
     heldHello.end(JSON.stringify({ accepted: true, protocol: "4.2" }));
     t.diagnostic("The same Swift listener opened and closed capture with its hello unanswered for over six seconds.");
-    const press = reports.slice(start).find(r => r.pushToTalk)!.pushToTalkPressedAtHostUs!;
-    assert.ok(reports.slice(start).some(r => (r.pushToTalkReleasedAtHostUs ?? 0) > press &&
-      String(r.pushToTalkReleasedAtHostUs) === observedReleases[0]));
+    await t.waitFor(() => {
+      const down = reports.slice(start).find(r => r.pushToTalk);
+      const up = reports.slice(start).find(r => String(r.pushToTalkReleasedAtHostUs) === observedReleases[0]);
+      assert.ok(down && up && up.pushToTalkReleasedAtHostUs! > down.pushToTalkPressedAtHostUs!);
+      for (const reply of [pending, replies.get(down), replies.get(up)]) {
+        assert.ok(reply && !reply.destroyed && !reply.writableEnded);
+      }
+    });
     assert.equal(poll, pending);
     assert.equal(pending.writableEnded, false);
-    assert.ok(replies.every(reply => !reply.writableEnded));
     t.diagnostic("Default direct path: microphone opened and closed before either shell acknowledgement or the pending directive reply.");
 
     const setCall = (active: boolean) => shell.evaluate((_, value) =>
@@ -1412,7 +1416,6 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
         assert.deepEqual(lifecycle(), [...before, "opened " + opening, "stopped " + opening]);
         assert.equal(poll, pending);
         assert.equal(pending.writableEnded, false);
-        assert.ok(replies.every(reply => !reply.writableEnded));
       });
     for (const autoMuteDuringCalls of [true, false]) {
       await t.test(`call activity during direct capture with auto-mute ${autoMuteDuringCalls ? "on" : "off"}`,
@@ -1436,7 +1439,6 @@ test("Carbon shortcut opens and closes Swift capture across a stalled daemon onl
           assert.equal(utterances, before + (autoMuteDuringCalls ? 0 : 1));
           assert.equal(poll, pending);
           assert.equal(pending.writableEnded, false);
-          assert.ok(replies.every(reply => !reply.writableEnded));
         });
     }
 

@@ -295,12 +295,12 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
         let start = speechLock.withLock { starts[key] }
         await start?.value
         try Task.checkCancellation()
-        return try await Self.postWithHeldRetries(revision: revision) {
+        return try await Self.postWithHeldRetries(revision: revision, retryTimeout: localReleaseUs != nil) {
             try await self.request("voice/utterances", revision: revision, capture: capture, body: body, localReleaseUs: localReleaseUs)
         }
     }
 
-    static func postWithHeldRetries(revision: String, budget: Duration = .seconds(55),
+    static func postWithHeldRetries(revision: String, budget: Duration = .seconds(55), retryTimeout: Bool = false,
                                     send: @escaping @Sendable () async throws -> Response) async throws -> Response {
         // Allow two normal 25-second long polls. Bound even a stalled request
         // and pace an alternate daemon that answers immediately.
@@ -313,8 +313,12 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
             group.addTask {
                 for attempt in 1...3 {
                     try Task.checkCancellation()
-                    let response = try await send()
-                    if response.http.value(forHTTPHeaderField: "x-voice-held-revision") != revision { return response }
+                    do {
+                        let response = try await send()
+                        if response.http.value(forHTTPHeaderField: "x-voice-held-revision") != revision { return response }
+                    } catch URLError.timedOut where retryTimeout && attempt < 3 {
+                        // The POST may already have reached the daemon. Retry the identical encoded hold.
+                    }
                     if attempt < 3 { try await Task.sleep(for: .milliseconds(250)) }
                 }
                 throw URLError(.timedOut)
@@ -575,11 +579,20 @@ protocol SegmentTranscriber {
     }
 
     private var armed: Directive?
+    private var unarmedPress: HoldEdge?
     private var deadline: Task<Void, Never>?
     private var latestPress: Int64 = -1
 
     func handle(_ edge: HoldEdge) {
-        guard let armed, let grant = armed.localHold, edge.session == grant.session else { return }
+        guard let armed, let grant = armed.localHold else {
+            if edge.action == .start && !playback.busy && microphonePermission() == "granted" {
+                unarmedPress = edge
+            } else if unarmedPress?.session == edge.session && unarmedPress?.press == edge.press {
+                unarmedPress = nil
+            }
+            return
+        }
+        guard edge.session == grant.session else { return }
         let revision = "\(grant.grant):\(edge.press)"
         switch edge.action {
         case .start:
@@ -593,7 +606,12 @@ protocol SegmentTranscriber {
             current?.cancel()
             deadline?.cancel()
             do { try openCapture(armed, held: true, duration: 800, captureRevision: revision, recognizer: recognizer) }
-            catch { current?.cancel(); current = nil; return }
+            catch {
+                fputs("Voice listener could not open the selected push-to-talk input.\n", stderr)
+                current?.cancel()
+                current = nil
+                return
+            }
             deadline = Task {
                 try? await Task.sleep(for: .microseconds(120_000_000 - (now - edge.press)))
                 guard !Task.isCancelled, current?.revision == revision else { return }
@@ -616,6 +634,7 @@ protocol SegmentTranscriber {
 
     func close() {
         armed = nil
+        unarmedPress = nil
         deadline?.cancel()
         current?.cancel()
         current = nil
@@ -674,13 +693,14 @@ protocol SegmentTranscriber {
             if next.speak != nil && daemon.speechInstance == nil { throw URLError(.badServerResponse) }
             if next.speak != nil || playback.busy { close() }
             try await playback.apply(next.speak)
-            if next.localHold != armed?.localHold { close() }
-            if hasHoldPipe && next.localHold != nil && next.speak == nil && !playback.busy && microphonePermission() == "granted" {
+            if armed != nil && next.localHold != armed?.localHold { close() }
+            let canArm = hasHoldPipe && next.localHold != nil && next.speak == nil && !playback.busy && microphonePermission() == "granted"
+            if canArm && armed != nil {
                 armed = next
                 revision = next.revision
                 continue
             }
-            let capture = next.speak == nil && !playback.busy && next.capture && microphonePermission() == "granted"
+            let capture = !canArm && next.speak == nil && !playback.busy && next.capture && microphonePermission() == "granted"
             if next.revision != revision || capture != (current?.mic?.isRunning == true) {
                 let releasedRevision = http.value(forHTTPHeaderField: "x-voice-release-revision")
                 var allowed = Set((http.value(forHTTPHeaderField: "x-voice-draining-revisions") ?? "")
@@ -719,6 +739,11 @@ protocol SegmentTranscriber {
                                     recognizer: recognizer)
                 }
             }
+            if canArm {
+                armed = next
+                if let press = unarmedPress { handle(press) }
+            }
+            unarmedPress = nil
             revision = next.revision
         }
     }

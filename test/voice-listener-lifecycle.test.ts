@@ -58,6 +58,8 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const posted: { text: string; revision: string | null }[] = [];
     const localReleases: string[] = [];
     const captureBounds: { start: unknown; onset: unknown; end: unknown }[] = [];
+    const uploads: string[] = [];
+    let stallUpload = false;
     let acknowledgeStart!: () => void;
     const startAck = new Promise<void>(resolve => { acknowledgeStart = resolve; });
     t.after(acknowledgeStart);
@@ -125,6 +127,11 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
             (inputDevice === "stalled-onset" && report.speechStartUs === 625))) await startAck;
       }
       if (req.method === "POST" && url.pathname === "/voice/utterances") {
+        uploads.push(body);
+        if (stallUpload) {
+          stallUpload = false;
+          return;
+        }
         if (repeatedHeld && JSON.parse(body).text === "first") {
           heldAttempts.push(performance.now());
           if (heldAttempts.length <= 8) res.setHeader("x-voice-held-revision", "first");
@@ -183,6 +190,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     if (held) initial.setHeader("x-voice-held-revision", "first");
     apply(initial, "first", initialCapture);
     return { events, diagnostics, posted, localReleases, captureBounds, child, closed, nextPoll, apply, hellos, instanceIds,
+      uploads, stallNextUpload: () => { stallUpload = true; },
       heldAttempts, audioRequests, speechEvents, endReports, speechReports, transcripts, acknowledgeStart, holdNextHello };
   }
 
@@ -397,6 +405,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const peer = await armedPipe(t, "fail-first-open");
     const failed = peer.start();
     await until(() => peer.events.includes("input open failed"), "first input-open attempt to fail");
+    await until(() => peer.diagnostics.includes("Voice listener could not open the selected push-to-talk input."), "input-open diagnostic");
     peer.release(failed);
     assert.equal(peer.child.exitCode, null);
     const fresh = peer.start();
@@ -408,6 +417,57 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.deepEqual(await peer.closed, [0, null]);
     assert.deepEqual(peer.events.filter(e => /^(opened|stopped) /.test(e)), ["opened 2", "stopped 2"]);
     assert.deepEqual(peer.posted.map(p => p.revision), [`${peer.grant}:${fresh}`]);
+  });
+
+  it("starts a still-held pipe press when its matching grant arrives", async t => {
+    ensureNativeStateLockAddon();
+    const permissionFile = join(dir, "arming-permission");
+    writeFileSync(permissionFile, "granted");
+    const peer = await launch(t, { localPipe: true, initialCapture: false, permissionFile });
+    const poll = await peer.nextPoll("first");
+    const session = crypto.randomUUID();
+    const grant = crypto.randomUUID();
+    const press = voiceHostTimeUs();
+    const before = peer.events.length;
+    peer.child.stdin.write(JSON.stringify({ action: "start", session, press }) + "\n");
+    await until(() => peer.events.slice(before).includes("read permission granted"), "listener to observe the press before its grant");
+    assert.ok(!peer.events.includes("opened 1"));
+    poll.end(JSON.stringify({ revision: "armed", localHold: { session, grant }, capture: false, roster: [], inputDevice: "built-in" }));
+    await peer.nextPoll("armed");
+    await until(() => peer.events.includes("holding audio"), "grant to open the held microphone");
+    const release = voiceHostTimeUs();
+    peer.child.stdin.write(JSON.stringify({ action: "release", session, press, release }) + "\n");
+    await until(() => peer.posted.length === 1, "early press to finish");
+    assert.equal(peer.posted[0]?.revision, `${grant}:${press}`);
+    assert.deepEqual(peer.localReleases, [String(release)]);
+  });
+
+  it("retries the identical direct utterance after an unanswered upload times out", async t => {
+    const peer = await armedPipe(t);
+    peer.stallNextUpload();
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "held microphone to buffer speech");
+    const release = voiceHostTimeUs();
+    peer.release(press, release);
+    await until(() => peer.uploads.length === 1, "first upload to stall");
+    await until(() => peer.posted.length === 1, "retry after the 30-second upload timeout", 45_000);
+    assert.deepEqual(peer.uploads, [peer.uploads[0], peer.uploads[0]]);
+    assert.equal(peer.posted[0]?.revision, `${peer.grant}:${press}`);
+    assert.deepEqual(peer.localReleases, [String(release)]);
+  });
+
+  it("finishes daemon-directed speech when key-up serves the first direct grant", async t => {
+    const peer = await launch(t, { localPipe: true, held: true });
+    const poll = await peer.nextPoll("first");
+    await until(() => peer.events.includes("holding audio"), "unarmed listener to record the held directive");
+    poll.setHeader("x-voice-release-revision", "first");
+    poll.setHeader("x-voice-release-host-ms", "1000");
+    poll.end(JSON.stringify({ revision: "armed", capture: false, inputDevice: "built-in", roster: [],
+      localHold: { session: crypto.randomUUID(), grant: crypto.randomUUID() } }));
+    await peer.nextPoll("armed");
+    await until(() => peer.posted.length === 1, "fallback hold to post after arming");
+    assert.equal(peer.posted[0]?.revision, "first");
+    assert.deepEqual(peer.localReleases, []);
   });
 
   it("spoken playback cancels direct capture, suppresses presses while playing and allows one fresh hold after rearming", async t => {

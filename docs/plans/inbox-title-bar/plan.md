@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 15. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 15 correct gaps that
+Status: revision 16. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 16 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -47,6 +47,8 @@ reviews found, without changing any decision:
   fallback claims (sections 5 and Tests).
 - Each badge follows its own count. Zero asks hides only the amber badge and leaves the ring
   on its track; the neutral badge still shows while reports are unread (sections 2 and Tests).
+- While dismissals cannot be read, only the ring changes, to a dashed track. Both badges keep
+  following their counts from the held fold, as today's segments do (sections 2 and Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -235,8 +237,14 @@ same split as the ring, restricted to that column.
 - The mark is a real `<button>` wrapped in `<Tooltip>`, as `test/tooltip-coverage.test.ts`
   requires.
 - **Inbox unavailable.** While dismissals cannot be read, the ring draws a dashed amber
-  track with no badge, and the tooltip says the inbox is held. Today this is the `inbox
-  unavailable` segment.
+  track in place of its arcs, and the tooltip and accessible name say the inbox is held.
+  Today this is the `inbox unavailable` segment. Unavailability changes only the ring: the
+  badges keep the zero-state rule above, applied to the held fold
+  (`foldWhileDismissalsUnknown`, `src/web/lib/attention.ts:770`). That fold still lists
+  session control requests and reports, as today's `to answer` and `to read` segments show
+  them while the inbox is held. So the amber badge shows the held control requests when
+  there are any, the neutral badge shows unread reports when there are any, and a held
+  Inbox with neither shows no badge.
 - **Topbar items.** The mark is not hideable, the same as `to answer` today. It is not a page
   segment, so `PAGE_SEGMENTS` and the `library.spec.ts` segment count do not change.
   `topbar-one-row.spec.ts` must still pass at the pinned width with the mark in place. The
@@ -699,6 +707,9 @@ flowchart LR
   - Tooltip coverage for the mark.
   - The mark's zero states: zero asks and two unread reports give an all-track ring, no
     amber badge and a neutral `2`; zero asks and zero unread reports give no badges.
+  - The mark while dismissals are unavailable: a dashed track in every case. One held control
+    request and no reports gives an amber `1` and no neutral badge; no control request and
+    two unread reports gives no amber badge and a neutral `2`; neither gives no badges.
 - **E2E (`e2e/specs/`, new `inbox-rules.spec.ts`, `inbox-title-bar.spec.ts` and
   `inbox-daemon-figures.spec.ts`):**
   - With the flag on, the mark shows `6` and `2`, and its accessible name reports the

@@ -108,7 +108,13 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
    - each badge follows its own count. At zero asks the ring is all track and the amber badge
      is hidden. The neutral badge follows the unread-reports count alone, so it still shows
      while reports are unread. Only when both counts are zero are there no badges;
-   - while dismissals are unavailable, a dashed amber track.
+   - while dismissals are unavailable, a dashed amber track in place of the arcs, with a
+     tooltip and accessible name that say the inbox is held. This changes only the ring.
+     Both badges keep the rule above, applied to the held fold (`foldWhileDismissalsUnknown`,
+     `src/web/lib/attention.ts:770`), which still lists session control requests and reports.
+     So the amber badge shows the held control requests and the neutral badge the unread
+     reports, each only when its count is above zero, as today's `to answer` and `to read`
+     segments do while the inbox is held.
 
    The ring and badges are `aria-hidden`. The accessible name is, for example, "Inbox, 6 to
    answer, 4 blocking, 2 still working, 2 unread reports". The tooltip names the key, using
@@ -240,7 +246,10 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   - Static markup for `InboxMark`: zero, non-zero, `99+` and unavailable states, and the
     accessible name. The zero states are separate cases: zero asks with two unread reports
     gives an all-track ring, no amber badge and a neutral `2`; zero asks with no unread
-    reports gives no badges.
+    reports gives no badges. The unavailable state asserts both badges in three cases, each
+    with a dashed track and a held accessible name: one held control request and no reports
+    (amber `1`, no neutral badge); no control request and two unread reports (no amber badge,
+    neutral `2`); and neither (no badges).
   - The ring arc proportions.
   - The dots limited to 8 plus `+n`.
   - The keybinding round-trip.

@@ -522,7 +522,7 @@ export function registerVoiceUtteranceRoutes(
         if (sentence) voiceStateStore.speech.open("ask", sentence, card.id);
       },
       stop(cardId) { if (featureEnabled(VOICE_FLAG)) voiceStateStore.speech.stopCard(cardId); },
-    }, open => voiceStateStore.setCancelWindowOpen(open), deadlineUs => voiceStateStore.reconcileDirectOnsets(deadlineUs));
+    }, open => voiceStateStore.setCancelWindowOpen(open), deadlineUs => voiceStateStore.beginOnsetWindow(deadlineUs));
   app.post("/api/voice/form-submit/:id/refuse", gate, limitBody, async c => {
     const parsed = await parseBody(c, z.object({ missing: z.int().positive() }).strict());
     if (!parsed.ok) return parsed.res;

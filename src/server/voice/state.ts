@@ -316,11 +316,28 @@ export class VoiceStateStore {
     owner: string; grant: string; deadlineUs: number; offered: boolean; finish: (reported: boolean) => void;
   }>();
 
-  reconcileDirectOnsets(deadlineUs: number): Promise<boolean> | undefined {
+  private servedOnsetGrants = 0;
+
+  private onsetCheckTarget() {
     const listener = this.captureListener();
+    if (!listener?.hello.reconcilesDirectOnsets || !listener.ownerId) return;
     const grant = this.directive().localHold?.grant;
-    const owner = listener?.ownerId;
-    if (!grant || !owner || !listener.hello.reconcilesDirectOnsets) return;
+    if (grant && this.lastDirective?.issuedAt !== undefined) return { owner: listener.ownerId, grant };
+  }
+
+  beginOnsetWindow(deadlineUs: number) {
+    // Every served grant except the currently armed one is retired. If that count grows
+    // during the window, some listener could have heard Cancel and can no longer confirm it.
+    const retiredAtOpen = this.servedOnsetGrants - (this.onsetCheckTarget() ? 1 : 0);
+    return () => {
+      const target = this.onsetCheckTarget();
+      const retiredAtDeadline = this.servedOnsetGrants - (target ? 1 : 0);
+      if (retiredAtDeadline !== retiredAtOpen) return Promise.resolve(false);
+      if (target) return this.requestOnsetCheck(target.owner, target.grant, deadlineUs);
+    };
+  }
+
+  private requestOnsetCheck(owner: string, grant: string, deadlineUs: number): Promise<boolean> {
     const id = randomUUID();
     return new Promise(resolve => {
       const finish = (reported: boolean) => {
@@ -520,6 +537,7 @@ export class VoiceStateStore {
       const now = this.hostNowUs();
       const firstServedUs = this.directCapture?.session === session ? this.directCapture.firstServedUs : now;
       this.directCapture = { session, firstServedUs, grantFromUs: now };
+      if (listener?.hello.reconcilesDirectOnsets) this.servedOnsetGrants++;
     }
     last.issuedAt = (this.deps.wallNow ?? Date.now)();
     this.manager?.captureGranted(last.issuedAt);
@@ -982,6 +1000,7 @@ export class VoiceStateStore {
     this.playbackOff = false;
     this.pushToTalkSession = undefined;
     this.directCapture = undefined;
+    this.servedOnsetGrants = 0;
     this.closedPreviewThroughUs = -1;
     this.lastLocalReleaseUs = -1;
     this.clippedRetryRevision = undefined;

@@ -388,7 +388,7 @@ export class VoiceRouter {
     private readonly questions?: VoiceQuestions,
     private readonly speech?: { resolving?(): void; unsure(card: VoiceCard): void; stop(cardId: string): void },
     private readonly onCancelWindowChange?: (open: boolean) => void,
-    private readonly reconcileDirectOnsets?: (deadlineUs: number) => Promise<boolean> | undefined,
+    private readonly beginOnsetWindow?: (deadlineUs: number) => () => Promise<boolean> | undefined,
   ) {}
 
   captureLimit(key: string): void {
@@ -597,8 +597,9 @@ export class VoiceRouter {
     item.awaitingSpeech = false;
     const transit = this.state().reportsSpeechOnset ? ONSET_TRANSIT_MS : 0;
     const id = item.card.id;
+    const confirmOnsets = this.beginOnsetWindow?.(deadlineUs);
     item.timer = setTimeout(async () => {
-      const check = this.reconcileDirectOnsets?.(deadlineUs);
+      const check = confirmOnsets?.();
       if (check) {
         const reported = await check;
         if (this.open.get(id) !== item) return;

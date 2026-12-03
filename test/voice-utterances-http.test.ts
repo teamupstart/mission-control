@@ -1806,7 +1806,7 @@ test("overflow reported after dated key-up cancels the message reserved during t
   assert.deepEqual(queued("Will"), []);
 });
 
-test("direct countdown reconciles a stalled spoken Cancel before sending, even without shell key-down", async t => {
+async function setupDirectCountdown(t: TestContext) {
   await setupOnsetCountdown(t, "4.3", true);
   const config = await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
     body: JSON.stringify({ listeningMode: "push-to-talk" }) });
@@ -1826,6 +1826,40 @@ test("direct countdown reconciles a stalled spoken Cancel before sending, even w
       body: JSON.stringify(capture(text)) });
     return res.json();
   };
+  return { submit, localHold };
+}
+
+for (const replaceGrant of [false, true]) {
+  test(`withdrawing the direct grant during an armed countdown cancels delivery${replaceGrant ? " even after rearming" : ""}`, async t => {
+    const { submit, localHold } = await setupDirectCountdown(t);
+    const press = voiceStateStore.hostNowUs();
+    t.mock.timers.tick(100);
+    assert.deepEqual(await submit(press, "Will check the build", voiceStateStore.hostNowUs()), { accepted: true });
+    assert.equal(cards.at(-1)?.state, "pending");
+
+    const toggle = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled });
+    t.after(() => toggle(true));
+    const readDirective = () => app.request("/voice/listener/directive", {
+      headers: { "x-harness-token": token, "x-voice-listener-id": listenerId },
+    });
+    toggle(false);
+    assert.equal((await (await readDirective()).json()).localHold, undefined);
+    if (replaceGrant) {
+      toggle(true);
+      const replacement = (await (await readDirective()).json()).localHold;
+      assert.ok(replacement && replacement.grant !== localHold.grant);
+    }
+
+    t.mock.timers.tick(2_500);
+    const afterDeadline = await readDirective();
+    assert.equal(afterDeadline.headers.get("x-voice-onset-check"), null);
+    assert.equal(cards.at(-1)?.state, "cancelled");
+    assert.deepEqual(queued("Will"), []);
+  });
+}
+
+test("direct countdown reconciles a stalled spoken Cancel before sending, even without shell key-down", async t => {
+  const { submit, localHold } = await setupDirectCountdown(t);
   const first = voiceStateStore.hostNowUs();
   t.mock.timers.tick(100);
   assert.deepEqual(await submit(first, "Will check the build", voiceStateStore.hostNowUs()), { accepted: true });

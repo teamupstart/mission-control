@@ -61,6 +61,8 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const uploads: string[] = [];
     let stallUpload = false;
     let acknowledgeStart!: () => void;
+    let stallStart = false;
+    const onsetChecks: { id: string; reported: boolean }[] = [];
     const startAck = new Promise<void>(resolve => { acknowledgeStart = resolve; });
     t.after(acknowledgeStart);
     const heldAttempts: number[] = [];
@@ -120,11 +122,14 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
         res.end(JSON.stringify({ accepted: true, protocol: daemonProtocol }));
         return;
       }
+      if (url.pathname === "/voice/listener/onset-check") onsetChecks.push(JSON.parse(body));
       if (req.method === "POST" && url.pathname === "/voice/listener/speech") {
         const report = JSON.parse(body);
         speechReports.push({ ...report, revision: url.searchParams.get("revision") });
-        if (report.phase === "start" && (["dropped-segment", "capture-limit", "unfinished-segment"].includes(inputDevice) ||
+        if (report.phase === "start" && (stallStart || ["dropped-segment", "capture-limit", "unfinished-segment"].includes(inputDevice) ||
             (inputDevice === "stalled-onset" && report.speechStartUs === 625))) await startAck;
+        res.end(JSON.stringify({ accepted: true }));
+        return;
       }
       if (req.method === "POST" && url.pathname === "/voice/utterances") {
         uploads.push(body);
@@ -191,7 +196,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     apply(initial, "first", initialCapture);
     return { events, diagnostics, posted, localReleases, captureBounds, child, closed, nextPoll, apply, hellos, instanceIds,
       uploads, stallNextUpload: () => { stallUpload = true; },
-      heldAttempts, audioRequests, speechEvents, endReports, speechReports, transcripts, acknowledgeStart, holdNextHello };
+      onsetChecks, stallNextStart: () => { stallStart = true; }, heldAttempts, audioRequests, speechEvents, endReports, speechReports, transcripts, acknowledgeStart, holdNextHello };
   }
 
   it("only the granted session opens and releases on the private pipe while the daemon directive is stalled", async t => {
@@ -262,6 +267,29 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     }) + "\n");
     return { ...peer, start, release, grant, armedPoll, session };
   }
+
+  it("reconciles a stalled direct onset while key-up still closes the input and preview", async t => {
+    const peer = await armedPipe(t, "partial-hold");
+    peer.stallNextStart();
+    const press = peer.start();
+    const revision = peer.grant + ":" + press;
+    await until(() => peer.speechReports.some(report => report.phase === "start"), "dated onset POST");
+    const id = crypto.randomUUID();
+    peer.armedPoll.setHeader("x-voice-onset-check", id);
+    peer.armedPoll.setHeader("x-voice-onset-deadline-us", String(voiceHostTimeUs()));
+    peer.armedPoll.end(JSON.stringify({ revision: "armed", capture: false, roster: [], inputDevice: "partial-hold",
+      localHold: { session: peer.session, grant: peer.grant } }));
+    await peer.nextPoll("armed");
+    peer.release(press);
+    await until(() => peer.events.includes("stopped 1") && peer.transcripts.some(s => s.phase === "closed" && s.revision === revision), "local close");
+    await delay(1250);
+    assert.deepEqual(peer.onsetChecks, []);
+    assert.equal(peer.posted.length, 0);
+    peer.acknowledgeStart();
+    await until(() => peer.onsetChecks.length === 1 && peer.posted.length === 1, "onset reconciliation and released hold");
+    assert.deepEqual(peer.onsetChecks, [{ id, reported: true }]);
+    assert.equal(peer.posted.at(0)?.revision, revision);
+  });
 
   it("clips a buffered phrase at physical key-up before the first direct-hold POST while the directive is pending", async t => {
     const peer = await armedPipe(t, "key-up-cutoff", { fixedHostUs: 100 });

@@ -268,13 +268,38 @@ export class VoiceStateStore {
 
   private preview?: TranscriptPreview;
 
+  private closedPreviewThroughUs = -1;
+
+  private previewAllowed(preview: TranscriptPreview, directive: VoiceListenerDirective) {
+    return preview.directPress === undefined
+      ? directive.capture && preview.grant === (directive.captureRevision ?? directive.revision)
+      : this.activeDirectPress(directive, preview.grant) === preview.directPress;
+  }
+
+  closeDirectPreview(owner: string | undefined, revision: string | undefined) {
+    if (!this.ownsCapture(owner)) return false;
+    const press = this.servedDirectPress(this.directive(), revision);
+    if (press === undefined || press > this.hostNowUs()) return false;
+    this.closedPreviewThroughUs = Math.max(this.closedPreviewThroughUs, press);
+    if (this.preview?.directPress !== undefined && this.preview.directPress <= press) {
+      this.preview = undefined;
+      this.publish();
+    }
+    return true;
+  }
+
   reportTranscript(owner: string | undefined, revision: string | undefined, sample: TranscriptSample) {
+    if (!owner || !this.ownsCapture(owner) || !this.deps.config().showTranscript) return false;
     const directive = this.directive();
-    if (!owner || !this.ownsCapture(owner) || !directive.capture ||
-        this.resolveCaptureRevision(revision, directive) !== directive.revision || !this.deps.config().showTranscript) return false;
-    const grant = directive.captureRevision ?? directive.revision;
+    const direct = !!directive.localHold && revision?.startsWith(directive.localHold.grant + ":");
+    const press = direct ? this.activeDirectPress(directive, revision) : undefined;
+    if (direct) {
+      if (press === undefined || press <= this.closedPreviewThroughUs || press < (this.preview?.directPress ?? -1) ||
+          (sample.phase !== "ready" && (sample.onset < press || sample.onset > this.hostNowUs()))) return false;
+    } else if (!directive.capture || this.resolveCaptureRevision(revision, directive) !== directive.revision) return false;
+    const grant = direct ? revision! : directive.captureRevision ?? directive.revision;
     if (this.preview?.grant !== grant || this.preview.owner !== owner) {
-      this.preview = new TranscriptPreview(grant, owner);
+      this.preview = new TranscriptPreview(grant, owner, press);
     }
     const preview = this.preview;
     const before = preview.text;
@@ -282,6 +307,48 @@ export class VoiceStateStore {
     const deadline = preview.expiresAt;
     preview.observe(sample, this.deps.now());
     if (before !== preview.text || phase !== preview.phase || deadline !== preview.expiresAt) this.publish();
+    return true;
+  }
+
+  // A countdown samples the listener after its physical deadline. Each check covers only
+  // deadlines that had already expired when that listener received the check.
+  private readonly onsetChecks = new Map<string, {
+    owner: string; grant: string; deadlineUs: number; offered: boolean; finish: (reported: boolean) => void;
+  }>();
+
+  reconcileDirectOnsets(deadlineUs: number): Promise<boolean> | undefined {
+    const listener = this.captureListener();
+    const grant = this.directive().localHold?.grant;
+    const owner = listener?.ownerId;
+    if (!grant || !owner || !listener.hello.reconcilesDirectOnsets) return;
+    const id = randomUUID();
+    return new Promise(resolve => {
+      const finish = (reported: boolean) => {
+        clearTimeout(timeout);
+        this.onsetChecks.delete(id);
+        resolve(reported);
+      };
+      // Without a healthy listener we cannot establish that the operator stayed silent.
+      const timeout = setTimeout(() => finish(false), 30_000);
+      timeout.unref();
+      this.onsetChecks.set(id, { owner, grant, deadlineUs, offered: false, finish });
+      this.publish();
+    });
+  }
+
+  pendingOnsetCheck(owner: string | undefined, grant: string | undefined, offer = false) {
+    for (const [id, check] of this.onsetChecks) {
+      if (!check.offered && check.owner === owner && check.grant === grant) {
+        if (offer) check.offered = true;
+        return { id, deadlineUs: check.deadlineUs };
+      }
+    }
+  }
+
+  acknowledgeOnsetCheck(owner: string | undefined, id: string, reported: boolean) {
+    const check = this.onsetChecks.get(id);
+    if (!check?.offered || check.owner !== owner || !this.ownsCapture(owner)) return false;
+    check.finish(reported && this.directive().localHold?.grant === check.grant);
     return true;
   }
 
@@ -465,19 +532,25 @@ export class VoiceStateStore {
     if (revision === `${grant}:${press}` && Number.isSafeInteger(press) && press >= this.directCapture.grantFromUs) return press;
   }
 
+  private activeDirectPress(directive: VoiceListenerDirective, revision: string | undefined) {
+    const press = this.servedDirectPress(directive, revision);
+    const now = this.hostNowUs();
+    if (press !== undefined && press > this.lastLocalReleaseUs && press <= now &&
+        (press > this.lastPhysicalKeyHostUs || (press === this.report?.keyChangedHostUs && this.report.report.pushToTalk)) &&
+        now - press < VOICE_MAX_HOLD_MS * 1000) return press;
+  }
+
   /** Speech onset can reserve a spoken Cancel before the shell reports key-down.
    * This is read-only. Final delivery still requires a validated release. */
-  speechCapture(revision: string | undefined, onsetUs: number, allowReleased: boolean): "held" | "current" | undefined {
+  speechCapture(revision: string | undefined, onsetUs: number, allowReleased: boolean): "direct" | "held" | "current" | undefined {
     const state = this.state();
     const directive = this.directive(state);
     const release = revision && this.releasedCapture(revision);
-    if (release) return allowReleased && withinReleasedHold(onsetUs, release) ? "held" : undefined;
-    if (directive.localHold && revision?.startsWith(directive.localHold.grant + ":")) {
-      const press = this.servedDirectPress(directive, revision);
-      const now = this.hostNowUs();
-      if (press !== undefined && press > this.lastLocalReleaseUs &&
-          (press > this.lastPhysicalKeyHostUs || directive.revision === revision) &&
-          press <= onsetUs && onsetUs <= now && now - press < VOICE_MAX_HOLD_MS * 1000) return "held";
+    const direct = !!directive.localHold && revision?.startsWith(directive.localHold.grant + ":");
+    if (release) return allowReleased && withinReleasedHold(onsetUs, release) ? (direct ? "direct" : "held") : undefined;
+    if (direct) {
+      const press = this.activeDirectPress(directive, revision);
+      if (press !== undefined && press <= onsetUs && onsetUs <= this.hostNowUs()) return "direct";
       return;
     }
     if (directive.capture && this.resolveCaptureRevision(revision, directive) === directive.revision) {
@@ -511,6 +584,7 @@ export class VoiceStateStore {
     this.lastLocalReleaseUs = Math.max(this.lastLocalReleaseUs, releaseUs);
     if (releaseUs === this.lastLocalReleaseUs) this.clippedRetryRevision = undefined;
     this.recordRelease(revision, press, releaseUs, this.lastDirective?.issuedAt);
+    if (this.preview?.directPress !== undefined && this.preview.directPress <= press) this.publish();
     return true;
   }
 
@@ -660,9 +734,8 @@ export class VoiceStateStore {
       this.modeRevision++;
     }
     const preview = this.preview;
-    if (preview && (!voiceCaptures(mode) || manager.held ||
-        listener?.ownerId !== preview.owner ||
-        preview.grant !== (this.lastDirective?.directive.captureRevision ?? this.lastDirective?.directive.revision))) {
+    if (preview && ((preview.directPress === undefined && !voiceCaptures(mode)) || manager.held ||
+        (listener ?? retained)?.ownerId !== preview.owner || !this.lastDirective || !this.previewAllowed(preview, this.lastDirective.directive))) {
       this.preview = undefined;
     } else if (preview?.phase && (!config.showTranscript || (preview.expiresAt && now >= preview.expiresAt))) {
       preview.hide();
@@ -875,7 +948,7 @@ export class VoiceStateStore {
     const state = this.state();
     if (this.lastDirective) {
       const directive = this.directive(state);
-      if (this.preview && this.preview.grant !== (directive.captureRevision ?? directive.revision)) {
+      if (this.preview && !this.previewAllowed(this.preview, directive)) {
         this.preview = undefined;
         delete state.transcript;
       }
@@ -898,6 +971,7 @@ export class VoiceStateStore {
 
   /** Drop every reading and timer. For a test's teardown and the daemon's shutdown. */
   reset(): void {
+    for (const check of this.onsetChecks.values()) check.finish(false);
     this.preview = undefined;
     this.recorder = undefined;
     this.hotkeyTrial = undefined;
@@ -908,6 +982,7 @@ export class VoiceStateStore {
     this.playbackOff = false;
     this.pushToTalkSession = undefined;
     this.directCapture = undefined;
+    this.closedPreviewThroughUs = -1;
     this.lastLocalReleaseUs = -1;
     this.clippedRetryRevision = undefined;
     this.localKeyHistory = [];
@@ -941,8 +1016,8 @@ export class VoiceStateStore {
       this.report ? this.report.at + VOICE_SHELL_REPORT_LAPSE_MS : null,
     ].filter((at): at is number => at != null && at > now);
     if (this.preview?.expiresAt) lapses.push(Math.max(now, this.preview.expiresAt));
-    const press = this.report?.keyChangedHostUs;
-    if (state.mode === "push-to-talk" && press != null) {
+    const press = this.preview?.directPress ?? (state.mode === "push-to-talk" ? this.report?.keyChangedHostUs : null);
+    if (press != null) {
       // Publication may have crossed the cutoff. Recompute immediately in that case.
       lapses.push(now + Math.max(0, VOICE_MAX_HOLD_MS - (this.hostNowUs() - press) / 1000));
     }

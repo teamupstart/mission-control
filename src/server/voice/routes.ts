@@ -88,7 +88,7 @@ const limitBody = bodyLimit({
   onError: (c) => c.json({ error: "request_too_large", reason: "The request body is too large." }, 413),
 });
 
-function waitForDirective(store: VoiceStateStore, revision: string, signal: AbortSignal, instance?: string): Promise<void> {
+function waitForDirective(store: VoiceStateStore, revision: string, signal: AbortSignal, instance?: string, owner?: string): Promise<void> {
   return new Promise((resolve) => {
     const finish = () => {
       unsubscribe();
@@ -97,7 +97,8 @@ function waitForDirective(store: VoiceStateStore, revision: string, signal: Abor
       resolve();
     };
     const unsubscribe = store.onChange((state) => {
-      if (store.directiveFor(instance, state).revision !== revision) finish();
+      const next = store.directiveFor(instance, state);
+      if (next.revision !== revision || (owner && store.pendingOnsetCheck(owner, next.localHold?.grant))) finish();
     });
     const timeout = setTimeout(finish, 25_000);
     signal.addEventListener("abort", finish, { once: true });
@@ -434,7 +435,10 @@ export function registerVoiceRoutes(
     const instance = c.req.header(VOICE_INSTANCE_HEADER);
     const current = store.directiveFor(instance);
     const signal = c.req.raw.signal;
-    if (c.req.query("revision") === current.revision) await waitForDirective(store, current.revision, signal, instance);
+    const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    if (c.req.query("revision") === current.revision && !store.pendingOnsetCheck(owner, current.localHold?.grant)) {
+      await waitForDirective(store, current.revision, signal, instance, owner);
+    }
     await next();
   }, drainGate, (c) => {
     const state = store.state();
@@ -456,13 +460,28 @@ export function registerVoiceRoutes(
       if (served === "exited") return c.json({ error: "listener_exited", capture: false, speak: null }, 409);
       if (served === false) return c.json({ error: "capture_process_unverified", capture: false, speak: null }, 409);
     }
+    if (!c.req.raw.signal.aborted) {
+      const check = store.pendingOnsetCheck(c.req.header(VOICE_LISTENER_ID_HEADER), next.localHold?.grant, true);
+      if (check) {
+        c.header("x-voice-onset-check", check.id);
+        c.header("x-voice-onset-deadline-us", String(check.deadlineUs));
+      }
+    }
     return c.json(next);
+  });
+  app.post("/voice/listener/onset-check", gate, limitBody, async c => {
+    if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, z.object({ id: z.uuid(), reported: z.boolean() }).strict(), { strict: true });
+    if (!parsed.ok) return parsed.res;
+    return c.json({ accepted: store.acknowledgeOnsetCheck(c.req.header(VOICE_LISTENER_ID_HEADER), parsed.data.id, parsed.data.reported) });
   });
   app.post("/voice/listener/transcript", gate, limitBody, async c => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
-    const parsed = await parseBody(c, TranscriptSampleSchema, { strict: true });
+    const parsed = await parseBody(c, z.union([TranscriptSampleSchema, z.object({ phase: z.literal("closed") }).strict()]), { strict: true });
     if (!parsed.ok) return parsed.res;
-    return c.json({ accepted: store.reportTranscript(c.req.header(VOICE_LISTENER_ID_HEADER), c.req.query("revision"), parsed.data) });
+    const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    const revision = c.req.query("revision");
+    return c.json({ accepted: parsed.data.phase === "closed" ? store.closeDirectPreview(owner, revision) : store.reportTranscript(owner, revision, parsed.data) });
   });
   app.post("/voice/listener/hello", gate, limitBody, async (c) => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
@@ -503,7 +522,7 @@ export function registerVoiceUtteranceRoutes(
         if (sentence) voiceStateStore.speech.open("ask", sentence, card.id);
       },
       stop(cardId) { if (featureEnabled(VOICE_FLAG)) voiceStateStore.speech.stopCard(cardId); },
-    }, open => voiceStateStore.setCancelWindowOpen(open));
+    }, open => voiceStateStore.setCancelWindowOpen(open), deadlineUs => voiceStateStore.reconcileDirectOnsets(deadlineUs));
   app.post("/api/voice/form-submit/:id/refuse", gate, limitBody, async c => {
     const parsed = await parseBody(c, z.object({ missing: z.int().positive() }).strict());
     if (!parsed.ok) return parsed.res;
@@ -596,7 +615,7 @@ export function registerVoiceUtteranceRoutes(
       if (!kind) return c.json({ accepted: false });
       // Reserve a possible spoken cancel at receipt, before the focus round trip. A held capture
       // reports its transcript only after key-up, so its reservation lasts the whole hold.
-      router.speechStarted(key, speechStartUs, { held: kind === "held" });
+      router.speechStarted(key, speechStartUs, { held: kind !== "current", direct: kind === "direct" });
       // Sherpa reports quiet and audio in order through its transcript endpoint.
       if (voiceStateStore.routingState().backend !== "sherpa-onnx") {
         voiceStateStore.reportTranscript(owner, revision, { phase: "audio", onset: parsed.data.speechStartUs });

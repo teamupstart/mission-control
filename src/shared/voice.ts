@@ -672,6 +672,7 @@ export const VoiceListenerHelloSchema = z.object({
   modelLoaded: z.boolean(),
   primingAvailable: z.boolean().optional(),
   reportsSpeechOnset: z.literal(true).optional(),
+  reconcilesDirectOnsets: z.literal(true).optional(),
   microphone: z.enum(VOICE_MICROPHONE_PERMISSIONS),
 });
 export type VoiceListenerHello = z.infer<typeof VoiceListenerHelloSchema>;

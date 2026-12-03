@@ -54,6 +54,7 @@ struct Hello: Encodable {
     var speech: SpeechHello?
     let version = hasHoldPipe ? "4.3" : "4.2"
     let reportsSpeechOnset = true
+    let reconcilesDirectOnsets: Bool? = hasHoldPipe ? true : nil
     let backend = "fluidaudio"
     let devices = Array(Device.inputs().prefix(64))
     let modelLoaded: Bool
@@ -180,7 +181,7 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
         let onset: Int64
     }
     private let speechLock = NSLock()
-    private var starts: [SpeechKey: Task<Void, Never>] = [:]
+    private var starts: [SpeechKey: Task<Bool, Never>] = [:]
     private var dictating = Set<SpeechKey>()
 
     func isDictating(_ onset: Int64, revision: String) -> Bool {
@@ -205,18 +206,20 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
         }
     }
 
-    private var finishes: [SpeechKey: Task<Void, Never>] = [:]
+    private var finishes: [SpeechKey: Task<Bool, Never>] = [:]
 
-    private func sendSpeech(_ key: SpeechKey, phase: String) async {
+    @discardableResult private func sendSpeech(_ key: SpeechKey, phase: String, timeout: TimeInterval? = nil) async -> Bool {
         struct Event: Encodable { let speechStartUs: Int64; let phase: String }
         do {
             let body = try JSONEncoder().encode(Event(speechStartUs: key.onset, phase: phase))
-            let (_, response) = try await request("voice/listener/speech", revision: key.revision, body: body)
+            let (data, response) = try await request("voice/listener/speech", revision: key.revision, body: body, timeout: timeout)
             if response.value(forHTTPHeaderField: "x-voice-dictation") == "1" {
                 speechLock.withLock { if starts[key] != nil { dictating.insert(key) } }
             }
+            return (try? JSONDecoder().decode(Acknowledgement.self, from: data))?.accepted == true
         } catch {
             fputs("Voice listener could not report a speech boundary.\n", stderr)
+            return false
         }
     }
 
@@ -234,7 +237,7 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
     }
 
     // Register synchronously on the tap. Each segment waits only for its own onset POST.
-    func startSpeech(_ onset: Int64, revision: String) {
+    func startSpeech(_ onset: Int64, revision: String, direct: Bool = false) {
         let key = SpeechKey(revision: revision, onset: onset)
         speechLock.withLock {
             guard starts[key] == nil, finishes[key] == nil else { return }
@@ -242,12 +245,36 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
             // Cancel and join the request at the deadline before sending a result or finish.
             let deadline = ContinuousClock.now + .seconds(1)
             starts[key] = Task {
-                await withTaskGroup(of: Void.self) { group in
+                if direct { return await self.sendSpeech(key, phase: "start", timeout: 120) }
+                return await withTaskGroup(of: Bool.self) { group in
                     group.addTask { await self.sendSpeech(key, phase: "start") }
-                    group.addTask { try? await Task.sleep(until: deadline, clock: .continuous) }
-                    await group.next()
+                    group.addTask { try? await Task.sleep(until: deadline, clock: .continuous); return false }
+                    let reported = await group.next()
                     group.cancelAll()
+                    return reported == true
                 }
+            }
+        }
+    }
+
+    // Snapshot the tap's registered onsets before returning to the directive poll. New presses
+    // can still open immediately while these older reports wait for the daemon.
+    func reconcileOnsets(_ id: String, grant: String, deadlineUs: Int64) {
+        struct Check: Encodable { let id: String; let reported: Bool }
+        let pending = speechLock.withLock {
+            (starts.filter { $0.key.onset < deadlineUs && $0.key.revision.hasPrefix(grant + ":") }.map(\.value) +
+             finishes.filter { $0.key.onset < deadlineUs && $0.key.revision.hasPrefix(grant + ":") }.map(\.value))
+        }
+        Task {
+            var reported = true
+            for start in pending {
+                if await !start.value { reported = false }
+            }
+            do {
+                let body = try JSONEncoder().encode(Check(id: id, reported: reported))
+                _ = try await request("voice/listener/onset-check", body: body)
+            } catch {
+                fputs("Voice listener could not confirm speech for the countdown.\n", stderr)
             }
         }
     }
@@ -258,9 +285,10 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
             dictating.remove(key)
             guard let start = starts.removeValue(forKey: key), !accepted else { return }
             finishes[key] = Task {
-                await start.value
-                await sendSpeech(key, phase: exceededLimit ? "capture-limit" : "finish")
+                _ = await start.value
+                let reported = await sendSpeech(key, phase: exceededLimit ? "capture-limit" : "finish")
                 speechLock.withLock { finishes[key] = nil }
+                return reported
             }
         }
     }
@@ -275,7 +303,7 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
 
     func drainSpeechFinishes() async {
         let pending = speechLock.withLock { Array(finishes.values) }
-        for finish in pending { await finish.value }
+        for finish in pending { _ = await finish.value }
     }
 
     func directive(revision: String?, microphonePaused: Bool) async throws -> Response {
@@ -293,7 +321,7 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
     func postUtterance(revision: String, capture: CaptureTimes, body: Data, localReleaseUs: Int64? = nil) async throws -> Response {
         let key = SpeechKey(revision: revision, onset: capture.speechStartUs)
         let start = speechLock.withLock { starts[key] }
-        await start?.value
+        _ = await start?.value
         try Task.checkCancellation()
         return try await Self.postWithHeldRetries(revision: revision, retryTimeout: localReleaseUs != nil) {
             try await self.request("voice/utterances", revision: revision, capture: capture, body: body, localReleaseUs: localReleaseUs)
@@ -432,6 +460,7 @@ protocol SegmentTranscriber {
     let revision: String
     var mic: Microphone?
     var previewTask: Task<Void, Never>?
+    let direct: Bool
     var decoding: Task<Void, Never>?
     var localReleaseUs: Int64?
     var releasedAt: Int64?
@@ -444,7 +473,8 @@ protocol SegmentTranscriber {
 
     let daemon: Daemon
 
-    init(_ revision: String, daemon: Daemon) {
+    init(_ revision: String, daemon: Daemon, direct: Bool = false) {
+        self.direct = direct
         self.revision = revision
         self.daemon = daemon
     }
@@ -474,9 +504,18 @@ protocol SegmentTranscriber {
         try await recognizer.transcribe(segment, boosting: boosting, separator: separator)
     }
 
+    private func stopPreview() {
+        guard let previewTask else { return }
+        previewTask.cancel()
+        self.previewTask = nil
+        if direct {
+            Task { [daemon, revision] in _ = await daemon.reportPreview("closed", revision: revision) }
+        }
+    }
+
     func release(at time: Int64) {
         guard releasedAt == nil else { return }
-        previewTask?.cancel()
+        stopPreview()
         releasedAt = time
         mic?.whenCaptured(through: time) { [weak self] in
             self?.finishReleasedInput()
@@ -494,7 +533,7 @@ protocol SegmentTranscriber {
 
     func cancel() {
         onInputClosed = nil
-        previewTask?.cancel()
+        stopPreview()
         decoding?.cancel()
         mic?.stop()
         daemon.closeSpeech(revision: revision)
@@ -605,7 +644,7 @@ protocol SegmentTranscriber {
             latestPress = edge.press
             current?.cancel()
             deadline?.cancel()
-            do { try openCapture(armed, held: true, duration: 800, captureRevision: revision, recognizer: recognizer) }
+            do { try openCapture(armed, held: true, duration: 800, captureRevision: revision, recognizer: recognizer, direct: true) }
             catch {
                 fputs("Voice listener could not open the selected push-to-talk input.\n", stderr)
                 current?.cancel()
@@ -695,6 +734,10 @@ protocol SegmentTranscriber {
             try await playback.apply(next.speak)
             if armed != nil && next.localHold != armed?.localHold { close() }
             let canArm = hasHoldPipe && next.localHold != nil && next.speak == nil && !playback.busy && microphonePermission() == "granted"
+            if canArm, let grant = next.localHold?.grant, let check = http.value(forHTTPHeaderField: "x-voice-onset-check"),
+               let deadline = http.value(forHTTPHeaderField: "x-voice-onset-deadline-us").flatMap(Int64.init) {
+                daemon.reconcileOnsets(check, grant: grant, deadlineUs: deadline)
+            }
             if canArm && armed != nil {
                 armed = next
                 revision = next.revision
@@ -749,15 +792,15 @@ protocol SegmentTranscriber {
     }
 
     private func openCapture(_ next: Directive, held: Bool, duration: Int, captureRevision: String,
-                             recognizer: Recognizer) throws {
-        let batch = Capture(captureRevision, daemon: daemon)
+                             recognizer: Recognizer, direct: Bool = false) throws {
+        let batch = Capture(captureRevision, daemon: daemon, direct: direct)
         batch.separator = held ? nil : next.separator
         // Push-to-talk previews are never held: a hold shows its words as before.
         batch.firstPreviewVoicedMs = held ? nil : next.firstPreviewVoicedMs
         current = batch
         let limit = captureLimit
         let microphone = try openInput(next.inputDevice, held, duration, limit, { [daemon] onset in
-            daemon.startSpeech(onset, revision: captureRevision)
+            daemon.startSpeech(onset, revision: captureRevision, direct: direct)
         }, { [daemon] onset, reason in
             daemon.settleSpeech(onset, revision: captureRevision, exceededLimit: limit == .oneMinute && reason == .captureLimit)
         }, { [weak self] stopped in

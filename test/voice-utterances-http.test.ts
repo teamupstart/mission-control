@@ -1738,13 +1738,14 @@ test("a pre-release cancel onset arriving after key-up reserves the countdown un
   assert.deepEqual(queued("Will"), []);
 });
 
-async function setupOnsetCountdown(t: TestContext, version: string = VOICE_LISTENER_PROTOCOL_VERSION) {
+async function setupOnsetCountdown(t: TestContext, version: string = VOICE_LISTENER_PROTOCOL_VERSION, reconcilesDirectOnsets = false) {
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
   const hostUs = voiceStateStore.hostNowUs();
   t.mock.method(voiceStateStore, "hostNowUs", () => hostUs + (Date.now() - now) * 1000);
   const hello = await post("/voice/listener/hello", { backend: "fluidaudio", version,
-    devices: [], microphone: "granted", modelLoaded: true, reportsSpeechOnset: true }, token);
+    devices: [], microphone: "granted", modelLoaded: true, reportsSpeechOnset: true,
+    ...(reconcilesDirectOnsets && { reconcilesDirectOnsets: true }) }, token);
   assert.deepEqual(await hello.json(), { accepted: true, protocol: VOICE_LISTENER_PROTOCOL_VERSION });
   return { hostUs, revision: voiceStateStore.directive().revision };
 }
@@ -1805,8 +1806,8 @@ test("overflow reported after dated key-up cancels the message reserved during t
   assert.deepEqual(queued("Will"), []);
 });
 
-test("direct speech onset reserves spoken Cancel before shell key-down and still requires release for delivery", async t => {
-  await setupOnsetCountdown(t, "4.3");
+test("direct countdown reconciles a stalled spoken Cancel before sending, even without shell key-down", async t => {
+  await setupOnsetCountdown(t, "4.3", true);
   const config = await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
     body: JSON.stringify({ listeningMode: "push-to-talk" }) });
   assert.equal(config.status, 200);
@@ -1833,15 +1834,51 @@ test("direct speech onset reserves spoken Cancel before shell key-down and still
   const press = voiceStateStore.hostNowUs();
   const start = async (grant: string, stamp: number) => (await post(`/voice/listener/speech?revision=${grant}:${stamp}`,
     { phase: "start", speechStartUs: press }, token)).json();
+  // Run the overdue countdown timer before either listener request gets a turn.
+  t.mock.timers.setTime(Date.now() + 8_000);
+  t.mock.timers.tick(0);
+  assert.equal(cards.at(-1)?.state, "pending");
+  const listenerHeaders = { "x-harness-token": token, "x-voice-listener-id": listenerId };
+  const check = async () => {
+    const directive = await app.request("/voice/listener/directive", { headers: listenerHeaders });
+    const id = directive.headers.get("x-voice-onset-check");
+    assert.ok(id);
+    const deadline = Number(directive.headers.get("x-voice-onset-deadline-us"));
+    assert.ok(deadline > press && deadline <= voiceStateStore.hostNowUs());
+    return id;
+  };
+  const acknowledge = async (id: string, reported = true) =>
+    (await post("/voice/listener/onset-check", { id, reported }, token)).json();
+  const id = await check();
   assert.deepEqual(await start(randomUUID(), press), { accepted: false });
   assert.deepEqual(await start(localHold.grant, press + 1), { accepted: false });
   assert.deepEqual(await start(localHold.grant, press), { accepted: true });
+  assert.deepEqual(await acknowledge(id), { accepted: true });
   t.mock.timers.tick(2000);
   assert.deepEqual(await submit(press, "Cancel."), { accepted: false });
   assert.equal(cards.at(-1)?.state, "pending");
   assert.deepEqual(await submit(press, "Cancel.", voiceStateStore.hostNowUs()), { accepted: true });
   assert.equal(cards.at(-1)?.state, "cancelled");
   assert.deepEqual(queued("Will"), []);
+
+  // A quiet listener permits normal automatic delivery. A duplicate check cannot settle another card.
+  t.mock.timers.tick(1);
+  const fresh = voiceStateStore.hostNowUs();
+  t.mock.timers.tick(100);
+  assert.deepEqual(await submit(fresh, "Will run the tests", voiceStateStore.hostNowUs()), { accepted: true });
+  t.mock.timers.tick(2_500);
+  assert.equal(cards.at(-1)?.state, "pending");
+  assert.deepEqual(await acknowledge(id), { accepted: false });
+  assert.deepEqual(await acknowledge(await check()), { accepted: true });
+  assert.equal(cards.at(-1)?.state, "queued");
+
+  t.mock.timers.tick(1);
+  const last = voiceStateStore.hostNowUs();
+  t.mock.timers.tick(100);
+  assert.deepEqual(await submit(last, "Will check the logs", voiceStateStore.hostNowUs()), { accepted: true });
+  t.mock.timers.tick(2_500);
+  assert.deepEqual(await acknowledge(await check(), false), { accepted: true });
+  assert.equal(cards.at(-1)?.state, "cancelled");
 });
 
 test("a hold that outlasts the decode budget keeps its reserved countdown until its transcript arrives after key-up", async t => {

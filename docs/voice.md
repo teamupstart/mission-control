@@ -323,6 +323,11 @@ that hold depends on the daemon processing the shell's key-down report while the
 If a grant is withdrawn during a direct hold, the microphone closes for the rest of that
 press. Release the shortcut and press it again to capture with the new input or mode.
 
+The listener can also submit live transcript samples under the served grant and press revision
+while the shell key-down report is pending. On release or cancellation it posts
+`{ phase: "closed" }` to the transcript endpoint for that revision to clear the overlay.
+Late samples for the closed hold are ignored.
+
 The daemon accepts a direct release only under the currently valid grant it served to the
 listener. Key-down must be at or after grant issuance. Key-up must be after key-down and
 no later than the current host time. Both the hold duration and the time from key-up to
@@ -521,6 +526,13 @@ The daemon starts each delivery deadline when it opens the pending card.
 The Cancel button and new speech onsets close at that deadline. The native microphone
 listener reports the first voiced sample before waiting for silence or decoding. The
 daemon allows 250 ms for the final microphone buffer and its loopback onset report.
+With a direct listener that advertises `reconcilesDirectOnsets`, the daemon then sends an
+`x-voice-onset-check` identifier and the physical deadline in `x-voice-onset-deadline-us` on the
+directive poll. The listener waits for outstanding speech boundaries that began under that grant before the deadline and echoes the identifier and their result in
+`POST /voice/listener/onset-check` as `{ id, reported }`. The physical onset determines
+whether the speech began before the deadline, even when the daemon processes it late.
+Automatic delivery waits for this check. A failed check or 30 seconds without confirmation
+cancels the pending message.
 If speech began during the countdown, delivery of the selected message waits for
 that segment's result. A bare “cancel” cancels that message even if recognition
 finishes after the countdown. If that follow-up exceeds the FluidAudio capture limit,
@@ -1586,8 +1598,8 @@ Token routes live under `/voice/` and check `x-harness-token`, as the hook inges
 - `POST /voice/listener/speech?revision=…` accepts `{ phase, speechStartUs }` from the
   listener that owns capture. A `start` reports speech onset. After push-to-talk
   release, the daemon still accepts an onset from that hold's revision if the sample falls
-  between key-down (inclusive) and the release cutoff (exclusive). FluidAudio waits up to
-  one second for the onset acknowledgment. During speech, a `focus` request lets either listener
+  between key-down (inclusive) and the release cutoff (exclusive). For a direct hold, FluidAudio
+  keeps its dated onset request open for up to two minutes. Other captures wait up to one second. During speech, a `focus` request lets either listener
   discover an editor that gained focus after onset. When the acknowledgment includes
   `x-voice-dictation: 1`, the listener can send `preview` updates with the current transcript in `text`.
   The final utterance carries the same onset and capture revision.

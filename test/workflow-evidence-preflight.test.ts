@@ -1423,6 +1423,17 @@ test("failed mapping is infrastructure and explicit recovery freezes a same-roun
   assert.equal(h.store.listDeliveries(run.id).length, 0);
   const prior = h.store.getSubmission(submission.id)!;
   const beforeCaptures = captures;
+  // Reservation normally copies all parent rows. Exercise the capture step with
+  // the report still owed, so the reservation's eager copy cannot mask a dropped report.
+  const reserve = h.store.reserveEvidenceRecovery.bind(h.store);
+  t.mock.method(h.store, "reserveEvidenceRecovery", (input: Parameters<typeof reserve>[0]) => {
+    const child = reserve(input);
+    assert.ok(child);
+    const removed = openDb().prepare("DELETE FROM workflow_submission_text_artifacts WHERE submission_id = ? AND display_name = ?")
+      .run(child.submission.id, report);
+    assert.equal(removed.changes, 1);
+    return child;
+  });
   recovered = true;
   const [retry, replay] = await Promise.all([
     h.manager.recoverEvidence(run.id, submission.id, "mapping-retry"),
@@ -1447,8 +1458,14 @@ test("failed mapping is infrastructure and explicit recovery freezes a same-roun
     "recovery must inherit the retained report bytes before the engine selects a check tree");
   assert.equal(workflowPublicationTree(childEvidence), git("rev-parse", "HEAD^{tree}"));
   assert.notEqual(workflowPublicationTree(childEvidence), childEvidence.contentTreeOid);
-  assert.equal(childEvidence.artifacts!.find(item => item.displayName === report)?.content,
-    parentEvidence.artifacts!.find(item => item.displayName === report)?.content);
+  const originalReport = parentEvidence.artifacts!.find(item => item.displayName === report);
+  assert.ok(originalReport);
+  const restored = childEvidence.artifacts!.find(item => item.displayName === report);
+  assert.ok(restored);
+  assert.equal(restored.content, originalReport.content);
+  const { frozenPersonaCitations } = await import("../src/server/workflows/persona-citations.ts");
+  assert.equal(frozenPersonaCitations(childEvidence).artifact.paths.get(originalReport.id), restored.id);
+  assert.equal(restored.id, originalReport.id);
 });
 
 test("each explicit mapping recovery gets a fresh bounded operation without spending author repairs", async (t) => {

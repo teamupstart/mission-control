@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { posix } from "node:path";
 import { WORKFLOW_TEXT_EVIDENCE_LIMITS, type WorkflowContextSnapshot,
@@ -7,7 +6,7 @@ import { scoutReportDirectory } from "@shared/scouts.ts";
 import { validateStaticReportHtml } from "../archives/html.ts";
 import { captureWorktreeTree, isolatedGitEnvironment, LocalArtifactChangedError, type CaptureWorktreeTreeOptions } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
-import { inspectCheckoutTextArtifact } from "./images.ts";
+import { inspectCheckoutTextArtifact, localReportStagingId } from "./images.ts";
 
 /**
  * Reports have an explicit local-artifact convention. A suffix alone grants no exemption:
@@ -64,7 +63,7 @@ export async function captureWorkflowPublication(
       for (const path of paths) {
         const inspected = await inspectCheckoutTextArtifact(root, path);
         group.push({
-          id: `local-report-${createHash("sha256").update(path).digest("hex")}`,
+          id: localReportStagingId(path),
           ordinal: artifacts.length + group.length,
           displayName: path,
           caption: `Local report artifact retained outside Git: ${path}`,

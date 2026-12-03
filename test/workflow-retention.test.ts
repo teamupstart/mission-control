@@ -96,7 +96,6 @@ function insertRawSubmission(
 
 function insertTextArtifact(submissionId: string, id: string, content: string): void {
   store.finalizeSubmissionTextArtifacts(submissionId, [{
-    id,
     stagingId: `staging-${id}`,
     ordinal: 0,
     displayName: "focused.tap",

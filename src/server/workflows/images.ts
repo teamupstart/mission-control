@@ -953,6 +953,13 @@ async function inspectReservedTextSourceBytes(
   throw new WorkflowImageEvidenceError("artifact_source", "Reserved text evidence has an invalid source");
 }
 
+const LOCAL_REPORT_STAGING_PREFIX = "local-report-";
+
+/** Persisted staging identity for an automatically captured report or companion. */
+export function localReportStagingId(path: string): string {
+  return LOCAL_REPORT_STAGING_PREFIX + createHash("sha256").update(path).digest("hex");
+}
+
 /** Freeze every reserved UTF-8 text/log source before context compaction or Persona spend. */
 export async function captureSubmissionTextArtifacts(
   store: WorkflowStore,
@@ -977,7 +984,6 @@ export async function captureSubmissionTextArtifacts(
       );
     }
     writes.push({
-      id: frozenEvidenceId("txt", submissionId, item.id),
       stagingId: item.id,
       ordinal: item.ordinal,
       displayName: item.displayName,
@@ -990,12 +996,11 @@ export async function captureSubmissionTextArtifacts(
       createdAt: now,
     });
   }
-  for (const artifact of localArtifacts) {
+  for (const { id: stagingId, ...artifact } of localArtifacts) {
     aggregate += artifact.bytes;
     writes.push({
       ...artifact,
-      id: frozenEvidenceId("txt", submissionId, artifact.id),
-      stagingId: artifact.id,
+      stagingId,
       ordinal: writes.reduce((max, item) => Math.max(max, item.ordinal + 1), 0),
       createdAt: now,
     });
@@ -1091,6 +1096,10 @@ export async function inheritSubmissionEvidence(
     const candidates = store.listInheritableSubmissionEvidence(resolved.source.id);
     const carried: string[] = [];
     for (const item of candidates) {
+      // Fresh captures take local reports from the reviewed checkout. Reconciliation
+      // recovery reuses the parent's snapshot, including its retained reports.
+      if (submission.refinementReason !== "evidence_recovery" && item.kind === "text"
+        && item.sourceKind === null && item.stagingId.startsWith(LOCAL_REPORT_STAGING_PREFIX)) continue;
       if (verifySources && !(await carriedEvidenceStillMatches(item))) continue;
       carried.push(item.stagingId);
     }

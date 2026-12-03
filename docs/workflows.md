@@ -1446,6 +1446,18 @@ trigger its same-round child after confirmed delivery and a settled session. Res
 detach anything from the submission that reserved it: that submission's frozen bytes are
 immutable. Registering genuinely different content under a reserved id is still refused.
 
+In a draft PR description, cite a registered command output or text log by its manifest
+`txt_` ID. Personas resolve the ID against the submission they review. Carrying an output
+forward preserves its citation. Restaging an output preserves a legacy citation only if
+the repair’s designated source submission retains an artifact with the same staging ID and
+SHA-256 digest. If the source artifact was pruned or the matching record exists only in an
+older submission, cite the ID in the new repair manifest. A replacement with the same
+filename and different contents also needs its own citation. For automatically captured
+local reports and their companion files, each fresh publication capture determines which
+files enter the manifest. Once an edited report is committed, cite the reviewed Git path.
+Retrying evidence reconciliation reuses the parent snapshot, including its retained report
+bytes and citations.
+
 A repair round's first submission and an `evidence_preflight` refinement child both start from
 what they staged themselves and then carry forward what the previous submission of the run
 froze and this one did not supply. When the previous round ended with a completed Pull Request

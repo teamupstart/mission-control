@@ -29,7 +29,18 @@ export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 
+export const WORKFLOW_HOLD_DETAILS_FLAG_ID = "workflow-hold-details" as const;
+
 export const FEATURE_FLAGS = [
+  {
+    id: WORKFLOW_HOLD_DETAILS_FLAG_ID,
+    label: "Workflow hold details",
+    description: "Show why each workflow holds a Fleet session, who acts next, and a link to its run.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["fleet", "workflow", "held", "waiting"],
+  },
+
   {
     id: "managed-session-completion",
     label: "Managed session completion",

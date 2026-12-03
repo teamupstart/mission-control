@@ -1739,6 +1739,25 @@ test("an interrupted repair stops before reconciliation when a tracked edit chan
   assert.deepEqual(WorkflowContextSnapshotSchema.parse(store.getSubmission(checkpoint.id)!.context).evidence, frozen);
 });
 
+test("an interrupted repair stops before reconciliation after an empty commit changes only HEAD", async (t) => {
+  const { store, repo, runId, checkpoint, frozen, report, resume } = await interruptReportRepair(t, "interrupted-empty-commit");
+  assert.ok(frozen.headSha);
+  const originalHead = gitIn(repo, "rev-parse", frozen.headSha);
+  gitIn(repo, "commit", "--allow-empty", "-qm", "Advance HEAD");
+
+  const { captureWorkflowPublication } = await import("../src/server/workflows/publication.ts");
+  const current = await captureWorkflowPublication(repo);
+  assert.equal(current.headOid, gitIn(repo, "rev-parse", "HEAD"));
+  assert.notEqual(current.headOid, originalHead);
+  assert.equal(current.contentTreeOid, frozen.contentTreeOid);
+  assert.equal(current.publication.treeOid, frozen.publication!.treeOid);
+  assert.equal(current.artifacts.find(item => item.displayName === report.displayName)?.sha256, report.sha256);
+
+  assert.equal(await resume(), 3, "the changed HEAD must stop the remaining reconciliation attempt");
+  assert.equal(store.getRun(runId)?.currentPhase, "stale_capture");
+  assert.deepEqual(WorkflowContextSnapshotSchema.parse(store.getSubmission(checkpoint.id)!.context).evidence, frozen);
+});
+
 test("an interrupted repair requires a fresh submission after its frozen report is edited and committed", async (t) => {
   const { store, manager, repo, path, runId, checkpoint, frozen, report, resume } = await interruptReportRepair(t, "interrupted-report");
   writeFileSync(join(repo, path), "<!doctype html><title>Replacement</title>");

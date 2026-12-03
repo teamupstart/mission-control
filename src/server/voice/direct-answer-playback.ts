@@ -12,7 +12,7 @@ import { voiceStateStore } from "./state.ts";
 
 function enqueue(registry: Registry, sessionId: string, requestId: string,
   row: { resident_run_id: string | null; caller_identity: string }, at: number,
-  event: "start" | "final", currentLine: (settings: VoiceConfig["spokenReplies"]) => string | null) {
+  event: "start" | "final", currentLine: (settings: VoiceConfig["spokenReplies"]) => string | null, refreshPolicy?: () => void) {
   const speaker = resolveSpeaker(registry, speakerStore, { sessionId });
   const valid = (alreadyDelivered = false) => {
     const config = getVoiceConfig();
@@ -24,6 +24,7 @@ function enqueue(registry: Registry, sessionId: string, requestId: string,
       && Date.now() - at < ANNOUNCEMENT_FRESH_MS && !speakerStore.muted(speaker.sourceKey)
       && voiceStateStore.speakerUnavailable(speaker.voiceId, undefined, true) === null;
   };
+  refreshPolicy?.();
   if (!valid()) return;
   voiceStateStore.speech.open("announcement", "", null, {
     eventKey: announcementKey[event](speaker.sourceKey, requestId),
@@ -32,7 +33,7 @@ function enqueue(registry: Registry, sessionId: string, requestId: string,
       return !!session && workStartHandoffReady(session, row.caller_identity, requestId);
     } : undefined,
     priority: event === "start" ? "background" : "interactive",
-    voice: { engine: "neural", id: speaker.voiceId }, valid, render: () => currentLine(getVoiceConfig().spokenReplies) ?? "",
+    voice: { engine: "neural", id: speaker.voiceId }, refreshPolicy, valid, render: () => currentLine(getVoiceConfig().spokenReplies) ?? "",
   });
 }
 
@@ -54,13 +55,16 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
   // Enabling completion after staging cannot turn that ownership check into a prose verification.
   if (evidence !== "turn-only") {
     const eligible = spokenFinalEligibility(row.answer_policy, row.reply_kind);
-    enqueue(registry, sessionId, requestId, row, row.staged_at, "final", settings => {
+    const refreshPolicy = () => {
       // Opting out retires that category for this final, even if its sibling keeps the job queued.
+      const settings = getVoiceConfig().spokenReplies;
       eligible.directAnswers &&= settings.directAnswers;
       eligible.completionAcknowledgment &&= settings.completionAcknowledgment;
+    };
+    enqueue(registry, sessionId, requestId, row, row.staged_at, "final", () => {
       if (eligible.directAnswers) return line;
       return eligible.completionAcknowledgment ? DIRECT_ANSWER_FALLBACK : null;
-    });
+    }, refreshPolicy);
   }
   // Withdrawing the active start promotes the next job immediately. Queue the interactive final first.
   if (row.work_started_at !== null) {

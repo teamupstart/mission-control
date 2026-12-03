@@ -33,16 +33,12 @@ test("native window clicks on the edge microphone mute and unmute", async ({ dae
     await expect(edge).toHaveAccessibleName("Voice: listening. Mute");
     await expect(page.locator("button.vi-status-line")).toHaveCount(0);
     const win = await app.browserWindow(page);
-    const windowId = await win.evaluate(win => { win.show(); return win.id; });
+    await win.evaluate(win => win.show());
     for (const mode of ["muted", "listening"]) {
-      // A window can be selected inside a background Electron app while another
-      // GUI fixture owns the desktop. Activate this app before asking for key focus.
-      await expect.poll(() => app.evaluate(({ app, BrowserWindow }, id) => {
-        app.focus({ steal: true });
-        const window = BrowserWindow.fromId(id)!;
-        window.focus();
-        return window.isFocused();
-      }, windowId), { message: "AppKit needs a focused window for native edge-microphone clicks. Unlock the Mac desktop.", timeout: 5000 }).toBe(true);
+      await expect.poll(() => win.evaluate(win => {
+        win.focus();
+        return win.isFocused();
+      }), { message: "AppKit needs a focused window for native edge-microphone clicks. Unlock the Mac desktop.", timeout: 5000 }).toBe(true);
       const rect = (await edge.boundingBox())!;
       const hit = await win.evaluate((win, { addon, rect }) => {
         const binding = { exports: {} };

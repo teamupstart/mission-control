@@ -195,8 +195,12 @@ test("a verified final rechecks the recipient, live opt-outs and freshness at ha
   assert.equal(job.valid(), false);
   replacement.mock.restore();
   setVoiceConfig({ spokenReplies: { directAnswers: false } });
+  assert.equal(job.valid(), true, "reading eligibility leaves the admission decision intact until refresh");
+  assert.equal(job.render(), "The build passed.");
+  job.refreshPolicy!();
   assert.equal(job.valid(), false, "an information reply has no completion fallback");
   setVoiceConfig({ spokenReplies: { directAnswers: true } });
+  job.refreshPolicy!();
   assert.equal(job.valid(), false, "re-enabling a category cannot replay the queued answer");
   assert.equal(bindWrittenReply(identity, native), null);
 });
@@ -561,6 +565,7 @@ test("work without an answer policy uses one generic completion when both final 
     [`final:session:${session.id}:${requestId}`, "My reply is ready."],
   ]);
   setVoiceConfig({ spokenReplies: { completionAcknowledgment: false } });
+  jobs[0]!.refreshPolicy!();
   assert.equal(jobs[0]!.valid(), false, "the queued cue belongs to Completion acknowledgment");
 });
 
@@ -637,6 +642,32 @@ test("a native turn end stops a handed-off work start before the listener fetche
   assert.equal(start.state, "stopping");
   assert.equal(manager.event(start.id, instance, "ended", "stopped"), "accepted");
   assert.equal(start.state, "stopped");
+});
+
+for (const boundary of ["unscanned turn end", "scanned newer input"] as const) {
+  test(`the first work-start audio fetch withholds a stale cue: ${boundary}`, async t => {
+    const { manager, instance, start, event, scan } = await readyWorkStart(t, "fetch-" + boundary.replaceAll(" ", "-"));
+    if (boundary === "unscanned turn end") event({ type: "task_complete" });
+    else {
+      event({ type: "user_message", message: "Take this other task." });
+      scan();
+    }
+    assert.equal(manager.audio(start.id, instance), undefined);
+    assert.deepEqual(manager.speak(instance), { id: start.id, stop: true });
+    assert.equal(manager.event(start.id, instance, "started"), "stopping");
+  });
+}
+
+test("the first work-start fetch withholds audio until a bounded ownership check catches up", async t => {
+  const { manager, instance, start, event, wav } = await readyWorkStart(t, "fetch-behind-backlog");
+  for (let i = 0; i < 80; i++) event({ type: "agent_message", message: "x".repeat(8192) });
+  assert.equal(manager.audio(start.id, instance), undefined);
+  assert.notEqual(manager.event(start.id, instance, "started"), "accepted");
+  assert.equal(start.state, "ready");
+  let audio;
+  for (let i = 0; i < 10 && !audio; i++) audio = manager.audio(start.id, instance);
+  assert.deepEqual(audio, wav);
+  assert.equal(manager.event(start.id, instance, "started"), "accepted");
 });
 
 test("a delivered work start finishes normally after its native turn ends during playback", async t => {

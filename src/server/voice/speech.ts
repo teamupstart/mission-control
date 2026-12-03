@@ -55,6 +55,8 @@ export interface AnnouncementJob {
   priority: "interactive" | "background";
   /** The speaker's exact built-in voice. Never replaced by the global or a system voice. */
   voice: VoiceSpeechVoice;
+  /** Apply live opt-outs to the producer's queued decision before evaluating it. */
+  refreshPolicy?(): void;
   /** Whether it may still be heard. A superseded start may finish once its audio reached the listener. */
   valid(alreadyDelivered?: boolean): boolean;
   /**
@@ -63,7 +65,7 @@ export interface AnnouncementJob {
    * it without cropping, so a producer that wants a fallback renders the fallback itself.
    */
   render(): string;
-  /** A bounded producer check just before handoff. Pending keeps prepared audio private until a retry. */
+  /** Check ownership before handoff and before serving the first audio fetch. Pending withholds audio. */
   checkHandoff?(): boolean | "pending";
   /** Told once the handoff is recorded, so the producer can freeze what was said. */
   handedOff?(): void;
@@ -302,7 +304,12 @@ export class VoiceSpeechManager {
     if (!instance || item?.job.holder !== instance) return;
     this.checkPlaybackDeadline(item);
     if (item.job.state === "stopping") return;
-    if (item.wav) item.delivered = true;
+    if (item.wav && !item.delivered) {
+      const ready = item.announcement?.checkHandoff?.();
+      if (ready === false) this.stop(id);
+      if (ready === false || ready === "pending") return;
+      item.delivered = true;
+    }
     return item.wav;
   }
 
@@ -350,6 +357,7 @@ export class VoiceSpeechManager {
     for (const item of this.items()) {
       const announcement = item.announcement;
       if (!announcement || item.job.state === "stopping") continue;
+      announcement.refreshPolicy?.();
       // Handed-off audio cannot be rebuilt: stop it if its words no longer match policy.
       const stale = item.hold && spokenLine(announcement) !== item.job.text;
       if (!announcement.valid(item.delivered) || stale) this.stop(item.job.id);
@@ -379,6 +387,7 @@ export class VoiceSpeechManager {
     const job = item.job;
     item.started = true;
     const announcement = item.announcement;
+    announcement?.refreshPolicy?.();
     if (announcement && !announcement.valid()) return this.finish(item, "stopped");
     if (announcement && this.deps.holdAnnouncements?.()) {
       // Not started: it keeps its claim and its place, and `resume` tries again on release.
@@ -407,6 +416,7 @@ export class VoiceSpeechManager {
           if (!this.jobs.has(job.id)) return;
           if (this.deps.now() >= deadline) return expire();
           delete item.synthesis;
+          announcement?.refreshPolicy?.();
           // A policy change during synthesis (private mode, a newer title) rebuilds the line once.
           if (announcement && announcement.valid() && spokenLine(announcement) !== job.text && attempt < ANNOUNCEMENT_ATTEMPTS) continue;
           item.wav = audio.wav;
@@ -441,6 +451,7 @@ export class VoiceSpeechManager {
     if (!current || !this.announced.has(current.instance) || current.voice.engine !== job.voice?.engine ||
         current.voice.id !== job.voice.id) return this.finish(item, "failed");
     if (announcement) {
+      announcement.refreshPolicy?.();
       if (!announcement.valid() || spokenLine(announcement) !== job.text) return this.finish(item, "stopped");
       const ready = announcement.checkHandoff?.();
       if (ready === "pending") {
@@ -487,6 +498,7 @@ export class VoiceSpeechManager {
     if (type === "ended") return this.finish(item, item.onStop ?? outcome) ? "accepted" : "hold_unavailable";
     if (item.job.state === "stopping") return "stopping";
     if (capturePausePending) return "capture_active";
+    if (item.announcement?.checkHandoff && item.wav && !item.delivered) return "audio_unfetched";
     item.delivered = true;
     if (item.job.state === "ready") {
       item.job.state = "speaking";

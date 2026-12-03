@@ -153,6 +153,7 @@ async function postReview(input: {
   decisions?: unknown;
   managedPlan?: unknown;
   snoozable?: boolean;
+  workflowDecisionEligible?: boolean;
   /** This child can hand back a receipt instead of long-polling. `request_input` and `request_plan_decisions` say so. */
   asyncCapable?: boolean;
   meanwhile?: string;
@@ -169,6 +170,7 @@ async function postReview(input: {
     decisions: input.decisions,
     managedPlan: input.managedPlan,
     ...(input.snoozable ? { snoozable: true } : {}),
+    ...(input.workflowDecisionEligible !== undefined ? { workflowDecisionEligible: input.workflowDecisionEligible } : {}),
     ...(input.asyncCapable ? { asyncCapable: true, convertible: true } : {}),
     ...(input.meanwhile ? { meanwhile: input.meanwhile } : {}),
     ...(input.revises ? { revises: input.revises } : {}),
@@ -1210,7 +1212,7 @@ server.registerTool(
       // filed and the receipt is the whole result - nothing long-polls, so nothing can time out.
       const created = await postReview({
         kind: ask.kind, title: ask.title, body: ask.body, decisions: ask.decisions,
-        snoozable: true, asyncCapable: true, ...(meanwhile?.trim() ? { meanwhile } : {}),
+        snoozable: true, workflowDecisionEligible: true, asyncCapable: true, ...(meanwhile?.trim() ? { meanwhile } : {}),
       });
       if (created.wait === "message") return textResult(created.receipt);
       const review = await waitForResolution(created.id, extra, true);

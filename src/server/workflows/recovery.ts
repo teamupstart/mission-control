@@ -41,6 +41,7 @@ export const WORKFLOW_PHASE_RECOVERY = {
   invalid_version: "resume",
   missing_workflow_version: "resume",
   persona_feedback: "resume",
+  operator_decision_refresh_required: "resume",
   persona_review: "resume",
   pr_handoff: "resume",
   pr_handoff_prepare_error: "resume",

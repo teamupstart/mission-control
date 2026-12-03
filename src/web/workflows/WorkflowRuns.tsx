@@ -40,10 +40,14 @@ import {
   sessionActionCompletionLabel,
   sessionActionSkillLabel,
   workflowEvidenceReadinessPolicyEnforces,
+  WORKFLOW_LIMITS,
+  workflowRunIsOpen,
 } from "@shared/workflow.ts";
+import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { blockedPhaseClause } from "@shared/workflow-lifecycle.ts";
 import { nodeLabel } from "@shared/workflow-stages.ts";
 import { workflowRequest } from "./workflowApi.ts";
+import { authorizeWorkflowDecision, canAuthorizeWorkflowDecision } from "../lib/session-control-authorization.ts";
 import { RunPipeline } from "./RunPipeline.tsx";
 import { PersonaDirectiveEditor } from "./PersonaDirectiveEditor.tsx";
 import type { PipelineStatus } from "./pipeline-bits.tsx";
@@ -2991,6 +2995,61 @@ function GoalProvenanceBadge(
   );
 }
 
+function RecordWorkflowDecision({ runId }: { runId: string }): React.JSX.Element {
+  const [decision, setDecision] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [recorded, setRecorded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const record = async (trusted: boolean): Promise<void> => {
+    const answer = decision.trim();
+    if (!answer || saving) return;
+    const request = { requestId: crypto.randomUUID(), decision: answer };
+    setRecorded(false);
+    if (!trusted || !authorizeWorkflowDecision({ runId, ...request })) {
+      setError(WORKFLOW_DECISION_DESKTOP_REQUIRED);
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await workflowRequest(`/api/workflow-runs/${encodeURIComponent(runId)}/record-decision`, {
+        method: "POST", body: JSON.stringify(request),
+      });
+      setDecision("");
+      setRecorded(true);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "The decision could not be recorded.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="field">
+      <label className="field">
+        <span className="field-label">Decision for this run</span>
+        <textarea
+          className="field-input"
+          rows={3}
+          maxLength={WORKFLOW_LIMITS.eventPayloadBytes}
+          value={decision}
+          disabled={saving}
+          onChange={(event) => { setDecision(event.currentTarget.value); setRecorded(false); }}
+        />
+      </label>
+      <div className="wf-run-actions">
+        <button type="button" className="btn" disabled={saving || !decision.trim()}
+          onClick={(event) => void record(event.nativeEvent.isTrusted)}>
+          {saving ? "Recording…" : "Record decision"}
+        </button>
+      </div>
+      {error && <p role="alert" className="wf-run-error">{error}</p>}
+      {recorded && <p role="status">Decision recorded. It will be included in the next review.</p>}
+    </div>
+  );
+}
+
 /**
  * What this round was trying to do, and who decided it.
  *
@@ -4472,12 +4531,17 @@ export function WorkflowRunView({
             count: record.intent.state === "captured" ? record.intent.decisionCount : null,
             blocking: record.intent.blocking,
             render: () => (
-              <IntentPane
-                detail={detail}
-                intent={record.intent}
-                context={context}
-                evidenceFingerprint={viewed?.evidenceFingerprint}
-              />
+              <>
+                {isLatest && detail.run.intent && workflowRunIsOpen(detail.run.status)
+                  && detail.binding.state === "active" && detail.binding.sessionId && canAuthorizeWorkflowDecision()
+                  && <RecordWorkflowDecision key={detail.run.id} runId={detail.run.id} />}
+                <IntentPane
+                  detail={detail}
+                  intent={record.intent}
+                  context={context}
+                  evidenceFingerprint={viewed?.evidenceFingerprint}
+                />
+              </>
             ),
           },
           {

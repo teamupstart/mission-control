@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { armSessionControlAuthorization, armSessionSettingsAuthorization, serveSessionControlAuthorization } from "../src/main/session-control-authorization.ts";
-import { sessionControlAuthorization, sessionSettingsAuthorization } from "../src/server/session-control-authorization.ts";
+import { armSessionControlAuthorization, armSessionSettingsAuthorization, armWorkflowDecisionAuthorization, serveSessionControlAuthorization } from "../src/main/session-control-authorization.ts";
+import { sessionControlAuthorization, sessionSettingsAuthorization, workflowDecisionAuthorization } from "../src/server/session-control-authorization.ts";
 import type { SessionControlAuthorizationMessage } from "../src/shared/session-control-authorization.ts";
 
 function channel() {
@@ -74,4 +74,26 @@ test("no desktop parent, a broken port or a missing correlated reply fails close
   port.postMessage = () => { throw new Error("closed"); };
   assert.equal(await authorize(input), false);
   assert.equal(port.listenerCount("message"), 0);
+});
+
+test("workflow decision authorization binds one fresh desktop click to the exact decision and run", async () => {
+  const c = channel();
+  const authorize = workflowDecisionAuthorization(c.port as never);
+  const input = { requestId: randomUUID(), runId: "review-run", decision: "Accept manual recovery for older remnants." };
+  assert.equal(await workflowDecisionAuthorization(undefined)(input), false);
+  assert.equal(armSessionControlAuthorization({ requestId: input.requestId, sessionId: input.runId, enabled: true }), true);
+  assert.equal(await authorize(input), false, "a session control click carries no decision authority");
+  for (const mismatch of [{ runId: "another-run" }, { decision: "Use automatic recovery." }]) {
+    assert.equal(armWorkflowDecisionAuthorization(input), true);
+    assert.equal(await authorize({ ...input, ...mismatch }), false);
+    assert.equal(await authorize(input), false, "a mismatch also consumes the click");
+  }
+  assert.equal(armWorkflowDecisionAuthorization(input, Date.now() - 15_001), true);
+  assert.equal(await authorize(input), false);
+  assert.equal(armWorkflowDecisionAuthorization(input), true);
+  assert.equal(await authorize({ ...input, requestId: randomUUID() }), false);
+  assert.equal(await authorize(input), true);
+  assert.equal(await authorize(input), false);
+  assert.equal(armWorkflowDecisionAuthorization(input), true);
+  assert.equal(await workflowDecisionAuthorization(channel().port as never)(input), false, "restart clears clicks");
 });

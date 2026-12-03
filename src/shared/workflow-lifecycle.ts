@@ -50,6 +50,7 @@ export const WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE = "check_cleanup_unresolved
  * that automatic handoff takes ownership.
  */
 export const WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE = "preflight_refinement_exhausted";
+export const WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE = "operator_decision_refresh_required";
 
 /**
  * Every phase the GitHub Inspector gate machinery may park a run in, as a closed registry.
@@ -195,6 +196,7 @@ export const WORKFLOW_RUN_PHASES = [
   ...WORKFLOW_INSPECTOR_GATE_PHASES,
   "evidence_reconciliation_error",
   "provider_token_exhausted",
+  WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
 ] as const;
 
 /**
@@ -278,6 +280,7 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
   invalid_version: ["failed"],
   missing_workflow_version: ["failed"],
   persona_feedback: ["waiting_for_session"],
+  [WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE]: ["waiting_for_session"],
   persona_review: ["running"],
   pr_handoff: ["waiting_for_session"],
   pr_handoff_prepare_error: ["blocked"],
@@ -431,6 +434,7 @@ const BLOCKED_PHASE_CLAUSES: Record<string, string> = {
   // resubmit" - the second half would be the button repeating itself into a column that
   // cannot hold it.
   reattached_resubmit_required: "reattached",
+  [WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE]: "decisions need fresh review",
 };
 
 /** The short cause for `phase`, or the phase code made readable when it is unmapped. */
@@ -570,6 +574,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   // Three writers: the Persona's verdict packet, the delivery confirmation, and the
   // operator's manual resolution of an uncertain send.
   persona_feedback: [...PERSONA_VERDICT_KEYS, ...DELIVERY_CARRIED_KEYS],
+  [WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE]: ["submissionId", "error"],
   persona_review: [],
   pr_handoff: [...DELIVERY_CARRIED_KEYS],
   pr_handoff_prepare_error: ["submissionId", "error"],

@@ -70,6 +70,7 @@ const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { setForemanConfig } = await import("../src/server/foreman/config.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { buildApp } = await import("../src/server/routes.ts");
+const { WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
 // Browser-safe and imported here on purpose: the notice is only correct if the field the
 // DAEMON puts on the detail is the field the browser reads, and asserting the two halves in
 // different files is how they drift.
@@ -501,6 +502,48 @@ test("auto: a parked persona_feedback round resumes itself once the agent settle
     true,
   );
   await h.manager.stop();
+});
+
+test("auto: an answer after delivered Persona feedback resumes the unchanged checkout", async t => {
+  const sessionId = "auto-after-operator-answer";
+  const h = await personaFeedbackRun(sessionId, "v-auto-after-operator-answer", "auto");
+  t.after(() => h.manager.stop());
+  reportIdle(h, sessionId, h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "persona_feedback");
+  const [initial] = h.store.listSubmissions(h.runId);
+  assert.ok(initial);
+  assert.equal(h.store.listSubmissions(h.runId).length, 1, "the unchanged checkout alone cannot resume");
+
+  const question = "Does hand-back allow a pre-upgrade exception?";
+  const response = "Accept manual recovery for pre-upgrade non-empty remnants. Keep automatic recovery for new leases.";
+  const review = new ReviewManager(h.registry).create(sessionId, "input", question, "", null,
+    { workflowDecisionEligible: true });
+  const resolved = await h.app.request(`/api/reviews/${review.id}/resolve`, {
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ action: "answer", by: "human", response }),
+  });
+  assert.equal(resolved.status, 200);
+  const { resolvedAt } = await resolved.json() as { resolvedAt: number };
+  assert.ok(resolvedAt > h.store.getRun(h.runId)!.intent!.frozenAt);
+  reportIdle(h, sessionId, h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  const [, resumed] = h.store.listSubmissions(h.runId);
+  assert.ok(resumed, "the answer should open the next round without a repository change");
+  assert.equal(resumed.triggerSource, "session");
+  assert.equal(resumed.round, initial.round + 1);
+  const before = WorkflowContextSnapshotSchema.parse(initial.context);
+  const after = WorkflowContextSnapshotSchema.parse(resumed.context);
+  assert.deepEqual(after.operatorAnswers, [{ reviewId: review.id, answeredAt: resolvedAt, answer: response, question }]);
+  assert.equal(after.evidence.headSha, before.evidence.headSha);
+  assert.equal(after.evidence.diffFingerprint, before.evidence.diffFingerprint);
+  assert.equal(after.evidence.transcriptAnchor, before.evidence.transcriptAnchor);
+
+  await waitFor(() => h.store.listDeliveries(h.runId).some(delivery =>
+    delivery.submissionId === resumed.id && delivery.state === "delivered"), "second round feedback was not delivered");
+  reportIdle(h, sessionId, h.agentSessionId, h.paneId);
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(h.runId).length, 2, "the same decision history cannot open another round");
 });
 
 test("a parked run pinned to a shipped auto version resumes after its session settles", async t => {

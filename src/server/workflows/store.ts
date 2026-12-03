@@ -144,6 +144,7 @@ import {
 import { SESSION_ACTION_COMPLETION_CAPABILITIES } from "@shared/workflow.ts";
 import {
   WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE,
+  WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
   workflowPreparationRecovery,
   preparationRecoveryDue,
   WORKFLOW_CAPTURE_REPAIR_LIMIT,
@@ -221,7 +222,10 @@ import type { LlmRunnerId } from "@shared/llm.ts";
 import { THINKING_LEVELS } from "@shared/types.ts";
 import type { SessionIntentGuard, ThinkingLevel } from "@shared/types.ts";
 import { LLM_RUNNER_IDS } from "@shared/llm.ts";
-import { consumePromptedGeneration, getInspectorPr, openDb, readCodeRabbit } from "../db.ts";
+import {
+  consumePromptedGeneration, getInspectorPr, openDb, readCodeRabbit, retainWorkflowOperatorAnswers,
+  workflowDecisionRecordingOrder,
+} from "../db.ts";
 import { BUILTIN_PERSONAS } from "./builtin-personas.ts";
 import { BUILTIN_SESSION_ACTIONS } from "./builtin-session-actions.ts";
 import { BUILTIN_WORKFLOWS, type BuiltinWorkflow } from "./builtin-workflows.ts";
@@ -5459,6 +5463,7 @@ export class WorkflowStore {
     for (const binding of expected) {
       if (binding.sessionId !== sourceId) throw new Error("Conflicting workflow owner");
       this.mutate(() => {
+        this.moveReviewAnswerAttachment(binding.id, sourceId, now);
         this.db.prepare("UPDATE workflow_bindings SET session_id = ?, updated_at = ? WHERE id = ?")
           .run(successorId, now, binding.id);
         // Payload and historical attribution stay immutable. Only an unsent destination moves.
@@ -5546,6 +5551,11 @@ export class WorkflowStore {
     now = Date.now(),
   ): WorkflowBinding | null {
     return this.mutate(() => {
+      const prior = this.getBinding(id);
+      if (prior && prior.state !== "archived"
+          && (prior.state !== "active" || prior.sessionId !== input.sessionId || prior.noteKey !== input.noteKey)) {
+        this.moveReviewAnswerAttachment(id, prior.state === "active" ? prior.sessionId : null, now);
+      }
       this.db.prepare(
         `UPDATE workflow_bindings
             SET note_key = ?, session_id = ?, session_agent = ?, session_name = ?,
@@ -5563,6 +5573,22 @@ export class WorkflowStore {
       );
       return this.getBinding(id);
     }, (result) => result ? { kind: "binding", id, now } : null);
+  }
+
+  private moveReviewAnswerAttachment(bindingId: string, departingSessionId: string | null, now: number): void {
+    const run = this.activeRunForBinding(bindingId);
+    if (!run?.intent) return;
+    this.retainAttachedReviewAnswers(run, departingSessionId);
+    this.db.prepare(`
+      INSERT INTO workflow_run_review_attachment_boundaries (run_id, attached_at, recording_order)
+      VALUES (?, ?, ?)
+      ON CONFLICT (run_id) DO UPDATE SET attached_at = excluded.attached_at, recording_order = excluded.recording_order
+    `).run(run.id, now, workflowDecisionRecordingOrder(this.db));
+  }
+
+  private retainAttachedReviewAnswers(run: WorkflowRun | null, sessionId: string | null): void {
+    if (!run?.intent || !sessionId) return;
+    retainWorkflowOperatorAnswers(this.db, run.id, sessionId, run.intent.frozenAt, run.intent.decisionOrderAtFreeze);
   }
 
   claimBySourceKey(sourceKey: string): WorkflowBindingClaim | null {
@@ -7991,9 +8017,14 @@ export class WorkflowStore {
     });
   }
 
-  /** Validate every probed publication under the same write lock that spends the shared cycle. */
-  claimForemanCompletions(inputs: ForemanCompletionStoreInput[], remainingMs = PUBLICATION_REVISION_BUDGET_MS): ForemanCompletionStoreResult[] {
+  /** Validate publication and operator answers under the same write lock that spends the shared cycle. */
+  claimForemanCompletions(
+    inputs: ForemanCompletionStoreInput[],
+    remainingMs = PUBLICATION_REVISION_BUDGET_MS,
+    verifyOperatorAnswers?: () => void,
+  ): ForemanCompletionStoreResult[] {
     return transaction(this.db, () => {
+      verifyOperatorAnswers?.();
       const reservations: ForemanCompletionStoreResult[] = [];
       const deadline = performance.now() + remainingMs;
       const matches = (input: ForemanCompletionStoreInput) => performance.now() < deadline
@@ -9696,6 +9727,70 @@ export class WorkflowStore {
     return this.mustSubmission(id);
   }
 
+  /** Retire queued work on stale decisions, and park only after running work has settled. */
+  holdSubmissionForOperatorDecisions(runId: string, submissionId: string, error: string, now: number,
+    unsentAction?: { attemptId: string; refusedDeliveryId?: string }):
+    "draining" | "parked" | null {
+    return this.transact((db) => {
+      const run = this.getRunMetadata(runId);
+      const latest = this.latestSubmissionMetadata(runId);
+      if (!run || latest?.id !== submissionId || latest.status !== "running") return null;
+      const waitingToDeliver = run.status === "waiting_for_action" || (run.status === "blocked"
+        && (run.currentPhase === "delivery_blocked" || run.currentPhase === "delivery_refused"));
+      if (run.status !== "running" && !(unsentAction && waitingToDeliver)) return null;
+      const hold = this.operatorDecisionRefreshReason(runId, submissionId);
+      const detail = { submissionId, error: hold ?? error };
+      if (unsentAction) {
+        const action = this.getAttempt(unsentAction.attemptId);
+        if (action?.state !== "waiting" || action.submissionId !== submissionId || !action.sessionAction) return null;
+        const deliveries = this.listDeliveriesForAttempt(action.id);
+        // Once a write might have reached the session, keep the existing confirmation and
+        // recovery path. Only the writer can prove that its sending packet was never pasted.
+        if (deliveries.some(delivery => delivery.deliveredAt !== null || delivery.state === "delivered"
+            || delivery.state === "uncertain"
+            || (delivery.state === "sending" && delivery.id !== unsentAction.refusedDeliveryId))) return null;
+        for (const delivery of deliveries) {
+          if (delivery.state !== "cancelled") this.setDeliveryState(delivery.id, "cancelled", detail.error, now);
+        }
+        this.finishAttempt(action.id, { state: "cancelled", error: detail.error, output: action.output }, now);
+      }
+      if (hold === null) this.appendEvent(runId, "submission_operator_decisions_stale", detail, now);
+      const cancelled = db.prepare(`UPDATE workflow_node_attempts
+        SET state = 'cancelled', error = ?, retry_at = NULL, updated_at = ?, finished_at = ?
+        WHERE submission_id = ? AND state IN ('queued', 'retry_wait')`).run(detail.error, now, now, submissionId);
+      // A check may still own a pooled worktree. Its normal completion and cleanup paths
+      // must settle before the run can offer another submission.
+      if (db.prepare("SELECT 1 FROM workflow_node_attempts WHERE submission_id = ? AND state = 'running' LIMIT 1")
+        .get(submissionId)) return hold === null || Number(cancelled.changes) > 0 ? "draining" : null;
+      this.setSubmissionState(submissionId, "waiting_for_session", now);
+      this.setRunState(runId, "waiting_for_session", WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
+        withInspectorGate(detail, inspectorGateState(run)), now);
+      return "parked";
+    });
+  }
+
+  submissionRequiresOperatorDecisionRefresh(runId: string, submissionId: string): boolean {
+    return this.operatorDecisionRefreshReason(runId, submissionId) !== null;
+  }
+
+  operatorDecisionRefreshReason(runId: string, submissionId: string): string | null {
+    const row = this.db.prepare(`SELECT json_extract(payload_json, '$.error') AS error FROM workflow_events
+      WHERE run_id = ? AND event_kind = 'submission_operator_decisions_stale'
+        AND json_extract(payload_json, '$.submissionId') = ? LIMIT 1`).get(runId, submissionId) as { error: string } | undefined;
+    return row?.error ?? null;
+  }
+
+  /** Compact decision identity for resumption without reopening the frozen context. */
+  submissionOperatorAnswerSummary(runId: string, submissionId: string): { count: number; digest: string | null } {
+    const row = this.db.prepare(`SELECT
+        COALESCE(json_extract(payload_json, '$.operatorAnswerCount'), 0) AS count,
+        json_extract(payload_json, '$.operatorAnswersDigest') AS digest
+      FROM workflow_events WHERE run_id = ? AND event_kind = 'submission_captured'
+        AND json_extract(payload_json, '$.submissionId') = ? ORDER BY id DESC LIMIT 1`)
+      .get(runId, submissionId) as { count: number; digest: string | null } | undefined;
+    return row ?? { count: 0, digest: null };
+  }
+
   /**
    * The exact artifact an externally sourced run is entitled to review, or null.
    *
@@ -10482,14 +10577,15 @@ export class WorkflowStore {
   }
 
   /** Newest first. For Local Inspector, exclude uncharged attempts interrupted before review. */
-  listCheckAttemptsWithExecutionClaim(runId: string, nodeId: string, slot: WorkflowCheckSlot): WorkflowNodeAttempt[] {
+  listCheckAttemptsWithExecutionClaim(runId: string, nodeId: string, slot: WorkflowCheckSlot, minimumRound = 0): WorkflowNodeAttempt[] {
     return (this.db.prepare(
       `SELECT a.* FROM workflow_node_attempts a
          JOIN workflow_submissions s ON s.id = a.submission_id
         WHERE s.run_id = ? AND a.node_id = ? AND a.check_run_slot = ?
+          AND s.round >= ?
           AND (a.check_run_slot <> 'inspector' OR ${countedCheckRun})
         ORDER BY s.round DESC, s.segment DESC, a.created_at DESC, a.attempt DESC`,
-    ).all(runId, nodeId, slot) as unknown[]).map(parseWorkflowNodeAttemptRow);
+    ).all(runId, nodeId, slot, minimumRound) as unknown[]).map(parseWorkflowNodeAttemptRow);
   }
 
   /** Every attempt for a run in the same evidence and attempt order as per-submission reads. */
@@ -12092,6 +12188,21 @@ export class WorkflowStore {
     ).all(runId) as unknown[]).map(parseWorkflowEventRow);
   }
 
+  *runEventsOfKind(runId: string, kind: string): Iterable<WorkflowEvent> {
+    const rows = this.db.prepare(
+      "SELECT * FROM workflow_events WHERE run_id = ? AND event_kind = ? ORDER BY id ASC",
+    ).iterate(runId, kind);
+    for (const row of rows) yield parseWorkflowEventRow(row);
+  }
+
+  *recordedOperatorDecisionEvents(runId: string): Iterable<{ event: WorkflowEvent; recordingOrder: number | null }> {
+    const rows = this.db.prepare(`SELECT e.*, recorded.ordinal AS recordingOrder
+      FROM workflow_events AS e LEFT JOIN workflow_decision_recording_order AS recorded ON recorded.workflow_event_id = e.id
+      WHERE e.run_id = ? AND e.event_kind = 'operator_decision_recorded' ORDER BY e.id ASC`).iterate(runId) as
+      Iterable<{ recordingOrder: number | null }>;
+    for (const row of rows) yield { event: parseWorkflowEventRow(row), recordingOrder: row.recordingOrder };
+  }
+
   /**
    * The newest events of one kind across EVERY run, for a fleet-wide aggregate.
    *
@@ -13210,10 +13321,11 @@ export class WorkflowStore {
     return transaction(this.db, () => {
       const binding = this.getBinding(id);
       if (!binding || binding.state === "archived") return binding;
+      const active = this.activeRunForBinding(id);
+      if (binding.state === "active") this.retainAttachedReviewAnswers(active, binding.sessionId);
       this.db.prepare(
         `UPDATE workflow_bindings SET state = 'orphaned', session_id = NULL, updated_at = ? WHERE id = ?`,
       ).run(now, id);
-      const active = this.activeRunForBinding(id);
       if (active) {
         this.db.prepare(
           `UPDATE workflow_node_attempts SET state = 'cancelled', error = ?, updated_at = ?,
@@ -13249,10 +13361,11 @@ export class WorkflowStore {
     return transaction(this.db, () => {
       const binding = this.getBinding(id);
       if (!binding || binding.state === "archived") return binding;
+      const active = this.activeRunForBinding(id);
+      if (binding.state === "active") this.retainAttachedReviewAnswers(active, binding.sessionId);
       this.db.prepare(
         `UPDATE workflow_bindings SET state = 'paused', updated_at = ? WHERE id = ?`,
       ).run(now, id);
-      const active = this.activeRunForBinding(id);
       if (active) {
         this.db.prepare(
           `UPDATE workflow_node_attempts SET state = 'cancelled', error = ?, updated_at = ?,

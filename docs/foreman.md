@@ -198,6 +198,18 @@ The Ship/Bugfix contract comes from the task's durable `Kind`, never from transc
 Personal sessions retain their ordinary completion boundary. See
 [work queues](work-queues.md) for the whole prompted path.
 
+<a id="workflow-decision-history"></a>
+
+Prompted completion reads the active workflow run for the session checkout Foreman is verifying.
+It uses that run's freeze boundary to select eligible `request_input` answers and includes
+decisions recorded directly on the run. Sibling repositories have their own workflow submissions.
+See [One review per repository](workflows.md#one-review-per-repository).
+
+Foreman applies the decisions to the requirements they address and holds completion if the full
+history cannot be read or changes during verification. The daemon also checks the verified decision
+digest when accepting the completion claim. The completion boundary, evidence requirements, and
+workflow gates still apply.
+
 **A workflow-bound `plan` task has a planning handoff.** Its approved Markdown/HTML, requested
 phase files and scheduling, verification, and applicable plan evidence must be ready. Its PR,
 review follow-through, CI waiting, merge, and the bound workflow's own validation or review

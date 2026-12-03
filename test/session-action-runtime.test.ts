@@ -23,6 +23,7 @@ import type { Source as InspectorCheckout } from "./helpers/local-inspector-acco
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { isLlmRunnerId, type LlmRunner } from "../src/shared/llm.ts";
 import type { Session } from "../src/shared/types.ts";
+import { WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE } from "../src/shared/workflow-lifecycle.ts";
 import type { InjectDeps, PromptWriteGuard } from "../src/server/actions.ts";
 import type { WorkflowEvidenceProbe } from "../src/server/workflows/context.ts";
 import type { WorkflowManagerOptions } from "../src/server/workflows/manager.ts";
@@ -191,6 +192,8 @@ interface HarnessOptions {
   resolveCommit?: WorkflowManagerOptions["resolveCommit"];
   /** A reviewer AFTER the last action, so downstream activation is observable. */
   downstream?: boolean | "nonreader";
+  /** Join the upstream Persona with an independent Check before the action. */
+  upstreamJoin?: boolean;
   /** Exercise the published fresh-evidence preflight on every evaluator-bound submission. */
   evidenceReadinessPolicy?: "off" | "criterion_mapped_v1";
   verdict?: () => "pass" | "fail";
@@ -459,6 +462,10 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
   const nodes: unknown[] = [
     { id: "session", kind: "session", position: { x: 0, y: 0 } },
     { id: "upstream", ...(options.inspectedCheckout ? { kind: "check", slot: "inspector" } : { kind: "persona", personaId: upstreamId }), position: { x: 150, y: 0 } },
+    ...(options.upstreamJoin ? [
+      { id: "independent-check", kind: "check", slot: "test", position: { x: 150, y: 100 } },
+      { id: "approval", kind: "all_pass", position: { x: 225, y: 0 } },
+    ] : []),
     ...chain.map((entry, index) => ({
       id: entry.node,
       kind: "session_action",
@@ -472,8 +479,16 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
   ];
   const edges: unknown[] = [
     { id: "e-start", source: "session", sourcePort: "submitted", target: "upstream", targetPort: "activate" },
-    { id: "f-upstream", source: "upstream", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    { id: "f-upstream", source: "upstream", sourcePort: "fail",
+      target: options.upstreamJoin ? "approval" : "session", targetPort: options.upstreamJoin ? "result" : "return_for_changes" },
   ];
+  if (options.upstreamJoin) {
+    edges.push(
+      { id: "start-check", source: "session", sourcePort: "submitted", target: "independent-check", targetPort: "activate" },
+      { id: "check-pass", source: "independent-check", sourcePort: "pass", target: "approval", targetPort: "result" },
+      { id: "check-fail", source: "independent-check", sourcePort: "fail", target: "approval", targetPort: "result" },
+    );
+  }
   if (options.parallelActions) {
     // One `pass` fans out to BOTH actions, so both become ready off the same receipt.
     for (const entry of chain) {
@@ -493,13 +508,13 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
       });
     }
   } else {
-    const sequence = ["upstream", ...chain.map((entry) => entry.node)];
+    const sequence = ["upstream", ...(options.upstreamJoin ? ["approval"] : []), ...chain.map((entry) => entry.node)];
     if (options.downstream) sequence.push("downstream");
     for (let index = 0; index < sequence.length; index += 1) {
       const from = sequence[index]!;
       const to = sequence[index + 1] ?? "end";
-      const port = from === "upstream" || from === "downstream" ? "pass" : "complete";
-      const targetPort = to === "end" ? "terminal" : "activate";
+      const port = from === "upstream" || from === "approval" || from === "downstream" ? "pass" : "complete";
+      const targetPort = to === "end" ? "terminal" : to === "approval" ? "result" : "activate";
       edges.push({ id: `e-${from}`, source: from, sourcePort: port, target: to, targetPort });
       if (port === "pass" && from !== "upstream") {
         edges.push({
@@ -1067,6 +1082,76 @@ test("an action activates as one waiting attempt, with no evaluator work and no 
     await h.stop();
   }
 });
+
+for (const boundary of ["queued behind a pause", "at the write guard"] as const) {
+  test(`a late decision retires a Persona-dependent action ${boundary}`, async (t) => {
+    let beforeWrite = () => {};
+    const upstreamJoin = boundary === "queued behind a pause";
+    const h = await harness(`stale-action-${boundary.replaceAll(" ", "-")}`, {
+      upstreamJoin, beforeInjectWrite: () => beforeWrite(),
+    });
+    t.after(() => h.stop());
+    h.reportPrompt("Verify the hand-back recovery policy before proceeding.");
+    const bound = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: h.sessionId });
+    assert.ok(bound.ok);
+    const answer = "Accept manual recovery for a pre-upgrade non-empty remnant and keep automatic recovery for new leases.";
+    const record = () => {
+      const run = h.store.activeRunForBinding(bound.value.id);
+      assert.ok(run?.intent);
+      const submission = h.store.latestSubmission(run.id)!;
+      assert.equal(h.store.latestAttemptForNode(submission.id, "upstream")?.state, "completed");
+      assert.ok(h.store.listReceipts(submission.id).some(receipt => receipt.edgeId === "e-upstream"));
+      if (upstreamJoin) {
+        assert.equal(h.store.latestAttemptForNode(submission.id, "independent-check")?.state, "completed");
+        assert.ok(h.store.listReceipts(submission.id).some(receipt => receipt.edgeId === "e-approval"));
+      }
+      assert.equal(h.store.latestAttemptForNode(submission.id, "act")?.state, "waiting");
+      assert.ok(h.manager.recordOperatorDecision(run.id, {
+        requestId: "a2345678-1234-4234-8234-123456789abc", decision: answer,
+      }).ok);
+    };
+    if (boundary === "queued behind a pause") {
+      h.registry.setSessionPause(h.sessionId, {
+        reason: "operator", phase: "frozen", since: Date.now(), interrupted: null, stopped: true,
+      });
+    } else {
+      beforeWrite = () => {
+        beforeWrite = () => {};
+        record();
+      };
+    }
+    const initial = await h.manager.submit(bound.value.id, { requestId: "initial-action" });
+    assert.ok(initial.ok);
+    const { run, submission } = initial.value;
+    await waitFor(() => h.store.listDeliveries(run.id).some(delivery => delivery.kind === "session_action"),
+      "the passing Persona did not prepare a downstream action");
+    const [packet] = h.store.listDeliveries(run.id);
+    if (boundary === "queued behind a pause") {
+      assert.equal(packet!.state, "prepared");
+      record();
+      h.registry.setSessionPause(h.sessionId, null);
+    }
+    await waitFor(() => h.store.getRun(run.id)?.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE
+      || h.injected.length > 0, "the stale action did not settle");
+    assert.equal(h.injected.length, 0, "the action must never send on a stale Persona pass");
+    assert.equal(h.store.getRun(run.id)?.status, "waiting_for_session");
+    assert.equal(h.store.getDelivery(packet!.id)?.state, "cancelled");
+    assert.equal(h.store.getAttempt(packet!.nodeAttemptId!)?.state, "cancelled");
+    assert.deepEqual(h.store.getSubmission(submission.id)?.context, submission.context);
+    assert.equal([...h.store.runEventsOfKind(run.id, "submission_operator_decisions_stale")].length, 1);
+
+    const fresh = await h.manager.resubmit(run.id, { requestId: "refresh-action-review" });
+    assert.ok(fresh.ok, !fresh.ok ? fresh.message : undefined);
+    assert.deepEqual(WorkflowContextSnapshotSchema.parse(fresh.value.submission.context).operatorAnswers?.map(row => row.answer), [answer]);
+    await waitFor(() => h.store.listDeliveries(run.id).some(delivery =>
+      delivery.submissionId === fresh.value.submission.id && delivery.state === "delivered"), "the freshly reviewed action did not send");
+    assert.partialDeepStrictEqual(h.store.latestAttemptForNode(fresh.value.submission.id, "upstream"), {
+      state: "completed", runner: "claude",
+    });
+    assert.equal(h.injected.length, 1);
+    assert.equal(h.store.getDelivery(packet!.id)?.state, "cancelled");
+  });
+}
 
 test("Live delivers the exact snapshot prompt once and parks in waiting_for_action", async () => {
   const h = await harness("live-delivery");

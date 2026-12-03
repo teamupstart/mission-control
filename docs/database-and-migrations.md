@@ -17,6 +17,19 @@ The practical implication is that a schema change is not just a new-table change
 also open safely against an operator's existing database. Keep the migration beside the
 schema and create dependent indexes only after the columns exist.
 
+`workflow_decision_recording_order` (schema 102) gives human input answers and direct run
+decisions a shared sequence within their recording transactions. Each sequence entry is
+removed with its source row. See
+[decision ordering and the freeze cutoff](workflows.md#operator-decision-cutoff).
+
+`workflow_run_retained_review_answers` (schema 103) links a departing session's eligible
+answers to its active run before the attachment changes. The original review stores the
+answer and attribution. Deleting a run or a review removes its links.
+`workflow_run_review_attachment_boundaries` (schema 104) records the start time and
+recording order of the current attachment. The live history and the links saved at
+detachment use that same boundary, so returning to a session does not admit answers
+recorded during the gap.
+
 `claude_rate_limit_cache` holds one validated snapshot of Claude's last reported subscription
 windows, including each window's recording time. The Registry restores it before serving a
 snapshot; terminal statusLine and SDK usage reports update the same record. Expired readings

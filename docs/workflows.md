@@ -1286,11 +1286,47 @@ check works on the text instead, so it still sees a machine-authored ask that ar
 authorship did not cover, and it is what would make a regression in that rule visible on a
 screen rather than only in a query.
 
+<a id="operator-decision-cutoff"></a>
+
 The session Goal stays live and keeps being displayed as the conversation's current objective.
 Transcript, diff, standards, coverage, and evidence remain live per-submission reads: only intent
-is frozen. Later human input does not amend the frozen ask; an ask that genuinely changed needs
-a new run. Existing frozen runs keep their original snapshots and criteria unchanged. Runs from
-before snapshots existed keep their prior live prompt (falling back to the compact goal),
+is frozen. When the operator answers a session's `request_input` question after the freeze,
+the next submission records the answer alongside the original criteria. Personas apply explicit
+answers to the requirements they address and continue evaluating the rest of the original contract.
+The submission snapshot includes the complete answers and their sources. The capture event records
+their count and includes their IDs when they fit the event budget. There is no rolling window that
+can displace an older answer. If the complete decision history exceeds the review prompt budget,
+capture stops and reports why. In-flight submissions keep their captured inputs.
+The daemon compares the captured decision history with the run's current history before a
+Persona starts or reuses a pass, before the workflow advances on Persona verdicts, and before
+a dependent Session action sends its instructions. A stale submission retires unsent actions
+and waits for fresh capture after active attempts settle. Resubmit through Runs, or let
+an automatic workflow resume when its usual gates permit. A changed decision can qualify for
+resubmission on its own, including after delivered Persona feedback. The workflow's repair and
+check limits still apply. Review answers and direct run decisions are presented in recording
+order, even if the clock moved backward. Legacy records without an ordinal appear first in
+timestamp order. When both the answer and the freeze have ordinals, those determine whether
+the answer came after the freeze. Otherwise the cutoff uses timestamps.
+A Check that fails while a decision refresh is pending still produces repair feedback. If a
+decision prompts resubmission and the Check has spent its allowance, the workflow looks at the
+latest execution for that checkout within the current allowance. If it failed, the run waits for
+the operator to raise the allowance before verification can continue. This applies after Check
+repair feedback and after returning to an earlier checkout.
+New `request_input` reviews mark their answers as eligible for workflow evaluation independently
+of the reminder setting. A still-running older MCP process signals a `request_input` question
+with the snoozable flag. The daemon accepts that format and records the review's eligibility.
+Existing rows without provenance still use their stored snoozable flag.
+When the same run moves between sessions, both reviewers receive eligible answers recorded
+after the original freeze while the answering session was attached. Returning to a session
+keeps its earlier attached answers and excludes answers from the gap.
+
+If a conflict surfaces without a pending question, open the affected active run in the Mission
+Control desktop app. In **Intent**, enter the decision and click **Record decision**. The app's
+own daemon verifies the click for the exact decision and run before writing it to the run history.
+A fresh resubmission applies the decision even when the checkout has stayed the same. Recording
+a decision neither starts a submission nor changes the run's repair allowance.
+
+Runs from before snapshots existed keep their prior live prompt (falling back to the compact goal),
 without adopting the durable objective or its new provenance fields mid-run.
 
 A deterministic intent fingerprint covers only the raw/refined goal and deduplicated genuine
@@ -1680,8 +1716,8 @@ proof-class suggestions without creating a `context_compaction` call, exactly as
 submission of the run does. It freezes its own replacement evidence and coverage, carries
 forward its parent's, remaps the current claim ids, and reruns readiness. Author claim ids are per-submission, so the remap
 reads this submission's claims through the previous submission's claims and mappings; a rephrased
-claim for an unchanged criterion therefore still matches. A changed human decision does NOT buy a
-fresh compaction - the run's intent was frozen at creation - so the criteria stay identical across
+claim for an unchanged criterion therefore still matches. Later operator answers are recorded
+alongside the criteria without triggering a fresh compaction, so the criteria stay identical across
 every round and segment. Submission events record whether criteria were reused and which
 immutable source supplied them. A run created before the intent snapshot existed keeps the older
 behaviour: it compacts per submission and a preflight child reuses its parent's criteria only
@@ -2493,8 +2529,9 @@ Each run is an ordinary single-repository review, and every rule on this page ap
 unchanged:
 
 - Its evidence - the diff, the working tree, the repository standards - is read from **its
-  own** worktree. The goal, the transcript and your decisions are shared, because the
-  conversation is one.
+  own** worktree. The goal and transcript come from the shared conversation. Each submission
+  selects eligible input-review answers using its own run's freeze boundary and includes
+  decisions recorded directly on that run.
 - Its GitHub Inspector gate pins **its own** repository's pull request. A review of one repository
   never pins or vetoes a sibling's, which is what keeps the two pull requests merging
   independently.

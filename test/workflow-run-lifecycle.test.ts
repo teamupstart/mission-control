@@ -183,6 +183,10 @@ const VALID_STATES: Record<WorkflowRunPhase, { detail: WorkflowJson | null; kind
     detail: asJson({ outcome: "fail", requestedChanges: [] }),
     kind: "opaque",
   },
+  operator_decision_refresh_required: {
+    detail: { submissionId: "s", error: "Operator decisions changed after capture." },
+    kind: "opaque",
+  },
   pr_handoff_prepare_error: { detail: asJson({ submissionId: "s", error: "e" }), kind: "opaque" },
   reattached_resubmit_required: {
     detail: asJson({ priorNoteKey: "a", noteKey: "b" }),

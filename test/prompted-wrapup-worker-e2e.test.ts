@@ -71,7 +71,7 @@ const IDLE_SETTLE_MS = 5_500;
  * there and ends it - a child that exits without reading leaves the parent writing to
  * a closed pipe.
  */
-function mkFakeClaude(opts: { fail: boolean; completions?: boolean[] }): { bin: string; log: string } {
+function mkFakeClaude(opts: { fail: boolean; completions?: boolean[]; requiredCompletionText?: string }): { bin: string; log: string } {
   const dir = tmp("fake-claude-");
   const log = join(dir, "calls.log");
   const bin = join(dir, "claude");
@@ -81,7 +81,8 @@ function mkFakeClaude(opts: { fail: boolean; completions?: boolean[] }): { bin: 
       ? `
   const call = fs.readFileSync(process.env.FAKE_CLAUDE_LOG, "utf8").split("\\n").filter(Boolean).length;
   const completions = ${JSON.stringify(opts.completions)};
-  const complete = completions[Math.min(call - 1, completions.length - 1)];
+  const requiredText = ${JSON.stringify(opts.requiredCompletionText ?? "")};
+  const complete = completions[Math.min(call - 1, completions.length - 1)] && Buffer.concat(chunks).toString("utf8").includes(requiredText);
   process.stdout.write(JSON.stringify({ result: JSON.stringify({ complete, summary: complete ? "the ask was satisfied" : "background work is still pending", gaps: [] }) }));`
       : `process.stdout.write(JSON.stringify({ result: JSON.stringify({ complete: true, summary: "the ask was satisfied", gaps: [] }) }));`;
   writeFileSync(
@@ -147,7 +148,11 @@ async function startStub(
         parsed = raw;
       }
       calls.push({ method: req.method ?? "GET", path: url.pathname, body: parsed });
-      const answer = route(req, url, raw);
+      const routed = route(req, url, raw);
+      // Existing fixture routes use a generic 200/null for unmodelled reads.
+      const answer = url.pathname.endsWith("/workflow-input-decisions") && (!routed || (routed.status === 200 && routed.json === null))
+        ? { status: 200, json: [] }
+        : routed;
       const status = answer?.status ?? 200;
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(answer ? answer.json : null));
@@ -1326,9 +1331,10 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
   );
 });
 
-test("an incomplete prompted hold re-arms on a task-notification turn and claims one workflow", async () => {
+test("an incomplete prompted hold re-arms on a later turn and Foreman verifies the operator's hand-back decision", async () => {
   const repo = tmp("pw-repo-");
-  const fake = mkFakeClaude({ fail: false, completions: [false, true] });
+  const answer = "Accept manual recovery only for pre-upgrade non-empty remnants.";
+  const fake = mkFakeClaude({ fail: false, completions: [false, true], requiredCompletionText: answer });
   const session = mkSession(repo);
   let queue = mkQueue(repo);
   let phase: "first-stop" | "task-notification" | "later-stop" = "first-stop";
@@ -1394,6 +1400,12 @@ test("an incomplete prompted hold re-arms on a task-notification turn and claims
       // The intent never advances. That is the production behavior under test: the
       // task-notification is automation, not a replacement objective from the human.
       return { status: 200, json: goalRecord };
+    }
+    if (p === "/api/sessions/s1/workflow-input-decisions") {
+      return { status: 200, json: phase === "first-stop" ? [] : [{
+        reviewId: "hand-back", answeredAt: laterStopAt, answer,
+        question: "How should hand-back handle existing remnants while new leases still recover automatically?",
+      }] };
     }
     if (p === "/api/sessions/s1/diff") {
       return {
@@ -1933,6 +1945,7 @@ async function runShipEvidenceScenario(input: {
   priorDecision?: NonNullable<SessionQueue["promptedDecision"]>;
   registrationEligible?: boolean | null;
   eligibilityAfterVerification?: boolean;
+  decisionReadFailure?: "initial unavailable" | "changed after verification" | "final unavailable";
   workflowId?: string | null;
   respectEvidencePolicy?: boolean;
 }): Promise<{ stub: Stub; out: string; prompt: string; log: string }> {
@@ -1982,6 +1995,21 @@ async function runShipEvidenceScenario(input: {
       };
     }
     if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: 100 } };
+    if (p === "/api/sessions/s1/workflow-input-decisions" && input.decisionReadFailure) {
+      const verified = claudeCalls(fake.log).length > 0;
+      if (input.decisionReadFailure === "initial unavailable"
+        || (verified && input.decisionReadFailure === "final unavailable")) {
+        return { status: 503, json: { error: "decision history unavailable" } };
+      }
+      const answers = [{
+        reviewId: "existing-decision", answeredAt: 1, answer: "Allow manual recovery for old remnants.",
+        question: "How should old remnants be handled?",
+      }];
+      if (verified) answers.push({
+        reviewId: "changed-after-verification", answeredAt: 2, answer: "Require another check.", question: "Is this complete?",
+      });
+      return { status: 200, json: answers };
+    }
     if (p === "/api/sessions/s1/workflow-evidence") {
       if (input.evidenceStatus && input.evidenceStatus !== 200) evidenceFailureAt = Date.now();
       const verificationFinished = claudeCalls(fake.log).length > 0;
@@ -2066,7 +2094,11 @@ async function runShipEvidenceScenario(input: {
       ? () => stub.to("POST", "/api/sessions/s1/workflow-completion").length > 0
       : input.stopOn === "consume"
         ? () => stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length > 0
-        : (output) => input.evidenceAfterVerification !== undefined
+        : (output) => input.decisionReadFailure
+          ? output.includes("could not read workflow input decisions")
+            || output.includes("workflow input decisions changed or are unavailable")
+            || stub.to("POST", "/api/sessions/s1/workflow-completion").length > 0
+          : input.evidenceAfterVerification !== undefined
           ? output.includes("workflow evidence changed during verification")
           : input.eligibilityAfterVerification !== undefined
           // Receiving the request is not proof that the worker processed its response.
@@ -2173,6 +2205,30 @@ test("missing eligibility or a disappeared evidence session cannot waive complet
     assert.equal(result.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length, 0);
   }
 });
+
+for (const failure of ["initial unavailable", "changed after verification", "final unavailable"] as const) {
+  test(`Foreman holds completion when workflow decisions are ${failure}`, async () => {
+    const initial = failure === "initial unavailable";
+    const result = await runShipEvidenceScenario({
+      verdict: { complete: true, summary: "would have completed", gaps: [] },
+      decisionReadFailure: failure,
+      stopOn: "none",
+    });
+    assert.match(result.out, initial
+      ? /could not read workflow input decisions/
+      : /workflow input decisions changed or are unavailable/);
+    assert.equal(claudeCalls(result.log).length, initial ? 0 : 1, result.out);
+    assert.equal(result.stub.to("GET", "/api/sessions/s1/workflow-input-decisions").length, initial ? 1 : 2);
+    assert.equal(result.stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0);
+    assert.equal(result.stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted").length, 0);
+    assert.equal(result.stub.to("POST", "/api/sessions/s1/inject").length, 0);
+    if (failure === "changed after verification") {
+      const prompt = readFileSync(result.prompt, "utf8");
+      assert.match(prompt, /Allow manual recovery for old remnants\./);
+      assert.doesNotMatch(prompt, /Require another check\./);
+    }
+  });
+}
 
 test("same-episode registered evidence is fenced into the prompt and a clean verdict claims", async () => {
   const result = await runShipEvidenceScenario({

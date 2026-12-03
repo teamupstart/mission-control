@@ -337,6 +337,8 @@ parallel, and failed stages return one focused repair list to the agent before t
 again. Published definitions are frozen, so a later edit cannot rewrite what an earlier run meant.
 By default, judges that have passed are skipped on later repair rounds of that run. Turn off
 **Skip judges that already passed** in Settings > Workflows to require fresh reviews each round.
+A new submission with a later recorded operator answer rechecks judges whose passes used earlier
+answers.
 
 Personas each own one reviewing concern. Session actions can send authored instructions back to the
 working agent, gather fresh evidence, and continue the graph. Reports, screenshots, logs, and exact

@@ -48,7 +48,7 @@ import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const nativeAddon = ensureNativeStateLockAddon();
-function interceptRemovalIO(t: TestContext, overrides: Partial<Pick<ReturnType<typeof nativePlanFiles>, "renamePlanEntry" | "unlinkEntryAt" | "readBoundedRemovalFiles" | "stageRemovalFile" | "linkMissingEntry">>) {
+function interceptRemovalIO(t: TestContext, overrides: Partial<Pick<ReturnType<typeof nativePlanFiles>, "renamePlanEntry" | "unlinkEntryAt" | "readBoundedRemovalFiles" | "stageRemovalFile" | "linkMissingEntry" | "removePlanDirectory">>) {
   const addon = createRequire(import.meta.url).cache[nativeAddon]!;
   const original = addon.exports;
   const replacement = Object.create(original, Object.getOwnPropertyDescriptors(overrides));
@@ -117,7 +117,7 @@ function fixture(t: TestContext, format = "sha1", storage?: RepositoryArtifactSt
     checkout = join(temp, "source");
   const root = join(temp, "store");
   mkdirSync(checkout);
-  t.after(() => rmSync(temp, { recursive: true, force: true }));
+
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd: checkout,
@@ -136,6 +136,10 @@ function fixture(t: TestContext, format = "sha1", storage?: RepositoryArtifactSt
   const lookup = (id: string) => requests.get(id) ?? null;
   const service = WorkflowRepositoryArtifactService.forRoot(store, root, storage);
   service.setActiveRequestLookup(lookup);
+  t.after(async () => {
+    await Promise.all(Array.from(service["releasingLeases"].values(), lease => lease.work));
+    rmSync(temp, { recursive: true, force: true });
+  });
   const write = (name: string, value: string | Buffer) => writeFileSync(join(checkout, name), value);
   function submission() {
     const id = randomUUID();
@@ -363,7 +367,7 @@ test("portable layered capture reads and diffs after source deletion, omits sens
   assert.ok(!entries.some((e) => e.path === "ignored"));
   assert.ok(entries.some((e) => e.path === "empty"));
   await lease.release();
-  assert.equal(existsSync(lease.objectDirectory), false);
+  await t.waitFor(() => assert.equal(existsSync(lease.objectDirectory), false));
   await f.service.release(first.submissionId);
   await f.service.reconcile();
   assert.equal(existsSync(artifact), false);
@@ -1418,11 +1422,16 @@ for (const kind of ["pending", "leases"] as const) {
     const [id] = readdirSync(parent);
     const payload = join(parent, id!, kind === "pending" ? "artifact" : "objects");
     const directory = lstatSync(payload, { bigint: true });
+    const allocation = lstatSync(dirname(payload), { bigint: true });
     const io = nativePlanFiles();
     const restoreInventory = interceptRemovalIO(t, { async readBoundedRemovalFiles(fd, limit) {
       if (kind === "pending" && fstatSync(fd, { bigint: true }).ino === directory.ino)
         throw Object.assign(new Error("busy"), { code: "EBUSY" });
       return io.readBoundedRemovalFiles(fd, limit);
+    }, async removePlanDirectory(fd, name) {
+      if (kind === "leases" && name === "objects" && fstatSync(fd, { bigint: true }).ino === allocation.ino)
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      return io.removePlanDirectory(fd, name);
     } });
     const fs = (await import("node:fs")).default;
     const { syncBuiltinESMExports } = await import("node:module");
@@ -1481,8 +1490,46 @@ test("an unmeasurable retained lease blocks allocation while independent digests
   await f.discardAndWait(await f.prepare());
 });
 
+test("verified reader release returns during stalled object removal and schedules final digest cleanup on settlement", { timeout: 20_000 }, async t => {
+  const storage = new RepositoryArtifactStorage(), f = fixture(t, "sha1", storage);
+  f.write("file", "reviewed materialization");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(snapshot);
+  const lease = await f.service.materialize(f.request(snapshot), signal);
+  const charge = storage.allocationBytes(lease.objectDirectory);
+  const inode = lstatSync(lease.objectDirectory, { bigint: true }).ino;
+  await f.service.release(snapshot.submissionId);
+  const io = nativePlanFiles(), stalled = deferred(), resume = deferred();
+  t.signal.addEventListener("abort", resume.resolve, { once: true });
+  const remove = interceptRemovalIO(t, { async removePlanDirectory(parent, name) {
+    if (name === "objects" && fstatSync(parent, { bigint: true }).ino === inode) { stalled.resolve(); await resume.promise; }
+    return io.removePlanDirectory(parent, name);
+  } });
+  try {
+    const released = lease.release();
+    await Promise.race([released, stalled.promise]);
+    assert.equal(await Promise.race([released.then(() => true), new Promise<boolean>(resolve => setImmediate(resolve, false))]), true);
+    assert.ok(existsSync(join(lease.objectDirectory, "objects")), "release handed off the reader payload");
+    await stalled.promise;
+    assert.equal(storage.allocationBytes(lease.objectDirectory), charge);
+    const published = join(f.root, "digests", snapshot.digest);
+    await verifyDirectory(published, snapshot.digest, signal);
+    f.write("file", "independent verification");
+    const other = await f.service.promote(await f.prepare(), f.submission());
+    f.activate(other);
+    assert.equal((await f.service.verify(other, signal)).digest, other.digest);
+    await lease.release();
+    resume.resolve();
+    await t.waitFor(() => assert.equal(f.service.artifacts().some(a => a.digest === snapshot.digest), false));
+    assert.equal(existsSync(published), false);
+    assert.equal(existsSync(lease.objectDirectory), false);
+    assert.deepEqual(readdirSync(join(f.root, "leases")), []);
+    assert.equal((await f.service.verify(other, signal)).digest, other.digest);
+  } finally { resume.resolve(); remove(); }
+});
+
 test("reader leases share storage with pending candidates until their directories are removed", async (t) => {
-  const f = fixture(t, "sha1", new RepositoryArtifactStorage(128_000, 160_000));
+  const storage = new RepositoryArtifactStorage(128_000, 160_000), f = fixture(t, "sha1", storage);
   f.write("file", randomBytes(96_000));
   const snapshot = await f.service.promote(await f.prepare(), f.submission());
   f.activate(snapshot);
@@ -1493,20 +1540,26 @@ test("reader leases share storage with pending candidates until their directorie
   assert.ok(f.service.activeSnapshot(snapshot.submissionId));
   const fs = (await import("node:fs")).default;
   const { syncBuiltinESMExports } = await import("node:module");
-  const remove = fs.rmdirSync;
-  const blocked = t.mock.method(fs, "rmdirSync", (...args: Parameters<typeof remove>) => {
-    if (args[0] === first.objectDirectory) throw Object.assign(new Error("lease still busy"), { code: "EBUSY" });
-    return remove(...args);
+  const parent = dirname(first.objectDirectory), bytes = storage.allocationBytes(first.objectDirectory);
+  let failures = 0;
+  const restore = await interceptDigestSync(t, parent, () => {
+    if (!existsSync(first.objectDirectory)) {
+      failures++;
+      throw Object.assign(new Error("lease parent sync failed"), { code: "EIO" });
+    }
   });
-  syncBuiltinESMExports();
   try {
-    await assert.rejects(first.release(), { code: "EBUSY" });
+    await first.release();
+    await t.waitFor(() => assert.ok(failures));
+    assert.ok(readdirSync(parent).some(name => name.endsWith(".empty")));
+    assert.equal(storage.allocationBytes(first.objectDirectory), bytes);
+    assert.throws(() => storage.checkTemporary(160_000 - bytes + 1), { code: "artifact_storage_limit" });
+    assert.equal((await f.service.reconcile()).orphans, 1);
     await assert.rejects(f.service.materialize(request, signal), { code: "artifact_unavailable" });
-  } finally {
-    blocked.mock.restore();
-    syncBuiltinESMExports();
-  }
-  assert.equal((await f.service.reconcile()).orphans, 0);
+  } finally { restore(); }
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  storage.checkTemporary(160_000);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
   const disk = t.mock.method(fs, "statfsSync", () => ({ bsize: 4096, bavail: 1 }));
   syncBuiltinESMExports();
   try {
@@ -1635,7 +1688,7 @@ for (const kind of ["pending", "leases"] as const) {
 
 for (const kind of ["pending", "leases"] as const) {
   test(`cleanup ownership survives process exit ${kind === "pending" ? "before" : "after"} removing a ${kind} directory`, async (t) => {
-    const f = fixture(t);
+    const storage = new RepositoryArtifactStorage(), f = fixture(t, "sha1", storage);
     f.write("file", "submitted");
     const snapshot = await f.service.promote(await f.prepare(), f.submission());
     f.activate(snapshot);
@@ -1660,10 +1713,14 @@ for (const kind of ["pending", "leases"] as const) {
           return remove(...args);
         };
       } else {
-        const remove = fs.rmdirSync;
-        fs.rmdirSync = (...args) => {
-          remove(...args);
-          if (args[0] === path) process.exit(71);
+        const open = fs.promises.open;
+        fs.promises.open = async (...args) => {
+          const handle = await open(...args);
+          if (args[0] === join(fs.realpathSync(root), "leases")) {
+            const sync = handle.sync.bind(handle);
+            handle.sync = () => fs.existsSync(path) ? sync() : process.exit(71);
+          }
+          return handle;
         };
       }
       syncBuiltinESMExports();
@@ -1671,7 +1728,7 @@ for (const kind of ["pending", "leases"] as const) {
       else await allocation.release();
     `, f.root, f.checkout, kind, JSON.stringify(request)]), { status: 71 });
     const parent = join(f.root, kind);
-    const ticket = readdirSync(parent).find(name => name.endsWith(".cleanup"));
+    const ticket = readdirSync(parent).find(name => name.endsWith(kind === "pending" ? ".cleanup" : ".empty"));
     assert.ok(ticket);
     const path = join(parent, ticket.split(".")[0]!);
     if (kind === "pending") {
@@ -1684,7 +1741,19 @@ for (const kind of ["pending", "leases"] as const) {
       assert.ok(existsSync(join(parent, ticket)));
       rmSync(path, { recursive: true });
       renameSync(original, path);
-    } else assert.equal(existsSync(path), false);
+    } else {
+      assert.equal(existsSync(path), false);
+      const { reader } = JSON.parse(readFileSync(join(parent, ticket), "utf8"));
+      assert.ok(reader.bytes > 0);
+      const restore = await interceptDigestSync(t, realpathSync(parent), () => {
+        throw Object.assign(new Error("restart before successful parent sync"), { code: "EIO" });
+      });
+      try {
+        assert.equal((await f.service.reconcile()).orphans, 1);
+        assert.equal(storage.allocationBytes(join(realpathSync(parent), ticket.split(".")[0]!)), reader.bytes);
+        assert.ok(existsSync(join(parent, ticket)));
+      } finally { restore(); }
+    }
     assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
     assert.deepEqual(readdirSync(parent), []);
     await f.service.release(snapshot.submissionId);
@@ -1946,7 +2015,7 @@ test("activation commits captured evidence atomically and corruption and namespa
   assert.equal(f.service.artifacts().find(row => row.digest === s.digest)?.state, "failed");
   rmSync(obj);
   await assert.rejects(f.service.materialize(r, signal));
-  assert.deepEqual(readdirSync(join(f.root, "leases")), []);
+  await t.waitFor(() => assert.deepEqual(readdirSync(join(f.root, "leases")), []));
   f.db.prepare("DELETE FROM workflow_submissions WHERE id=?").run(s.submissionId);
   renameSync(artifact, artifact + "-saved");
   symlinkSync(f.checkout, artifact);
@@ -3351,6 +3420,7 @@ for (const occupant of ["vacant", "verified copy"] as const) {
     });
     assert.equal((await reader.query("read", { path: "tracked" })).items[0]?.text, "fresh readable snapshot");
     await lease.release();
+    await t.waitFor(() => assert.deepEqual(readdirSync(join(f.root, "leases")), []));
     // A verified incumbent leaves the incoming seal with its own disposal
     // ticket. Finish that worker before handing the store to a fresh daemon.
     await t.waitFor(() => assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id), undefined));

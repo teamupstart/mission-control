@@ -310,6 +310,10 @@ materialization attempts relinquish their temporary directories even if removal 
 Once the payload is gone, a durable link to the owner marker survives outside the
 directory until removal completes. Recovery checks the directory device and inode
 before retrying a removal interrupted by daemon exit.
+A verified reader records its lease directory identity, digest and temporary byte charge.
+Release persists a link to that marker and hands the loose objects to a background worker.
+The charge and digest stay held through removal and the final parent directory sync.
+Maintenance replays the marker after failure or restart.
 Maintenance can then retry cleanup using their ownership markers. Periodic maintenance
 skips live candidates and leases. Discard relinquishes a candidate before replaying its
 publication intent, so maintenance can retry a failed replay in the same daemon.

@@ -57,14 +57,16 @@ export interface WorkflowRepositoryProvisionalSnapshot {
   digest: string;
   locator: string;
 }
+const generationSchema = z.strictObject({
+  digest: digestSchema, device: z.string().regex(/^\d+$/), inode: z.string().regex(/^\d+$/), bytes: z.int().nonnegative(),
+});
 const markerSchema = z.strictObject({
   id: z.uuid(),
   nonce: z.uuid(),
   kind: z.enum(["pending", "leases"]),
   createdAt: z.int().positive(),
-  sealed: z.strictObject({
-    digest: digestSchema, device: z.string().regex(/^\d+$/), inode: z.string().regex(/^\d+$/), bytes: z.int().nonnegative(),
-  }).optional(),
+  sealed: generationSchema.optional(),
+  reader: generationSchema.optional(),
 });
 type Marker = z.infer<typeof markerSchema>;
 type Namespace = Marker["kind"] | "digests" | "removals" | "detaching";
@@ -90,10 +92,13 @@ async function publishedFiles(path: string, limit: number) {
   return { files, bytes };
 }
 
+// A hard link to the lease owner carries the original charge across partial
+// removal and restart. "empty" is installed only after the payload removal is synced.
+const leaseTicket = /^([a-f0-9-]{36})\.(\d+)\.(\d+)\.(releasing|empty)$/;
 const cleanupTicket = /^([a-f0-9-]{36})\.(\d+)\.(\d+)\.cleanup$/;
 
 function removalReceipt(parent: string, ticket: string, nonce?: string) {
-  const match = cleanupTicket.exec(ticket) ?? unavailable();
+  const match = cleanupTicket.exec(ticket) ?? (basename(parent) === "leases" ? leaseTicket.exec(ticket) : null) ?? unavailable();
   const id = z.uuid().parse(match[1]);
   const proof = join(parent, ticket);
   const linked = lstatSync(proof, { bigint: true });
@@ -112,7 +117,7 @@ function removalReceipt(parent: string, ticket: string, nonce?: string) {
       owner = name;
     }
   }
-  return { path, dir, proof, owner };
+  return { path, dir, proof, owner, marker };
 }
 
 function finishRemoval(parent: string, ticket: string) {
@@ -167,6 +172,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   private readonly candidates = new Map<string, WorkflowRepositoryArtifactCandidate>();
   private readonly sealed = new WeakMap<WorkflowRepositoryArtifactCandidate, { checkout: string; dev: bigint; ino: bigint }>();
   private tail: Promise<void> = Promise.resolve();
+  private readonly releasingLeases = new Map<string, { nonce: string; work: Promise<boolean> }>();
   private readonly readerDigests = new Map<string, string>();
   private readonly removals = new Map<string, Promise<boolean>>();
   private readonly scheduledCleanup = new Set<string>();
@@ -763,13 +769,18 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           this.ownership.recordLocalLease(identity.workloadId, marker.id, marker.nonce);
           const manifest = await this.verifyPublished(identity.digest, signal, path);
           this.checkRequest(identity);
+          const { dev, ino } = lstatSync(path, { bigint: true });
+          marker.reader = { digest: identity.digest, device: String(dev), inode: String(ino), bytes: this.storage.retainAllocation(path, 0) };
+          writeFileSync(join(path, "owner.tmp"), JSON.stringify(marker), { flag: "wx", mode: 0o600, flush: true });
+          renameSync(join(path, "owner.tmp"), join(path, "owner.json"));
+          syncDirectory(path);
           this.ownership.verified(identity.digest);
           this.readerDigests.set(marker.id, identity.digest);
           return {
             identity,
             descriptor: descriptor(manifest, identity.digest, marker.id),
             objectDirectory: path,
-            release: () => this.releaseLocalLease(marker.id, marker.nonce),
+            release: async () => { await this.queueReaderRelease(marker.id, marker.nonce); },
           };
         } catch (error) {
           this.abandon(marker);
@@ -1024,12 +1035,108 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       return false;
     }
   }
-  /** The local supervisor proved the process group empty. Remove only its recorded lease. */
-  releaseLocalLease(id: string, nonce: string) {
+  private async handoffReaderLease(path: string, marker: Marker) {
+    const reader = marker.reader ?? unavailable();
+    const { dev, ino } = lstatSync(path, { bigint: true });
+    if (reader.device !== String(dev) || reader.inode !== String(ino)) unavailable();
+    const parent = dirname(path), receipt = `${marker.id}.${dev}.${ino}.releasing`;
+    await fs.link(join(path, "owner.json"), join(parent, receipt));
+    await syncDirectoryAsync(parent);
+    return { work: this.drainReaderLease(parent, receipt, marker.nonce) };
+  }
+
+  private drainReaderLease(parent: string, receipt: string, nonce?: string) {
+    const match = leaseTicket.exec(receipt) ?? unavailable();
+    const id = z.uuid().parse(match[1]);
+    const [, , device, inode, phase] = match;
+    const proof = join(parent, receipt);
+    if (!lstatSync(proof).isFile()) unavailable();
+    const marker = markerSchema.parse(JSON.parse(readFileSync(proof, "utf8")));
+    const reader = marker.reader ?? unavailable();
+    if (marker.kind !== "leases" || marker.id !== id || (nonce && marker.nonce !== nonce) ||
+        reader.device !== device || reader.inode !== inode || this.ownership.localLease(id)?.group_pid != null) unavailable();
+    const path = join(parent, id);
+    this.storage.retainAllocation(path, reader.bytes);
+    this.readerDigests.set(id, reader.digest);
+    const work = (async () => {
+      const namespace = await fs.open(parent, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try {
+        let proofName = receipt;
+        const verified = removalReceipt(parent, receipt, marker.nonce);
+        const io = nativePlanFiles();
+        const directory = await fs.open(path, constants.O_DIRECTORY | constants.O_NOFOLLOW).catch(error => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        });
+        try {
+          if (directory) {
+            const stat = await directory.stat({ bigint: true });
+            if (String(stat.dev) !== device || String(stat.ino) !== inode) unavailable();
+          }
+          if (phase === "releasing") {
+            if (!directory || !verified.owner) return unavailable();
+            // Only the private materialization payloads are disposable. The
+            // native worker traverses objects relative to the held lease fd.
+            await namespace.sync();
+            await io.removePlanDirectory(directory.fd, "objects");
+            let shallow: number | undefined;
+            try { shallow = io.openPlanEntry(directory.fd, "shallow", constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+            if (shallow !== undefined) {
+              try { await io.unlinkEntryAt(directory.fd, "shallow", io.heldRemovalFileIdentity(shallow)); }
+              finally { closeSync(shallow); }
+            }
+            const remaining = await io.readBoundedRemovalFiles(directory.fd, 1);
+            if (remaining.length !== 1 || remaining[0]?.name !== "owner.json") unavailable();
+            await directory.sync();
+            proofName = receipt.replace(/\.releasing$/, ".empty");
+            io.renamePlanEntry(namespace.fd, receipt, proofName, false);
+          }
+          const confirmed = removalReceipt(parent, proofName, marker.nonce);
+          await namespace.sync();
+          if (directory) {
+            if (confirmed.owner) {
+              const fd = io.openPlanEntry(namespace.fd, proofName, constants.O_RDONLY | constants.O_NOFOLLOW);
+              try { await io.unlinkEntryAt(directory.fd, "owner.json", io.heldRemovalFileIdentity(fd)); }
+              finally { closeSync(fd); }
+            }
+            await io.unlinkEntryAt(namespace.fd, id, directory.fd);
+          }
+          // The empty receipt and its charge survive a failed final parent sync.
+          await namespace.sync();
+          this.ownership.finishLease(id);
+          await fs.unlink(confirmed.proof);
+          this.storage.release(path);
+          this.forget(id);
+          this.readerDigests.delete(id);
+          this.scheduleDigestCleanup(reader.digest);
+          return true;
+        } finally { await directory?.close(); }
+      } finally { await namespace.close(); }
+    })().catch(error => {
+      workflowLog("warn", { event: "repository_lease_cleanup", error: workflowErrorCode(error) });
+      return false;
+    }).finally(() => this.releasingLeases.delete(id));
+    this.releasingLeases.set(id, { nonce: marker.nonce, work });
+    return work;
+  }
+
+  /** A supervisor confirming cleanup needs the worker result. Wait outside the publication queue. */
+  async releaseLocalLease(id: string, nonce: string) {
+    const removal = await this.queueReaderRelease(id, nonce);
+    if (removal && !await removal.work) unavailable();
+  }
+
+  private queueReaderRelease(id: string, nonce: string) {
     return this.exclusive(async () => {
       z.uuid().parse(id);
       z.uuid().parse(nonce);
       if (this.ownership.localLease(id)?.group_pid != null) unavailable();
+      const active = this.releasingLeases.get(id);
+      if (active) {
+        if (active.nonce !== nonce) unavailable();
+        return active;
+      }
       const dir = this.namespace("leases", false);
       if (!dir) {
         this.storage.release(join(this.root, "leases", id));
@@ -1037,13 +1144,21 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         this.finishReader(id);
         return;
       }
-      const ticket = readdirSync(dir).find(name => cleanupTicket.exec(name)?.[1] === id);
+      const names = readdirSync(dir);
+      const receipt = names.find(name => leaseTicket.exec(name)?.[1] === id);
+      if (receipt) {
+        await syncDirectoryAsync(dir);
+        return { work: this.drainReaderLease(dir, receipt, nonce) };
+      }
+      const ticket = names.find(name => cleanupTicket.exec(name)?.[1] === id);
       if (ticket) {
         const proof = join(dir, ticket);
         if (!lstatSync(proof).isFile() || markerSchema.parse(JSON.parse(readFileSync(proof, "utf8"))).nonce !== nonce) unavailable();
         this.storage.release(finishRemoval(dir, ticket));
         this.forget(id);
       } else if (lstatSync(join(dir, id), { throwIfNoEntry: false })) {
+        const { marker, path } = this.allocation("leases", id, nonce);
+        if (marker.reader) return this.handoffReaderLease(path, marker);
         this.remove("leases", id, nonce);
       } else {
         this.storage.release(join(dir, id));
@@ -1088,6 +1203,27 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
 
   async reconcile(mode: "startup" | "maintenance" = "maintenance") {
     const startupOnly = mode === "startup";
+    // Restore the full charge before admitting new writes. Maintenance can
+    // wait for a lease worker without holding the foreground publication queue.
+    const leaseJobs = await this.exclusive(async () => {
+      const jobs: Promise<boolean | "in_progress">[] = [];
+      const parent = this.namespace("leases", false);
+      if (parent) for (const name of readdirSync(parent)) {
+        const match = leaseTicket.exec(name);
+        if (!match) continue;
+        const id = match[1]!;
+        const active = this.releasingLeases.get(id);
+        if (active) { jobs.push(active.work.then(ok => ok ? "in_progress" as const : false)); continue; }
+        try {
+          jobs.push(this.drainReaderLease(parent, name));
+        } catch (error) {
+          workflowLog("warn", { event: "repository_lease_cleanup", error: workflowErrorCode(error) });
+          jobs.push(Promise.resolve(false));
+        }
+      }
+      return jobs;
+    });
+    const leaseResults = startupOnly ? [] : await Promise.all(leaseJobs);
     const result = await this.exclusive(async () => {
       const pending: Promise<boolean>[] = [];
       const rollbacks: Promise<boolean>[] = [];
@@ -1123,6 +1259,8 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         const names = readdirSync(directory);
         const removing = new Set<string>();
         for (const name of names) {
+          const releasing = kind === "leases" && leaseTicket.exec(name);
+          if (releasing) { removing.add(releasing[1]!); continue; }
           const ticket = cleanupTicket.exec(name);
           if (!ticket) continue;
           removing.add(ticket[1]!);
@@ -1143,7 +1281,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           }
         }
         for (const id of names) {
-          if (cleanupTicket.test(id) || this.live.has(id) || removing.has(id) || (kind === "pending" && this.removals.has(id))) continue;
+          if ((kind === "leases" && leaseTicket.test(id)) || cleanupTicket.test(id) || this.live.has(id) || removing.has(id) || (kind === "pending" && this.removals.has(id))) continue;
           if (kind === "leases" && this.ownership.localLease(id)) {
             // Retain the lease and its storage charge until provider cleanup is confirmed.
             if (!await this.accountRetainedLease(directory, id)) orphans++;
@@ -1153,6 +1291,11 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           try {
             const allocation = this.allocation(kind, id);
             owned = allocation.path;
+            if (kind === "leases" && allocation.marker.reader) {
+              const { work } = await this.handoffReaderLease(owned, allocation.marker);
+              rollbacks.push(work);
+              continue;
+            }
             const rollback = kind === "pending" ? this.ownership.removalById(id) : null;
             const hasIntent = kind === "pending" && existsSync(join(owned, "promotion"));
             if (kind === "pending" && (rollback?.rollback_nonce || hasIntent || allocation.marker.sealed || existsSync(join(owned, "artifact", "manifest.json")))) {
@@ -1206,8 +1349,8 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     });
     const { pending } = result;
     const settled = startupOnly ? [] : await Promise.all(result.rollbacks);
-    const orphans = result.orphans + settled.filter(ok => !ok).length;
-    const deleted = result.deleted + settled.filter(Boolean).length + (startupOnly ? 0 : (await Promise.all(pending)).filter(Boolean).length);
+    const orphans = result.orphans + settled.filter(ok => !ok).length + leaseResults.filter(ok => !ok).length;
+    const deleted = result.deleted + leaseResults.filter(ok => ok === true).length + settled.filter(Boolean).length + (startupOnly ? 0 : (await Promise.all(pending)).filter(Boolean).length);
     if (deleted || orphans) workflowLog("info", { event: "repository_reconciled", deleted, failed: orphans });
     return { deleted, orphans };
   }

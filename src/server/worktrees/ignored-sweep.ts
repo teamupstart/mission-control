@@ -61,6 +61,7 @@ async function dependencyTree(path: string, sha: string, git: typeof isolatedGit
   }
   const sourceDirectories = new Map<string, boolean>();
   async function isSourceDirectory(entry: string) {
+    if (entry === ".") return true; // ls-tree omits the checkout root itself.
     if (!directories.has(entry)) return false;
     const cached = sourceDirectories.get(entry);
     if (cached !== undefined) return cached;
@@ -330,7 +331,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     }
     seen.set(entry, await lstat(absolute));
     const backing = await traceLink(entry, "installed");
-    if (backing === "." || join(path, backing) !== physical) throw new Error(`Cannot confirm dependency link target: ${entry}`);
+    if (join(path, backing) !== physical) throw new Error(`Cannot confirm dependency link target: ${entry}`);
     // Git supplies tracked workspace sources. Their untracked children still
     // need independent classification, including any nested dependency roots.
     if (files.has(backing) || await isSourceDirectory(backing)) return;
@@ -350,7 +351,6 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       inspected.add(link);
       budget();
       const backing = await traceLink(link, "target");
-      if (backing === ".") throw new Error(`Cannot confirm dependency link target: ${link}`);
       if (files.has(backing) || await isSourceDirectory(backing)) return;
       const { declaredRoot, conventionalRoot } = matchRoots(link.split("/"));
       if (!directories.has(backing)) {

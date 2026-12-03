@@ -1467,6 +1467,33 @@ for (const kind of ["installed", "tracked"]) {
   });
 }
 
+for (const kind of ["installed", "tracked"]) {
+  test(`${kind} dependency link to the checkout root keeps the package and sweeps unrelated output`, async () => {
+    const { path, origin, manager, lease, acquire } = await fixture();
+    const root = kind === "tracked" ? origin : path;
+    const link = "apps/ui/node_modules/root-package";
+    mkdirSync(dirname(join(root, link)), { recursive: true });
+    symlinkSync("../../..", join(root, link));
+    if (kind === "tracked") {
+      gitIn(origin, "add", "-f", link);
+      gitIn(origin, "commit", "-qm", "use root package from example");
+    }
+    put(path, "dist/diagnostic", "retained log");
+    put(path, "untracked-output");
+    assert.deepEqual(await manager.release(lease), { outcome: "released" });
+    assert.equal(existsSync(join(path, "untracked-output")), false);
+    assert.equal(existsSync(join(path, "dist")), false);
+    const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+    const [batch] = readdirSync(evidence);
+    assert.equal(readFileSync(join(evidence, batch!, "dist/diagnostic"), "utf8"), "retained log");
+    const check = await acquire("check", gitIn(origin, "rev-parse", "HEAD"));
+    assert.equal(check.outcome, "acquired", JSON.stringify(check));
+    assert.equal(check.lease.slotId, lease.slotId);
+    assert.equal(readFileSync(join(check.lease.path, link, "package.json"), "utf8"), "package.json");
+    assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+  });
+}
+
 test("an escaping tracked package link quarantines even with an empty ignored listing", async () => {
   const { origin, path, lease, manager } = await fixture();
   const outside = tempDir("tracked-external-package-");

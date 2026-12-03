@@ -1,3 +1,4 @@
+import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
 import type { KindWorkflowDefaults } from "./task.ts";
@@ -182,6 +183,7 @@ export const JSON_UTF8_MAX_BYTES_PER_CHAR = 6;
 export const WORKFLOW_EXECUTION_LIMITS = {
   contextJsonBytes: 2_000_000,
   verdictJsonBytes: 12_000,
+  personaRejectionBytes: 64_000,
   verdictSummary: 2_000,
   verdictReason: 4_000,
   verdictChanges: 20,
@@ -4739,6 +4741,8 @@ export function manualWorkflowTriggerRequestId(
 /** Daemon-owned structural facts frozen with a Persona attempt, without authored prose. */
 export interface WorkflowPersonaReviewInput {
   version: 1;
+  /** Ordered submission row IDs. Older review inputs resolve from their captured context. */
+  citationManifest?: { images: string[]; artifacts: string[] };
   operationId: string;
   submissionId: string;
   round: number;
@@ -4754,6 +4758,22 @@ export interface WorkflowPersonaReviewInput {
     evidenceIds: string[];
     gaps: WorkflowEvidenceReadinessGapCode[];
   }>;
+}
+
+export interface WorkflowPersonaRejection {
+  execution: number;
+  basis: string;
+  raw: string;
+  /** Absent on historical records, which retained only the raw prefix. */
+  rawTruncated?: boolean;
+  /** Fitted guidance retained for clipped replies and provider continuations. */
+  correction?: {
+    format?: "exact_paths_v1" | "path_fingerprints_v1" | "direct_manifest_v1" | "direct_conversation_v1";
+    manifestDigest: string;
+    suffix: string;
+    hasCitationIssues?: true;
+    conversation?: { id: string; runner: LlmRunnerId; operationId: string; openingUsage?: LlmSpendModelUsage[] };
+  };
 }
 
 export interface WorkflowNodeAttempt {
@@ -4780,7 +4800,7 @@ export interface WorkflowNodeAttempt {
    */
   checkEvidence?: WorkflowCheckEvidence[];
   reviewInput?: WorkflowPersonaReviewInput;
-  reviewRejections?: Array<{ execution: number; basis: string; raw: string }>;
+  reviewRejections?: WorkflowPersonaRejection[];
   /** Actual provider/model resolved at attempt start. */
   runner: LlmRunnerId | null;
   model: string | null;

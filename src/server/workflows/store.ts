@@ -4,7 +4,7 @@ import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, INSPECTOR_SEVERITIES } from "@shared/
 import type { ReviewComparison } from "./review-comparison.ts";
 import type { EvidenceRef } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
-import { PersonaVerdictSchema } from "@shared/protocol.ts";
+import { PersonaVerdictSchema, SpendReportSchema } from "@shared/protocol.ts";
 import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
 import {
   WORKFLOW_RUN_STATUSES,
@@ -176,6 +176,7 @@ import type {
   WorkflowJson,
   WorkflowLlmCall,
   WorkflowNodeAttempt,
+  WorkflowPersonaRejection,
   WorkflowPersonaDirective,
   WorkflowPersonaDirectiveSnapshot,
   WorkflowRun,
@@ -2194,7 +2195,20 @@ export function parseWorkflowNodeAttemptRow(value: unknown): WorkflowNodeAttempt
       WORKFLOW_LIMITS.personaDirectiveBytes + 1_000,
     ),
     reviewRejections: parseNullableJson("workflow_node_attempts", row.id, "review_rejections_json", row.review_rejections_json,
-      z.array(z.object({ execution: z.number().int().min(1).max(2), basis: z.string().max(200), raw: z.string().max(64_000) })).max(2),
+      z.array(z.object({
+        execution: z.number().int().min(1).max(2), basis: z.string().max(200),
+        raw: z.string().max(WORKFLOW_EXECUTION_LIMITS.personaRejectionBytes), rawTruncated: z.boolean().optional(),
+        correction: z.object({
+          format: z.enum(["exact_paths_v1", "path_fingerprints_v1", "direct_manifest_v1", "direct_conversation_v1"]).optional(),
+          manifestDigest: z.string().regex(/^[0-9a-f]{64}$/),
+          hasCitationIssues: z.literal(true).optional(),
+          conversation: z.object({
+            id: z.string().uuid(), runner: z.enum(LLM_RUNNER_IDS), operationId: z.string().min(1),
+            openingUsage: SpendReportSchema.shape.models.optional(),
+          }).optional(),
+          suffix: z.string().min(1).refine(value => Buffer.byteLength(value) <= WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes),
+        }).optional(),
+      })).max(2),
       WORKFLOW_EXECUTION_LIMITS.contextJsonBytes) ?? undefined,
     reviewInput: parseNullableJson("workflow_node_attempts", row.id, "review_input_json", row.review_input_json, WorkflowPersonaReviewInputSchema, WORKFLOW_EXECUTION_LIMITS.contextJsonBytes) ?? undefined,
     checkEvidence: parseNullableJson(
@@ -11387,16 +11401,30 @@ export class WorkflowStore {
     return row?.error_code ?? null;
   }
 
-  personaOperationRejectionBasis(operationId: string): string | null {
+  lastPersonaOperationRejection(operationId: string) {
     const row = this.db.prepare(`SELECT id FROM workflow_node_attempts
       WHERE json_extract(review_input_json, '$.operationId') = ? AND review_rejections_json IS NOT NULL
       ORDER BY attempt DESC, created_at DESC, id DESC LIMIT 1`).get(operationId) as { id: string } | undefined;
-    return row ? this.getAttempt(row.id)?.reviewRejections?.at(-1)?.basis ?? null : null;
+    if (!row) return null;
+    const rejection = this.getAttempt(row.id)?.reviewRejections?.at(-1);
+    if (!rejection) return null;
+    if (rejection.rawTruncated !== undefined) return { ...rejection, legacyClipped: false };
+    // Historical rejections have no truncation flag. Compare the retained bytes with
+    // the output of the same Persona execution, including when recovery changed attempts.
+    const call = this.db.prepare(`SELECT output_bytes FROM workflow_llm_calls
+      WHERE node_attempt_id = ? AND purpose = 'persona_review' AND attempt = ?
+      ORDER BY started_at DESC, rowid DESC LIMIT 1`).get(row.id, rejection.execution) as { output_bytes: number } | undefined;
+    return { ...rejection, legacyClipped: (call?.output_bytes ?? 0) > Buffer.byteLength(rejection.raw) };
   }
 
-  retainRejectedPersonaVerdict(attemptId: string, execution: number, basis: string, raw: string): void {
+  retainRejectedPersonaVerdict(
+    attemptId: string, execution: number, basis: string, raw: string, correction?: WorkflowPersonaRejection["correction"],
+  ): void {
     const previous = this.getAttempt(attemptId)?.reviewRejections ?? [];
-    const entries = [...previous.filter((item) => item.execution !== execution), { execution, basis, raw: clipUtf8Bytes(raw, 64_000) }].slice(-2);
+    const retained = clipUtf8Bytes(raw, WORKFLOW_EXECUTION_LIMITS.personaRejectionBytes);
+    const entry: WorkflowPersonaRejection = { execution, basis, raw: retained, rawTruncated: raw !== retained };
+    if (correction && (entry.rawTruncated || correction.format === "direct_conversation_v1")) entry.correction = correction;
+    const entries = [...previous.filter(item => item.execution !== execution), entry].slice(-2);
     this.db.prepare("UPDATE workflow_node_attempts SET review_rejections_json = ? WHERE id = ? AND state = 'running'")
       .run(JSON.stringify(entries), attemptId);
   }

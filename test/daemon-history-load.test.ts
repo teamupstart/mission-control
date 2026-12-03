@@ -110,6 +110,11 @@ test("Settings and the dashboard respond during fleet ticks, workflow sweeps and
   idleDelay.disable();
   t.diagnostic(`Idle event-loop p99 ${(idleDelay.percentile(99) / 1e6).toFixed(1)} ms; loaded target 500 ms`);
   const durations: number[] = [];
+  const readDuringLoad = async () => {
+    const started = performance.now();
+    await Promise.all([settings(), dashboardUsage(base)]);
+    durations.push(performance.now() - started);
+  };
   let turns = 0;
   let peerDriverTurns = 0;
   const adopt = db.prepare(`INSERT INTO usage_ledger(note_key,window_end_ns,ts,spend_kind,input,cost_usd)
@@ -124,16 +129,20 @@ test("Settings and the dashboard respond during fleet ticks, workflow sweeps and
   t.after(() => loopDelay.disable());
   for (let tick = 0; tick < 12; tick++) {
     wall += 31_000;
-    const started = performance.now();
-    const clients = Promise.all([settings(), dashboardUsage(base)]);
-    const load = async () => {
+    await Promise.all([readDuringLoad(), nextTurn().then(async () => {
       for (const note of notes) {
         const flipStarted = performance.now();
         if (tick % 2 === 0) adopt.run(note, wall);
         else release.run(note);
         slowestFlip = Math.max(slowestFlip, performance.now() - flipStarted);
+        // Each session reports independently. Let the daemon service I/O between
+        // reports instead of charging 25 synchronous commits to one callback.
+        await nextTurn();
       }
       peakPending = Math.max(peakPending, Number(pending.get()!.n));
+    })]);
+    // Also measure reads during discovery and driver usage, after all reports arrive.
+    await Promise.all([readDuringLoad(), nextTurn().then(async () => {
       registry.applyAutomationUsage();
       registry.applyDiscovery([]);
       if (tick === 0) {
@@ -151,8 +160,7 @@ test("Settings and the dashboard respond during fleet ticks, workflow sweeps and
           ...model, costUsd: model.reportedCostUsd, models: [model], turnId: "turn-" + ++turns,
         } });
       }
-    };
-    await Promise.all([clients.then(() => durations.push(performance.now() - started)), nextTurn().then(load)]);
+    })]);
     // A new subscriber after the commits must receive one coherent fleet view,
     // even when the periodic refresh and its coalesced successor are still busy.
     const attributed = tick % 2 === 0;
@@ -165,8 +173,9 @@ test("Settings and the dashboard respond during fleet ticks, workflow sweeps and
   const p99 = loopDelay.percentile(99) / 1e6;
   const worst = Math.max(...durations);
   const sorted = durations.toSorted((a, b) => a - b);
-  const median = (sorted[5]! + sorted[6]!) / 2;
-  t.diagnostic(`12 paired Settings and dashboard reads over a projection lagging by at least ${laggingJournal} live journal entries, ${deliveryBacklog} undelivered batches and ${retainedPrs} retained PRs, 12 discovery ticks and resumption sweeps with ${expiredUsageRows} expired usage rows at the first tick, ${turns + peerDriverTurns} driver turns, ${notes.length * 12} first/last automation changes, ${peakPending} simultaneously pending sessions (slowest write ${slowestFlip.toFixed(1)} ms); median ${median.toFixed(1)} ms, slowest response pair ${worst.toFixed(1)} ms, event-loop p99 ${p99.toFixed(1)} ms`);
+  const middle = sorted.length / 2;
+  const median = (sorted[middle - 1]! + sorted[middle]!) / 2;
+  t.diagnostic(`${durations.length} paired Settings and dashboard reads over a projection lagging by at least ${laggingJournal} live journal entries, ${deliveryBacklog} undelivered batches and ${retainedPrs} retained PRs, 12 discovery ticks and resumption sweeps with ${expiredUsageRows} expired usage rows at the first tick, ${turns + peerDriverTurns} driver turns, ${notes.length * 12} first/last automation changes, ${peakPending} simultaneously pending sessions (slowest write ${slowestFlip.toFixed(1)} ms); median ${median.toFixed(1)} ms, slowest response pair ${worst.toFixed(1)} ms, event-loop p99 ${p99.toFixed(1)} ms`);
   assert.ok(p99 < 500, `loaded event-loop p99 exceeded 500 ms: ${p99} ms`);
   assert.ok(median < 500, "typical loaded reads exceeded 500 ms");
   assert.ok(worst < 5000, `requests reached the watchdog stall threshold: ${worst} ms`);

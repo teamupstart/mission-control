@@ -1145,7 +1145,8 @@ test("a failed allocation sync after seal marker replacement preserves the prepa
     await t.waitFor(() => assert.equal(f.service.status().bytes, 0));
     assert.equal(ticket.get(basename(pending)), undefined);
     assert.equal(existsSync(pending), false);
-    storage.checkTemporary(limit);
+    // The ticket clears before the final receipt unlink releases the temporary charge.
+    await t.waitFor(() => storage.checkTemporary(limit));
   } finally { resume.resolve(); restoreUnlink(); }
 });
 
@@ -1194,7 +1195,7 @@ test("failed seal marker rename preserves the original owner and charges the tem
     await t.waitFor(() => assert.equal(f.service.status().bytes, 0));
     assert.equal(existsSync(pending), false);
     assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE id=?").get(id), undefined);
-    storage.checkTemporary(limit);
+    await t.waitFor(() => storage.checkTemporary(limit));
     assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
   } finally {
     resume.resolve(); restore();
@@ -6300,7 +6301,7 @@ test("discard returns while recovered first-publication unlink is paused and rel
   } finally { resume.resolve(); restore(); }
   await t.waitFor(() => assert.equal(ticket.get(candidate.id), undefined));
   assert.equal(existsSync(pending), false);
-  storage.checkTemporary(limit);
+  await t.waitFor(() => storage.checkTemporary(limit));
   assert.equal(f.service.status().bytes, 0);
   assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
 });

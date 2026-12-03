@@ -8468,17 +8468,28 @@ export class WorkflowManager {
           current: this.presentRun(this.store.getRun(run.id)),
         };
       }
-      if (!captured) {
+      // A resumed capture can already own frozen evidence and a reconciliation checkpoint.
+      // Only continue that submission against the checkout its checkpoint describes.
+      const checkpoint = priorCapture.data?.evidence;
+      const current = captured?.context.evidence;
+      const publicationChanged = !recovered && checkpoint?.publication && current && (
+        checkpoint.headSha !== current.headSha || checkpoint.contentTreeOid !== current.contentTreeOid
+        || checkpoint.publication.treeOid !== current.publication?.treeOid
+      );
+      if (!captured || publicationChanged) {
+        const message = publicationChanged
+          ? "The publication changed after evidence was frozen. Start a fresh submission to review the updated checkout."
+          : "Session identity, HEAD, or transcript changed during both capture attempts";
         this.store.setSubmissionState(submission.id, "failed", Date.now());
         this.store.setRunState(run.id, "blocked", "stale_capture", {
-          error: "Session identity, HEAD, or transcript changed during both capture attempts",
+          error: message,
         }, Date.now());
         this.store.appendEvent(run.id, "capture_stale", { submissionId: submission.id }, Date.now());
         this.publishRun(run.id);
         return {
           ok: false,
           reason: "stale_capture",
-          message: "The session changed during evidence capture; submit again when it is stable",
+          message,
         };
       }
       // An externally sourced submission proves it captured the artifact it was told to,
@@ -8510,7 +8521,7 @@ export class WorkflowManager {
       // before raw context is persisted or the compaction model can spend a token.
       await captureSubmissionImages(this.store, submission.id);
       await captureSubmissionTextArtifacts(this.store, submission.id, Date.now(),
-        recovered ? [] : captured.context.evidence.artifacts ?? []);
+        recovered ? undefined : captured.context.evidence.artifacts ?? []);
       /*
        * Then carry forward what the previous submission proved and this one did not re-stage.
        *

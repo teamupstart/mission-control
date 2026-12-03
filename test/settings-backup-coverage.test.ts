@@ -241,6 +241,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
     listeningMode: "setting",
     hotkey: "setting",
     autoMuteDuringCalls: "setting",
+    captureSeconds: "setting",
     endOfSpeechMs: "setting",
     separatorWord: "setting",
     showTranscript: "setting",

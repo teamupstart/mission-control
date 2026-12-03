@@ -501,6 +501,31 @@ for (const scope of ["call", "workload"] as const) {
   });
 }
 
+test("workload shutdown takes precedence over an in-flight call's abort reason", async (t) => {
+  const f = await fixture(t);
+  const workload = new AbortController();
+  const call = new AbortController();
+  const reader = f.make({ signal: workload.signal });
+  // Collection is in flight when the blob reaches the decoder. Unwind with the
+  // call's reason while shutting down the workload before the reader handles it.
+  const hook = t.mock.method(TextDecoder.prototype, "decode", () => {
+    call.abort(new Error("call cancelled"));
+    try {
+      throw call.signal.reason;
+    } finally {
+      workload.abort(new Error("workload shut down"));
+    }
+  });
+  const result = await reader.query("read", { path: "src/a.txt" }, call.signal);
+  assert.equal(hook.mock.callCount(), 1);
+  assert.equal(result.status, "cancelled");
+  assert.equal(result.code, "cancelled");
+  assert.deepEqual(result.items, []);
+  assert.equal(f.audit.length, 1);
+  assert.equal(f.audit[0]?.cancellationScope, "workload");
+  assert.deepEqual(f.audit[0]?.handles, []);
+});
+
 test("a cancelled search discards matches and handles collected before the abort", async (t) => {
   const f = await fixture(t);
   const path = "src/z-cancel.txt";

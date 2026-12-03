@@ -6,10 +6,14 @@ import { desktopVoiceEndpointPath, HOST, readToken } from "../shared/harness-run
 
 const Endpoint = z.object({ port: z.number().int().min(1).max(65535), certificate: z.string().min(1) });
 
+function publishedEndpoint() {
+  return Endpoint.parse(JSON.parse(readFileSync(desktopVoiceEndpointPath(), "utf8")));
+}
+
 /** Trust comes from the operator's state directory, never from the process answering a port. */
 export function desktopVoiceConnection() {
   try {
-    const { port, certificate } = Endpoint.parse(JSON.parse(readFileSync(desktopVoiceEndpointPath(), "utf8")));
+    const { port, certificate } = publishedEndpoint();
     const pin = new X509Certificate(Buffer.from(certificate, "base64"));
     const origin = `https://${HOST}:${port}`;
     const dispatcher = new Agent({ connect: {
@@ -23,6 +27,12 @@ export function desktopVoiceConnection() {
     }
     return {
       origin, certificate, request,
+      stillPublished() {
+        try {
+          const current = publishedEndpoint();
+          return current.port === port && current.certificate === certificate;
+        } catch { return false; }
+      },
       async postStatus(path: string, body: object, signal: AbortSignal, headers?: Record<string, string>) {
         try {
           const response = await request(path, {

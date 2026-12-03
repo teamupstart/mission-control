@@ -474,7 +474,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   });
 
   await t.test("spoken inbox switches are offered with their preview, and only the operator can make titles audible again", async () => {
-    const keys = ["voice.spokenReplies.directAnswers", "voice.spokenReplies.scope", "voice.spokenReplies.intent", "voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements"];
+    const keys = ["voice.spokenReplies.workStarted", "voice.spokenReplies.completionAcknowledgment", "voice.spokenReplies.directAnswers", "voice.spokenReplies.scope", "voice.spokenReplies.intent", "voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements"];
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
     for (const key of keys) await call(claude, { ...get, key }, "unknown_key");
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });

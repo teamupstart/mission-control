@@ -262,7 +262,7 @@ export function typedSettings(
       field("inspector", "maxCommentsPerRound", "inspector-tuning", { label: "Inspector maximum comments per round" }),
     ]),
     ...bindTypedSettings({ schema: ShippingConfigPatchSchema, read: getShippingConfig, apply: owners.shipping, changed }, [
-      field("shipping", "closeSessionAfterMerge", "shipping-lifecycle", { label: "Close the session after merge" }),
+      field("shipping", "closeSessionAfterMerge", "shipping-lifecycle"),
       field("shipping", "soakMinutes", "soak"),
       field("shipping", "method", "merge-method", { choices: choices(ShippingConfigSchema.shape.method.unwrap().options) }),
       field("shipping", "stacking", "stacked-pull-requests"),

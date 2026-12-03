@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { InspectorInspection } from "@shared/types.ts";
 import { repoAllowlisted } from "@shared/allowlist.ts";
+import { SHIPPING_LIFECYCLE_CONTROL } from "@shared/settings-controls.ts";
 // The standing folds moved to `lib/pr-standing.ts` when the Ship log became their second
 // reader, and are NOT re-exported from here: this panel is one consumer of them now, and a
 // second import path would be the beginning of a second answer to "did this land".
@@ -195,25 +196,37 @@ export function ShippingSettingsPanel({
 
       <div className="sc-split">
         <div className="sc-controls">
-          <ConsoleCard title="Follow up on CodeRabbit comments" anchor="shipping/coderabbit" action={
-            <ConsoleSwitch label="Follow up on CodeRabbit comments"
-              tooltip="Prompt the eligible owning session to assess CodeRabbit review threads and pre-merge checks"
-              checked={config?.codeRabbitAutoResolve ?? false} disabled={!config}
-              onChange={(next) => void update({ codeRabbitAutoResolve: next })} />
-          }>
-            <ConsoleState tone={!config ? "unknown" : config.codeRabbitAutoResolve ? "ok" : "off"}>
-              {!config ? "Unknown - Shipping configuration is unavailable" : config.codeRabbitAutoResolve ? "On - follow up through Foreman" : "Off - CodeRabbit follow-up is disabled"}
-            </ConsoleState>
-            <p className="settings-hint">Prompts the owning session to assess CodeRabbit review threads and pre-merge check errors and warnings, and fix valid defects on the same PR. Works with Inspector reviews and YOLO off. Foreman must be Live, invited into the session, and trusted for its repository. Active workflows hold delivery.</p>
-            {config?.codeRabbitAutoResolve && (!foreman?.config?.enabled || foreman.config.mode !== "live" || !foreman.status?.running) && (
-              <p className="settings-warn">
-                {!foreman?.config || !foreman.status ? "Foreman status is unavailable." : !foreman.config.enabled ? "Foreman is disabled." : foreman.config.mode !== "live" ? "Foreman must be Live to deliver feedback." : "Foreman is not running."}{" "}
-                <Tooltip label="Open Foreman settings to enable Live follow-up">
-                  <button type="button" className="settings-link" onClick={() => onNavigate("foreman", "foreman/enabled")}>Open Foreman controls →</button>
-                </Tooltip>
-              </p>
-            )}
+          {/* Keep this control available when YOLO mode is off. It also applies when
+              the operator merges a task's pull request manually on GitHub. */}
+          <ConsoleCard
+            title={SHIPPING_LIFECYCLE_CONTROL.label}
+            anchor={SHIPPING_LIFECYCLE_CONTROL.anchor}
+            action={
+              <ConsoleSwitch
+                label={SHIPPING_LIFECYCLE_CONTROL.label}
+                tooltip="Close completed agents that do not hold task-owned worktrees"
+                checked={closeAfterMerge}
+                disabled={!config}
+                tone="ok"
+                onChange={(next) => void update({ closeSessionAfterMerge: next })}
+              />
+            }
+          >
+            <p className="sc-after-merge">
+              Completed tasks with owned worktrees always close their sessions, save required
+              archives, and reset and return their worktrees.
+            </p>
+            <p className="settings-hint">
+              This setting controls assigned sessions without task-owned worktrees. Mission
+              Control marks their merged tasks complete either way.
+            </p>
+            <p className="settings-hint">
+              {closeAfterMerge
+                ? "Close the finished assigned agent to free fleet capacity."
+                : "Keep the assigned agent available with its checkout and conversation context."}
+            </p>
           </ConsoleCard>
+
           <ConsoleCard
             title="YOLO mode"
             anchor="shipping/yolo"
@@ -464,36 +477,24 @@ export function ShippingSettingsPanel({
             </p>
           </ConsoleCard>
 
-          {/* Deliberately NOT gated on `autoMerge`, unlike the prerequisites above. This
-              fires on ANY merge of a task's pull request, including one the operator
-              performed on GitHub themselves, so hiding it behind YOLO mode would make a
-              live setting invisible to everyone who merges by hand. */}
-          <ConsoleCard
-            title="After any merge"
-            action={
-              <ConsoleSwitch
-                label="Close assigned sessions after their pull requests merge"
-                tooltip="Close completed agents that do not hold task-owned worktrees"
-                checked={closeAfterMerge}
-                disabled={!config}
-                tone="ok"
-                onChange={(next) => void update({ closeSessionAfterMerge: next })}
-              />
-            }
-          >
-            <p className="sc-after-merge">
-              Completed tasks with owned worktrees always close their sessions, save required
-              archives, and reset and return their worktrees.
-            </p>
-            <p className="settings-hint">
-              This setting controls assigned sessions without task-owned worktrees. Mission
-              Control marks their merged tasks complete either way.
-            </p>
-            <p className="settings-hint">
-              {closeAfterMerge
-                ? "Close the finished assigned agent to free fleet capacity."
-                : "Keep the assigned agent available with its checkout and conversation context."}
-            </p>
+          <ConsoleCard title="Follow up on CodeRabbit comments" anchor="shipping/coderabbit" action={
+            <ConsoleSwitch label="Follow up on CodeRabbit comments"
+              tooltip="Prompt the eligible owning session to assess CodeRabbit review threads and pre-merge checks"
+              checked={config?.codeRabbitAutoResolve ?? false} disabled={!config}
+              onChange={(next) => void update({ codeRabbitAutoResolve: next })} />
+          }>
+            <ConsoleState tone={!config ? "unknown" : config.codeRabbitAutoResolve ? "ok" : "off"}>
+              {!config ? "Unknown - Shipping configuration is unavailable" : config.codeRabbitAutoResolve ? "On - follow up through Foreman" : "Off - CodeRabbit follow-up is disabled"}
+            </ConsoleState>
+            <p className="settings-hint">Prompts the owning session to assess CodeRabbit review threads and pre-merge check errors and warnings, and fix valid defects on the same PR. Works with Inspector reviews and YOLO off. Foreman must be Live, invited into the session, and trusted for its repository. Active workflows hold delivery.</p>
+            {config?.codeRabbitAutoResolve && (!foreman?.config?.enabled || foreman.config.mode !== "live" || !foreman.status?.running) && (
+              <p className="settings-warn">
+                {!foreman?.config || !foreman.status ? "Foreman status is unavailable." : !foreman.config.enabled ? "Foreman is disabled." : foreman.config.mode !== "live" ? "Foreman must be Live to deliver feedback." : "Foreman is not running."}{" "}
+                <Tooltip label="Open Foreman settings to enable Live follow-up">
+                  <button type="button" className="settings-link" onClick={() => onNavigate("foreman", "foreman/enabled")}>Open Foreman controls →</button>
+                </Tooltip>
+              </p>
+            )}
           </ConsoleCard>
         </div>
 

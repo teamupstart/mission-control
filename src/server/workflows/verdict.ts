@@ -164,11 +164,12 @@ function* reviewedReferences(input: unknown): Generator<{ field: string; kind: "
   const pass = input.verdict === "pass";
   const groups = pass && "approvalDetails" in input ? [input.approvalDetails]
     : input.verdict === "fail" && "requestedChanges" in input ? input.requestedChanges : undefined;
-  if (!Array.isArray(groups)) return;
+  if (!Array.isArray(groups) || groups.length > LLM_REPLY_COLLECTION_MAX) return;
   for (const [index, group] of groups.entries()) {
-    if (!Array.isArray(group?.evidence)) continue;
+    const evidence = group?.evidence;
+    if (!Array.isArray(evidence) || evidence.length > LLM_REPLY_COLLECTION_MAX) continue;
     const owner = pass ? "approvalDetails" : `requestedChanges.${index}`;
-    for (const [entry, ref] of group.evidence.entries()) {
+    for (const [entry, ref] of evidence.entries()) {
       // Check membership applies to the normalized verdict, which bounds findings and evidence per finding.
       if (ref?.kind === "artifact" || ref?.kind === "image" || (ref?.kind === "check"
         && index < WORKFLOW_EXECUTION_LIMITS.verdictChanges && entry < WORKFLOW_EXECUTION_LIMITS.verdictEvidence)) {

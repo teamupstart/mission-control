@@ -1915,6 +1915,10 @@ and labels but omits a schema error or a line or quote repair, the engine tries 
 and the additional correction allowance before sending partial guidance.
 Repository corrections that cannot identify every rejected citation with its kind-specific
 allowed labels within the correction allowance block before spending the remaining call.
+Direct reviews report usage under `workflow:persona`. A resumed Claude correction uses the
+opening turn's per-model totals to record its additional tokens and cost. Historical reviews
+without those totals, and replies from a different session, use the per-turn token count
+when available and leave the correction cost unknown.
 These Persona inputs exist before any optional
 pull-request or Inspector stage. A Persona must judge the submission evidence it received, not
 require PR checks, remote CI, or Inspector evidence that can only exist later in the workflow.

@@ -45,6 +45,7 @@ export const LLM_SPEND_ROLES = [
   // what stops a provider shipping without one.
   "pipeline:ai-conductor",
   "foreman:ship-recovery",
+  "workflow:persona",
 ] as const;
 
 export type LlmSpendRole = (typeof LLM_SPEND_ROLES)[number];
@@ -70,6 +71,7 @@ export const LLM_SPEND_ROLE_LABELS: Record<LlmSpendRole, string> = {
   "inspector:reply": "GitHub Inspector reply",
   "pipeline:ai-conductor": "ai-conductor pipelines",
   "foreman:ship-recovery": "Foreman ship recovery",
+  "workflow:persona": "Workflow Persona review",
 };
 
 /**

@@ -1,3 +1,4 @@
+import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
 import { ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
 import { LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -1265,6 +1266,7 @@ export class WorkflowEngine {
     let hostSuspended = false;
     let unavailableCorrection: string | null = null;
     let firstConversationId: string | undefined;
+    let openingUsage: LlmSpendModelUsage[] | undefined;
     let resumeId: string | undefined;
     const observer: StructuredAttemptObserver = {
       start: (attempt, request) => {
@@ -1405,6 +1407,7 @@ export class WorkflowEngine {
         }
         preparedRetry = fitRetry(saved.suffix, undefined, saved.hasCitationIssues === true);
         if (nativeRetry && conversation && preparedRetry) {
+          openingUsage = conversation.openingUsage;
           preparedRetry = { ...preparedRetry, format: "direct_conversation_v1", request: preparedRetry.suffix, conversationId: conversation.id };
         }
       } else if (!replyMiss) {
@@ -1436,12 +1439,13 @@ export class WorkflowEngine {
           execution: { provider: execution.runner.id, model: execution.model.id, ...(effort ? { effort } : {}) },
           images: [...images], deadline: Date.now() + Math.min(PERSONA_TIMEOUT_MS, remainingMs),
         }, this.checkShutdown.signal) : runDirect!(request, {
+          role: "workflow:persona",
           model: execution.model.id,
           ...(effort ? { effort } : {}),
           timeoutMs: Math.min(PERSONA_TIMEOUT_MS, remainingMs),
           images: resumeId ? [] : images,
-          ...(resumeId ? { reviewConversation: { resume: resumeId } } : request === prompt ? {
-            reviewConversation: { capture(id: string) { firstConversationId = id; } },
+          ...(resumeId ? { reviewConversation: { resume: resumeId, openingUsage } } : request === prompt ? {
+            reviewConversation: { capture(id, usage) { firstConversationId = id; openingUsage = usage; } },
           } : {}),
         }),
         index === 0 ? prompt : prompt + correctionSuffix(correction),
@@ -1470,7 +1474,7 @@ export class WorkflowEngine {
                 format: preparedRetry.format, manifestDigest: manifestDigest(), suffix: preparedRetry.suffix,
                 ...(preparedRetry.hasCitationIssues ? { hasCitationIssues: true } : {}),
                 ...(preparedRetry.conversationId ? { conversation: { id: preparedRetry.conversationId,
-                  runner: execution.runner.id, operationId: claimed.reviewInput.operationId } } : {}),
+                  runner: execution.runner.id, operationId: claimed.reviewInput.operationId, ...(openingUsage && { openingUsage }) } } : {}),
               } : undefined);
           }
           return parsed ?? replyMiss;

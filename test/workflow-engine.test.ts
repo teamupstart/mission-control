@@ -4169,6 +4169,10 @@ for (const [scenario, expectedStatus, title] of [
   ["cancelled", "cancelled", "cancelling a Persona review after the Codex SDK prepares the resumed thread preserves the remaining call"],
 ] as const) test(title, async t => {
   const { codexRunner, configureCodexRunnerTransport } = await import("../src/server/llm/codex.ts");
+  const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
+  const { recordSpendReport } = await import("../src/server/spend-ledger.ts");
+  const previousSink = setLlmSpendSink(recordSpendReport);
+  t.after(() => { setLlmSpendSink(previousSink); });
   const id = `codex-sdk-resume-${scenario}`;
   const graph = { ...providerRetryGraph, nodes: providerRetryGraph.nodes.map(node => node.kind === "persona"
     ? { ...node, persona: { ...node.persona, runner: "codex" as const } } : node) };
@@ -4186,7 +4190,7 @@ for (const [scenario, expectedStatus, title] of [
       starts++;
       return { id: conversationId, run: async () => {
         turns++;
-        return { finalResponse: JSON.stringify(reply(["x".repeat(6500), "y".repeat(6500)])) };
+        return { finalResponse: JSON.stringify(reply(["x".repeat(6500), "y".repeat(6500)])), usage: { input_tokens: 100, output_tokens: 20, cached_input_tokens: 0 } };
       } };
     },
     ...(scenario !== "unsupported" ? { resumeThread(threadId: string) {
@@ -4194,7 +4198,7 @@ for (const [scenario, expectedStatus, title] of [
       const thread = { id: scenario === "wrong-thread" ? randomUUID() : threadId, run: async () => {
         turns++;
         assert.equal(store.listLlmCallPage(runId).items.find(call => call.attempt === 2)?.state, "running");
-        return { finalResponse: JSON.stringify(reply(["A2"])) };
+        return { finalResponse: JSON.stringify(reply(["A2"])), usage: { input_tokens: 50, output_tokens: 5, cached_input_tokens: 0 } };
       } };
       resumes++;
       if (scenario === "cancelled") store.cancelRun(runId, "Operator cancelled");
@@ -4224,6 +4228,13 @@ for (const [scenario, expectedStatus, title] of [
   if (scenario === "wrong-thread") assert.match(attempt.error ?? "", /did not resume the frozen Persona review conversation.*correction call was not sent/i);
   if (scenario === "cancelled") assert.equal(attempt.state, "cancelled");
   assert.deepEqual(attempt.verdict, completed ? reply(["txt_recovery_xyz"]) : null);
+  const spend = openDb().prepare(`SELECT window_end_ns AS id, input, output FROM usage_ledger
+    WHERE note_key = 'workflow:persona' AND window_end_ns IN (?, ?) ORDER BY window_end_ns`)
+    .all(conversationId, conversationId + ":correction");
+  assert.deepEqual(spend.map(row => ({ ...row })), [
+    { id: conversationId, input: 100, output: 20 },
+    ...(completed ? [{ id: conversationId + ":correction", input: 50, output: 5 }] : []),
+  ]);
   t.diagnostic(`${resumes} prepared correction thread(s), ${turns} SDK turn(s) and ${expectedCalls.length} recorded call(s). ${completed ? "A2 persisted as txt_recovery_xyz." : "One call remains and no verdict was saved."}`);
 });
 
@@ -4804,8 +4815,9 @@ for (const [scenario, count, pathLength, corrected] of [
     const clipped = corrected && count === 2;
     const firstReply = JSON.stringify(reply(paths)).padStart(clipped ? WORKFLOW_EXECUTION_LIMITS.personaRejectionBytes + 1 : 0);
     const conversationId = randomUUID();
+    const openingUsage = [{ modelId: "opus", input: 100, output: 20, cacheRead: 0, cacheWrite: 0, reasoningOutput: 0, reportedCostUsd: 0.25 }];
     const runner = providerRetryRunner(async (prompt, options) => {
-      options?.reviewConversation?.capture?.(conversationId);
+      options?.reviewConversation?.capture?.(conversationId, openingUsage);
       if (prompts.length) assert.equal(options?.reviewConversation?.resume, conversationId);
       prompts.push(prompt);
       if (prompts.length === 1) return firstReply;
@@ -4932,6 +4944,7 @@ for (const [scenario, count, pathLength, corrected] of [
         : providerRetryEngine(resumedStore, providerRetryRunner(async (request, options) => {
           const response = respond(request);
           assert.equal(options?.reviewConversation?.resume, canResume ? conversationId : undefined);
+          if (options?.reviewConversation?.resume) assert.deepEqual(options.reviewConversation.openingUsage, openingUsage);
           return JSON.stringify(response);
         }), Date.now);
       resumed.start();

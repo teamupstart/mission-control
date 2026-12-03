@@ -297,7 +297,9 @@ export function resolveLlmEffort(
 export interface LlmRunOptions {
   /** Only a frozen Persona review may continue its first turn for a citation correction.
    * Capture the provider's session metadata on a fresh call, or resume that specific ID. */
-  reviewConversation?: { capture: (id: string) => void; resume?: never } | { resume: string; capture?: never };
+  reviewConversation?:
+    | { capture: (id: string, openingUsage?: LlmSpendModelUsage[]) => void; resume?: never }
+    | { resume: string; openingUsage?: LlmSpendModelUsage[]; capture?: never };
   /** Cancel this call, including any running provider process. */
   signal?: AbortSignal;
   /**

@@ -4,7 +4,7 @@ import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, INSPECTOR_SEVERITIES } from "@shared/
 import type { ReviewComparison } from "./review-comparison.ts";
 import type { EvidenceRef } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
-import { PersonaVerdictSchema } from "@shared/protocol.ts";
+import { PersonaVerdictSchema, SpendReportSchema } from "@shared/protocol.ts";
 import { WORKFLOW_RUN_STATUSES, workflowRunIsOpen, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
 import { RepositoryEvidenceHandleSchema, RepositoryQueryAuditMetadataSchema } from "@shared/repository-access.ts";
 import { packetDigest } from "./continuation-evidence.ts";
@@ -2192,7 +2192,10 @@ export function parseWorkflowNodeAttemptRow(value: unknown): WorkflowNodeAttempt
           format: z.enum(["exact_paths_v1", "path_fingerprints_v1", "direct_manifest_v1", "direct_conversation_v1"]).optional(),
           manifestDigest: z.string().regex(/^[0-9a-f]{64}$/),
           hasCitationIssues: z.literal(true).optional(),
-          conversation: z.object({ id: z.string().uuid(), runner: z.enum(LLM_RUNNER_IDS), operationId: z.string().min(1) }).optional(),
+          conversation: z.object({
+            id: z.string().uuid(), runner: z.enum(LLM_RUNNER_IDS), operationId: z.string().min(1),
+            openingUsage: SpendReportSchema.shape.models.optional(),
+          }).optional(),
           suffix: z.string().min(1).refine(value => Buffer.byteLength(value) <= WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes),
         }).optional(),
       })).max(2),

@@ -75,7 +75,8 @@ function claudeReviewResult(sessionId: string, resumed: boolean) {
   return {
     type: "result", subtype: "success", is_error: false, session_id: sessionId, result: "the model text",
     usage: { input_tokens: resumed ? 50 : 100, output_tokens: resumed ? 5 : 20 },
-    total_cost_usd: resumed ? 0.125 : 0.25,
+    modelUsage: { opus: { inputTokens: resumed ? 150 : 100, outputTokens: resumed ? 25 : 20, costUSD: resumed ? 0.375 : 0.25 } },
+    total_cost_usd: resumed ? 0.375 : 0.25,
   };
 }
 writeFileSync(
@@ -839,9 +840,10 @@ for (const transport of ["print", "sdk"] as const) test(`a resumed Claude ${tran
   t.after(configureClaudeRunnerTransport(() => transport, sdk.deps));
 
   let captured: string | undefined;
-  await claudeRunner.run("frozen review", { model: "opus", role, reviewConversation: { capture(value) { captured = value; } } });
+  let openingUsage: LlmSpendReport["models"] | undefined;
+  await claudeRunner.run("frozen review", { model: "opus", role, reviewConversation: { capture(value, usage) { captured = value; openingUsage = usage; } } });
   assert.equal(captured, id);
-  await claudeRunner.run("correct the citation", { model: "opus", role, reviewConversation: { resume: captured } });
+  await claudeRunner.run("correct the citation", { model: "opus", role, reviewConversation: { resume: captured, openingUsage } });
   assert.deepEqual(reports.map(r => r.models[0]!.input), [100, 50]);
   const [first, correction] = reports.map(r => SpendReportSchema.parse(r));
   assert.equal(first!.runId, id);
@@ -882,20 +884,21 @@ test("the Claude SDK counts a rejected correction once when its returned session
   });
   t.after(configureClaudeRunnerTransport(() => "sdk", sdk.deps));
   let captured: string | undefined;
-  await claudeRunner.run("frozen review", { ...options, reviewConversation: { capture(id) { captured = id; } } });
+  let openingUsage: LlmSpendReport["models"] | undefined;
+  await claudeRunner.run("frozen review", { ...options, reviewConversation: { capture(id, usage) { captured = id; openingUsage = usage; } } });
   assert.equal(captured, claudeSessionId);
   const otherTurn = { ...reports[0]!, runId: otherSession };
   assert.equal(recordSpendReport(otherTurn).kind, "recorded");
-  await assert.rejects(claudeRunner.run("correct the citation", { ...options, reviewConversation: { resume: captured } }),
+  await assert.rejects(claudeRunner.run("correct the citation", { ...options, reviewConversation: { resume: captured, openingUsage } }),
     { message: "The provider did not resume the frozen Persona review conversation" });
   assert.equal(sdk.calls(), 2);
   assert.equal(sdk.options()?.resume, captured);
   assert.deepEqual(reports.map(r => [r.models[0]!.input, r.models[0]!.output, r.models[0]!.reportedCostUsd]), [
-    [100, 20, 0.25], [50, 5, 0.125],
+    [100, 20, 0.25], [50, 5, null],
   ]);
   for (const report of reports) assert.equal(recordSpendReport(SpendReportSchema.parse(report)).kind, "recorded");
   const total = () => automationSpendSince(0).find(row => row.role === options.role);
-  const expected = { role: options.role, runs: 3, tokens: 295, costUsd: 0.625 };
+  const expected = { role: options.role, runs: 3, tokens: 295, costUsd: null };
   assert.deepEqual(total(), expected);
   const correction = reports[1]!;
   assert.equal(correction.runId, captured + ":correction");
@@ -907,6 +910,16 @@ test("the Claude SDK counts a rejected correction once when its returned session
   assert.equal(SpendReportSchema.safeParse({ ...correction, runner: "codex" }).success, false);
   assert.equal(recordSpendReport(correction).kind, "recorded");
   assert.deepEqual(total(), expected);
+});
+
+test("a flat Claude correction envelope has per-turn tokens and session-wide cost", () => {
+  const { modelUsage: _breakdown, ...flat } = claudeReviewResult(claudeSessionId, true);
+  const opening = claudeSpendReport(claudeReviewResult(claudeSessionId, false), "workflow:persona", "opus", 1)!;
+  const correction = (openingUsage?: LlmSpendReport["models"]) =>
+    claudeSpendReport(flat, "workflow:persona", "opus", 2, { resume: claudeSessionId, openingUsage })?.models[0];
+  assert.deepEqual(correction(opening.models), { modelId: "opus", input: 50, output: 5,
+    cacheRead: 0, cacheWrite: 0, reasoningOutput: 0, reportedCostUsd: 0.125 });
+  assert.equal(correction()?.reportedCostUsd, null);
 });
 
 test("Claude keeps the frozen correction key when the envelope has no usable OTel session ID", () => {

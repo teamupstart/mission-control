@@ -1,3 +1,4 @@
+import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
 import type { KindWorkflowDefaults } from "./task.ts";
@@ -4746,7 +4747,7 @@ export interface WorkflowPersonaRejection {
     manifestDigest: string;
     suffix: string;
     hasCitationIssues?: true;
-    conversation?: { id: string; runner: LlmRunnerId; operationId: string };
+    conversation?: { id: string; runner: LlmRunnerId; operationId: string; openingUsage?: LlmSpendModelUsage[] };
   };
 }
 

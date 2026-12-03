@@ -9,9 +9,11 @@ import { finishReviewConversation, ReviewConversationIdSchema } from "./review-c
 import { headlessTranscriptDir } from "../goal/prune.ts";
 import { DEFAULT_CLAUDE_TRANSPORT, grantRefusal } from "@shared/llm.ts";
 import { reportLlmSpend, spendReportIsRecordable } from "./spend.ts";
+import { SpendReportSchema } from "@shared/protocol.ts";
+import { cumulativeModelUsageDelta, cumulativeModelUsageReset } from "../sdk/cumulative-usage.ts";
 import { claudeEnvelopeModels } from "../harness/claude/envelope.ts";
 import type { ClaudeTransport, LlmRunOptions, LlmRunner } from "@shared/llm.ts";
-import { reviewCorrectionSpendId, type LlmSpendReport, type LlmSpendRole } from "@shared/llm-spend.ts";
+import { reviewCorrectionSpendId, type LlmSpendModelUsage, type LlmSpendReport, type LlmSpendRole } from "@shared/llm-spend.ts";
 import type { ClaudeSdkOneShotDeps } from "../harness/claude/sdk-types.ts";
 
 // Claude's `LlmRunner`: one provider identity with print and SDK wire transports.
@@ -67,7 +69,9 @@ export function claudeSpendReport(
   const sessionId = typeof envelope.session_id === "string" ? envelope.session_id : "";
   const resumeId = turn?.resume;
   const otelSessionId = resumeId ? ReviewConversationIdSchema.safeParse(sessionId).data : undefined;
-  const models = claudeEnvelopeModels(envelope, requestedModel);
+  const models = turn?.resume
+    ? claudeCorrectionModels(envelope, requestedModel, turn.resume === sessionId ? turn.openingUsage : undefined)
+    : claudeEnvelopeModels(envelope, requestedModel);
   if (models.length === 0) return null;
   const report: LlmSpendReport = {
     role, runner: "claude", ts, models,
@@ -75,6 +79,45 @@ export function claudeSpendReport(
     ...(otelSessionId && { otelSessionId }),
   };
   return spendReportIsRecordable(report) ? report : null;
+}
+
+function claudeCorrectionModels(
+  envelope: Record<string, unknown>, requestedModel: string, opening?: LlmSpendModelUsage[],
+): LlmSpendModelUsage[] {
+  if (!opening?.length) {
+    // Historical or wrong-session results have no matching starting totals.
+    // Claude's flat usage counts this turn. Its reported cost is session-wide.
+    return claudeEnvelopeModels({ usage: envelope.usage }, requestedModel);
+  }
+  const breakdown = claudeEnvelopeModels({ modelUsage: envelope.modelUsage }, requestedModel);
+  if (breakdown.length) {
+    const previous = new Map(opening.map(model => [model.modelId, model]));
+    return breakdown.map(model => {
+      const prior = previous.get(model.modelId);
+      if (!prior || cumulativeModelUsageReset(model, prior)) return model;
+      const delta = cumulativeModelUsageDelta(model, prior);
+      if (prior.reportedCostUsd === null) delta.reportedCostUsd = null;
+      return delta;
+    });
+  }
+  // Without a model breakdown, usage counts this turn but total_cost_usd carries over.
+  const flat = claudeEnvelopeModels({ usage: envelope.usage, total_cost_usd: envelope.total_cost_usd }, requestedModel);
+  const model = flat[0];
+  if (model && model.reportedCostUsd !== null) {
+    const openingCost = opening.reduce<number | null>((sum, row) =>
+      sum === null || row.reportedCostUsd === null ? null : sum + row.reportedCostUsd, 0);
+    if (openingCost === null) model.reportedCostUsd = null;
+    else if (model.reportedCostUsd >= openingCost) model.reportedCostUsd -= openingCost;
+  }
+  return flat;
+}
+
+function finishClaudeTurn(opts: LlmRunOptions, envelope: Record<string, unknown> | null, sessionId: unknown): void {
+  const report = opts.role ? claudeSpendReport(envelope, opts.role, opts.model ?? "", Date.now(), opts.reviewConversation) : null;
+  if (report) reportLlmSpend(report);
+  const opening = opts.reviewConversation?.capture && report
+    ? SpendReportSchema.shape.models.safeParse(report.models).data : undefined;
+  finishReviewConversation(opts.reviewConversation, sessionId, opening);
 }
 
 // Process-local on purpose. The daemon installs its config-backed resolver after opening
@@ -120,17 +163,7 @@ export const claudeRunner: LlmRunner = {
     const transport = resolveTransport();
     if (transport === "sdk") {
       const result = await runClaudeSdkOneShot(prompt, opts, sdkDeps);
-      if (opts.role) {
-        const report = claudeSpendReport(
-          result.envelope,
-          opts.role,
-          opts.model ?? "",
-          Date.now(),
-          opts.reviewConversation,
-        );
-        if (report) reportLlmSpend(report);
-      }
-      finishReviewConversation(opts.reviewConversation, result.envelope.session_id);
+      finishClaudeTurn(opts, result.envelope, result.envelope.session_id);
       return result.text;
     }
     // No grant means no `tools`, no `cwd` and no `settings` - so `runClaudePrint` applies
@@ -152,12 +185,7 @@ export const claudeRunner: LlmRunner = {
     });
     // Read for accounting BEFORE the envelope is discarded below - the usage lives in the
     // wrapper, not the text, so this is the only moment it exists.
-    if (opts.role) {
-      const report = claudeSpendReport(envelope, opts.role, opts.model ?? "", Date.now(), opts.reviewConversation);
-      if (report) reportLlmSpend(report);
-    }
-    // Only the outer provider result frame can identify the conversation.
-    finishReviewConversation(opts.reviewConversation, envelope?.type === "result" ? envelope.session_id : undefined);
+    finishClaudeTurn(opts, envelope, envelope?.type === "result" ? envelope.session_id : undefined);
     return unwrapEnvelope(stdout, envelope);
   },
 

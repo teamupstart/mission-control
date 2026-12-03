@@ -274,6 +274,41 @@ final class HeldMessageTests: XCTestCase {
         XCTAssertEqual(dropped.map(\.1), [.captureLimit])
     }
 
+    func testGapDuringUnfinishedSpeechPreservesTheConfiguredHoldDeadline() throws {
+        let limit = try XCTUnwrap(CaptureLimit(configuredSeconds: 60))
+        var drops: [SpeechDrop] = []
+        let mic = try microphone(held: true, limit: limit, onSpeechStart: { _ in },
+                                 onSegmentDropped: { _, reason in drops.append(reason) })
+        let clip = try speech()
+        let first = try XCTUnwrap(clip.firstIndex { abs($0) > 0.05 })
+        let last = try XCTUnwrap(clip.lastIndex { abs($0) > 0.05 })
+        let voiced = clip[first...last]
+        let gapStart = 59 * 16_000
+        var phrase: [Float] = []
+        while phrase.count < gapStart { phrase += voiced }
+        try feed(mic, Array(phrase.prefix(gapStart)), at: 0)
+        XCTAssertEqual(try XCTUnwrap(mic.heldPreview?.open).speechStartHostUs, 0)
+
+        // Skip 100 ms with the phrase open. Then give the replacement detector
+        // 800 ms of quiet to end its discard before the next speech starts.
+        let afterGap = gapStart + 1600
+        let quiet = Array(repeating: Float.zero, count: 12_800)
+        try feed(mic, quiet, at: afterGap)
+        let resumed = afterGap + quiet.count
+        try feed(mic, Array(voiced.prefix(limit.samples - resumed)), at: resumed)
+        XCTAssertEqual(try XCTUnwrap(mic.heldPreview?.open).speechStartHostUs, 59_900_000)
+        XCTAssertTrue(drops.isEmpty)
+
+        // Key-up is still within the interrupted phrase's two-second recovery window.
+        // Losing the deadline would report an interruption instead of the limit.
+        let excess = Array(voiced.dropFirst(limit.samples - resumed).prefix(3200))
+        try feed(mic, excess, at: limit.samples)
+        XCTAssertTrue(mic.heldPreview?.open == nil, "The replacement phrase crossed the original deadline")
+        XCTAssertTrue(drops.isEmpty)
+        XCTAssertTrue(mic.stop(releasedAt: Int64((limit.samples + excess.count) / 16)).isEmpty)
+        XCTAssertEqual(drops, [.captureLimit])
+    }
+
     func testSpeechLostToAnInputGapDiscardsTheWholeHoldAndSettlesItsOnsetOnce() throws {
         let speech = try speech()
         let quiet = Array(repeating: Float(0), count: 16_000)

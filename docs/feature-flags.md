@@ -172,6 +172,16 @@ Do not skip the default-on release: it gives operators a way to disable a proble
 feature becomes permanent. Removing a flag makes the feature unconditional by deleting its
 gates, not by resolving an unknown id as on.
 
+### Workflow history retention starts at default-on
+
+The operator approved an exception to the preview stage for `workflow-history-retention`.
+Existing installations enable age-based cleanup on upgrade. A valid saved history duration
+still applies, and installations with no saved duration use 30 days. The first sweep can
+delete eligible history that the legacy newest-runs floor protected and cancel stale blocked
+runs that are eligible for cleanup. Operators can select the legacy policy by turning off
+**Workflow history retention** under **Settings > Feature flags > Advanced**.
+See [workflow retention safeguards](workflows.md#retention-history-exports-and-workflow-health).
+
 ### Recorded exception: 23 previews retired without a default-on release
 
 In December 2026 the operator retired 23 previews straight from `preview`, without a

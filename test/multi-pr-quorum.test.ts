@@ -176,7 +176,7 @@ function discovered(id: string, cwd: string): DiscoveredSession {
  */
 function fixture(id: string, over: Partial<Task> = {}) {
   const registry = new Registry();
-  const tasks = new TaskManager(registry);
+  const tasks = new TaskManager(registry, {kill: async () => ({ok: true})});
   managers.push(tasks);
   const taskId = `task-${id}`;
   const cwd = `/wt/${id}-0`;
@@ -821,6 +821,13 @@ test("first Complete after an observed PR merge presents and preserves the deliv
   primaryPr(f, PR_A);
   assert.equal(f.registry.getSession(f.id)?.managedEpisode?.refusal, null);
   primaryPr(f, PR_A, Date.now());
+  assert.equal(f.registry.getSession(f.id)?.managedEpisode?.deliveryOutcome, null, "idle completion is provisional");
+  assert.equal(f.registry.getTask(f.taskId)?.status, "done");
+  f.registry.applyHook({agent: "claude", event: "UserPromptSubmit", sessionId: f.id + "-episode",
+    cwd: f.cwd, transcriptPath: null, env: {}});
+  assert.equal(f.registry.getTask(f.taskId)?.status, "running", "new work retracts the inferred completion");
+  assert.equal(f.registry.getTask(f.taskId)?.completedAt, null);
+  await f.tasks.complete(f.taskId, `merged ${PR_A}`, PR_A);
   const done = f.registry.getTask(f.taskId)!;
   assert.equal(done.status, "done");
   assert.equal(done.outcome, `merged ${PR_A}`);
@@ -839,9 +846,6 @@ test("first Complete after an observed PR merge presents and preserves the deliv
   assert.ok(html.includes(done.outcome));
   assert.match(html, />Complete<\/button>/);
   assert.doesNotMatch(html, /End without shipping/);
-  // The fixture represents a terminal with an invented PID. Exercise the end route
-  // up to its persisted shutdown obligation without signalling a host process.
-  t.mock.method(f.tasks, "sweepMissionSessionClosures", async () => {});
   const app = buildApp({registry: f.registry, tasks: f.tasks, queues: {} as never, reviews: {} as never});
   const response = await app.request(`/api/managed-episodes/${episode.id}/end`, {
     method: "POST", headers: {host: "127.0.0.1:7317", "content-type": "application/json"}, body: JSON.stringify({expectedSessionId: session.id, expectedTaskId: done.id, expectedDisposition: "Completed"})

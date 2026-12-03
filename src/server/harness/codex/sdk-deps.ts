@@ -60,21 +60,47 @@ export function spawnAppServer(
   };
   child.on("error", fail);
   child.stdin?.on("error", fail);
-  const frames = readFrames(child, failure);
+  const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
+  let launching = !!owner;
+  let diagnostic = "";
+  async function* frames() {
+    let received = false;
+    for await (const frame of readFrames(child, failure)) {
+      received = true;
+      launching = false;
+      diagnostic = "";
+      yield frame;
+    }
+    if (!owner || received) return;
+    // A gated spawn can start the shell successfully and fail at exec. EOF can
+    // precede its exit status. Bound this startup check if a live server lost stdout.
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([closed, new Promise<void>(resolve => { timer = setTimeout(resolve, 500); })]);
+    } finally { clearTimeout(timer); }
+    if (child.exitCode !== null && child.exitCode !== 0) {
+      // Only surface the classification and configured path. Vendor stderr can
+      // contain private session details and shell error formats vary by platform.
+      const missing = child.exitCode === 127 || /no such file|not found|bad interpreter/i.test(diagnostic);
+      throw new Error(`Could not start Codex executable ${executable}: ${missing ? "executable or interpreter not found" : "execution refused"} (exit ${child.exitCode})`);
+    }
+  }
   // Read and discard: the server logs to stderr, and a pipe nobody drains fills its buffer
   // and blocks the process that is writing to it. Kept out of the daemon's own log because
   // it is per-turn tracing, not a fault report - a fault arrives as an `error` notification.
-  child.stderr?.resume();
+  child.stderr?.on("data", (chunk: Buffer) => {
+    if (launching && diagnostic.length < 2048) diagnostic += chunk.subarray(0, 2048 - diagnostic.length).toString();
+  });
   return {
     pid: child.pid ?? null,
-    runtimeClosed: new Promise<void>(resolve => child.once("close", () => resolve())),
+    runtimeClosed: closed,
     send(frame) {
       if (!child.stdin || child.stdin.destroyed) {
         throw new Error("this session's app-server has closed its input");
       }
       child.stdin.write(`${JSON.stringify(frame)}\n`);
     },
-    frames,
+    frames: frames(),
     async close() {
       if (child.exitCode !== null || child.signalCode !== null) return;
       // Closing stdin is the graceful stop: the server finishes what it is writing and

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ManagedEpisodeView, Task } from "@shared/types.ts";
 import type { TerminalTargetView } from "@shared/terminal.ts";
 import { episodeDeliveryLabel } from "../lib/session-end-actions.ts";
+import { Tooltip } from "./Tooltip.tsx";
 import { api, fetchTerminalTargets } from "../lib/api.ts";
 
 export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
@@ -11,13 +12,16 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
   useEffect(() => {
     if (!enabled) return;
     let current = true;
+    let retry: number | undefined;
     const read = async () => {
       const rows = await api.managedHistory();
-      if (current && rows) setEpisodes(rows);
+      if (!current) return;
+      if (rows) setEpisodes(rows);
+      else if (!waiting) retry = window.setTimeout(read, 5000);
     };
     void read();
     const timer = waiting ? window.setInterval(read, 5000) : null;
-    return () => { current = false; if (timer !== null) clearInterval(timer); };
+    return () => { current = false; window.clearTimeout(retry); if (timer !== null) clearInterval(timer); };
   }, [enabled, liveIds, revision, waiting]);
   return { episodes, refresh: () => refresh(n => n + 1) };
 }
@@ -29,7 +33,7 @@ export function ManagedEpisodeHistory({ tasks, episodes, refresh }: {
 }) {
   const [targets, setTargets] = useState<TerminalTargetView[]>([]);
   const [selection, setSelection] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<ManagedEpisodeView | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!episodes.length) return null;
   async function act(episode: ManagedEpisodeView, backend?: string) {
@@ -50,22 +54,25 @@ export function ManagedEpisodeHistory({ tasks, episodes, refresh }: {
         <p>{e.disposition ?? "Unexpected exit"} · {e.receiptPending ? "Waiting for resume launch confirmation" :
           e.state === "ending" ? "Waiting for shutdown" : e.state === "recoverable" ? "Recoverable" : "Closed"}</p>
         {e.holdReason && <p>{e.holdReason}</p>}
-        {e.deliveryOutcome && confirming !== e.id && <p>{e.deliveryOutcome}</p>}
+        {e.deliveryOutcome && confirming?.id !== e.id && <p>{e.deliveryOutcome}</p>}
         {e.checkouts.map(path => <p key={path}>{path} · Held for guarded recovery</p>)}
         {e.state === "recoverable" && <>
-          <button disabled={e.receiptPending} onClick={async () => {
-            setTargets((await fetchTerminalTargets())?.targets ?? []);
+          <Tooltip label="Resume this conversation in a terminal"><button disabled={e.receiptPending} onClick={async () => {
+            const available = await fetchTerminalTargets();
+            if (!available?.targets.length) { setError("No terminal targets available. Retry Resume."); return; }
+            setError(null);
+            setTargets(available.targets);
             setSelection(e.id);
-          }}>Resume</button>
-          <button onClick={() => setConfirming(e.id)}>Complete</button>
+          }}>Resume</button></Tooltip>
+          <Tooltip label="Review delivery and end this episode"><button onClick={() => setConfirming(e)}>Complete</button></Tooltip>
         </>}
-        {e.state === "ending" && <button onClick={() => void act(e)}>Retry shutdown</button>}
-        {confirming === e.id && <div><p>{episodeDeliveryLabel(e)}. {blocked} dependent tasks still waiting.</p>
-          <button onClick={() => void act(e)}>{e.deliveryOutcome ? "Close session" : "End without shipping"}</button>
-          <button onClick={() => setConfirming(null)}>Cancel</button></div>}
+        {e.state === "ending" && <Tooltip label="Check runtime departure again"><button onClick={() => void act(e)}>Retry shutdown</button></Tooltip>}
+        {confirming?.id === e.id && <div><p>{episodeDeliveryLabel(confirming)}. {blocked} dependent tasks still waiting.</p>
+          <Tooltip label="Confirm the displayed disposition"><button onClick={() => void act(confirming)}>{confirming.deliveryOutcome ? "Close session" : "End without shipping"}</button></Tooltip>
+          <Tooltip label="Keep the episode open"><button onClick={() => setConfirming(null)}>Cancel</button></Tooltip></div>}
         {selection === e.id && <div aria-label="Resume in terminal">{targets.map(t =>
-          <button key={t.id} disabled={!!t.unavailable} title={t.unavailable ?? t.blurb}
-            onClick={() => void act(e, t.id)}>{t.label}</button>)}</div>}
+          <Tooltip key={t.id} label={t.unavailable ?? t.blurb}><button disabled={!!t.unavailable}
+            onClick={() => void act(e, t.id)}>{t.label}</button></Tooltip>)}</div>}
       </article>;
     })}</div>
   </section>;

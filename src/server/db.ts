@@ -4345,12 +4345,6 @@ function migrate(d: DatabaseSync): void {
 
   // A completed event stream is not child-exit proof. Older rows have no captured lifetime.
   addColumn(d, "sdk_sessions", "recovery_process_json", "TEXT");
-  addColumn(d, "sdk_sessions", "driver_instance", "TEXT");
-  addColumn(d, "sdk_sessions", "observed_boot", "TEXT");
-  addColumn(d, "sdk_sessions", "retired_child_earliest", "INTEGER");
-  addColumn(d, "sdk_sessions", "retired_child_latest", "INTEGER");
-  addColumn(d, "sdk_sessions", "retired_owner_json", "TEXT");
-  addColumn(d, "sdk_sessions", "runtime_closed_at", "INTEGER");
   addColumn(d, "sdk_sessions", "resident_compaction_token_limit", "INTEGER");
   // The task's advisor pin, kept on the driver row so a relaunch renders the same flag
   // layer the first launch did. NULL inherits, which is what every older row did.
@@ -4914,30 +4908,43 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "historical_task_work_episode_bindings", "work_head_sha", "TEXT");
   addColumn(d, "task_work_episode_bindings", "repo_changes", "TEXT");
   addColumn(d, "historical_task_work_episode_bindings", "repo_changes", "TEXT");
-  addColumn(d, "managed_episodes", "observed_pr_url", "TEXT");
-  if (addColumn(d, "managed_episodes", "observed_pr_state", "TEXT")) {
-    // Older bindings attest the URL and merge time, but cannot distinguish open from closed.
-    d.exec(`WITH known AS (
-      SELECT episode_id, session_id, pr_url, merged_at FROM session_work_episodes WHERE pr_url IS NOT NULL
-      UNION ALL SELECT episode_id, session_id, pr_url, merged_at FROM task_work_episode_bindings WHERE pr_url IS NOT NULL
-      UNION ALL SELECT episode_id, session_id, pr_url, merged_at FROM historical_task_work_episode_bindings WHERE pr_url IS NOT NULL
-    ), primary_pr AS (
-      SELECT episode_id, session_id, MIN(pr_url) AS pr_url, MAX(merged_at) AS merged_at
-      FROM known GROUP BY episode_id, session_id HAVING COUNT(DISTINCT pr_url)=1
-    ) UPDATE managed_episodes AS e SET observed_pr_url=k.pr_url,
-      observed_pr_state=CASE WHEN k.merged_at IS NULL THEN 'observed' ELSE 'merged' END
-      FROM primary_pr k WHERE e.id=k.episode_id AND e.session_id=k.session_id`);
+  d.exec("SAVEPOINT managed_episode_upgrade");
+  try {
+    addColumn(d, "sdk_sessions", "driver_instance", "TEXT");
+    addColumn(d, "sdk_sessions", "observed_boot", "TEXT");
+    addColumn(d, "sdk_sessions", "retired_child_earliest", "INTEGER");
+    addColumn(d, "sdk_sessions", "retired_child_latest", "INTEGER");
+    addColumn(d, "sdk_sessions", "retired_owner_json", "TEXT");
+    addColumn(d, "sdk_sessions", "runtime_closed_at", "INTEGER");
+    addColumn(d, "managed_episodes", "observed_pr_url", "TEXT");
+    if (addColumn(d, "managed_episodes", "observed_pr_state", "TEXT")) {
+      // Older bindings attest the URL and merge time, but cannot distinguish open from closed.
+      d.exec(`WITH known AS (
+        SELECT episode_id, session_id, pr_url, merged_at FROM session_work_episodes WHERE pr_url IS NOT NULL
+        UNION ALL SELECT episode_id, session_id, pr_url, merged_at FROM task_work_episode_bindings WHERE pr_url IS NOT NULL
+        UNION ALL SELECT episode_id, session_id, pr_url, merged_at FROM historical_task_work_episode_bindings WHERE pr_url IS NOT NULL
+      ), primary_pr AS (
+        SELECT episode_id, session_id, MIN(pr_url) AS pr_url, MAX(merged_at) AS merged_at
+        FROM known GROUP BY episode_id, session_id HAVING COUNT(DISTINCT pr_url)=1
+      ) UPDATE managed_episodes AS e SET observed_pr_url=k.pr_url,
+        observed_pr_state=CASE WHEN k.merged_at IS NULL THEN 'observed' ELSE 'merged' END
+        FROM primary_pr k WHERE e.id=k.episode_id AND e.session_id=k.session_id`);
+    }
+    d.exec(`CREATE INDEX IF NOT EXISTS idx_managed_observed_pr ON managed_episodes(observed_pr_url)
+      WHERE observed_pr_url IS NOT NULL`);
+    d.exec(`
+      CREATE INDEX IF NOT EXISTS idx_current_pending_merge ON task_work_episode_bindings(task_id)
+        WHERE pr_url IS NOT NULL AND merged_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_historical_pending_merge ON historical_task_work_episode_bindings(task_id)
+        WHERE pr_url IS NOT NULL AND merged_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_secondary_pending_merge ON work_episode_prs(task_id)
+        WHERE task_id IS NOT NULL AND merged_at IS NULL;
+    `);
+    d.exec("RELEASE managed_episode_upgrade");
+  } catch (error) {
+    d.exec("ROLLBACK TO managed_episode_upgrade; RELEASE managed_episode_upgrade");
+    throw error;
   }
-  d.exec(`CREATE INDEX IF NOT EXISTS idx_managed_observed_pr ON managed_episodes(observed_pr_url)
-    WHERE observed_pr_url IS NOT NULL`);
-  d.exec(`
-    CREATE INDEX IF NOT EXISTS idx_current_pending_merge ON task_work_episode_bindings(task_id)
-      WHERE pr_url IS NOT NULL AND merged_at IS NULL;
-    CREATE INDEX IF NOT EXISTS idx_historical_pending_merge ON historical_task_work_episode_bindings(task_id)
-      WHERE pr_url IS NOT NULL AND merged_at IS NULL;
-    CREATE INDEX IF NOT EXISTS idx_secondary_pending_merge ON work_episode_prs(task_id)
-      WHERE task_id IS NOT NULL AND merged_at IS NULL;
-  `);
   d.exec(`
     WITH ranked AS (
       SELECT id, ROW_NUMBER() OVER (
@@ -9085,12 +9092,15 @@ export function taskWorkEpisodeForTask(taskId: string): TaskWorkEpisodeBinding |
 
 /** An exact primary binding can introduce a URL. By-URL polling only updates its existing
  * associations. Once merged, that URL cannot regress on a later open or closed observation. */
-export function recordManagedPrObservation(url: string, state: PrState, binding?: Pick<SessionWorkEpisode, "episodeId" | "sessionId">): boolean {
+export function recordManagedPrObservation(url: string, state: PrState, binding?: Pick<SessionWorkEpisode, "episodeId" | "sessionId">, source: "creation" | "poll" = "poll"): boolean {
   const predicate = binding ? "id=? AND session_id=?" : "observed_pr_url=?";
   const key = binding ? [binding.episodeId, binding.sessionId] : [url];
+  // Creation seeds the first state for a URL. Only polling changes that URL's state.
+  const changed = source === "creation" ? "observed_pr_url IS NOT ?" :
+    "(observed_pr_url IS NOT ? OR (observed_pr_state IS NOT ? AND observed_pr_state IS NOT 'merged'))";
   return !!openDb().prepare(`UPDATE managed_episodes SET observed_pr_url=?, observed_pr_state=?
-    WHERE refusal IS NULL AND ${predicate} AND (observed_pr_url IS NOT ? OR (observed_pr_state IS NOT ? AND observed_pr_state IS NOT 'merged'))`)
-    .run(url, state, ...key, url, state).changes;
+    WHERE refusal IS NULL AND ${predicate} AND ${changed}`)
+    .run(url, state, ...key, url, ...(source === "creation" ? [] : [state])).changes;
 }
 
 /** Keep each pending PR with its owning episode. Delivery by the current binding settles

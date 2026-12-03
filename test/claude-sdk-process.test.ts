@@ -129,13 +129,17 @@ test("a failed Claude constructor returns its original error after child exit wh
   }, ({options}) => {
     const child = options!.spawnClaudeCodeProcess!({command: process.execPath,
       args: ["-e", `require("node:child_process").spawn(process.execPath, ["-e",
-        'require("node:fs").writeFileSync("helper-pid", String(process.pid)); setInterval(() => {}, 1000)'],
+        'require("node:fs").writeFileSync("helper-pid.tmp", String(process.pid)); require("node:fs").renameSync("helper-pid.tmp","helper-pid"); setInterval(() => {}, 1000)'],
         {stdio: ["ignore", "inherit", "inherit"]});`], cwd, env: {}, signal: abortController.signal});
     assert.ok(child instanceof ChildProcess);
     child.once("close", () => { closed = true; });
     t.after(() => {
       if (!closed) child.kill("SIGKILL");
-      if (existsSync(ready)) process.kill(Number(readFileSync(ready, "utf8")), "SIGKILL");
+      if (existsSync(ready)) {
+        const pid = Number(readFileSync(ready, "utf8"));
+        assert.ok(Number.isSafeInteger(pid) && pid > 1);
+        process.kill(pid, "SIGKILL");
+      }
     });
     const deadline = Date.now() + 5000;
     const sleeper = new Int32Array(new SharedArrayBuffer(4));

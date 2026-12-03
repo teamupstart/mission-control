@@ -1,3 +1,4 @@
+import { FIXED_OS_EXECUTABLES } from "../executables/catalog.ts";
 import { spawn, type SpawnOptionsWithoutStdio, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Writable } from "node:stream";
 import type { SdkChildOwner } from "../harness/types.ts";
@@ -6,10 +7,11 @@ import type { SdkChildOwner } from "../harness/types.ts";
 // exec preserves the PID and kernel birth, and closes the gate before running vendor code.
 const waitForRecord = 'IFS= read -r ack <&3 && [ "$ack" = start ] || exit 125; exec 3<&-; exec "$@"';
 
-export function spawnSdkChild(command: string, args: readonly string[], options: SpawnOptionsWithoutStdio,
+export function spawnSdkChild(executable: string, args: readonly string[], options: SpawnOptionsWithoutStdio,
   owner?: SdkChildOwner): ChildProcessWithoutNullStreams {
-  if (!owner) return spawn(command, args, {...options, stdio: "pipe"});
-  const child = spawn("/bin/sh", ["-c", waitForRecord, "sdk-launch", command, ...args],
+  if (!owner) return spawn(executable, args, {...options, stdio: "pipe"});
+  const command = FIXED_OS_EXECUTABLES.sh;
+  const child = spawn(command, ["-c", waitForRecord, "sdk-launch", executable, ...args],
     {...options, stdio: ["pipe", "pipe", "pipe", "pipe"]});
   const gate = child.stdio[3] as Writable;
   // The child can be aborted between spawn and acknowledgement. EOF or a failed

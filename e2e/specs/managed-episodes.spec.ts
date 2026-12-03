@@ -7,7 +7,7 @@ import { api, dispatch } from "../fixtures/session-control.ts";
 import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
 import { processBirth, processGone } from "../../src/server/util/process-birth.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import type { Session, Task } from "../../src/shared/types.ts";
+import type { ManagedEpisodeView, Session, Task } from "../../src/shared/types.ts";
 
 test.use({ daemonEnv: { MC_E2E_TERMINAL_BOUNDARY: "1", MC_E2E_MIXED_EPISODE: "1" } });
 
@@ -136,6 +136,8 @@ test.describe("delivery on the live Complete dialog", () => {
           await dialog.getByRole("heading").hover();
           await hook("Stop");
           await expect.poll(async () => (await readTask(taskId)).outcome, {timeout: 30000}).toBe("merged " + url);
+          expect((await source())?.managedEpisode?.deliveryOutcome).toBeNull();
+          await api(daemon, "/api/tasks/" + taskId + "/complete", {outcome: "merged " + url, outcomeUrl: url});
           verifiedAt = (await readTask(taskId)).completedAt;
           expect(verifiedAt).toEqual(expect.any(Number));
         } finally { forward.resolve(); }
@@ -532,6 +534,49 @@ test.describe("guarded history resume", () => {
 test.describe("in-process Pi recovery", () => {
   test.use({daemonEnv: {MC_E2E_TERMINAL_BOUNDARY: "1", MC_E2E_MIXED_EPISODE: "1",
     MISSION_PI_EXTENSION: resolve("dist/pi-integration/extension.js")}});
+  test("Board shows pending shutdown after live Complete while its fleet membership stays unchanged", async ({dashboard: page, daemon}) => {
+    await api(daemon, "/api/feature-flags", {kind: "flag", id: "managed-session-completion", enabled: true}, "PUT");
+    await api(daemon, "/api/setup/install", {id: "pi-integration"});
+    await api(daemon, "/api/harnesses/config", {sessionRuntime: {pi: "sdk"}}, "PUT");
+    const task: Task = await api(daemon, "/api/tasks", {repoRoot: daemon.repo, title: "Pending Pi shutdown",
+      intent: "Inspect the fixture", kind: "chat", agent: "pi", model: "amazon-bedrock/deepseek.v3.2", workflowId: null});
+    const source = async () => (await api(daemon, "/api/sessions") as Session[]).find(s => s.task?.id === task.id);
+    await expect.poll(async () => (await source())?.managedEpisode?.state, {timeout: 45000}).toBe("live");
+    await api(daemon, "/api/ui/config", {layout: "board"}, "PUT");
+    const initial = page.waitForResponse(r => new URL(r.url()).pathname === "/api/managed-episodes");
+    await page.reload();
+    expect(await (await initial).json()).toEqual([]);
+    await page.locator(".tile").filter({hasText: task.title}).first().click();
+    await page.locator(".act-complete").click();
+    const dialog = page.getByRole("dialog", {name: "Complete task and close session"});
+    const hold = join(daemon.home, "hold-pi-disposal");
+    writeFileSync(hold, "");
+    const history = page.getByRole("region", {name: "Managed session history"}).getByRole("article").filter({hasText: task.title});
+    try {
+      await dialog.getByRole("button", {name: "End without shipping"}).click();
+      await expect(dialog).toBeHidden();
+      await expect(history).toContainText("Waiting for shutdown");
+      await expect(history.getByRole("button", {name: "Retry shutdown"})).toBeEnabled();
+      const pending = (await api(daemon, "/api/managed-episodes") as ManagedEpisodeView[]).find(e => e.taskId === task.id);
+      expect(pending?.holdReason).toBeTruthy();
+      await expect(history).toContainText(pending!.holdReason!);
+      expect(await source()).toBeDefined();
+      if (process.env.MC_E2E_EVIDENCE) {
+        const root = artifactsDir("managed-episodes");
+        mkdirSync(root, {recursive: true});
+        await history.screenshot({path: join(mkdtempSync(join(root, "inspector-pending-")), "board.png")});
+      }
+      // Clear the fixture failure at the Retry request, so a scheduled sweep cannot
+      // finish the episode between the operator seeing the button and clicking it.
+      await page.route(daemon.baseURL + "/api/managed-episodes/" + encodeURIComponent(pending!.id) + "/end", async route => {
+        rmSync(hold, {force: true});
+        await route.continue();
+      }, {times: 1});
+      await history.getByRole("button", {name: "Retry shutdown"}).click();
+      await expect(history).toContainText("Closed");
+    } finally { rmSync(hold, {force: true}); }
+  });
+
   test("a daemon crash without a saved PID leaves Pi history able to Resume and Complete", async ({dashboard: page, daemon}) => {
     test.setTimeout(120000);
     await api(daemon, "/api/feature-flags", {kind: "flag", id: "managed-session-completion", enabled: true}, "PUT");

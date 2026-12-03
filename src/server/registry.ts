@@ -1,4 +1,4 @@
-import { activeManagedEpisodes, episodeForTask, managedDeparture, witnessEpisodeResume, observeManagedEpisode, witnessManagedLaunch, awaitingReceiptAdoption, managedRestoreState, adoptManagedReceipt } from "./managed-episodes.ts";
+import { managedEpisode, activeManagedEpisodes, episodeForTask, managedDeparture, witnessEpisodeResume, observeManagedEpisode, witnessManagedLaunch, awaitingReceiptAdoption, managedRestoreState, adoptManagedReceipt } from "./managed-episodes.ts";
 import { noteWorktreeUse } from "./worktrees/use-reservation.ts";
 import { explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
@@ -2577,14 +2577,23 @@ export class Registry extends EventEmitter {
   private applyCreatedPrimaryPr(next: Session, binding: SessionWorkEpisode | null, url: string): boolean {
     // A creation can precede the first authoritative poll, or replay after a
     // replacement was accepted. Only the poller can replace a bound primary.
-    if (binding && (binding.awaitingAgentRebind || binding.agentSessionId !== next.agentSessionId ||
-        (binding.prUrl && binding.prUrl !== url) || binding.mergedAt !== null)) return false;
+    const accepted = binding && !binding.awaitingAgentRebind && binding.agentSessionId === next.agentSessionId ? binding : null;
+    if (accepted && ((accepted.prUrl && accepted.prUrl !== url) || accepted.mergedAt !== null)) return false;
+    const recorded = !!accepted && recordManagedPrObservation(url, "open", accepted, "creation");
+    if (!recorded && accepted) {
+      const episode = managedEpisode(accepted.episodeId);
+      if (episode?.observedPrState === "closed" || episode?.observedPrState === "merged") {
+        const changed = next.prState !== episode.observedPrState || next.managedEpisode?.observedPrState !== episode.observedPrState;
+        next.prState = episode.observedPrState;
+        return changed;
+      }
+    }
     next.prUrl = url;
     next.prNumber = prNumberFromUrl(url);
     next.prState = "open";
     next.prChecks = null;
     next.prCheckDetails = null;
-    return !!binding && recordManagedPrObservation(url, "open", binding);
+    return recorded;
   }
 
   private emitSession(s: Session): void {
@@ -9536,6 +9545,7 @@ export class Registry extends EventEmitter {
     const foremanInvite = this.foremanInviteFor({ ...s, task: summary });
     if (
       terminalsEqual(observed.terminals, s.terminals) &&
+      (!s.managedEpisode || managedEpisode(s.managedEpisode.id)?.deliveryOutcome === s.managedEpisode.deliveryOutcome) &&
       s.name === name &&
       JSON.stringify(s.task) === JSON.stringify(summary) &&
       s.foremanInvite === foremanInvite &&

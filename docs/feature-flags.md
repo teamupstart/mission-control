@@ -277,8 +277,8 @@ removing read access. [Workflow instructions](workflows.md#give-a-persona-read-a
 episodes across unexpected exits. The Board's Session history offers Resume or Complete.
 History includes every recoverable episode and pending shutdown, plus the 50 most recent verified shutdowns.
 The original conversation and directory grants, including directories attached when a standalone session gains a task, must still be verifiable before Resume.
-If the source, task binding or directory grants change during launch preparation, retry Resume from history to use the current binding.
-Live and history confirmations show the last PR state observed for that episode. Ending with verified delivery records Completed. If the runtime session, task binding or delivery disposition changes before confirmation reaches the daemon,
+History Resume uses the latest observed model and permission settings for the same conversation. If the source, task binding or directory grants change during preparation, retry Resume from history. A queued terminal rechecks the saved directory identities before starting the agent.
+Live and history confirmations show the last PR state observed for that episode. A task completion inferred from an idle session remains provisional and can reopen when work resumes. Ending with verified delivery records Completed. If the runtime session, task binding or delivery disposition changes before confirmation reaches the daemon,
 review the updated confirmation and submit it again. End without shipping leaves unresolved dependencies waiting. A stop or resume whose
 outcome is uncertain remains pending. Disabling the preview preserves enrolled episodes. If an enrolled
 session later gains a task, its attached checkouts still pass through the provider admission check.
@@ -308,8 +308,7 @@ still ambiguous keeps the episode pending. A verified host reboot also proves de
 
 When a complete inventory finds a possible child, history reports its PID and observed
 start time. If the service owner identifies the process as theirs and independent launch
-records are unavailable, they can start a replacement after the new Mission Control
-daemon takes ownership, check that the replacement is serving, and retire the old
+records are unavailable, they can wait until the new daemon has finished startup and the next wall-clock second has begun, start a replacement, check that the replacement is serving, and retire the old
 process. Retry **Resume** or **Retry shutdown** in history. A fresh, complete inventory
 must verify that every ambiguous older lifetime has exited. The replacement can keep
 serving throughout verification. The service owner controls the rollover.
@@ -317,7 +316,7 @@ serving throughout verification. The service owner controls the rollover.
 ### Recovering with a Linux launcher's fork record
 
 An administrator can identify a surviving service that shares the former daemon's POSIX
-session, even after the service's own launcher has exited. Use an independent launch
+session when its launcher has exited and PID 1 has adopted the survivor. For a survivor adopted by a subreaper, use the service rollover described above. Use an independent launch
 record that identifies the child's PID and kernel birth and the PID that actually forked
 it. A current process listing shows the adoptive parent and cannot establish the fork.
 The service can stay running throughout recovery.

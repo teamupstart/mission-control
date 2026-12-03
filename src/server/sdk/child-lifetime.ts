@@ -4,7 +4,7 @@ import type { SdkChildOwner } from "../harness/types.ts";
 import type { RetiredOwner } from "../state-ownership.ts";
 import type { Proc, listProcessesSnapshot } from "../discovery/processes.ts";
 import { lastSdkWriteDuringOwnership, confirmFencedSdkDriverClosed } from "./store.ts";
-import { openDb } from "../db.ts";
+import { inTransaction, openDb } from "../db.ts";
 import { processBirth, processGone } from "../util/process-birth.ts";
 
 const daemonInstance = randomUUID();
@@ -20,7 +20,15 @@ export function createSdkChildOwner(sessionId: string): SdkChildOwner {
         VALUES(?,?,?,?,?)`).run(sessionId, driverInstance, daemonInstance, pid, birth);
       return () => {
         try {
-          openDb().prepare("UPDATE sdk_child_lifetimes SET closed=1 WHERE id=?").run(row.lastInsertRowid);
+          const db = openDb();
+          inTransaction(() => {
+            // One closed witness identifies a tracked driver across takeover.
+            // Its receipt supersedes that witness, including a late close callback.
+            db.prepare("DELETE FROM sdk_child_lifetimes WHERE session_id=? AND driver_instance=? AND closed=1").run(sessionId, driverInstance);
+            if (db.prepare("SELECT 1 FROM sdk_sessions WHERE id=? AND driver_instance=? AND runtime_closed_at IS NOT NULL").get(sessionId, driverInstance)) {
+              db.prepare("DELETE FROM sdk_child_lifetimes WHERE id=?").run(row.lastInsertRowid);
+            } else db.prepare("UPDATE sdk_child_lifetimes SET closed=1 WHERE id=?").run(row.lastInsertRowid);
+          });
         } catch (error) {
           // The persisted PID can still be checked on the next sweep.
           console.warn("[sdk] child closure could not be recorded", sessionId, pid, error);

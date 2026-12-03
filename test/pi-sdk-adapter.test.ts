@@ -560,7 +560,7 @@ for (const succeeds of [true, false]) {
     const {sdk, handle, done} = await launch();
     const entered = deferred();
     const finish = deferred();
-    t.mock.method(sdk.runtime, "dispose", async () => {
+    const dispose = t.mock.method(sdk.runtime, "dispose", async () => {
       entered.resolve();
       await finish.promise;
       if (!succeeds) throw new Error("fixture disposal failed");
@@ -570,14 +570,15 @@ for (const succeeds of [true, false]) {
     await entered.promise;
     assert.equal(handle.runtimeClosed, undefined);
     finish.resolve();
-    await stopping;
-    await done;
-    if (succeeds) {
-      assert.ok(handle.runtimeClosed);
-      await handle.runtimeClosed;
-    } else {
+    if (!succeeds) {
+      await assert.rejects(stopping, /fixture disposal failed/);
       assert.equal(handle.runtimeClosed, undefined);
-    }
+      dispose.mock.restore();
+      await handle.stop();
+    } else await stopping;
+    await done;
+    assert.ok(handle.runtimeClosed);
+    await handle.runtimeClosed;
   });
 }
 

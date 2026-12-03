@@ -26,8 +26,9 @@ export async function installManagedResumeTools(home: string): Promise<() => voi
   const guard = join(home, "resume-guard.mjs");
   await build({ entryPoints: ["src/server/terminal/resume-guard.ts"], outfile: guard, bundle: true,
     platform: "node", format: "esm", target: "node24", alias: { "@shared": "./src/shared" } });
+  const mcp = writeMcpFixture(join(home, "mcp.mjs"), MISSION_MCP_TOOLS);
   process.env.MISSION_RESUME_GUARD = guard;
-  process.env.MISSION_MCP_SERVER = writeMcpFixture(join(home, "mcp.mjs"), MISSION_MCP_TOOLS);
+  process.env.MISSION_MCP_SERVER = mcp;
   return () => {
     if (prior.guard === undefined) delete process.env.MISSION_RESUME_GUARD;
     else process.env.MISSION_RESUME_GUARD = prior.guard;

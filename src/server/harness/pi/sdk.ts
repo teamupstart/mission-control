@@ -435,10 +435,12 @@ class PiSdkSession implements SdkSessionHandle {
   }
 
   async stop(): Promise<void> {
-    if (this.stopped) return;
-    this.stopped = true;
-    this.ui.close();
-    this.unsubscribe();
+    if (this.runtimeClosed) return;
+    if (!this.stopped) {
+      this.stopped = true;
+      this.ui.close();
+      this.unsubscribe();
+    }
     try {
       // Aborted BEFORE disposal, because `dispose` does not: it emits Pi's shutdown event
       // and drops the session, leaving a turn that is still streaming to spend tokens
@@ -458,9 +460,7 @@ class PiSdkSession implements SdkSessionHandle {
       await this.runtime.dispose();
       this.runtimeClosed = Promise.resolve();
     } catch (err) {
-      console.error(
-        `[sdk] pi disposal failed: ${classifyPiFailure(err, this.providerOfRecord()).message}`,
-      );
+      throw classifyPiFailure(err, this.providerOfRecord());
     }
     this.out.emit({ kind: "exited", reason: "the session was stopped", resumable: true });
     this.out.end();

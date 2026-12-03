@@ -257,8 +257,12 @@ export function getSdkSession(id: string): SdkSessionRow | null {
 }
 
 export function recordSdkRuntimeClosed(id: string, instance: string): void {
-  openDb().prepare("UPDATE sdk_sessions SET runtime_closed_at=? WHERE id=? AND driver_instance=? AND runtime_closed_at IS NULL")
-    .run(Date.now(), id, instance);
+  const db = openDb();
+  inTransaction(() => {
+    db.prepare("UPDATE sdk_sessions SET runtime_closed_at=? WHERE id=? AND driver_instance=? AND runtime_closed_at IS NULL")
+      .run(Date.now(), id, instance);
+    db.prepare("DELETE FROM sdk_child_lifetimes WHERE session_id=? AND driver_instance=? AND closed=1").run(id, instance);
+  });
 }
 
 // SDK creation and update times are written by the exclusive daemon. This also
@@ -301,6 +305,8 @@ export function recoverRetiredSdkDrivers(sessionIds: readonly string[], inProces
       (SELECT id FROM sdk_sessions WHERE ${selected} AND observed_boot <> ?)`).run(ids, boot);
     db.prepare(`UPDATE sdk_sessions SET runtime_closed_at=? WHERE ${selected}
       AND runtime_closed_at IS NULL AND observed_boot <> ?`).run(now, ids, boot);
+    db.prepare(`DELETE FROM sdk_child_lifetimes WHERE closed=1 AND session_id IN
+      (SELECT id FROM sdk_sessions WHERE ${selected} AND runtime_closed_at IS NOT NULL)`).run(ids);
     db.prepare(`UPDATE sdk_sessions SET observed_boot=? WHERE ${selected}
       AND runtime_closed_at IS NULL AND observed_boot IS NULL`).run(boot, ids);
   });

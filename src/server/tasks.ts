@@ -2396,6 +2396,7 @@ export class TaskManager {
       return {ok: false, reason: "conflict", error: "The session binding changed or is transferring"};
 
     const change = endManagedEpisode(episode.id);
+    if (episode.taskId) this.autoCompleted.delete(episode.taskId);
     if (change) this.registry.publishPersistedTask(change.updated, change.displaced);
     try {
       for (const run of this.registry.workflowRunSummaries()) {
@@ -6719,7 +6720,7 @@ export class TaskManager {
       this.scheduleMissionSessionClosureSweep(0);
     } else if (episode || join) {
       const displaced = inTransaction(() => {
-        if (episode) recordEpisodeDelivery(episode.id, updated);
+        if (episode && !input.inferredFrom) recordEpisodeDelivery(episode.id, updated);
         join?.persist();
         return dbUpsertTask(updated);
       });
@@ -6731,7 +6732,7 @@ export class TaskManager {
     // window between them is the whole correctness argument: `upsertTask` may evict this row
     // from the bounded in-memory list, and its `task_upsert` listener clears exactly this map.
     // Setting it from a `.then` would put both of those between the write and the record.
-    if (!episode && input.inferredFrom && !taskHasWorktrees(t) && this.registry.getTask(id) === updated) {
+    if (input.inferredFrom && (episode || !taskHasWorktrees(t)) && this.registry.getTask(id) === updated) {
       this.autoCompleted.set(id, input.inferredFrom);
     }
     // After the commit and the task's own broadcast, so a listener re-entering on the closed

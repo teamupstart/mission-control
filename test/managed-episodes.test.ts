@@ -5,7 +5,7 @@ import { spawnSync, spawn } from "node:child_process";
 import { existsSync, writeFileSync, readFileSync, renameSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
-import { mkSession } from "./helpers/session-fixture.ts";
+import { meta, mkSession } from "./helpers/session-fixture.ts";
 import { independentLinuxOrphans, type LaunchOrigin } from "../src/server/discovery/process-origins.ts";
 import { Registry } from "../src/server/registry.ts";
 import { MISSION_SESSION_CLOSURE_RETRY_MS } from "../src/server/tasks.ts";
@@ -182,14 +182,17 @@ test("closing during backend submission waits for both the submitter and the one
     return { outcome: "unknown", value: null };
   });
   await entered;
-  endManagedEpisode(id);
-  reconcileManagedReceipt(managedEpisode(id)!);
-  assert.equal(resumeLeaseStatus(lease).state, "pending");
-  assert.equal(managedEpisode(id)?.receiptPending, true);
-  confirmManagedShutdown(id, session.id);
-  assert.equal(managedEpisode(id)?.state, "ending");
-  finish();
-  await launched;
+  try {
+    endManagedEpisode(id);
+    reconcileManagedReceipt(managedEpisode(id)!);
+    assert.equal(resumeLeaseStatus(lease).state, "pending");
+    assert.equal(managedEpisode(id)?.receiptPending, true);
+    confirmManagedShutdown(id, session.id);
+    assert.equal(managedEpisode(id)?.state, "ending");
+  } finally {
+    finish();
+    await launched;
+  }
   assert.equal(worktreeUseReserved([realpathSync(cwd)]), false);
   joinEpisodeLauncher(id, lease.id);
   reconcileManagedReceipt(managedEpisode(id)!);
@@ -636,7 +639,7 @@ function enrollSdk(id: string, ownedCheckout: boolean, agent: AgentType = "claud
   return {cwd, session, instance, episode};
 }
 
-test("replayed PR creation updates durable history even when the live SDK card already shows the PR open", () => {
+test("replayed PR creation preserves a polled closed state and refreshes the live SDK card", () => {
   const {cwd, session, episode} = enrollSdk("sdk:created-pr-replay", false);
   const registry = new Registry();
   registry.registerSdkSession({id: session.id, cwd, agent: session.agent, name: "PR author", agentSessionId: session.agentSessionId});
@@ -656,10 +659,10 @@ test("replayed PR creation updates durable history even when the live SDK card a
     }
   });
   registry.applyDriverEvent(session.id, created);
-  assert.equal(managedEpisode(episode.id)?.observedPrState, "open");
-  assert.deepEqual(published, ["open"]);
+  assert.equal(managedEpisode(episode.id)?.observedPrState, "closed");
+  assert.deepEqual(published, ["closed"]);
   registry.applyDriverEvent(session.id, created);
-  assert.deepEqual(published, ["open"], "an identical observation needs no new publication");
+  assert.deepEqual(published, ["closed"], "an identical observation needs no new publication");
 });
 
 test("replaying a superseded PR creation preserves the accepted primary before and after its merge", () => {
@@ -851,6 +854,38 @@ test("preview rollback still refuses an unsupported checkout attached to an enro
   assert.equal(openDb().prepare("SELECT 1 FROM managed_episode_checkouts WHERE episode_id=?").get(id), undefined);
 });
 
+test("history Resume uses the last live permission mode and model for the original conversation", async t => {
+  applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
+  const {session, cwd, id} = terminal("updated-launch-settings");
+  const grants = managedEpisode(id)!.grants;
+  applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: false});
+  observeManagedEpisode({...session, permissionMode: "plan", meta: meta({modelId: "current-model"})}, undefined);
+  managedDeparture(session.id);
+  closeDb();
+  const recovered = managedEpisode(id)!;
+  assert.equal(recovered.source.meta?.modelId, "current-model");
+  assert.equal(recovered.source.permissionMode, "plan");
+  assert.deepEqual(recovered.grants, grants);
+  const registry = new Registry();
+  const tasks = new TaskManager(registry, {}, undefined, undefined, undefined, {processSnapshot: async () => ({
+    processes: [], unknownReason: null, completedCollectorPids: [], cwdScopePids: []
+  })});
+  tasks.stopMissionSessionClosures();
+  registry.applyDiscovery([]);
+  const {resume, submissions} = await historyResumeFixture(t, id, registry, tasks);
+  const response = await resume();
+  assert.equal(response.status, 200, await response.text());
+  assert.equal(submissions(), 1);
+  const lease = readResumeLease(managedResumeRoot(), managedEpisode(id)!.receipt!);
+  const launch = JSON.parse(readFileSync(join(lease.home, "launch.json"), "utf8"));
+  assert.equal(launch.cwd, cwd);
+  assert.deepEqual(launch.directoryGrants, grants);
+  assert.ok(launch.argv.includes("--permission-mode"));
+  assert.equal(launch.argv[launch.argv.indexOf("--permission-mode") + 1], "plan");
+  endManagedEpisode(id);
+  reconcileManagedReceipt(managedEpisode(id)!);
+});
+
 test("history Resume rejects grants rebound during preparation and retries with the attached checkout after preview rollback", async t => {
   applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
   const {session, cwd, id} = terminal("task-rebind-grants");
@@ -1024,7 +1059,11 @@ test("a real unreaped SDK child without a saved birth permits shutdown after dae
   // the child until after the sweep has queried the real process table.
   const parent = spawn(process.execPath, ["-e", `
     const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
-    child.once("spawn", () => require("node:fs").writeFileSync(process.argv[1], String(child.pid)));
+    child.once("spawn", () => {
+      const fs = require("node:fs");
+      fs.writeFileSync(process.argv[1] + ".tmp", String(child.pid));
+      fs.renameSync(process.argv[1] + ".tmp", process.argv[1]);
+    });
   `, pidFile], {stdio: "ignore"});
   const parentExited = new Promise(resolve => parent.once("exit", resolve));
   t.after(async () => {
@@ -1033,6 +1072,7 @@ test("a real unreaped SDK child without a saved birth permits shutdown after dae
   });
   await t.waitFor(() => assert.ok(existsSync(pidFile)));
   const pid = Number(readFileSync(pidFile, "utf8"));
+  assert.ok(Number.isSafeInteger(pid) && pid > 1);
   openDb().prepare("INSERT INTO sdk_child_lifetimes(session_id,driver_instance,daemon_instance,pid,birth) VALUES(?,?,'retired',?,NULL)")
     .run(session.id, instance, pid);
   managedDeparture(session.id);

@@ -7260,6 +7260,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       const task = e.taskId ? getDurableTaskRow(e.taskId) ?? null : null;
       const context = resumeContext(e.source, task, workflows?.resumeNeedsEvidence(e.source) ?? false,
         !!(task && ensembles?.store.memberForTask(task.id)), true);
+      context.directoryGrants = e.grants;
       context.extraDirs = e.grants.filter(grant => grant.path !== e.source.cwd).map(grant => grant.path);
       const prepared = await prepareTerminalResume(e.source,context);
       const receipt = prepared.lease.id;

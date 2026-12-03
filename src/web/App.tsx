@@ -5893,7 +5893,7 @@ export function App(): React.JSX.Element {
                     ? "Restart ended this session's run and is moving the resident to its new profile revision. This session stays open: complete it now, or cancel to keep it - its band keeps this offer."
                     : undefined}
                   resident={completeResident}
-                  onCompleted={() => onKilled(completeSession.id)}
+                  onCompleted={() => { episodeHistory.refresh(); onKilled(completeSession.id); }}
                   onClose={closeComplete}
                 />
               )}

@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import { managedResumeRoot } from "./harness/resume.ts";
 import { isResumeLeaseId, readResumeLease, resumeLeaseStatus, revokeResumeLease } from "./terminal/resume-lease.ts";
 import { listProcessesSnapshot } from "./discovery/processes.ts";
-import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { supportsGuardedEpisodeReturn } from "./worktrees/episode-admission.ts";
 import { worktreeCleanupReserved } from "./worktrees/use-reservation.ts";
 import { taskCheckoutIdentities } from "./task-resource-generation.ts";
@@ -18,24 +18,15 @@ import { processBirth } from "./util/process-birth.ts";
 import { confirmRetiredSdkProcessAbsence, retiredSdkChildrenDeparted } from "./sdk/child-lifetime.ts";
 import { getSdkSession, getSdkSessionProcess, recoverRetiredSdkDrivers, sdkRuntimeClosed } from "./sdk/store.ts";
 import { providerOwnsTaskCompletion } from "@shared/task.ts";
-
-interface Grant { path: string; identity: string | null }
+import { directoryIdentity, type DirectoryGrant } from "./terminal/directory-grant.ts";
 
 function checkoutGenerations(task: Task): string[] {
   return taskCheckoutIdentities(task).map(identity => JSON.stringify([task.dispatchedAt, ...identity]));
 }
 
-function directoryIdentity(path: string): string | null {
-  try {
-    const stat = statSync(path, { bigint: true });
-    accessSync(path, constants.R_OK | constants.X_OK);
-    return stat.isDirectory() ? JSON.stringify([realpathSync(path), String(stat.dev), String(stat.ino)]) : null;
-  } catch { return null; }
-}
-
 export interface ManagedEpisode extends ManagedEpisodeView {
   source: ResumeSource & { pid?: number; startedAt?: number | null };
-  grants: Grant[];
+  grants: DirectoryGrant[];
   receipt: string | null;
   claimState: string | null;
   launcher: string | null;
@@ -109,6 +100,11 @@ function enrollManagedEpisode(s: Session, bound: Task | undefined, capability: (
     if (previous.sessionId !== s.id || previous.source.agentSessionId !== s.agentSessionId ||
         previous.source.runtime !== s.runtime || (s.runtime === "terminal" &&
         (s.pid !== previous.source.pid || s.startedAt !== previous.source.startedAt))) return;
+    if (!previous.disposition && !previous.receipt && s.state !== "exited" &&
+        (previous.source.permissionMode !== s.permissionMode || previous.source.meta?.modelId !== s.meta?.modelId)) {
+      previous.source = {...previous.source, permissionMode: s.permissionMode, meta: {modelId: s.meta?.modelId}};
+      openDb().prepare("UPDATE managed_episodes SET source=? WHERE id=?").run(JSON.stringify(previous.source), previous.id);
+    }
     if (previous.taskId === (bound?.id ?? null)) {
       if (previous.state === "recoverable" && s.state !== "exited" && !previous.receipt && !previous.disposition) {
         openDb().prepare("UPDATE managed_episodes SET state='live' WHERE id=? AND state='recoverable' AND receipt IS NULL AND disposition IS NULL").run(previous.id);
@@ -199,7 +195,7 @@ export function endManagedEpisode(id: string) {
       receipt=CASE WHEN claim_state='unsubmitted' THEN NULL ELSE receipt END,
       claim_state=CASE WHEN claim_state='unsubmitted' THEN NULL ELSE claim_state END WHERE id=?`).run(disposition, now, id);
     openDb().prepare("UPDATE managed_episode_checkouts SET end_requested_at=?,end_session_id=? WHERE episode_id=?").run(now, e.sessionId, id);
-    if (!task || task.status === "done" || providerOwnsTaskCompletion(task.kind)) return null;
+    if (!task || (task.status === "done" && e.deliveryOutcome) || providerOwnsTaskCompletion(task.kind)) return null;
     const updated: Task = { ...task, status: "done", outcome: disposition, error: null, completedAt: now, updatedAt: now };
     return { updated, displaced: upsertTask(updated) };
   });

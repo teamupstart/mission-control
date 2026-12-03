@@ -57,7 +57,7 @@ export async function startPi(
       ui.close();
       await driver?.stop();
       await ready.catch(() => null);
-    })(),
+    })().catch(error => { stopping = undefined; throw error; }),
   };
   await Promise.race([ready, question]);
   return handle;

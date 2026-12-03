@@ -18,6 +18,7 @@ import { harnessFor, resumeArgvFor } from "./index.ts";
 
 export interface ResumeContext {
   managed: boolean;
+  directoryGrants?: readonly import("../terminal/directory-grant.ts").DirectoryGrant[];
   resolveNamedEnvironment?: (launchHome: string) => Promise<NamedAgentEnvironment | undefined>;
   requiredTools: readonly MissionMcpTool[];
   extraDirs: readonly string[];
@@ -147,7 +148,7 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     dropPaneIdentityEnv(env);
     delete env.MISSION_SESSION_ID;
     env.MISSION_AGENT_SESSION_ID = session.agentSessionId;
-    writeResumeRecord(join(lease.home, "launch.json"), { argv, env, cwd: session.cwd });
+    writeResumeRecord(join(lease.home, "launch.json"), { argv, env, cwd: session.cwd, directoryGrants: context.directoryGrants });
     const wrapper = join(lease.home, LAUNCH_SCRIPT_FILE);
     // This tiny shell holds no config or credential. The guard claims before reading either.
     const command = resumeGuardArgv(runtime.command, guard, lease);

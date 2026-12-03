@@ -109,6 +109,7 @@ test("the table reaches a database that already had rows", () => {
       "advisor_model",
       "resume_deferrals",
       "extra_dirs_json",
+      "driver_instance", "observed_boot", "retired_child_earliest", "retired_child_latest", "retired_owner_json", "runtime_closed_at",
     ],
   );
   // The id is the registry's map key as well as this primary key, which is what lets a
@@ -132,6 +133,23 @@ test("the table reaches a database that already had rows", () => {
   assert.equal(getSdkSession("sdk:pre-continuation")?.displayName, null);
   assert.equal(getSdkSession("sdk:pre-continuation")?.residentCompactionTokenLimit, undefined,
     "upgrading an old session does not invent a measured native compaction limit");
+});
+
+test("SDK child compaction keeps unresolved children and one close witness until the driver closes", async () => {
+  const {createSdkChildOwner} = await import("../src/server/sdk/child-lifetime.ts");
+  const {recordSdkRuntimeClosed} = await import("../src/server/sdk/store.ts");
+  const id = "sdk:many-children";
+  const owner = createSdkChildOwner(id);
+  upsertSdkSession({id, driverInstance: owner.driverInstance, agent: "claude", agentSessionId: null,
+    cwd: home, taskId: null, model: null, effort: null, permissionMode: null, status: "running", turnInProgress: false});
+  const lateClose = owner.record(process.pid);
+  const rows = () => db.prepare("SELECT closed FROM sdk_child_lifetimes WHERE session_id=? ORDER BY id").all(id).map(row => row.closed);
+  for (let i = 0; i < 4; i++) owner.record(process.pid)();
+  assert.deepEqual(rows(), [0, 1]);
+  recordSdkRuntimeClosed(id, owner.driverInstance);
+  assert.deepEqual(rows(), [0]);
+  lateClose();
+  assert.deepEqual(rows(), []);
 });
 
 test("a row round-trips, and the id is upserted rather than duplicated", () => {

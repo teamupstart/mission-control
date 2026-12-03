@@ -2174,6 +2174,16 @@ test("a subprocess spawn error rejects launch with its diagnostic", async () => 
   );
 });
 
+test("a tracked app-server reports the executable when its interpreter is missing", async () => {
+  const cwd = tempDir("codex-invalid-interpreter-");
+  const executable = join(cwd, "codex");
+  writeFileSync(executable, "#!/missing-codex-interpreter\n", {mode: 0o755});
+  const transport = spawnAppServer(executable, [], cwd, process.env, {driverInstance: "fixture", record: () => () => {}});
+  await assert.rejects(() => launch(transport, {cwd}),
+    (error: Error) => error.message.includes(executable) && error.message.includes("interpreter not found"));
+  await transport.runtimeClosed;
+});
+
 test("JSONL framing preserves a UTF-8 code point split across chunks", async () => {
   const encoded = Buffer.from('{"text":"café"}\n');
   const split = encoded.indexOf(0xc3) + 1;

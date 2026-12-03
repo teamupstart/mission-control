@@ -93,7 +93,9 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
 - **Attribution** (Phase 1, extended by Phase 2): a row set aside still claims its session, so
   the `session_blocked` backstop never redraws it. Phase 1 applies the rule to rows in a
   category that is off. Phase 2 applies it to snoozed and rule-dismissed Stuck rows under the
-  flag, replacing today's lapse for dismissed Stuck rows on amber sessions.
+  flag, replacing today's lapse for dismissed Stuck rows on amber sessions. Reports are the
+  exception: a report never claims a session, listed or not, so turning Reports off removes
+  only report rows and the unread count, never a Waiting on you row.
 - **`UiConfig.inbox.categories`** (Phase 2): the setting keys are `inbox.categories.<category>`,
   and every category defaults to `true`. With `stuck` off, active Stuck snoozes leave the
   Snoozed tab and the `snoozed` figure, and their stored reminders are kept.
@@ -121,9 +123,9 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
 
 | Source-plan requirement | Phase |
 | --- | --- |
-| Fold, column functions and figures in shared code (D2); `inboxFigures`; `boardColumnCounts` | 1 |
-| Feature flag; Inbox categories setting and Settings category, with pipelines counting by default (D1); Reports category replacing `reportsInInbox`; Stuck Remind me later, its expiry sweep, the snooze test seam, rule-scoped Dismiss and the attribution of hidden Stuck rows; automatic expiry verified in an open Inbox; report Dismiss by root; mutes silence only notifications | 2 |
-| Orbit ring mark, badges, tooltip and accessible name; `to answer`, `snoozed` and `to read` replaced; `need you` and `working` from columns; Needs you ask dots; the counted-action invariant and its tooltip; migrating `inbox-rules.spec.ts` to the mark; `i` key and focus, with its typing and overlay stand-downs verified in the browser; entry points open Inbox on the item, an Answer on its own question by review id, with one fallback per kind of open, shown the same way at full and stacked widths, with one focus target at each width; both request types from sessions and residents verified to land and be answered in Inbox; dossier card kept | 3 |
+| Fold, column functions and figures in shared code (D2); `inboxFigures`; `boardColumnCounts`; the attribution rule, under which a report never claims a session | 1 |
+| Feature flag; Inbox categories setting and Settings category, with pipelines counting by default (D1); Reports category replacing `reportsInInbox`; Stuck Remind me later, its expiry sweep, the snooze test seam, rule-scoped Dismiss and the attribution of hidden Stuck rows; automatic expiry verified in an open Inbox; report Dismiss by root; mutes silence only notifications; turning Reports off verified to keep a Waiting on you row | 2 |
+| Orbit ring mark, badges, tooltip and accessible name; `to answer`, `snoozed` and `to read` replaced; `need you` and `working` from columns; Needs you ask dots; the counted-action invariant and its tooltip; migrating `inbox-rules.spec.ts` to the mark; `i` key and focus, with its typing and overlay stand-downs verified in the browser; entry points open Inbox on the item, an Answer on its own question by review id, with one fallback per kind of open, shown the same way at full and stacked widths, with one focus target at each width, the list when nothing is selectable; both request types from sessions and residents verified to land and be answered in Inbox; dossier card kept | 3 |
 | Daemon-computed figures (D2), recomputed on each fold input's change event, ensemble events included; tray title, tooltip and dock badge, with the desktop count handler tested against a stubbed dock; capability fallback; automatic expiry verified on the `/events` count stream with no dashboard window | 4 |
 | ReviewModal deletion and old-segment removal | Deferred to the flag's default-on promotion, outside this phase set, as the source plan states |
 

@@ -195,6 +195,12 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
        `initialSplitKey` returns that id: none with the flag on, and today's lookup of the
        focused session's first question with the flag off, which keeps today's heading
        focus unchanged.
+     - **Nothing to select.** When there is no row to select, no selection is made, and the
+       stacking rule shows the list rather than the pane at every width (`is-detail` needs a
+       selected entry, `InboxSplitView.tsx:191`). `InboxSplitView` then focuses the list
+       ("Inbox items", `tabIndex={-1}`), which shows the empty message, at both widths.
+       `Overlay` gives focus to the dialog's first tab stop only when nothing inside already
+       holds it (`Overlay.tsx:341-345`), so this target holds whatever control comes first.
 7. **Entry points.** Under the flag:
    - `onOpenReviews` opens the Inbox instead of `setReviewSessionId`;
    - `openResidentReview` does the same;
@@ -277,6 +283,11 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
       pane ("Selected item") fills the Inbox with the task session's question and holds
       focus, and its kind label names a question, not a report. No question heading holds
       focus at either width. "‹ Inbox" shows the list with that same first row selected.
+  - **Nothing to select, at both widths.** With nothing pending and no reports, at 1400 px
+    click the mark: Inbox opens with focus on the "Inbox items" list, which shows the empty
+    message. Press Escape: focus returns to the mark. Set the viewport to 700 px and press
+    `i`: the list holds focus with the empty message, and Escape returns focus to the element
+    focused before.
   - The card flag, the drawer ask row and the conversation Answer each open Inbox on the item.
   - **Both request types from both origins.** A task session files a `request_input` question
     and then a `request_plan_decisions` form, and a resident does the same, each through

@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 12. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 12 correct gaps that
+Status: revision 13. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 13 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -39,6 +39,9 @@ reviews found, without changing any decision:
 - One focus target on open at each width: under the flag, the selected list row at full
   width and the pane when it fills a narrow Inbox. No question heading takes focus under the
   flag; that is today's behaviour, kept only with the flag off (sections 5, 8 and Tests).
+- An Inbox with nothing to select puts focus on its list, which shows the empty message, at
+  every width. Reports never claim a session, so turning the Reports category off never
+  removes a Waiting on you row (sections 3a, 4, 8 and Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -299,6 +302,9 @@ The operator chooses which kinds of row go into Inbox. The rules:
     unchanged. Turning Stuck back on before a reminder's time shows the entry on Snoozed again
     with the same return time. A reminder whose time passes while Stuck is off is cleared by the
     sweep as usual, and a persisting stall shows again once Stuck is on.
+  - For **Reports**, only the report rows and the unread-reports count go. Reports never claim
+    a session (section 4), so an amber session with no row besides its reports keeps its
+    Waiting on you row and its action.
 - **Where it appears.** A new Settings category, **Inbox** (`id: "inbox"` in
   `src/shared/settings-registry.ts`, group `sessions`, listed beside **Reports**). It shows one
   checkbox per category, headed **Inbox categories**. Each control has an entry in
@@ -368,7 +374,9 @@ category that is off.
   (`session_blocked`) draws an amber session that no row claims. A row the operator set aside
   still claims its session, so the backstop never redraws it under a new name and adds the
   action back. The rule covers every way a row is set aside: its category is off, it is
-  snoozed, or it is dismissed. Dismissed questions already work this way
+  snoozed, or it is dismissed. Reports are the exception: listed or not, a report never claims
+  a session, so turning Reports off leaves an amber session's Waiting on you row in place.
+  Dismissed questions already work this way
   (`src/web/lib/attention.ts:527-536`). Under the flag, a snoozed Stuck row and a Stuck row
   dismissed for its rule follow it as well. That replaces, under the flag only, today's lapse,
   where a dismissed Stuck row on an amber session stops claiming it and the backstop draws
@@ -506,6 +514,9 @@ The daemon records both rules, so they hold across windows and restarts:
     pane, and `j` and `k` still step.
   - **No question heading takes focus under the flag.** Today the Inbox focuses the heading
     of the focused session's first question; that stays only with the flag off.
+  - **Nothing to select.** When there is no row to select, no selection is made, so the
+    stacking rule shows the list rather than the pane. Focus goes to the list ("Inbox
+    items"), which shows the empty message, at every width.
 - **Focus on close.** Escape, `i` or the close button return focus to the opener through
   `Overlay`'s existing focus return: the mark when it was clicked, or the element that had
   focus when `i` was pressed. When a click inside Inbox navigates away (a checkout link, or
@@ -626,6 +637,9 @@ flowchart LR
   - `inboxFigures` arithmetic: the blocking and still-working split, a session with 2
     questions and 1 form counting 3, pipeline rows counting 1, snoozed rows counting 0, and
     each category turned off removing exactly its rows and figure.
+  - Reports and attribution: an amber session with no row besides a report shows as Waiting
+    on you. Turning Reports off removes the report row and lowers `unreadReports`, and leaves
+    the Waiting on you row and `asks` unchanged.
   - The `inbox.categories` schema defaults every key to `true`, and seeding the Reports
     category from `alerts.reportsInInbox` works.
   - The shared-module move: the existing fold and column tests pass unchanged against
@@ -686,6 +700,9 @@ flowchart LR
     selects and focuses the top row at full width. Below the stacking width the pane fills
     the Inbox with the top row's entry and holds focus, and the list behind it has that row
     selected. Neither width selects the open report, and no question heading holds focus.
+  - Nothing to select, at both widths: with nothing listed, opening Inbox at 1400 px and at
+    700 px puts focus on the "Inbox items" list, which shows the empty message, and closing it
+    returns focus to the opener.
   - The card flag, drawer ask row and conversation Answer open Inbox on the item.
   - Routing: a session and a resident each file a `request_input` question and a
     `request_plan_decisions` form. All four are rows on **To answer**, each is answered from the
@@ -702,6 +719,9 @@ flowchart LR
     the badge each rise by one. **Show now** does the same on demand.
   - Report Dismiss survives a `replaces`.
   - Turning a category off in Settings removes its rows and lowers the badge.
+  - With a session parked as Waiting on you that has also posted a report, turning Reports off
+    removes the report row and lowers the unread count, while the Waiting on you row and the
+    **To answer** tab count stay.
   - The mark's badge equals the **To answer** tab count.
   - `inbox-daemon-figures.spec.ts`: `/api/report/counts` `inbox.asks` equals the **To
     answer** tab count. With no dashboard window, the `/events` stream delivers a

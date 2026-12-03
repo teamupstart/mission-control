@@ -227,6 +227,11 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
     inbox's **To answer** tab count and the title-bar `to answer` count each drop by one.
     Phase 3 moves the title-bar assertion to the mark's badge; the tab assertion survives both
     phases;
+  - park a session on a permission prompt, as `attention-inbox-dismiss.spec.ts` does, so the
+    Inbox lists it as Waiting on you, and post a report from it. Turn the **Reports** category
+    off: the report row leaves and the Inbox header's "to read" count drops, while the Waiting
+    on you row stays and the **To answer** tab count is unchanged. Turn Reports on again: the
+    report returns;
   - snooze a Stuck row and see it on Snoozed;
   - with that snooze active, turn the **Stuck** category off: the entry leaves the Snoozed tab
     and the Snoozed tab count drops by one. Turn Stuck on again: the entry returns with the

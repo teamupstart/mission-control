@@ -87,6 +87,12 @@ The planning session's pull request has merged. There are no phase dependencies.
    still claimed as represented, so the backstop does not redraw it. This is the fold's
    attribution rule: a row set aside still claims its session. Phase 2 applies the same rule
    to snoozed and rule-dismissed Stuck rows.
+
+   Reports are the exception. A report never claims a session, listed or not: the fold builds
+   report rows after the backstop has chosen its sessions (`src/web/lib/attention.ts:687`,
+   `:729`), and the move keeps that order. So `reports: false` removes the report rows and
+   their `toRead`, and an amber session with no row besides its reports keeps its
+   `session_blocked` row and its count in `total`.
 4. Add `inboxFigures(fold, { session })`. It returns:
    - `asks = fold.total`. That is the total of the fold the caller built. Under the flag it is
      the preview fold, so `asks` follows source-plan section 3's count contract. Phase 1 callers
@@ -126,6 +132,8 @@ Run each focused file with
   - Pipeline rows count 1 each.
   - Each category set to `false` removes exactly its rows and figure.
   - Questions are never filtered.
+  - With `reports: false`, an amber session with no row besides a report loses its report
+    row and `toRead` drops, while its `session_blocked` row stays and `total` is unchanged.
   - `boardColumnCounts` equals the column lengths `orderSessions` produces for every
     `BlockedPlacement`, frozen sessions included.
   - An import scan proves `src/shared/inbox/**` imports neither `node:` nor `react`.

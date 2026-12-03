@@ -11,6 +11,7 @@ import {
   StallTracker,
   currentCaptureSurvival,
   hottestStacks,
+  formatFrame,
   profileAttributable,
   stallEndBound,
   loopStallProfileName,
@@ -510,10 +511,15 @@ test("a profile that cannot be written leaves the report, says why, and claims n
     // The snapshot still names the function, so the capture stands; only the profile is lost.
     assert.equal(stall.capture, "captured");
     assert.equal(stall.error, null);
-    assert.match(stall.topFrame ?? "", /^blockAndOccupyTheProfilePath \(.*loop-watchdog\.test\.ts:\d+:\d+\)$/);
     assert.ok(stall.reportPath && existsSync(stall.reportPath));
     const report = JSON.parse(readFileSync(stall.reportPath, "utf8")) as LoopStallReport;
     assert.equal(report.capture, "captured");
+    // The sampler may interrupt an fs or path helper called by the blocking fixture.
+    const frames = report.snapshot && !report.snapshot.stale && report.snapshot.frames.length
+      ? report.snapshot.frames : report.profile?.hottest[0]?.frames;
+    assert.ok(frames?.length);
+    assert.equal(stall.topFrame, formatFrame(frames[0]!));
+    assert.ok(frames.some(frame => frame.functionName === "blockAndOccupyTheProfilePath" && frame.url.endsWith("loop-watchdog.test.ts")));
     assert.equal(report.profile?.path, null, "a profile that was not saved is not claimed");
     assert.ok((report.profile?.samples ?? 0) > 0, "the summary of what was sampled survives");
     assert.match(report.error ?? "", /^profile: /);

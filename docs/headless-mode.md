@@ -23,7 +23,7 @@ mctl trust grant [path]    # turn Live delivery on and trust the repository at p
 mctl trust revoke [path]   # remove that repository's own entry; Live delivery stays on
 ```
 
-`revoke` says so when a broader entry, such as a parent directory, still covers the repository. These commands use the operator's daemon token, so an agent session cannot make a grant: `mission_settings` keeps `workflows.liveEnabled` and `workflows.repoAllowlist` with the operator.
+`revoke` says so when a broader entry, such as a parent directory, still covers the repository. While auto-trust is on, it also warns that the next Claude Code session in the repository trusts it again; status reports auto-trust beside Live delivery. These commands use the operator's daemon token, so an agent session cannot make a grant: `mission_settings` keeps `workflows.liveEnabled` and `workflows.repoAllowlist` with the operator.
 
 Run `node dist/cli/mctl.mjs setup --off` to turn off the preview without uninstalling the plugin. To remove it, run `claude plugin uninstall mission-control@mission-control --scope user`. Service installation and the Codex setup step are not available in this build.
 

@@ -34,6 +34,8 @@ export interface TrustDeps {
 const WorkflowTrustSchema = z.object({
   liveEnabled: z.boolean(),
   repoAllowlist: z.array(z.string()),
+  /** Absent from a daemon older than auto-trust, which never trusts a repository on its own. */
+  autoTrustRepos: z.boolean().optional(),
 });
 export type WorkflowTrust = z.infer<typeof WorkflowTrustSchema>;
 

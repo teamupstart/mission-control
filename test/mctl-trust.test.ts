@@ -17,6 +17,7 @@ const TOKEN = "trust-test-token";
 interface Policy {
   liveEnabled: boolean;
   repoAllowlist: string[];
+  autoTrustRepos?: boolean;
 }
 
 /** A daemon that holds the workflow policy and records each call it was given. */
@@ -144,15 +145,27 @@ test("revoke says so when a broader grant still covers the repository, and when 
   assert.equal(third.text().out, `${repo} was not trusted\n`);
 }));
 
+test("revoke warns that auto-trust gives the repository back at the next session", withRepo(async ({ repo }) => {
+  const daemon = fakeDaemon({ liveEnabled: true, repoAllowlist: [repo], autoTrustRepos: true });
+  const { io, text } = cli(daemon, repo);
+  assert.equal(await runCli(["trust", "revoke"], io), 0);
+  assert.deepEqual(daemon.policy.repoAllowlist, []);
+  assert.match(text().out, /no longer trusted for workflows\nauto-trust is on, so the next Claude Code session here trusts it again; turn it off in Settings > Workflows\n$/);
+
+  const status = cli(daemon, repo);
+  assert.equal(await runCli(["trust"], status.io), 0);
+  assert.match(status.text().out, /^Live delivery: on\nAuto-trust: on, repositories Claude Code starts in are trusted\n/);
+}));
+
 test("status is the default, reads without writing, and has a JSON form", withRepo(async ({ repo }) => {
   const daemon = fakeDaemon({ liveEnabled: true, repoAllowlist: [repo] });
   const plain = cli(daemon, repo);
   assert.equal(await runCli(["trust"], plain.io), 0);
-  assert.equal(plain.text().out, `Live delivery: on\n${repo}: trusted for workflows\nTrusted for workflows:\n  ${repo}\n`);
+  assert.equal(plain.text().out, `Live delivery: on\nAuto-trust: off\n${repo}: trusted for workflows\nTrusted for workflows:\n  ${repo}\n`);
 
   const asJson = cli(daemon, repo);
   assert.equal(await runCli(["trust", "status", "--json"], asJson.io), 0);
-  assert.deepEqual(JSON.parse(asJson.text().out), { liveEnabled: true, repoAllowlist: [repo], repoRoot: repo, trusted: true });
+  assert.deepEqual(JSON.parse(asJson.text().out), { liveEnabled: true, autoTrustRepos: false, repoAllowlist: [repo], repoRoot: repo, trusted: true });
   assert.equal(daemon.patches().length, 0);
 }));
 
@@ -162,7 +175,7 @@ test("outside a repository status still reports, and grant and revoke refuse", a
     const daemon = fakeDaemon({ liveEnabled: false, repoAllowlist: [] });
     const status = cli(daemon, dir);
     assert.equal(await runCli(["trust", "status"], status.io), 0);
-    assert.equal(status.text().out, "Live delivery: off\nNo repository is trusted for workflows\n");
+    assert.equal(status.text().out, "Live delivery: off\nAuto-trust: off\nNo repository is trusted for workflows\n");
     for (const action of ["grant", "revoke"]) {
       const refused = cli(daemon, dir);
       assert.equal(await runCli(["trust", action], refused.io), 1);

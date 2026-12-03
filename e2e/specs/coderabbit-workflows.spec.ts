@@ -353,12 +353,13 @@ test("the new No-Mistakes stage uses YAML defaults without tuning",async({dashbo
  await dashboard.getByRole("tab",{name:/^Evidence/}).click();
  await dashboard.getByRole("button",{name:"Continue to review"}).click();
  await expect.poll(async()=>{const d=await detail(daemon,r.id);return d.attempts.find(a=>a.nodeId==="nmr-check-coderabbit")?.output;},{timeout:60000}).toMatchObject({status:"skipped",warning:expect.any(String)});
- await dashboard.goto(`${daemon.baseURL}/#/runs/${r.id}`);
- await dashboard.getByRole("tab", { name: /^Review worklist/ }).click();
+ await dashboard.getByRole("tab", { name: /^Evidence/ }).click();
+ await expect(dashboard.getByRole("tabpanel", { name: /^Evidence/ })).toBeVisible();
  const pipeline = dashboard.getByRole("group", { name: "Workflow run pipeline" });
  await pipeline.getByRole("button", { name: /^Command · coderabbit .*Skipped/ }).click();
+ await expect(dashboard.getByRole("tab", { name: /^Review worklist/ })).toHaveAttribute("aria-selected", "true");
  const warning = "Neither root .coderabbit.yaml nor .coderabbit.config.ts exists";
- const summary = dashboard.getByRole("region", { name: "Review worklist" }).locator(".wf-run-summary");
+ const summary = dashboard.getByRole("region", { name: "Review worklist" }).getByRole("status").filter({hasText: warning});
  await expect(summary).toContainText(warning);
  await summary.scrollIntoViewIfNeeded();
  await shot(dashboard, "no-mistakes-yaml-gate");

@@ -6,8 +6,14 @@ import { listFactoryModels, probeFactorySession } from "../src/server/factory-sd
 import { tempDir } from "./temp-root.mjs";
 
 const testKey = "synthetic-factory-key";
+const framingFailures = [
+  "an oversized incomplete response",
+  "malformed JSON",
+  "an unsolicited permission request",
+  "no response",
+] as const;
 
-async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | "oversized") {
+async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | typeof framingFailures[number]) {
   const root = await realpath(tempDir("factory-sdk-"));
   const cwd = join(root, "checkout");
   const home = join(root, "home");
@@ -42,9 +48,21 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const envelope = { type: "response", jsonrpc: "2.0", id, factoryApiVersion, factoryProtocolVersion };
   assert.ok(!line.includes(process.env.FACTORY_API_KEY));
   appendFileSync(${JSON.stringify(tracePath)}, JSON.stringify({ method, params, pid: process.pid }) + "\\n");
-  if (mode === "oversized") {
-    process.stdout.write("x".repeat(1024 * 1024 + 1));
-    return;
+  switch (mode) {
+    case "an oversized incomplete response":
+      process.stdout.write("x".repeat(1024 * 1024 + 1));
+      return;
+    case "malformed JSON":
+      console.log("{");
+      return;
+    case "an unsolicited permission request":
+      console.log(JSON.stringify({ ...envelope, id: "permission-request", type: "request",
+        method: "droid.request_permission", params: {} }));
+      return;
+    case "no response":
+      // Stay alive after stdin closes to exercise the forced cleanup path.
+      setInterval(() => {}, 60_000);
+      return;
   }
   if (mode === "vendor-error") {
     console.log(JSON.stringify({ ...envelope, error: {
@@ -134,10 +152,12 @@ test("rejects a resumed session in another directory and closes its child", asyn
   assert.throws(() => process.kill(resumed.pid, 0), { code: "ESRCH" });
 });
 
-test("refuses an oversized incomplete response and closes its child", async () => {
-  const { options, calls } = await fixture("oversized");
-  await assert.rejects(listFactoryModels(options), /Factory model discovery failed/);
-  const [request] = await calls();
-  assert.ok(request);
-  assert.throws(() => process.kill(request.pid, 0), { code: "ESRCH" });
-});
+for (const mode of framingFailures) {
+  test(`rejects ${mode} and closes the Droid child`, async () => {
+    const { options, calls } = await fixture(mode);
+    await assert.rejects(listFactoryModels(options), /Factory model discovery failed/);
+    const [request] = await calls();
+    assert.ok(request);
+    assert.throws(() => process.kill(request.pid, 0), { code: "ESRCH" });
+  });
+}

@@ -1526,3 +1526,32 @@ test("a marketplace registered somewhere else is refused before the mod is stage
     await r.cleanup();
   }
 });
+
+test("with MISSION_MOD_PLUGIN_DIR setup installs nothing and doctor checks that folder instead", async () => {
+  const r = await rig();
+  try {
+    // What `build:modv2` writes: a plugin folder Claude loads with --plugin-dir, no marketplace.
+    const pluginDir = join(r.home, "modv2", "mission-controller");
+    mkdirSync(join(pluginDir, ".claude-plugin"), { recursive: true });
+    mkdirSync(join(pluginDir, "hooks"), { recursive: true });
+    writeFileSync(join(pluginDir, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "mission-controller", version: "0.1.0" }));
+    writeFileSync(join(pluginDir, "hooks", "hooks.json"), JSON.stringify({ modules: ["./register.js"] }));
+    writeFileSync(join(pluginDir, "hooks", "register.js"), "export default () => {};");
+    r.env.MISSION_MOD_PLUGIN_DIR = pluginDir;
+    const result = await r.run("setup");
+    assert.equal(result.code, 0, result.out + result.err);
+    assert.match(result.out, /ok {4}mod: Claude loads the mod from .* with --plugin-dir; the installed mod is left as it is/);
+    assert.match(result.out, /ok {4}mod-dev: /);
+    assert.doesNotMatch(result.out, /mod-enabled|mod-current|mod-calls|mods-can-load/);
+    assert.deepEqual(pluginCalls(r.claude).filter((c) => c === "install" || c === "uninstall" || c === "marketplace add"), []);
+    assert.deepEqual(r.claude.state().plugins, []);
+    assert.equal(existsSync(join(r.state, "mod")), false, "nothing staged");
+
+    r.env.MISSION_MOD_PLUGIN_DIR = join(r.home, "not-built");
+    const missing = await r.run("setup");
+    assert.equal(missing.code, 1);
+    assert.match(missing.out, /FAIL {2}mod: no built mod at .*not-built\. Build the mod/);
+  } finally {
+    await r.cleanup();
+  }
+});

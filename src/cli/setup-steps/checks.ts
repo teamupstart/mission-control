@@ -284,8 +284,30 @@ export async function checkModCallsAt(claude: ClaudeCli | null, deps: SetupDeps,
   return { name: "mod-calls", status: "ok", message: paths.length > 0 ? `the staged mod calls only these daemon paths, all allowed: ${paths.join(", ")}` : "the staged mod names no daemon paths" };
 }
 
+/**
+ * `mod-dev`: the folder Claude loads the mod from with `--plugin-dir` holds a plugin whose
+ * hooks.json names modules that exist. It stands in for the installed-mod checks while
+ * `devPluginDir` is set, because nothing is installed then.
+ */
+export async function checkDevPlugin(pluginDir: string): Promise<DoctorCheck> {
+  const fix = "Build the mod (`npm run build:modv2`), then run `mctl setup` again.";
+  try {
+    await readFile(join(pluginDir, ".claude-plugin", "plugin.json"), "utf8");
+    const { modules } = JSON.parse(await readFile(join(pluginDir, "hooks", "hooks.json"), "utf8")) as { modules?: unknown };
+    if (!Array.isArray(modules) || modules.length === 0) return { name: "mod-dev", status: "fail", message: `${pluginDir} names no hooks module`, fix };
+    for (const name of modules) {
+      if (typeof name !== "string" || name === "") return { name: "mod-dev", status: "fail", message: `${pluginDir} names a hooks module that is not a path`, fix };
+      await readFile(join(pluginDir, "hooks", name), "utf8");
+    }
+  } catch {
+    return { name: "mod-dev", status: "fail", message: `no built mod at ${pluginDir}`, fix };
+  }
+  return { name: "mod-dev", status: "ok", message: `Claude loads the mod from ${pluginDir} with --plugin-dir; the installed mod is left as it is` };
+}
+
 /** Every kept check, in the order `mctl doctor` prints them. */
 export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
+  if (deps.devPluginDir) return runDevChecks(deps, deps.devPluginDir);
   const { check, claude } = await checkClaude(deps);
   const health = await fetchHealth(deps);
   // mods-can-load and mod-enabled need the same installed-mod listing, so it is read once per run.
@@ -305,4 +327,15 @@ export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
   checks.push(await checkModCalls(claude, deps));
   checks.push(checkForemanLaunchAgent(deps));
   return checks;
+}
+
+/**
+ * The checks for a mod loaded with `--plugin-dir`: the same claude, daemon, flag and mods-can-run
+ * checks, with `mod-dev` in place of the ones that read an installed or staged mod.
+ */
+async function runDevChecks(deps: SetupDeps, pluginDir: string): Promise<DoctorCheck[]> {
+  const { check, claude } = await checkClaude(deps);
+  const health = await fetchHealth(deps);
+  const canRun = (await checkModsCanLoad(claude, deps, null)).filter((c) => c.name !== "mods-can-load");
+  return [check, checkDaemon(health, deps), checkFlag(health.body), ...canRun, await checkDevPlugin(pluginDir), checkForemanLaunchAgent(deps)];
 }

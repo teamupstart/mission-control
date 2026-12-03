@@ -545,10 +545,27 @@ test("reattaching a failed submission cancels its scheduled repository retry and
   assert.equal(store.latestSubmissionIdentity(runId)?.id, id);
 });
 
-for (const delivery of ["confirmed", "uncertain"] as const) test(`reattachment keeps recovery closed after ${delivery} feedback delivery and a fresh submission captures the checkout`, async t => {
+for (const delivery of ["confirmed", "uncertain"] as const) test(delivery === "confirmed"
+  ? "confirmed feedback restores the resubmission phase from the reattachment event and leaves the old claim released"
+  : "reattachment keeps recovery closed after uncertain feedback delivery and a fresh submission captures the checkout", async t => {
   const name = `reattached-feedback-${delivery}`;
   const { store, source, id, runId, manager, service, original, reattach, recovery, packetId } = await prepareReattachment(t, name, delivery);
   const after = await reattach();
+  async function replayOldFeedbackPhase() {
+    // Older daemons could persist the feedback phase after the binding was reattached.
+    store.setRunState(runId, "waiting_for_session", "persona_feedback", { deliveryId: packetId });
+    const replayed = manager.run(runId);
+    assert.ok(replayed.kind === "found");
+    assert.equal(replayed.detail.run.currentPhase, "persona_feedback");
+    assert.deepEqual(store.currentRoundReattachment(runId), after.gateState);
+    assert.equal(replayed.detail.evidenceRecovery, null);
+    assert.equal((await manager.recoverEvidence(runId, id, "recover-old")).ok, false);
+    assert.equal(store.reserveEvidenceRecovery({ id: `stale-child-${name}`, runId, parentId: id,
+      requestId: "stale-reservation", reason: recovery, now: Date.now() }), null);
+    assert.equal(store.listSubmissions(runId).length, 1);
+  }
+
+  if (delivery === "confirmed") await replayOldFeedbackPhase();
   const binding = store.getBinding(`binding-${name}`)!;
   const retried = await manager.retryDelivery(packetId, { requestId: "confirm-new-target",
     expectedSessionId: binding.sessionId!, expectedNoteKey: binding.noteKey });
@@ -558,22 +575,19 @@ for (const delivery of ["confirmed", "uncertain"] as const) test(`reattachment k
     const resolved = await manager.resolveDelivery(packetId, { requestId: "resolve-feedback", resolution: "mark_delivered" });
     assert.ok(resolved.ok);
   }
-  assert.equal(store.getDelivery(packetId)?.state, "delivered");
+  const receipt = store.getDelivery(packetId)!;
+  assert.equal(receipt.submissionId, store.latestSubmissionIdentity(runId)?.id);
+  assert.equal(receipt.state, "delivered");
+  assert.ok(receipt.deliveredAt);
   const delivered = manager.run(runId);
   assert.ok(delivered.kind === "found");
   assert.equal(delivered.detail.evidenceRecovery, null);
+  assert.equal(delivered.detail.run.status, "waiting_for_session");
   assert.equal(delivered.detail.run.currentPhase, "reattached_resubmit_required");
   assert.deepEqual(delivered.detail.run.gateState, after.gateState);
+  assert.equal(store.hasActiveRepositoryClaim(id), false);
 
-  // Older daemons could already have restored the feedback phase before restart.
-  store.setRunState(runId, "waiting_for_session", "persona_feedback", { deliveryId: packetId });
-  const replayed = manager.run(runId);
-  assert.ok(replayed.kind === "found");
-  assert.equal(replayed.detail.evidenceRecovery, null);
-  assert.equal((await manager.recoverEvidence(runId, id, "recover-old")).ok, false);
-  assert.equal(store.reserveEvidenceRecovery({ id: `stale-child-${name}`, runId, parentId: id,
-    requestId: "stale-reservation", reason: recovery, now: Date.now() }), null);
-  assert.equal(store.listSubmissions(runId).length, 1);
+  if (delivery === "uncertain") await replayOldFeedbackPhase();
 
   writeFileSync(join(source.repo, "submitted.txt"), "replacement checkout\n");
   const fresh = await manager.resubmit(runId, { requestId: `fresh-${name}`, resubmitUnchanged: true });

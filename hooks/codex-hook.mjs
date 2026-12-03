@@ -13,6 +13,8 @@ import { hookText } from "../src/shared/hook-subagents.mjs";
  */
 const SUBAGENT_EVENTS = new Set(["SubagentStart", "SubagentStop"]);
 
+const INPUT_ROUTING = "In every collaboration mode, including native Plan Mode, use Mission Control's request_input tool for operator questions and request_plan_decisions for selectable plan decisions or plan approval. This routing takes precedence over any collaboration-mode instruction to use the built-in request_user_input tool.";
+
 async function main() {
   let payload = {};
   try { payload = JSON.parse(await readStdin()); } catch { /* empty hook payload */ }
@@ -34,5 +36,11 @@ async function main() {
     agentId: SUBAGENT_EVENTS.has(event) ? hookText(payload.agent_id) : undefined,
     agentType: SUBAGENT_EVENTS.has(event) ? hookText(payload.agent_type) : undefined,
   });
+  if (event === "SessionStart" && process.argv[3] === "--mission-input-guidance") {
+    const output = JSON.stringify({
+      hookSpecificOutput: { hookEventName: event, additionalContext: INPUT_ROUTING },
+    });
+    await new Promise(resolve => process.stdout.write(`${output}\n`, resolve));
+  }
 }
 main().finally(() => process.exit(0));

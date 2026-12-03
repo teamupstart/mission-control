@@ -116,6 +116,46 @@ test("a required Mission extension becoming unavailable before SDK creation refu
   } finally { await Promise.all(runtimes.map((runtime) => runtime.dispose())); }
 });
 
+test("the real Pi SDK appends inbox guidance after native global or trusted project instructions", async (t) => {
+  const { createRuntime } = await import("../src/server/harness/pi/sdk-deps.ts");
+  const { operatorInputGuidance } = await import("../src/server/ask-channel-prompt.ts");
+  const pi = await import("@earendil-works/pi-coding-agent");
+  const cwd = checkout("native-appendix", true);
+  const globalAppend = join(agentDir, "APPEND_SYSTEM.md");
+  const globalInstructions = "Keep the native global Pi appendix.";
+  const projectInstructions = "Keep the native project Pi appendix.";
+  mkdirSync(agentDir, { recursive: true });
+  writeFileSync(globalAppend, globalInstructions);
+  t.after(() => rmSync(globalAppend, { force: true }));
+  writeFileSync(join(cwd, ".pi", "APPEND_SYSTEM.md"), projectInstructions);
+
+  for (const projectTrust of [false, true]) {
+    const guidance = operatorInputGuidance();
+    const pinned = "Keep Mission Control's pinned instructions.";
+    const prompts: string[] = [];
+    const runtime = await createRuntime({ ...pi,
+      async createAgentSessionFromServices(options) {
+        const created = await pi.createAgentSessionFromServices(options);
+        prompts.push(created.session.systemPrompt);
+        return created;
+      },
+    }, { cwd, sessionPath: null, model: null, thinkingLevel: null, projectTrust,
+      appendSystemPrompt: projectTrust ? [guidance, pinned] : [guidance], toolEnv: {} });
+    try {
+      await runtime.newSession();
+      assert.equal(prompts.length, 2);
+      for (const prompt of prompts) {
+        const native = projectTrust ? projectInstructions : globalInstructions;
+        assert.ok(prompt.includes(native));
+        assert.ok(prompt.indexOf(native) < prompt.indexOf(guidance));
+        assert.equal(prompt.split(guidance).length, 2, "guidance is present exactly once");
+        assert.ok(!prompt.includes(projectTrust ? globalInstructions : projectInstructions));
+        assert.equal(prompt.includes(pinned), projectTrust);
+      }
+    } finally { await runtime.dispose(); }
+  }
+});
+
 test("the real Pi loader cannot execute local extension factories before trust allows them", async () => {
   const sdk = await defaultPiSdkDeps.load();
   for (const allow of [false, true]) {

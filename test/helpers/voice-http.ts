@@ -23,7 +23,7 @@ const { TaskManager } = await import("./task-manager-fixture.ts");
 const { QueueManager } = await import("../../src/server/queue.ts");
 const { PendingTurnManager } = await import("../../src/server/pending-turns.ts");
 const { voiceStateStore, wireVoiceStateEvents } = await import("../../src/server/voice/state.ts");
-const { VOICE_REQUIRED_FLAGS, VOICE_LISTENER_PROTOCOL_VERSION } = await import("../../src/shared/voice.ts");
+const { VOICE_LISTENER_PROTOCOL_VERSION } = await import("../../src/shared/voice.ts");
 const { applyFeatureFlagIntent } = await import("../../src/server/feature-flags/index.ts");
 const { ensureToken } = await import("../../src/server/auth.ts");
 const { closeDb } = await import("../../src/server/db.ts");
@@ -35,10 +35,22 @@ const sdk = {
   sendWhenIdle: async () => null,
 } as unknown as SdkSupervisor;
 const pending = new PendingTurnManager(registry, sdk, { idleSettleMs: 60_000, now: () => Date.now() });
-const reviews = new ReviewManager(registry);
+/**
+ * The announcer this harness's review and report owners were constructed with. It forwards to
+ * whatever a test installs in `inboxAnnouncer.current` (none by default), so a spoken-replies
+ * test can wire its own speech store without constructing a second set of owners.
+ */
+const inboxAnnouncer: { current: import("../../src/server/voice/inbox-port.ts").InboxAnnouncements | null } = { current: null };
+const forwardingAnnouncer = {
+  questionFiled: (...args: Parameters<import("../../src/server/voice/inbox-port.ts").InboxAnnouncements["questionFiled"]>) =>
+    inboxAnnouncer.current?.questionFiled(...args),
+  reportPosted: (...args: Parameters<import("../../src/server/voice/inbox-port.ts").InboxAnnouncements["reportPosted"]>) =>
+    inboxAnnouncer.current?.reportPosted(...args),
+};
+const reviews = new ReviewManager(registry, { announcements: forwardingAnnouncer });
 export const model = { decide: (questions: readonly VoiceQuestion[]): VoiceDecisionResult =>
   ({ rung: "none", answers: questions.map(() => ({ choice: null, confidence: 0 })), detail: "scripted" }) };
-export const reports = new ReportManager(registry);
+export const reports = new ReportManager(registry, { announcements: forwardingAnnouncer });
 const app = buildApp({ registry, reports, pendingTurns: pending, sdkSessions: sdk, reviews,
   tasks: new TaskManager(registry), queues: new QueueManager(registry), voiceDecider: { ask: async questions => model.decide(questions) } });
 // Stand in for the live DOM response from browser streams used by the routing tests.
@@ -71,7 +83,7 @@ const queued = (agent: string) => registry.getSession("sdk:" + agent)!.pendingTu
 beforeEach(async () => {
   voiceStateStore.reset();
   rmSync(join(home, "voice/capture-grants"), { recursive: true, force: true });
-  for (const id of [...VOICE_REQUIRED_FLAGS, "voice"] as const) applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
   await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
     body: JSON.stringify({ listeningMode: "always-on", muted: false, cancelWindow: { enabled: true, seconds: 1 } }) });
   const hello = await post("/voice/listener/hello", { backend: "fluidaudio", version: VOICE_LISTENER_PROTOCOL_VERSION,
@@ -87,4 +99,5 @@ afterEach(() => {
 });
 after(() => { stop(); pending.stop(); reports.stop(); closeDb(); rmSync(home, { recursive: true, force: true }); });
 
+export { inboxAnnouncer };
 export { act, app, applyFeatureFlagIntent, capture, cards, home, interrupts, name, pending, post, queued, readHeard, registry, reviews, roster, say, sdk, token, voiceStateStore };

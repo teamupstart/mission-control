@@ -149,7 +149,7 @@ test.describe("compatible stable Herdr", () => {
           .find((node) => node.nodeType === Node.TEXT_NODE)
           ?.textContent?.trim() ?? ""),
     );
-    expect(labels).toEqual(["tmux", "Herdr", "cmux", "WezTerm", "Ghostty", "iTerm2"]);
+    expect(labels).toEqual(["tmux", "Herdr", "cmux", "WezTerm", "Ghostty", "iTerm2", "macOS Terminal"]);
 
     const herdr = menu.getByRole("menuitem").filter({ hasText: "Herdr" });
     await expect(herdr).toBeEnabled();

@@ -9,13 +9,9 @@
 //
 // ONE wording, read by every surface that tells an agent how to ask, so the rule cannot say
 // one thing to one harness and something else to the next. WHAT a decision ask carries is
-// true for every session, so it lives in the `request_input` tool description, which every
-// harness that registers the Mission Control MCP server reads - Pi and Codex's terminal
-// included. The dispatch-scoped prompts repeat it beside their own WHERE-to-ask instruction:
-// Claude's redirect (`ask-channel.ts`) and Codex's launch developer instruction
-// (`harness/codex/sdk.ts`). Where to ask stays out of the tool description on purpose - the
-// MCP server is shared with sessions a human started, which keep Claude's built-in menu and
-// whose terminal IS watched (see the note above `request_input` in `src/mcp/server.ts`).
+// true for every session, so it lives in the `request_input` tool description. The shared
+// dispatch prompt (`server/ask-channel-prompt.ts`) repeats it alongside the routing rule.
+// The tool description is also used by sessions that the operator started by hand.
 
 /** What a decision ask carries, as an agent reads it. */
 export const DECISION_CONTEXT_RULE =

@@ -1020,6 +1020,16 @@ checks and resume guards. **Settings > Setup > Runtime** reports the serving dae
 inferring ownership from the connected window. External Node is an optional source/tool check.
 See the [consumer inventory, repair behavior and R2 checklist](owned-runtimes.md).
 
+## Native tray
+
+The native tray subscribes to counts on `/events?report_counts=1` even when Voice is off.
+The stream sends current counts on connect and sends updates when they change. While it is
+unavailable, the tray reads `/api/report/counts` at 30-second intervals and keeps its last
+reading if the daemon is unreachable. The stream and the endpoint use the same in-memory
+counting logic as the full report. When an older daemon lacks both counts transports, the
+tray displays **Session counts unavailable · Update daemon** and checks the health endpoint
+for counts support before reconnecting.
+
 ## Desktop voice
 
 On macOS, Electron main follows the daemon's voice events across dashboard minimize, hide and

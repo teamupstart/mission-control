@@ -1,8 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { ClaudeCli } from "../claude-cli.ts";
+import { MOD_PLUGIN_ID, readInstalledMod } from "./checks.ts";
 import type { SetupDeps } from "./context.ts";
 import type { DoctorCheck } from "./types.ts";
 
@@ -14,8 +13,8 @@ import type { DoctorCheck } from "./types.ts";
  */
 
 /**
- * Lets a caller that reads often (the desktop app's readiness read) share one live `claude plugin test`
- * between reads. `mctl doctor` passes none, so it always asks Claude Code afresh.
+ * Lets a caller that reads often (the desktop app's readiness read) share one live `mods-can-load` look
+ * at the installed mod between reads. `mctl doctor` passes none, so it always asks Claude Code afresh.
  */
 export type ModsProbeMemo = (key: string, run: () => Promise<DoctorCheck>) => Promise<DoctorCheck>;
 
@@ -98,7 +97,7 @@ function managedSettingsPath(deps: SetupDeps): string {
 const ok = (name: string, message: string): DoctorCheck => ({ name, status: "ok", message });
 const warn = (name: string, message: string, fix: string): DoctorCheck => ({ name, status: "warn", message, fix });
 
-export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps): Promise<DoctorCheck[]> {
+export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps, listing?: Promise<Awaited<ReturnType<typeof readInstalledMod>>> | null): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = [];
   const version = claude ? parseVersion(claude.version) : null;
 
@@ -162,20 +161,37 @@ export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps
   if (!claude) {
     checks.push(warn("mods-can-load", "cannot be checked without a usable claude", "Fix the claude check first."));
   } else {
-    // An empty folder, so the answer is about Claude Code itself and not about a project's own settings.
-    // A probe that cannot start or runs out of time is an answer too, never a failure of the whole read.
+    // Claude Code has no command that says a plugin's hooks load (`claude plugin test` only runs the
+    // plugin's own *.test.ts files). So this reads what can be known: the listing says the mod is enabled
+    // and where it was unpacked, and its hooks.json must name modules that exist. A listing or file that
+    // cannot be read is an answer too (a warning), never a failure of the whole read.
     const probe = async (): Promise<DoctorCheck> => {
-      let empty: string | null = null;
+      const reinstall = "Run `mctl setup`, then run `mctl doctor` again.";
       try {
-        empty = await mkdtemp(join(tmpdir(), "mission-mods-"));
-        const result = await deps.exec(claude.path, ["plugin", "test"], { cwd: empty, timeoutMs: 30_000 });
-        return result.code === 0
-          ? ok("mods-can-load", "`claude plugin test` says mods can load")
-          : warn("mods-can-load", "`claude plugin test` did not say mods can load: " + oneLine(result.stderr || result.stdout || "exit " + result.code), "Check the mods lines above, then run `mctl doctor` again.");
+        const listed = (await listing) ?? deps.runCache?.installed ?? (await readInstalledMod(claude, deps));
+        if ("error" in listed) return warn("mods-can-load", "cannot tell whether the mod loads: " + oneLine(listed.error), "Check that claude runs, then run `mctl doctor` again.");
+        const mod = listed.mod;
+        if (!mod) return warn("mods-can-load", `${MOD_PLUGIN_ID} is not installed, so its hooks cannot load`, reinstall);
+        if (!mod.enabled) return warn("mods-can-load", `${MOD_PLUGIN_ID} is disabled at ${mod.scope} scope, so its hooks do not load`, reinstall);
+        if (mod.errors.length > 0) return warn("mods-can-load", `${MOD_PLUGIN_ID} failed to load: ${oneLine(mod.errors.join("; "))}`, reinstall);
+        if (!mod.installPath) return warn("mods-can-load", `\`claude plugin list\` does not say where ${MOD_PLUGIN_ID} is installed, so its hooks module cannot be found`, "Update Claude Code, then run `mctl doctor` again.");
+        const hooksFile = join(mod.installPath, "hooks", "hooks.json");
+        let modules: unknown;
+        try {
+          modules = (JSON.parse(readFileSync(hooksFile, "utf8")) as { modules?: unknown }).modules;
+        } catch (error) {
+          const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+          return warn("mods-can-load", missing ? `${hooksFile} does not exist, so there is no hooks module to load` : `${hooksFile} could not be read as JSON`, reinstall);
+        }
+        if (!Array.isArray(modules) || modules.length === 0 || !modules.every((name) => typeof name === "string" && name !== "")) {
+          return warn("mods-can-load", `${hooksFile} does not name a hooks module`, reinstall);
+        }
+        const names = modules as string[];
+        const absent = names.filter((name) => !existsSync(resolve(dirname(hooksFile), name)));
+        if (absent.length > 0) return warn("mods-can-load", `${hooksFile} names ${absent.join(", ")}, which ${absent.length === 1 ? "does" : "do"} not exist`, reinstall);
+        return ok("mods-can-load", `${MOD_PLUGIN_ID} is enabled and its hooks module ${names.join(", ")} exists`);
       } catch (error) {
-        return warn("mods-can-load", "`claude plugin test` could not be run: " + oneLine(error instanceof Error ? error.message : String(error)), "Check that claude runs, then run `mctl doctor` again.");
-      } finally {
-        if (empty) await rm(empty, { recursive: true, force: true }).catch(() => undefined);
+        return warn("mods-can-load", "cannot tell whether the mod loads: " + oneLine(error instanceof Error ? error.message : String(error)), "Check that claude runs, then run `mctl doctor` again.");
       }
     };
     checks.push(deps.modsProbe ? await deps.modsProbe(claude.path + "@" + claude.version, probe) : await probe());
@@ -183,7 +199,10 @@ export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps
   return checks;
 }
 
-/** The Foreman service that runs while the app is closed. Optional, so its absence is a `warn`. */
+/**
+ * The Foreman service that runs while the app is closed. Optional, so its absence is a `warn`. This reports
+ * that the LaunchAgent is installed (its plist exists), not that launchd has it loaded or running.
+ */
 export function checkForemanLaunchAgent(deps: SetupDeps): DoctorCheck {
   const plist = join(deps.home, "Library", "LaunchAgents", FOREMAN_LAUNCH_AGENT_LABEL + ".plist");
   return existsSync(plist)

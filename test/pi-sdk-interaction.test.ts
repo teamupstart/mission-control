@@ -1,3 +1,4 @@
+import { injectionFingerprint } from "../src/server/injections.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PiUIBridge } from "../src/server/harness/pi/sdk-ui.ts";
@@ -141,6 +142,7 @@ for (const trusted of [true, false]) {
     assert.equal(sdk.trust, trusted);
     assert.deepEqual(sdk.trustDecisions, [trusted]);
     assert.equal(sdk.runtime.session.deliveries.length, 1);
+    assert.equal(await handle.acceptedPromptFingerprint, injectionFingerprint(launchOptions().prompt!));
     await handle.stop();
     await stream.done;
   });
@@ -151,6 +153,7 @@ test("stop during trust leaves Pi's decision untouched and creates no session", 
   const handle = await piSdkSpec(fakePiSdkDeps(sdk)).launch(launchOptions());
   const stream = collect(handle);
   await handle.stop(); await stream.done;
+  assert.equal(await handle.acceptedPromptFingerprint, null);
   assert.equal(sdk.trust, null);
   assert.equal(sdk.runtime.session.deliveries.length, 0);
   assert.equal(stream.events.some((e) => e.kind === "bound"), false);

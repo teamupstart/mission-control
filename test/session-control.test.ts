@@ -17,6 +17,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+const { TaskKillReceipts } = await import("../src/server/task-kill-receipts.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
@@ -1180,6 +1181,7 @@ test("a granted controller cannot choose Remind me later for the operator", asyn
 function completionTasks(refuse?: (call: CompletionCall) => Error | null) {
   const calls: CompletionCall[] = [];
   const tasks = {
+    taskKills: new TaskKillReceipts(() => assert.fail("the completion fixture has no quarantined lease")),
     async complete(id: string, outcome: string, outcomeUrl?: string, satisfyDependents = false, requireStopped = false, confirmIncompleteScout = false) {
       const call = { id, outcome, outcomeUrl, satisfyDependents, requireStopped, confirmIncompleteScout };
       calls.push(call);
@@ -1331,4 +1333,45 @@ test("the complete action schema bounds and trims its outcome and rejects unknow
   assert.equal(atLimit.success, true);
   assert.equal(atLimit.data?.action === "complete" && atLimit.data.outcome?.length, CONVERSATION_TEXT_MAX_LENGTH);
   assert.equal(parse({ action: "complete", outcome: "x".repeat(CONVERSATION_TEXT_MAX_LENGTH + 1) }).success, false);
+});
+
+test("only the signed recipient may stage a spoken reply to a delivered composer send", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const setPreview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled });
+  setPreview(true);
+  t.after(() => setPreview(false));
+  const f = fixture(undefined, 0);
+  f.registry.applyDriverEvent(f.caller.id, { kind: "state", state: "idle", activity: null });
+  let received: string | undefined;
+  let confirm!: () => void;
+  const acceptance = new Promise<void>(resolve => { confirm = resolve; });
+  f.sdk.sendWhenIdle = async (_session, turn, guard) => {
+    assert.equal(guard?.() ?? null, null);
+    received = turn.text;
+    await acceptance;
+    return "started";
+  };
+  const queued = await f.request(`/api/sessions/${f.caller.id}/send`, { text: "Fix CI", origin: "human", submit: true }, f.headers);
+  assert.equal(queued.status, 200);
+  const { pendingTurn } = await queued.json();
+  const input = { requestId: pendingTurn.id, kind: "work", final: true };
+  const post = (headers: Record<string, string>) => f.request("/mcp/spoken-reply", input, headers);
+  for (let i = 0; i < 100 && !received; i++) await delay(5);
+  assert.ok(received?.includes(pendingTurn.id));
+  assert.equal((await post({ ...f.agentHeaders, "x-mission-scout-credential": "" })).status, 403);
+  const foreign = readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(f.other.id)}`), "utf8").trim();
+  assert.equal((await post({ ...f.agentHeaders, "x-mission-scout-credential": foreign })).status, 409);
+  assert.equal((await post(f.agentHeaders)).status, 425, "only the matching in-flight caller may retry");
+  confirm();
+  await delay(0);
+  const staged = await post(f.agentHeaders);
+  assert.equal(staged.status, 200);
+  const receipt = (await staged.json()).receipt;
+  assert.equal((await (await post(f.agentHeaders)).json()).receipt, receipt);
+  f.registry.applyDriverEvent(f.caller.id, { kind: "bound", agentSessionId: f.caller.agentSessionId!, transcriptPath: null, modelId: null, pid: 12001 });
+  assert.equal((await post(f.agentHeaders)).status, 403, "the previous process credential cannot retry a proposal");
+  const renewed = readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(f.caller.id)}`), "utf8").trim();
+  const resumed = await post({ ...f.agentHeaders, "x-mission-scout-credential": renewed });
+  assert.equal(resumed.status, 200);
+  assert.equal((await resumed.json()).receipt, receipt, "fresh authentication keeps the same conversation receipt");
 });

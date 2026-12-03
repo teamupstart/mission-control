@@ -8,11 +8,10 @@ import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { ReviewItem, Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: with `filed-plan-decisions` and `async-input` both on, an agent whose scope
- * changed files its revised plan with `revises` naming the form it replaces. The operator sees
- * one card, tagged "Revision 2", never two cards for one plan; "Earlier version" shows the form
- * it replaced as a read-only record with no Submit; and the conversation keeps that earlier form
- * as withdrawn, with the reason the daemon gave.
+ * What is at stake: an agent whose scope changed files its revised plan with `revises` naming
+ * the form it replaces. The operator sees one card, tagged "Revision 2", never two cards for one
+ * plan; "Earlier version" shows the form it replaced as a read-only record with no Submit; and
+ * the conversation keeps that earlier form as withdrawn, with the reason the daemon gave.
  *
  * Real daemon, real routes, real SSE and the real built dashboard. Both forms are posted on the
  * exact channel the MCP tool uses, with the `asyncCapable` marker and the `revises` field it
@@ -41,12 +40,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
-}
-
-async function setFlag(daemon: DaemonHandle, id: string, enabled: boolean): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id, enabled }, "PUT");
-  expect(config.overrides[id]).toBe(enabled);
 }
 
 const FIRST_TITLE = "Linter rollout plan";
@@ -97,12 +90,10 @@ async function openInbox(page: Page): Promise<Locator> {
 }
 
 /**
- * Both flags on, a dispatched SDK session, a filed plan, then its revision naming the open form,
+ * A dispatched SDK session, a filed plan, then its revision naming the open form,
  * filed the way the MCP tool files them. The revision is filed without withdrawing the first form.
  */
 async function fileRevision(daemon: DaemonHandle): Promise<{ session: Session; first: Filed; revised: Filed }> {
-  await setFlag(daemon, "async-input", true);
-  await setFlag(daemon, "filed-plan-decisions", true);
   const task = await api<Task>(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Roll out a linter", intent: "roll out a linter",
     kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,

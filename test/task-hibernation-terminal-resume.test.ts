@@ -16,7 +16,6 @@ process.env.MISSION_CLAUDE_BIN = process.execPath;
 await managedResumeFixture(home);
 const { Registry } = await import("../src/server/registry.ts");
 const { HibernationManager } = await import("../src/server/hibernation/manager.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { mkMuxHandle, mkTask } = await import("./helpers/session-fixture.ts");
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -38,7 +37,6 @@ function started(registry: InstanceType<typeof Registry>, cwd: string, pane: str
 }
 
 test("a terminal Resume launches the managed resume of the same conversation in its checkout", async () => {
-  applyFeatureFlagIntent({ kind: "flag", id: "task-hibernation", enabled: true });
   const cwd = join(home, "worktree");
   mkdirSync(cwd, { recursive: true });
   const registry = new Registry();

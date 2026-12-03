@@ -20,7 +20,7 @@ import {
   installMctlShim, MCTL_SHIM_MISSING_APP_MESSAGE, mctlCommandState, mctlShimPath, ownedMctlShim, renderMctlShim,
 } from "../src/main/mctl-shim.ts";
 import { headlessReadiness, registerHeadlessSetupRoutes, type HeadlessSetupDeps } from "../src/server/headless-setup.ts";
-import { HeadlessReadinessSchema } from "../src/shared/headless-setup.ts";
+import { HEADLESS_SETUP_ROUTES, HeadlessReadinessSchema, headlessSetupDisplay, HeadlessSetupReadSchema } from "../src/shared/headless-setup.ts";
 import { createFakeClaude, createFakeDaemon } from "./helpers/home-dispatch-fakes.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -269,6 +269,7 @@ test("the readiness rows are the doctor's own results for the same machine, in m
       if (phase === "stale") writeModBuild(join(m.state, "mod"), "9.9.9");
       const readiness = await headlessReadiness(m.deps);
       assert.ok(HeadlessReadinessSchema.safeParse(readiness).success);
+      assert.ok(HeadlessSetupReadSchema.safeParse(readiness).success);
       const doctor = await runChecks(resolveDeps(m.deps.setup()));
       for (const check of doctor.filter((c) => ["claude", "mod-calls", "mod-enabled", "mod-current"].includes(c.name))) {
         const row = readiness.rows.find((r) => r.id === check.name);
@@ -276,6 +277,9 @@ test("the readiness rows are the doctor's own results for the same machine, in m
         assert.equal(row.state, stateOf(check.status), phase + ": " + check.name);
         assert.equal(row.detail, check.message, phase + ": " + check.name + " detail");
       }
+      // The daemon also sends the six rows the Settings sub-menu draws, in `mctl setup` order.
+      assert.deepEqual(readiness.display.rows.map((r) => r.id), ["mctl", "claude", "mods", "mod", "current", "foreman"]);
+      assert.deepEqual(readiness.display, headlessSetupDisplay({ rows: readiness.rows }));
       assert.deepEqual(readiness.rows.map((r) => r.id), [
         "mctl", "claude", ...MODS_CHECK_NAMES,
         "mod-enabled", "mod-current", "mod-calls", "foreman-launch-agent",
@@ -293,7 +297,8 @@ test("the readiness rows are the doctor's own results for the same machine, in m
     const rows = (await headlessReadiness(m.deps)).rows;
     for (const name of MODS_CHECK_NAMES) assert.equal(rows.find((r) => r.id === name)!.state, "ok", name);
     const foreman = rows.find((r) => r.id === "foreman-launch-agent")!;
-    assert.equal(foreman.state, "unknown");
+    // Not installed is a settled fact about an optional service, so the row is missing (amber), though doctor only warns.
+    assert.equal(foreman.state, "missing");
     assert.equal(foreman.detail, checkForemanLaunchAgent(resolveDeps(m.deps.setup())).message);
   } finally { await m.cleanup(); }
 });
@@ -309,6 +314,8 @@ test("the mctl row walks not installed, installed not on PATH, ready", async () 
     assert.equal(notOnPath.state, "missing");
     assert.equal(notOnPath.fix.kind, "manual");
     assert.match(notOnPath.fix.kind === "manual" ? notOnPath.fix.text : "", /export PATH="\$HOME\/\.local\/bin:\$PATH"/);
+    // The line is also its own field, so the Settings sub-menu can offer it for pasting without parsing the sentence.
+    assert.equal(notOnPath.fix.kind === "manual" ? notOnPath.fix.command : undefined, 'export PATH="$HOME/.local/bin:$PATH"');
     m.env.PATH = join(m.home, ".local", "bin");
     assert.deepEqual(await row(), { id: "mctl", label: "mctl command", state: "ok", detail: "ready", fix: { kind: "none" } });
   } finally { await m.cleanup(); }
@@ -324,7 +331,10 @@ test("a missing claude blocks the mod rows with a manual fix instead of a step t
       const row = rows.find((r) => r.id === id)!;
       assert.equal(row.state, "missing");
       assert.equal(row.fix.kind, "manual");
+      // A check that could not run says so, so the sub-menu shows it as waiting instead of failed.
+      assert.equal(row.waiting, true, id);
     }
+    assert.equal(rows.find((r) => r.id === "claude")!.waiting, undefined);
   } finally { await m.cleanup(); }
 });
 
@@ -524,14 +534,78 @@ test("the Claude version and traffic-switch checks flip exactly at 2.1.287, 2.1.
   } finally { await m.cleanup(); }
 });
 
-test("a failing `claude plugin test` warns with its output, and an installed Foreman LaunchAgent reads ok", async () => {
+/** Installs the mod in the fake claude with a hooks folder the test controls. */
+function installModAt(m: Awaited<ReturnType<typeof machine>>, hooks: { json?: string; files?: string[] }): void {
+  const installPath = join(m.home, "plugin-cache", "mission-control");
+  rmSync(installPath, { recursive: true, force: true });
+  mkdirSync(join(installPath, "hooks"), { recursive: true });
+  if (hooks.json !== undefined) writeFileSync(join(installPath, "hooks", "hooks.json"), hooks.json);
+  for (const file of hooks.files ?? []) writeFileSync(join(installPath, "hooks", file), "");
+  m.claude.update({ plugins: [{ id: "mission-control@mission-control", version: "2.2.0", scope: "user", enabled: true, installPath }] });
+}
+
+const HEALTHY_HOOKS = { json: JSON.stringify({ modules: ["./register.js"] }), files: ["register.js"] };
+
+test("mods-can-load is ok for an enabled mod whose hooks.json names a module that exists", async () => {
   const m = await machine();
   try {
-    m.claude.update({ failures: { test: { exitCode: 1, stderr: "mods are disabled here", times: 5 } } });
+    installModAt(m, HEALTHY_HOOKS);
+    const probe = (await runChecks(resolveDeps(m.deps.setup()))).find((c) => c.name === "mods-can-load")!;
+    assert.equal(probe.status, "ok");
+    assert.match(probe.message, /its hooks module \.\/register\.js exists/);
+    // The check never asks Claude Code to run `plugin test`.
+    assert.ok(!m.claude.invocations().some((i) => i.argv[0] === "plugin" && i.argv[1] === "test"));
+    assert.equal((await headlessReadiness(m.deps)).rows.find((r) => r.id === "mods-can-load")!.state, "ok");
+  } finally { await m.cleanup(); }
+});
+
+test("mods-can-load warns with a fix when the hooks module is missing or hooks.json is broken", async () => {
+  const m = await machine();
+  try {
+    const cases: Array<[string, { json?: string; files?: string[] }, RegExp]> = [
+      ["module file absent", { json: JSON.stringify({ modules: ["./register.js"] }) }, /names \.\/register\.js, which does not exist/],
+      ["no hooks.json", {}, /hooks\.json does not exist, so there is no hooks module to load/],
+      ["not JSON", { json: "{nope" }, /could not be read as JSON/],
+      ["no modules", { json: JSON.stringify({ modules: [] }) }, /does not name a hooks module/],
+      ["module not a string", { json: JSON.stringify({ modules: [3] }) }, /does not name a hooks module/],
+    ];
+    for (const [label, hooks, message] of cases) {
+      installModAt(m, hooks);
+      const probe = (await runChecks(resolveDeps(m.deps.setup()))).find((c) => c.name === "mods-can-load")!;
+      assert.equal(probe.status, "warn", label);
+      assert.match(probe.message, message, label);
+      assert.match(probe.fix ?? "", /mctl setup/, label);
+    }
+  } finally { await m.cleanup(); }
+});
+
+test("mods-can-load warns when the mod is absent, disabled, erroring or unlistable", async () => {
+  const m = await machine();
+  try {
+    const read = async () => (await runChecks(resolveDeps(m.deps.setup()))).find((c) => c.name === "mods-can-load")!;
+    const id = "mission-control@mission-control";
+    const cases: Array<[Parameters<typeof m.claude.update>[0], RegExp]> = [
+      [{ plugins: [] }, /is not installed/],
+      [{ plugins: [{ id, version: "2.2.0", scope: "user", enabled: false }] }, /is disabled at user scope/],
+      [{ plugins: [{ id, version: "2.2.0", scope: "user", enabled: true, errors: ["hook failed"] }] }, /failed to load: hook failed/],
+      [{ failures: { list: { exitCode: 1, stderr: "no listing", times: 5 } } }, /cannot tell whether the mod loads: .*no listing/],
+    ];
+    for (const [patch, message] of cases) {
+      m.claude.update(patch);
+      const check = await read();
+      assert.equal(check.status, "warn");
+      assert.match(check.message, message);
+    }
+  } finally { await m.cleanup(); }
+});
+
+test("a warning mods-can-load never fails the doctor run, and an installed Foreman LaunchAgent reads ok", async () => {
+  const m = await machine();
+  try {
+    installModAt(m, {});
     const doctor = await runChecks(resolveDeps(m.deps.setup()));
     const probe = doctor.find((c) => c.name === "mods-can-load")!;
     assert.equal(probe.status, "warn");
-    assert.match(probe.message, /did not say mods can load: mods are disabled here/);
     const row = (await headlessReadiness(m.deps)).rows.find((r) => r.id === "mods-can-load")!;
     assert.equal(row.state, "unknown");
     assert.equal(row.detail, probe.message);
@@ -681,14 +755,21 @@ test("a claude probe that cannot run is a warning row, not a failed read", async
   const m = await machine();
   try {
     const { realExec } = await import("../src/cli/claude-cli.ts");
-    // The executor itself rejects for `plugin test` (cannot start, or times out); everything else is real.
-    const exec: typeof realExec = (file, args, options) =>
-      args[0] === "plugin" && args[1] === "test" ? Promise.reject(new Error("spawn timed out")) : realExec(file, args, options);
-    const deps: HeadlessSetupDeps = { ...m.deps, setup: () => ({ ...m.deps.setup(), exec }) };
+    // The executor itself rejects for `plugin list` (cannot start, or times out); everything else is real.
+    // Only the first listing of each read, which is the mods-can-load check's, cannot run.
+    const deps: HeadlessSetupDeps = {
+      ...m.deps,
+      setup: () => {
+        let first = true;
+        const exec: typeof realExec = (file, args, options) =>
+          args[0] === "plugin" && args[1] === "list" && first ? ((first = false), Promise.reject(new Error("spawn timed out"))) : realExec(file, args, options);
+        return { ...m.deps.setup(), exec };
+      },
+    };
     const doctor = await runChecks(resolveDeps(deps.setup()));
     const probe = doctor.find((c) => c.name === "mods-can-load")!;
     assert.equal(probe.status, "warn");
-    assert.equal(probe.message, "`claude plugin test` could not be run: spawn timed out");
+    assert.equal(probe.message, "cannot tell whether the mod loads: spawn timed out");
     const readiness = await headlessReadiness(deps);
     const row = readiness.rows.find((r) => r.id === "mods-can-load")!;
     assert.deepEqual([row.state, row.detail, row.fix.kind], ["unknown", probe.message, "manual"]);
@@ -768,9 +849,9 @@ test("an unreadable or invalid Claude settings file is a warning, never read as 
 test("multiline probe output becomes one readiness line", async () => {
   const m = await machine();
   try {
-    m.claude.update({ failures: { test: { exitCode: 1, stderr: "line one\n  line two\n\nline three", times: 5 } } });
+    m.claude.update({ failures: { list: { exitCode: 1, stderr: "line one\n  line two\n\nline three", times: 5 } } });
     const row = (await headlessReadiness(m.deps)).rows.find((r) => r.id === "mods-can-load")!;
-    assert.equal(row.detail, "`claude plugin test` did not say mods can load: line one line two line three");
+    assert.equal(row.detail, "cannot tell whether the mod loads: `claude plugin list` failed: line one line two line three");
     assert.ok(!/\n/.test(row.detail));
   } finally { await m.cleanup(); }
 });
@@ -1268,9 +1349,12 @@ test("the shim is written whole as a sibling file first and then published under
 test("the readiness read shares one live claude probe between reads, and the setup actions never use the shared answer", async () => {
   const m = await machine();
   try {
-    const probes = () => m.claude.invocations().filter((i) => i.argv[0] === "plugin" && i.argv[1] === "test").length;
+    installModAt(m, HEALTHY_HOOKS);
+    let runs = 0;
+    const probes = () => runs;
     let clock = 1_000;
-    const deps: HeadlessSetupDeps = { ...m.deps, modsProbe: createModsProbeMemo(60_000, () => clock) };
+    const memo = createModsProbeMemo(60_000, () => clock);
+    const deps: HeadlessSetupDeps = { ...m.deps, modsProbe: (key, run) => memo(key, () => { runs += 1; return run(); }) };
     // Three reads at once start one probe, and the next reads inside the window start none.
     await Promise.all([headlessReadiness(deps), headlessReadiness(deps), headlessReadiness(deps)]);
     assert.equal(probes(), 1, "overlapping reads share the one in-flight probe");
@@ -1281,27 +1365,32 @@ test("the readiness read shares one live claude probe between reads, and the set
     // The kept answer is the real one, shown on every row.
     assert.equal((await headlessReadiness(deps)).rows.find((r) => r.id === "mods-can-load")!.state, "ok");
     // After the window, one new probe, which sees a change.
-    m.claude.update({ failures: { test: { exitCode: 1, stderr: "now failing", times: 5 } } });
+    m.claude.update({ plugins: [{ id: "mission-control@mission-control", version: "2.2.0", scope: "user", enabled: false }] });
     clock += 2_000;
     const later = await headlessReadiness(deps);
     assert.equal(probes(), 2);
     assert.equal(later.rows.find((r) => r.id === "mods-can-load")!.state, "unknown");
     // A different claude (another path or version) is a different key, so it is probed on its own.
-    m.claude.update({ version: "2.2.1", failures: {} });
+    installModAt(m, HEALTHY_HOOKS);
+    m.claude.update({ version: "2.2.1" });
     await headlessReadiness(deps);
     assert.equal(probes(), 3);
     // Without a memo (the default for mctl, and for the setup actions) every run probes afresh.
-    const before = probes();
+    const lists = () => m.claude.invocations().filter((i) => i.argv[0] === "plugin" && i.argv[1] === "list").length;
+    const start = lists();
     await headlessReadiness(m.deps);
+    const perRead = lists() - start;
     await headlessReadiness(m.deps);
-    assert.equal(probes(), before + 2);
+    assert.equal(lists() - start, 2 * perRead, "an unmemoized read asks claude afresh each time");
+    assert.equal(probes(), 3, "the memo is not involved");
     // The routes: the setup run does not reuse the memo even when the read has one.
     const app = new Hono();
     registerHeadlessSetupRoutes(app, deps, async (_c, next) => next());
-    const afterRead = probes();
+    const afterRead = lists();
     await app.request("/api/headless/setup/step", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "doctor" }) });
     await app.request("/api/headless/setup/step", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "doctor" }) });
-    assert.equal(probes(), afterRead + 2, "each setup action probes afresh");
+    assert.ok(lists() - afterRead >= 2, "each setup action probes afresh");
+    assert.equal(probes(), 3, "and never through the shared memo");
   } finally { await m.cleanup(); }
 });
 
@@ -1398,4 +1487,34 @@ test("the shim skips an app whose executable path is a directory", () => {
     assert.equal(ran.code, 0);
     assert.ok(ran.out.includes(second.script), ran.out);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+test("the readiness read looks at the login shell's PATH again first, so a profile edit shows without a restart", async () => {
+  const m = await machine();
+  try {
+    await installMctlShim({ executable: m.app.executable, appRoot: m.app.appRoot, home: m.home });
+    let refreshed = 0;
+    const app = new Hono();
+    registerHeadlessSetupRoutes(app, { ...m.deps, refreshLoginPath: async () => { refreshed++; m.env.PATH = join(m.home, ".local", "bin"); } }, async (_c, next) => { await next(); });
+    const res = await app.request(HEADLESS_SETUP_ROUTES.readiness);
+    assert.equal(res.status, 200);
+    assert.equal(refreshed, 1);
+    assert.equal(((await res.json()) as { rows: { id: string; state: string }[] }).rows[0]!.state, "ok");
+    // A refresh that throws leaves the last known PATH and still answers.
+    const failing = new Hono();
+    registerHeadlessSetupRoutes(failing, { ...m.deps, refreshLoginPath: async () => { throw new Error("login shell timed out"); } }, async (_c, next) => { await next(); });
+    assert.equal((await failing.request(HEADLESS_SETUP_ROUTES.readiness)).status, 200);
+  } finally { await m.cleanup(); }
+});
+
+test("a read the person asked for (?fresh=1) forgets the kept Mods can load answer first, and a passive read does not", async () => {
+  const m = await machine();
+  try {
+    let resets = 0;
+    const app = new Hono();
+    registerHeadlessSetupRoutes(app, { ...m.deps, resetModsProbe: () => { resets++; } }, async (_c, next) => { await next(); });
+    assert.equal((await app.request(HEADLESS_SETUP_ROUTES.readiness)).status, 200);
+    assert.equal(resets, 0);
+    assert.equal((await app.request(HEADLESS_SETUP_ROUTES.readiness + "?fresh=1")).status, 200);
+    assert.equal(resets, 1);
+  } finally { await m.cleanup(); }
 });

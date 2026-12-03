@@ -424,15 +424,13 @@ export async function startDecisionServer(): Promise<DecisionServer> {
   };
 }
 
-/** Enable the same prerequisite previews as Settings > Setup. */
+/** Turn the voice preview on, as Settings > Feature flags would. */
 export async function enableVoice(daemon: VoiceDaemon): Promise<void> {
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice"]) {
-    const response = await fetch(daemon.baseURL + "/api/feature-flags", {
-      method: "PUT", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ kind: "flag", id, enabled: true }),
-    });
-    if (!response.ok) throw new Error(`Could not enable ${id}: ${response.status}`);
-  }
+  const response = await fetch(daemon.baseURL + "/api/feature-flags", {
+    method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "voice", enabled: true }),
+  });
+  if (!response.ok) throw new Error(`Could not enable voice: ${response.status}`);
 }
 
 /** A supervised player that follows the same long poll as a real listener. */
@@ -475,6 +473,8 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   let capturing = false;
   /** The last WAV this player fetched for an audio directive. */
   let lastAudio: Uint8Array | null = null;
+  let audioCount = 0;
+  let acceptedStarts = 0;
   const event = async (type: "started" | "ended", outcome?: "finished" | "stopped" | "failed") => {
     if (!current) throw new Error("Fixture has no speech job.");
     const id = current;
@@ -489,7 +489,7 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   const start = async () => {
     if (capturing) throw new Error("Playback offered before capture paused.");
     const accepted = await event("started");
-    if (accepted) playing = true;
+    if (accepted) { playing = true; acceptedStarts++; }
     return accepted;
   };
   const end = async (outcome: "finished" | "stopped" | "failed" = "finished") => {
@@ -523,6 +523,7 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
           const audio = await fetch(daemon.baseURL + "/voice/speech/jobs/" + speak.id + "/audio", { headers, signal: controller.signal });
           if (!audio.ok) continue; // Stop may have raced the audio fetch.
           lastAudio = new Uint8Array(await audio.arrayBuffer());
+          audioCount++;
         }
         if (await start() && !options.holdPlayback) await end();
       }
@@ -532,7 +533,7 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   const following = follow().catch(error => { if (!controller.signal.aborted) failure = error; });
   return {
     poll, start, end, get playing() { return playing; }, get capturing() { return capturing; },
-    get lastAudio() { return lastAudio; },
+    get lastAudio() { return lastAudio; }, get audioCount() { return audioCount; }, get acceptedStarts() { return acceptedStarts; },
     async say(text: string) {
       const { revision } = await poll();
       return post("/voice/utterances?revision=" + encodeURIComponent(revision), {

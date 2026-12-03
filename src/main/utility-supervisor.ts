@@ -66,7 +66,9 @@ export function superviseUtilityProcess(opts: UtilityProcessOptions): UtilityPro
           utilityProcess.fork(opts.entry, [], {
             serviceName: opts.serviceName,
             stdio: utilityProcessStdio(opts.captureChildOutput),
-            env: opts.env,
+            // Electron requires string values even for optional launch variables.
+            // An absent override must reach the child as an absent key.
+            env: Object.fromEntries(Object.entries(opts.env).filter(([, value]) => value !== undefined)),
             cwd: opts.cwd,
           }),
         (spawned) => {

@@ -32,11 +32,11 @@ export function register(on: EngineOn, _options: unknown): void {
   let core: ModCore | null = null;
   let dispatchRequiresCommand = false;
   // What the flows need to speak for this session (7.11): set at session start, cleared at its end.
-  let flowSession: { sessionId: string; cwd: string; live: () => boolean; reminded: Set<string> } | null = null;
+  let flowSession: { sessionId: string; cwd: string; live: () => boolean; reminded: Set<string>; launcherDrafts: Set<string> } | null = null;
   let flowHost: FlowHostType | null = null;
   // One flow at a time for the session; a new session gets a new gate, so a stale flow never blocks it.
   let flowGate: FlowGate = createFlowGate();
-  const view: GlanceView = { banner: undefined, hint: undefined, band: undefined, pane: null };
+  const view: GlanceView = { banner: undefined, hint: undefined, band: undefined, pane: null, paneOpen: false, paneChanged: undefined };
 
   // Each session start or end invalidates the work of the one before it: a startup still awaiting
   // the engine or the daemon checks its number again after every await and drops out when stale.
@@ -55,6 +55,8 @@ export function register(on: EngineOn, _options: unknown): void {
     const mine = generation;
     core?.stop();
     core = null;
+    view.paneChanged = undefined;
+    view.paneOpen = false;
     flowSession = null;
     flowHost = null;
     view.pane?.dispose();
@@ -76,7 +78,7 @@ export function register(on: EngineOn, _options: unknown): void {
     if (mine !== generation) return next(e);
     flowHost = host;
     flowGate = createFlowGate();
-    flowSession = { sessionId, cwd: e.cwd, live: () => mine === generation, reminded: new Set<string>() };
+    flowSession = { sessionId, cwd: e.cwd, live: () => mine === generation, reminded: new Set<string>(), launcherDrafts: new Set<string>() };
     // The slash command is available even on hosts without a tool execution hook.
     await $.command.register({ name: DISPATCH_COMMAND, description: "Dispatch a task to Mission Control, or open its pane", argumentHint: "[kind] [what to do] | inbox | check | pane" }).catch((error: unknown) => logRegistrationFailure($, "command", error));
     if (!dispatchRequiresCommand) {
@@ -97,16 +99,15 @@ export function register(on: EngineOn, _options: unknown): void {
     }, {
       // The launcher (7.4, spike S10): the Start dialog as soon as the daemon offers it, before the
       // first prompt. It shares the command's gate, so the command and the launcher never interleave,
-      // and a dismissed dialog is Work in this session: nothing is sent.
+      // and a dismissed dialog is Just chat: nothing is sent.
       onLauncher: launcherStarter(
         () => (flowHost && flowSession ? { host: flowHost, session: flowSession, gate: flowGate } : null),
         (error, session) => reportLauncherFailure(() => started.launcherFailed(), (text) => $.ui.log(text, { to: "debug" }), error, session),
       ),
-      // The pane extras preview (Workflows, Residents, chat) follows the daemon's flag each poll.
-      onExtras: (on) => view.pane?.setExtras(on),
       onTick: () => view.pane?.tick(),
     });
     core = started;
+    view.paneChanged = () => started.paneStateChanged();
     // A prompt this session submitted while its core was being built: applied before `start()`, so
     // the banner the registration would draw never appears after the person has started typing.
     if (promptBeforeCore === mine) started.promptSubmitted();
@@ -135,6 +136,8 @@ export function register(on: EngineOn, _options: unknown): void {
 
   on("session.end", async ($, e, next) => {
     generation += 1;
+    view.paneChanged = undefined;
+    view.paneOpen = false;
     // This end's own number: a start or end that follows takes over the draft marker, and this clear
     // then stands down instead of erasing a draft the replacement session just made.
     const mine = generation;
@@ -170,11 +173,11 @@ export function register(on: EngineOn, _options: unknown): void {
     for (const line of view.banner ?? []) rows.push(Text({ dimColor: true, children: line }));
     if (view.hint) rows.push(Text({ color: "warning", children: view.hint }));
     const band = view.band;
-    if (band) rows.push(drawBand(ui, band, () => void core?.openNeedsYou().catch((error: unknown) => $.ui.log(describeFailure("the 1 button", error)))));
+    if (band) rows.push(drawBand(ui, band, () => void core?.togglePane().catch((error: unknown) => $.ui.log(describeFailure("the 1 button", error)))));
     return Box({ flexDirection: "column", children: rows });
   });
 
-  // The pane (7.22): Needs you, Tasks, and (extras preview) Workflows and Residents. The open and close calls and the id are P8's.
+  // The pane (7.22): Needs you, Tasks, Workflows and Residents. The open and close calls and the id are P8's.
   on("ui.render", { component: "Pane", requestId: PANE_REQUEST_ID }, async ($, e, next) => {
     // Nothing is drawn unless the mod is connected: flag off, daemon down or a modApi mismatch.
     const ctl = view.pane;
@@ -205,7 +208,15 @@ export function register(on: EngineOn, _options: unknown): void {
       ctl.leaveChat();
       return undefined;
     }
-    return next(e);
+    // The pane is closing (the person's ctrl+x x or Esc, or our own close): the band says Open again, and a
+    // close the person made is never undone by the pane's one automatic open.
+    const closed = await next(e);
+    if (view.paneOpen) {
+      view.paneOpen = false;
+      if (origin?.kind === "person") core?.paneClosedByPerson();
+      view.paneChanged?.();
+    }
+    return closed;
   });
 
   // Flows (P11) and pane tabs (P12) register here, one line each.
@@ -267,7 +278,7 @@ function logRegistrationFailure($: Engine, what: "command" | "tool", error: unkn
 
 /** What the command and the tool say when headless mode is not connected (flag off, daemon down, modApi mismatch). */
 const FLOW_UNAVAILABLE_TEXT = "Mission Control headless mode is not available in this session.";
-type FlowHostType = Pick<ModHost, "ask" | "notice" | "toast" | "fetch" | "fillPrompt" | "paneOpen" | "paneState">;
+type FlowHostType = Pick<ModHost, "ask" | "notice" | "toast" | "fetch" | "fillPrompt" | "paneOpen" | "paneClose" | "paneIsOpen" | "paneState">;
 
 // The pane and the flows are exported so the built `hooks/register.js` carries them: a later
 // phase's registration lines call them, and the build keeps whatever the entry point reaches.
@@ -282,6 +293,10 @@ interface GlanceView {
   band: ModBand | undefined;
   /** The session's pane controller; `null` between sessions. */
   pane: PaneController | null;
+  /** Whether the pane is open now, for the band's Open or Close label and the banner's pane key. */
+  paneOpen: boolean;
+  /** Told whenever `paneOpen` changes, so the core redraws the band and banner. */
+  paneChanged: (() => void) | undefined;
 }
 
 /* ------------------------------------------------------------------ the engine surface used */
@@ -388,13 +403,35 @@ async function stateGet($: Engine, key: FlowStateKey): Promise<unknown> {
 
 const isFlowStateKey = (key: string): key is FlowStateKey => key === "registration" || key === "inbox" || key === "paneTab" || key === "draftId" || key === "selectedTaskId" || key === "paneView";
 
-/** `$.ui.ask` answers the label picked, or the text typed under Other; a dismissed dialog rejects or answers nothing. */
+/** The most characters the engine's question chip holds (`AskOptions.header`). */
+const ASK_HEADER_MAX = 12;
+
+/**
+ * `$.ui.ask` answers the label picked, or the text typed under "Other"; a dismissed dialog rejects with
+ * "no answer (dismissed)", which is a dismissal the launcher keeps silent. Any other rejection is a failure and is
+ * thrown (see the catch). The chip holds 12 characters at most, so a longer header (the launcher's "Mission
+ * Control") leads the question instead of being clipped.
+ */
 async function askDialog($: Engine, question: ModAskQuestion): Promise<ModAskAnswer> {
+  const chip = question.header.length <= ASK_HEADER_MAX;
   let answer: unknown;
   try {
-    answer = await $.ui.ask(question.question, { options: question.options.map((option) => option.label), header: question.header });
-  } catch {
-    return { kind: "dismissed" };
+    answer = await $.ui.ask(chip ? question.question : `${question.header}: ${question.question}`, {
+      options: question.options.map((option) => option.label),
+      ...(chip ? { header: question.header } : {}),
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    // The engine words a person's Esc as "no answer (dismissed)": that one is silent for the launcher. Both a
+    // dismissal and a refusal reach here as a plain `HooksError` with no code or kind (checked in the engine
+    // test harness), so the message is the only signal there is. If a future engine rewords it, Esc reads as a
+    // refusal and shows the failure line: loud and recoverable through /mission-dispatch, never a silent miss.
+    // The two engine tests pin both directions, so a rewording fails them before it ships.
+    if (/\bdismissed\b/i.test(reason)) return { kind: "dismissed" };
+    // Anything else is a dialog the engine refused. Throwing sends it down the flow's failure path (the
+    // launcher-failed reason line), so a refused dialog never passes as a person who chose Just chat.
+    $.ui.log(`mission-control: the ${question.header} dialog was refused: ${reason}`, { to: "debug" });
+    throw error;
   }
   if (typeof answer !== "string" || answer === "") return { kind: "dismissed" };
   return question.options.some((option) => option.label === answer) ? { kind: "pick", label: answer } : { kind: "other", text: answer };
@@ -609,17 +646,35 @@ async function createHost($: Engine, view: GlanceView, session: HostSession): Pr
         if (!heldBefore) releaseClaim(session.pane, session.mine);
         throw error;
       }
-      if (!stale()) return { isPlaced: opened.isPlaced };
+      if (!stale()) {
+        view.paneOpen = true;
+        view.paneChanged?.();
+        return { isPlaced: opened.isPlaced };
+      }
       return takeBack();
     },
     paneClose: () => {
       // A replacement session owns the pane now: a stale close must not take it away.
       if (session.pane.owner !== null && session.pane.owner !== session.mine) return;
       session.pane.owner = null;
+      const wasTracked = view.paneOpen;
+      if (view.paneOpen) {
+        view.paneOpen = false;
+        view.paneChanged?.();
+      }
       // A refused close leaves a line in the person's log: the pane may still be on screen.
-      const done = $.ui.close({ id: PANE_REQUEST_ID }).catch((error: unknown) => $.ui.log(describeFailure("closing the pane", error)));
+      const wasOpen = wasTracked;
+      const done = $.ui.close({ id: PANE_REQUEST_ID }).catch((error: unknown) => {
+        $.ui.log(describeFailure("closing the pane", error));
+        // The engine refused: the pane may still be on screen, so the band says Close again rather than a pane that is not closed.
+        if (wasOpen && session.mine === session.current() && !view.paneOpen) {
+          view.paneOpen = true;
+          view.paneChanged?.();
+        }
+      });
       session.pane.closing = Promise.all([session.pane.closing, done]).then(() => undefined);
     },
+    paneIsOpen: () => view.paneOpen,
     // The pane's values are a convenience for drawing: a refused write never stops the glance
     // layer, so it is dropped.
     paneState: {

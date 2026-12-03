@@ -54,7 +54,7 @@ export const MECHANISM_PROSE: Record<StandingInstructionsMechanism, MechanismPro
   },
   "pi-append-system-prompt": {
     channel: "system prompt",
-    detail: "--append-system-prompt",
+    detail: "prompt appendix",
     inTranscript: false,
   },
   "codex-developer-instructions": {

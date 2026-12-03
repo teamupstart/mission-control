@@ -613,6 +613,18 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
 /** The reserved key a phase detail carries the sticky gate under. See `withInspectorGate`. */
 export const WORKFLOW_GATE_DETAIL_KEY = "gate";
 
+/**
+ * SQLite prefilter for the two gate locations decoded by decodeWorkflowRunLifecycle.
+ * A null $prKey selects every gate. A JSON null prKey is an unpinned candidate
+ * for any observation; a missing prKey does not identify a gate.
+ */
+export const INSPECTOR_GATE_CANDIDATE_SQL = `CASE WHEN json_valid(gate_state_json) THEN
+  ${["$.prKey", `$.${WORKFLOW_GATE_DETAIL_KEY}.prKey`].map(path => `(
+    json_type(gate_state_json, '${path}') = 'null' OR
+    (json_type(gate_state_json, '${path}') = 'text' AND
+      ($prKey IS NULL OR json_extract(gate_state_json, '${path}') = $prKey)))`).join(" OR ")}
+END`;
+
 /** Longest phase a caller may persist. Generous against every literal; a bound on the blobs. */
 export const WORKFLOW_RUN_PHASE_MAX = 200;
 
@@ -672,16 +684,54 @@ export interface WorkflowPreparationRecovery {
   idleSince: number | null;
 }
 
-export function workflowPreparationRecovery(
-  record: WorkflowRunLifecycleRecord,
-): WorkflowPreparationRecovery | null {
-  if (record.status !== "blocked"
-      || !["image_evidence_capture", "evidence_reconciliation_error"].includes(record.phase)) return null;
-  const value = asRecord(asRecord(record.gateState)?.preparationRecovery ?? null);
+type ResumptionAction = "session" | "readiness" | WorkflowPreparationRecovery["kind"];
+export interface WorkflowResumptionRule {
+  status: WorkflowRunStatus;
+  phase?: WorkflowRunPhase;
+  action: ResumptionAction;
+}
+
+/** These rules also define the daemon's versioned candidate index and gate projection. */
+export const WORKFLOW_RESUMPTION_RULES: readonly WorkflowResumptionRule[] = [
+  { status: "waiting_for_session", action: "session" },
+  { status: "waiting_for_evidence_readiness", action: "readiness" },
+  { status: "capturing", action: "readiness" },
+  { status: "running", phase: "activating", action: "readiness" },
+  { status: "blocked", phase: WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE, action: "readiness" },
+  { status: "blocked", phase: "capture_interrupted", action: "readiness" },
+  { status: "blocked", phase: "image_evidence_capture", action: "capture" },
+  { status: "blocked", phase: "evidence_reconciliation_error", action: "mapping" },
+];
+
+export function needsPreparationGate(action: ResumptionAction): action is WorkflowPreparationRecovery["kind"] {
+  return action === "capture" || action === "mapping";
+}
+
+export function workflowResumption(record: WorkflowRunLifecycleRecord):
+  { action: "session" | "readiness" } | { action: "preparation"; recovery: WorkflowPreparationRecovery } | null {
+  const rule = WORKFLOW_RESUMPTION_RULES.find(r => r.status === record.status && (!r.phase || r.phase === record.phase));
+  if (!rule) return null;
+  if (!needsPreparationGate(rule.action)) return { action: rule.action };
+  const recovery = readPreparationRecovery(record.gateState, rule.action);
+  return recovery && { action: "preparation", recovery };
+}
+
+export function workflowPreparationRecovery(record: WorkflowRunLifecycleRecord): WorkflowPreparationRecovery | null {
+  const resumption = workflowResumption(record);
+  return resumption?.action === "preparation" ? resumption.recovery : null;
+}
+
+export function preparationRecoveryDue(recovery: WorkflowPreparationRecovery, now: number): boolean {
+  return recovery.state === "pending"
+    && (recovery.kind === "capture" || (recovery.retryAt !== null && recovery.retryAt <= now));
+}
+
+function readPreparationRecovery(gate: WorkflowJson | null, expectedKind: WorkflowPreparationRecovery["kind"]): WorkflowPreparationRecovery | null {
+  const value = asRecord(asRecord(gate)?.preparationRecovery ?? null);
   if (!value) return null;
   const { kind, submissionId, attempts, limit, state, retryAt } = value;
   const idleSince = value.idleSince ?? null;
-  if (kind !== (record.phase === "image_evidence_capture" ? "capture" : "mapping")
+  if (kind !== expectedKind
       || typeof submissionId !== "string" || !submissionId
       || typeof attempts !== "number" || !Number.isInteger(attempts) || attempts < 0
       || typeof limit !== "number" || !Number.isInteger(limit) || limit < 1

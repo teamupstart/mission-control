@@ -474,15 +474,26 @@ test("retention preserves unconfirmed external workloads and local owners until 
   });
   db.prepare(`INSERT INTO workflow_repository_workloads(id,attempt_id,digest,state,deadline)
     VALUES('retention-call',?,'digest','cancellation_pending',1)`).run(attempt);
+  db.exec(`INSERT INTO workflow_repository_artifacts(digest,locator,metadata_json,state,created_at)
+    VALUES('digest','retention-locator','{}','ready',1);
+    INSERT INTO workflow_repository_snapshot_claims(submission_id,digest,state,created_at)
+    VALUES('retention-sub','digest','active',1)`);
+  const claim = () => db.prepare("SELECT state FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(sub)?.state;
+  const compact = () => store.runRetention({ rawEvidenceBefore: 10, completedRunsBefore: 0, maxCompletedRuns: 100, now: 10 }).compactedRunIds;
   const sweep = () => store.runRetention({ rawEvidenceBefore: 0, completedRunsBefore: 10, maxCompletedRuns: 0, now: 10 }).deletedRunIds;
+  assert.deepEqual(compact(), []);
   assert.equal(store.workflowStatusCounts().completedRunCount, 0);
   assert.deepEqual(sweep(), []);
   db.exec("INSERT INTO workflow_repository_local_owners(workload_id) VALUES('retention-call')");
   db.exec("UPDATE workflow_repository_workloads SET state='failed' WHERE id='retention-call'");
   assert.deepEqual(sweep(), []);
   assert.ok(store.repositoryLocalOwner("retention-call"));
+  assert.equal(claim(), "active");
+  assert.deepEqual(compact(), []);
   db.exec("DELETE FROM workflow_repository_local_owners WHERE workload_id='retention-call'");
   assert.equal(store.workflowStatusCounts().completedRunCount, 1);
+  assert.deepEqual(compact(), [run]);
+  assert.equal(claim(), "released");
   assert.deepEqual(sweep(), [run]);
 });
 
@@ -698,4 +709,61 @@ test("manager publishes committed run removals and isolates retention sweep fail
     console.error = originalError;
     await isolated.stop();
   }
+});
+
+function insertCoverageStaging(stagingId: string, submissionId: string | null, state = "reserved"): void {
+  db.prepare(
+    `INSERT INTO workflow_evidence_coverage_staging (
+       id, note_key, client_criterion_id, criterion, proof_class, repository_scope,
+       source_root, links_json, generation, state, created_at, updated_at
+     ) VALUES (?, 'note', ?, 'criterion', 'observed', 'repo-01', '/repo', '[]', 1, ?, 1, 1)`,
+  ).run(stagingId, `criterion-${stagingId}`, state);
+  if (submissionId === null) return;
+  db.prepare(
+    `INSERT INTO workflow_submission_evidence_coverage (
+       submission_id, staging_id, client_criterion_id, criterion, proof_class,
+       repository_scope, links_json, generation, created_at, updated_at
+     ) VALUES (?, ?, ?, 'criterion', 'observed', 'repo-01', '[]', 1, 1, 1)`,
+  ).run(submissionId, stagingId, `criterion-${stagingId}`);
+}
+
+test("deleting runs drops their orphaned reserved coverage staging and keeps rows still in use", () => {
+  for (const id of ["gone-1", "gone-2"]) {
+    insertRun(id, "completed", 1);
+    insertSubmission(`submission-${id}`, id);
+    insertCoverageStaging(`coverage-${id}`, `submission-${id}`);
+  }
+  insertRun("kept", "completed", 5);
+  insertSubmission("submission-kept", "kept");
+  insertCoverageStaging("coverage-kept", "submission-kept");
+  insertCoverageStaging("coverage-staged", null, "staged");
+
+  const result = store.runRetention({
+    rawEvidenceBefore: 0,
+    completedRunsBefore: 2,
+    maxCompletedRuns: 1,
+    now: 20,
+  });
+
+  assert.deepEqual([...result.deletedRunIds].sort(), ["gone-1", "gone-2"]);
+  const remaining = (db.prepare(
+    `SELECT id FROM workflow_evidence_coverage_staging ORDER BY id`,
+  ).all() as Array<{ id: string }>).map((row) => row.id);
+  assert.deepEqual(remaining, ["coverage-kept", "coverage-staged"]);
+});
+
+test("the orphaned coverage staging sweep finds coverage by index, not by table scan", () => {
+  const plan = (db.prepare(
+    `EXPLAIN QUERY PLAN
+     DELETE FROM workflow_evidence_coverage_staging
+      WHERE state = 'reserved'
+        AND NOT EXISTS (
+          SELECT 1 FROM workflow_submission_evidence_coverage c
+           WHERE c.staging_id = workflow_evidence_coverage_staging.id
+        )`,
+  ).all() as Array<{ detail: string }>).map((row) => row.detail);
+  assert.ok(
+    plan.some((detail) => detail.includes("idx_workflow_submission_evidence_coverage_staging")),
+    plan.join("\n"),
+  );
 });

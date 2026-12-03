@@ -1,3 +1,5 @@
+import { mkTask } from "./helpers/session-fixture.ts";
+import { seedGitRepo } from "./helpers/git-fixture.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
@@ -87,6 +89,37 @@ test("task-backed Pi launches require Mission tools while direct SDK launches ke
       await supervisor.stopAll(50);
       scripted.restore();
     }
+  }
+});
+
+test("a Pi SDK dispatch without standing instructions delivers both operator input rules exactly once", async () => {
+  const repo = join(home, "pi-dispatch");
+  seedGitRepo(repo, { branch: "main", files: { "file.txt": "base\n" } });
+  const { Dispatcher } = await import("../src/server/dispatcher.ts");
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry);
+  const sdk = new FakePiSdk();
+  const scripted = withScriptedPi(sdk);
+  const task = mkTask({ id: "pi-input-guidance", agent: "pi", repoRoot: repo, workflowId: null });
+  registry.upsertTask(task);
+  try {
+    await new Dispatcher(registry, async () => {}, {
+      supervisor,
+      resolveRuntime: () => "sdk",
+      piExtensionInstalled: async () => true,
+      standingInstructions: async () => ({ text: "", mechanism: "none", sources: [] }),
+    }).dispatch(task.id);
+    const dispatched = registry.getTask(task.id)!;
+    assert.equal(dispatched.status, "running", dispatched.error ?? undefined);
+    assert.equal(scripted.calls[0]!.standingInstructions, "");
+    const append = sdk.created[0]!.appendSystemPrompt;
+    assert.equal(append.length, 1);
+    assert.equal(append[0]!.match(/## Requesting operator input/g)?.length, 1);
+    assert.match(append[0]!, /use Mission Control's `request_input` MCP tool/);
+    assert.match(append[0]!, /approval of a plan, use `request_plan_decisions`/);
+  } finally {
+    await supervisor.stopAll(50);
+    scripted.restore();
   }
 });
 

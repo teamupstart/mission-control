@@ -6,7 +6,6 @@ import { basename, dirname, join } from "node:path";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { gitIn, mkLinkedWorktree, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { fakeEmulator, fakeMultiplexer, fakeTerminals } from "./helpers/terminal-fakes.ts";
-import { ORPHANED_WORKTREE_RECLAIM_FLAG_ID, SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import type { Task } from "../src/shared/types.ts";
 import type { TaskArchiveGate, TaskManagerStartupDeps } from "../src/server/tasks.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
@@ -22,7 +21,6 @@ process.env.MISSION_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { worktreeSlotPath } = await import("../src/server/dispatcher.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { bindTaskWorkEpisode, getTaskWorktreeRetention } = await import("../src/server/db.ts");
 const { ArchiveManager } = await import("../src/server/archives/manager.ts");
 const { ArchiveCaptureStore } = await import("../src/server/archives/capture-store.ts");
@@ -35,7 +33,7 @@ const {
   classifyTaskCheckout, orphanedCheckoutFingerprint, proveOrphanedContent, regenerableIgnoredPath, removeOrphanedTaskCheckout,
 } = await import("../src/server/worktrees/orphaned-task-checkout.ts");
 const {
-  createDaemonRetentionObserver, backgroundWorktreeRetentionStatus, SEVEN_DAY_RETENTION_MS: WEEK,
+  createDaemonRetentionObserver, backgroundWorktreeRetentionStatus, RETENTION_WINDOW_MS: WEEK,
 } = await import("../src/server/task-worktree-retention.ts");
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -51,11 +49,6 @@ function removeWithoutArchive(
 }
 
 let sequence = 0;
-
-function setFlag(t: TestContext, id: string, enabled: boolean): void {
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
-}
 
 function setPreview(t: TestContext, value: string | undefined): void {
   for (const prefix of ["MISSION", "FLEET", "HARNESS"]) {
@@ -157,19 +150,7 @@ function world(t: TestContext, options: WorldOptions = {}) {
 
 function enable(t: TestContext): void {
   setPreview(t, undefined);
-  setFlag(t, SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID, true);
-  setFlag(t, ORPHANED_WORKTREE_RECLAIM_FLAG_ID, true);
 }
-
-test("with the flag off an orphan stays held, exactly as before", async (t) => {
-  setPreview(t, undefined);
-  const w = world(t);
-  await w.observer.runPass();
-  assert.equal(w.row()?.unownedSince, null);
-  assert.match(w.row()?.lastError ?? "", /git rev-parse/);
-  assert.equal((await backgroundWorktreeRetentionStatus([w.task()], worktreeSlotPath)).orphanReclaim, "off");
-  assert.ok(existsSync(w.path));
-});
 
 test("a clean orphan equal to its base commit earns a deadline and is removed", async (t) => {
   enable(t);
@@ -548,15 +529,13 @@ test("herdr proves its server stopped from its own status and the process table"
   assert.equal(await herdr(false, `${uid} /usr/local/bin/herdr\n`).sessions?.serverStopped?.(), false);
 });
 
-test("the occupancy blocker clears a provably absent terminal home only while the flag is on", async (t) => {
+test("the occupancy blocker clears only a provably absent terminal home", async (t) => {
   setPreview(t, undefined);
   const w = world(t, {
     registered: true,
     task: { homeName: "legacy-home", homeBackend: "herdr", terminalResourceId: null },
     deps: { homeAbsent: async () => true },
   });
-  assert.match(await w.manager.backgroundWorktreeOccupancyBlocker(w.task()) ?? "", /terminal home/);
-  setFlag(t, ORPHANED_WORKTREE_RECLAIM_FLAG_ID, true);
   assert.equal(await w.manager.backgroundWorktreeOccupancyBlocker(w.task()), null);
   const unknown = world(t, {
     registered: true,
@@ -567,28 +546,17 @@ test("the occupancy blocker clears a provably absent terminal home only while th
 });
 
 test("a legacy terminal home proved absent no longer holds a clean checkout's return", async (t) => {
-  for (const enabled of [false, true]) {
-    setPreview(t, undefined);
-    setFlag(t, SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID, true);
-    if (enabled) setFlag(t, ORPHANED_WORKTREE_RECLAIM_FLAG_ID, true);
-    const w = world(t, {
-      registered: true,
-      task: { homeName: "legacy-home", homeBackend: "herdr", terminalResourceId: null },
-      deps: { homeAbsent: async () => true },
-    });
-    await w.observer.runPass();
-    if (!enabled) {
-      assert.equal(w.row()?.unownedSince, null);
-      assert.match(w.row()?.lastError ?? "", /terminal home/);
-      assert.ok(existsSync(w.path));
-      applyFeatureFlagIntent({ kind: "flag", id: SEVEN_DAY_WORKTREE_CLEANUP_FLAG_ID, enabled: false });
-      continue;
-    }
-    w.state.now = w.row()!.cleanupDueAt;
-    assert.deepEqual((await w.observer.runPass()).cleanups, { reclaimed: 1 });
-    assert.equal(existsSync(w.path), false);
-    assert.equal(w.task().homeName, null, "the home record is released with the checkout");
-  }
+  enable(t);
+  const w = world(t, {
+    registered: true,
+    task: { homeName: "legacy-home", homeBackend: "herdr", terminalResourceId: null },
+    deps: { homeAbsent: async () => true },
+  });
+  await w.observer.runPass();
+  w.state.now = w.row()!.cleanupDueAt;
+  assert.deepEqual((await w.observer.runPass()).cleanups, { reclaimed: 1 });
+  assert.equal(existsSync(w.path), false);
+  assert.equal(w.task().homeName, null, "the home record is released with the checkout");
 });
 
 // --- the daemon's own recorded pull request, read through `TaskManager` -----------------------

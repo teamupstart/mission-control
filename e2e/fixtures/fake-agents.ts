@@ -1091,6 +1091,7 @@ export function writeFakeAgents(home: string): FakeAgents {
   mkdirSync(recordDir, { recursive: true });
 
   copyFileSync(fileURLToPath(new URL("./fake-repository-review.mjs", import.meta.url)), join(binDir, "fake-repository-review.mjs"));
+  writeFileSync(join(binDir, "spoken-reply-probe.mjs"), `export * from ${JSON.stringify(new URL("./spoken-reply-probe.mjs", import.meta.url).href)};`);
   const claude = join(binDir, "fake-claude");
   copyFileSync(fileURLToPath(new URL("./fake-claude.mjs", import.meta.url)), claude);
   chmodSync(claude, 0o755);

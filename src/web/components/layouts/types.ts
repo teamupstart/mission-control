@@ -236,7 +236,7 @@ export interface SessionViewProps {
    */
   reviews: ReviewItem[];
   /**
-   * The agent reports this window has been told about (`inbox` flag; empty while it is off), the
+   * The agent reports this window has been told about, the
    * live half of a conversation's report entries (`useSessionReports`).
    */
   reports?: ReportItem[];
@@ -350,9 +350,8 @@ export interface SessionViewProps {
    */
   awaitingIds?: ReadonlySet<string>;
   /**
-   * Idle stalls by session (`stalledSessions`, `idle-stalled`), computed once by App so the views
-   * draw the Stalled section in the order the arrow keys walk. Absent or empty means the flag is
-   * off or nothing is stalled.
+   * Idle stalls by session (`stalledSessions`), computed once by App so the views draw the
+   * Stalled section in the order the arrow keys walk. Absent or empty means nothing is stalled.
    */
   stalledById?: ReadonlyMap<string, Stall>;
   /** Dismiss one Stalled card's stall: the card returns to free or held until its facts change. */

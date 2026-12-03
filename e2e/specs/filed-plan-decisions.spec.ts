@@ -8,12 +8,11 @@ import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { ReviewItem, Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: with `filed-plan-decisions` and `async-input` both on, `request_plan_decisions`
- * files its form instead of holding the MCP call open, and the form is still a gate. The session
- * is amber and the form is counted in "to answer" from filing, while the agent is still finishing
- * its turn; the card says the agent is waiting on the operator's decisions and offers no snooze;
- * a half-filled form cannot be submitted; and the answer reaches the agent as a message. With the
- * plan flag off, the same ask blocks in the call as before.
+ * What is at stake: `request_plan_decisions` files its form instead of holding the MCP call open,
+ * and the form is still a gate. The session is amber and the form is counted in "to answer" from
+ * filing, while the agent is still finishing its turn; the card says the agent is waiting on the
+ * operator's decisions and offers no snooze; a half-filled form cannot be submitted; and the
+ * answer reaches the agent as a message.
  *
  * Real daemon, real routes, real SSE and the real built dashboard. The form is posted on the exact
  * channel the MCP tool uses, with the `asyncCapable` marker it sends, and the agents are the
@@ -43,12 +42,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
-}
-
-async function setFlag(daemon: DaemonHandle, id: string, enabled: boolean): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id, enabled }, "PUT");
-  expect(config.overrides[id]).toBe(enabled);
 }
 
 const PLAN_TITLE = "Linter rollout plan";
@@ -103,22 +96,8 @@ async function openInbox(page: Page): Promise<Locator> {
   return inbox;
 }
 
-test("the File plan decisions row appears in Settings beside Ask without stopping, off by default", async ({ dashboard: page, daemon }) => {
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const row = page.locator('[data-anchor="feature-flags/filed-plan-decisions"]');
-  await expect(row).toContainText("File plan decisions");
-  await expect(row).toContainText("Takes effect only while Ask without stopping is on");
-  const toggle = page.getByRole("button", { name: /^File plan decisions:/ });
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  await toggle.click();
-  await expect(toggle).toHaveAccessibleName("File plan decisions: on");
-  await capture(row, "01-settings-row", page);
-});
-
 test("a filed plan form is a gate: amber and counted while its agent still works, no snooze, complete before submit, answered by message", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  await setFlag(daemon, "async-input", true);
-  await setFlag(daemon, "filed-plan-decisions", true);
   const task = await api<Task>(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Roll out a linter", intent: `${HELD_TURN} roll out a linter`,
     kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
@@ -199,11 +178,4 @@ test("a filed plan form is a gate: amber and counted while its agent still works
     status: "answered", waitMode: "message",
   });
   await capture(page, "04-answered-by-message", page);
-
-  // With the plan flag off, the same kind of ask waits in the call exactly as before.
-  await setFlag(daemon, "filed-plan-decisions", false);
-  const blocking = await filePlan(daemon, session.cwd!, linterPlan("Second linter plan"));
-  expect(blocking.wait).toBe("call");
-  expect(blocking.receipt).toBeUndefined();
-  expect((await api<ReviewItem[]>(daemon, "/api/reviews")).find((r) => r.id === blocking.id)?.waitMode).toBeUndefined();
 });

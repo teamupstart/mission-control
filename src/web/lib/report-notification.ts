@@ -8,14 +8,13 @@ import type { AttentionFold } from "./attention.ts";
 export type ReportPlacement = { where: "row" | "band"; report: ReportItem };
 
 /**
- * What a click on a report notification opens, once the `inbox` flag is known to be on: a
- * placed report, or `fetch` when this window does not hold enough to answer and the daemon's
+ * What a click on a report notification opens: a placed report, or `fetch` when this window does not hold enough to answer and the daemon's
  * `GET /api/reports/:id` must resolve it.
  */
 export type ReportToShow = ReportPlacement | { where: "fetch" };
 
 /**
- * Which report a notification click opens, and where (`inbox` flag).
+ * Which report a notification click opens, and where.
  *
  * **Which.** The notified report, unless it has been replaced: then the latest report of its
  * chain, reached by following `supersededBy`, because a replacing report takes the earlier one's

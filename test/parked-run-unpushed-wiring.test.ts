@@ -22,7 +22,7 @@ import { tempDir } from "./temp-root.mjs";
 // So this composes them for real: a genuine git repository with a genuine unpushed commit, a
 // genuine binding row naming it, `WorkflowManager.bindingCheckout` doing the resolution, and
 // the real `readUnpushedCommits` shelling out to git - ending in the sentence the away digest
-// prints. What is faked is the registry snapshot, because a live session is not something a
+// prints. What is faked is the session and run view, because a live session is not something a
 // unit test can have, and the daemon's own wiring of these parts is two lines in
 // `src/server/index.ts`.
 
@@ -229,7 +229,8 @@ async function stallFor(sessionCwd: string | null, signal: AbortSignal): Promise
   });
 
   const source = {
-    snapshot: () => ({
+    subscribe: registry.subscribe.bind(registry),
+    awayScopeView: () => ({
       sessions: [mkSession()],
       tasks: [] as Task[],
       workflowRunSummaries: [runSummary()],

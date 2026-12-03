@@ -1,5 +1,5 @@
 /**
- * The unified split inbox (`inbox-split` preview flag): which entries the list holds, in what
+ * The unified split inbox: which entries the list holds, in what
  * order and under which tab, and which entry opens when the selected one is settled and leaves.
  * The browser behaviour (selecting, moving on, the narrow layout) is `e2e/specs/inbox-split.spec.ts`.
  */
@@ -121,24 +121,21 @@ test("the first entry to open is a notification's report, then the focused sessi
   assert.equal(initialSplitKey(pinned, "s-ask", null), "pinned:r-9");
 });
 
-test("with the flag on the inbox draws the tabs, the list and the selected entry's own card", async () => {
+test("the inbox draws the tabs, the list and the selected entry's own card", async () => {
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { AttentionInbox } = await import("../src/web/components/AttentionInbox.tsx");
-  const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
   const { withOverlayHost } = await import("./helpers/overlay-host.ts");
-  const draw = (overrides: Record<string, boolean>) => renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides } },
-      withOverlayHost(createElement(AttentionInbox, {
-        fold: busyFold(),
-        onClose: () => {},
-        onDismiss: async () => null,
-        onOpenEnsemble: () => {},
-        onOpenSession: () => {},
-        reports: mkReportControls(null).controls,
-      }))),
+  const html = renderToStaticMarkup(
+    withOverlayHost(createElement(AttentionInbox, {
+      fold: busyFold(),
+      onClose: () => {},
+      onDismiss: async () => null,
+      onOpenEnsemble: () => {},
+      onOpenSession: () => {},
+      reports: mkReportControls(null).controls,
+    })),
   );
-  const html = draw({ inbox: true, "inbox-split": true });
   assert.match(html, /class="modal attention-inbox is-split"/);
   assert.match(html, /role="tablist" aria-label="Inbox filter"/);
   for (const label of ["All", "To answer", "To read", "Snoozed"]) assert.match(html, new RegExp(`role="tab"[^>]*>${label}<`));
@@ -154,28 +151,23 @@ test("with the flag on the inbox draws the tabs, the list and the selected entry
   assert.match(pane, /Which parser should I use\?/);
   assert.equal([...pane.matchAll(/<section class="review review-input"/g)].length, 1, "one question card, the selected one");
   assert.match(pane, /Up next/);
-  const stacked = draw({ inbox: true });
-  assert.doesNotMatch(stacked, /is-split|role="listbox"/);
-  assert.match(stacked, /<h4 class="inbox-section">Reports<\/h4>/);
 });
 
-/** The inbox drawn with the split flag on, and the markup of its detail pane alone. */
-async function drawSplit(fold: ReturnType<typeof foldAttention>, overrides: Record<string, boolean> = { inbox: true, "inbox-split": true }) {
+/** The inbox drawn, and the markup of its detail pane alone. */
+async function drawSplit(fold: ReturnType<typeof foldAttention>) {
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { AttentionInbox } = await import("../src/web/components/AttentionInbox.tsx");
-  const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
   const { withOverlayHost } = await import("./helpers/overlay-host.ts");
   const html = renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides } },
-      withOverlayHost(createElement(AttentionInbox, {
-        fold,
-        onClose: () => {},
-        onDismiss: async () => null,
-        onOpenEnsemble: () => {},
-        onOpenSession: () => {},
-        reports: mkReportControls(null).controls,
-      }))),
+    withOverlayHost(createElement(AttentionInbox, {
+      fold,
+      onClose: () => {},
+      onDismiss: async () => null,
+      onOpenEnsemble: () => {},
+      onOpenSession: () => {},
+      reports: mkReportControls(null).controls,
+    })),
   );
   const at = html.indexOf('aria-label="Selected item"');
   return { html, pane: at < 0 ? "" : html.slice(at) };
@@ -214,7 +206,7 @@ test("a row that opens elsewhere is never an empty pane: it says what is waiting
   }
 });
 
-test("a parked menu is answered in the split pane with its numbered options, and points at the card when stacked", async () => {
+test("a parked menu is answered in the split pane with its numbered options", async () => {
   const parked = mkSession({
     id: "s-menu",
     name: "Menu",
@@ -229,28 +221,24 @@ test("a parked menu is answered in the split pane with its numbered options, and
   assert.match(html, /role="group" aria-label="Parked on a menu"/);
   assert.match(pane, /No, and tell Claude what to do differently/);
   assert.doesNotMatch(pane, /Answered on the session card, not here/);
-  const stacked = await drawSplit(fold, { inbox: true });
-  assert.match(stacked.html, /Answered on the session card, not here/);
 });
 
 test("a notification's report that is loading or failed to load is said above the split, and joins the list once ready", async () => {
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { AttentionInbox } = await import("../src/web/components/AttentionInbox.tsx");
-  const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
   const { withOverlayHost } = await import("./helpers/overlay-host.ts");
   type Pinned = Parameters<typeof AttentionInbox>[0]["pinned"];
   const draw = (pinned: Pinned) => renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides: { inbox: true, "inbox-split": true } } },
-      withOverlayHost(createElement(AttentionInbox, {
-        fold: busyFold(),
-        onClose: () => {},
-        onDismiss: async () => null,
-        onOpenEnsemble: () => {},
-        onOpenSession: () => {},
-        reports: mkReportControls(null).controls,
-        pinned,
-      }))),
+    withOverlayHost(createElement(AttentionInbox, {
+      fold: busyFold(),
+      onClose: () => {},
+      onDismiss: async () => null,
+      onOpenEnsemble: () => {},
+      onOpenSession: () => {},
+      reports: mkReportControls(null).controls,
+      pinned,
+    })),
   );
   const loading = draw({ status: "loading" });
   assert.match(loading, /aria-label="Opened from a notification"/);

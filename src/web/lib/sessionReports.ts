@@ -49,7 +49,7 @@ export interface ReportPublishRefusal {
 }
 
 /**
- * Every report one session posted, every version, for its conversation (`inbox` flag).
+ * Every report one session posted, every version, for its conversation.
  *
  * Two halves, like `useTimelineReviews`. The history route is the durable half: it has every
  * version, read or not. The live reports are the immediate half, but the event stream keeps only

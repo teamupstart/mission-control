@@ -1,7 +1,10 @@
 import { liveRun, LiveRunDraining } from "./live-run.ts";
+import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import { injectionFingerprint } from "./injections.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { reserveWorktreeUse } from "./worktrees/use-reservation.ts";
 import { taskPlanDiscovery, taskPlanInputProblem } from "./plans/inputs.ts";
-import type { ResidentMcpLaunch } from "./harness/types.ts";
+import type { ResidentMcpLaunch, SdkLaunchReceipt } from "./harness/types.ts";
 import { withWorkUnit, workUnitEnv } from "./agent-work-unit.ts";
 import { launchWorkUnitId } from "./work-unit.ts";
 import {
@@ -69,6 +72,7 @@ import { WORKTREES_DIR, envVar } from "./config.ts";
 import { isolatedGitEnvironment } from "./git/worktree-tree.ts";
 import { resolveAgentBin } from "./harness/index.ts";
 import { askChannelContribution, systemPromptAppendArgs } from "./ask-channel.ts";
+import { OPERATOR_INPUT_TOOLS } from "./ask-channel-prompt.ts";
 import { withStandingInstructions } from "./instructions/compose.ts";
 import { taskRepoManifest } from "./repo-manifest.ts";
 import {
@@ -119,7 +123,7 @@ import {
   kindMissionMcpRequirement,
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
-  withDecisionAskTool,
+  withOperatorInputTools,
   newPipelineCallerCredential,
   verifyMissionMcpTools,
   type MissionMcpDescriptor,
@@ -145,7 +149,7 @@ import { hasRepoMemory, withRepoMemoryPointer } from "./memory.ts";
 import type { LaunchTurnMarker } from "./launch-presentation.ts";
 import { hasBin, resolveBinPath, run, type RunResult } from "./util/exec.ts";
 import { sleep } from "./util/timers.ts";
-import { prepareCodexLaunch } from "./harness/codex/launch.ts";
+import { prepareCodexLaunch, readCodexTerminalConfig } from "./harness/codex/launch.ts";
 import { preparePiLaunch } from "./harness/pi/launch.ts";
 import {
   checkPipelineCommissionReadiness,
@@ -160,7 +164,7 @@ import {
 } from "./pipelines/commissions.ts";
 import { PIPELINE_PROVIDERS } from "./pipelines/providers.ts";
 import {
-  getTask as getDurableTask, pendingTerminalSubmissions, recordTaskRepoChanges,
+  getTask as getDurableTask, reserveOperatorDispatch, confirmOperatorDispatch, pendingTerminalSubmissions, recordTaskRepoChanges,
   recordTerminalSubmission, taskWorkEpisodeForTask, updatePipelineCommissionRecovery,
 } from "./db.ts";
 import { taskRepoRefs, repoChangeVerdict } from "@shared/task-repos.ts";
@@ -170,7 +174,7 @@ import type {
 } from "./pipelines/types.ts";
 import { WorktreeManager } from "./worktrees/manager.ts";
 import { claimWarningsBlock, type WorktreeClaimWarning } from "./worktrees/claim.ts";
-import { taskOwner } from "./worktrees/owners.ts";
+import { taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { taskClaimWarning, taskProvisioningView } from "./task-claims.ts";
 import { LegacyTreehouseService } from "./worktrees/legacy-treehouse.ts";
 
@@ -206,6 +210,8 @@ const ACCEPT_MS = Number(envVar("DISPATCH_ACCEPT_MS") ?? 15000);
  * which flags that costs is each harness's answer (`mission-mcp.ts`).
  */
 export interface TaskDispatchOptions {
+  /** Set by the authenticated dashboard dispatch route. */
+  operatorRequest?: boolean;
   /** A launch-time default model for an otherwise-unpinned backlog task. See `TaskManager.dispatch`. */
   defaultModel?: string | null;
   /** A full commit id in the task's `repoRoot` to provision the worktree at. */
@@ -335,6 +341,7 @@ export class Dispatcher {
       supervisor?: SdkSupervisor;
       /** How the launch reaches our own MCP server. Injected for the same reason. */
       missionMcpDescriptor?: typeof missionMcpDescriptor;
+      readCodexTerminalConfig?: typeof readCodexTerminalConfig;
       /** Shared machine-install probe, supplied by the Pi extension phase. */
       piExtensionInstalled?: () => boolean | Promise<boolean>;
       /** Whether that server actually publishes the tools this launch declares. Injected so a test need not spawn one. */
@@ -593,8 +600,29 @@ export class Dispatcher {
       this.launchPersona(task);
       // Resolve and reserve before provisioning or binding any publication workflow.
       reserveTaskPlans(task);
+      const origin = options.operatorRequest ? reserveOperatorDispatch(taskId) : null;
+      const policy = origin ? operatorAnswerPolicy(task.intent, "typed") : null;
+      const markedOrigin = origin && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) ? origin : null;
+      const markPrompt = (prompt: string) => markedOrigin
+        ? markOperatorRequest(prompt, markedOrigin, policy)
+        : prompt;
+      const confirmRequest = (sessionId: string, accepted: SdkLaunchReceipt["acceptedPromptFingerprint"]) => {
+        if (!origin) return;
+        const record = (fingerprint: string | null) => {
+          if (!fingerprint) return;
+          const session = this.registry.getSession(sessionId);
+          const identity = session?.agentSessionId ? this.registry.operatorReplyIdentity(sessionId) : null;
+          confirmOperatorDispatch(taskId, origin, sessionId, identity, policy, markedOrigin ? fingerprint : null);
+        };
+        // Pi can publish its session while the operator is answering a startup question.
+        const failed = (error: unknown) => console.error("Could not confirm operator dispatch", error);
+        if (accepted instanceof Promise) void accepted.then(record).catch(failed);
+        else {
+          try { record(accepted); } catch (error) { failed(error); }
+        }
+      };
       if (task.kind === "pipeline") {
-        await this.dispatchPipeline(taskId, task, workUnitId, async (label, cwd, command, args) => {
+        await this.dispatchPipeline(taskId, task, workUnitId, markPrompt, confirmRequest, async (label, cwd, command, args) => {
           const home = await spawnTerminal(label, cwd, command, args);
           if (!currentAttempt()) {
             await this.retireSupersededHome(home);
@@ -617,7 +645,7 @@ export class Dispatcher {
         return;
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
-      const missionMcp = withDecisionAskTool(
+      const missionMcp = withOperatorInputTools(
         kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence),
         capabilitiesFor(task.agent).missionTools?.mechanism,
       );
@@ -633,7 +661,8 @@ export class Dispatcher {
       const piManagedRuntime = task.agent === "pi" && runtime === "sdk";
       const configured = resolveAgentBin(task.agent);
       const agentBin = await resolveBinPath(configured);
-      const toolsAvailability = missionMcp || piManagedRuntime
+      // Installed extensions supply the input tools on both runtimes.
+      const toolsAvailability = missionMcp || missionTools?.mechanism === "installed-extension"
         ? await missionToolsAvailability(task.agent, this.deps.piExtensionInstalled)
         : null;
       if (piManagedRuntime && !piManagedRuntimeReady({
@@ -882,6 +911,9 @@ export class Dispatcher {
       // Turn one up to and including the kind contract. The task context section, when this
       // launch is shaped, follows it through `withTaskContext` below, and the repository task
       // skills come last: kind contract, task context, repository task skill.
+      const terminalGuidance = runtime === "terminal"
+        ? await harnessFor(task.agent).terminalInputGuidance?.(standing)
+        : null;
       const contractTurnOne = (standingBlock: string) =>
         claimNote +
         withTaskKindContract(provisioned, intentWithRepoManifest(provisioned, standingBlock), {
@@ -892,10 +924,10 @@ export class Dispatcher {
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
           // base it names is that pull request's branch. `undefined`: no episode exists yet.
           stackInstruction: stackPrInstruction(provisioned, undefined),
-        });
+        }) + (terminalGuidance?.turnOneSuffix ?? "");
       // The whole turn one an unshaped launch sends, skills included: what the shaping budget
       // measures, and byte-identical to a launch from before shaping.
-      const unshapedTurnOne = (standingBlock: string) => appendRepoTaskSkills(contractTurnOne(standingBlock), repoSkills);
+      const unshapedTurnOne = (standingBlock: string) => markPrompt(appendRepoTaskSkills(contractTurnOne(standingBlock), repoSkills));
       if (task.kind === "scout") {
         (this.deps.provisionScoutCredential ?? provisionScoutSubmissionCredential)(taskId, wt.path);
       }
@@ -953,7 +985,7 @@ export class Dispatcher {
         // contributor merges into one JSON value here, the way `systemPromptAppendArgs` does.
         const advisorSpec = harnessFor(task.agent).advisor;
         const advisorArgs = advisor ? (advisorSpec?.launchArgs(advisor) ?? []) : [];
-        const advisorEnv = advisor ? (advisorSpec?.launchEnv(advisor) ?? {}) : {};
+        const advisorEnv = { ...(advisor ? advisorSpec?.launchEnv(advisor) : {}), ...terminalGuidance?.env };
         // "Auto mode on dispatch" as a LAUNCH FLAG (`--permission-mode auto` for Claude),
         // not a post-launch Shift+Tab walk. The walk read the mode off the pane's footer,
         // which a fresh session's folder-trust dialog hides, so it gave up and the session
@@ -977,12 +1009,11 @@ export class Dispatcher {
               missionMcp,
               wt.path,
               stateHome,
+              { executable: agentBin, read: this.deps.readCodexTerminalConfig ?? readCodexTerminalConfig },
             )
           : { args: [] as string[], instrumented: true, missionMcp: false };
         const askChannel = await askChannelContribution(task.agent, missionMcp, wt.path, stateHome);
-        // Every decision a task asks goes through `request_input`. A launch that needs the ask
-        // channel and cannot have it is refused, with the reason, rather than started with the
-        // built-in menu (a decision asked outside it) or with no way to ask at all.
+        // Refuse incomplete ask-channel setup before the session can start.
         if (askChannel.unavailable) throw new Error(askChannel.unavailable);
         // Claude: ONE `--append-system-prompt`, carrying every contributor to it. The flag is
         // single-valued and repeating it is last-wins with no warning, so a second flag beside
@@ -1008,11 +1039,6 @@ export class Dispatcher {
         // drift apart.
         const extraDirArgs =
           extraDirs.length > 0 && multiRepo?.kind === "flags" ? multiRepo.launchArgs(extraDirs) : [];
-        // Pi accepts repeated appends; do not fold it through Claude's single-value helper.
-        // Flags precede piLaunch.args, whose final argument is the positional first turn.
-        const piStandingArgs = standing.mechanism === "pi-append-system-prompt"
-          ? ["--append-system-prompt", standing.text]
-          : [];
         return { stateHome, advisorEnv, codexLaunch, askChannel, leadingArgs: [
           ...(model ? ["--model", model] : []),
           ...effortArgs,
@@ -1021,7 +1047,7 @@ export class Dispatcher {
           ...askArgs,
           ...extraDirArgs,
           ...codexLaunch.args,
-          ...piStandingArgs,
+          ...(terminalGuidance?.args ?? []),
         ] };
       })();
       // Read once for this launch, so the step and everything it decides agree on it.
@@ -1056,7 +1082,7 @@ export class Dispatcher {
         return;
       }
       const composeTurnOne = (standingBlock: string) =>
-        appendRepoTaskSkills(withTaskContext(contractTurnOne(standingBlock), shaping.section), repoSkills);
+        markPrompt(appendRepoTaskSkills(withTaskContext(contractTurnOne(standingBlock), shaping.section), repoSkills));
       const intent = composeTurnOne(standingPrefix);
       // The SAME turn one with the block in the SAME slot, for an out-of-band pair whose
       // channel turns out to be unusable once the driver is already talking to its subprocess.
@@ -1102,9 +1128,12 @@ export class Dispatcher {
           shaping.summary ? sdkSessionId : null,
           currentAttempt,
           workUnitId,
-          // Turn one IS the start on this runtime, so the launch reached its worker the moment
-          // `supervisor.start` returned, and binding the task to it records that delivery.
-          (session) => this.bindLaunch(taskId, attempt, shaping, session),
+          // Bind the task to the launched session. Its accepted prompt fingerprint confirms
+          // delivery, which can still be pending while Pi waits for a startup answer.
+          (session) => {
+            this.bindLaunch(taskId, attempt, shaping, session.id);
+            confirmRequest(session.id, session.acceptedPromptFingerprint);
+          },
         );
         // A later attempt took the task while this driver started: `dispatchEmbedded` stopped
         // the worker, and nothing of this attempt is recorded or reported as a launch.
@@ -1409,6 +1438,8 @@ export class Dispatcher {
       this.bindLaunch(taskId, attempt, delivered, deliverySession.id);
       launchSucceeded = true;
       this.registry.bindTaskToWorkEpisode(taskId, deliverySession.id);
+      const acceptedPrompt = outcome === "shaped" ? piText ?? intent : outcome === "original" ? piUnshapedText : null;
+      if (origin && acceptedPrompt) confirmRequest(deliverySession.id, injectionFingerprint(acceptedPrompt));
       observeDispatchFinished({
         taskId,
         workUnitId,
@@ -1613,6 +1644,8 @@ export class Dispatcher {
    * carries none (and inherits none: `agentSubprocessEnv` and the wrapper remove it).
    */
   private async dispatchPipeline(taskId: string, task: Task, workUnitId: string | null,
+    markPrompt: (prompt: string) => string,
+    confirmRequest: (sessionId: string, accepted: SdkLaunchReceipt["acceptedPromptFingerprint"]) => void,
     launchTerminal: (label: string, cwd: string, command: string, args: readonly string[]) => Promise<void>): Promise<void> {
     if (task.extraRepos.length > 0) {
       throw new Error("a pipeline task owns one enabled conductor repository; detach the other repos");
@@ -1962,13 +1995,13 @@ export class Dispatcher {
         }
         const published = await (this.deps.verifyMissionMcpTools ?? verifyMissionMcpTools)(
           "provider" in launch
-            ? ["report_pipeline_workspace"]
-            : ["adopt_pipeline_run", "report_pipeline_workspace"],
+            ? [...OPERATOR_INPUT_TOOLS, "report_pipeline_workspace"]
+            : [...OPERATOR_INPUT_TOOLS, "adopt_pipeline_run", "report_pipeline_workspace"],
           descriptor,
         );
         if (!published.ok) {
           throw new Error(
-            `managed Pipeline dispatch requires its Pipeline reporting tools, but ${published.reason}`,
+            `managed Pipeline dispatch requires operator input and Pipeline reporting tools, but ${published.reason}`,
           );
         }
         mcp = descriptor;
@@ -1997,7 +2030,7 @@ export class Dispatcher {
       // invocation rather than in front of it, where it would stop the skill from running.
       const personaStanding = pipelineHostStanding(persona, task.agent, "agent-sdk");
       const personaInTurn = personaStanding.mechanism === "prompt-prefix";
-      const hostPrompt = personaInTurn ? `${engineerPrompt}\n\n${personaStanding.text}` : engineerPrompt;
+      const hostPrompt = markPrompt(personaInTurn ? `${engineerPrompt}\n\n${personaStanding.text}` : engineerPrompt);
       if ("provider" in launch) {
         while (true) {
           const cancellation = this.registry.claimPipelineEngineerHostLaunch(taskId);
@@ -2027,7 +2060,7 @@ export class Dispatcher {
         launch.cwd,
         callerCredential,
       );
-      let session: Session;
+      let session: Session & SdkLaunchReceipt;
       try {
         this.registry.beginManagedPipelineLaunch(taskId, sessionId, launch.cwd);
         const problem = taskPlanInputProblem(task);
@@ -2054,7 +2087,7 @@ export class Dispatcher {
             ? {
               standingInstructions: {
                 delivery: personaStanding,
-                fallbackPrompt: personaInTurn ? "" : `${engineerPrompt}\n\n${personaStanding.text}`,
+                fallbackPrompt: personaInTurn ? "" : markPrompt(`${engineerPrompt}\n\n${personaStanding.text}`),
               },
             }
             : {}),
@@ -2099,6 +2132,7 @@ export class Dispatcher {
       // Cover both driver-binding orders, as ordinary embedded dispatch does. A bound
       // session is linked now; a later `bound` event sees Task.sessionId and links then.
       this.registry.bindTaskToWorkEpisode(taskId, session.id);
+      confirmRequest(session.id, session.acceptedPromptFingerprint);
       if (engineerCommissionId && engineerRecoveryAttempt !== null) {
         const complete = updatePipelineCommissionRecovery({
           commissionId: engineerCommissionId,
@@ -2329,10 +2363,9 @@ export class Dispatcher {
     workUnitId: string | null = null,
     /**
      * Binds the task to the started session, with this launch's shaping record and delivery id
-     * in the same transaction (`bindLaunch`). Turn one IS the start on this runtime, so the
-     * binding is where its delivery is recorded.
+     * in the same transaction (`bindLaunch`). The driver's receipt confirms prompt acceptance.
      */
-    bind: (sessionId: string) => void = (id) => this.patch(taskId, { status: "running", sessionId: id }),
+    bind: (session: Session & SdkLaunchReceipt) => void = (session) => this.patch(taskId, { status: "running", sessionId: session.id }),
   ): Promise<string | null> {
     const supervisor = this.deps.supervisor;
     if (!supervisor) {
@@ -2459,7 +2492,7 @@ export class Dispatcher {
     // The launch snapshot for this runtime was written by `supervisor.start`, which is the
     // only caller that sees what the driver reported back. See the terminal arm below for the
     // same record on the path where the argv settles the question synchronously.
-    bind(session.id);
+    bind(session);
     // Both orders are covered on purpose. If the driver has already bound, the episode
     // exists and this binds it; if it has not, `applyDriverBinding` binds it when it does,
     // because the task now records this session id. Neither can be relied on alone.
@@ -3311,7 +3344,7 @@ export async function provisionWorktree(
     const acquired = await manager.acquire({
       repositoryPath: repoRoot,
       baseSha: exactBase,
-      owner: { kind: "task", key: `${taskId}:${slot}` },
+      owner: { kind: "task", key: taskOwnerKey(taskId, slot) },
       awaitingDomainRecord: true,
       runClaim: true,
       ...(abandoned ? { abandoned } : {}),

@@ -62,7 +62,7 @@ import { DEFAULT_REVIEW_CONCURRENCY, createReviewScheduler } from "../llm/review
 import type { ReviewScheduler } from "../llm/review-scheduler.ts";
 import { buildPersonaPrompt } from "./prompt.ts";
 import { resolvePersonaExecution, resolveWorkflowNodeExecution } from "./personas.ts";
-import { type WorkflowStore, workflowJson } from "./store.ts";
+import { type WorkflowStore, type WorkflowRunMetadata, workflowJson } from "./store.ts";
 import { readinessReviewDisagreementEvent } from "./readiness-disagreement.ts";
 import { normalizePersonaVerdict, parsePersonaVerdictReply, verdictRequestedChanges } from "./verdict.ts";
 import { workflowLog } from "./log.ts";
@@ -2320,8 +2320,7 @@ export class WorkflowEngine {
    * already blocked in this one phase.
    */
   resumeClearedCheckCleanup(): void {
-    for (const run of this.store.listRuns()) {
-      if (run.status !== "blocked" || run.currentPhase !== CHECK_CLEANUP_UNRESOLVED_PHASE) continue;
+    for (const run of this.store.listOpenRunMetadata(["blocked"], CHECK_CLEANUP_UNRESOLVED_PHASE)) {
       try {
         this.resumeCheckCleanup(run);
       } catch (error) {
@@ -2334,7 +2333,7 @@ export class WorkflowEngine {
     }
   }
 
-  private resumeCheckCleanup(run: WorkflowRun): void {
+  private resumeCheckCleanup(run: WorkflowRunMetadata): void {
     const gate = workflowCheckCleanupBlock({
       status: run.status,
       phase: run.currentPhase,
@@ -2403,8 +2402,7 @@ export class WorkflowEngine {
 
   private recover(): void {
     this.repositoryReview.interrupt();
-    for (const run of this.store.listRuns()) {
-      if (["completed", "cancelled", "failed"].includes(run.status)) continue;
+    for (const run of this.store.listOpenRunMetadata()) {
       this.store.interruptRunningLlmCalls(run.id, this.now());
       if (run.status === "capturing") {
         const submission = this.store.latestSubmission(run.id);

@@ -45,14 +45,14 @@ const hello = (body: Record<string, unknown> = {}, auth: string | null = token) 
 }, auth === null ? {} : { "x-harness-token": auth, "x-voice-listener-id": listenerId });
 const report = (body: Record<string, unknown>, auth: string | null = token) =>
   json("/voice/shell-report", "POST", body, auth === null ? {} : { "x-harness-token": auth });
-const setFlag = (id: "voice" | "async-input" | "inbox" | "filed-plan-decisions", enabled: boolean) =>
+const setFlag = (id: "voice" | "voice-prefix-recovery", enabled: boolean) =>
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
 
 beforeEach(() => {
   deleteAppConfig(APP_CONFIG_ENTRIES.voice);
   reloadVoiceConfig();
   voiceStateStore.reset();
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice"] as const) setFlag(id, true);
+  setFlag("voice", true);
   frames.length = 0;
 });
 
@@ -855,17 +855,14 @@ test("a shell report's capabilities, call and hotkey error reach the state", asy
   assert.equal(frames.at(-1)?.mode, "listening");
 });
 
-test("a required flag switched off reads as the flags reason; voice off sends one off frame", async () => {
+test("voice off sends one off frame, and another flag switched while it is off sends nothing", async () => {
   await hello();
-  setFlag("filed-plan-decisions", false);
-  assert.equal(frames.at(-1)?.mode, "unavailable");
-  assert.deepEqual(frames.at(-1)?.reasons, ["flags"]);
-
   setFlag("voice", false);
   assert.equal(frames.at(-1)?.mode, "off", "the frame that tells the shell voice is off");
   const count = frames.length;
-  setFlag("inbox", false);
+  setFlag("voice-prefix-recovery", true);
   assert.equal(frames.length, count, "while voice is off another flag sends nothing");
+  setFlag("voice-prefix-recovery", false);
   assert.equal("voice" in registry.snapshot(), false);
 });
 

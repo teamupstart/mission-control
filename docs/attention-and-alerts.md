@@ -14,7 +14,7 @@ obligation:
    session's Files tab, and the question stays pending. A member of an ensemble carries
    its run context on the header line - *Best of N "Fix the parser" - candidate 3 of 5* - so
    whoever answers can tell they are steering one competitor of a comparison.
-3. **Session control requests** - with the preview enabled, each request shows who asked and why.
+3. **Session control requests** - each request shows who asked and why.
    **Accept** grants control from the desktop app. **Decline** answers the session from any dashboard.
 4. **Parked on a menu** - a session sitting on a terminal
    [option menu](sessions.md#answer-a-sessions-menu-from-the-dashboard). Listed, not answered in the
@@ -32,13 +32,10 @@ obligation:
    row's **Dismiss** only takes it out of the inbox, and the pipeline stays halted.
 7. **Waiting on you** - the backstop: a session the fleet paints amber that no section above
    already accounts for. It deep-links to the session detail, because the answer goes to the agent.
-8. **Stuck** - with the `inbox` preview flag on, a session the daemon's
-   [stuck rules](#stuck-sessions) flagged, with the fix on the row. See
-   [Stuck rows](#stuck-rows). With the **Stalled section in Idle** preview on as well, idle stalls
-   are drawn in Idle instead of here.
+8. **Stuck** - a session the daemon's [stuck rules](#stuck-sessions) flagged, with the fix on
+   the row. See [Stuck rows](#stuck-rows). Idle stalls are drawn in Idle instead of here.
 9. **Stuck finalizations** - a promotion that stopped on an error.
-10. **Reports** - agent reports waiting to be read, with the **Reports and inbox upgrades** flag
-   on. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
+10. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
    in the **to answer** count.
 
 The count is the obligations the inbox is showing you, not its rows: a session holding three
@@ -64,10 +61,8 @@ Its card says which: **Still working** with the agent's own line on what it is d
 **Stopped, waiting on this answer**, and how long ago it was asked. Within **Questions from
 agents**, sessions that have stopped are listed first, then oldest question first; a session still
 working past its questions follows every stopped one. A question waiting inside a call always
-counts as stopped, so while the inbox holds only questions waiting inside a call, which is always
-the case if the flag has never been on, the order is oldest first, as it was. Questions filed
-while the flag was on stay answerable after it is turned off, and keep this stopped-first order
-until they are settled. The row's own
+counts as stopped, so while the inbox holds only questions waiting inside a call, the order is
+oldest first. The row's own
 **Dismiss** says the questions stay open and, like the cards, whether the agent keeps working or
 has stopped on them, rather than that it keeps waiting.
 
@@ -84,8 +79,7 @@ than joining it: the inbox holds one card, tagged **Revision 2** (then 3, and so
 
 ### One name for an agent
 
-With the **Reports and inbox upgrades** preview flag (`inbox`) on, one rule names an agent
-wherever the inbox and its alerts name one: alert titles (the toast and the Away digest alike),
+One rule names an agent wherever the inbox and its alerts name one: alert titles (the toast and the Away digest alike),
 the inbox's row headers, a snoozed question's row, the review modal's header, and a line at the
 head of each question card. The first of these that is set wins:
 
@@ -101,12 +95,8 @@ task title or session name, then the spoken name in quotes beside it, drawn by t
 call sign badge (`CallSignMark`, its Trailing badge in a header and the Console rail's compact pill in
 a list row, where the title is cut short before the pill is). A question card inside the inbox
 leaves the name to its row header and draws no name line of its own. `agentNamePair` in
-`src/shared/display-name.ts` splits the two names; with voice off there is no pill.
-
-With the flag off every surface names an agent exactly as it did before: the inbox, the snoozed
-row and the review modal print the session name, alert titles print the task title or else the
-session name, and question cards print no name line. The tray shows counts only, so it has no
-name to change.
+`src/shared/display-name.ts` splits the two names; with voice off there is no pill. The tray
+shows counts only, so it names no agent.
 
 The inbox's sections follow one fixed order, `INBOX_SECTION_ORDER` in
 `src/web/lib/attention.ts`, whatever order the fold derives them in. Later sections are inserted at
@@ -124,7 +114,7 @@ is refused. See [answering questions](voice.md#answer-a-question-by-voice),
 
 ### Agent reports
 
-With the **Reports and inbox upgrades** flag (`inbox`) on, an agent can post a report with the
+An agent can post a report with the
 [`post_report`](sessions.md#agent-reports) tool when it has finished something you need to read in
 order to act. The tool returns at once and the agent carries on: a report is not a question and
 nothing waits on it.
@@ -204,8 +194,6 @@ whether it was read, replied to or followed up (see
 
 Reports never enter the review channel, so they raise no `pendingReviews`, hold no completion,
 count toward no question limit, close on no merge, and Foreman never reads, answers or marks them.
-With the flag off, `post_report` is refused, the inbox has no Reports section, the top bar has no
-**to read** figure, and stored reports are kept for when it is turned on again.
 
 A report also raises a notification, and **Agent reports are listed in the inbox** can take
 reports out of the inbox list and the **to read** figure; see
@@ -213,7 +201,7 @@ reports out of the inbox list and the **to read** figure; see
 
 #### When reports get chatty
 
-Three controls, all behind the same flag:
+Three controls:
 
 - **Report guidance.** Settings > **Reports** holds the text that tells agents when to post a
   report, in a box with **Save** and **Reset to default**, up to 2,000 characters. It replaces
@@ -244,28 +232,25 @@ line saying the agent is muted and that Unmute is in Settings. The click leaves 
 section and the **to read** figure as they were. A mute stops only later notifications.
 
 **Mute** has the spoken form "Steve, mute reports". **Mark all read** names no agent, so it is
-click-only. With the flag off the Reports panel is hidden, the guidance and mute routes refuse,
-sessions get the default guidance, and stored guidance and mutes are kept for when it is turned
-on again.
+click-only.
 
 ### Stuck rows
 
-With the **Reports and inbox upgrades** preview flag (`inbox`) on, every session the daemon's
-[stuck rules](#stuck-sessions) currently flag has a row in the **Stuck** section, right after
-**Waiting on you** and before **Stuck finalizations**. The rules and their thresholds are
+Every session the daemon's [stuck rules](#stuck-sessions) currently flag has a row in the
+**Stuck** section, right after **Waiting on you** and before **Stuck finalizations**, unless Idle
+draws it. The rules and their thresholds are
 unchanged; the inbox reads the same list the `stuck` alert does, polled from the daemon every few
 seconds. With stall detection off in the alerts settings there are no Stuck rows.
 
-With the **Stalled section in Idle** preview (`idle-stalled`) also on, the two idle rules, **Idle
-with work open** and **Workflow run parked**, leave this section: their sessions are cards in
-[Idle's Stalled section](ui.md) instead, with the facts and the same fixes on the card, and they
-no longer count in **to answer**. A pinned resident's idle stall leaves too: the stall outranks the
-pin, and a declared wait, so its card moves to the Stalled section. Only a stall Idle cannot draw stays: a resident shown
-in the residents drawer is not on the fleet, so it keeps its Stuck row here. **Silent while working** and **Foreman escalation unanswered** stay
-here. Dismissing a stall on either surface is one dismissal, so a stall dismissed as a card
-stays hidden as a row when the preview is switched off, until its facts change. Either preview
-opens `POST /api/sessions/:id/inbox-message`, the route behind Nudge, Continue and Tell it to
-push; with both off it answers 403. The `stuck` desktop alert is unchanged by the preview.
+The two idle rules, **Idle with work open** and **Workflow run parked**, are not in this
+section: their sessions are cards in [Idle's Stalled section](ui.md) instead, with the facts and
+the same fixes on the card, and they do not count in **to answer**. A pinned resident's idle stall
+is drawn there too: the stall outranks the pin, and a declared wait, so its card moves to the
+Stalled section. Only a stall Idle cannot draw stays: a resident shown in the residents drawer is
+not on the fleet, so it keeps its Stuck row here. **Silent while working** and **Foreman
+escalation unanswered** stay here. Dismissing a stall on either surface is one dismissal, kept until its facts change.
+`POST /api/sessions/:id/inbox-message` is the route behind Nudge, Continue and Tell it to push.
+The `stuck` desktop alert follows the same stuck rules.
 
 Each row names the agent, says which rule fired and the rule's own sentence ("idle 23m with work
 unfinished"), and offers the fix in place. Only controls whose target exists are drawn:
@@ -278,10 +263,9 @@ unfinished"), and offers the fix in place. Only controls whose target exists are
 | Workflow run parked | the missing step | **Resubmit** when a resubmission can move the run (a manual or Preview run waiting for the session), **Tell it to push** when the run waits for a pushed head and the branch holds commits the remote has not seen, **Continue** when the session's next turn reopens the round, and **Open run**. A run an ensemble started that is waiting for the session can only move when that ensemble submits again, so its row says so and offers Open run without Resubmit, Continue or a push |
 | Foreman escalation unanswered | what Foreman escalated | a reply box, when the session can receive messages |
 
-With **Stalled section in Idle** switched off, the inbox applies the same pushed-head rule.
-When no unpushed commits are reported, the row offers **Open run** and explains that a new
-commit must reach the remote branch. Earlier versions offered **Continue** in this case.
-The message box remains available to ask the agent to prepare the change.
+When no unpushed commits are reported, a **Workflow run parked** row offers **Open run** and
+explains that a new commit must reach the remote branch. The message box remains available to
+ask the agent to prepare the change.
 
 Every row also has **Open session** and **Dismiss**, and a message box to the agent when the
 session can receive messages. A session that cannot, such as one driven by a pipeline engine or
@@ -304,8 +288,8 @@ inbox card.
   note, offers **Unblock dependents** and a retro when one is worth running, and confirming it
   marks the task done and closes the session. Nothing completes until you confirm, and Cancel
   leaves the row as it was. A row about a queue alone has no Mark done, because there is no task
-  to complete; a queue's items are managed in the session. A Stalled card in Idle
-  (`idle-stalled`) and its session detail do the same.
+  to complete; a queue's items are managed in the session. A Stalled card in Idle and its
+  session detail do the same.
 - **Interrupt** stops the turn the session is in and drops the messages queued behind it, as the
   session's own Interrupt does; if the turn had already ended, nothing is stopped and the row
   says so. **Resubmit** opens the run's repair round, as the Runs page's Resubmit does.
@@ -334,14 +318,12 @@ questions are not owed yet, so they are not in the **to answer** count. The topb
 a separate **snoozed** figure, which also opens the inbox, so they can be reached when nothing
 else is waiting.
 
-### Unified split inbox (preview)
+### Unified split inbox
 
-With **Unified split inbox** (`inbox-split`) on in **Settings > Feature flags**, the inbox is one
-list with a detail pane beside it. Every question, permission request, parked menu, halt, stuck
+The inbox is one list with a detail pane beside it. Every question, permission request, parked menu, halt, stuck
 session and report is its own row: a session with two questions is two rows, marked **1 of 2**
 and **2 of 2**, and each report is its own row with a dot while it is unread. The selected row
-opens in the pane with the same card and controls the stacked inbox draws, so answering, **Mark
-read**, **Accept**, **Nudge** and the rest work exactly as described above.
+opens in the pane with its card and controls, so answering, **Mark read**, **Accept**, **Nudge** and the rest work exactly as described above.
 
 - **Moving on.** When the open row is settled and leaves the list (you answered it, accepted it,
   marked it read or dismissed it), the row after it opens on its own and the pane says so. With
@@ -377,9 +359,8 @@ read**, **Accept**, **Nudge** and the rest work exactly as described above.
 - **Narrow windows.** Below 800 px wide the list and the pane stack: the list fills the inbox,
   choosing a row shows its pane, and **‹ Inbox** goes back.
 
-Turning the flag off brings back the stacked inbox at once, in every open window. Nothing is
-stored by the split view itself. `e2e/specs/inbox-split.spec.ts` covers selecting, moving on after
-an answer and a **Mark read**, **J**, the tabs, the narrow layout and the flag turning off.
+Nothing is stored by the split view itself. `e2e/specs/inbox-split.spec.ts` covers selecting,
+moving on after an answer and a **Mark read**, **J**, the tabs and the narrow layout.
 
 ### Dismiss a row without resolving it
 
@@ -442,6 +423,9 @@ its old position after a confirming click. **Copy as
 markdown** yields a paste-able digest (also at `GET /api/report.md`; JSON at `GET
 /api/report`).
 
+Both endpoints read sessions, tasks and Pipeline state directly from the live registry.
+The daemon resolves task references in the activity and reasons included in the report.
+
 The ☰ **Backlog** stage on [the Line](ui.md#the-line-the-pipeline-strip-above-the-fleet) used to
 open this panel and now opens its own [drawer](ui.md#the-stage-drawers) - the queue in plan order,
 which is the narrower thing that button's sentence promises. The drawer's footer escalates
@@ -471,8 +455,7 @@ asset, no network).
 
 ### What notifies you
 
-With the **Reports and inbox upgrades** flag (`inbox`) on, the alerts popover has a **What
-notifies you** group under **How you're reached**, with five switches, all on by default:
+The alerts popover has a **What notifies you** group under **How you're reached**, with five switches, all on by default:
 
 | Switch | Off means |
 | --- | --- |
@@ -483,7 +466,7 @@ notifies you** group under **How you're reached**, with five switches, all on by
 | **Stuck sessions notify** | A [stuck session](#stuck-sessions) raises no notification. |
 
 A notify switch only stops the notification: the item is still in the inbox. Every other alert
-is unchanged, and with the flag off the group is hidden and the switches are not read.
+is unchanged.
 
 **A report notification** is named by the agent's display name and worded by what the agent did
 after posting. An agent calls `post_report` mid-turn, so the daemon waits up to 20 seconds: if
@@ -508,7 +491,6 @@ decides:
 
 | At the time of the click | What opens |
 | --- | --- |
-| The **Reports and inbox upgrades** flag is off | Nothing: the click only focuses the window. |
 | The report was replaced | The latest report of its chain, then the rows below apply to it. The older version is not shown in the inbox. |
 | The Reports section lists the report | The inbox, with that report's row open. |
 | The inbox does not list it, for any reason: reports are unlisted, or it was already read | The inbox, with that one report drawn open above the sections under **Opened from a notification**. |
@@ -545,7 +527,7 @@ rules (open work and a parked run): it is waiting on someone other than you, and
 already explains the silence, with its age on the card. A blocker raises no alert of its own,
 a flagged reply is a card pill only, and neither counts as an answer you owe.
 
-A session [awaiting a background process](sessions.md#sessions-awaiting-a-background-process-preview) is
+A session [awaiting a background process](sessions.md#sessions-awaiting-a-background-process) is
 exempt from the same two rules only until the deadline it declared. Once that passes the card
 reads Overdue and the rules apply again from that point, so a watcher that died cannot keep a
 stalled session out of the alerts. An Overdue wait raises no alert of its own; the stuck-session
@@ -698,14 +680,13 @@ An agent's `request_input` uses the review channel. A growing pending-question/r
 count alerts even when an older question is still unanswered; a retry of the same pending
 question does not. The notification names the session or task, says **needs your answer** for an
 input question, and previews the newest pending question (up to 240 characters). A question filed
-with [Ask without stopping](sessions.md#asking-without-stopping) (the `async-input` preview flag)
-alerts the same way when the session's count of open questions grows; its title says **has a
+with [Ask without stopping](sessions.md#asking-without-stopping) alerts the same way when the session's count of open questions grows; its title says **has a
 question, still working** while the agent works past it, and **needs your answer** once it has
 stopped. No second alert fires when a working session later stops on it. Other
 reviews show their title rather than their raw diff or plan. Reconnect summaries retain
 that question or review detail. Opening the dashboard adopts existing questions silently. Reconnecting
-an already-open dashboard coalesces missed attention into one catch-up notification. With the
-**Reports and inbox upgrades** flag on, a report missed while disconnected is the exception: it
+an already-open dashboard coalesces missed attention into one catch-up notification. A report
+missed while disconnected is the exception: it
 keeps its own notification, worded and opened like any report notification.
 The desktop window can be hidden, but quitting the app stops dashboard notification
 delivery. The daemon alone does not send desktop notifications.
@@ -732,7 +713,7 @@ unfolds a preview of what is waiting. That preview is a *look*: the real digest 
 written when you return, and reading it is what consumes it.
 
 While away, anything blocked on you still notifies immediately, unless you turned its switch off
-under [What notifies you](#what-notifies-you) - everything else accumulates. With the **Reports and inbox upgrades** flag on, agent reports wait too: they raise
+under [What notifies you](#what-notifies-you) - everything else accumulates. Agent reports wait too: they raise
 no notification while you are away, stay in the inbox, and the digest's rollup says how many are
 waiting and from whom ("4 reports waiting: Steve, Carol and 2 others"). A
 [muted agent's](#when-reports-get-chatty) reports are never counted. It counts the reports
@@ -744,8 +725,7 @@ dashboard claims the digest, the daemon stores on the report that a digest count
 the mark is held in memory beside the digest, so a restart before any dashboard claims it loses
 both, and those reports are treated as never counted. A report announced while a dashboard is still
 loading, before it knows whether you are away, waits for that answer: it notifies only if you are
-not. Turning the flag off while you are away takes reports out of the digest; everything else in it
-stays. Stuck sessions still break
+not. Stuck sessions still break
 through unless **Stuck sessions notify** is off. When you come back, you get **one card** summarising the window: a couple
 of sentences written by Haiku over what actually happened, a deterministic rollup
 beneath it ("1 stuck · 3 finished"), and the per-event lines with what needs you

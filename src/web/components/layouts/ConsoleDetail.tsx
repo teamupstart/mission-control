@@ -1,6 +1,6 @@
 import { InboxReplyBoxesContext } from "../../lib/inbox-reply-boxes.ts";
 import { SessionControlToggle } from "../SessionControlToggle.tsx";
-import { useFeatureFlag } from "../../useFeatureFlag.ts";
+import { SpeakerToggle } from "../SpeakerToggle.tsx";
 import { BadgePauseHalf, PausedBand, PauseToolbarButton } from "../PauseControls.tsx";
 import { usePauseConsoleControls } from "../../lib/pause-controls.ts";
 import { featureVisit } from "../../lib/experience.ts";
@@ -74,7 +74,6 @@ import { api } from "../../lib/api.ts";
 import { useComposerFocusRequest } from "../../lib/composer-focus.ts";
 import { useTimelineReviews } from "../../lib/timelineReviews.ts";
 import { useSessionReports } from "../../lib/sessionReports.ts";
-import { INBOX_FLAG } from "@shared/inbox.ts";
 import { foremanNoteCompanionsOpenAsk, visibleForemanEpisodes } from "../../lib/foreman-review.ts";
 import {
   ensembleSummaryFor,
@@ -225,7 +224,7 @@ export function ConsoleDetail({
   view: SessionViewProps;
   session: Session;
   /**
-   * The idle stall this session sits under Idle's Stalled rule for (`idle-stalled`), or null. The
+   * The idle stall this session sits under Idle's Stalled rule for, or null. The
    * view passes it only for a session its ordering drew in that section, as it does for the card,
    * so the detail offers the same facts and fixes the Board card does.
    */
@@ -297,9 +296,8 @@ export function ConsoleDetail({
   const episodes = useEpisodes(session.id, session.note?.updatedAt ?? 0);
   const [intent, setIntent] = useIntent(session.id, intentRefreshStamp(session.goal), drawerOpen);
   const timelineReviews = useTimelineReviews(session.id, view.reviews);
-  // Agent reports this session posted, every version, where each was posted (`inbox` flag).
-  const environmentOn = useFeatureFlag("agent-environment");
-  const reportsOn = useFeatureFlag(INBOX_FLAG) && view.reportControls !== undefined;
+  // Agent reports this session posted, every version, where each was posted.
+  const reportsOn = view.reportControls !== undefined;
   const sessionReports = useSessionReports(session.id, view.reports ?? [], reportsOn);
   const noteCompanionsOpenAsk = foremanNoteCompanionsOpenAsk({
     dialog: activePaneDialog(session),
@@ -835,12 +833,12 @@ export function ConsoleDetail({
       </dl>
       )}
 
-      {environmentOn && !!session.missingEnvironment?.length && (
+      {!!session.missingEnvironment?.length && (
         <p className="settings-error" role="status">
           Missing agent environment variables at launch: {session.missingEnvironment.join(", ")}
         </p>
       )}
-      {environmentOn && !!session.unreadEnvironment?.length && (
+      {!!session.unreadEnvironment?.length && (
         <p className="settings-error" role="status">
           Could not read your login shell at launch to resolve {session.unreadEnvironment.join(", ")}.
         </p>
@@ -914,6 +912,7 @@ export function ConsoleDetail({
               {tab === "conversation" ? (
                 <>
                   <SessionControlToggle key={session.id} session={session} />
+                  <SpeakerToggle key={`speaker-${session.id}`} session={session} />
                   <ConversationViewToggle
                     terminal={conversationView.view === "terminal"}
                     overridden={conversationView.overridden}

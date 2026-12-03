@@ -320,7 +320,7 @@ these stays in this browser, and which of them acts publicly under your account.
 | Group | Reach | Categories |
 |-------|-------|-----------|
 | **This screen** | This browser | **Display** (layout, the Line's density, conversation rendering, message formatting, board card, top bar; its **Skin** picker reaches this machine, see below), **Keyboard**, **Dispatch** |
-| **Sessions** | This machine | **Setup** (`This installation`, including the **Repositories** family), **Feature flags**, **Harnesses**, **Tasks**, **Task shaping** (preview, while its flag is on), **Worktrees**, **Skills** (`Writes ~/`), **Standing instructions**, **Reports** (preview, while the `inbox` flag is on), **Cost** (`Writes ~/`), **Telemetry**, **Storage**, **Restore** (reads and writes the owner-only state library) |
+| **Sessions** | This machine | **Setup** (`This installation`, including the **Repositories** family), **Feature flags**, **Harnesses**, **Tasks**, **Task shaping** (preview, while its flag is on), **Worktrees**, **Skills** (`Writes ~/`), **Standing instructions**, **Reports**, **Cost** (`Writes ~/`), **Telemetry**, **Storage**, **Restore** (reads and writes the owner-only state library) |
 | **Background work** | This machine | **Foreman**, **Workflows**, **Task sources**, **Conductor** (temporarily unavailable), **Models** |
 | **Leaves the machine** | Acts on GitHub | **GitHub Inspector**, **Shipping**, **Trust** |
 
@@ -368,9 +368,7 @@ sign-in finished in another tab live. With the flag off the row says sign-in is 
 offers no control. Tokens are never part of a settings backup. See
 [Signing in from Settings](task-shaping.md#signing-in-from-settings).
 
-**Reports** (`#/settings/reports`) sits after Standing instructions and exists only while the
-`inbox` preview flag is on, following it live the way Task shaping follows its own. It holds the
-two agent-report noise controls that are settings: **Report guidance**, the text that tells
+**Reports** (`#/settings/reports`) sits after Standing instructions. It holds the two agent-report noise controls that are settings: **Report guidance**, the text that tells
 agents when to post a report, with **Save** and **Reset to default**, and **Muted agents**, every
 agent whose reports are muted, with **Unmute**. A saved guidance reaches sessions started
 afterwards. The guidance is the `reports` backup domain; muted agents are not backed up, since a
@@ -779,10 +777,8 @@ selection because neither harness has a verified frozen-isolation mechanism. See
 
 ## Let a session change the theme
 
-Enable **Session settings through MCP** under **Settings > Feature flags** and turn on **Allow
-sessions to access Mission Control settings** in **Settings > Trust** in the desktop app.
-A fresh or upgraded installation requires that Trust choice even when all previews are enabled.
-Then ask a registered session **“Switch Mission Control to Daylight.”** The session can use
+Turn on **Allow sessions to access Mission Control settings** in **Settings > Trust** in the
+desktop app. A fresh or upgraded installation starts with it off. Then ask a registered session **“Switch Mission Control to Daylight.”** The session can use
 `mission_settings` to find “theme”, read `ui.skin` and its choices, and set it to `daylight`.
 Ask **“Which theme am I using?”** for a read. The result applies to this installation and
 open dashboards repaint as soon as the change is saved.
@@ -791,8 +787,7 @@ To revoke access, turn off **Allow sessions to access
 Mission Control settings** in **Settings > Trust** in the desktop app. The next request from any
 session is refused, including requests from sessions that are already running. The choice survives
 restart and settings snapshot restores. You can re-enable access with the same desktop control.
-Browser dashboards show the active choice. Both the preview flag and the Trust preference must be
-on to use the tool.
+Browser dashboards show the active choice. The Trust preference must be on to use the tool.
 
 
 ## Discover and edit typed settings
@@ -813,8 +808,8 @@ to edit the guidance given to future sessions.
 
 Contributors can follow the [setting onboarding guide](../CONTRIBUTING.md#onboard-a-setting).
 
-Specialized preferences use the same operations. Ask a session to find “Counts on Idle rail
-sections” and set `featureFlags.idle-rail-section-counts` to `true`. Open dashboards receive the
+Specialized preferences use the same operations. Ask a session to find “Resident names on cards”
+and set `featureFlags.resident-card-names` to `true`. Open dashboards receive the
 same live update as a click in Feature flags. Use `repoIndex.directories` with a version from
 `get` to edit indexed roots, or find a task source by name to edit one of its supported fields.
 

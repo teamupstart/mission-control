@@ -210,6 +210,21 @@ test("standing instructions ride Pi's system-prompt append, not turn one", async
   assert.deepEqual(none.sdk.created[0]!.appendSystemPrompt, []);
 });
 
+test("a dispatched Pi SDK session carries operator input guidance on launch and resume", async () => {
+  for (const resume of [null, "pi-session-1"]) {
+    const { sdk, handle } = await launch(
+      { missionToolsRequired: true, standingInstructions: "Watch the release branches.", resume, prompt: resume ? "" : "do the thing" },
+      (sdk) => sdk.sessions.set("pi-session-1", "/fake/sessions/one.jsonl"),
+    );
+    const [guidance, standing] = sdk.created[0]!.appendSystemPrompt;
+    assert.match(guidance!, /use Mission Control's `request_input` MCP tool/);
+    assert.match(guidance!, /approval of a plan, use `request_plan_decisions`/);
+    assert.equal(standing, "Watch the release branches.");
+    assert.deepEqual(sdk.runtime.session.deliveries.map(({ text }) => text), resume ? [] : ["do the thing"]);
+    await handle.stop();
+  }
+});
+
 test("a resume with no intent still delivers the standing-instruction block", async () => {
   // A resume has no turn one to compose the rules into, and coming back running under none
   // of them is the outcome an operator cannot see. Pi has no out-of-band channel on either

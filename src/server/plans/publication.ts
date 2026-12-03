@@ -135,7 +135,7 @@ export function describeFiledPlanIdentity(
 
 /**
  * The managed plan a filed plan form's answer concerns, for the message that delivers it
- * (`filed-plan-decisions`). The agent ended its turn on the form, so the answer says which exact
+ *. The agent ended its turn on the form, so the answer says which exact
  * plan and revision it approved or did not, rather than leaving the agent to work it out from a
  * body that may have been cut. A form that is not filed, or not bound to a managed plan, adds
  * nothing: a call-mode form's tool result is unchanged.

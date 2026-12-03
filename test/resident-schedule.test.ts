@@ -57,15 +57,13 @@ test("wall-clock hours follow the named time zone through a daylight-saving chan
   assert.equal(residentAwakeAt(ny, utc("2026-03-09T13:00:00Z")), true, "09:00 EDT");
 });
 
-test("sleeping-until is the next opening for a due or overdue wake, and nothing while off or in hours", () => {
+test("sleeping-until is the next opening for a due or overdue wake, and nothing in hours", () => {
   const workday = schedule();
   const friday1658 = utc("2027-01-15T16:58:00Z");
   assert.equal(residentSleepingUntil(workday, friday1658 + 5 * 60_000, friday1658), utc("2027-01-18T09:00:00Z"));
   assert.equal(residentSleepingUntil(workday, friday1658 + 60_000, friday1658), null, "16:59 is inside");
   assert.equal(residentSleepingUntil(workday, friday1658 - DAY, utc("2027-01-16T10:00:00Z")), utc("2027-01-18T09:00:00Z"), "overdue counts from now");
   assert.equal(residentSleepingUntil(workday, null, friday1658), null, "no wake, nothing held");
-  assert.equal(residentSleepingUntil(workday, friday1658 + HOUR, friday1658, false), null, "the preview gate off holds nothing");
-  assert.equal(residentAwakeAt(workday, utc("2027-01-16T10:00:00Z"), false), true);
 });
 
 test("the schema refuses an enabled schedule with no days, a repeated day, a bad time and an unknown zone", () => {

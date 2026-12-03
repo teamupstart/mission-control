@@ -291,6 +291,7 @@ const uiFields = {
   conversationView: "setting",
   lineDensity: "setting",
   lineHidden: "setting",
+  idleBandHidden: "setting",
   skin: "setting",
   taskKindHeader: "setting",
   taskKindCard: "setting",
@@ -341,6 +342,7 @@ const voiceFields = {
   transcriptWords: "setting",
   cancelWindow: "setting",
   speech: "setting",
+  spokenReplies: "setting",
   whenUnsure: "setting",
   planFormsByVoice: "setting",
   inputDevice: "setting",
@@ -519,7 +521,7 @@ export const APP_CONFIG_ENTRIES = {
    */
   backupsStatus: wholeEntry("backups.status", DatabaseBackupStatusSchema, "operational", null),
   /**
-   * Settings > Reports (`inbox` flag): the operator's guidance for when an agent posts a report.
+   * Settings > Reports: the operator's guidance for when an agent posts a report.
    * Muted agents are not here: they are rows of `report_mutes`, owned by `ReportManager`.
    */
   reports: {

@@ -26,16 +26,22 @@ export const renderNeedsYouTab: TabRenderer = (_host, props) => {
   return b.build();
 };
 
+/** A task question and a resident's request open the same way: options, text field, chat. */
+function isQuestionLike(kind: string): boolean {
+  return kind === "question" || kind === "resident-request";
+}
+
 function glyphSpan(item: HomeDispatchInboxItem): PaneSpan {
   const g = STATE_GLYPH[item.state === "blocked" ? "blocked" : "waiting"];
   return span(g.glyph, g.role);
 }
 
-function hintFor(item: HomeDispatchInboxItem | undefined, extras: boolean): string {
-  const chat = extras ? " · c chat" : "";
+function hintFor(item: HomeDispatchInboxItem | undefined): string {
+  const chat = " · c chat";
   const pending = item?.pending;
-  if (!pending || pending.dashboardOnly) return `↑↓ move${chat}`;
-  if (pending.kind === "question") return `↑↓ move · ${pending.options?.length ? "1-9 answer" : "type an answer"}${chat}`;
+  // A row the pane does not decide draws no chat button, so its footer does not offer one.
+  if (!pending || pending.dashboardOnly) return "↑↓ move";
+  if (isQuestionLike(pending.kind)) return `↑↓ move · ${pending.options?.length ? "1-9 answer" : "type an answer"}${chat}`;
   if (pending.kind === "plan") return `↑↓ move · Enter approve · m changes${chat}`;
   return `↑↓ move${chat}`;
 }
@@ -73,7 +79,7 @@ function drawList(b: ViewBuilder, props: PaneProps, ctl: PaneController): void {
     if (isOpen) drawOpen(b, props, ctl, item);
   }
   if (items.length > shown.length) b.text(`+${items.length - shown.length} more in the dashboard`, "meta");
-  b.hint(hintFor(open, ctl.extras()));
+  b.hint(hintFor(open));
 }
 
 /** The open item's text: all of it docked, and a few lines inline, where the pane has little room. */
@@ -88,9 +94,7 @@ function drawOpen(b: ViewBuilder, props: PaneProps, ctl: PaneController, item: H
   const pending = item.pending;
   const indent = (line: string): PaneSpan[] => [span(`  ${line}`)];
   const ask = pending ? { taskId: item.taskId, reviewId: pending.reviewId } : null;
-  const chat = ctl.extras()
-    ? [{ label: "c chat", hotkey: "c", press: () => ctl.openChat(item.taskId) }]
-    : [];
+  const chat = [{ label: "c chat", hotkey: "c", press: () => ctl.openChat(item.taskId) }];
   const chatButtons = (): void => {
     for (const c of chat) b.button({ label: c.label, hotkey: c.hotkey, group: "action", owner: item.taskId, key: `act:${item.taskId}:chat`, dim: true, press: c.press });
   };
@@ -103,7 +107,7 @@ function drawOpen(b: ViewBuilder, props: PaneProps, ctl: PaneController, item: H
     return;
   }
 
-  if (pending.kind === "question" && ask) {
+  if (isQuestionLike(pending.kind) && ask) {
     for (const line of wrapped(pending.question ?? "", cols, props)) b.text(indent(line));
     const options = pending.options ?? [];
     // Digits answer the open item: the answer buttons share one row under its question.

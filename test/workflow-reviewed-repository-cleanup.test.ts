@@ -547,7 +547,7 @@ test("reattaching a failed submission cancels its scheduled repository retry and
 
 for (const delivery of ["confirmed", "uncertain"] as const) test(delivery === "confirmed"
   ? "confirmed feedback restores the resubmission phase from the reattachment event and leaves the old claim released"
-  : "reattachment keeps recovery closed after uncertain feedback delivery and a fresh submission captures the checkout", async t => {
+  : "operator resolution of uncertain feedback restores the resubmission phase from the reattachment event and leaves the old claim released", async t => {
   const name = `reattached-feedback-${delivery}`;
   const { store, source, id, runId, manager, service, original, reattach, recovery, packetId } = await prepareReattachment(t, name, delivery);
   const after = await reattach();
@@ -572,6 +572,10 @@ for (const delivery of ["confirmed", "uncertain"] as const) test(delivery === "c
   assert.ok(retried.ok);
   assert.equal(retried.value.state, delivery === "confirmed" ? "delivered" : "uncertain");
   if (delivery === "uncertain") {
+    await replayOldFeedbackPhase();
+    const pending = store.getDelivery(packetId)!;
+    assert.equal(pending.state, "uncertain");
+    assert.equal(pending.deliveredAt, null);
     const resolved = await manager.resolveDelivery(packetId, { requestId: "resolve-feedback", resolution: "mark_delivered" });
     assert.ok(resolved.ok);
   }
@@ -586,8 +590,6 @@ for (const delivery of ["confirmed", "uncertain"] as const) test(delivery === "c
   assert.equal(delivered.detail.run.currentPhase, "reattached_resubmit_required");
   assert.deepEqual(delivered.detail.run.gateState, after.gateState);
   assert.equal(store.hasActiveRepositoryClaim(id), false);
-
-  if (delivery === "uncertain") await replayOldFeedbackPhase();
 
   writeFileSync(join(source.repo, "submitted.txt"), "replacement checkout\n");
   const fresh = await manager.resubmit(runId, { requestId: `fresh-${name}`, resubmitUnchanged: true });

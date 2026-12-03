@@ -175,6 +175,7 @@ test("status reports partial retention failures without hiding committed work", 
       compactedRunIds: ["compacted"],
       deletedRunIds: ["deleted"],
       failedRunCount: 1,
+      finishedBatchFull: false,
     }),
   });
   registry.applyDiscovery([]);
@@ -196,7 +197,7 @@ test("artifact reconciliation leaves unused storage absent and reports failures 
   clearWorkflowTables(db);
   const registry = new Registry();
   const manager = new WorkflowManager(registry, new WorkflowStore(db), {
-    runRetention: () => ({ compactedRunIds: ["compacted"], deletedRunIds: ["deleted"], failedRunCount: 0 }),
+    runRetention: () => ({ compactedRunIds: ["compacted"], deletedRunIds: ["deleted"], failedRunCount: 0, finishedBatchFull: false }),
   });
   const root = join(home, "workflow-repositories");
   await manager.repositoryArtifacts.reconcile();

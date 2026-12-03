@@ -75,6 +75,7 @@ import type {
   InspectorInspection,
   InspectorPr,
   InspectorPrState,
+  PrState,
   InspectorSeverity,
   NoteDisposition,
   PaneDialogSummary,
@@ -377,8 +378,13 @@ let db: DatabaseSync | undefined;
 // 88: keep untagged legacy reply evidence until its owning Codex turn confirms the final.
 // 89: retain the OTel session identity for resumed Persona turns and refresh fleet attribution triggers.
 // 90: keep unrelated session spend visible when a Claude correction returns the wrong session.
-// 91: persist supervisor lease cleanup claims and confirmed lease deletion.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 91;
+// 91: retain first-run evidence eligibility on the binding after run history expires.
+// 92: keep manual request identities and external artifact pins after workflow history expires.
+// 93: remember superseding Local Inspector owners after their workflow history expires.
+// 94: preserve the newest expired review owner even before a pull request is adopted.
+// 95: retain the primary PR poll's disposition and observation time across restarts.
+// 96: persist supervisor lease cleanup claims and confirmed lease deletion.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 96;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -552,9 +558,14 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   migrateTelemetry(d);
   migrate(d);
   installSessionUsageTotals(d);
-  installFleetUsageTotals(d, version < 90);
-  if (version < 89) d.exec("DROP INDEX IF EXISTS idx_ledger_automation_window");
-  if (version < 90) restoreMismatchedSessionSpend(d);
+  // Early retention previews used schema numbers 89-93 before the fleet migrations landed.
+  // Their legacy spend index also identifies them if a previous upgrade stopped partway.
+  const legacySpendIndex = version < 94 && d.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_ledger_automation_window'",
+  ).get() !== undefined;
+  installFleetUsageTotals(d, version < 90 || legacySpendIndex);
+  if (version < 90 || legacySpendIndex) restoreMismatchedSessionSpend(d);
+  if (legacySpendIndex) d.exec("DROP INDEX idx_ledger_automation_window");
   installPrAdoptionTotals(d);
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
@@ -781,6 +792,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       branch           TEXT,
       pr_url           TEXT,
       pr_head_sha      TEXT,
+      pr_observed_state TEXT,
+      pr_observed_at    INTEGER,
       merged_at        INTEGER,
       prompted_at      INTEGER,
       awaiting_agent_rebind INTEGER NOT NULL DEFAULT 0,
@@ -1508,6 +1521,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       session_repo_root   TEXT,
       repo_root           TEXT NOT NULL DEFAULT '',
       trigger_mode        TEXT NOT NULL,
+      has_run             INTEGER NOT NULL DEFAULT 0,
       delivery_mode       TEXT NOT NULL,
       state               TEXT NOT NULL,
       max_repair_rounds   INTEGER NOT NULL,
@@ -1603,6 +1617,20 @@ function createSchemaObjects(d: DatabaseSync): void {
     -- database. It lives beside its ALTER, which is the house rule for exactly this reason.
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_submissions_trigger
       ON workflow_submissions(trigger_key);
+
+    -- Retained on history expiry, released when the owning binding is reset.
+    CREATE TABLE IF NOT EXISTS workflow_expired_review_owners (
+      pr_key TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      started_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS workflow_expired_submission_receipts (
+      trigger_key TEXT PRIMARY KEY NOT NULL,
+      binding_id TEXT NOT NULL REFERENCES workflow_bindings(id) ON DELETE CASCADE,
+      expected_head_sha TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_expired_receipts_binding
+      ON workflow_expired_submission_receipts(binding_id);
 
     CREATE TABLE IF NOT EXISTS workflow_repository_workloads (
       id TEXT PRIMARY KEY REFERENCES workflow_llm_calls(id) ON DELETE CASCADE,
@@ -2156,6 +2184,22 @@ function createSchemaObjects(d: DatabaseSync): void {
       provider               TEXT    NOT NULL DEFAULT 'treehouse',
       -- Opaque native allocator identity. NULL on every historical provider row.
       lease_id                TEXT,
+      -- The "<dev>:<ino>" a disposable Git check tree had when it was created. The repair of
+      -- a tree whose removal was interrupted deletes nothing whose identity differs. NULL on
+      -- every other provider, and on Git rows written before the column existed.
+      tree_identity           TEXT,
+      -- The name of that tree's registration under the repository's worktrees directory, read
+      -- from its .git file when it was created, so a repair finds it without scanning the rest.
+      tree_registration       TEXT,
+      -- That registration's dev:ino when it was created, so a retry removes only that very
+      -- directory and never one that has come to stand at its name.
+      tree_registration_identity TEXT,
+      -- What a person must do before this lease can settle, when a hand-back was refused for
+      -- a reason no later pass resolves on its own. NULL whenever no one is needed.
+      attention               TEXT,
+      -- 1 once a pre-identity path was seen without its .git, or with nothing there: git's
+      -- removal is barred for it until the lease settles. Never shown to anyone.
+      guarded                 INTEGER NOT NULL DEFAULT 0,
       created_at             INTEGER NOT NULL,
       updated_at             INTEGER NOT NULL
     );
@@ -4402,6 +4446,20 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_bindings", "session_name", "TEXT NOT NULL DEFAULT ''");
   addColumn(d, "workflow_bindings", "session_cwd", "TEXT");
   addColumn(d, "workflow_bindings", "session_repo_root", "TEXT");
+  addColumn(d, "workflow_bindings", "has_run", "INTEGER NOT NULL DEFAULT 0");
+  // The cleanup preview also used version 91, before it had this marker or trigger.
+  // The trigger is installed after the backfill, so an interrupted upgrade can retry.
+  const bindingsVersion = databaseSchemaVersion(d);
+  if (bindingsVersion < 91 || (bindingsVersion === 91 && !d.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='workflow_binding_mark_run'",
+  ).get())) {
+    d.exec(`UPDATE workflow_bindings SET has_run = 1 WHERE has_run = 0 AND EXISTS (
+      SELECT 1 FROM workflow_runs r WHERE r.binding_id = workflow_bindings.id)`);
+  }
+  // Both manual submissions and Foreman claims insert the run in a transaction.
+  // The marker commits with that insert and survives retention on this binding.
+  d.exec(`CREATE TRIGGER IF NOT EXISTS workflow_binding_mark_run AFTER INSERT ON workflow_runs
+    BEGIN UPDATE workflow_bindings SET has_run = 1 WHERE id = NEW.binding_id AND has_run = 0; END`);
 
   // ---- The binding's repository dimension ---------------------------------------------
   //
@@ -4940,6 +4998,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "session_work_episodes", "rebind_from_transcript_path", "TEXT");
   addColumn(d, "session_work_episodes", "merged_at", "INTEGER");
   addColumn(d, "session_work_episodes", "prompted_at", "INTEGER");
+  addColumn(d, "session_work_episodes", "pr_observed_state", "TEXT");
+  addColumn(d, "session_work_episodes", "pr_observed_at", "INTEGER");
   addColumn(d, "task_work_episode_bindings", "merged_at", "INTEGER");
   // Unknown historical end times stay null: a reused branch is not ownership evidence.
   addColumn(d, "historical_task_work_episode_bindings", "ended_at", "INTEGER");
@@ -5510,6 +5570,12 @@ function migrate(d: DatabaseSync): void {
   // with no default: a row written before it was never matched, so it reads as reviewed (or
   // not) on GitHub exactly as before.
   addColumn(d, "inspector_prs", "local_review_head_sha", "TEXT");
+  if (databaseSchemaVersion(d) < 94 && hasColumn(d, "inspector_prs", "expired_review_run_id")) {
+    d.exec(`INSERT INTO workflow_expired_review_owners (pr_key, run_id, started_at)
+      SELECT key, expired_review_run_id, expired_review_started_at FROM inspector_prs
+      WHERE expired_review_run_id IS NOT NULL AND expired_review_started_at IS NOT NULL
+      ON CONFLICT(pr_key) DO NOTHING`);
+  }
   // One row per (pull request, prompt kind, condition tip): the claim taken BEFORE a catch-up
   // or restack prompt is typed, exactly as CodeRabbit's receipts are. `outcome` is
   // `uncertain` from the claim until delivery is confirmed (`delivered`); a confirmed
@@ -5614,6 +5680,15 @@ function migrate(d: DatabaseSync): void {
   // selects the row it already has by primary key.
   addColumn(d, "workflow_check_leases", "provider", "TEXT NOT NULL DEFAULT 'treehouse'");
   addColumn(d, "workflow_check_leases", "lease_id", "TEXT");
+  // Nullable on purpose: NULL is exactly "a build that did not record it", the only kind of
+  // row that can exist before this column. Those Git rows keep the registration as their
+  // evidence of ownership; see `clearInterruptedRemoval` in check-lease.ts.
+  addColumn(d, "workflow_check_leases", "tree_identity", "TEXT");
+  addColumn(d, "workflow_check_leases", "attention", "TEXT");
+  addColumn(d, "workflow_check_leases", "tree_registration", "TEXT");
+  addColumn(d, "workflow_check_leases", "tree_registration_identity", "TEXT");
+  // 0 is the truth about every earlier row: no build before this one barred a path.
+  addColumn(d, "workflow_check_leases", "guarded", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "workflow_repository_local_owners", "lease_cleanup_claimed", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "workflow_repository_local_owners", "lease_deleted", "INTEGER NOT NULL DEFAULT 0");
 
@@ -8511,6 +8586,7 @@ export interface SessionWorkEpisode {
   branch: string | null;
   prUrl: string | null;
   prHeadSha: string | null;
+  prObservation?: { state: PrState; observedAt: number };
   mergedAt: number | null;
   promptedAt: number | null;
   awaitingAgentRebind: boolean;
@@ -8572,6 +8648,8 @@ type SessionWorkEpisodeRow = {
   branch: string | null;
   pr_url: string | null;
   pr_head_sha: string | null;
+  pr_observed_state: PrState | null;
+  pr_observed_at: number | null;
   merged_at: number | null;
   prompted_at: number | null;
   awaiting_agent_rebind: number;
@@ -8603,6 +8681,9 @@ function sessionWorkEpisodeFromRow(row: SessionWorkEpisodeRow): SessionWorkEpiso
     branch: row.branch,
     prUrl: row.pr_url,
     prHeadSha: row.pr_head_sha,
+    ...(row.pr_observed_state && row.pr_observed_at !== null && {
+      prObservation: { state: row.pr_observed_state, observedAt: row.pr_observed_at },
+    }),
     mergedAt: row.merged_at,
     promptedAt: row.prompted_at,
     awaitingAgentRebind: Boolean(row.awaiting_agent_rebind),
@@ -8662,6 +8743,8 @@ function writeSessionWorkEpisode(d: DatabaseSync, episode: SessionWorkEpisode): 
        branch           = excluded.branch,
        pr_url            = excluded.pr_url,
        pr_head_sha       = excluded.pr_head_sha,
+       pr_observed_state = CASE WHEN episode_id = excluded.episode_id AND pr_url = excluded.pr_url THEN pr_observed_state END,
+       pr_observed_at    = CASE WHEN episode_id = excluded.episode_id AND pr_url = excluded.pr_url THEN pr_observed_at END,
        merged_at         = excluded.merged_at,
        prompted_at       = excluded.prompted_at,
        awaiting_agent_rebind = excluded.awaiting_agent_rebind,
@@ -9015,7 +9098,8 @@ export function clearClosedCompletedPr(binding: TaskWorkEpisodeBinding, url: str
           AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND status = 'done')`)
         .run(binding.taskId, binding.episodeId, binding.sessionId, binding.agentSessionId, binding.branch, url, binding.taskId).changes);
     }
-    if (changed > 0) d.prepare(`UPDATE session_work_episodes SET pr_url = NULL, pr_head_sha = NULL
+    if (changed > 0) d.prepare(`UPDATE session_work_episodes SET pr_url = NULL, pr_head_sha = NULL,
+      pr_observed_state = NULL, pr_observed_at = NULL
       WHERE session_id = ? AND episode_id = ? AND agent_session_id = ? AND branch IS ?
         AND pr_url = ? AND merged_at IS NULL`)
       .run(binding.sessionId, binding.episodeId, binding.agentSessionId, binding.branch, url);
@@ -9196,16 +9280,18 @@ export function updateWorkEpisodePr(
   branch: string,
   prUrl: string,
   prHeadSha: string | null,
+  state: PrState,
   now: number,
+  observedAt = now,
 ): boolean {
   const d = openDb();
   const result = d
     .prepare(
       `UPDATE session_work_episodes
-       SET branch = ?, pr_url = ?, pr_head_sha = ?, updated_at = ?
+       SET branch = ?, pr_url = ?, pr_head_sha = ?, pr_observed_state = ?, pr_observed_at = ?, updated_at = ?
        WHERE session_id = ? AND episode_id = ? AND (pr_url IS NULL OR pr_url = ?)`,
     )
-    .run(branch, prUrl, prHeadSha, now, sessionId, episodeId, prUrl);
+    .run(branch, prUrl, prHeadSha, state, observedAt, now, sessionId, episodeId, prUrl);
   if (Number(result.changes) === 0) return false;
   d.prepare(
     `UPDATE task_work_episode_bindings
@@ -18611,13 +18697,14 @@ export function loadOpenInspectorPrs(): InspectorPr[] {
 }
 
 /** Session-scoped adoption hint for a workflow reviewing a secondary checkout. */
-export function newestOpenInspectorPrUrl(sessionId: string, repoRoot: string): string | null {
+export function newestOpenInspectorPr(sessionId: string, repoRoot: string, exceptKey?: string): InspectorPr | null {
   const row = openDb().prepare(`
-    SELECT url FROM inspector_prs
-    WHERE state = 'open' AND session_id = ? AND repo_root = ?
+    SELECT * FROM inspector_prs
+    WHERE state = 'open' AND session_id = ? AND repo_root = ? AND key IS NOT ?
+      AND merged_at IS NULL AND observed_state IS NOT 'MERGED' AND observed_state IS NOT 'CLOSED'
     ORDER BY adopted_at DESC, rowid ASC LIMIT 1
-  `).get(sessionId, repoRoot);
-  return row ? String(row.url) : null;
+  `).get(sessionId, repoRoot, exceptKey ?? null) as unknown as InspectorPrRow | undefined;
+  return row ? rowToInspectorPr(row) : null;
 }
 
 /**

@@ -1,6 +1,6 @@
 import { retentionShortens } from "@shared/workflow.ts";
 export { retentionShortens };
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type {
   WorkflowConfig,
   WorkflowStatus,
@@ -119,6 +119,14 @@ function draftOf(config: WorkflowConfig): RetentionDraft {
   };
 }
 
+const HISTORY_DAYS_FIELD = {
+  key: "completedRunDays",
+  label: "Completed run days",
+  hint: "Days before a finished run family may be removed entirely.",
+  min: 30,
+  max: 3_650,
+} as const;
+
 /**
  * The ranges the daemon's own schema enforces, restated here so the panel refuses locally
  * with a sentence instead of bouncing off a 400. Kept as one table because the number in
@@ -136,13 +144,7 @@ export const RETENTION_FIELDS = [
     min: 1,
     max: 365,
   },
-  {
-    key: "completedRunDays",
-    label: "Completed run days",
-    hint: "Days before a finished run family may be removed entirely.",
-    min: 30,
-    max: 3_650,
-  },
+  HISTORY_DAYS_FIELD,
   {
     key: "maxCompletedRuns",
     label: "Newest completed runs kept",
@@ -179,10 +181,11 @@ export const RETENTION_FIELDS = [
  * is even offered.
  */
 export function readRetention(
-  draft: RetentionDraft,
-): { ok: true; value: WorkflowConfig["retention"] } | { ok: false; error: string } {
-  const out = {} as WorkflowConfig["retention"];
+  draft: Partial<RetentionDraft>,
+): { ok: true; value: Partial<WorkflowConfig["retention"]> } | { ok: false; error: string } {
+  const out: Partial<WorkflowConfig["retention"]> = {};
   for (const field of RETENTION_FIELDS) {
+    if (draft[field.key] === undefined) continue;
     const value = Number(draft[field.key]);
     if (!Number.isInteger(value) || value < field.min || value > field.max) {
       return {
@@ -307,12 +310,7 @@ export function workflowStripLinks(status: WorkflowStatus): ConsoleLink[] {
   }));
 }
 
-export function WorkflowSettingsPanel({
-  state,
-  workflows = [],
-  onNavigate,
-  onOpenRuns,
-}: {
+interface WorkflowSettingsPanelProps {
   state: WorkflowSettingsState;
   /** Live catalog, for the Test Evidence Auditor's readiness card. */
   workflows?: WorkflowSummary[];
@@ -330,26 +328,37 @@ export function WorkflowSettingsPanel({
    * tiles are still real links with real hashes, so nothing about them is untestable.
    */
   onOpenRuns?: (filters: WorkflowRunFilters) => void;
-}): React.JSX.Element {
+}
+export function WorkflowSettingsPanel({
+  state, workflows = [], onNavigate, onOpenRuns,
+}: WorkflowSettingsPanelProps): React.JSX.Element {
   const { config, status, testEvidenceAudit, update, error } = state;
+  const ageBased = config?.retentionMode === "age-only";
+  const repair = config?.retentionNeedsRepair === true;
   const [confirm, setConfirm] = useState<WorkflowConfirmRequest | null>(null);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [retention, setRetention] = useState<RetentionDraft>({
-    rawEvidenceDays: "",
-    completedRunDays: "",
-    maxCompletedRuns: "",
-  });
-  // Adopt the daemon's values once, when the first read lands. Keyed on the config object
-  // rather than on its numbers so a later poll cannot overwrite a half-typed box - the
-  // boxes are a draft the operator applies, not a mirror of what is stored.
-  const [adopted, setAdopted] = useState(false);
-  useEffect(() => {
-    if (config && !adopted) {
-      setRetention(draftOf(config));
-      setAdopted(true);
-    }
-  }, [config, adopted]);
+  const [edits, setRetention] = useState<Partial<RetentionDraft>>({});
+  const [customHistory, setCustomHistory] = useState(false);
+  const policy = config ? `${config.retentionMode}-${repair}` : null;
+  const [draftPolicy, setDraftPolicy] = useState(policy);
+  if (policy && draftPolicy !== policy) {
+    // Clear policy-dependent drafts and warnings without remounting deep-linked controls.
+    setDraftPolicy(policy);
+    setRetention({});
+    setCustomHistory(false);
+    setConfirm(null);
+    setLocalError(null);
+  }
+  const retention: RetentionDraft = {
+    rawEvidenceDays: "", completedRunDays: "", maxCompletedRuns: "",
+    ...(config && draftOf(config)),
+    ...edits,
+  };
+  const savedHistoryDays = config?.retention.completedRunDays ?? 30;
+  const draftPeriod = customHistory ? savedHistoryDays : Number(edits.completedRunDays ?? savedHistoryDays);
+  const historyPeriods = [...new Set([30, 60, 90, 180, savedHistoryDays, draftPeriod])]
+    .sort((a, b) => a - b);
 
   const liveEnabled = config?.liveEnabled ?? false;
   const allowlist = config?.repoAllowlist ?? [];
@@ -359,7 +368,10 @@ export function WorkflowSettingsPanel({
     setBusy(true);
     setLocalError(null);
     try {
-      await update(patch);
+      if (await update(patch) && patch.retention) {
+        setRetention({});
+        setCustomHistory(false);
+      }
     } finally {
       setBusy(false);
     }
@@ -413,14 +425,17 @@ export function WorkflowSettingsPanel({
 
   const applyRetention = (): void => {
     if (!config || busy) return;
-    const read = readRetention(retention);
+    const read = readRetention(repair ? retention : edits);
     if (!read.ok) {
       setLocalError(read.error);
       return;
     }
     setLocalError(null);
-    const patch = { retention: read.value };
-    if (!retentionShortens(read.value, config.retention)) {
+    const patch: WorkflowSettingsPatch = {
+      retention: read.value,
+      ...(repair && { retentionRepairFrom: { mode: config.retentionMode, limits: config.retention } }),
+    };
+    if (!retentionShortens(read.value, config.retention, config.retentionMode)) {
       void save(patch);
       return;
     }
@@ -428,14 +443,18 @@ export function WorkflowSettingsPanel({
       title: "Shorten Workflow retention",
       body:
         "The next sweep can permanently compact evidence, or delete eligible completed and " +
-        "cancelled run history, that today's limits would have kept. Active, waiting, " +
-        "blocked, failed, orphaned and delivery-uncertain work is never age-pruned.",
+        "cancelled run history, that today's limits would have kept. " +
+        (ageBased ? "Blocked runs without recent activity may be cancelled sooner."
+          : "Active, waiting, blocked, failed, orphaned and delivery-uncertain work is never age-pruned."),
       confirmLabel: "Shorten retention",
       confirmHint: "Save the shorter limits and let the next sweep act on them",
       danger: true,
       onConfirm: () => void save({
         ...patch,
-        retentionConfirmation: { current: config.retention, proposed: read.value },
+        retentionConfirmation: {
+          mode: config.retentionMode, current: config.retention,
+          proposed: { ...config.retention, ...read.value },
+        },
       }),
     });
   };
@@ -551,9 +570,15 @@ export function WorkflowSettingsPanel({
           </ConsoleCard>
 
           <ConsoleCard title="Run retention" anchor="workflows/retention">
+          {repair && <p className="settings-warn" role="alert">
+            Cleanup is paused because saved retention limits are unreadable. Review all three limits and apply them to resume cleanup.
+            {ageBased && " The newest-runs limit applies only to the legacy policy."}
+          </p>}
           <p className="settings-hint">
-            Active, waiting, blocked, failed, orphaned and delivery-uncertain work is never
-            age-pruned. Completed and cancelled runs go through the two stages below.
+            {ageBased ? "Daily cleanup removes eligible completed and cancelled runs after the selected period. "
+              + "The same period without activity cancels a blocked run. Its history clock starts at cancellation."
+              : "Active, waiting, blocked, failed, orphaned and delivery-uncertain work is never "
+                + "age-pruned. Completed and cancelled runs go through the two stages below."}
           </p>
           {/* One row: three boxes and the Apply that saves them. Stacked, this was 150px to
               ask three questions whose answers are two to four digits each - and the button
@@ -566,11 +591,22 @@ export function WorkflowSettingsPanel({
               WCAG 2.5.3, and the row does not need the space that bought. See
               `RETENTION_FIELDS`. */}
           <div className="wf-retention-inline">
-            {RETENTION_FIELDS.map((field) => (
+            {RETENTION_FIELDS.filter(field => repair || !ageBased || field.key !== "maxCompletedRuns").map((field) => (
               <Tooltip key={field.key} label={field.hint}>
                 <label>
-                  <span>{field.label}</span>
-                  <input
+                  <span>{ageBased && field.key === "completedRunDays" ? "Keep workflow history for" : field.label}</span>
+                  {ageBased && field.key === "completedRunDays" ? (
+                    <select value={customHistory ? "custom" : retention.completedRunDays} disabled={!config || busy}
+                      onChange={event => {
+                        const value = event.target.value;
+                        setCustomHistory(value === "custom");
+                        setRetention({ ...edits, completedRunDays: value === "custom" ? "" : value });
+                        setLocalError(null);
+                      }}>
+                      {historyPeriods.map(days => <option key={days} value={days}>{days} days</option>)}
+                      <option value="custom">Custom…</option>
+                    </select>
+                  ) : <input
                     type="number"
                     min={field.min}
                     max={field.max}
@@ -580,12 +616,23 @@ export function WorkflowSettingsPanel({
                       ...draft,
                       [field.key]: event.target.value,
                     }))}
-                  />
+                  />}
                 </label>
               </Tooltip>
             ))}
+            {customHistory && (
+              <label>
+                <span>Custom history days</span>
+                <input type="number" min={HISTORY_DAYS_FIELD.min} max={HISTORY_DAYS_FIELD.max}
+                  value={retention.completedRunDays} disabled={!config || busy}
+                  onChange={event => {
+                    setRetention({ ...edits, completedRunDays: event.target.value });
+                    setLocalError(null);
+                  }} />
+              </label>
+            )}
             <Tooltip label="Save these retention limits - shortening one asks first">
-              <button className="btn" disabled={!config || busy} onClick={applyRetention}>
+              <button className="btn" disabled={!config || busy || (!repair && !Object.keys(edits).length)} onClick={applyRetention}>
                 Apply
               </button>
             </Tooltip>
@@ -600,10 +647,10 @@ export function WorkflowSettingsPanel({
               like-for-like reading rather than a ratio of two different questions. */}
           <div className="wf-settings-readout">
             <p className="sc-health-row">
-              <span>Finished runs ranked by this limit</span>
+              <span>{ageBased ? "Eligible finished runs" : "Finished runs ranked by this limit"}</span>
               <span className="sc-health-value">
                 {status && config
-                  ? `${status.completedRunCount} of ${config.retention.maxCompletedRuns}`
+                  ? ageBased ? status.completedRunCount : `${status.completedRunCount} of ${config.retention.maxCompletedRuns}`
                   : "unknown"}
               </span>
             </p>
@@ -622,10 +669,10 @@ export function WorkflowSettingsPanel({
               </span>
             </p>
           </div>
-          <p className="settings-hint">
+          {!ageBased && <p className="settings-hint">
             Only finished runs are ranked by the newest-kept limit. Everything still working,
             waiting or failed sits outside that population and is never counted against it.
-          </p>
+          </p>}
         </ConsoleCard>
 
         {/* Beside the health counters, not two screens from them. It is a READING and

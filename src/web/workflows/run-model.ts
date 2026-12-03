@@ -2557,7 +2557,15 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
         ?? "This review is standing still. The path forward is yours to pick.");
     }
     case "blocked": {
-      if (workflowCheckCleanupBlock({ status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null })) {
+      const cleanup = workflowCheckCleanupBlock({ status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null });
+      if (cleanup?.attention) {
+        // The one cleanup that cannot clear itself: the reclamation pass refused to delete a
+        // directory it could not prove was the check's, and says what a person has to do.
+        // The request last: it can end in a command on its own line, copied as it reads.
+        return yoursPosture("Worktree cleanup needs you. The check can retry in this round once cleanup is"
+          + ` confirmed. ${cleanup.attention}`);
+      }
+      if (cleanup) {
         return autoPosture("Mission Control retries worktree cleanup automatically."
           + " The check can retry in this round once cleanup is confirmed.");
       }

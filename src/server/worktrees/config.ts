@@ -14,6 +14,7 @@ const CONFIG_ENTRY = APP_CONFIG_ENTRIES.worktrees;
 export interface WorktreePolicy {
   enabled: boolean;
   maxSlots: number;
+  preservePaths?: readonly string[];
   setupArgv: readonly string[] | null;
   /**
    * The pool's dependency claim, or null when none is configured. Optional so a focused
@@ -72,6 +73,7 @@ export function resolveWorktreePolicy(
     enabled: override?.enabled ?? config.enabled,
     maxSlots: override?.maxSlots ?? config.maxSlots,
     setupArgv: override?.setupArgv ?? null,
+    ...(override?.preservePaths && { preservePaths: override.preservePaths }),
     claim: override?.claim ?? null,
   };
 }

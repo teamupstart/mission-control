@@ -566,9 +566,8 @@ const FULL_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 interface PublicationReadback {
   prKey: string;
   headSha: string;
+  /** The proving observation's time, never earlier than the Pull Request action's own reading. */
   observedAt: number;
-  /** The Pull Request action's own reading; no proving observation may predate it. */
-  notBefore: number | null;
   branch: string;
   sessionId: string;
   repoRoot: string;
@@ -4877,23 +4876,26 @@ export class WorkflowManager {
       || (handoff.observedAt !== null && pr.observedAt < handoff.observedAt)) return null;
     const repositoryId = await (this.options.readRepositoryId ?? readWorkflowRepositoryId)(pr.repoRoot).catch(() => null);
     return repositoryId && repositoryId === handoff.repoId
-      ? { prKey: pr.key, headSha: pr.observedHeadSha, observedAt: pr.observedAt, notBefore: handoff.observedAt,
-          branch, sessionId, repoRoot: pr.repoRoot }
+      ? { prKey: pr.key, headSha: pr.observedHeadSha, observedAt: pr.observedAt, branch, sessionId, repoRoot: pr.repoRoot }
       : null;
   }
 
   /**
    * The row still says what the readback proved, read again under the claim's write.
    *
-   * Including its freshness: a sweep stamps an observation with its tick's start, so a slow tick
-   * (or a wall-clock step back) can land after the readback with an earlier time. The write
-   * applies the read's own rule rather than trusting the time it saw then.
+   * Including its freshness. A sweep replaces the row's whole observation and stamps it with its
+   * tick's START, so a slow tick (or a wall-clock step back) can land after the readback with an
+   * earlier time - even one still after the action's reading. The row would then no longer hold the
+   * observation that justified reuse, only an earlier one whose fetch time is unknown, and the
+   * receipt would cite an observation the ledger has lost. So the write requires the row's
+   * observation to be no earlier than the one the readback proved. A newer observation of the same
+   * head only strengthens the proof; anything else earns a fresh review.
    */
   private publicationReadbackCurrent(readback: PublicationReadback): boolean {
     const pr = getInspectorPr(readback.prKey);
     return !!pr && pr.state === "open" && pr.observedState === "OPEN" && pr.observedHeadSha === readback.headSha
       && pr.headRefName === readback.branch && pr.sessionId === readback.sessionId && pr.repoRoot === readback.repoRoot
-      && pr.observedAt !== null && (readback.notBefore === null || pr.observedAt >= readback.notBefore);
+      && pr.observedAt !== null && pr.observedAt >= readback.observedAt;
   }
 
   /** One bounded GitHub read of an adopted pull request, shared by concurrent claims. */

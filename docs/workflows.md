@@ -2923,9 +2923,11 @@ open, and was observed no earlier than the action's own reading. A matching comm
 enough. When the row has no qualifying observation, the daemon asks GitHub once, bounded to ten
 seconds, and concurrent claims share that one read. The ordinary comparison still
 requires the checkout to sit at that head with the accepted content. When the claim is written,
-the daemon reads the row again and applies every one of those conditions, including freshness: a
-poll stamped with an earlier time, or a cleared time, no longer proves the commit. The claim
-receipt records the readback it used. A failed, timed out, closed, merged, foreign or
+the daemon reads the row again and applies every one of those conditions. Its observation must
+also be no earlier than the one the readback used: a poll stamps the row with its sweep's start
+time and replaces the whole observation, so a delayed poll, or a cleared time, can no longer prove
+the commit, while a newer poll of the same head can. The claim receipt records the readback it
+used. A failed, timed out, closed, merged, foreign or
 different-head readback leaves the head unproven, and the claim starts a fresh review as before.
 
 **Foreman complete** lets an active binding claim Foreman's existing queue-drain or prompted

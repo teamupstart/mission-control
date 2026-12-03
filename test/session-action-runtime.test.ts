@@ -3160,7 +3160,7 @@ const READBACK_SCENARIOS = [
   "reobserved head is not the captured commit",
   "observation time is cleared before the claim is written",
   "observation time moves before the action's reading before the claim is written",
-  "older qualifying poll lands before the claim is written",
+  "delayed poll replaces the proving observation before the claim is written", "a newer poll of the same head lands before the claim is written",
 ] as const;
 for (const [index, scenario] of READBACK_SCENARIOS.entries()) {
   test(`Foreman idle handoff after a publication readback gap: ${scenario}`, async t => {
@@ -3360,10 +3360,18 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
         "observation time moves before the action's reading before the claim is written": () => {
           updateInspectorPr(key, { observedAt: output.expectation.observedAt - 1 }, Date.now());
         },
-        // The same slow tick, but one that began after the action's reading: still qualifying.
-        "older qualifying poll lands before the claim is written": () => {
+        // The same slow tick, but one that began after the action's reading. Its time still
+        // passes the read-time floor, yet it replaces the exact observation the readback proved
+        // with an earlier one, so the receipt would cite an observation the ledger no longer holds.
+        "delayed poll replaces the proving observation before the claim is written": () => {
+          const proved = getInspectorPr(key)!.observedAt!;
+          assert.ok(proved - 1 >= output.expectation.observedAt, "the delayed poll is still after the action's reading");
+          updateInspectorPr(key, { observedAt: proved - 1 }, Date.now());
+        },
+        // A later sweep observes the same head again: a newer observation only strengthens the proof.
+        "a newer poll of the same head lands before the claim is written": () => {
           provedObservedAt = getInspectorPr(key)!.observedAt;
-          updateInspectorPr(key, { observedAt: output.expectation.observedAt + 1 }, Date.now());
+          updateInspectorPr(key, { observedAt: provedObservedAt! + 1 }, Date.now());
         },
       };
       const race = identityRace[scenario];
@@ -3387,7 +3395,7 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
       const runs = () => h.store.listRuns().filter(run => run.bindingId === binding);
       const reused = ["missing head", "stale head", "missing head with a concurrent evaluation",
         "poller already observed the head", "poller observed the head at the action's reading",
-        "older qualifying poll lands before the claim is written"].includes(scenario);
+        "a newer poll of the same head lands before the claim is written"].includes(scenario);
       if (reused) {
         assert.deepEqual(runs().map(run => run.id), [runId], `${scenario}: unchanged accepted work started no new review`);
         assert.deepEqual(h.store.listSubmissions(runId).map(s => s.id), accepted, "and captured nothing new");
@@ -3444,7 +3452,13 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
               : scenario === "observation time is cleared before the claim is written" ? [h.sessionId, "feature", h.repository.root, null]
                 : scenario === "observation time moves before the action's reading before the claim is written"
                   ? [h.sessionId, "feature", h.repository.root, output.expectation.observedAt - 1]
-                  : [h.sessionId, "feature", "/another-checkout", moved.observedAt]);
+                  : scenario === "delayed poll replaces the proving observation before the claim is written"
+                    // Still after the action's reading, so only the proving-observation rule refuses it.
+                    ? [h.sessionId, "feature", h.repository.root, moved.observedAt]
+                    : [h.sessionId, "feature", "/another-checkout", moved.observedAt]);
+        if (scenario === "delayed poll replaces the proving observation before the claim is written") {
+          assert.ok(moved.observedAt! >= output.expectation.observedAt, "the delayed poll passes the read-time floor");
+        }
       } else if (recommitted) {
         assert.equal(h.contentTree.oid, output.expectation.acceptedContentTreeOid, "the tree is still the accepted one");
         assert.equal(readbacks, 0, "a commit after publication is never offered a readback");

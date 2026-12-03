@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -274,7 +274,7 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
   await expect(band.locator("[data-background]")).toHaveCount(0);
   await expect(page.locator("#band[data-background], #pane [data-background]")).toHaveCount(0);
 
-  await expect(pane).toContainText("THIS REPO");
+  await expect(pane).toContainText(`THIS REPO ${basename(daemon.repo)} · 1`);
   await expect(pane).not.toContainText("OTHER REPOS");
   await expect(pane.getByText("Needs you · 1")).toBeVisible();
   await expect(pane.getByRole("button", { name: /^▲ .*Add a linter|^▲ add a linter/i }).or(pane.getByRole("button", { name: /^▲ / })).first()).toBeVisible();

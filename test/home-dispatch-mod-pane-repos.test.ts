@@ -32,7 +32,8 @@ test("Needs you groups this repo first, then other repos, each in the daemon's o
   const view = r.draw("dock", 160);
   const t = all(view);
   assert.match(t, /Needs you · 4/);
-  assert.match(t, /THIS REPO {2}mission-control · 2/);
+  // The session registered /fake/repo. A matching task can name a different primary repository.
+  assert.match(t, /THIS REPO {2}repo · 2/);
   assert.match(t, /OTHER REPOS · 2/);
   assert.ok(t.indexOf("THIS REPO") < t.indexOf("config rename") && t.indexOf("OTHER REPOS") < t.indexOf("billing retry"));
   assert.ok(t.indexOf("logger swap") < t.indexOf("OTHER REPOS"), "this repo's rows all come before the other group");
@@ -58,7 +59,7 @@ test("the group labels read as plain words, so they carry the meaning with NO_CO
   const view = r.draw();
   // Roles only add colour; stripping every role leaves the same words, and no label depends on one.
   const plainText = view.nodes!.flatMap((n) => (n.kind === "text" ? [n.line.spans.map((s) => s.text).join("")] : []));
-  assert.ok(plainText.includes("THIS REPO  mission-control · 1"));
+  assert.ok(plainText.includes("THIS REPO  repo · 1"));
   assert.ok(plainText.includes("OTHER REPOS · 1"));
   assert.ok(view.text.every((line) => !line.includes("\u001b")));
   assert.match(all(view), /billing-api · asks a question/);
@@ -67,12 +68,12 @@ test("the group labels read as plain words, so they carry the meaning with NO_CO
 test("an empty this-repo group says Nothing waiting here while other repos have items, and an empty other group is omitted", async () => {
   const onlyElsewhere = await rig([ask("mc-o1", "billing retry", 1000, ELSEWHERE("billing-api")), item({ taskId: "mc-r", title: "mine running", state: "running", ...HERE })]);
   const needs = all(onlyElsewhere.draw());
-  assert.match(needs, /THIS REPO {2}mission-control · 0\nNothing waiting here\n/);
+  assert.match(needs, /THIS REPO {2}repo · 0\nNothing waiting here\n/);
   assert.match(needs, /OTHER REPOS · 1/);
 
   const onlyHere = await rig([ask("mc-h1", "logger swap", 1000, HERE)]);
   const t = all(onlyHere.draw());
-  assert.match(t, /THIS REPO {2}mission-control · 1/);
+  assert.match(t, /THIS REPO {2}repo · 1/);
   assert.doesNotMatch(t, /OTHER REPOS|Nothing waiting here/);
 
   // Nothing at all keeps the existing empty line and no group headers.
@@ -94,7 +95,7 @@ test("the row cap applies per group: a long other-repos list never pushes this r
   assert.equal(inline.lines.filter((l) => l === "+5 more in the dashboard").length, 1);
   const t = all(inline);
   assert.ok(t.indexOf("+2 more in the dashboard") < t.indexOf("OTHER REPOS"), "this repo's +N more ends its own group");
-  assert.match(t, /THIS REPO {2}mission-control · 6/);
+  assert.match(t, /THIS REPO {2}repo · 6/);
   assert.match(t, /OTHER REPOS · 9/);
   // Docked there is room for every row.
   const dock = r.draw("dock", 160);
@@ -177,7 +178,7 @@ test("Tasks groups running and ready work by repository, with the cap per group"
   r.ctl.selectTab("tasks");
   const inline = r.draw("inline", 100);
   const t = all(inline);
-  assert.match(t, /THIS REPO {2}mission-control · 2/);
+  assert.match(t, /THIS REPO {2}repo · 2/);
   assert.match(t, /OTHER REPOS · 6/);
   assert.ok(t.indexOf("my ready") < t.indexOf("OTHER REPOS"));
   assert.equal(inline.lines.filter((l) => l.startsWith("● their run")).length, 4);
@@ -203,7 +204,7 @@ test("Workflows groups runs by repository and tags other repos' runs", async () 
   r.ctl.selectTab("workflows");
   const t = all(r.draw());
   assert.match(t, /Workflows · 2/);
-  assert.match(t, /THIS REPO {2}mission-control · 1/);
+  assert.match(t, /THIS REPO {2}repo · 1/);
   assert.match(t, /OTHER REPOS · 1/);
   assert.ok(t.indexOf("my migration") < t.indexOf("OTHER REPOS") && t.indexOf("OTHER REPOS") < t.indexOf("their migration"));
   assert.match(t, /their migration +billing-api · blocked/);
@@ -222,7 +223,7 @@ test("Residents groups by repository; the first resident drawn is this repo's, a
   const view = r.draw();
   const t = all(view);
   assert.match(t, /Residents · 2/);
-  assert.match(t, /THIS REPO {2}mission-control · 1/);
+  assert.match(t, /THIS REPO {2}repo · 1/);
   assert.match(t, /OTHER REPOS · 1/);
   assert.deepEqual(view.buttons.filter((b) => b.group === "row").map((b) => b.key), ["resident:run-h", "resident:run-o"]);
   assert.deepEqual(view.buttons.filter((b) => b.autoFocus).map((b) => b.key), ["resident:run-h"]);

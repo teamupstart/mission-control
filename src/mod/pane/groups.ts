@@ -43,19 +43,19 @@ export function repoTag(row: RepoScoped): string {
 }
 
 /**
- * This repository's short name: from its own rows, else from any inbox item the daemon marked as this
- * repository's, else the session's own repository (its registration), so the header keeps its name while
- * this repository is idle and only other repositories have work. Which rows are "this" is still the
- * daemon's `inThisRepo`; this only names the group.
+ * A task can match through an attached repository while its name identifies its primary one.
+ * Label the group from the session registration, falling back to row names when unavailable.
  */
 export function thisRepoName(
   source: { inbox: () => Pick<HomeDispatchInbox, "items"> | null; sessionRepoName: () => string | null } | undefined,
   rows: readonly RepoScoped[],
 ): string | null {
+  const sessionName = source?.sessionRepoName();
+  if (sessionName) return sessionName;
   const own = rows.find((r) => r.inThisRepo !== false && r.repoName)?.repoName;
   if (own) return own;
   const fromInbox = source?.inbox()?.items.find((i) => i.inThisRepo === true && i.repoName)?.repoName;
-  return fromInbox ?? source?.sessionRepoName() ?? null;
+  return fromInbox ?? null;
 }
 
 /** At most `budget` rows; the rest are counted by the caller's "+N more" line. */

@@ -589,17 +589,25 @@ for (const delivery of ["confirmed", "uncertain"] as const) test(`reattachment k
   await service.reconcile();
 });
 
-test("confirming old feedback after a fresh review starts records delivery and preserves the new round and snapshot", async t => {
-  const name = "late-feedback-after-resubmission";
-  const confirmation = deferred();
+for (const delivery of ["confirmed", "uncertain"] as const) test(delivery === "confirmed"
+  ? "confirming old feedback after a fresh review starts records delivery and preserves the new round and snapshot"
+  : "operator resolution of uncertain old feedback records delivery and preserves the new round and snapshot", async t => {
+  const name = `late-feedback-after-resubmission-${delivery}`;
+  const confirmation = delivery === "confirmed" ? deferred() : null;
   const { store, source, id, runId, manager, service, original, reattach, packetId } =
-    await prepareReattachment(t, name, "confirmed", confirmation.promise);
+    await prepareReattachment(t, name, delivery, confirmation?.promise);
   await reattach();
   const binding = store.getBinding(`binding-${name}`)!;
   const pending = manager.retryDelivery(packetId, { requestId: "delayed-confirmation",
     expectedSessionId: binding.sessionId!, expectedNoteKey: binding.noteKey });
-  t.after(async () => { confirmation.resolve(); await pending; });
-  await until(() => store.getDelivery(packetId)?.state === "sending");
+  if (confirmation) {
+    t.after(async () => { confirmation.resolve(); await pending; });
+    await until(() => store.getDelivery(packetId)?.state === "sending");
+  } else {
+    const retried = await pending;
+    assert.ok(retried.ok);
+    assert.equal(retried.value.state, "uncertain");
+  }
 
   writeFileSync(join(source.repo, "submitted.txt"), "fresh review\n");
   const fresh = await manager.resubmit(runId, { requestId: "start-fresh", resubmitUnchanged: true });
@@ -612,8 +620,18 @@ test("confirming old feedback after a fresh review starts records delivery and p
   const snapshot = service.activeSnapshot(submission.id)!;
   assert.notEqual(snapshot.digest, original.digest);
 
-  confirmation.resolve();
-  assert.ok((await pending).ok);
+  if (confirmation) {
+    confirmation.resolve();
+    assert.ok((await pending).ok);
+  } else {
+    const packet = store.getDelivery(packetId)!;
+    const currentBinding = store.getBinding(before.bindingId)!;
+    assert.equal(packet.state, "uncertain");
+    assert.equal(packet.sessionId, currentBinding.sessionId);
+    assert.equal(packet.noteKey, currentBinding.noteKey);
+    const resolved = await manager.resolveDelivery(packetId, { requestId: "resolve-old-feedback", resolution: "mark_delivered" });
+    assert.ok(resolved.ok);
+  }
   const receipt = store.getDelivery(packetId)!;
   assert.equal(receipt.submissionId, id);
   assert.equal(receipt.state, "delivered");
@@ -625,6 +643,84 @@ test("confirming old feedback after a fresh review starts records delivery and p
   await service.reconcile();
   assert.equal(service.activeSnapshot(submission.id)?.digest, snapshot.digest);
   assert.equal(await readClaimedFile(service, submission.id, t.signal), "fresh review");
+  store.cancelRun(runId, "test complete");
+  await service.reconcile();
+});
+
+test("an Inspector-only round clears the reattachment cutoff and retains its readable PR head during review", async t => {
+  const name = "reattached-bypass";
+  const { store, source, id, runId, service, reattach } = await prepareReattachment(t, name, "none");
+  store.transact(db => db.prepare("UPDATE workflow_versions SET completion_policy_json=? WHERE id=?")
+    .run(JSON.stringify({ kind: "inspector", onFindings: "inspector_only", missingPrAction: "wait" }), `version-${name}`));
+  await reattach();
+  const git = (...args: string[]) => execFileSync("git", ["-C", source.repo, ...args], { encoding: "utf8" }).trim();
+  const remote = tempDir("inspector-pr-remote-");
+  t.after(() => rmSync(remote, { recursive: true, force: true }));
+  git("init", "--bare", "-q", remote);
+  writeFileSync(join(source.repo, "submitted.txt"), "inspector repair\n");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+    "commit", "-qam", "inspector repair");
+  git("push", "-q", remote, "HEAD:refs/heads/repair");
+  const head = git("-C", remote, "rev-parse", "refs/heads/repair");
+  const gate = { prKey: "owner/repo#44", prUrl: "https://github.com/owner/repo/pull/44",
+    targetHeadSha: source.head, failedHeadSha: source.head, enteredAt: 2, lastObservedAt: 3,
+    observedHeadSha: head, reviewPosture: "live" as const, waitReason: "findings" as const, findingFingerprints: ["finding"] };
+  store.setRunState(runId, "waiting_for_new_head", "inspector_findings", gate);
+  assert.ok(store.currentRoundReattachment(runId));
+  const round = store.createInspectorOnlySubmission({ id: "bypass-reattached", runId, triggerKey: `inspector:${runId}:${head}`,
+    newHeadSha: head, failedHeadSha: source.head, priorFindingFingerprints: gate.findingFingerprints,
+    bypassReason: "Inspector-only repair", expectedState: gate, state: { ...gate, targetHeadSha: head, waitReason: "review_pending" },
+    now: Date.now() });
+  assert.ok(round);
+  assert.equal(round.submission.round, 2);
+  assert.equal(round.submission.mode, "inspector_only");
+
+  // GitHub Inspector reads its pinned commit while the checkout can keep changing.
+  writeFileSync(join(source.repo, "submitted.txt"), "unreviewed edit\n");
+  await service.reconcile();
+  assert.equal(store.currentRoundReattachment(runId), null);
+  const run = store.getRun(runId)!;
+  assert.equal(run.status, "waiting_for_inspector");
+  assert.equal(run.currentPhase, "inspector_review");
+  const pending = store.latestSubmission(runId)!;
+  assert.equal(pending.prHeadSha, head);
+  assert.equal(git("-C", remote, "show", `${pending.prHeadSha}:submitted.txt`), "inspector repair");
+  assert.equal(service.activeSnapshot(pending.id), null);
+  assert.equal(service.activeSnapshot(id), null);
+});
+
+test("failure to record the reattachment cutoff rolls back the binding, delivery hold and run phase and retains the recoverable snapshot", async t => {
+  const name = "reattachment-rollback";
+  const { store, manager, source, service, original, runId, id, packetId } = await prepareReattachment(t, name, "none");
+  const binding = store.getBinding(`binding-${name}`)!;
+  const replacement = `session-${name}-replacement`;
+  const { delivery } = store.prepareDelivery({ id: packetId, runId, submissionId: id, kind: "persona_feedback",
+    sessionId: binding.sessionId!, noteKey: binding.noteKey, payload: "Repair the submission", payloadSha256: "a".repeat(64) });
+  const run = store.getRun(runId)!;
+  const events = store.listEvents(runId);
+  const append = store.appendEvent.bind(store);
+  t.mock.method(store, "appendEvent", (...args: Parameters<typeof append>) => {
+    if (args[1] === "binding_reattached") {
+      assert.equal(store.getBinding(binding.id)?.sessionId, replacement);
+      assert.equal(store.getDelivery(packetId)?.error, "reattach_confirmation_required");
+      assert.equal(store.getRun(runId)?.currentPhase, "reattached_resubmit_required");
+      throw new Error("injected cutoff write failure");
+    }
+    return append(...args);
+  });
+  assert.throws(() => manager.reattach(binding.id, replacement), /injected cutoff write failure/);
+  assert.deepEqual(store.getBinding(binding.id), binding);
+  assert.deepEqual(store.getDelivery(packetId), delivery);
+  assert.deepEqual(store.getRun(runId), run);
+  assert.deepEqual(store.listEvents(runId), events);
+  assert.equal(store.currentRoundReattachment(runId), null);
+  writeFileSync(join(source.repo, "submitted.txt"), "changed after rollback\n");
+  await service.reconcile();
+  const after = manager.run(runId);
+  assert.ok(after.kind === "found");
+  assert.equal(after.detail.evidenceRecovery?.kind, "mapping");
+  assert.equal(service.activeSnapshot(id)?.digest, original.digest);
+  assert.equal(await readClaimedFile(service, id, t.signal), "submitted");
   store.cancelRun(runId, "test complete");
   await service.reconcile();
 });

@@ -567,6 +567,8 @@ interface PublicationReadback {
   prKey: string;
   headSha: string;
   observedAt: number;
+  /** The Pull Request action's own reading; no proving observation may predate it. */
+  notBefore: number | null;
   branch: string;
   sessionId: string;
   repoRoot: string;
@@ -4875,15 +4877,23 @@ export class WorkflowManager {
       || (handoff.observedAt !== null && pr.observedAt < handoff.observedAt)) return null;
     const repositoryId = await (this.options.readRepositoryId ?? readWorkflowRepositoryId)(pr.repoRoot).catch(() => null);
     return repositoryId && repositoryId === handoff.repoId
-      ? { prKey: pr.key, headSha: pr.observedHeadSha, observedAt: pr.observedAt, branch, sessionId, repoRoot: pr.repoRoot }
+      ? { prKey: pr.key, headSha: pr.observedHeadSha, observedAt: pr.observedAt, notBefore: handoff.observedAt,
+          branch, sessionId, repoRoot: pr.repoRoot }
       : null;
   }
 
-  /** The row still says what the readback proved, read again under the claim's write. */
+  /**
+   * The row still says what the readback proved, read again under the claim's write.
+   *
+   * Including its freshness: a sweep stamps an observation with its tick's start, so a slow tick
+   * (or a wall-clock step back) can land after the readback with an earlier time. The write
+   * applies the read's own rule rather than trusting the time it saw then.
+   */
   private publicationReadbackCurrent(readback: PublicationReadback): boolean {
     const pr = getInspectorPr(readback.prKey);
     return !!pr && pr.state === "open" && pr.observedState === "OPEN" && pr.observedHeadSha === readback.headSha
-      && pr.headRefName === readback.branch && pr.sessionId === readback.sessionId && pr.repoRoot === readback.repoRoot;
+      && pr.headRefName === readback.branch && pr.sessionId === readback.sessionId && pr.repoRoot === readback.repoRoot
+      && pr.observedAt !== null && (readback.notBefore === null || pr.observedAt >= readback.notBefore);
   }
 
   /** One bounded GitHub read of an adopted pull request, shared by concurrent claims. */

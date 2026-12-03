@@ -3158,6 +3158,9 @@ const READBACK_SCENARIOS = [
   "pull request is retargeted to another checkout before the claim is written",
   "new commit with the published tree", "stale head, then a new commit with the published tree",
   "reobserved head is not the captured commit",
+  "observation time is cleared before the claim is written",
+  "observation time moves before the action's reading before the claim is written",
+  "older qualifying poll lands before the claim is written",
 ] as const;
 for (const [index, scenario] of READBACK_SCENARIOS.entries()) {
   test(`Foreman idle handoff after a publication readback gap: ${scenario}`, async t => {
@@ -3194,6 +3197,8 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
       try { return readFileSync(callsPath, "utf8").split("\n").filter(Boolean).length; } catch { return 0; }
     };
     let readbacks = 0;
+    // The observation time the readback proved, when a race later rewrites it.
+    let provedObservedAt: number | null | undefined;
     const concurrent = scenario === "missing head with a concurrent evaluation";
     // Checkout HEAD reads, counted from just before Foreman evaluates: each claim's readback makes one.
     let headReads = 0;
@@ -3346,6 +3351,20 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
         // The branch poller's measured checkout correction.
         "pull request is retargeted to another checkout before the claim is written": () =>
           assert.ok(retargetInspectorPrCheckout(key, "/another-checkout", "/another-checkout", Date.now())),
+        // Only adoption writes a null observation time, and it never overwrites a row; this stands
+        // in for any writer that ever clears it, so the write-time freshness check stays meaningful.
+        "observation time is cleared before the claim is written": () =>
+          openDb().prepare("UPDATE inspector_prs SET observed_at = NULL WHERE key = ?").run(key),
+        // A sweep tick stamps its observation with the tick's START, so a slow tick that began
+        // before the action finishes after the readback; a wall-clock step back does the same.
+        "observation time moves before the action's reading before the claim is written": () => {
+          updateInspectorPr(key, { observedAt: output.expectation.observedAt - 1 }, Date.now());
+        },
+        // The same slow tick, but one that began after the action's reading: still qualifying.
+        "older qualifying poll lands before the claim is written": () => {
+          provedObservedAt = getInspectorPr(key)!.observedAt;
+          updateInspectorPr(key, { observedAt: output.expectation.observedAt + 1 }, Date.now());
+        },
       };
       const race = identityRace[scenario];
       if (race) afterProbe = () => { afterProbe = undefined; race(); };
@@ -3367,7 +3386,8 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
       const binding = h.store.getRun(runId)!.bindingId;
       const runs = () => h.store.listRuns().filter(run => run.bindingId === binding);
       const reused = ["missing head", "stale head", "missing head with a concurrent evaluation",
-        "poller already observed the head", "poller observed the head at the action's reading"].includes(scenario);
+        "poller already observed the head", "poller observed the head at the action's reading",
+        "older qualifying poll lands before the claim is written"].includes(scenario);
       if (reused) {
         assert.deepEqual(runs().map(run => run.id), [runId], `${scenario}: unchanged accepted work started no new review`);
         assert.deepEqual(h.store.listSubmissions(runId).map(s => s.id), accepted, "and captured nothing new");
@@ -3379,7 +3399,7 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
         assert.equal(getInspectorPr(key)?.observedHeadSha, published);
         const receipt = h.store.listEvents(runId).findLast(event => event.kind === "workflow_completion_claimed")!;
         assert.deepEqual((receipt.payload as { publicationReadback?: unknown }).publicationReadback,
-          { prKey: key, headSha: published, observedAt: getInspectorPr(key)!.observedAt });
+          { prKey: key, headSha: published, observedAt: provedObservedAt ?? getInspectorPr(key)!.observedAt });
         // Re-evaluating the spent generation changes nothing and reads GitHub no more.
         assert.equal(await evaluate(), false);
         assert.deepEqual(runs().map(run => run.id), [runId]);
@@ -3418,10 +3438,13 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
         assert.equal(moved.observedHeadSha, published, "the head is still the one the readback proved");
         assert.equal(moved.state, "open");
         assert.equal(moved.observedState, "OPEN");
-        assert.deepEqual([moved.sessionId, moved.headRefName, moved.repoRoot],
-          scenario === "pull request changes owner before the claim is written" ? ["another-session", "feature", h.repository.root]
-            : scenario === "pull request changes branch before the claim is written" ? [h.sessionId, "another-branch", h.repository.root]
-              : [h.sessionId, "feature", "/another-checkout"]);
+        assert.deepEqual([moved.sessionId, moved.headRefName, moved.repoRoot, moved.observedAt],
+          scenario === "pull request changes owner before the claim is written" ? ["another-session", "feature", h.repository.root, moved.observedAt]
+            : scenario === "pull request changes branch before the claim is written" ? [h.sessionId, "another-branch", h.repository.root, moved.observedAt]
+              : scenario === "observation time is cleared before the claim is written" ? [h.sessionId, "feature", h.repository.root, null]
+                : scenario === "observation time moves before the action's reading before the claim is written"
+                  ? [h.sessionId, "feature", h.repository.root, output.expectation.observedAt - 1]
+                  : [h.sessionId, "feature", "/another-checkout", moved.observedAt]);
       } else if (recommitted) {
         assert.equal(h.contentTree.oid, output.expectation.acceptedContentTreeOid, "the tree is still the accepted one");
         assert.equal(readbacks, 0, "a commit after publication is never offered a readback");

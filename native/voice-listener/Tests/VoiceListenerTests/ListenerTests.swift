@@ -515,6 +515,20 @@ final class ListenerTests: XCTestCase {
         XCTAssertEqual(result.samples, voiced + quiet)
     }
 
+    func testUnsupportedDirectiveDurationThrowsFormatAndOmittedDurationUsesNegotiatedFallback() throws {
+        let unsupported = #"{"revision":"test","capture":true,"inputDevice":"system-default","roster":[],"captureSeconds":301}"#
+        let directive = try JSONDecoder().decode(Directive.self, from: Data(unsupported.utf8))
+        let fallback = CaptureLimit(daemonProtocol: "4.2")
+        XCTAssertThrowsError(try directive.limit(fallback: fallback)) { error in
+            XCTAssertEqual(error as? CaptureError, .format)
+        }
+
+        let omitted = #"{"revision":"test","capture":true,"inputDevice":"system-default","roster":[]}"#
+        let olderDirective = try JSONDecoder().decode(Directive.self, from: Data(omitted.utf8))
+        XCTAssertEqual(try olderDirective.limit(fallback: fallback), fallback)
+        XCTAssertEqual(try olderDirective.limit(fallback: .legacy), .legacy)
+    }
+
     func testConfiguredCaptureBoundaries() throws {
         for limit in [CaptureLimit.oneMinute, .twoMinutes, .fiveMinutes] {
             let voice = Array(repeating: Float(0.2), count: limit.samples)

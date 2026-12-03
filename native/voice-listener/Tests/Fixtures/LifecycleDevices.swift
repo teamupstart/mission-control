@@ -77,6 +77,7 @@ final class Segment {
     private static weak var exclusiveOwner: Microphone?
     private let exclusive: Bool
     let opening: Int
+    private let openedAtUs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000
     let segments: AsyncStream<Segment>
     private(set) var preview: Segment?
     private(set) var isRunning = true
@@ -203,7 +204,9 @@ final class Segment {
 
     @discardableResult func stop(releasedAt: Int64? = nil, handoff: Bool = false) -> [Segment] {
         disruption?.cancel()
+        let stoppedAtUs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000
         isRunning = false
+        observe("microphone interval us \(openedAtUs) \(stoppedAtUs)")
         observe("stopped \(opening)")
         source.finish()
         if releasedAt != nil {

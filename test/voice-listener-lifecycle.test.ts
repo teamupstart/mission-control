@@ -681,19 +681,25 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.equal(peer.armedPoll.writableEnded, false);
   });
 
-  it("discards a private pipe hold at the physical legacy 120-second deadline without key-up", async t => {
-    ensureNativeStateLockAddon();
-    const { events, child, nextPoll, posted } = await launch(t, { localPipe: true, initialCapture: false });
-    const session = crypto.randomUUID();
-    (await nextPoll("first")).end(JSON.stringify({ revision: "armed", capture: false, inputDevice: "built-in",
-      roster: [], localHold: { session, grant: crypto.randomUUID() } }));
-    await nextPoll("armed");
-    // The physical timestamp leaves half a second of the hold budget at receipt.
-    const press = voiceHostTimeUs() - 119_500_000;
-    child.stdin.write(JSON.stringify({ action: "start", session, press }) + "\n");
-    await until(() => events.includes("holding audio"), "pending hold to open");
-    await until(() => events.includes("released microphone 1"), "missing key-up to discard held audio");
-    assert.deepEqual(posted, []);
+  for (const seconds of [120, 330]) it(`native watchdog discards a hold at the ${seconds}-second deadline without key-up`, async t => {
+    const peer = await armedPipe(t, "built-in", { captureSeconds: seconds === 330 ? 300 : undefined });
+    // Backdate the physical press. The listener runs the final second on its own asynchronous timer.
+    const deadlineUs = voiceHostTimeUs() + 1_000_000;
+    peer.start(deadlineUs - seconds * 1_000_000);
+    await until(() => peer.events.includes("holding audio"), "native microphone to buffer speech");
+    await until(() => peer.events.includes("released microphone 1"), "watchdog to discard the buffered hold");
+    // Use timestamps from the device, so waiting for stdout cannot hide an early stop.
+    const interval = peer.events.find(event => event.startsWith("microphone interval us "));
+    assert.ok(interval);
+    const [, , , opened, stopped] = interval.split(" ");
+    const stopDelayUs = Number(stopped) - deadlineUs;
+    assert.ok(Number(opened) < deadlineUs && stopDelayUs >= 0, `${interval} must span the last eligible microsecond before ${deadlineUs}`);
+    assert.ok(stopDelayUs < 1_000_000, "watchdog must close promptly after the deadline");
+    peer.child.stdin.end();
+    assert.deepEqual(await peer.closed, [0, null]);
+    assert.deepEqual(peer.posted, []);
+    assert.deepEqual(peer.localReleases, []);
+    t.diagnostic(`Native microphone stopped ${stopDelayUs} µs after the ${seconds}-second deadline with zero utterance posts.`);
   });
 
   it("the supervised Swift peer authenticates its polls, fetch and reports and acknowledges an unseen stop", async t => {

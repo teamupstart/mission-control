@@ -37,6 +37,7 @@ const mode = ${JSON.stringify(mode)};
 const sessionId = "factory-fixture-session";
 const session = { messages: [] };
 const settings = { modelId: "fixture-model", reasoningEffort: "low" };
+let initialized = false;
 const models = [{
   id: "fixture-model", displayName: "Fixture Model", shortDisplayName: "Fixture",
   modelProvider: "anthropic", supportedReasoningEfforts: ["low"], defaultReasoningEffort: "low",
@@ -78,6 +79,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       result = { models };
       break;
     case "droid.initialize_session":
+      initialized = true;
       assert.equal(params.cwd, process.cwd());
       assert.equal(params.autoRejectPermissionRequests, true);
       result = { sessionId, session, settings };
@@ -85,11 +87,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "droid.load_session":
       assert.equal(params.sessionId, sessionId);
       assert.equal(params.autoRejectPermissionRequests, true);
-      result = { session, settings, cwd: mode === "wrong-cwd" ? process.env.HOME : process.cwd() };
-      break;
-    case "droid.change_working_directory":
-      assert.equal(params.workingDirectory, process.cwd());
-      result = { resolvedPath: mode === "wrong-initial-cwd" ? process.env.HOME : process.cwd() };
+      result = { session, settings, cwd: mode === "wrong-cwd" || (initialized && mode === "wrong-initial-cwd")
+        ? process.env.HOME : process.cwd() };
       break;
     case "droid.close_session":
       result = {};
@@ -123,7 +122,7 @@ test("discovers models and opens and resumes through Droid's stdio protocol", as
   const requests = await calls();
   assert.deepEqual(requests.map(({ method }) => method), [
     "droid.list_models",
-    "droid.initialize_session", "droid.change_working_directory", "droid.close_session",
+    "droid.initialize_session", "droid.load_session", "droid.close_session",
     "droid.load_session", "droid.close_session",
   ]);
   const children = new Set(requests.map(({ pid }) => pid));
@@ -170,7 +169,7 @@ test("checks the directory Droid selects when initialization omits the worktree"
   assert.equal(entered, false);
   const requests = await calls();
   assert.deepEqual(requests.map(({ method }) => method), [
-    "droid.initialize_session", "droid.change_working_directory", "droid.close_session",
+    "droid.initialize_session", "droid.load_session", "droid.close_session",
   ]);
 });
 
@@ -192,7 +191,7 @@ test("keeps the verified session alive inside the callback and closes it on fail
   assert.ok(observed);
   const requests = await calls();
   assert.deepEqual(requests.map(({ method }) => method), [
-    "droid.initialize_session", "droid.change_working_directory", "droid.close_session",
+    "droid.initialize_session", "droid.load_session", "droid.close_session",
   ]);
   for (const { pid } of requests) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });

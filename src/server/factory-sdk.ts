@@ -43,7 +43,6 @@ const initializedSchema = z.object({
   worktree: z.object({ path: z.string().min(1) }).optional(),
 });
 const resumedSchema = z.object({ cwd: z.string().min(1) });
-const directorySchema = z.object({ resolvedPath: z.string().min(1) });
 const sessionOptions = { autoRejectPermissionRequests: true, disableBuiltinSkills: true };
 
 /** One probe process, with serial JSON-RPC calls and no model turns. */
@@ -175,9 +174,10 @@ export async function withFactorySession<T>(
     }
     try {
       if (reportedCwd === undefined) {
-        // Droid only reports a path at initialization when it created a worktree.
-        const result = await request("droid.change_working_directory", { workingDirectory: cwd });
-        reportedCwd = directorySchema.parse(result).resolvedPath;
+        // Initialization can omit the directory. Reload the fresh session in
+        // the same child to read its cwd without changing checkout trust.
+        const result = await request("droid.load_session", { sessionId: id, ...sessionOptions });
+        reportedCwd = resumedSchema.parse(result).cwd;
       }
       if (await realpath(reportedCwd) !== cwd) {
         throw new Error("Factory session opened in an unexpected directory.");

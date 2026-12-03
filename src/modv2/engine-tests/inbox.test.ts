@@ -178,6 +178,47 @@ test("a question in Needs you is answered in place, through the same route v1's 
   await ui.unmount();
 });
 
+test("a plan in Needs you opens its changes field and is approved in place, through the same route v1's pane uses", async ($, on) => {
+  const asked: string[] = [];
+  const posted: unknown[] = [];
+  const opened: unknown[] = [];
+  const planned = {
+    ...INBOX,
+    items: INBOX.items.map((row) =>
+      row.taskId === "ask" ? { ...row, pending: { reviewId: "p1", kind: "plan", summary: "Split the auth module", revisionHash: "abcdef0123456789", allowsText: false, dashboardOnly: false } } : row,
+    ),
+  };
+  const clock = world(on, asked, opened, (e) => {
+    if (e.url.includes("/dispatch/answers")) {
+      const body = JSON.parse(e.init.body);
+      posted.push(body);
+      return { reviewId: "p1", taskId: "ask", sent: body.action === "approve_plan" ? "Approved" : body.text, at: 3 };
+    }
+    return e.url.includes("/dispatch/inbox") ? planned : answer(e.url);
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+
+  // Both surfaces draw the plan's decision inside its card.
+  const desktop = await $.ui.mount(pane("desktop"));
+  await desktop.press({ key: "tab:needs-you" });
+  expect(await desktop.find({ type: "Text", text: /Revision abcdef01/ })).toBeDefined();
+  await desktop.press({ key: "changes:ask" });
+  expect(await desktop.find({ type: "Input" })).toBeDefined();
+  await desktop.unmount();
+
+  const ui = await $.ui.mount(pane("terminal"));
+  await ui.press({ key: "tab:needs-you" });
+  await ui.press({ key: "approve:ask" });
+  await clock.settle();
+  expect(posted).toEqual([{ action: "approve_plan", taskId: "ask", reviewId: "p1", revisionHash: "abcdef0123456789", sessionId: "s1", cwd: "/repo" }]);
+  expect(await ui.find({ type: "Text", text: /Sent to "auth-docs": Approved/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Split the auth module/ })).toBeUndefined();
+  await ui.unmount();
+});
+
 test("the inbox stays shut until it is asked for", async ($, on) => {
   const opened: unknown[] = [];
   const clock = world(on, [], opened);

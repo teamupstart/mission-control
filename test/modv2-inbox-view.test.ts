@@ -15,6 +15,10 @@ const actions: InboxActions = {
   send: () => undefined,
   setAnswerDraft: () => undefined,
   answer: (ask, what) => void answers.push({ ...ask, ...what }),
+  approve: (plan) => void answers.push({ approve: plan }),
+  toggleChanges: (plan) => void answers.push({ toggle: plan }),
+  setChangesDraft: (plan, text) => void answers.push({ draft: plan, text }),
+  requestChanges: (plan, text) => void answers.push({ changes: plan, text }),
 };
 
 /** The pane as a person reads it: a card as its heading in brackets and its lines, every other node as one line. */
@@ -67,6 +71,8 @@ function snapshot(overrides: Partial<InboxSnapshot> = {}): InboxSnapshot {
     notice: null,
     answering: null,
     answerDrafts: new Map(),
+    changing: null,
+    changeDrafts: new Map(),
     ...overrides,
   };
 }
@@ -215,7 +221,7 @@ test("While an answer is on its way its buttons dim and its field says so", () =
   assert.ok(drawn[1]?.kind === "input" && drawn[1].input.placeholder === "Sending…");
 });
 
-test("A resident's request opens like a question; a plan, a dashboard-only ask and one with nothing to choose draw no answer buttons", () => {
+test("A resident's request opens like a question; a plan is decided, not answered; a dashboard-only ask and one with nothing to choose draw no answer buttons", () => {
   const sections = asks([
     { reviewId: "r1", kind: "resident-request", question: "Run it now?", options: ["Run"], allowsText: false, dashboardOnly: false },
     { reviewId: "r2", kind: "plan", summary: "The plan", revisionHash: "abcdef0123", allowsText: false, dashboardOnly: false },
@@ -224,7 +230,7 @@ test("A resident's request opens like a question; a plan, a dashboard-only ask a
   ]);
   const nodes = inboxNodes(snapshot({ tab: "needs-you", sections }), 48, actions);
   const byCard = nodes.flatMap((node) => (node.kind === "card" ? [read(node.controls ?? [])] : []));
-  assert.deepEqual(byCard, [["[Run]"], [], [], ["Answer this one in Mission Control."]]);
+  assert.deepEqual(byCard, [["[Run]"], ["Revision abcdef01", "[Approve rev abcdef01]", "[Request changes]"], [], ["Answer this one in Mission Control."]]);
 });
 
 test("Answer controls are drawn only in Needs you, never while following a session", () => {
@@ -233,4 +239,51 @@ test("Answer controls are drawn only in Needs you, never while following a sessi
   const following = inboxNodes(snapshot({ tab: "needs-you", sections, chat: chat({ taskId: "t0", title: "task-0" }) }), 48, actions);
   assert.deepEqual(controls(following), []);
   assert.ok(!following.some((node) => node.kind === "input"));
+});
+
+const PLAN = { reviewId: "p1", kind: "plan" as const, summary: "Split the auth module", revisionHash: "abcdef0123456789", allowsText: false, dashboardOnly: false };
+const SHOWN = { taskId: "t0", reviewId: "p1", revisionHash: "abcdef0123456789" };
+
+test("A plan in Needs you is decided in place: its revision, Approve for that revision, and Request changes", () => {
+  const nodes = inboxNodes(snapshot({ tab: "needs-you", sections: asks([PLAN]) }), 48, actions);
+  const lines = read(nodes);
+  const at = lines.indexOf("[▲ task-0]");
+  assert.deepEqual(lines.slice(at, at + 6), ["[▲ task-0]", "  waited 3m · plan to approve", "  Split the auth module", "  Revision abcdef01", "  [Approve rev abcdef01]", "  [Request changes]"]);
+
+  const [, approve, changes] = controls(nodes);
+  assert.ok(approve?.kind === "button" && approve.button.primary === true && approve.button.hotkey === undefined, "approval takes focus and Enter, never one stray key");
+  assert.ok(changes?.kind === "button" && changes.button.hotkey === undefined);
+  approve.button.press();
+  changes.button.press();
+  assert.deepEqual(answers.splice(0), [{ approve: SHOWN }, { toggle: SHOWN }]);
+});
+
+test("Request changes opens a field for what should change, with what was typed for that revision", () => {
+  const sections = asks([PLAN]);
+  const drafts = new Map([["p1@abcdef0123456789", "keep the cache"]]);
+  const open = controls(inboxNodes(snapshot({ tab: "needs-you", sections, changing: "p1@abcdef0123456789", changeDrafts: drafts }), 48, actions));
+  const field = open[3];
+  assert.ok(field?.kind === "input");
+  assert.equal(field.input.placeholder, "What should change?");
+  assert.equal(field.input.value, "keep the cache");
+  field.input.onInput("keep the cache, drop the shim");
+  field.input.onSubmit("keep the cache, drop the shim");
+  assert.deepEqual(answers.splice(0), [
+    { draft: SHOWN, text: "keep the cache, drop the shim" },
+    { changes: SHOWN, text: "keep the cache, drop the shim" },
+  ]);
+
+  // A field opened for another revision is not this revision's field.
+  assert.equal(controls(inboxNodes(snapshot({ tab: "needs-you", sections, changing: "p1@0000" }), 48, actions)).length, 3);
+  const sending = controls(inboxNodes(snapshot({ tab: "needs-you", sections, changing: "p1@abcdef0123456789", answering: "p1" }), 48, actions));
+  assert.ok(sending[1]?.kind === "button" && sending[1].button.dim === true);
+  assert.ok(sending[3]?.kind === "input" && sending[3].input.placeholder === "Sending…");
+});
+
+test("A plan the dashboard keeps, or one with no revision to name, draws no decision controls", () => {
+  const sections = asks([
+    { ...PLAN, dashboardOnly: true },
+    { reviewId: "p2", kind: "plan", summary: "No revision yet", allowsText: false, dashboardOnly: false },
+  ]);
+  assert.deepEqual(controls(inboxNodes(snapshot({ tab: "needs-you", sections }), 48, actions)), []);
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { answerable, askKey, durationLabel, followedItem, groupInbox, tabCount, withoutAnswered } from "../src/modv2/hooks/inbox-model.ts";
+import { answerable, approvable, askKey, durationLabel, followedItem, groupInbox, tabCount, withoutAnswered } from "../src/modv2/hooks/inbox-model.ts";
 import { inbox, item, resident } from "./helpers/modv2-inbox-fixtures.ts";
 
 const ids = (rows: readonly { taskId: string }[]): string[] => rows.map((row) => row.taskId);
@@ -109,4 +109,15 @@ test("An answered ask leaves Needs you and its count, and a revised ask under th
   assert.equal(tabCount(hidden, "needs-you"), 1);
   const revised = groupInbox(inbox([{ ...first, pending: { ...first.pending!, revisionHash: "v2" } }], ["a"]), []);
   assert.deepEqual(ids(withoutAnswered(revised, answered).needsYou), ["a"]);
+});
+
+test("Only a plan the dashboard does not keep, at a revision it can name, is decided in place", () => {
+  const plan = (pending: Partial<NonNullable<Parameters<typeof item>[0]["pending"]>>) =>
+    item({ taskId: "p", state: "waiting", pending: { reviewId: "r", kind: "plan", allowsText: false, dashboardOnly: false, revisionHash: "abc", ...pending } });
+  assert.equal(approvable(plan({})), true);
+  assert.equal(approvable(plan({ dashboardOnly: true })), false);
+  assert.equal(approvable(plan({ revisionHash: undefined })), false);
+  assert.equal(approvable(plan({ kind: "plan-review" })), false);
+  assert.equal(approvable(plan({ kind: "question" })), false);
+  assert.equal(answerable(plan({})), false, "a plan is decided, never answered");
 });

@@ -4,7 +4,7 @@ import { clip, plain } from "../../mod/pane/text.ts";
 import type { PaneButton, PaneInput, PaneNode } from "../../mod/pane/types.ts";
 import type { HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
 import { backlogCard, cardColumns, needsYouCard, residentCard, sessionCard, waitingOn, type InboxCard } from "./inbox-card.ts";
-import { INBOX_TABS, answerable, followedItem, tabCount, type InboxSections, type InboxTab } from "./inbox-model.ts";
+import { INBOX_TABS, answerable, approvable, askKey, followedItem, shortRevision, tabCount, type InboxSections, type InboxTab } from "./inbox-model.ts";
 import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
 
 /**
@@ -16,7 +16,7 @@ import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
  * v1's pane nodes, plus what the inbox adds: a link that opens the dashboard, a card (pressable in
  * the list, a plain header while following), one block of a followed conversation with the name of
  * the agent that wrote it, and the composer in its prompt box. A Needs you card that the pane can
- * answer carries its answer controls, drawn inside its border.
+ * answer or decide carries its controls, drawn inside its border.
  */
 export type InboxNode =
   | PaneNode
@@ -55,12 +55,21 @@ export interface InboxSnapshot {
   answering: string | null;
   /** What the person has typed under each Needs you question, by `reviewId`. */
   answerDrafts: ReadonlyMap<string, string>;
+  /** The plan (`askKey`) whose "What should change?" field is open, if any. */
+  changing: string | null;
+  /** What the person has typed as changes to each plan, by `askKey`: feedback is for one revision. */
+  changeDrafts: ReadonlyMap<string, string>;
 }
 
 /** The ask an answer is for: the task and the review, so a question replaced since it was read is refused. */
 export interface AnswerTarget {
   taskId: string;
   reviewId: string;
+}
+
+/** A plan as the person read it: its ask and the revision drawn, so a plan revised since is refused, not decided. */
+export interface PlanTarget extends AnswerTarget {
+  revisionHash: string;
 }
 
 export interface InboxActions {
@@ -71,6 +80,11 @@ export interface InboxActions {
   send: (text: string) => void | Promise<void>;
   setAnswerDraft: (reviewId: string, text: string) => void;
   answer: (ask: AnswerTarget, what: { option: string } | { text: string }) => void | Promise<void>;
+  approve: (plan: PlanTarget) => void | Promise<void>;
+  /** Opens or closes the plan's "What should change?" field. */
+  toggleChanges: (plan: PlanTarget) => void;
+  setChangesDraft: (plan: PlanTarget, text: string) => void;
+  requestChanges: (plan: PlanTarget, text: string) => void | Promise<void>;
 }
 
 /** Cards a tab draws at most; the engine scrolls the pane body, so this only bounds the work. */
@@ -161,7 +175,7 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
   const followable = snapshot.tab !== "backlog";
   for (const card of cards) {
     const waiting = snapshot.tab === "needs-you" ? sections.needsYou.find((item) => item.taskId === card.follow.taskId) : undefined;
-    const controls = waiting ? answerNodes(snapshot, waiting, columns, actions) : [];
+    const controls = waiting ? [...answerNodes(snapshot, waiting, columns, actions), ...planNodes(snapshot, waiting, actions)] : [];
     out.push({ kind: "card", card, press: followable ? () => actions.follow(card.follow) : null, ...(controls.length > 0 ? { controls } : {}) });
   }
   const more = tabCount(sections, snapshot.tab) - cards.length;
@@ -178,7 +192,7 @@ export const ANSWER_OPTION_CAP = 9;
  * person's own words when the question takes text, as v1's Needs you opens an item. The buttons come
  * first, so the focus ring reaches them before the field. The tab row holds 1 to 4, so options are
  * reached by focus and Enter, not by digit. A question that offers neither is answered in Mission
- * Control. Plans and reviews draw no controls here.
+ * Control. Plans are decided by `planNodes`; reviews draw no controls here.
  */
 function answerNodes(snapshot: InboxSnapshot, item: HomeDispatchInboxItem, columns: number, actions: InboxActions): PaneNode[] {
   if (!answerable(item)) return [];
@@ -209,6 +223,53 @@ function answerNodes(snapshot: InboxSnapshot, item: HomeDispatchInboxItem, colum
     });
   } else if (options.length === 0) {
     out.push(text([span("Answer this one in Mission Control.", "meta")]));
+  }
+  return out;
+}
+
+/**
+ * Deciding a plan in place, under its card, as v1's Needs you opens one: the revision the person is
+ * reading, Approve for that revision, and Request changes, which opens a field for what should
+ * change. Neither takes a hotkey: approval is reached by focus and confirmed with Enter, never by
+ * one stray key, and a letter would be shared by every plan card at once.
+ */
+function planNodes(snapshot: InboxSnapshot, item: HomeDispatchInboxItem, actions: InboxActions): PaneNode[] {
+  if (!approvable(item)) return [];
+  const { pending } = item;
+  const plan: PlanTarget = { taskId: item.taskId, reviewId: pending.reviewId, revisionHash: pending.revisionHash };
+  const sending = snapshot.answering === pending.reviewId;
+  const revision = shortRevision(pending.revisionHash);
+  const out: PaneNode[] = [
+    text([span(`Revision ${revision}`, "meta")]),
+    button({
+      key: `approve:${item.taskId}`,
+      label: `Approve rev ${revision}`,
+      group: "action",
+      primary: true,
+      ...(sending ? { dim: true } : {}),
+      press: () => actions.approve(plan),
+    }),
+    button({
+      key: `changes:${item.taskId}`,
+      label: "Request changes",
+      group: "action",
+      ...(sending ? { dim: true } : {}),
+      press: () => actions.toggleChanges(plan),
+    }),
+  ];
+  const key = askKey(pending);
+  if (snapshot.changing === key) {
+    out.push({
+      kind: "input",
+      input: {
+        key: `changes-text:${item.taskId}`,
+        placeholder: sending ? "Sending…" : "What should change?",
+        value: snapshot.changeDrafts.get(key) ?? "",
+        submitLabel: "Send",
+        onInput: (value) => actions.setChangesDraft(plan, value),
+        onSubmit: (value) => actions.requestChanges(plan, value),
+      },
+    });
   }
   return out;
 }

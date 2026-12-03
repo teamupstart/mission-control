@@ -44,7 +44,7 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
     residents: () => fetchResidents(fetcher, { repoRoot: null, sessionId }),
     transcript: (taskId, since) => fetchTranscript(fetcher, { taskId, sessionId, since }),
     send: (taskId, text) => postSend(fetcher, taskId, { sessionId, text }),
-    answer: (request) => postAnswer(fetcher, { action: "answer", sessionId, cwd, ...request }),
+    answer: (request) => postAnswer(fetcher, { ...request, sessionId, cwd }),
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
     redraw: () => $.ui.invalidate("ui.render"),
@@ -130,6 +130,10 @@ function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
     send: (text) => ctl.send(text),
     setAnswerDraft: (reviewId, text) => ctl.setAnswerDraft(reviewId, text),
     answer: (ask, what) => ctl.answer(ask, what),
+    approve: (plan) => ctl.approve(plan),
+    toggleChanges: (plan) => ctl.toggleChanges(plan),
+    setChangesDraft: (plan, text) => ctl.setChangesDraft(plan, text),
+    requestChanges: (plan, text) => ctl.requestChanges(plan, text),
   };
 }
 

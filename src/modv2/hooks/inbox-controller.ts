@@ -1,4 +1,5 @@
 import type {
+  HomeDispatchAnswerRequest,
   HomeDispatchInbox,
   HomeDispatchReceipt,
   HomeDispatchResident,
@@ -9,8 +10,13 @@ import type {
 import type { DaemonResult } from "../../mod/client.ts";
 import { refusalText } from "../../mod/pane/controller.ts";
 import { plain } from "../../mod/pane/text.ts";
-import { answerable, askKey, groupInbox, withoutAnswered, type InboxSections, type InboxTab } from "./inbox-model.ts";
-import type { AnswerTarget, ChatSnapshot, Health, InboxSnapshot } from "./inbox-view.ts";
+import { answerable, approvable, askKey, groupInbox, shortRevision, withoutAnswered, type InboxSections, type InboxTab } from "./inbox-model.ts";
+import type { AnswerTarget, ChatSnapshot, Health, InboxSnapshot, PlanTarget } from "./inbox-view.ts";
+
+type PaneDecision = Extract<HomeDispatchAnswerRequest, { action: "answer" | "approve_plan" | "request_changes" }>;
+
+/** What the pane sends to `POST /dispatch/answers`, less the calling session, which `inbox-pane.ts` adds. */
+export type InboxAnswerRequest = PaneDecision extends infer R ? (R extends unknown ? Omit<R, "sessionId" | "cwd" | "fromForm"> : never) : never;
 
 /**
  * The inbox pane's one stateful piece: it polls the daemon while the pane is shown, follows one
@@ -27,8 +33,8 @@ export interface InboxControllerDeps {
   residents: () => Promise<DaemonResult<HomeDispatchResidents>>;
   transcript: (taskId: string, since: number) => Promise<DaemonResult<HomeDispatchTranscript>>;
   send: (taskId: string, text: string) => Promise<DaemonResult<{ ok: true; at: number }>>;
-  /** `POST /dispatch/answers` with `action: "answer"`; the pane adds the calling session. */
-  answer: (request: AnswerTarget & ({ option: string } | { text: string })) => Promise<DaemonResult<HomeDispatchReceipt>>;
+  /** `POST /dispatch/answers`: an answer, a plan approval or a request for changes. The pane adds the calling session. */
+  answer: (request: InboxAnswerRequest) => Promise<DaemonResult<HomeDispatchReceipt>>;
   after: (ms: number, fn: () => void) => { cancel: () => void };
   /** The engine's clock, read once per list read so "waited 12m" is measured from what was read. */
   now: () => Promise<number>;
@@ -62,6 +68,14 @@ export interface InboxController {
   setAnswerDraft: (reviewId: string, text: string) => void;
   /** Answers a waiting question in place with one of its options or the person's words. */
   answer: (ask: AnswerTarget, what: { option: string } | { text: string }) => Promise<void>;
+  /** Approves the plan at the revision the person read; a plan revised since is refused, not approved. */
+  approve: (plan: PlanTarget) => Promise<void>;
+  /** Opens or closes the plan's "What should change?" field, one plan at a time, as v1's pane does. */
+  toggleChanges: (plan: PlanTarget) => void;
+  /** What the person typed as changes, kept per plan revision: feedback written for one is not sent to another. */
+  setChangesDraft: (plan: PlanTarget, text: string) => void;
+  /** Sends what should change about the revision the person read. Blank feedback is refused. */
+  requestChanges: (plan: PlanTarget, text: string) => Promise<void>;
   stop: () => void;
 }
 
@@ -104,6 +118,10 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   const answered = new Set<string>();
   /** The ask (`reviewId`) whose answer is on its way. One at a time, as v1's pane sends them. */
   let answering: string | null = null;
+  /** The plan (`askKey`) whose "What should change?" field is open. */
+  let changing: string | null = null;
+  /** Change requests per plan revision (`askKey`): a revised plan starts with an empty field. */
+  const changeDrafts = new Map<string, string>();
 
   const listLoop = loop(deps, () => listDelay(), readList);
   const chatLoop = loop(deps, () => POLL.chatMs, readChat);
@@ -145,6 +163,57 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     const reviews = new Set(listed.map((pending) => pending.reviewId));
     for (const key of answered) if (!keys.has(key)) answered.delete(key);
     for (const reviewId of answerDrafts.keys()) if (!reviews.has(reviewId)) answerDrafts.delete(reviewId);
+    for (const key of changeDrafts.keys()) if (!keys.has(key)) changeDrafts.delete(key);
+    if (changing !== null && !keys.has(changing)) changing = null;
+  }
+
+  const waitingItem = (ask: AnswerTarget) => sections?.needsYou.find((candidate) => candidate.taskId === ask.taskId && candidate.pending?.reviewId === ask.reviewId);
+
+  /**
+   * Sends one answer or decision for an ask that is waiting, as v1's pane sends them: one in flight
+   * at a time, the ask hidden at once on success and the list read again, and a refusal worded by
+   * v1 with what was typed kept. `key` is the ask at the revision the person acted on, taken before
+   * the call, so a read mid-flight cannot change what is hidden. `settled` clears what was typed.
+   */
+  async function submit(title: string, key: string, request: InboxAnswerRequest, settled: () => void): Promise<void> {
+    // One answer in flight: a second press is not a second answer.
+    if (answering !== null) return;
+    answering = request.reviewId;
+    notice = null;
+    deps.redraw();
+    try {
+      const result = await deps.answer(request);
+      if (result.kind === "ok") {
+        answered.add(key);
+        settled();
+        notice = { tone: "ok", text: `Sent to "${plain(title)}": ${plain(result.value.sent)}` };
+        regroup();
+        // Read the list now, so the task's next state shows without waiting for the poll.
+        listLoop.now();
+      } else {
+        // What was typed stays in the field: nothing was sent, nothing is lost.
+        notice = { tone: "error", text: refusalText(result, read?.inbox.items.map((candidate) => candidate.taskId) ?? []) };
+        // An ask that moved on is read again, so the new one is what shows.
+        if (result.kind === "error" && (result.status === 409 || result.status === 404)) listLoop.now();
+      }
+    } finally {
+      answering = null;
+      deps.redraw();
+    }
+  }
+
+  /**
+   * The plan still waiting at the revision the person read, or null with the person told and nothing
+   * sent, in v1's words. Feedback written for an older revision is not carried to the new one.
+   */
+  function livePlan(plan: PlanTarget, then: string) {
+    const live = sections?.needsYou.find((candidate) => candidate.taskId === plan.taskId);
+    if (live && approvable(live) && live.pending.reviewId === plan.reviewId && live.pending.revisionHash === plan.revisionHash) return live;
+    const now = live?.pending?.revisionHash ? ` Revision ${shortRevision(live.pending.revisionHash)} is now shown.` : "";
+    if (changing === askKey(plan)) changing = null;
+    notice = { tone: "error", text: `The plan changed since you read it.${now} Review it, then ${then}. Nothing was sent.` };
+    deps.redraw();
+    return null;
   }
 
   function failed(failure: Failure): void {
@@ -201,6 +270,8 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       chat: chat ? { ...chat } : null,
       answering,
       answerDrafts: new Map(answerDrafts),
+      changing,
+      changeDrafts: new Map(changeDrafts),
     }),
     selectTab: (next) => {
       if (tab === next) return;
@@ -286,37 +357,46 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
         notice = { tone: "error", text: "Write an answer first." };
         return deps.redraw();
       }
-      // One answer in flight: a second press is not a second answer.
+      // One answer in flight: a second press is not a second answer (`submit` holds the same line).
       if (answering !== null) return;
-      const item = sections?.needsYou.find((candidate) => candidate.taskId === ask.taskId && candidate.pending?.reviewId === ask.reviewId);
+      const item = waitingItem(ask);
       if (!item || !answerable(item)) {
         notice = { tone: "error", text: "This question is no longer waiting. Nothing was sent." };
         return deps.redraw();
       }
-      // The revision is the one the person answered, taken before the call, so a read mid-flight cannot change what is hidden.
-      const key = askKey(item.pending);
-      answering = ask.reviewId;
-      notice = null;
+      await submit(item.title, askKey(item.pending), { action: "answer", ...ask, ...what }, () => answerDrafts.delete(ask.reviewId));
+    },
+    approve: async (plan) => {
+      const item = livePlan(plan, "approve");
+      if (!item) return;
+      const key = askKey(plan);
+      await submit(item.title, key, { action: "approve_plan", ...plan }, () => {
+        if (changing === key) changing = null;
+        changeDrafts.delete(key);
+      });
+    },
+    toggleChanges: (plan) => {
+      const key = askKey(plan);
+      changing = changing === key ? null : key;
       deps.redraw();
-      try {
-        const result = await deps.answer({ ...ask, ...what });
-        if (result.kind === "ok") {
-          answered.add(key);
-          answerDrafts.delete(ask.reviewId);
-          notice = { tone: "ok", text: `Sent to "${plain(item.title)}": ${plain(result.value.sent)}` };
-          regroup();
-          // Read the list now, so the task's next state shows without waiting for the poll.
-          listLoop.now();
-        } else {
-          // The draft stays in the field: nothing was sent, nothing is lost.
-          notice = { tone: "error", text: refusalText(result, read?.inbox.items.map((candidate) => candidate.taskId) ?? []) };
-          // A question that moved on is read again, so the new one is what shows.
-          if (result.kind === "error" && (result.status === 409 || result.status === 404)) listLoop.now();
-        }
-      } finally {
-        answering = null;
-        deps.redraw();
+    },
+    setChangesDraft: (plan, text) => {
+      // No redraw, as with the composer: the field already shows what was typed.
+      changeDrafts.set(askKey(plan), text);
+    },
+    requestChanges: async (plan, text) => {
+      // Feedback is for the revision the person read: a plan revised since is refused, not sent.
+      const item = livePlan(plan, "send changes");
+      if (!item) return;
+      if (text.trim() === "") {
+        notice = { tone: "error", text: "Say what should change first." };
+        return deps.redraw();
       }
+      const key = askKey(plan);
+      await submit(item.title, key, { action: "request_changes", taskId: plan.taskId, reviewId: plan.reviewId, text }, () => {
+        if (changing === key) changing = null;
+        changeDrafts.delete(key);
+      });
     },
     stop: () => {
       stopped = true;

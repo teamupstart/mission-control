@@ -53,7 +53,8 @@ function harness(overrides: Partial<InboxControllerDeps> = {}) {
     },
     answer: async (request) => {
       calls.push(`answer:${JSON.stringify(request)}`);
-      return ok({ taskId: request.taskId, reviewId: request.reviewId, sent: "option" in request ? request.option : request.text, at: 1 });
+      const sent = request.action === "approve_plan" ? "Approved" : (("option" in request ? request.option : undefined) ?? request.text ?? "");
+      return ok({ taskId: request.taskId, reviewId: request.reviewId, sent, at: 1 });
     },
     after: (ms, fn) => {
       const timer = { ms, fn, cancelled: false };
@@ -227,7 +228,7 @@ test("Choosing an option answers the question, hides it at once, and reads the l
 
   await ctl.answer({ taskId: "ask", reviewId: "r1" }, { option: "Yes" });
   await settle();
-  assert.ok(calls.includes("answer:" + JSON.stringify({ taskId: "ask", reviewId: "r1", option: "Yes" })));
+  assert.ok(calls.includes("answer:" + JSON.stringify({ action: "answer", taskId: "ask", reviewId: "r1", option: "Yes" })));
   assert.deepEqual(waiting(ctl), [], "the answered ask leaves Needs you before the daemon drops it");
   assert.deepEqual(ctl.snapshot().notice, { tone: "ok", text: 'Sent to "auth-docs": Yes' });
   assert.ok(state.reads > before, "the list is read again at once");
@@ -246,7 +247,7 @@ test("Free text is sent as typed; a blank answer is refused before anything is s
   ctl.setAnswerDraft("r1", "keep it one more release");
   assert.equal(ctl.snapshot().answerDrafts.get("r1"), "keep it one more release");
   await ctl.answer({ taskId: "ask", reviewId: "r1" }, { text: "keep it one more release" });
-  assert.ok(calls.includes("answer:" + JSON.stringify({ taskId: "ask", reviewId: "r1", text: "keep it one more release" })));
+  assert.ok(calls.includes("answer:" + JSON.stringify({ action: "answer", taskId: "ask", reviewId: "r1", text: "keep it one more release" })));
   assert.equal(ctl.snapshot().answerDrafts.get("r1"), undefined, "a sent answer's draft is cleared");
 });
 
@@ -310,4 +311,117 @@ test("An answered ask stays hidden while the daemon still lists it, and is forgo
   state.listed = true;
   await fire();
   assert.deepEqual(waiting(ctl), ["ask"], "the same ask asked again after it left is shown again");
+});
+
+const PLAN = { reviewId: "p1", kind: "plan" as const, summary: "Split the auth module", revisionHash: "abcdef0123456789", allowsText: false, dashboardOnly: false };
+const SHOWN = { taskId: "t-plan", reviewId: "p1", revisionHash: "abcdef0123456789" };
+
+/** A daemon whose inbox has one plan to approve, at `state.revision`, while `state.listed` holds. */
+function planning(overrides: Partial<InboxControllerDeps> = {}) {
+  const state = { listed: true, revision: PLAN.revisionHash, reads: 0 };
+  const h = harness({
+    inbox: async () => {
+      state.reads++;
+      const rows = state.listed ? [item({ taskId: "t-plan", title: "auth-split", state: "waiting", pending: { ...PLAN, revisionHash: state.revision } })] : [];
+      return ok(inbox(rows, state.listed ? ["t-plan"] : []));
+    },
+    ...overrides,
+  });
+  return { ...h, state };
+}
+
+const answers = (calls: readonly string[]) => calls.filter((c) => c.startsWith("answer:")).map((c) => JSON.parse(c.slice("answer:".length)));
+
+test("Approving a plan sends approve_plan for the revision read, hides it at once, and reads the list again", async () => {
+  const { ctl, calls, state } = planning();
+  ctl.setShown(true);
+  await settle();
+  const before = state.reads;
+  await ctl.approve(SHOWN);
+  await settle();
+  assert.deepEqual(answers(calls), [{ action: "approve_plan", taskId: "t-plan", reviewId: "p1", revisionHash: "abcdef0123456789" }]);
+  assert.deepEqual(waiting(ctl), []);
+  assert.deepEqual(ctl.snapshot().notice, { tone: "ok", text: 'Sent to "auth-split": Approved' });
+  assert.ok(state.reads > before);
+});
+
+test("Request changes opens one field per plan revision; blank feedback is refused and sent feedback clears it", async () => {
+  const { ctl, calls } = planning();
+  ctl.setShown(true);
+  await settle();
+  ctl.toggleChanges(SHOWN);
+  assert.equal(ctl.snapshot().changing, "p1@abcdef0123456789");
+  await ctl.requestChanges(SHOWN, "  ");
+  assert.equal(ctl.snapshot().notice?.text, "Say what should change first.");
+  assert.deepEqual(answers(calls), []);
+
+  ctl.setChangesDraft(SHOWN, "keep the session cache");
+  assert.equal(ctl.snapshot().changeDrafts.get("p1@abcdef0123456789"), "keep the session cache");
+  await ctl.requestChanges(SHOWN, "keep the session cache");
+  assert.deepEqual(answers(calls), [{ action: "request_changes", taskId: "t-plan", reviewId: "p1", text: "keep the session cache" }]);
+  assert.equal(ctl.snapshot().changing, null, "the field closes once the changes are sent");
+  assert.equal(ctl.snapshot().changeDrafts.size, 0);
+  assert.deepEqual(waiting(ctl), []);
+
+  ctl.toggleChanges(SHOWN);
+  ctl.toggleChanges(SHOWN);
+  assert.equal(ctl.snapshot().changing, null, "a second press closes the field");
+});
+
+test("A plan revised since it was read is neither approved nor sent changes, and says which revision shows now", async () => {
+  const { ctl, calls, state, fire } = planning();
+  ctl.setShown(true);
+  await settle();
+  ctl.toggleChanges(SHOWN);
+  ctl.setChangesDraft(SHOWN, "old feedback");
+  state.revision = "fedcba9876543210";
+  await fire();
+
+  await ctl.approve(SHOWN);
+  assert.deepEqual(ctl.snapshot().notice, { tone: "error", text: "The plan changed since you read it. Revision fedcba98 is now shown. Review it, then approve. Nothing was sent." });
+  await ctl.requestChanges(SHOWN, "old feedback");
+  assert.equal(ctl.snapshot().notice?.text, "The plan changed since you read it. Revision fedcba98 is now shown. Review it, then send changes. Nothing was sent.");
+  assert.deepEqual(answers(calls), []);
+  assert.equal(ctl.snapshot().changing, null, "the field for the old revision is closed");
+  assert.equal(ctl.snapshot().changeDrafts.size, 0, "feedback written for the old revision is let go");
+
+  state.listed = false;
+  await fire();
+  await ctl.approve(SHOWN);
+  assert.equal(ctl.snapshot().notice?.text, "The plan changed since you read it. Review it, then approve. Nothing was sent.");
+});
+
+test("A refused decision keeps the plan and what was typed, says why in v1's words, and a 409 reads the list again", async () => {
+  const { ctl, state } = planning({ answer: async () => ({ kind: "error", status: 409, message: "The plan on t-plan was revised." }) });
+  ctl.setShown(true);
+  await settle();
+  ctl.toggleChanges(SHOWN);
+  ctl.setChangesDraft(SHOWN, "smaller steps");
+  const before = state.reads;
+  await ctl.requestChanges(SHOWN, "smaller steps");
+  await settle();
+  assert.deepEqual(waiting(ctl), ["t-plan"]);
+  assert.equal(ctl.snapshot().changing, "p1@abcdef0123456789");
+  assert.equal(ctl.snapshot().changeDrafts.get("p1@abcdef0123456789"), "smaller steps");
+  assert.deepEqual(ctl.snapshot().notice, { tone: "error", text: "The plan on this worker was revised. Nothing was sent." });
+  assert.ok(state.reads > before);
+});
+
+test("A second approval while a decision is on its way is not a second decision", async () => {
+  let release: () => void = () => undefined;
+  const { ctl, calls } = planning({
+    answer: (request) => {
+      calls.push("answer:" + JSON.stringify(request));
+      return new Promise((resolve) => (release = () => resolve(ok({ taskId: request.taskId, reviewId: request.reviewId, sent: "Approved", at: 1 }))));
+    },
+  });
+  ctl.setShown(true);
+  await settle();
+  const first = ctl.approve(SHOWN);
+  assert.equal(ctl.snapshot().answering, "p1");
+  await ctl.approve(SHOWN);
+  await ctl.requestChanges(SHOWN, "wait");
+  release();
+  await first;
+  assert.equal(answers(calls).length, 1);
 });

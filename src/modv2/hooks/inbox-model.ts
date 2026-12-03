@@ -1,5 +1,6 @@
 import type { HomeDispatchInbox, HomeDispatchInboxItem, HomeDispatchResident } from "@shared/home-dispatch.ts";
 import { isQuestionLike } from "../../mod/pane/needs-you.ts";
+import { plain } from "../../mod/pane/text.ts";
 
 /**
  * The inbox pane's three sections, as plain data. Pure: no engine, no daemon, so every rule here is
@@ -118,10 +119,24 @@ type Pending = NonNullable<HomeDispatchInboxItem["pending"]>;
 
 /**
  * Whether the pane answers an item in place, as v1's Needs you does: a question or a resident's
- * request the dashboard does not keep for itself. Plans, reviews and dashboard-only asks are not.
+ * request the dashboard does not keep for itself. Plans are decided (`approvable`), not answered;
+ * reviews and dashboard-only asks are neither.
  */
 export function answerable(item: HomeDispatchInboxItem): item is HomeDispatchInboxItem & { pending: Pending } {
   return item.pending !== undefined && !item.pending.dashboardOnly && isQuestionLike(item.pending.kind);
+}
+
+/**
+ * Whether the pane decides a plan in place, as v1's Needs you does: a plan the dashboard does not
+ * keep for itself, at a revision the decision can name. Approval is sent for that revision only.
+ */
+export function approvable(item: HomeDispatchInboxItem): item is HomeDispatchInboxItem & { pending: Pending & { revisionHash: string } } {
+  return item.pending !== undefined && !item.pending.dashboardOnly && item.pending.kind === "plan" && Boolean(item.pending.revisionHash);
+}
+
+/** The first eight characters of a plan revision, as v1 names one to the person. */
+export function shortRevision(revisionHash: string): string {
+  return plain(revisionHash).slice(0, 8);
 }
 
 /** One ask at one revision, as v1 keys what it has answered: a revised ask under one review is a new ask. */

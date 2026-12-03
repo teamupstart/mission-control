@@ -474,15 +474,26 @@ test("retention preserves unconfirmed external workloads and local owners until 
   });
   db.prepare(`INSERT INTO workflow_repository_workloads(id,attempt_id,digest,state,deadline)
     VALUES('retention-call',?,'digest','cancellation_pending',1)`).run(attempt);
+  db.exec(`INSERT INTO workflow_repository_artifacts(digest,locator,metadata_json,state,created_at)
+    VALUES('digest','retention-locator','{}','ready',1);
+    INSERT INTO workflow_repository_snapshot_claims(submission_id,digest,state,created_at)
+    VALUES('retention-sub','digest','active',1)`);
+  const claim = () => db.prepare("SELECT state FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(sub)?.state;
+  const compact = () => store.runRetention({ rawEvidenceBefore: 10, completedRunsBefore: 0, maxCompletedRuns: 100, now: 10 }).compactedRunIds;
   const sweep = () => store.runRetention({ rawEvidenceBefore: 0, completedRunsBefore: 10, maxCompletedRuns: 0, now: 10 }).deletedRunIds;
+  assert.deepEqual(compact(), []);
   assert.equal(store.workflowStatusCounts().completedRunCount, 0);
   assert.deepEqual(sweep(), []);
   db.exec("INSERT INTO workflow_repository_local_owners(workload_id) VALUES('retention-call')");
   db.exec("UPDATE workflow_repository_workloads SET state='failed' WHERE id='retention-call'");
   assert.deepEqual(sweep(), []);
   assert.ok(store.repositoryLocalOwner("retention-call"));
+  assert.equal(claim(), "active");
+  assert.deepEqual(compact(), []);
   db.exec("DELETE FROM workflow_repository_local_owners WHERE workload_id='retention-call'");
   assert.equal(store.workflowStatusCounts().completedRunCount, 1);
+  assert.deepEqual(compact(), [run]);
+  assert.equal(claim(), "released");
   assert.deepEqual(sweep(), [run]);
 });
 

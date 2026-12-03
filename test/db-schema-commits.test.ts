@@ -217,7 +217,7 @@ test("an existing pooled slot schema gains the optional installed-roots proof on
   const { d } = freshDatabase();
   try {
     upgradeDatabaseToCurrentSchema(d);
-    d.exec("ALTER TABLE worktree_slots DROP COLUMN deps_installed_roots; PRAGMA user_version = 84");
+    d.exec("ALTER TABLE worktree_slots DROP COLUMN deps_installed_roots; PRAGMA user_version = 85");
     upgradeDatabaseToCurrentSchema(d);
     const column = d.prepare("SELECT name, dflt_value FROM pragma_table_info('worktree_slots') WHERE name = ?").get("deps_installed_roots");
     assert.deepEqual({ ...column }, { name: "deps_installed_roots", dflt_value: null });

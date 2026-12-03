@@ -371,8 +371,9 @@ let db: DatabaseSync | undefined;
 // 82: retain native request-to-final ancestry while scanning and stage replies with or without a receipt.
 // 83: retain the digest of a plain final proposed before a Codex turn received another input.
 // 84: maintain history aggregates and index workflow resumption and repository probe reads.
-// 85: verify the roots of a cached dependency installation after pooled checkout cleanup.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 85;
+// 85: journal snapshot removal and retain released repository summaries.
+// 86: verify the roots of a cached dependency installation after pooled checkout cleanup.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 86;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1633,6 +1634,23 @@ function createSchemaObjects(d: DatabaseSync): void {
       created_at INTEGER NOT NULL, verified_at INTEGER, verification_error TEXT, cleanup_requested_at INTEGER,
       cleanup_attempted_at INTEGER, cleanup_error TEXT
     );
+    -- A superseded removal can outlive the newly published artifact for the same digest.
+    CREATE TABLE IF NOT EXISTS workflow_repository_manifest_objects (
+      digest TEXT PRIMARY KEY NOT NULL, object_hashes_json TEXT NOT NULL, published_device TEXT, published_inode TEXT
+    );
+    CREATE TABLE IF NOT EXISTS workflow_repository_digest_removals (
+      id TEXT PRIMARY KEY NOT NULL, digest TEXT NOT NULL, device TEXT, inode TEXT, byte_count INTEGER NOT NULL,
+      detached INTEGER NOT NULL DEFAULT 0, superseded INTEGER NOT NULL DEFAULT 0, cleanup_attempted_at INTEGER, cleanup_error TEXT,
+      directory_removed INTEGER NOT NULL DEFAULT 0, receipt_inode TEXT, transit_guard TEXT,
+      transit_revision INTEGER NOT NULL DEFAULT 0, rollback_nonce TEXT, rollback_phase TEXT NOT NULL DEFAULT 'reserved',
+      rollback_entry TEXT NOT NULL DEFAULT 'previous', quarantined INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS workflow_repository_removal_files (
+      removal_id TEXT PRIMARY KEY NOT NULL REFERENCES workflow_repository_digest_removals(id) ON DELETE CASCADE,
+      inventory_json TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, phase TEXT NOT NULL DEFAULT 'reserved' CHECK(phase IN ('reserved','moving','staged'))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_repository_current_removal
+      ON workflow_repository_digest_removals(digest) WHERE superseded=0;
     CREATE TABLE IF NOT EXISTS workflow_repository_snapshot_claims (
       submission_id TEXT PRIMARY KEY REFERENCES workflow_submissions(id) ON DELETE CASCADE,
       digest TEXT NOT NULL REFERENCES workflow_repository_artifacts(digest) ON DELETE RESTRICT,
@@ -4111,6 +4129,34 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
  * idempotent - this block runs on every start, not just on an upgrade.
  */
 function migrate(d: DatabaseSync): void {
+  // Preview databases already have these tables. Enforce the key invariant there
+  // without rebuilding tables that own outstanding removal charges.
+  if (databaseSchemaVersion(d) < 85) {
+    for (const [table, key] of [
+      ["workflow_repository_manifest_objects", "digest"],
+      ["workflow_repository_digest_removals", "id"],
+      ["workflow_repository_removal_files", "removal_id"],
+    ] as const) {
+      if (d.prepare(`SELECT 1 FROM pragma_table_info(?) WHERE name=? AND "notnull"=0`).get(table, key)) {
+        for (const [suffix, event] of [["insert", "INSERT"], ["update", `UPDATE OF ${key}`]]) {
+          d.exec(`CREATE TRIGGER IF NOT EXISTS ${table}_require_key_${suffix} BEFORE ${event} ON ${table}
+            WHEN NEW.${key} IS NULL BEGIN SELECT RAISE(ABORT, 'repository key is required'); END`);
+        }
+      }
+    }
+  }
+  addColumn(d, "workflow_repository_manifest_objects", "published_device", "TEXT");
+  addColumn(d, "workflow_repository_manifest_objects", "published_inode", "TEXT");
+  addColumn(d, "workflow_repository_removal_files", "verified", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_digest_removals", "directory_removed", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_digest_removals", "quarantined", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_digest_removals", "rollback_nonce", "TEXT");
+  addColumn(d, "workflow_repository_digest_removals", "rollback_entry", "TEXT NOT NULL DEFAULT 'previous'");
+  addColumn(d, "workflow_repository_digest_removals", "rollback_phase", "TEXT NOT NULL DEFAULT 'reserved'");
+  addColumn(d, "workflow_repository_digest_removals", "receipt_inode", "TEXT");
+  addColumn(d, "workflow_repository_digest_removals", "transit_guard", "TEXT");
+  addColumn(d, "workflow_repository_digest_removals", "transit_revision", "INTEGER NOT NULL DEFAULT 0");
+  d.exec("CREATE INDEX IF NOT EXISTS idx_repository_removal_transit ON workflow_repository_digest_removals(transit_guard) WHERE transit_guard IS NOT NULL");
   addColumn(d, "terminal_launch_warnings", "unread_names", "TEXT");
   addColumn(d, "workflow_versions", "source_snapshot_fingerprint", "TEXT");
   const pending = d.prepare(`SELECT id, graph_json FROM workflow_versions
@@ -4540,6 +4586,7 @@ function migrate(d: DatabaseSync): void {
   // guard falls back to the full fingerprint for those rows, which is exactly what it did
   // before, so an upgraded database keeps its historical behaviour on historical rows.
   addColumn(d, "workflow_submissions", "repository_fingerprint", "TEXT");
+  addColumn(d, "workflow_submissions", "repository_snapshot_summary_json", "TEXT");
   addColumn(d, "workflow_evidence_owners", "continuation_packet", "TEXT");
   addColumn(d, "workflow_evidence_owners", "continuation_checkout", "TEXT");
   addColumn(d, "workflow_evidence_owners", "all_generation", "INTEGER NOT NULL DEFAULT 0");

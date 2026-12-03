@@ -90,7 +90,10 @@ async function dependencyTree(path: string, sha: string, git: typeof isolatedGit
     }
     return directories.has(entry) ? "directory" : undefined;
   }
-  return { roots, trackedLinks, directories, files, venvConfigs, committedTarget, isSourceDirectory, resetEntry };
+  async function suppliesSource(entry: string) {
+    return files.has(entry) || await isSourceDirectory(entry);
+  }
+  return { roots, trackedLinks, directories, files, venvConfigs, committedTarget, suppliesSource, resetEntry };
 }
 
 const evidenceName = ".ignored-evidence";
@@ -195,7 +198,7 @@ async function verifyBatchLink(path: string, entry: string, batch: MoveBatch) {
 const pythonInterpreter = /^(?:python(?:3(?:\.\d+)?t?)?|𝜋thon)$/u;
 const maxVenvConfig = 16 * 1024;
 
-function sweepInventory(path: string, { roots, trackedLinks, directories, files, venvConfigs, committedTarget, isSourceDirectory, resetEntry }: Awaited<ReturnType<typeof dependencyTree>>,
+function sweepInventory(path: string, { roots, trackedLinks, directories, files, venvConfigs, committedTarget, suppliesSource, resetEntry }: Awaited<ReturnType<typeof dependencyTree>>,
   preservePaths: readonly string[], device: number, budget: () => void, outgoingTree?: () => ReturnType<typeof dependencyTree>, archive = false) {
   const ancestors = new Set<string>();
   for (const root of roots) {
@@ -433,7 +436,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     }
     seen.set(entry, await lstat(absolute));
     const backing = relative(path, physical) || ".";
-    const supplied = files.has(backing) || await isSourceDirectory(backing);
+    const supplied = await suppliesSource(backing);
     let retiring = false;
     if (outgoingTree) {
       const outgoing = await outgoingTree();
@@ -442,7 +445,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       if (!outgoing.trackedLinks.has(entry) && !outgoing.files.has(entry)) {
         const incoming = resetEntry(backing);
         retiring = incoming === "blocked" || (incoming === "leaf" && (await lstat(physical)).isDirectory()) ||
-          (!incoming && !supplied && await outgoing.isSourceDirectory(backing));
+          (!incoming && !supplied && await outgoing.suppliesSource(backing));
       }
     }
     const installedHops = new Set<string>();
@@ -496,11 +499,11 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       if (archive && !trackedLinks.has(link)) return;
       throw new UnsafeEntry(link, `Incoming dependency link ${link} needs ${backing} below a tracked replacement`);
     }
-    const source = files.has(backing) || await isSourceDirectory(backing);
+    const source = await suppliesSource(backing);
     if (archive) {
       // Only publish hops from a complete, surviving chain. A retired install alias
       // can still lead to ordinary local files that need an archive.
-      if (!source && outgoingTree && !trackedLinks.has(link) && await (await outgoingTree()).isSourceDirectory(backing)) return;
+      if (!source && outgoingTree && !trackedLinks.has(link) && await (await outgoingTree()).suppliesSource(backing)) return;
       for (const hop of hops) linkedRoots.add(hop);
     }
     if (source) return;

@@ -2150,6 +2150,47 @@ test("a reset collision inside a warm install invalidates the cached claim", asy
   assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
 });
 
+test("a .bin alias to a renamed tracked executable is archived and reinstalled", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { origin, clone } = repository("mission-renamed-executable-");
+  writeFileSync(join(origin, "package.json"), "{}");
+  writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
+  writeFileSync(join(origin, "old-cli"), "#!/bin/sh\necho ready\n", { mode: 0o755 });
+  gitIn(origin, "add", ".");
+  gitIn(origin, "commit", "-qm", "track workspace executable");
+  const old = gitIn(origin, "rev-parse", "HEAD");
+  gitIn(origin, "mv", "old-cli", "new-cli");
+  gitIn(origin, "commit", "-qm", "rename workspace executable");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+  gitIn(clone, "fetch", "origin");
+  const alias = "node_modules/.bin/tool";
+  const claim = steps(({ cwd }) => {
+    mkdirSync(join(cwd, "node_modules/.bin"), { recursive: true });
+    symlinkSync(existsSync(join(cwd, "old-cli")) ? "../../old-cli" : "../../new-cli", join(cwd, alias));
+    return ok;
+  });
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep);
+  const acquire = (sha: string) => manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "cli" } });
+  const first = await acquire(old);
+  assert.equal(first.outcome, "acquired", JSON.stringify(first));
+  const { path, slotId } = first.lease;
+  assert.equal(readlinkSync(join(path, alias)), "../../old-cli");
+  assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  assert.equal(readlinkSync(join(evidence, batch!, alias)), "../../old-cli");
+  const next = await acquire(target);
+  assert.equal(next.outcome, "acquired", JSON.stringify(next));
+  assert.equal(next.lease.slotId, slotId);
+  assert.equal(claim.ran.length, 2);
+  assert.equal(readlinkSync(join(path, alias)), "../../new-cli");
+  assert.equal(readFileSync(join(path, alias), "utf8"), "#!/bin/sh\necho ready\n");
+  assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+});
+
 test("return archives an install-created link when only its tracked intermediate hop disappears", async t => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");

@@ -4,6 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { beListener, enableVoice } from "../fixtures/voice.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
@@ -39,17 +40,18 @@ async function request<T>(daemon: DaemonHandle, path: string, body?: unknown, me
 }
 
 interface ProfileOptions {
+  referenceName?: string;
   repo?: boolean;
   controlOtherSessions?: boolean;
 }
 
 /** Author a resident profile through the real route, with or without a default repository. */
 async function createProfile(
-  daemon: DaemonHandle, name: string, { repo = true, controlOtherSessions = false }: ProfileOptions = {},
+  daemon: DaemonHandle, name: string, { repo = true, controlOtherSessions = false, referenceName }: ProfileOptions = {},
 ): Promise<ResidentProfile> {
   const personas = await request<Array<{ id: string; name: string }>>(daemon, "/api/personas", undefined, "GET");
   return request<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
-    identity: { name }, persona: { personaId: personas.find((p) => p.name === "Code Risk Reviewer")!.id },
+    identity: { name, referenceName }, persona: { personaId: personas.find((p) => p.name === "Code Risk Reviewer")!.id },
     ...(repo ? { workspace: { defaultRepoRoot: daemon.repo } } : {}),
     authority: { controlOtherSessions },
     execution: { model: "claude-fable-5" },
@@ -146,7 +148,7 @@ async function askResident(daemon: DaemonHandle): Promise<string> {
 }
 
 /** Opt this spec's dashboard into the drawer, in one layout, and land on the fleet. */
-async function useDrawer(page: Page, daemon: DaemonHandle, layout: "board" | "console"): Promise<void> {
+async function selectResidentDrawer(page: Page, daemon: DaemonHandle, layout: "board" | "console"): Promise<void> {
   await request(daemon, "/api/ui/config", { residentPlacement: "drawer", residentDrawerPinned: false, layout }, "PUT");
   await page.evaluate((next) => {
     const raw = JSON.parse(window.localStorage.getItem("mission-control.ui") ?? "{}") as Record<string, unknown>;
@@ -175,6 +177,194 @@ async function expectOffFleet(page: Page, name = NAME): Promise<void> {
   await expect(page.locator(".console-rail", { hasText: name })).toHaveCount(0);
 }
 
+test("a listening resident card shows its quoted reference name with spoken names disabled", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await launch(daemon, NAME, { referenceName: '"Marlowe"' });
+  await selectResidentDrawer(page, daemon, "board");
+  const listener = await beListener(daemon);
+  try {
+    const indicator = page.locator("button.vi-status-line");
+    await expect(indicator).toHaveAccessibleName("Voice: listening. Mute");
+    const snapshot = await residentSnapshot(daemon);
+    expect(snapshot.voice?.mode).toBe("listening");
+
+    // App resolves spokenNames from the voice flag. Replay the listening snapshot with
+    // that flag disabled so the test controls the two inputs independently.
+    const featureFlags = {
+      ...snapshot.featureFlags,
+      overrides: { ...snapshot.featureFlags.overrides, voice: false },
+    };
+    await page.route("**/events", route => route.fulfill({
+      contentType: "text/event-stream",
+      body: `data: ${JSON.stringify({ ...snapshot, featureFlags })}\n\n`,
+    }));
+    await page.reload();
+    await edgeTab(page).click();
+    await expect(indicator).toHaveCount(0);
+    await expect(drawerOf(page).locator(".residents-drawer-name")).toHaveText('"Marlowe"');
+    await capture(page, "listening-title-spoken-names-disabled");
+  } finally {
+    listener.stop();
+  }
+});
+
+test("resident card titles follow listening mode and the current reference name", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  const profile = await launch(daemon);
+  await selectResidentDrawer(page, daemon, "board");
+  await edgeTab(page).click();
+  const drawer = drawerOf(page);
+  const title = drawer.locator(".residents-drawer-name");
+  const status = page.locator("button.vi-status-line");
+  const listener = await beListener(daemon);
+  try {
+    await expect(status).toHaveAccessibleName("Voice: listening. Mute");
+    await expect(title).toHaveText(NAME);
+    const updated = await request<ResidentProfile>(daemon, `/api/residents/profiles/${profile.id}`, { expectedRevision: profile.revision, settings: {
+      ...profile.settings, identity: { ...profile.settings.identity, referenceName: "Marlowe" },
+    } }, "PATCH");
+    await expect(title).toHaveText('"Marlowe"');
+    await expect(headOf(drawer, '"Marlowe"')).toBeVisible();
+    await capture(page, "listening-reference-title");
+    await status.click();
+    await expect(status).toHaveAccessibleName("Voice: muted. Unmute");
+    await expect(title).toHaveText(NAME);
+    await capture(page, "muted-resident-title");
+    await status.click();
+    await expect(title).toHaveText('"Marlowe"');
+    await request(daemon, `/api/residents/profiles/${profile.id}`, {
+      expectedRevision: updated.revision,
+      settings: { ...updated.settings, identity: { ...updated.settings.identity, referenceName: "" } },
+    }, "PATCH");
+    await expect(title).toHaveText(NAME);
+    await capture(page, "listening-resident-title");
+  } finally {
+    listener.stop();
+  }
+});
+
+test("listening titles identify and filter resident cards on the Board and in the Console rail", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await launch(daemon, NAME, { referenceName: "Marlowe" });
+  const other = "Release sentinel";
+  await launch(daemon, other);
+  const listener = await beListener(daemon);
+  try {
+    await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: listening. Mute");
+    const rail = page.getByRole("navigation", { name: "Sessions" });
+    for (const name of ['"Marlowe"', other]) {
+      const row = rail.getByRole("button", { name, exact: true });
+      const title = row.locator(".rail-name");
+      await expect(title).toBeVisible();
+      await expect(title).toContainText(name);
+    }
+    await capture(page, "review-listening-rail");
+    await request(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+    await page.reload();
+    const board = page.locator("main.board");
+    const named = board.getByText('"Marlowe"', { exact: true });
+    const fallback = board.getByText(other, { exact: true });
+    await expect(named).toBeVisible();
+    await expect(fallback).toBeVisible();
+    await capture(page, "review-listening-board");
+    await page.locator(".filter-box").click();
+    await page.getByRole("textbox", { name: /Filter sessions/ }).fill("Marlowe");
+    await expect(board.getByRole("button", { name: 'Open "Marlowe"', exact: true })).toBeVisible();
+    await expect(named).toBeVisible();
+    await expect(fallback).toHaveCount(0);
+    await capture(page, "review-listening-board-filter");
+  } finally {
+    listener.stop();
+  }
+});
+
+test("Console rows distinguish residents sharing a listening title", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await launch(daemon, NAME, { referenceName: "Marlowe" });
+  const other = await launch(daemon, "Release sentinel", { referenceName: "Marlowe" });
+  const listener = await beListener(daemon);
+  try {
+    await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: listening. Mute");
+    const rail = page.getByRole("navigation", { name: "Sessions" });
+    for (const ordinaryName of [NAME, other.name]) {
+      const name = `"Marlowe" (${ordinaryName})`;
+      const title = rail.getByRole("button", { name, exact: true }).locator(".rail-name");
+      await expect(title).toBeVisible();
+      await expect(title).toContainText(name);
+      expect(await title.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    }
+    await capture(page, "shared-listening-title-console");
+    await request(daemon, `/api/residents/profiles/${other.id}`, {
+      expectedRevision: other.revision,
+      settings: { ...other.settings, identity: { ...other.settings.identity, referenceName: "" } },
+    }, "PATCH");
+    await expect(rail.getByRole("button", { name: '"Marlowe"', exact: true })).toBeVisible();
+    await expect(rail.getByRole("button", { name: other.name, exact: true })).toBeVisible();
+  } finally {
+    listener.stop();
+  }
+});
+
+test("Board and drawer Open buttons distinguish residents sharing a listening title", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await launch(daemon, NAME, { referenceName: "Marlowe" });
+  const other = await launch(daemon, "Release sentinel", { referenceName: "Marlowe" });
+  const listener = await beListener(daemon);
+  try {
+    await request(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+    await page.reload();
+    const board = page.locator("main.board");
+    for (const ordinaryName of [NAME, other.name]) {
+      await expect(board.getByRole("button", { name: `Open "Marlowe" (${ordinaryName})`, exact: true })).toBeVisible();
+    }
+    await selectResidentDrawer(page, daemon, "board");
+    await edgeTab(page).click();
+    const drawer = drawerOf(page);
+    for (const ordinaryName of [NAME, other.name]) {
+      await expect(drawer.getByRole("button", { name: `Open "Marlowe" (${ordinaryName})`, exact: true })).toBeVisible();
+    }
+    await capture(page, "shared-listening-title-drawer-actions");
+    await drawer.getByRole("button", { name: `Open "Marlowe" (${other.name})`, exact: true }).click();
+    await expect(band(page, other.name)).toBeVisible();
+  } finally {
+    listener.stop();
+  }
+});
+
+test("listening titles identify a visitor card and filter residents in the drawer", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  const profile = await launch(daemon, NAME);
+  await askResident(daemon);
+  const other = "Release sentinel";
+  await launch(daemon, other);
+  await selectResidentDrawer(page, daemon, "board");
+  const listener = await beListener(daemon);
+  try {
+    await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: listening. Mute");
+    const visitorTitle = page.locator(".resident-visitor-name");
+    await expect(visitorTitle).toHaveText(NAME);
+    await capture(page, "review-listening-visitor-fallback");
+    await request(daemon, `/api/residents/profiles/${profile.id}`, {
+      expectedRevision: profile.revision,
+      settings: { ...profile.settings, identity: { ...profile.settings.identity, referenceName: "Marlowe" } },
+    }, "PATCH");
+    await expect(visitorTitle).toHaveText('"Marlowe"');
+    await capture(page, "review-listening-visitor");
+    await edgeTab(page).click();
+    const drawer = drawerOf(page);
+    await expect(cardOf(drawer, other)).toBeVisible();
+    await expect(cardOf(drawer, '"Marlowe"')).toBeVisible();
+    await page.locator(".filter-box").click();
+    const filter = page.getByRole("textbox", { name: /Filter sessions/ });
+    await filter.fill("Marlowe");
+    await expect(cardOf(drawer, '"Marlowe"')).toBeVisible();
+    await expect(cardOf(drawer, other)).toHaveCount(0);
+    await capture(page, "review-listening-drawer-filter");
+  } finally {
+    listener.stop();
+  }
+});
+
 test("a new installation keeps residents in the drawer, off the Board", async ({ page, daemon }) => {
   await launch(daemon);
   const stored = await request<{ config: { residentPlacement: string } }>(daemon, "/api/ui/config", undefined, "GET");
@@ -195,7 +385,7 @@ test("the fleet filter searches resident card questions and loop text in the dra
   await launch(daemon);
   await askResident(daemon);
   await launch(daemon, other);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await page.getByRole("button", { name: "Residents - 2 live", exact: true }).click();
 
   const drawer = drawerOf(page);
@@ -244,7 +434,7 @@ test("the fleet filter searches resident card questions and loop text in the dra
 
 test("the fleet filter searches a starting resident and the paused card's Resume action", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await page.getByRole("button", { name: "Residents - 1 live", exact: true }).click();
   const drawer = drawerOf(page);
   const paused = cardOf(drawer);
@@ -283,7 +473,7 @@ test("the fleet filter searches queued and restart actions and resident control 
   const profile = await launch(daemon, NAME, { controlOtherSessions: true });
   const other = "Release sentinel";
   await launch(daemon, other);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await page.getByRole("button", { name: "Residents - 2 live", exact: true }).click();
 
   const drawer = drawerOf(page);
@@ -371,7 +561,7 @@ test("the fleet filter searches a resident card's inline action alert", async ({
   const other = "Release sentinel";
   await launch(daemon);
   await launch(daemon, other);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await page.getByRole("button", { name: "Residents - 2 live", exact: true }).click();
 
   const drawer = drawerOf(page);
@@ -411,7 +601,7 @@ test("the fleet filter searches a resident card's inline action alert", async ({
 
 test("the drawer opens three ways as a column beside the Board, dims nothing, and stays beside the drill-in", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await expectOffFleet(page);
   const boardWidth = async (): Promise<number> => (await page.locator(".board").boundingBox())!.width;
   const before = await boardWidth();
@@ -488,7 +678,7 @@ test("in Console the drawer is a column beside the rail, and a resident opens in
   await request(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Fleet neighbour", intent: "settle and wait", workflowId: null,
   });
-  await useDrawer(page, daemon, "console");
+  await selectResidentDrawer(page, daemon, "console");
   const rail = page.locator(".console-rail");
   await expect(rail.getByRole("button", { name: /Fleet neighbour/ })).toBeVisible({ timeout: 60_000 });
   await expectOffFleet(page);
@@ -517,7 +707,7 @@ test("in Console the drawer is a column beside the rail, and a resident opens in
 
 test("Pin keeps the drawer open through a reload, and Unpin leaves it open until the next one", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   const storedPin = async (): Promise<boolean> => (await request<{ config: { residentDrawerPinned: boolean } }>(
     daemon, "/api/ui/config", undefined, "GET")).config.residentDrawerPinned;
 
@@ -568,7 +758,7 @@ test("Pin keeps the drawer open through a reload, and Unpin leaves it open until
 
 test("a resident that needs you is a visitor card while the drawer is closed, and a click opens its conversation", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   const reviewId = await askResident(daemon);
 
   const needsYou = page.locator(".board-col.tone-attention");
@@ -619,7 +809,7 @@ test("the fleet filter searches the Board visitor card's note", async ({ dashboa
   await request(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Fleet neighbour", intent: "settle and wait", workflowId: null,
   });
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
 
   const board = page.locator("main.board");
   const visitor = board.getByRole("button", { name: `${NAME} needs you - resident, opens its conversation`, exact: true });
@@ -641,7 +831,7 @@ test("the fleet filter searches the Board visitor card's note", async ({ dashboa
 
 test("Board and Console placement restores the fleet placement and the dock, live, and ⌥1 still opens", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await expectOffFleet(page);
 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
@@ -666,7 +856,7 @@ test("Board and Console placement restores the fleet placement and the dock, liv
 
 test("the ⌘K palette finds a live resident by name or label and opens its full detail", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   const palette = page.getByRole("dialog").filter({ has: page.getByRole("combobox") }).first();
   const row = page.getByRole("option", { name: `${NAME}, resident` });
 
@@ -692,7 +882,7 @@ test("the arrow keys move the drawer's selection and Enter opens the selected re
   const SECOND = "Bravo keeper";
   await launch(daemon, FIRST);
   await launch(daemon, SECOND);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
 
   // Both residents have reached the dashboard before the drawer opens, so both cards are there
   // to walk from the first press.
@@ -741,7 +931,7 @@ test("the arrow keys move the drawer's selection and Enter opens the selected re
 
 test("Enter on a visitor card opens its resident's conversation, not the drawer", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await askResident(daemon);
   const visitorOpen = page.getByRole("button", { name: `${NAME} needs you - resident, opens its conversation` });
   await expect(visitorOpen).toBeVisible();
@@ -766,7 +956,7 @@ test("Enter on a visitor card opens its resident's conversation, not the drawer"
 });
 
 test("opened before any resident has arrived, the drawer puts the keyboard on the first card once it does", async ({ dashboard: page, daemon }) => {
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await expect(page.getByRole("button", { name: "Residents - 0 live", exact: true })).toBeVisible();
 
   await page.keyboard.press("Shift+KeyH");
@@ -782,7 +972,7 @@ test("opened before any resident has arrived, the drawer puts the keyboard on th
 });
 
 test("a click elsewhere while the drawer waits for its first resident keeps the keyboard where it went", async ({ dashboard: page, daemon }) => {
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await expect(page.getByRole("button", { name: "Residents - 0 live", exact: true })).toBeVisible();
 
   await page.keyboard.press("Shift+KeyH");
@@ -806,7 +996,7 @@ test("reopened after the selected resident has ended, the drawer puts the keyboa
   const SECOND = "Bravo keeper";
   await launch(daemon, FIRST);
   await launch(daemon, SECOND);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await expect(page.getByRole("button", { name: "Residents - 2 live", exact: true })).toBeVisible();
 
   // Alpha is selected, and the drawer is closed with that selection left on it.
@@ -837,7 +1027,7 @@ for (const width of [1024, 900]) {
   test(`at ${width}px the Board drill-in stays whole beside the open drawer`, async ({ dashboard: page, daemon }) => {
     await page.setViewportSize({ width, height: 800 });
     await launch(daemon);
-    await useDrawer(page, daemon, "board");
+    await selectResidentDrawer(page, daemon, "board");
     await page.keyboard.press("Shift+KeyH");
     const drawer = drawerOf(page);
     await drawer.getByRole("button", { name: `Open ${NAME}` }).click();
@@ -888,7 +1078,7 @@ for (const width of [1024, 900]) {
 
 test("asked for from a profile with unsaved edits, the drawer opens only if the operator leaves for Fleet", async ({ dashboard: page, daemon }) => {
   const profile = await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   const drawer = drawerOf(page);
   const gate = page.getByRole("dialog", { name: "Leave with unsaved changes" });
   const dirtyProfile = async (): Promise<void> => {
@@ -925,7 +1115,7 @@ test("the drawer's footer launches a profile, and a profile with no repository l
   const NO_REPO = "Footer gardener";
   await createProfile(daemon, WITH_REPO);
   await createProfile(daemon, NO_REPO, { repo: false });
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
 
   await expect(edgeTab(page)).toHaveAccessibleName("Open the Residents drawer - 0 live");
   await expect(edgeTab(page).locator(".residents-edge-count")).toHaveCount(0);
@@ -953,11 +1143,11 @@ test("the drawer's footer launches a profile, and a profile with no repository l
   await expect(dialog.getByRole("combobox", { name: "Repository" })).toHaveValue("");
 });
 
-test("behind its preview, the Profiles heading's chevron folds the launch list away from the keyboard, and the live residents take the room", async ({ dashboard: page, daemon }) => {
+test("the Profiles heading's chevron folds the launch list away from the keyboard, and the live residents take the room", async ({ dashboard: page, daemon }) => {
   const SPARE = "Spare launcher";
   await launch(daemon);
   await createProfile(daemon, SPARE);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   await expect(page.getByRole("button", { name: "Residents - 1 live", exact: true })).toBeVisible();
   await page.keyboard.press("Shift+KeyH");
   const drawer = drawerOf(page);
@@ -974,13 +1164,7 @@ test("behind its preview, the Profiles heading's chevron folds the launch list a
   const POINTS_DOWN = "none";
   const POINTS_RIGHT = /^matrix\([-\d.e]+, -1, 1, [-\d.e]+, 0, 0\)$/;
 
-  // Previews start off in the suite.
   await expect(heading).toBeVisible();
-  await expect(toggle).toHaveCount(0);
-  await expect(heading.locator("svg.brh-chevron")).toHaveCount(0);
-  await expect(launchSpare).toBeVisible();
-  await capture(page, "10a-profiles-flag-off");
-  await request(daemon, "/api/feature-flags", { kind: "flag", id: "resident-profiles-fold", enabled: true }, "PUT");
   await expect(toggle).toBeVisible();
 
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -1026,12 +1210,6 @@ test("behind its preview, the Profiles heading's chevron folds the launch list a
   await toggle.click();
   await expect(chevron).toHaveCSS("transform", POINTS_DOWN);
   await expect(launchSpare).toBeVisible();
-
-  await toggle.click();
-  await expect(launchSpare).toBeHidden();
-  await request(daemon, "/api/feature-flags", { kind: "flag", id: "resident-profiles-fold", enabled: false }, "PUT");
-  await expect(toggle).toHaveCount(0);
-  await expect(launchSpare).toBeVisible();
 });
 
 test("Manage residents sits on its own row at the top, above the cards, and opens the Residents page", async ({ dashboard: page, daemon }) => {
@@ -1039,7 +1217,7 @@ test("Manage residents sits on its own row at the top, above the cards, and open
   const SECOND = "Bravo keeper";
   await launch(daemon, FIRST);
   await launch(daemon, SECOND);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
 
   // Both residents have reached the dashboard before the drawer opens, so the layout measured
   // below is the one with both cards in it.
@@ -1102,7 +1280,7 @@ test("the Keyboard panel refuses ⌥1 as macOS delivers it, and drops a binding 
 
 test("opening or pinning from another page lands on Fleet with the keyboard on a card", async ({ dashboard: page, daemon }) => {
   await launch(daemon);
-  await useDrawer(page, daemon, "board");
+  await selectResidentDrawer(page, daemon, "board");
   const drawer = drawerOf(page);
   await expect(page.getByRole("button", { name: "Residents - 1 live", exact: true })).toBeVisible();
 

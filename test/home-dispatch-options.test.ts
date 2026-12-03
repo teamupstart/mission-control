@@ -9,6 +9,7 @@ import {
   KIND_HINTS,
   UNAVAILABLE_WORKFLOW_LABEL,
   briefText,
+  shaperInputFor,
   buildDispatchQuestions,
   draftSummaryText,
   kindAfterWork,
@@ -86,10 +87,13 @@ test("pageOptions makes pages of at most four, and every page but the last ends 
 test("the launcher entry asks Start first; the command and conversation do not", () => {
   const launcher = buildDispatchQuestions(facts({ entry: "first-message" }));
   assert.equal(launcher[0]!.id, "start");
-  assert.equal(launcher[0]!.header, "Start");
+  assert.equal(launcher[0]!.header, "Mission Control");
   assert.equal(launcher[0]!.question, "What do you want to do?");
-  assert.deepEqual(launcher[0]!.options.map((o) => o.value), ["dispatch", "check-in", "work-here"]);
-  assert.deepEqual(launcher[0]!.options.map((o) => o.label), ["Dispatch a task", "Check in on my tasks", "Work in this session"]);
+  assert.equal(launcher.filter((q) => q.id === "start").length, 1, "exactly one page, two options");
+  assert.deepEqual(launcher[0]!.options.map((o) => o.value), ["dispatch", "chat"]);
+  assert.deepEqual(launcher[0]!.options.map((o) => o.label), ["Dispatch a Mission Control task", "Just chat"]);
+  assert.deepEqual(launcher[0]!.options.map((o) => o.description), ["Hand work to a background worker. This chat stays open.", "Keep working in this session."]);
+  assert.ok(launcher[0]!.options.every((o) => !/launch/i.test(o.label + (o.description ?? ""))), "neither name reads as opening the app");
   for (const entry of ["command", "conversation"] as const) {
     assert.ok(!ids(buildDispatchQuestions(facts({ entry }))).includes("start"), entry);
   }
@@ -191,4 +195,23 @@ test("the draft text is the Form 3 message", () => {
   assert.equal(draftSummaryText(input), "Repo: /r\nKind: ship\nAfter work: None\n\nDescription:\nadd retries");
   assert.equal(draftSummaryText({ ...input, context: "see client.ts" }),
     "Repo: /r\nKind: ship\nAfter work: None\n\nDescription:\nadd retries\n\nContext Claude added:\nsee client.ts");
+});
+
+test("shaperInputFor sends only the person's words as the task and keeps Claude's context apart (D62)", () => {
+  assert.deepEqual(shaperInputFor({ words: "add retries" }), { task: "add retries", context: null });
+  assert.deepEqual(shaperInputFor({ words: "add retries", context: "   " }), { task: "add retries", context: null });
+  const split = shaperInputFor({ words: "add retries", context: "see client.ts" });
+  assert.deepEqual(split, { task: "add retries", context: "see client.ts" });
+  // Unlike the worker's brief, the task never carries the context heading or the context.
+  assert.ok(!split.task.includes("Context Claude added") && !split.task.includes("client.ts"));
+  assert.ok(briefText({ words: "add retries", context: "see client.ts" }).includes("## Context Claude added"));
+});
+
+test("check-in is the last row of the launcher's kind list and appears nowhere else", () => {
+  const rows = (entry: "first-message" | "command" | "conversation") =>
+    buildDispatchQuestions(facts({ entry })).filter((q) => q.id === "kind").flatMap((q) => q.options);
+  assert.deepEqual(rows("first-message").at(-1), { value: "check-in", label: "Check in on my tasks" });
+  assert.equal(rows("first-message").filter((o) => o.value === "check-in").length, 1);
+  assert.equal(buildDispatchQuestions(facts({ entry: "first-message" })).filter((q) => q.id === "start").flatMap((q) => q.options).some((o) => o.value === "check-in"), false);
+  for (const entry of ["command", "conversation"] as const) assert.ok(!rows(entry).some((o) => o.value === "check-in"), entry);
 });

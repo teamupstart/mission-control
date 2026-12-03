@@ -1,11 +1,14 @@
+import { claudeProviderFailure, ProviderFailure } from "../../llm/provider-failure.ts";
+import { runWithProviderEvents } from "../../llm/codex-sdk.ts";
 import { execFile } from "node:child_process";
 import { z } from "zod";
 import { Codex } from "@openai/codex-sdk";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import {
   REPOSITORY_OPERATION_IDS,
-  PersonaWorkloadProviderResultSchema,
-  type PersonaWorkloadRequest,
+  PersonaWorkloadProviderResultSchema, InspectorWorkloadProviderResultSchema,
+  PersonaWorkloadResultSchema, parseRepositoryWorkloadVerdict,
+  type PersonaWorkloadRequest, type PersonaWorkloadResult,
   type RepositoryCapabilityReason,
 } from "@shared/repository-access.ts";
 import { providerJsonSchema } from "../../llm/json-schema.ts";
@@ -21,7 +24,12 @@ export interface RepositoryProviderLaunch {
 }
 export interface RepositoryProviderResult {
   verdict: unknown;
-  usage: Record<string, number>;
+  /**
+   * The provider's own usage report, unvalidated. A provider that has its reply never throws
+   * on reply content: the executor records the return first, then judges verdict and usage.
+   */
+  usage: unknown;
+  providerRunId?: string;
 }
 export type RepositoryProvider = (
   launch: RepositoryProviderLaunch,
@@ -31,12 +39,27 @@ export class RepositoryCapabilityError extends Error {
     super(reason);
   }
 }
+/** The worker and the in-process executor report the same bounded, scrubbed failure. */
+export function repositoryProviderError(error: unknown): Extract<PersonaWorkloadResult, {status: "failed"}> {
+  if (error instanceof RepositoryCapabilityError) {
+    return { status: "failed", code: "capability_mismatch", capabilityReason: error.reason };
+  }
+  const failure = error instanceof ProviderFailure ? error : new ProviderFailure(
+    error instanceof Error ? error.message : "Repository provider worker failed");
+  return { status: "failed", code: failure.kind === "authentication" ? "provider_authentication_required" : "provider_unavailable", diagnostic: failure.message,
+    ...(error instanceof ProviderFailure || failure.kind === "authentication" ? { providerFailure: failure.kind } : {}) };
+}
+
 export const REPOSITORY_TOOL_NAMES = REPOSITORY_OPERATION_IDS.map(
   (name) => `mcp__repository__${name}`,
 );
-const schema = providerJsonSchema(PersonaWorkloadProviderResultSchema);
-function providerVerdict(value: unknown): unknown {
-  const parsed = PersonaWorkloadProviderResultSchema.safeParse(value);
+const personaSchema = providerJsonSchema(PersonaWorkloadProviderResultSchema);
+const inspectorSchema = providerJsonSchema(InspectorWorkloadProviderResultSchema);
+
+function providerVerdict(request: PersonaWorkloadRequest, value: unknown): unknown {
+  const contract = request.accounting.purpose === "inspector_review"
+    ? InspectorWorkloadProviderResultSchema : PersonaWorkloadProviderResultSchema;
+  const parsed = contract.safeParse(value);
   return parsed.success ? parsed.data.result.verdict : undefined;
 }
 
@@ -77,11 +100,42 @@ export function codexRepositoryConfig(mcp: RepositoryProviderLaunch["mcp"]) {
     },
   };
 }
-// Native tool inventories are not a stable SDK API. Upgrade this allowlist only with the executable probe.
-const VERIFIED_PROVIDER_BUILDS = {
-  codex: "codex-cli 0.166.0",
-  claude: "2.1.319 (Claude Code)",
-} as const;
+type RepositoryProviderName = PersonaWorkloadRequest["execution"]["provider"];
+type ProviderVersion = readonly [major: number, minor: number, patch: number];
+/**
+ * The oldest build of each CLI whose read-only repository tool setup the executable probe
+ * verified. Newer builds are trusted to keep that setup, so each one is accepted here and still
+ * has to pass the startup tool-inventory, MCP server and effort checks, which refuse an extra
+ * tool with their own reason. To raise a floor, run
+ * `node --import tsx scripts/probe-repository-providers.mjs` against the new build and update
+ * the version here once its isolation assertions pass.
+ */
+const MINIMUM_PROVIDER_BUILDS: Record<
+  RepositoryProviderName,
+  { pattern: RegExp; minimum: ProviderVersion }
+> = {
+  codex: { pattern: /^codex-cli (\d{1,9})\.(\d{1,9})\.(\d{1,9})$/, minimum: [0, 166, 0] },
+  claude: { pattern: /^(\d{1,9})\.(\d{1,9})\.(\d{1,9}) \(Claude Code\)$/, minimum: [2, 1, 319] },
+};
+/**
+ * Whether `--version` output names a build at or above the provider's floor. Components compare
+ * numerically, so 2.1.1000 is newer than 2.1.319. Output in any other shape, including a
+ * prerelease suffix or another CLI's banner, is refused.
+ */
+export function isSupportedProviderBuild(
+  provider: RepositoryProviderName,
+  versionOutput: string,
+): boolean {
+  const { pattern, minimum } = MINIMUM_PROVIDER_BUILDS[provider];
+  const match = pattern.exec(versionOutput.trim());
+  if (!match) return false;
+  const version = match.slice(1, 4).map(Number);
+  for (const [index, floor] of minimum.entries()) {
+    const component = version[index]!;
+    if (component !== floor) return component > floor;
+  }
+  return true;
+}
 function providerProbe(
   executable: string,
   args: string[],
@@ -111,10 +165,7 @@ async function verifyProviderBuild(launch: RepositoryProviderLaunch) {
     launch,
     4096,
   );
-  if (
-    stdout.trim() !==
-    VERIFIED_PROVIDER_BUILDS[launch.request.execution.provider]
-  )
+  if (!isSupportedProviderBuild(launch.request.execution.provider, stdout))
     throw new RepositoryCapabilityError("unverified_build");
 }
 function toml(value: unknown): string {
@@ -180,7 +231,7 @@ export async function runCodexRepositoryWorkload(
     webSearchMode: "disabled",
     networkAccessEnabled: false,
   });
-  const result = await thread.run(
+  const result = await runWithProviderEvents(thread,
     [
       ...launch.request.images.map((i) => ({
         type: "local_image" as const,
@@ -188,19 +239,28 @@ export async function runCodexRepositoryWorkload(
       })),
       { type: "text", text: launch.request.prompt },
     ],
-    { signal: launch.signal, outputSchema: schema },
+    { signal: launch.signal, outputSchema: launch.request.accounting.purpose === "inspector_review" ? inspectorSchema : personaSchema },
+    "await_terminal",
   );
+  // The provider has returned its reply. A reply that is not JSON, or a usage report that is
+  // not a token record, is a returned but invalid reply: it reaches the executor, which records
+  // the return before rejecting it, instead of failing here as if the provider never answered.
+  let reply: unknown;
+  try {
+    reply = JSON.parse(result.finalResponse);
+  } catch {
+    reply = undefined;
+  }
   return {
-    verdict: providerVerdict(JSON.parse(result.finalResponse)),
-    usage: result.usage ? { ...result.usage } : {},
+    verdict: providerVerdict(launch.request, reply),
+    ...(thread.id ? { providerRunId: thread.id } : {}),
+    usage: result.usage ?? {},
   };
 }
 export const runClaudeRepositoryWorkload: RepositoryProvider = async (
   launch,
 ) => {
   await verifyProviderBuild(launch);
-  if (launch.request.execution.effort === "xhigh")
-    throw new RepositoryCapabilityError("unsupported_effort");
   const images = validateLlmImages(launch.request.images);
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -249,7 +309,7 @@ export const runClaudeRepositoryWorkload: RepositoryProvider = async (
       effort: launch.request.execution.effort,
       maxTurns: launch.request.budgets.attemptCalls + 3,
       abortController: controller,
-      outputFormat: { type: "json_schema", schema },
+      outputFormat: { type: "json_schema", schema: launch.request.accounting.purpose === "inspector_review" ? inspectorSchema : personaSchema },
     },
   });
   try {
@@ -273,17 +333,19 @@ export const runClaudeRepositoryWorkload: RepositoryProvider = async (
         ready = true;
       }
       if (frame.type === "result") {
+        const refusal = claudeProviderFailure(frame);
+        if (refusal) throw refusal;
         if (!ready) throw new RepositoryCapabilityError("tool_inventory");
-        if (
-          frame.subtype !== "success" ||
-          frame.is_error ||
-          frame.structured_output === undefined
-        )
+        if (frame.subtype !== "success" || frame.is_error)
           throw Error("Invalid provider result");
+        // A successful result without structured output is a returned reply with no verdict.
         return {
-          verdict: providerVerdict(frame.structured_output),
+          verdict: frame.structured_output === undefined ? undefined : providerVerdict(launch.request, frame.structured_output),
+          providerRunId: frame.session_id,
           usage: {
             input_tokens: frame.usage.input_tokens,
+          cache_read_input_tokens: frame.usage.cache_read_input_tokens ?? 0,
+          cache_creation_input_tokens: frame.usage.cache_creation_input_tokens ?? 0,
             output_tokens: frame.usage.output_tokens,
             total_cost_usd: frame.total_cost_usd,
           },
@@ -296,6 +358,20 @@ export const runClaudeRepositoryWorkload: RepositoryProvider = async (
     run.close();
   }
 };
+/**
+ * The provider worker's report of a returned reply. A reply whose verdict, or whose usage, the
+ * workload result cannot carry is still a reply that was returned, so it is reported as
+ * `invalid_verdict`, which the daemon charges, never as a provider failure, which it refunds.
+ */
+export function repositoryWorkerResult(request: PersonaWorkloadRequest, output: RepositoryProviderResult): PersonaWorkloadResult {
+  const verdict = parseRepositoryWorkloadVerdict(request.accounting.purpose, output.verdict);
+  const accounting = { usage: output.usage, ...(output.providerRunId ? { providerRunId: output.providerRunId } : {}) };
+  const reported = PersonaWorkloadResultSchema.safeParse(verdict.success
+    ? { status: "completed", result: verdict.data, ...accounting }
+    : { status: "failed", code: "invalid_verdict", ...accounting });
+  return reported.success ? reported.data : { status: "failed", code: "invalid_verdict" };
+}
+
 export const REPOSITORY_PROVIDERS = {
   claude: runClaudeRepositoryWorkload,
   codex: runCodexRepositoryWorkload,

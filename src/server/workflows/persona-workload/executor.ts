@@ -1,3 +1,5 @@
+import { repositoryCredentialKeys } from "./credentials.ts";
+import { ProviderFailure } from "../../llm/provider-failure.ts";
 import { FIXED_OS_EXECUTABLES } from "../../executables/catalog.ts";
 import { openRepositoryAuditJournal } from "./audit-journal.ts";
 import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
@@ -5,9 +7,10 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
+  REPOSITORY_EVIDENCE_CAPABILITY,
   PersonaWorkloadRequestSchema,
   PersonaWorkloadResultSchema,
-  PersonaWorkloadVerdictSchema,
+  parseRepositoryWorkloadVerdict,
   RepositoryViewDescriptorSchema,
   type PersonaWorkloadEvent,
   type PersonaWorkloadRequest,
@@ -16,13 +19,16 @@ import {
 } from "@shared/repository-access.ts";
 import type {
   PersonaWorkloadExecutor,
+  PersonaWorkloadSinks,
   RepositoryArtifactMaterializer,
   RepositoryViewLease,
 } from "./contracts.ts";
-import { REPOSITORY_PROVIDERS, RepositoryCapabilityError, type RepositoryProvider } from "./providers.ts";
+import { REPOSITORY_PROVIDERS, repositoryProviderError, type RepositoryProvider } from "./providers.ts";
 
 interface Job {
   request: PersonaWorkloadRequest;
+  /** The owning dispatch's sinks. A replay observer cannot replace them. */
+  sinks: PersonaWorkloadSinks | undefined;
   controller: AbortController;
   generation: number;
   events: PersonaWorkloadEvent[];
@@ -35,20 +41,24 @@ export interface LocalPersonaWorkloadExecutorOptions {
   nodeBinary: string;
   gitBinary: string;
   providerBinary: (provider: "claude" | "codex") => Promise<string>;
+  /** After registration the durable owner removes this home once its process group is empty. */
+  ownWorkspace?: (workloadId: string, path: string) => void;
   /** Explicit provider authentication only. Never pass the daemon environment or Mission credentials. */
   providerEnvironment: (
-    provider: "claude" | "codex",
+    provider: "claude" | "codex", privateHome: string,
   ) => Promise<Record<string, string>>;
   providers?: Record<"claude" | "codex", RepositoryProvider>;
 }
 /** Unwired reference executor. Durable dispatch and reconciliation belong to Phase 3. */
 export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
+  readonly repositoryEvidenceCapability = REPOSITORY_EVIDENCE_CAPABILITY;
   private readonly jobs = new Map<string, Job>();
   private readonly cancelled = new Map<string, number>();
   constructor(private readonly options: LocalPersonaWorkloadExecutorOptions) {}
   async *dispatch(
     raw: PersonaWorkloadRequest,
     signal: AbortSignal,
+    sinks?: PersonaWorkloadSinks,
   ): AsyncIterable<PersonaWorkloadEvent> {
     const request = PersonaWorkloadRequestSchema.parse(raw);
     let job = this.jobs.get(request.workloadId);
@@ -58,6 +68,7 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
     if (!job) {
       job = {
         request,
+        sinks,
         controller: new AbortController(),
         generation: request.cancellationGeneration,
         events: [],
@@ -128,16 +139,17 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
   private async run(job: Job): Promise<void> {
     const { request } = job;
     let root: string | undefined;
+    let registeredHome = false;
     let lease: RepositoryViewLease | undefined;
-    const emit = (payload: Record<string, unknown>) =>
-      job.events.push({
-        ...payload,
-        eventId: randomUUID(),
-        workloadId: request.workloadId,
-        attemptId: request.attemptId,
-        sequence: job.events.length + 1,
-        timestamp: Date.now(),
-      } as PersonaWorkloadEvent);
+    const stamp = (payload: Record<string, unknown>) => ({
+      ...payload,
+      eventId: randomUUID(),
+      workloadId: request.workloadId,
+      attemptId: request.attemptId,
+      sequence: job.events.length + 1,
+      timestamp: Date.now(),
+    } as PersonaWorkloadEvent);
+    const emit = (payload: Record<string, unknown>) => job.events.push(stamp(payload));
     const remaining = Math.min(
       request.deadline - Date.now(),
       request.budgets.attemptMs,
@@ -156,6 +168,7 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
     let auditTimer: ReturnType<typeof setInterval> | undefined;
     let auditFailed = false;
     let usage: Record<string, number> | undefined;
+    let providerRunId: string | undefined;
     let result: PersonaWorkloadResult = {
       status: "failed",
       code: "artifact_unavailable",
@@ -171,6 +184,24 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         locator: request.artifact.locator,
         digest: request.artifact.digest,
       };
+      root = await mkdtemp(join(tmpdir(), "mission-repository-workload-"));
+      if (this.options.ownWorkspace) {
+        this.options.ownWorkspace(request.workloadId, root);
+        registeredHome = true;
+      }
+      const cwd = join(root, "provider");
+      await mkdir(cwd);
+      const privateHome = join(root, "credentials");
+      await mkdir(privateHome, { mode: 0o700 });
+      result = { status: "failed", code: "provider_unavailable" };
+      const auth = await this.options.providerEnvironment(
+        request.execution.provider, privateHome,
+      );
+      const allowed = new Set(repositoryCredentialKeys(request.execution.provider));
+      if (Object.keys(auth).some((k) => !allowed.has(k)))
+        throw Error("Unexpected provider credential family");
+      job.controller.signal.throwIfAborted();
+      result = { status: "failed", code: "artifact_unavailable" };
       lease = await this.options.materializer.materialize(
         identity,
         job.controller.signal,
@@ -186,9 +217,6 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         throw Error("artifact identity mismatch");
       job.controller.signal.throwIfAborted();
       emit({ type: "repository_verified" });
-      root = await mkdtemp(join(tmpdir(), "mission-repository-workload-"));
-      const cwd = join(root, "provider");
-      await mkdir(cwd);
       const auditPath = join(root, "audit.jsonl"),
         descriptor = join(root, "descriptor.json");
       await writeFile(auditPath, "", { mode: 0o600 });
@@ -203,6 +231,7 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
           budgets: request.budgets,
           auditPath,
           deadline: request.deadline,
+          ...(request.accounting.purpose === "inspector_review" ? { verifyWorktreeAbsenceByDefault: true } : {}),
         }),
         { mode: 0o600 },
       );
@@ -215,16 +244,6 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
           job.controller.abort();
         });
       }, 50);
-      const auth = await this.options.providerEnvironment(
-        request.execution.provider,
-      );
-      const allowed = new Set([
-        "ANTHROPIC_API_KEY",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-        "OPENAI_API_KEY",
-      ]);
-      if (Object.keys(auth).some((k) => !allowed.has(k)))
-        throw Error("Unexpected provider credential family");
       let providerPath = "/usr/bin:/bin";
       if (isAbsolute(this.options.nodeBinary)) {
         // Resolve env-node launchers without exposing every executable next to the host's Node.
@@ -236,7 +255,7 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
       const env = {
         ...auth,
         HOME: cwd,
-        CODEX_HOME: cwd,
+        CODEX_HOME: privateHome,
         CLAUDE_CONFIG_DIR: cwd,
         PATH: providerPath,
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
@@ -263,20 +282,32 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         },
         signal: job.controller.signal,
       });
+      // Before anything judges the reply: a returned response has spent its execution even if
+      // its usage, audit seal or verdict is rejected below. The supervisor's sink records it
+      // durably in this same tick, before the stream can carry it, so it survives the daemon.
+      const returned = stamp({ type: "persona_returned" }) as Extract<PersonaWorkloadEvent, { type: "persona_returned" }>;
+      try {
+        job.sinks?.returned?.(structuredClone(returned), structuredClone(job.events));
+      } catch {
+        // The supervisor still records the queued event in order, or recovers it from replay.
+      }
+      job.events.push(returned);
       usage = PersonaWorkloadResultSchema.options[0].shape.usage.parse(
         output.usage,
       );
+      providerRunId = output.providerRunId;
       // The provider owns the MCP child and closes it before returning. Drain only complete records.
       result = { status: "failed", code: "audit_unavailable" };
       clearInterval(auditTimer);
       auditTimer = undefined;
       await journal.finish(job.controller.signal);
       result = { status: "failed", code: "invalid_verdict" };
-      const verdict = PersonaWorkloadVerdictSchema.parse(output.verdict);
-      const evidence =
-        verdict.verdict === "pass"
-          ? verdict.approvalDetails.evidence
-          : verdict.requestedChanges.flatMap((c) => c.evidence);
+      const parsed = parseRepositoryWorkloadVerdict(request.accounting.purpose, output.verdict);
+      if (!parsed.success) throw parsed.error;
+      const verdict = parsed.data.kind === "persona_verdict" ? parsed.data.verdict : null;
+      const evidence = !verdict ? [] : verdict.verdict === "pass"
+        ? verdict.approvalDetails.evidence
+        : verdict.requestedChanges.flatMap(c => c.evidence);
       const handles = journal.handles;
       for (const reference of evidence)
         if (
@@ -290,15 +321,13 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
           throw Error("Invalid repository evidence reference");
       result = PersonaWorkloadResultSchema.parse({
         status: "completed",
-        result: {
-          kind: "persona_verdict",
-          verdict: PersonaWorkloadVerdictSchema.parse(output.verdict),
-        },
-        usage: output.usage,
+        result: parsed.data,
+        usage,
+        ...(providerRunId ? { providerRunId } : {}),
       });
     } catch (error) {
-      if (error instanceof RepositoryCapabilityError)
-        result = { status: "failed", code: "capability_mismatch", capabilityReason: error.reason };
+      if (error instanceof ProviderFailure || (result.status === "failed" && result.code === "provider_unavailable"))
+        result = repositoryProviderError(error);
     } finally {
       clearTimeout(timer);
       clearInterval(auditTimer);
@@ -313,7 +342,7 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
       } catch {
         result = { status: "failed", code: "artifact_unavailable" };
       }
-      if (root)
+      if (root && !registeredHome)
         await rm(root, { recursive: true, force: true }).catch(() => {
           result = { status: "failed", code: "artifact_unavailable" };
         });
@@ -332,8 +361,8 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         };
       }
       if (auditFailed) result = { status: "failed", code: "audit_unavailable" };
-      if (result.status === "failed" && usage) result = { ...result, usage };
-      emit({ type: "terminal", result });
+      if (result.status === "failed" && usage) result = { ...result, usage, ...(providerRunId ? { providerRunId } : {}) };
+      emit({ type: "terminal", capability: request.requiredCapability, result });
       job.terminal = true;
     }
   }

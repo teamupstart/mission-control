@@ -1,10 +1,18 @@
-import type { ReportItem } from "@shared/reports.ts";
+import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
+import { markReportRead, type ReportItem } from "@shared/reports.ts";
+import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import type { VoiceConfig, VoiceConfigPatch, VoiceInputDevice, VoiceModelState, VoiceState } from "@shared/voice.ts";
+import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
+import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
+import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
+import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
+import type { VoiceDecisionKeyReport, VoiceKeyProvider } from "@shared/voice-decide.ts";
 import {
   SHAPING_WRITE_ORDER_HEADER,
+  type ShaperSignInReply,
+  type ShaperSignOutReply,
   type ShapingConfigView,
   type ShapingIntent,
   type ShapingReply,
@@ -94,6 +102,7 @@ import type {
   ShippingConfigPatch,
   SetNote,
   SkillsConfigPatch,
+  UiConfig,
   UiConfigPatch,
   UiConfigView,
   PipelinesConfigPatch,
@@ -186,6 +195,7 @@ import type {
   PipelineRepoRegistrationResponse,
   PipelineReposView,
   PipelineRunDetail,
+  PipelineLaunchRuntime,
   PipelinesView,
 } from "@shared/pipeline.ts";
 import type { Attachment } from "@shared/attachments.ts";
@@ -293,9 +303,9 @@ async function readJson<T>(path: string): Promise<JsonRead<T>> {
 }
 
 /** GET a JSON endpoint, returning null on any failure (for optional UI data). */
-async function fetchJson<T>(path: string): Promise<T | null> {
+async function fetchJson<T>(path: string, init?: RequestInit): Promise<T | null> {
   try {
-    const res = await actionFetch(path);
+    const res = await actionFetch(path, init);
     if (!res.ok) return null;
     return (await res.json()) as T;
   } catch {
@@ -441,11 +451,27 @@ export const openSetupInstaller = (body: SetupInstallerLaunchBody) =>
 /** Ask the daemon to start one local background service a Setup row offered to start. */
 export const startSetupService = (body: SetupServiceStartBody) =>
   post<SetupServiceStartResult>("/api/setup/service", body);
+
+// ---- Headless mode setup (Settings > Feature flags > Headless mode > mctl setup) ----
+/** The daemon's readiness rows, or null when the read failed or the flag is off. */
+/** `fresh` asks the daemon to forget its short-lived answers first, for a read that follows the person's own action. */
+export const fetchHeadlessSetup = (fresh = false) => fetchJson<HeadlessSetupRead>(HEADLESS_SETUP_ROUTES.readiness + (fresh ? "?fresh=1" : ""));
+/** Write the `mctl` command shim. */
+export const installHeadlessShim = () => post(HEADLESS_SETUP_ROUTES.installShim, {});
+/** Run one `mctl setup` step. A failed step answers `ok: false` with its line's message. */
+export const runHeadlessSetupStep = (id: SetupStepId) =>
+  post<ActionResult & { line?: HeadlessSetupLine }>(HEADLESS_SETUP_ROUTES.runStep, { id });
+/** Run every `mctl setup` step, in order. */
+export const runHeadlessSetup = () =>
+  post<ActionResult & { failed?: number; lines?: HeadlessSetupLine[] }>(HEADLESS_SETUP_ROUTES.runAll, {});
 /**
  * The operator's dashboard preferences, plus whether one was ever saved. `configured` is
  * what gates the one-time adoption of pre-rename `localStorage`; see `lib/uiConfig.ts`.
  */
-export const fetchUiConfig = () => fetchJson<UiConfigView>("/api/ui/config");
+export const fetchSessionSettingsAccess = (signal?: AbortSignal) =>
+  fetchJsonWithSignal<import("@shared/settings-mcp.ts").SessionSettingsAccess>("/api/session-settings-access", signal);
+export const fetchUiSkin = (signal?: AbortSignal) => fetchJsonWithSignal<{ skin: UiConfigView["config"]["skin"] }>("/api/ui/skin", signal);
+export const fetchUiConfig = (signal?: AbortSignal) => fetchJsonWithSignal<UiConfigView>("/api/ui/config", signal);
 /**
  * Cost telemetry: the stored config PLUS what is actually in the user's settings.json.
  * Both, because they diverge for real reasons (a hand-edited file, an install from
@@ -495,11 +521,63 @@ export const fetchLlmStatus = () => fetchJson<LlmStatus>("/api/llm/status");
 export const fetchPersonaDefaults = () => fetchJson<PersonaDefaultsView>("/api/personas/defaults");
 /** YOLO mode: whether adopted PRs may merge themselves, and how long they must soak. */
 export const fetchShippingConfig = () => fetchJson<ShippingConfig>("/api/shipping/config");
+interface AgentEnvironmentSettingsView {
+  names: string[];
+  revision: string;
+  variables: import("@shared/worktrees.ts").WorktreeClaimVariableView[];
+}
+export async function fetchAgentEnvironment(): Promise<AgentEnvironmentSettingsView | null> {
+  const path = "/api/agent-environment";
+  try {
+    const response = await actionFetch(path);
+    // The names changed while the shell probe was running. Read the committed revision
+    // once more, both for an initial load and for recovery from a superseded save.
+    if (response.status === 409) return fetchJson<AgentEnvironmentSettingsView>(path);
+    return response.ok ? await response.json() as AgentEnvironmentSettingsView : null;
+  } catch {
+    return null;
+  }
+}
 export const fetchFeatureFlags = () => fetchJson<{ config: FeatureFlagsConfig }>("/api/feature-flags");
+type VoiceUiWriteResult = ActionResult & Partial<UiConfig["voice"]> & { voiceIndicatorVersion?: VoiceRevision };
+export interface VoiceDashboardSnapshot {
+  providerRevision: string;
+  snapshotOrder: number;
+  serverTime: number;
+  intentReceipt?: string;
+}
+
+export interface VoiceKeyWriteOptions {
+  revision: string;
+  expiresAt: number;
+  signal: AbortSignal;
+}
+
+function keyWriteRequest({ revision, expiresAt, signal }: VoiceKeyWriteOptions) {
+  return { signal, headers: { "x-voice-key-revision": revision, "x-voice-key-expires-at": String(expiresAt) } };
+}
+
 /** Voice settings, or null while the `voice` flag is off (the route answers 404) or on a failed read. */
-export const fetchVoiceConfig = () => fetchJson<{ config: VoiceConfig }>("/api/voice/config");
+export const fetchVoiceConfig = (signal?: AbortSignal) => fetchJson<VoiceDashboardSnapshot & { config: VoiceConfig }>("/api/voice/config",
+  { signal, headers: { "x-voice-provider-revision": "read" } });
+/** A card with an uncertain countdown only needs the daemon clock. Voice settings stay lazy. */
+export async function fetchVoiceCardTime(signal: AbortSignal, header = "X-Voice-Server-Time-Ms"): Promise<number | null> {
+  try {
+    const res = await fetch("/api/voice/config", { method: "HEAD", signal, cache: "no-store" });
+    const stamp = res.headers.get(header);
+    return res.ok && stamp && Number.isFinite(Number(stamp)) ? Number(stamp) : null;
+  } catch {
+    return null;
+  }
+}
+export const fetchRecentlyHeard = (signal: AbortSignal) =>
+  fetchJsonWithSignal<{ entries: HeardEntry[] }>("/api/voice/heard", signal);
 /** The live listener's input devices, or null while the `voice` flag is off or on a failed read. */
-export const fetchVoiceDevices = () => fetchJson<{ devices: VoiceInputDevice[]; listener: boolean }>("/api/voice/devices");
+export const fetchVoiceDevices = (signal?: AbortSignal) => fetchJson<{ devices: VoiceInputDevice[]; listener: boolean }>("/api/voice/devices", { signal });
+/** The decision provider in use and each provider's key source; never a key. Null while voice is off. */
+export const fetchVoiceDecisionKey = (signal?: AbortSignal) =>
+  fetchJson<VoiceDashboardSnapshot & VoiceDecisionKeyReport & { selection: VoiceConfig["decisionProvider"]; keyRevisions: Record<VoiceKeyProvider, string> }>("/api/voice/decision-key",
+    { signal, headers: { "x-voice-provider-revision": "read" } });
 
 /** Settings > Storage: the storage aggregate plus the database backup config. */
 export const fetchStorage = () => fetchJson<StorageView>("/api/storage");
@@ -526,20 +604,21 @@ export const fetchPipelines = (refresh = false) =>
   fetchJson<PipelinesView>(`/api/pipelines/config${refresh ? "?refresh=1" : ""}`);
 
 /**
- * Replace observation consent and keep the returned pipeline status array intact.
+ * Save pipeline config and keep the returned repository status array intact.
  *
  * This cannot use the generic mutation helper: that helper adds the HTTP `status` number to
  * every answer, while `PipelinesView.status` is the repository health array. Flattening both
  * shapes would replace the array with `200` precisely when a consent write succeeds.
  */
-export async function setPipelinesConfig(
-  config: PipelinesConfigPatch,
+async function writePipelinesConfig(
+  request: { method: "PUT"; config: PipelinesConfigPatch }
+    | { method: "PATCH"; config: { launchRuntime: PipelineLaunchRuntime } },
 ): Promise<{ ok: true; view: PipelinesView } | { ok: false; error: string }> {
   try {
     const res = await actionFetch("/api/pipelines/config", {
-      method: "PUT",
+      method: request.method,
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(config),
+      body: JSON.stringify(request.config),
     });
     const data = (await res.json().catch(() => ({}))) as Partial<PipelinesView> & {
       error?: string;
@@ -554,6 +633,10 @@ export async function setPipelinesConfig(
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+export function setPipelinesConfig(config: PipelinesConfigPatch) {
+  return writePipelinesConfig({ method: "PUT", config });
 }
 // ---- Repository standing instructions ----
 //
@@ -1292,6 +1375,7 @@ async function request<T extends ActionResult = ActionResult>(
       signal: options.signal,
     });
     const data = (await res.json().catch(() => ({}))) as T;
+    options.signal?.throwIfAborted();
     if (!res.ok) {
       return { ...data, ok: false, error: data.error ?? `HTTP ${res.status}`, status: res.status };
     }
@@ -1309,6 +1393,11 @@ const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown
   request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
 const del = (path: string) => request("DELETE", path);
+
+function voiceSpeechRequestOptions(cancel?: AbortSignal): { signal: AbortSignal } {
+  const deadline = AbortSignal.timeout(5000);
+  return { signal: cancel ? AbortSignal.any([cancel, deadline]) : deadline };
+}
 
 // ---- Recurring Missions ----
 //
@@ -1479,7 +1568,7 @@ export async function fetchTranscriptBefore(
   before: number,
   signal?: AbortSignal,
 ): Promise<
-  | { ok: true; messages: TranscriptMessage[]; start: number; end: number; atStart: boolean }
+  | { ok: true; messages: TranscriptMessage[]; start: number; end: number; atStart: boolean; spokenDeferred?: true }
   | { ok: false; error: string }
 > {
   try {
@@ -1491,6 +1580,7 @@ export async function fetchTranscriptBefore(
       messages?: TranscriptMessage[];
       start?: number;
       end?: number;
+      spokenDeferred?: true;
       atStart?: boolean;
       error?: string;
     };
@@ -1502,6 +1592,7 @@ export async function fetchTranscriptBefore(
       messages: data.messages,
       start: data.start,
       end: data.end,
+      ...(data.spokenDeferred && { spokenDeferred: true }),
       // A response that omits the flag is treated as "nothing older", which stops the
       // scroll-back rather than looping on an anchor the server never moved.
       atStart: data.atStart ?? true,
@@ -1799,7 +1890,8 @@ export async function submitProductIssue(
 }
 
 /**
- * Turn the transient Keep Awake mode on or off: `PUT /api/keep-awake`.
+ * Turn the Keep Awake mode on or off: `PUT /api/keep-awake`. The daemon remembers the choice
+ * across restarts and upgrades.
  *
  * Resolves with the daemon's OBSERVED status - never an echo of the request - and never
  * throws into React, like the other mutators here. On a refusal (unsupported host, failed
@@ -1977,9 +2069,9 @@ export const api = {
       `/api/sessions/${encodeURIComponent(id)}/file/open`,
       { path, target },
     ),
-  sendText: (id: string, text: string, submit = true) =>
-    post(`/api/sessions/${encodeURIComponent(id)}/send`, { text, submit }),
-  /** Queue a Stuck row's fixed Nudge, Continue or push message (`inbox` flag). */
+  sendText: (id: string, text: string, submit = true, answerAloud?: boolean, answerCommand?: boolean) =>
+    post(`/api/sessions/${encodeURIComponent(id)}/send`, { text, submit, answerAloud, answerCommand }),
+  /** Queue a Stuck row's fixed Nudge, Continue or push message. */
   sendInboxMessage: (id: string, kind: InboxMessageKind) =>
     post(`/api/sessions/${encodeURIComponent(id)}/inbox-message`, { kind }),
   /**
@@ -2003,10 +2095,10 @@ export const api = {
     focused,
     typed,
   }),
-  recallPendingTurn: (id: string, turnId: string, revision: number) =>
+  recallPendingTurn: (id: string, turnId: string, revision: number, signal?: AbortSignal) =>
     post<ActionResult & { text?: string }>(
       `/api/sessions/${encodeURIComponent(id)}/pending-turns/${encodeURIComponent(turnId)}/recall`,
-      { revision },
+      { revision }, { signal },
     ),
   retryPendingTurn: (id: string, turnId: string, revision: number) =>
     post(
@@ -2057,6 +2149,11 @@ export const api = {
   /** End a session's declared wait. `awaitingId` refuses a wait the session re-declared since. */
   clearAwaiting: (id: string, awaitingId: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/awaiting/clear`, { awaitingId }),
+  managedHistory: () => fetchJson<import("@shared/types.ts").ManagedEpisodeView[]>("/api/managed-episodes"),
+  endEpisode: (episode: ManagedEpisodeView) => post(`/api/managed-episodes/${encodeURIComponent(episode.id)}/end`, {
+    expectedSessionId: episode.sessionId, expectedTaskId: episode.taskId, expectedDisposition: managedEndDisposition(episode)
+  }),
+  resumeEpisode: (id: string, backend: string) => post(`/api/managed-episodes/${encodeURIComponent(id)}/resume`, {backend,payload:"agent"}),
   kill: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/kill`),
   /** Pause one session: freeze it now, or once its current turn ends. */
   pauseSession: (id: string, mode: SessionPauseMode = "now") =>
@@ -2180,7 +2277,7 @@ export const api = {
   /** Record that the operator opened an agent report. Idempotent; the first time is kept. */
   openReport: (id: string) => post(`/api/reports/${encodeURIComponent(id)}/opened`),
   /** Mark an agent report read. Idempotent; the first time and way are kept. */
-  markReportRead: (id: string) => post(`/api/reports/${encodeURIComponent(id)}/read`),
+  markReportRead: (id: string) => markReportRead(id, post),
   /** Reply to an agent report: delivered as the operator's message, and marks it read. */
   replyToReport: (id: string, text: string) => post(`/api/reports/${encodeURIComponent(id)}/reply`, { text }),
   /**
@@ -2245,8 +2342,9 @@ export const api = {
     response?: string | null,
     selections?: PlanDecisionAnswer[] | null,
     approveFutureBundles = false,
+    voiceSubmitId?: string,
   ) =>
-    post(`/api/reviews/${encodeURIComponent(id)}/resolve`, { action, response, selections, approveFutureBundles }),
+    post(`/api/reviews/${encodeURIComponent(id)}/resolve`, { action, response, selections, approveFutureBundles, voiceSubmitId }),
   /**
    * "Remind me later" on a `request_input` question: park it for `delay` and release the agent
    * with what to do meanwhile. The daemon adds the delay to its own clock.
@@ -2497,22 +2595,82 @@ export const api = {
   /** Back up now: a `manual` database copy. A failure carries the capture's own message. */
   backUpDatabase: () => post<ActionResult & { message?: string }>(`/api/storage/backups`),
   /** `signal` lets a caller bound the write; an abort settles as `{ ok: false }`. */
+  setAgentEnvironment: (names: string[], expectedRevision: string) =>
+    put<ActionResult & Partial<AgentEnvironmentSettingsView>>("/api/agent-environment", { names, expectedRevision }),
   setFeatureFlags: (intent: FeatureFlagIntent, options?: { signal?: AbortSignal }) =>
     put<ActionResult & { config?: FeatureFlagsConfig }>("/api/feature-flags", intent, options),
   // --- Voice, behind its preview flag (404 while it is off) ---
-  setVoiceConfig: (patch: VoiceConfigPatch) =>
-    put<ActionResult & { config?: VoiceConfig }>("/api/voice/config", patch),
-  setVoiceMuted: (muted: boolean) =>
-    post<ActionResult & { state?: VoiceState }>("/api/voice/mute", { muted }),
+  reserveVoiceProviderWrite: (intent: VoiceProviderIntent, signal: AbortSignal) =>
+    post<ActionResult & { ticket?: string; intentReceipt?: string; config?: VoiceConfig; providerRevision?: string; intentWindow?: { token: string; receipt: string; quietForMs: number; pendingSelection: boolean } }>(
+      "/api/voice/config/provider-intent", intent, { signal }),
+  setVoiceConfig: (patch: VoiceConfigPatch, ticket: string | undefined, signal: AbortSignal, settingsExpiry?: number) =>
+    put<ActionResult & { config?: VoiceConfig; providerRevision?: string }>("/api/voice/config", patch,
+      { signal, headers: { ...(ticket && { "x-voice-provider-ticket": ticket }),
+        ...(settingsExpiry !== undefined && { "x-voice-config-expires-at": String(settingsExpiry) }) } }),
+  voiceFollowUpRepository: (id: string) => request<ActionResult & { repoRoot?: string }>(
+    "GET", `/api/voice/tasks/${encodeURIComponent(id)}/follow-up`, undefined, { signal: AbortSignal.timeout(5000) }),
+  setVoicePlacement: (confirmation: import("@shared/voice.ts").VoiceConfirmationPlacement, expectedVersion: VoiceRevision, writeId: string, signal: AbortSignal) =>
+    put<VoiceUiWriteResult & { writeId?: string }>("/api/voice/confirmation", { confirmation, expectedVersion, writeId }, { signal }),
+  voiceAnswerAction: (id: string, action: "cancel" | "send-now", windowId?: string, editedReview?: string) =>
+    request<ActionResult>("POST", `/api/voice/cards/${encodeURIComponent(id)}/${action}` + (windowId && action === "send-now" ? "?windowId=" + encodeURIComponent(windowId) : ""),
+      undefined, { signal: AbortSignal.timeout(10_000), ...(editedReview && { headers: { "x-voice-edit-review": editedReview } }) }),
+  voiceCardAction: async (id: string, action: "cancel" | "send-now" | "pick", options: {
+    candidate?: VoiceCard["candidates"][number]; deadline?: number | null; answerCompanion?: boolean;
+  } = {}) => {
+    // Leave the transport alive through the possible delivery window, plus a short
+    // grace period for the reply. The card can offer a retry independently.
+    const remaining = options.deadline == null ? 0 : Math.max(0, options.deadline - performance.now());
+    const confirmation = options.candidate?.kind === "question" ? VOICE_DASHBOARD_CONFIRM_MS : 0;
+    const signal = AbortSignal.timeout(Math.max(Math.ceil(remaining), confirmation) + 2000);
+    const source = options.answerCompanion && action === "send-now" ? "?source=card" : "";
+    const result = await post(`/api/voice/cards/${encodeURIComponent(id)}/${action}${source}`,
+      options.candidate ? { id: options.candidate.id } : undefined, { signal });
+    return signal.aborted ? { ok: false, error: "The request timed out." } : result;
+  },
+  clearRecentlyHeard: (signal: AbortSignal) => request("DELETE", "/api/voice/heard", undefined, { signal }),
+  setVoiceIndicator: (id: VoiceIndicatorId, enabled: boolean, signal: AbortSignal) =>
+    put<VoiceUiWriteResult>("/api/voice/indicators", { id, enabled }, { signal }),
+  setVoiceMuted: (muted: boolean, signal: AbortSignal) =>
+    post<ActionResult & { state?: VoiceState }>("/api/voice/mute", { muted }, { signal }),
   /** A 409 carries `reason` when there is no model to download. */
   startVoiceModelDownload: () =>
     post<ActionResult & { model?: VoiceModelState; reason?: string }>("/api/voice/model/download"),
   cancelVoiceModelDownload: () =>
     request<ActionResult & { model?: VoiceModelState }>("DELETE", "/api/voice/model/download"),
+  auditionVoiceSpeech: (cancel: AbortSignal) =>
+    post<ActionResult & { id?: string; reason?: string }>("/api/voice/speech/audition", undefined, voiceSpeechRequestOptions(cancel)),
+  startVoiceSpeechDownload: () =>
+    post<ActionResult & { reason?: string }>("/api/voice/speech/model/download", undefined, voiceSpeechRequestOptions()),
+  cancelVoiceSpeechDownload: () => request("DELETE", "/api/voice/speech/model/download", undefined, voiceSpeechRequestOptions()),
+  stopVoiceSpeech: (id: string) => post("/api/voice/speech/stop", { id }, voiceSpeechRequestOptions()),
+  /** Spoken replies (`voice-spoken-replies`): a session's or resident's voice and mute. */
+  getVoiceSpeaker: (of: { session: string } | { resident: string }) =>
+    request<ActionResult & Partial<SpeakerSummary>>("GET", "session" in of
+      ? `/api/voice/speakers?session=${encodeURIComponent(of.session)}`
+      : `/api/voice/speakers?resident=${encodeURIComponent(of.resident)}`),
+  setVoiceSpeakerMuted: (sourceKey: string, muted: boolean) =>
+    put<ActionResult & { sourceKey?: string; muted?: boolean }>("/api/voice/speakers/mute", { sourceKey, muted }),
+  /** Save one provider's decision-model key. The answer is the report, never the key. */
+  saveVoiceDecisionKey: (provider: VoiceKeyProvider, key: string, options: VoiceKeyWriteOptions) =>
+    put<ActionResult & Partial<VoiceDecisionKeyReport> & { reason?: string }>("/api/voice/decision-key", { provider, key },
+      keyWriteRequest(options)),
+  removeVoiceDecisionKey: (provider: VoiceKeyProvider, options: VoiceKeyWriteOptions) =>
+    request<ActionResult & Partial<VoiceDecisionKeyReport> & { reason?: string }>(
+      "DELETE", `/api/voice/decision-key?provider=${encodeURIComponent(provider)}`, undefined, keyWriteRequest(options)),
   // --- Task shaping, behind its preview flag (404 while it is off) ---
   /** The config view, the folder's shapers and whether each named variable is set. Never a value. */
   getShaping: () =>
     request<ActionResult & Partial<ShapingReply> & { reason?: string }>("GET", "/api/shaping"),
+  /**
+   * Start a sign-in for a shaper that carries the `auth` marker (404 while `shaper-sign-in` is
+   * off). The reply's `authorizationUrl` is the one place the link appears: the sign-in list
+   * never carries it. A refusal carries the daemon's fixed `reason`.
+   */
+  signInShaper: (shaper: string) =>
+    post<ActionResult & Partial<ShaperSignInReply> & { reason?: string }>("/api/shaping/sign-in", { shaper }),
+  /** End a connection's sign-in, pending or held. A refusal carries the daemon's fixed `reason`. */
+  signOutShaper: (connection: string) =>
+    post<ActionResult & Partial<ShaperSignOutReply> & { reason?: string }>("/api/shaping/sign-out", { connection }),
   /** Apply one intent. A refusal carries the daemon's `reason`. */
   setShaping: (intent: ShapingIntent, options?: { signal?: AbortSignal; order?: string }) =>
     put<ActionResult & { config?: ShapingConfigView; reason?: string; floor?: number }>("/api/shaping", intent, {
@@ -2557,8 +2715,8 @@ export const api = {
   // drops reads sent before the save, and clears the announced identity so this window takes
   // its new index before its own announcement arrives. A rescan keeps the list - same
   // directories, and a list that is a few seconds old beats none.
-  setRepoIndex: async (cfg: RepoIndexConfigPatch) => {
-    const saved = await put<ActionResult & RepoIndexView>(`/api/repo-index`, cfg);
+  setRepoIndex: async (cfg: RepoIndexConfigPatch, revision: string) => {
+    const saved = await put<ActionResult & RepoIndexView>(`/api/repo-index`, { ...cfg, revision });
     if (saved.ok) forgetCachedRepos();
     return saved;
   },
@@ -2566,6 +2724,8 @@ export const api = {
 
   // --- Pipelines (observing an external SDLC engine) ---
   setPipelines: setPipelinesConfig,
+  setPipelineRuntime: (launchRuntime: PipelineLaunchRuntime) =>
+    writePipelinesConfig({ method: "PATCH", config: { launchRuntime } }),
   registerPipelineRepo: (provider: PipelineProviderId, repoRoot: string) =>
     post<ActionResult & PipelineRepoRegistrationResponse>(`/api/pipelines/register`, {
       provider,
@@ -2573,7 +2733,8 @@ export const api = {
     }),
 
   // --- Task sources (pulling work into the backlog) ---
-  setTaskSources: (cfg: TaskSourcesConfigPatch) => put(`/api/task-sources/config`, cfg),
+  setTaskSources: (cfg: TaskSourcesConfigPatch, revision: string) =>
+    put<ActionResult & Pick<TaskSourcesView, "revision">>(`/api/task-sources/config`, { ...cfg, revision }),
   /** Sweep one source now. The report says what it filed, skipped and dropped. */
   sweepTaskSource: (id: string) =>
     post<ActionResult & SweepReport>(`/api/task-sources/${encodeURIComponent(id)}/sweep`),
@@ -2611,7 +2772,9 @@ export const api = {
     ),
 
   // --- Dashboard UI preferences (layout, keybindings, alerts, rich text) ---
-  setUiConfig: (cfg: UiConfigPatch) => put(`/api/ui/config`, cfg),
+  setSessionSettingsAccess: (input: import("@shared/session-control-authorization.ts").SessionSettingsAuthorization, signal: AbortSignal) =>
+    put("/api/session-settings-access", input, { signal }),
+  setUiConfig: (cfg: UiConfigPatch, signal?: AbortSignal) => put(`/api/ui/config`, cfg, { signal }),
   setCostConfig: (cfg: CostConfigPatch) => put(`/api/cost/config`, cfg),
 
   // --- First-run setup reminder ---
@@ -2701,8 +2864,8 @@ export const api = {
   reattachQueue: (id: string, noteKey: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/queue/reattach`, { noteKey }),
   /** Deliver a whole multi-line prompt as one bracketed-paste submission. */
-  injectPrompt: (id: string, text: string, buffer = true) =>
-    post(`/api/sessions/${encodeURIComponent(id)}/inject`, { text, buffer }),
+  injectPrompt: (id: string, text: string, buffer = true, answerAloud?: boolean, answerCommand?: boolean) =>
+    post(`/api/sessions/${encodeURIComponent(id)}/inject`, { text, buffer, answerAloud, answerCommand }),
 
   // ---- Archives ----
 

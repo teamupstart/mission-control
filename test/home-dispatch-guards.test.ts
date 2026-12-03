@@ -29,7 +29,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   const dispatch = Object.keys(oracle).filter(isDispatch);
   assert.equal(dispatch.length, 14);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
-  // The 465 entries outside /dispatch: the 418 `main` records, plus the four flag-gated routes
+  // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
   // `GET /api/tasks/:id/shaping`), the three flag-gated session control request routes
   // (`POST /mcp/session-control/requests`, its `GET .../:requestId/wait`, and the dashboard's
@@ -70,12 +70,50 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `inbox` flag off.
   // `POST /api/sessions/:id/inbox-message` then opened to the `idle-stalled` flag as well, so its
   // 403 with both flags off names both previews.
-  // The six utterance, card action and Recently heard routes answer 404 with the voice preview off.
+  // GET and PUT /api/agent-environment both answer 404 with the preview off.
+  // The six utterance, card action and Recently heard routes answer 404 with the voice preview off,
+  // as do GET /voice/listener/directive and the dashboard's PUT /api/voice/indicators.
   // The macOS Terminal backend extends enum validation for Pipeline console, Pipeline install, and Setup install.
+  // The listener's verified model lookup, GET /api/voice/model, answers 404 with the voice preview off.
+  // Voice also gates GET, PUT and DELETE /api/voice/decision-key and POST /api/voice/config/provider-intent.
+  // PUT /api/voice/confirmation and GET /api/voice/tasks/:id/follow-up both return 404 with Voice off.
+  // PUT /api/voice/open-cards also returns 404 with Voice off.
+  // The five speech routes for supervision, audio, playback events, Stop and audition also return 404 with Voice off.
+  // Persona repository access adds the grant update and per-run repository query audit routes.
+  // GET /api/voice/mute and POST /api/voice/hotkey-recording answer 404 with the voice preview off.
+  // The synthesis model adds gated POST and DELETE /api/voice/speech/model/download.
+  // Form submit refusal and inbox action claim and completion return 404 with Voice off.
+  // The listener reports speech onset and completion through one additional voice-gated route.
+  // Session settings adds the MCP entry point, the operator access pair and the skin refresh read.
+  // Foreman's guarded POST /api/sessions/:id/queue/wrapup/drain returns 404 for a missing session.
+  // GET /api/inspector/config now includes localReview: false with the Local Inspector preview off.
+  // Typed settings adds PATCH /api/workflows/config for field-scoped policy saves.
+  // POST /voice/listener/transcript also returns 404 with the voice preview off.
+  // GET /api/ui/config's default body gains `residentCardNameStyles: []` (no new route).
+  // Repository Index and Task Sources views carry config revisions for conditional writes.
+  // A Task Sources replacement without a revision now answers 400.
+  // PATCH /api/pipelines/config accepts only the Engineer runtime.
+  // Shaper sign-in adds POST /api/shaping/sign-in, POST /api/shaping/sign-out and
+  // GET /api/shaping/sign-in/callback, which answer 404 with task-shaping off.
+  // GET /api/ui/config's default body gains `callSignCardStyle: "subtitle"` (no new route).
+  // Inspector review recovery adds GET and POST /api/inspector/review-allowance.
+  // GET /api/ui/config's default body gains `idleBandHidden: false` (no new route).
+  // Headless setup adds GET /api/headless/setup and POST /api/headless/setup/{shim,step,run}, which answer 404 with `headless-mode` off.
+  // Spoken replies gates GET /api/voice/speakers and PUT /api/voice/speakers/mute.
+  // Retiring 23 preview flags opened every route they gated: the report, report guidance and
+  // mute routes, POST /mcp/awaiting, the session control request routes, GET and PUT
+  // /api/agent-environment, POST /api/sessions/:id/hibernate and the Stuck row's
+  // POST /api/sessions/:id/inbox-message no longer answer 403 or 404 with a preview off.
+  // The signed spoken_reply tool adds the preview-gated POST /mcp/spoken-reply route.
+  // The tray adds GET /api/report/counts and advertises its counts capability in GET /api/health.
+  // Workflow config GET and PUT include the effective retention mode and its 30-day default.
+  // POST /api/usage/automation accepts workflow:persona in its spend role enum.
+  // POST /voice/listener/onset-check returns 404 with Voice off.
+  // Managed session history adds the list, end, and resume routes.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 465);
+  assert.equal(others.length, 517);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "b52afd37f3ec984c768b12550bfd731e20bd0fbe1c1063ab9e4c744f4cd5f23f");
+    "8c4a93510e38a895c5b5948bbb879b1e62e59c2c0863cca01a2aaa3966330405");
 });
 
 function sourceFiles(dir: string): string[] {

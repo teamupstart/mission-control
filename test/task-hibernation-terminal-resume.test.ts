@@ -1,22 +1,21 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { managedResumeFixture } from "./helpers/managed-resume-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // A hibernated TERMINAL task's Resume, through the production preparation: the managed terminal
 // resume (`prepareTerminalResume`) of the SAME conversation, in the task's own checkout, with
 // the mode it last ran in. Only the terminal itself is scripted - the launch and the agent
 // appearing in discovery - so what is asserted is what a real terminal would have been handed.
 
-const home = mkdtempSync(join(tmpdir(), "hibernation-terminal-resume-"));
+const home = tempDir("hibernation-terminal-resume-");
 process.env.MISSION_HOME = home;
 process.env.MISSION_CLAUDE_BIN = process.execPath;
 await managedResumeFixture(home);
 const { Registry } = await import("../src/server/registry.ts");
 const { HibernationManager } = await import("../src/server/hibernation/manager.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { mkMuxHandle, mkTask } = await import("./helpers/session-fixture.ts");
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -38,7 +37,6 @@ function started(registry: InstanceType<typeof Registry>, cwd: string, pane: str
 }
 
 test("a terminal Resume launches the managed resume of the same conversation in its checkout", async () => {
-  applyFeatureFlagIntent({ kind: "flag", id: "task-hibernation", enabled: true });
   const cwd = join(home, "worktree");
   mkdirSync(cwd, { recursive: true });
   const registry = new Registry();

@@ -1,19 +1,18 @@
-export const BACKGROUND_REASONING_EFFORT_FLAG_ID = "background-reasoning-effort" as const;
-export const MACOS_TERMINAL_FLAG_ID = "macos-terminal" as const;
+export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
+export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
+export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
+export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
+export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
 import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 
 // The shipped registry also exports these ids; a build that substitutes the registry keeps the export.
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
-export const PINNED_PLAN_CHANGE_FLAG_ID = "pinned-plan-change" as const;
-export const WORK_UNIT_ID_FLAG_ID = "work-unit-id" as const;
-export const SESSION_AWAITING_FLAG_ID = "session-awaiting" as const;
-
-export const MCP_SCHEDULES_FLAG_ID = "mcp-schedules" as const;
-export const IDLE_STALLED_FLAG_ID = "idle-stalled" as const;
+export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
+export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
 // Replaces only the registry module in reader tests.
-export const FEATURE_FLAGS = [{
-  id: "fixture-preview", label: "Fixture preview", description: "Reader test fixture",
-  stage: "preview", keywords: [],
-}] as const satisfies readonly FeatureFlagDefinition[];
+export const FEATURE_FLAGS = [
+  { id: "fixture-preview", label: "Fixture preview", description: "Reader test fixture", stage: "preview", keywords: [] },
+] as const satisfies readonly FeatureFlagDefinition[];
 export const RETIRED_FEATURE_FLAG_IDS = [] as const;

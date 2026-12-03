@@ -1,4 +1,5 @@
-import { useReportAuthorName } from "../lib/sessionReports.ts";
+import { spokenNameLabel } from "@shared/voice-names.ts";
+import { useReportAuthorIdentity } from "../lib/sessionReports.ts";
 import { useEffect, useRef, useState } from "react";
 import type { ReportItem } from "@shared/reports.ts";
 import { api } from "../lib/api.ts";
@@ -11,7 +12,7 @@ import { Tooltip } from "./Tooltip.tsx";
 type Loaded = { state: "loading" } | { state: "ready"; text: string } | { state: "failed"; error: string };
 
 /**
- * An agent report's attached document (`inbox` flag), read from the copy Mission Control stored
+ * An agent report's attached document, read from the copy Mission Control stored
  * when the report was posted (`GET /api/reports/:id/document`), so it opens after the session's
  * worktree is gone.
  *
@@ -27,7 +28,7 @@ export function ReportDocumentReader({
   report: ReportItem;
   onClose: () => void;
 }): React.JSX.Element {
-  const authorName = useReportAuthorName(report.author);
+  const authorName = spokenNameLabel(useReportAuthorIdentity(report.author));
   const document = report.document;
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
   const frame = useRef<HTMLIFrameElement>(null);

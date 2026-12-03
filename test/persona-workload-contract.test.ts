@@ -1,11 +1,12 @@
+import { repositoryProviderEnvironment } from "../src/server/workflows/persona-workload/credentials.ts";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
-import { readFile, appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, appendFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   PersonaWorkloadRequestSchema,
+  PERSONA_WORKLOAD_PROMPT_CHARS,
   PersonaWorkloadEventSchema,
   REPOSITORY_DEFAULT_BUDGETS,
   REPOSITORY_OPERATION_IDS,
@@ -20,11 +21,15 @@ import {
 } from "../src/server/workflows/persona-workload/executor.ts";
 import {
   codexRepositoryConfig,
+  isSupportedProviderBuild,
   REPOSITORY_PROVIDERS,
+  repositoryWorkerResult,
+  runCodexRepositoryWorkload,
   REPOSITORY_TOOL_NAMES,
   type RepositoryProvider,
   type RepositoryProviderLaunch,
 } from "../src/server/workflows/persona-workload/providers.ts";
+import { tempDirAsync } from "./temp-root.mjs";
 
 function request(
   provider: "claude" | "codex" = "codex",
@@ -61,6 +66,29 @@ function request(
     requiredCapability: "repository_evidence_v1",
   });
 }
+test("only the second repository Persona call can append 12,000 UTF-8 bytes of citation guidance", () => {
+  const first = request();
+  const base = "x".repeat(PERSONA_WORKLOAD_PROMPT_CHARS);
+  const suffix = "界".repeat(4_000);
+  assert.equal(Buffer.byteLength(suffix), 12_000);
+  const second = { ...first, accounting: { ...first.accounting, attempt: 2 },
+    prompt: base + suffix, citationCorrectionOffset: base.length };
+  const fits = (value: unknown) => PersonaWorkloadRequestSchema.safeParse(value).success;
+  assert.ok(fits({ ...first, prompt: base }));
+  assert.equal(fits({ ...second, prompt: base }), false);
+  assert.ok(fits({ ...second, prompt: base + "!" }));
+  const justUnder = "界".repeat(3_999) + "ab";
+  assert.equal(Buffer.byteLength(justUnder), 11_999);
+  assert.ok(fits({ ...second, prompt: base + justUnder }));
+  assert.ok(fits(second));
+  assert.equal(fits({ ...second, prompt: second.prompt + "!" }), false);
+  assert.equal(fits({ ...second, citationCorrectionOffset: undefined }), false);
+  assert.equal(fits({ ...second, citationCorrectionOffset: base.length + 1 }), false);
+  assert.equal(fits({ ...second, accounting: first.accounting }), false);
+  assert.equal(fits({ ...second, accounting: { ...second.accounting, attempt: 3 } }), false);
+  assert.equal(fits({ ...second, persona: undefined, accounting: { ...second.accounting, purpose: "inspector_review" } }), false);
+});
+
 const view: RepositoryViewDescriptor = {
   version: 1,
   snapshotDigest: "a".repeat(64),
@@ -125,8 +153,14 @@ function executor(
 test("both resolved providers get one isolated launch, safe audit replay and one append-only result kind", async () => {
   for (const provider of ["claude", "codex"] as const) {
     let launches = 0;
+    let privateHome = "";
     const f = executor(async (launch) => {
       launches++;
+      privateHome = launch.env.CODEX_HOME!;
+      assert.notEqual(privateHome, launch.cwd);
+      if (provider === "claude") assert.equal(launch.env.CLAUDE_CODE_OAUTH_TOKEN, "access");
+      else assert.equal(JSON.parse(await readFile(join(privateHome, "auth.json"), "utf8")).tokens.refresh_token, "");
+
       assert.equal(launch.request.execution.model, "node-override");
       assert.notEqual(launch.cwd, process.cwd());
       assert.equal(launch.env.MISSION_HOME, undefined);
@@ -166,7 +200,10 @@ test("both resolved providers get one isolated launch, safe audit replay and one
         }),
       );
       return { verdict: pass, usage: { input_tokens: 1, output_tokens: 1 } };
-    });
+    }, { providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, {
+      env: {}, readClaudeLogin: async () => '{"claudeAiOauth":{"accessToken":"access"}}',
+      readCodexLogin: async () => '{"tokens":{"access_token":"access","id_token":"id","account_id":"account","refresh_token":"private"}}',
+    }) });
     const req = request(provider);
     const events = await collect(
       f.instance.dispatch(req, new AbortController().signal),
@@ -192,6 +229,7 @@ test("both resolved providers get one isolated launch, safe audit replay and one
       await collect(f.instance.dispatch(req, new AbortController().signal)),
       events,
     );
+    await assert.rejects(readFile(join(privateHome, "auth.json")), { code: "ENOENT" });
     assert.equal(launches, 1);
     assert.equal(f.materializations, 1);
     assert.equal(f.released, 1);
@@ -354,9 +392,9 @@ test("Codex capability config disables native action tools and registers only re
 async function capabilityFixture(
   t: TestContext,
   provider: "codex" | "claude",
-  capabilities: { version: string; servers?: { name: string; enabled: boolean }[]; tools?: string[] },
+  capabilities: { version: string; servers?: { name: string; enabled: boolean }[]; tools?: string[]; omitStructuredOutput?: boolean },
 ) {
-  const cwd = await mkdtemp(join(tmpdir(), "repository-provider-"));
+  const cwd = await tempDirAsync("repository-provider-");
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const binary = join(cwd, "provider.mjs");
   const script = new URL("./fixtures/repository-provider-cli.mjs", import.meta.url);
@@ -371,6 +409,7 @@ async function capabilityFixture(
     signal: AbortSignal.timeout(10_000),
   };
   return {
+    launch,
     run: () => REPOSITORY_PROVIDERS[provider](launch),
     launches: async () => (await readFile(join(cwd, "launches.log"), "utf8")).trim().split("\n"),
   };
@@ -383,6 +422,82 @@ for (const provider of ["codex", "claude"] as const) {
     assert.deepEqual(await fixture.launches(), ["version"]);
   });
 }
+
+// Each provider's verified floor is a minimum, compared numerically by semver component.
+const providerBuildCases = {
+  codex: {
+    banner: (v: string) => `codex-cli ${v}`,
+    accepted: ["0.166.0", "0.166.1", "0.167.0", "0.172.0", "0.1000.0", "1.0.0"],
+    refused: ["0.165.9", "0.165.999", "0.99.0", "0.9.0"],
+  },
+  claude: {
+    banner: (v: string) => `${v} (Claude Code)`,
+    accepted: ["2.1.319", "2.1.320", "2.1.332", "2.1.1000", "2.2.0", "3.0.0"],
+    refused: ["2.1.318", "2.1.99", "2.0.999", "1.9.999"],
+  },
+} as const;
+for (const [provider, { banner, accepted, refused }] of Object.entries(providerBuildCases) as
+  [keyof typeof providerBuildCases, (typeof providerBuildCases)[keyof typeof providerBuildCases]][]) {
+  test(`${provider} accepts its verified build and every newer one, and refuses older builds`, () => {
+    // The CLI prints its banner with a trailing newline.
+    for (const version of accepted)
+      assert.equal(isSupportedProviderBuild(provider, `${banner(version)}\n`), true, `${provider} ${version}`);
+    for (const version of refused)
+      assert.equal(isSupportedProviderBuild(provider, banner(version)), false, `${provider} ${version}`);
+  });
+}
+
+test("a version banner that is not that provider's CLI fails closed", () => {
+  const unparseable = {
+    codex: ["", "codex-cli", "codex-cli 0.172", "codex-cli 0.172.0-alpha.1", "codex-cli v0.172.0",
+      "codex 0.172.0", "codex-cli 0.172.0.1", "2.1.332 (Claude Code)", "codex-cli 0.172.0 extra",
+      "codex-cli 0.1234567890.0"],
+    claude: ["", "(Claude Code)", "2.1 (Claude Code)", "2.1.332-beta (Claude Code)", "v2.1.332 (Claude Code)",
+      "2.1.332", "2.1.332 (Claude)", "codex-cli 0.172.0", "2.1.332 (Claude Code)\nextra",
+      "2.1.1234567890 (Claude Code)"],
+  } as const;
+  for (const provider of ["codex", "claude"] as const)
+    for (const output of unparseable[provider])
+      assert.equal(isSupportedProviderBuild(provider, output), false, `${provider} ${JSON.stringify(output)}`);
+});
+
+for (const [provider, version] of [
+  ["codex", "codex-cli 0.165.9"], ["claude", "2.1.318 (Claude Code)"],
+] as const) {
+  test(`${provider} refuses a build older than its floor before starting a review session`, async (t) => {
+    const fixture = await capabilityFixture(t, provider, { version });
+    await assert.rejects(fixture.run, { reason: "unverified_build" });
+    assert.deepEqual(await fixture.launches(), ["version"]);
+  });
+}
+
+test("a newer Codex build passes the build check and still faces the MCP server preflight", async (t) => {
+  const fixture = await capabilityFixture(t, "codex", {
+    version: "codex-cli 1.0.0",
+    servers: [{ name: "repository", enabled: true }, { name: "other", enabled: true }],
+  });
+  await assert.rejects(fixture.run, { reason: "tool_inventory" });
+  assert.deepEqual(await fixture.launches(), ["version", "mcp list"]);
+});
+
+test("a newer Claude build that exposes an extra tool is still refused at initialization", async (t) => {
+  const fixture = await capabilityFixture(t, "claude", {
+    version: "2.1.332 (Claude Code)",
+    tools: [...REPOSITORY_TOOL_NAMES, "StructuredOutput", "Bash"],
+  });
+  await assert.rejects(fixture.run, { reason: "tool_inventory" });
+  assert.deepEqual(await fixture.launches(), ["version", "session", "init"]);
+});
+
+test("a newer Claude build with the exact repository inventory runs the review", async (t) => {
+  const fixture = await capabilityFixture(t, "claude", {
+    version: "3.0.0 (Claude Code)",
+    tools: [...REPOSITORY_TOOL_NAMES, "StructuredOutput"],
+  });
+  const output = await fixture.run();
+  assert.deepEqual(output.verdict, pass);
+  assert.deepEqual(await fixture.launches(), ["version", "session", "init"]);
+});
 
 test("Codex refuses an extra enabled MCP server before starting a review session", async (t) => {
   const fixture = await capabilityFixture(t, "codex", {
@@ -402,6 +517,51 @@ test("Claude rejects an unexpected tool at initialization even when the provider
   assert.deepEqual(await fixture.launches(), ["version", "session", "init"]);
 });
 
+// A reply the provider returned must reach the executor, which records the return before it
+// judges the content. Throwing here would refund it as a provider that never answered.
+test("Codex hands back a returned non-JSON reply and malformed usage instead of failing", async (t) => {
+  const fixture = await capabilityFixture(t, "codex", {
+    version: "codex-cli 0.166.0",
+    servers: [{ name: "repository", enabled: true }],
+  });
+  const output = await runCodexRepositoryWorkload(fixture.launch, {
+    createClient: () => ({
+      startThread: () => ({
+        run: async () => ({ finalResponse: "I reviewed it and it looks fine", usage: { input_tokens: "many" } }),
+      }),
+    }) as never,
+  });
+  assert.deepEqual(output, { verdict: undefined, usage: { input_tokens: "many" } });
+});
+
+test("Claude hands back a returned result without structured output instead of failing", async (t) => {
+  const fixture = await capabilityFixture(t, "claude", {
+    version: "2.1.319 (Claude Code)",
+    tools: [...REPOSITORY_TOOL_NAMES, "StructuredOutput"],
+    omitStructuredOutput: true,
+  });
+  const output = await fixture.run();
+  assert.equal(output.verdict, undefined);
+  assert.deepEqual(output.usage, { input_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+    output_tokens: 1, total_cost_usd: 0 });
+});
+
+test("the provider worker reports any returned reply it cannot carry as invalid_verdict, never a provider failure", () => {
+  const req = request();
+  // A valid verdict keeps its usage and completes.
+  assert.deepEqual(repositoryWorkerResult(req, { verdict: pass, usage: { input_tokens: 3 }, providerRunId: "run-1" }), {
+    status: "completed", result: { kind: "persona_verdict", verdict: pass }, usage: { input_tokens: 3 }, providerRunId: "run-1",
+  });
+  // A returned reply with no usable verdict keeps the usage the provider reported.
+  assert.deepEqual(repositoryWorkerResult(req, { verdict: undefined, usage: { input_tokens: 3 } }), {
+    status: "failed", code: "invalid_verdict", usage: { input_tokens: 3 },
+  });
+  // Usage the result cannot carry is still a returned reply: never provider_unavailable.
+  for (const usage of [{ input_tokens: "many" }, { input_tokens: -1 }, "garbage"]) {
+    assert.deepEqual(repositoryWorkerResult(req, { verdict: pass, usage }), { status: "failed", code: "invalid_verdict" });
+  }
+});
+
 async function collect<T>(source: AsyncIterable<T>): Promise<T[]> {
   const values: T[] = [];
   for await (const value of source) values.push(value);
@@ -409,7 +569,7 @@ async function collect<T>(source: AsyncIterable<T>): Promise<T[]> {
 }
 
 test("env-node provider launchers use the configured Node and report a body-free capability failure", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "provider-launcher-"));
+  const root = await tempDirAsync("provider-launcher-");
   t.after(() => rm(root, { recursive: true, force: true }));
   const binary = join(root, "codex.mjs");
   const nodeBinary = join(root, "runtime");
@@ -635,3 +795,26 @@ test("expired and cancelled-before-dispatch work never launches; iterator abando
     "terminal",
   );
 });
+
+for (const provider of ["claude", "codex"] as const) {
+  test(`an absent ${provider} login blocks credential preflight before repository materialization`, async () => {
+    const lookups: string[] = [];
+    const f = executor(async () => assert.fail("provider launched"), {
+      providerEnvironment: (runner, dir) => repositoryProviderEnvironment(runner, dir, {
+        env: {},
+        readClaudeLogin: async () => { lookups.push("claude"); return null; },
+        readCodexLogin: async () => { lookups.push("codex"); throw new Error("No login file"); },
+      }),
+    });
+    const events = await collect(f.instance.dispatch(request(provider), new AbortController().signal));
+    assert.deepEqual(lookups, [provider]);
+    assert.equal(f.materializations, 0);
+    assert.deepEqual(events.map(e => e.type), ["accepted", "terminal"]);
+    const end = events.at(-1);
+    assert.ok(end?.type === "terminal" && end.result.status === "failed");
+    assert.equal(end.result.code, "provider_authentication_required");
+    assert.equal(end.result.providerFailure, "authentication");
+    assert.match(end.result.diagnostic ?? "", provider === "claude"
+      ? /Sign in to Claude.*CLAUDE_CODE_OAUTH_TOKEN.*ANTHROPIC_API_KEY/ : /Sign in to Codex.*OPENAI_API_KEY/);
+  });
+}

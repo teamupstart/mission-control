@@ -24,6 +24,7 @@ import { STANDING_INSTRUCTIONS_MAX_LENGTH } from "./standing-instructions.ts";
 import { MAX_TASK_EXTRA_REPOS } from "./task.ts";
 import { ResidentScheduleSectionSchema } from "./resident-schedule.ts";
 import { BlankableSpokenNameSchema } from "./voice-names.ts";
+import { SpeakerVoiceIdSchema } from "./voice-announcements.ts";
 import { THINKING_LEVELS } from "./types.ts";
 import type { AgentType } from "./types.ts";
 
@@ -87,11 +88,18 @@ export const RESIDENT_LIMITS = {
  * revision's (`preserveUnknownResidentSettings`). Optional with no default, so a revision saved
  * before it existed parses exactly as before. A spoken name, not a launch setting: the roster
  * reads it from the current revision.
+ *
+ * `voice` is the built-in Mission Control voice the resident announces in
+ * (`@shared/voice-announcements.ts`). Unlike the reference name it is a launch setting: a run
+ * speaks in the voice its pinned revision names, so an edit takes effect at the next launch.
+ * Absent on a revision saved before it existed; such a run speaks in the profile's assigned
+ * default, drawn once at random and kept.
  */
 export const ResidentIdentitySectionSchema = z.object({
   name: z.string().trim().min(1, "a resident needs a name").max(RESIDENT_LIMITS.nameLength),
   description: z.string().max(RESIDENT_LIMITS.descriptionLength).default(""),
   referenceName: BlankableSpokenNameSchema.optional(),
+  voice: SpeakerVoiceIdSchema.optional(),
 });
 
 /**
@@ -239,8 +247,18 @@ export type ResidentBoardSection = z.infer<typeof ResidentBoardSectionSchema>;
  */
 export const ResidentAuthoritySectionSchema = z.object({
   controlOtherSessions: z.boolean().default(false),
+  inspectOtherSessions: z.boolean().optional(),
+}).refine(value => !(value.controlOtherSessions && value.inspectOtherSessions), {
+  message: "Choose either inspection or control of other sessions",
 });
 export type ResidentAuthoritySection = z.infer<typeof ResidentAuthoritySectionSchema>;
+
+export type SessionGrantScope = "read" | "control";
+
+export function residentGrantScope(authority: ResidentAuthoritySection): SessionGrantScope | null {
+  if (authority.inspectOtherSessions) return "read";
+  return authority.controlOtherSessions ? "control" : null;
+}
 
 /** How many MCP servers one profile may select. */
 export const RESIDENT_MCP_SELECTION_MAX = 32;
@@ -532,6 +550,7 @@ export interface ResidentProfile {
  * its history name the id, so a shipped slug is never renamed.
  */
 export const BUILTIN_RESIDENT_PROFILE_ID_PREFIX = "builtin:";
+export const BUG_FIX_INSPECTOR_PROFILE_ID = `${BUILTIN_RESIDENT_PROFILE_ID_PREFIX}bug-fix-inspector`;
 
 export function isBuiltinResidentProfileId(id: string): boolean {
   return id.startsWith(BUILTIN_RESIDENT_PROFILE_ID_PREFIX);
@@ -824,6 +843,7 @@ export type ResidentLaunchResult =
 export function residentMcpSummary(mcp: ResidentMcpSection, labels?: readonly string[], agent?: ResidentAgent): string {
   const resolved = labels && labels.length === mcp.selected.length ? labels : null;
   if (mcp.nativeSources === "all") {
+    // oxlint-disable-next-line repository/agent-comparison -- This summary describes a Claude-only setting in the resident schema.
     const base = `MCP: all native sources (not pinned)${agent === "claude" && mcp.disableClaudeAiConnectors ? ", claude.ai connectors off" : ""}`;
     const custom = mcp.selected.flatMap((ref, at) => (ref.source === "custom" ? [at] : []));
     if (custom.length === 0) return base;
@@ -852,7 +872,7 @@ export function residentLaunchSummary(
     settings.execution.model ?? "default model",
     settings.execution.effort ? `${settings.execution.effort} effort` : "default effort",
     residentMcpSummary(settings.mcp, mcpLabels, settings.execution.agent),
-    settings.authority.controlOtherSessions ? "control: on" : "control: off",
+    settings.authority.inspectOtherSessions ? "inspection: read-only" : settings.authority.controlOtherSessions ? "control: on" : "control: off",
   ];
   return parts.join(" · ");
 }

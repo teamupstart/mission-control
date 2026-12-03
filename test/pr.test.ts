@@ -1,14 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { PrMatch } from "../src/server/registry.ts";
 import type { BranchSnapshot } from "../src/server/github/branch-update.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Isolate the daemon's SQLite DB before anything reads config/db.
-process.env.HARNESS_HOME = mkdtempSync(join(tmpdir(), "harness-pr-"));
+process.env.HARNESS_HOME = tempDir("harness-pr-");
 const { Registry, prNumberFromUrl } = await import("../src/server/registry.ts");
 const { pollBranchUpdates } = await import("../src/server/github/branch-update.ts");
 
@@ -104,7 +102,6 @@ test("branch snapshots use four workers and reconcile each shared PR URL once", 
   let release!: () => void;
   const stalled = new Promise<void>(resolve => { release = resolve; });
   const poll = pollBranchUpdates(reg, () => true, {
-    enabled: () => true,
     read: async url => {
       reads.push(url); peak = Math.max(peak, ++running);
       await stalled;
@@ -144,7 +141,6 @@ test("a work-episode reset during either snapshot prevents a stale branch update
     const writes: string[] = [];
     let reads = 0;
     await pollBranchUpdates(reg, () => true, {
-      enabled: () => true,
       read: async () => {
         if (++reads === resetDuringRead) reg.resetWorkEpisode(id);
         return ready;

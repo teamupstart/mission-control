@@ -73,8 +73,8 @@ async function resume(page: Page, daemon: DaemonHandle, source: Session) {
   return await response;
 }
 
-async function api<T>(daemon: DaemonHandle, path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`${daemon.baseURL}${path}`, { method: body === undefined ? "GET" : "POST",
+async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method = "POST"): Promise<T> {
+  const response = await fetch(`${daemon.baseURL}${path}`, { method: body === undefined ? "GET" : method,
     headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   expect(response.ok, `${path}: ${await response.clone().text()}`).toBe(true);
   return await response.json() as T;
@@ -298,6 +298,48 @@ test("default Continue keeps an uncertain transfer visible after source removal 
     if (guardPid) await expect.poll(() => { try { process.kill(guardPid!, 0); return false; } catch { return true; } }, { timeout: 10000 }).toBe(true);
     rmSync(resumeLeaseRoot(daemon.home), { recursive: true, force: true });
   }
+});
+
+test.describe("managed episode handoff", () => {
+  test.use({daemonEnv: {MC_E2E_TERMINAL_BOUNDARY: "1", MC_E2E_RESUME_TOOLS: "1", MC_E2E_MIXED_EPISODE: "1", MISSION_POLL_MS: "100"}});
+
+  test("Continue in terminal preserves Complete and recovery after preview rollback", async ({dashboard, daemon}) => {
+    const preview = (enabled: boolean) => api(daemon, "/api/feature-flags", {kind: "flag", id: "managed-session-completion", enabled}, "PUT");
+    await preview(true);
+    const source = await dispatch(dashboard, daemon);
+    const episode = source.managedEpisode!;
+    expect(episode.refusal).toBeNull();
+    await preview(false);
+    try {
+      const pending = dashboard.waitForResponse(r => r.url().endsWith(`/api/sessions/${encodeURIComponent(source.id)}/handoff`) && r.request().method() === "POST");
+      await dashboard.getByRole("button", {name: "terminal", exact: true}).click();
+      const response = await pending;
+      expect(response.ok(), await response.text()).toBe(true);
+      const {transfer} = await response.json();
+      await awaitAdoption(daemon, transfer.id);
+      const {successorSessionId} = await api<SessionTransferSummary>(daemon, `/api/session-transfers/${transfer.id}`);
+      expect(successorSessionId).toBeTruthy();
+      const successor = (await api<Session[]>(daemon, "/api/sessions")).find(s => s.id === successorSessionId)!;
+      expect(successor.managedEpisode).toMatchObject({id: episode.id, sessionId: successor.id, taskId: episode.taskId, state: "live"});
+      await expect(dashboard.locator(".act-complete")).toBeEnabled();
+      await expect(dashboard.locator(".act-danger", {hasText: "kill"})).toHaveCount(0);
+      await dashboard.locator(".act-complete").click();
+      const dialog = dashboard.getByRole("dialog").filter({has: dashboard.getByRole("button", {name: "End without shipping"})});
+      await expectContentClearsBorder(dialog);
+      if (process.env.MC_E2E_EVIDENCE) {
+        mkdirSync(evidence, {recursive: true});
+        await dashboard.screenshot({path: join(evidence, "managed-complete-after-handoff.png")});
+      }
+      await dialog.getByRole("button", {name: "Cancel"}).click();
+      writeFileSync(join(daemon.recordDir, "resume-stop"), "stop");
+      // The process inventory in this fixture is scripted independently of the fake agent.
+      rmSync(join(daemon.home, "terminal-boundary.json"));
+      await expect.poll(async () => (await api<Session["managedEpisode"][]>(daemon, "/api/managed-episodes")).find(e => e?.id === episode.id),
+        {timeout: 30000}).toMatchObject({sessionId: successor.id, state: "recoverable", disposition: null});
+    } finally {
+      writeFileSync(join(daemon.recordDir, "resume-stop"), "stop");
+    }
+  });
 });
 
 test.describe("Sitrep pagination", () => {

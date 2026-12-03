@@ -4,9 +4,9 @@
 // and the spans the real projection engine built for each lane. What is under test:
 //
 //  - one raw value in every lane, never `mission.ref.work_unit_id`, and only a well-formed id;
-//  - capture reads the session's launch record (Phase 2) and never the flag or the task, so a
-//    span carries exactly what the agent carries - from the first event on, before a task is
-//    bound, across a switch of the preview and across a reused agent;
+//  - capture reads the session's launch record (Phase 2) and never the task, so a span
+//    carries exactly what the agent carries - from the first event on, before a task is
+//    bound, across restores and across a reused agent;
 //  - a span that reports a launch attempt carries that attempt's decision.
 //
 // See docs/work-units.md, "Telemetry", and docs/observability.md, "Work unit id".
@@ -14,20 +14,18 @@ import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { mkSession, mkTask } from "./helpers/session-fixture.ts";
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Session, Task } from "../src/shared/types.ts";
-import type { SdkSessionHandle } from "../src/server/harness/types.ts";
+import type { LaunchedSdkSession } from "../src/server/harness/types.ts";
 import type { TracesBatchPayload } from "../src/server/telemetry/projection.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-telemetry-work-unit-"));
+const home = tempDir("mission-telemetry-work-unit-");
 // Set before importing anything that resolves the state dir.
 process.env.HARNESS_HOME = join(home, "state");
 
 const { closeDb, openDb, upsertTask } = await import("../src/server/db.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-const { WORK_UNIT_ID_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { setTelemetryConfig } = await import("../src/server/telemetry/config.ts");
 const { captureTelemetry } = await import("../src/server/telemetry/capture.ts");
 const { runProjectionPass } = await import("../src/server/telemetry/projection.ts");
@@ -89,10 +87,6 @@ beforeEach(() => {
     product: { enabled: true, endpoint: "http://127.0.0.1:14319" },
   }).ok, true);
 });
-
-function preview(enabled: boolean): void {
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: WORK_UNIT_ID_FLAG_ID, enabled }).ok, true);
-}
 
 /** Every journal row for `name`, in capture order. */
 function journal(name: string): Array<{ facts: Record<string, unknown>; refs: Record<string, string> }> {
@@ -164,9 +158,10 @@ function attachedHost(t: { after(fn: () => void): void }): FakeHost {
   return host;
 }
 
-function idleHandle(): SdkSessionHandle {
+function idleHandle(): LaunchedSdkSession {
   let release: (() => void) | null = null;
   return {
+    acceptedPromptFingerprint: null,
     events: {
       [Symbol.asyncIterator]: () => ({
         next: () => new Promise<IteratorResult<never>>((resolve) => {
@@ -185,7 +180,7 @@ function idleHandle(): SdkSessionHandle {
     stop: async () => {
       release?.();
     },
-  } as unknown as SdkSessionHandle;
+  } as unknown as LaunchedSdkSession;
 }
 
 // ---- the projection: one raw value in every lane ----
@@ -309,7 +304,7 @@ test("a launched session's spans carry its record from the first event, before a
   assert.deepEqual(workUnits("mission.session.operation"), [WU_A, WU_B]);
 });
 
-test("discovered, resident and flag-off sessions carry nothing, whatever their task holds", (t) => {
+test("discovered, resident and unrecorded sessions carry nothing, whatever their task holds", (t) => {
   const host = attachedHost(t);
   // A pane Mission Control did not start.
   host.upsert(mkSession({ id: "proc:discovered", cwd: "/wt/discovered" }));
@@ -317,7 +312,7 @@ test("discovered, resident and flag-off sessions carry nothing, whatever their t
   noteDispatchLaunch("task-resident", "/wt/resident");
   host.tasks.set("task-resident", mkTask({ id: "task-resident", kind: "resident", workUnitId: null }));
   host.upsert(mkSession({ id: "sdk:resident", cwd: "/wt/resident", launchWorkUnitId: null }));
-  // An agent started with the preview off: its task HAS an id, its environment does not.
+  // An agent started with no record: its task HAS an id, its environment does not.
   noteDispatchLaunch("task-off", "/wt/off");
   host.tasks.set("task-off", mkTask({ id: "task-off", workUnitId: WU_A }));
   host.upsert(mkSession({ id: "sdk:off", cwd: "/wt/off", launchWorkUnitId: null }));
@@ -561,7 +556,7 @@ test("a session relaunched without a record overwrites what it held, so a late o
   let host = attachedHost(t);
   host.upsert(mkSession({ id: "sdk:relaunched", cwd: "/wt/relaunched", launchWorkUnitId: WU_A }));
   host.remove("sdk:relaunched");
-  // The next process sees it again, started with the preview off.
+  // The next process sees it again, started without a record.
   resetSessionTelemetryForTesting();
   host = attachedHost(t);
   host.upsert(mkSession({ id: "sdk:relaunched", cwd: "/wt/relaunched", launchWorkUnitId: null }));
@@ -595,9 +590,9 @@ test("a reused agent with no record tags nothing, and a resume that changes the 
   assert.equal(workflowAuthorContext("sdk:reused").refs.work_unit_id, WU_B, "the workflow author context follows it");
 });
 
-// ---- a switch of the preview, across restores ----
+// ---- restores ----
 
-test("a restore decides once: its spans keep that decision across a switch, and change only at the next start", async (t) => {
+test("a restore decides once: its spans carry that decision at every start and on a failed attempt", async (t) => {
   let failRestore = false;
   const real = HARNESSES.claude.sdk;
   HARNESSES.claude.sdk = {
@@ -609,7 +604,6 @@ test("a restore decides once: its spans keep that decision across a switch, and 
   };
   t.after(() => {
     HARNESSES.claude.sdk = real;
-    preview(false);
   });
 
   const task = mkTask({ id: "task-restore", workUnitId: WU_A, status: "running", sessionId: "sdk:restore" });
@@ -636,35 +630,18 @@ test("a restore decides once: its spans keep that decision across a switch, and 
     observeSessionOperation({ session: live, operation: "send", outcome: "delivered", actor: HUMAN });
   };
 
-  // Started with the preview on; switched off while it runs. The agent keeps its variable, so
-  // its spans keep the attribute.
-  preview(true);
-  await boot((registry) => {
-    send(registry);
-    preview(false);
-    send(registry);
-  });
+  // The restored agent carries its variable, so its spans carry the attribute.
+  await boot(send);
   assert.deepEqual(workUnits("mission.session.restore.finished"), [WU_A]);
   assert.deepEqual(workUnits("mission.session.started"), [WU_A], "the start span has the restored agent's id");
-  assert.deepEqual(workUnits("mission.session.operation"), [WU_A, WU_A], "a switch in flight changes nothing");
+  assert.deepEqual(workUnits("mission.session.operation"), [WU_A]);
 
-  // The next start, with the preview off: the attribute is gone. Switched on while it runs: it
-  // gains none until its next start.
-  await boot((registry) => {
-    send(registry);
-    preview(true);
-    send(registry);
-  });
-  // A session has one start forever (it dedupes on the session id), so this boot's first span
-  // is its segment: a new observation interval, read from the record this restore installed.
-  assert.deepEqual(workUnits("mission.session.restore.finished"), [WU_A, null]);
-  assert.equal(journal("mission.session.started").length, 1);
-  assert.deepEqual(workUnits("mission.session.segment.opened"), [WU_A, null]);
-  assert.deepEqual(workUnits("mission.session.operation").slice(-2), [null, null]);
-
-  // And the start after that, with the preview on, gains it.
+  // A session has one start forever (it dedupes on the session id), so the next boot's first
+  // span is its segment: a new observation interval, read from the record this restore installed.
   await boot(send);
-  assert.deepEqual(workUnits("mission.session.segment.opened").slice(-1), [WU_A]);
+  assert.deepEqual(workUnits("mission.session.restore.finished"), [WU_A, WU_A]);
+  assert.equal(journal("mission.session.started").length, 1);
+  assert.deepEqual(workUnits("mission.session.segment.opened"), [WU_A, WU_A]);
   assert.deepEqual(workUnits("mission.session.operation").slice(-1), [WU_A]);
 
   // A restore that FAILS still reports an attempt, carrying that attempt's decision.
@@ -680,9 +657,7 @@ test("a restore whose work unit lookup throws fails that row alone, reports no i
   HARNESSES.claude.sdk = { answersRequests: true, launch: async () => idleHandle() };
   t.after(() => {
     HARNESSES.claude.sdk = real;
-    preview(false);
   });
-  preview(true);
   for (const id of ["broken", "healthy"]) {
     upsertTask(mkTask({ id: `task-${id}`, workUnitId: WU_A, status: "running", sessionId: `sdk:${id}` }));
     upsertSdkSession({

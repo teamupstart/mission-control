@@ -1,6 +1,8 @@
 # Phase 16: App packaging of the mod (WP15)
 
-> **DEFERRED (minimal Claude-session plan, revision 17).** Not scheduled. Reason: The loop installs with mctl setup from a built tree; app packaging comes later. The text below is the previous plan, kept as history; its dependencies on P8, P11 and P14 no longer apply. Re-scope it before reviving it.
+> **Settings sub-menu (plan revision 21, see `plan.md` 0.8).** The Settings > Feature flags > Headless mode sub-menu now draws the app half of setup: it calls the readiness read and the shim, step and run actions this phase's work added, and shows the PATH line. No packaging change.
+
+> **PARTLY DONE (plan revision 20, see `plan.md` 0.7).** The app stages the bundled mod at start behind the `headless-mode` flag (`src/main/headless-mod-stage.ts`, tested in `test/headless-app-setup.test.ts`), including the test that an app-staged newer build makes doctor report `mod-current` stale and a full setup bring it current. No `electron-builder.yml` entry was needed, because `dist/**/*` already ships `dist/mod` outside `asar`; the diff touches no release config. Still open: the packaged-app dry run (`npm run package`, where the machine supports it) and the live walkthrough, which P18 owns. Below is the earlier text.
 
 Source: `plan.md`, `phased-plan.md`. Common rules: `phased-plan.md` section 3. Spec v18, 7.10a.
 
@@ -8,7 +10,7 @@ Source: `plan.md`, `phased-plan.md`. Common rules: `phased-plan.md` section 3. S
 
 **2. Entry and dependencies.** Direct prerequisite: P14 (`src/server/mod-stage.ts`).
 
-**3. Scope.** One entry in `electron-builder.yml` (named in the pull request) and one stage call at app start in `src/main/index.ts`. Non-goals: any other release, signing or CI change; the mod is not published to claude-code-extensions (D44).
+**3. Scope.** One entry in `electron-builder.yml` if one is needed (none was: `dist/**/*` covers `dist/mod`) and one stage call at app start in `src/main/index.ts`. Non-goals: any other release, signing or CI change; the mod is not published to claude-code-extensions (D44).
 
 **4. Findings.** `electron-builder.yml` is a controlled path: change only what this task requires. `asar` must stay off and `skills/` must stay out of `dist` (CLAUDE.md boundaries). Staging publishes by rename, never by copying onto the published path.
 

@@ -61,6 +61,13 @@ export interface SetupDeps {
   /** Whether the cmux app is open AND admitting the daemon, neither of which installation answers. */
   cmuxControl(): Promise<CmuxControl>;
   ghBin(): string;
+  /** The daemon's own environment. Absent reads as empty. */
+  processEnv?(): NodeJS.ProcessEnv;
+  /**
+   * Which of these variables the operator's login shell sets, never their values. Absent
+   * means the login shell is not consulted.
+   */
+  loginShellVariableNames?(names: readonly string[]): Promise<string[]>;
   /** Jira sites the configured acli task sources read, as bare hosts. */
   acliSourceSites?(): string[];
   resolveBinPath(bin: string): Promise<string | null>;
@@ -76,8 +83,7 @@ export interface SetupDeps {
   conductorIntegration?(): boolean;
   /**
    * Whether a preview flag resolves on. Defaults to the daemon's flag store; a test may answer
-   * for itself. A family that follows a flag (Voice) is probed and listed only while it is on,
-   * and the `voice-previews` probe reads the flags voice depends on through it.
+   * for itself. A family that follows a flag (Voice) is probed and listed only while it is on.
    */
   flagEnabled?(id: FeatureFlagId): boolean;
   /** The speech model's state, for the `voice-model` row. Defaults to the daemon's manager. */

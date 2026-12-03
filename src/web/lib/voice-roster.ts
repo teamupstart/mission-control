@@ -1,7 +1,7 @@
 import { createContext } from "react";
 import type { ResidentProfile } from "@shared/residents.ts";
 import type { Session } from "@shared/types.ts";
-import type { SpokenName } from "@shared/voice-names.ts";
+import { spokenNameLabel, type SpokenName } from "@shared/voice-names.ts";
 
 // The dashboard's half of the voice roster (contract C): the roster the daemon publishes in the
 // voice state, handed to the fields that check a new name against it, and the joins Voice
@@ -20,6 +20,18 @@ export function rosterWithout(roster: readonly SpokenName[], key: string | null)
   return key === null ? roster : roster.filter((entry) => entry.key !== key);
 }
 
+/** How many roster rows Settings > Voice shows before the table scrolls. */
+export const VOICE_ROSTER_VISIBLE_ROWS = 20;
+
+/**
+ * The roster rows Settings > Voice lists: every resident, running or not, and only the sessions
+ * running now. A stopped or hibernated session keeps its roster entry, so voice can still say
+ * "<name> isn't running", but the table leaves it out.
+ */
+export function rosterShownInSettings(roster: readonly SpokenName[]): readonly SpokenName[] {
+  return roster.filter((entry) => entry.kind === "resident" || entry.state === "running");
+}
+
 /**
  * Live sessions no spoken name reaches: not running a task with a call sign and not a running
  * resident. They are answered through an open card by starting with "reply".
@@ -36,7 +48,7 @@ export function sessionsWithoutSpokenName(sessions: readonly Session[], roster: 
 export function rosterAgentName(entry: SpokenName, profiles: readonly Pick<ResidentProfile, "id" | "name">[]): string {
   if (entry.kind === "resident") {
     const profileId = entry.key.slice("resident:".length);
-    return profiles.find((profile) => profile.id === profileId)?.name ?? entry.name;
+    return profiles.find((profile) => profile.id === profileId)?.name ?? spokenNameLabel(entry);
   }
   return entry.role || entry.name;
 }

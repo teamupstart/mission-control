@@ -1,3 +1,5 @@
+import { supportsSherpaHelpers } from "@shared/sherpa-platform.ts";
+import { release } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream, readFileSync, statSync } from "node:fs";
 import { mkdir, readdir, rename, rm } from "node:fs/promises";
@@ -10,6 +12,7 @@ import {
   voiceModelBytes,
   voiceModelFileUrl,
   VOICE_MODELS,
+  VOICE_SPEECH_MODELS,
   VoiceModelManifestsSchema,
   type VoiceModelFile,
   type VoiceModelManifest,
@@ -42,6 +45,8 @@ const RATE_WINDOW_MS = 3_000;
 export interface VoiceModelManagerDeps {
   /** `<state home>/voice/models`. Read on each use, so a test's home applies. */
   root(): string;
+  /** Recognition uses a backend directory. All synthesis revisions live under speech/. */
+  namespace?: "speech";
   /** Whether the `voice` flag is on. While it is off the manager reads nothing and holds nothing. */
   active(): boolean;
   /** The backend the configured choice resolves to on this machine. */
@@ -111,6 +116,7 @@ export class VoiceModelManager {
    * deletes files a later download wrote.
    */
   private readonly removing = new Map<string, Promise<void>>();
+  private readonly launchChecks = new Map<string, { controller: AbortController; done: Promise<boolean>; callers: number }>();
   /** The backend and revision the model state describes, or null before the first check. */
   private target: { backend: VoiceBackend; revision: string | null } | null = null;
   private readonly listeners = new Set<(model: VoiceModelState) => void>();
@@ -123,6 +129,50 @@ export class VoiceModelManager {
 
   state(): VoiceModelState {
     return { ...this.model };
+  }
+
+  /** Standalone launchers use the same selection, files and verified directory as Setup. */
+  async listenerModel(override: VoiceBackend | undefined, signal: AbortSignal) {
+    const selected = this.deps.backend();
+    const backend = override ?? selected;
+    const manifest = this.manifest(backend);
+    if (!manifest) return null;
+    if (backend === selected) {
+      this.sync();
+      const { status, revision, directory } = this.model;
+      return status === "ready" && revision === manifest.revision && directory
+        ? { backend, manifest, directory } : null;
+    }
+    // A CLI override can use a previously installed backend without changing the operator's selection.
+    const directory = this.revisionDir(backend, manifest.revision);
+    signal.throwIfAborted();
+    let check = this.launchChecks.get(directory);
+    if (!check) {
+      const controller = new AbortController();
+      check = { controller, done: this.verifyInstall(directory, manifest, controller.signal), callers: 0 };
+      this.launchChecks.set(directory, check);
+    }
+    check.callers++;
+    let rejectDisconnected!: (reason: unknown) => void;
+    const disconnected = new Promise<never>((_, reject) => { rejectDisconnected = reject; });
+    const onAbort = () => rejectDisconnected(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      return await Promise.race([check.done, disconnected]) ? { backend, manifest, directory } : null;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      if (--check.callers === 0) {
+        this.launchChecks.delete(directory);
+        check.controller.abort();
+      }
+    }
+  }
+
+  private async verifyInstall(directory: string, manifest: VoiceModelManifest, signal: AbortSignal): Promise<boolean> {
+    for (const file of manifest.files) {
+      if (!await this.alreadyVerified(join(directory, file.path), file, signal)) return false;
+    }
+    return true;
   }
 
   onChange(listener: (model: VoiceModelState) => void): () => void {
@@ -218,7 +268,7 @@ export class VoiceModelManager {
   }
 
   private revisionDir(backend: VoiceBackend, revision: string): string {
-    return join(this.deps.root(), backend, revision);
+    return join(this.deps.root(), this.deps.namespace ?? backend, revision);
   }
 
   private base(backend: VoiceBackend, manifest: VoiceModelManifest | null): VoiceModelState {
@@ -301,7 +351,7 @@ export class VoiceModelManager {
   }
 
   private async removeOtherRevisions(backend: VoiceBackend, keep: string): Promise<void> {
-    const parent = join(this.deps.root(), backend);
+    const parent = join(this.deps.root(), this.deps.namespace ?? backend);
     let entries: string[];
     try { entries = await readdir(parent); }
     catch { return; }
@@ -596,14 +646,17 @@ export class VoiceModelManager {
  * for the end-to-end suite, which serves small fixture files whose digests the real manifest
  * cannot name; it is held to the same schema, so its URLs are pinned to commits too.
  */
-export function voiceModelManifestsFromEnv(path: string | undefined = envVar("VOICE_MODEL_MANIFEST")): VoiceModelManifests {
-  if (!path) return VOICE_MODELS;
+export function voiceModelManifestsFromEnv(
+  path: string | undefined = envVar("VOICE_MODEL_MANIFEST"),
+  defaults: VoiceModelManifests = VOICE_MODELS,
+): VoiceModelManifests {
+  if (!path) return defaults;
   try {
     const override = VoiceModelManifestsSchema.parse(JSON.parse(readFileSync(path, "utf8")));
-    return Object.freeze({ ...VOICE_MODELS, ...override }) as VoiceModelManifests;
+    return Object.freeze({ ...defaults, ...override }) as VoiceModelManifests;
   } catch (error) {
-    console.warn(`[voice] MISSION_VOICE_MODEL_MANIFEST (${path}) could not be read; using the pinned models:`, errorText(error));
-    return VOICE_MODELS;
+    console.warn(`[voice] model manifest (${path}) could not be read; using the pinned models:`, errorText(error));
+    return defaults;
   }
 }
 
@@ -621,10 +674,35 @@ export function voiceModelBaseUrlFromEnv(value: string | undefined = envVar("VOI
 let manifests: VoiceModelManifests | null = null;
 let baseUrl: string | null | undefined;
 
-export const voiceModelManager = new VoiceModelManager({
+const productionDeps = {
   root: () => join(stateDir(), "voice", "models"),
   active: () => featureEnabled(VOICE_FLAG),
-  backend: () => resolveVoiceBackend(getVoiceConfig().backend, process.platform, process.arch),
-  manifests: () => (manifests ??= voiceModelManifestsFromEnv()),
   baseUrl: () => (baseUrl === undefined ? (baseUrl = voiceModelBaseUrlFromEnv()) : baseUrl),
+};
+
+export const voiceModelManager = new VoiceModelManager({
+  ...productionDeps,
+  backend: () => resolveVoiceBackend(getVoiceConfig().backend, process.platform, process.arch, release()),
+  manifests: () => (manifests ??= voiceModelManifestsFromEnv()),
+});
+
+export function speechModelManifests(platform: string, arch: string): VoiceModelManifests {
+  return { fluidaudio: null, "sherpa-onnx": supportsSherpaHelpers(platform, arch) ? VOICE_SPEECH_MODELS["supertonic-3"] : null };
+}
+
+const speechDefaults = speechModelManifests(process.platform, process.arch);
+let speechManifests: VoiceModelManifests | undefined;
+function selectedSpeechManifests(): VoiceModelManifests {
+  if (speechManifests) return speechManifests;
+  // The loopback fixture supplies pinned test files independently of the recognition model.
+  const path = envVar("VOICE_SPEECH_MODEL_MANIFEST");
+  speechManifests = path && speechDefaults["sherpa-onnx"] ? voiceModelManifestsFromEnv(path, speechDefaults) : speechDefaults;
+  return speechManifests;
+}
+
+export const speechModelManager = new VoiceModelManager({
+  ...productionDeps,
+  namespace: "speech",
+  backend: () => "sherpa-onnx",
+  manifests: selectedSpeechManifests,
 });

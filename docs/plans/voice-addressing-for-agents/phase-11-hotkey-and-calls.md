@@ -52,8 +52,10 @@ As of `2088bd522`:
    saves through the config route. When the shell reports `hotkeyError`, the row shows the
    warning and names the chord still in force. Without the `hotkey` capability the row reads
    "Needs the desktop app". The auto-mute row gains the unavailable reason.
-6. **Capabilities.** Report `hotkey` and `call-detection`. Reporting `hotkey` is what makes
-   Phase 7's indicators print the keycap, through `hotkeyShown`; a `hotkeyError` hides it again.
+6. **Capabilities.** Report `hotkey` and `call-detection`. Include the native registrar's current
+   chord in `registeredHotkey` on each shell report, or `null` when no chord is registered.
+   Phase 7 shows the keycap when that chord matches the configured chord, the capability is
+   available, and the report is current and free of registration errors.
 7. **Docs.** `docs/voice.md` (what auto-mute can and cannot know about a call), `docs/ui.md`.
 
 ## 6. Data and compatibility
@@ -65,7 +67,9 @@ keep-awake addon is.
 
 - `test/voice-hotkey.test.ts`: the tap and hold rule with a fake clock; a failed registration
   keeps the old chord; a failed first registration leaves none in force; a null `hotkey`
-  registers nothing.
+  registers nothing. Exercise the desktop report producer and assert its outgoing
+  `registeredHotkey` and `hotkeyError` after a successful registration, a failed replacement,
+  and unregistration.
 - Additions to `test/voice-state.test.ts`: push-to-talk during a call, a tap during a call,
   auto-mute off.
 - `test/native-addon-publish.test.ts` covers the two new builders.
@@ -73,8 +77,14 @@ keep-awake addon is.
   capture a chord and see it saved; a reported `hotkeyError` shows the warning; a reported call
   turns the mode line at the top of Voice settings (Phase 1's) to auto-muted, and a reported
   hold to push-to-talk.
-- Manual check on a Mac, recorded in the pull request: tap from another app; join a call and see
-  auto-mute; hold to talk; leave the call.
+- For the physical check, start the built desktop app with Voice enabled and confirm the daemon
+  reports `cmd+ctrl+alt+v` as registered. With Zoom focused in a real call, verify the mode
+  reads **Muted for a call**, including while Zoom is muted. Tap Control+Command+Option+V
+  twice to observe **Muted** and then **Muted for a call**. Hold for two seconds to observe
+  **Push to talk**, release to return to **Muted for a call**, and leave to return to
+  **Listening**. Retain the daemon mode transitions with the operator's account of the run.
+  The earlier Control+Option+M trial observed input start and stop with no key edges. S5
+  supplies the fallback chord's physical press/release evidence.
 
 ## 8. Merge and exit criteria
 

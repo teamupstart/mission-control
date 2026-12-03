@@ -2,16 +2,16 @@ import { test, after } from "node:test";
 import { mkMuxHandle, mkTask as baseTask } from "./helpers/session-fixture.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 import type { ResetResult, Task } from "../src/shared/types.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { muxHandle } from "../src/shared/pane.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Throwaway state dir, set before anything reads config - see tasks-db.test.ts.
-const home = mkdtempSync(join(tmpdir(), "mission-assign-"));
+const home = tempDir("mission-assign-");
 process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
@@ -26,7 +26,6 @@ const shapingFlags = await import("../src/server/feature-flags/index.ts");
 const { currentShaping, SHAPING_SECTION_PREAMBLE } = await import("../src/shared/shaping.ts");
 const { getTaskShapingText } = await import("../src/server/db.ts");
 const workUnitHandOver = await import("../src/server/terminal-launch-work-units.ts");
-const { WORK_UNIT_ID_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 
 /** Every git fixture this file built, removed together - they are whole checkouts. */
 const roots: string[] = [];
@@ -379,6 +378,43 @@ test("a retriage made while the prompt is being typed survives the assignment", 
   assert.equal(after.sessionId, sessionId);
   assert.equal(after.priority, "blocker");
   assert.deepEqual(after.labels, ["infra", "urgent"]);
+});
+
+test("an unnamed task handed to a running agent takes a distinct call sign in the claim, and a named one keeps its own", async () => {
+  // The assign claim is the second launch path that names a task (the dispatcher's is the
+  // first). It must read the names already spoken for at the moment it commits, so a task
+  // launching meanwhile under the very name this one would have taken keeps it, and the
+  // name this one does take lands on the stored row.
+  const { AUTO_CALL_SIGN_DICTIONARY, chooseAutoCallSign } = await import("../src/shared/voice-call-signs.ts");
+  const { namesSoundAlike } = await import("../src/shared/voice-names.ts");
+  const { allocateCallSign } = await import("../src/server/voice/call-sign-allocation.ts");
+  for (const [id, own] of [["unnamed", undefined], ["named", "Captain"]] as const) {
+    const { r, tasks, sessionId, clone } = setupInRepo(`mission-assign-call-sign-${id}-`);
+    tasks.useCallSignAllocation((task) => allocateCallSign(task, [], r.listTasks()));
+    r.upsertTask(mkTask({ id, repoRoot: clone, ...(own ? { callSign: own } : {}) }));
+    const firstChoice = chooseAutoCallSign([], id)!;
+    const res = await tasks.assign(id, sessionId, {
+      paneReady,
+      reset: cleanReset,
+      inject: async () => {
+        // Another launch claims a name while the prompt is being typed.
+        r.upsertTask(mkTask({ id: `${id}-other`, status: "dispatching", callSign: firstChoice, repoRoot: clone }));
+        return { ok: true, pasted: true, submitVerified: true };
+      },
+    });
+    assert.equal(res.ok, true, res.ok ? undefined : res.error);
+    const stored = getStoredTask(id)!;
+    assert.equal(stored.status, "running");
+    if (own) {
+      assert.equal(stored.callSign, own, "an operator's own call sign is kept");
+      continue;
+    }
+    const sign = stored.callSign!;
+    assert.ok((AUTO_CALL_SIGN_DICTIONARY as readonly string[]).includes(sign), `took ${sign}`);
+    assert.notEqual(sign, firstChoice, "the name claimed while typing was not taken");
+    assert.equal(namesSoundAlike(sign, firstChoice), false, "never heard as a name claimed before the commit");
+    assert.equal(r.getTask(id)!.callSign, sign, "the Registry holds the stored name");
+  }
 });
 
 test("dependency edits cannot enter while assignment owns the task", async () => {
@@ -1737,14 +1773,10 @@ test("with the flag off a handover calls nothing and types no task context", asy
   assert.equal(getTaskShapingText("t1"), null);
 });
 
-function setWorkUnitPreview(enabled: boolean): void {
-  assert.equal(shapingFlags.applyFeatureFlagIntent({ kind: "flag", id: WORK_UNIT_ID_FLAG_ID, enabled }).ok, true);
-}
-
 /**
  * An idle agent in a real checkout, started beneath a launch wrapper that was handed
  * `workUnitId` as its decision, so the registry installs that launch record when it first sees
- * the agent. Null starts it with none, as an agent launched with the preview off was.
+ * the agent. Null starts it with none, as an agent launched without a work unit was.
  */
 function setupLaunchedWith(prefix: string, workUnitId: string | null) {
   const launchHome = mkdtempSync(join(home, "launch-"));
@@ -1755,23 +1787,21 @@ function setupLaunchedWith(prefix: string, workUnitId: string | null) {
   return fixture;
 }
 
-test("a handover's shapers carry the work unit the agent was started with, whatever the preview says now", async (t) => {
+test("a handover's shapers carry the work unit the agent was started with", async (t) => {
   setShaping(true);
-  t.after(() => { setShaping(false); setWorkUnitPreview(false); });
+  t.after(() => { setShaping(false); });
   const WU = "wu_01JD00000000000000000000AA";
-  // Started with the preview on, and handed a task of its own work unit after it was switched off.
+  // Started with a work unit, and handed a task of its own work unit.
   const started = setupLaunchedWith("mission-assign-work-unit-shaping-", WU);
-  setWorkUnitPreview(false);
   started.r.upsertTask(mkTask({ id: "wu-own", repoRoot: started.clone, workUnitId: WU }));
   const own = handoverStandIn(HANDOVER_SECTION, started.r);
   const handed = await started.tasks.assign("wu-own", started.sessionId, {
     paneReady, reset: cleanReset, shapeTask: own.shapeTask, inject: async () => ({ ok: true, pasted: true, submitVerified: true }),
   });
   assert.equal(handed.ok, true, handed.error);
-  assert.equal(own.calls[0]!.input.workUnitId, WU, "its launch record, not the preview as it reads now");
-  // Started with none, and handed a task after the preview was switched on: still none.
+  assert.equal(own.calls[0]!.input.workUnitId, WU, "its launch record");
+  // Started with none, and handed a task of another work unit: still none.
   const bare = setupLaunchedWith("mission-assign-work-unit-shaping-none-", null);
-  setWorkUnitPreview(true);
   bare.r.upsertTask(mkTask({ id: "wu-bare", repoRoot: bare.clone, workUnitId: "wu_01JD00000000000000000000BB" }));
   const none = handoverStandIn(HANDOVER_SECTION, bare.r);
   const plain = await bare.tasks.assign("wu-bare", bare.sessionId, {
@@ -2268,7 +2298,7 @@ test("the branch probe tells a detached checkout from one it could not read", as
   assert.equal(await headBranch(clone), "feature/probe");
   gitIn(clone, "checkout", "--detach");
   assert.equal(await headBranch(clone), null, "detached HEAD has no branch");
-  const notARepo = mkdtempSync(join(tmpdir(), "mission-not-a-repo-"));
+  const notARepo = tempDir("mission-not-a-repo-");
   try {
     assert.equal(await headBranch(notARepo), undefined, "an unreadable checkout is unknown, not detached");
   } finally {

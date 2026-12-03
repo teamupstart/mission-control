@@ -1,3 +1,4 @@
+import type { IdleRailSections } from "../../lib/idle-rail-sections.ts";
 import type { Stall } from "@shared/stall.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import type { ReportEntryControls } from "../../lib/sessionReports.ts";
@@ -42,8 +43,10 @@ export interface WorkflowDisclosureHandle {
 export interface SessionViewProps {
   /** The visible, sorted sessions - already filtered; layouts render exactly these. */
   sessions: Session[];
+  idleRailSections?: IdleRailSections;
   /** Driverless startup rows. Board-only, inert, and excluded from every session total. */
   restoringSessions?: RestoringSession[];
+  managedHistory?: React.ReactNode;
   /**
    * Every known task, unfiltered. Lookups only: resolving a drop's title, and the
    * dependency/ordering reads (`nextUpTaskId`, `backlogIndex`) that are wrong unless
@@ -234,7 +237,7 @@ export interface SessionViewProps {
    */
   reviews: ReviewItem[];
   /**
-   * The agent reports this window has been told about (`inbox` flag; empty while it is off), the
+   * The agent reports this window has been told about, the
    * live half of a conversation's report entries (`useSessionReports`).
    */
   reports?: ReportItem[];
@@ -325,6 +328,13 @@ export interface SessionViewProps {
    */
   cardShortcutBySession?: ReadonlyMap<string, string>;
   /**
+   * The call sign each session's card and rail row draws BESIDE its title while Always-on
+   * listens or the Push-to-talk shortcut is held (`voiceCardsShowCallSigns`), in the operator's
+   * `callSignCardStyle`. App-owned and EMPTY otherwise, so a layout never decides when a spoken
+   * name applies. A card's title is always the session's own.
+   */
+  cardCallSignElementBySession?: ReadonlyMap<string, string>;
+  /**
    * App-owned join from each resident's session to its live run (`residentMarksBySession`):
    * the marker, label and pin from the run's pinned revision. Absent entries are ordinary -
    * every session that is not a resident. Read by the card, the rail row, the Console band
@@ -341,9 +351,8 @@ export interface SessionViewProps {
    */
   awaitingIds?: ReadonlySet<string>;
   /**
-   * Idle stalls by session (`stalledSessions`, `idle-stalled`), computed once by App so the views
-   * draw the Stalled section in the order the arrow keys walk. Absent or empty means the flag is
-   * off or nothing is stalled.
+   * Idle stalls by session (`stalledSessions`), computed once by App so the views draw the
+   * Stalled section in the order the arrow keys walk. Absent or empty means nothing is stalled.
    */
   stalledById?: ReadonlyMap<string, Stall>;
   /** Dismiss one Stalled card's stall: the card returns to free or held until its facts change. */

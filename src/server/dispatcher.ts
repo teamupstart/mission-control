@@ -1,5 +1,9 @@
+import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import { injectionFingerprint } from "./injections.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { reserveWorktreeUse } from "./worktrees/use-reservation.ts";
 import { taskPlanDiscovery, taskPlanInputProblem } from "./plans/inputs.ts";
-import type { ResidentMcpLaunch } from "./harness/types.ts";
+import type { ResidentMcpLaunch, SdkLaunchReceipt } from "./harness/types.ts";
 import { withWorkUnit, workUnitEnv } from "./agent-work-unit.ts";
 import { launchWorkUnitId } from "./work-unit.ts";
 import {
@@ -12,11 +16,18 @@ import { localWorkflowProblem } from "./plans/publication.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import {
   hasOpenLaunchFailure,
+  UNKNOWN_TERMINAL_GUIDANCE,
   launchWorkKey,
   newLaunchFailure,
+  type PendingTerminalLaunch,
   type TaskLaunchFailure,
 } from "@shared/launch-failure.ts";
 import { TerminalLaunchError } from "./terminal/launch-error.ts";
+import type { NamedAgentEnvironment } from "./executables/named-variable.ts";
+import { terminalLaunchEnvironment } from "./agent-environment.ts";
+import { discardTerminalReceipt } from "./terminal/dispatch-observation.ts";
+import { RESUME_START_MS } from "./terminal/resume-lease.ts";
+import { terminalEnvironmentArgv } from "./terminal/environment-handoff.ts";
 import { launchPreparedResume, type ManagedResumeLaunch } from "./terminal/resume-launch.ts";
 import { readLaunchProcess, spawnHasLaunchIdentity, turnOneOutcomePath } from "./terminal/launch-process.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -57,8 +68,10 @@ import type { Persona } from "@shared/workflow.ts";
 import { piManagedRuntimeReady } from "@shared/pi-managed-runtime.ts";
 import { deriveTitle as deriveTaskTitle } from "@shared/title.ts";
 import { WORKTREES_DIR, envVar } from "./config.ts";
+import { isolatedGitEnvironment } from "./git/worktree-tree.ts";
 import { resolveAgentBin } from "./harness/index.ts";
 import { askChannelContribution, systemPromptAppendArgs } from "./ask-channel.ts";
+import { OPERATOR_INPUT_TOOLS } from "./ask-channel-prompt.ts";
 import { withStandingInstructions } from "./instructions/compose.ts";
 import { taskRepoManifest } from "./repo-manifest.ts";
 import {
@@ -92,11 +105,16 @@ import { configuredTerminalDeps } from "./terminals-config.ts";
 import {
   cleanupDisposableAgentStateHome,
   createDisposableAgentStateHome,
+  observeTerminalWrapperExit,
+  retainPendingTerminalHome,
+  withSubmittedTerminalHome,
   isolatedAgentArgv,
   isolatedAgentEnvironment,
 } from "./agent-subprocess-env.ts";
 import type { Registry } from "./registry.ts";
 import { verifyHeadIs } from "./git/ensemble-snapshot.ts";
+import { worktreeReturnBlocker } from "./git/worktree-return-safety.ts";
+import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { freshRemoteDefaultSha, originConfigured } from "./git/remote-default.ts";
 import { stackPrInstruction } from "./stacking/lineage.ts";
 import { FULL_SHA } from "./workflows/commit-id.ts";
@@ -104,7 +122,7 @@ import {
   kindMissionMcpRequirement,
   missionMcpDescriptor,
   missionMcpDescriptorForPipelineTask,
-  withDecisionAskTool,
+  withOperatorInputTools,
   newPipelineCallerCredential,
   verifyMissionMcpTools,
   type MissionMcpDescriptor,
@@ -130,7 +148,7 @@ import { hasRepoMemory, withRepoMemoryPointer } from "./memory.ts";
 import type { LaunchTurnMarker } from "./launch-presentation.ts";
 import { hasBin, resolveBinPath, run, type RunResult } from "./util/exec.ts";
 import { sleep } from "./util/timers.ts";
-import { prepareCodexLaunch } from "./harness/codex/launch.ts";
+import { prepareCodexLaunch, readCodexTerminalConfig } from "./harness/codex/launch.ts";
 import { preparePiLaunch } from "./harness/pi/launch.ts";
 import {
   checkPipelineCommissionReadiness,
@@ -144,15 +162,19 @@ import {
   recordPipelineCommissionCancellationFailure,
 } from "./pipelines/commissions.ts";
 import { PIPELINE_PROVIDERS } from "./pipelines/providers.ts";
-import { updatePipelineCommissionRecovery, getTask as getDurableTask, taskWorkEpisodeForTask, recordTaskRepoChanges } from "./db.ts";
+import {
+  getTask as getDurableTask, reserveOperatorDispatch, confirmOperatorDispatch, pendingTerminalSubmissions, recordTaskRepoChanges,
+  recordTerminalSubmission, taskWorkEpisodeForTask, updatePipelineCommissionRecovery,
+} from "./db.ts";
 import { taskRepoRefs, repoChangeVerdict } from "@shared/task-repos.ts";
 import type {
   PipelineEngineerLifecycle,
   PipelineEngineerRunSnapshot,
 } from "./pipelines/types.ts";
+import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
 import { WorktreeManager } from "./worktrees/manager.ts";
 import { claimWarningsBlock, type WorktreeClaimWarning } from "./worktrees/claim.ts";
-import { taskOwner } from "./worktrees/owners.ts";
+import { taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { taskClaimWarning, taskProvisioningView } from "./task-claims.ts";
 import { LegacyTreehouseService } from "./worktrees/legacy-treehouse.ts";
 
@@ -188,6 +210,8 @@ const ACCEPT_MS = Number(envVar("DISPATCH_ACCEPT_MS") ?? 15000);
  * which flags that costs is each harness's answer (`mission-mcp.ts`).
  */
 export interface TaskDispatchOptions {
+  /** Set by the authenticated dashboard dispatch route. */
+  operatorRequest?: boolean;
   /** A launch-time default model for an otherwise-unpinned backlog task. See `TaskManager.dispatch`. */
   defaultModel?: string | null;
   /** A full commit id in the task's `repoRoot` to provision the worktree at. */
@@ -317,6 +341,7 @@ export class Dispatcher {
       supervisor?: SdkSupervisor;
       /** How the launch reaches our own MCP server. Injected for the same reason. */
       missionMcpDescriptor?: typeof missionMcpDescriptor;
+      readCodexTerminalConfig?: typeof readCodexTerminalConfig;
       /** Shared machine-install probe, supplied by the Pi extension phase. */
       piExtensionInstalled?: () => boolean | Promise<boolean>;
       /** Whether that server actually publishes the tools this launch declares. Injected so a test need not spawn one. */
@@ -406,6 +431,12 @@ export class Dispatcher {
        */
       persona?: PersonaLookup;
       /**
+       * The call sign a task launching without one takes (`allocateCallSign`), or null to leave
+       * it unnamed. Asked inside the synchronous claim below, so simultaneous launches each read
+       * the names the ones before them took. Absent, no task is named.
+       */
+      assignCallSign?: (task: Task) => string | null;
+      /**
        * Which commit each of the task's repositories is frozen at before provisioning.
        *
        * A seam only so a focused test can prove the ORDERING - that a base failure happens
@@ -426,6 +457,8 @@ export class Dispatcher {
        * launcher is used and nothing changes.
        */
       spawn?: typeof spawnUniquely;
+      /** Terminal backends for exercising the ordinary agent launcher with a fixture pane. */
+      homeDeps?: HomeDeps;
       /**
        * Closes a terminal home that a replaced dispatch attempt spawned. Injected by tests that
        * spawn through `spawn` above, whose homes no real backend could close. Unset, the real
@@ -450,13 +483,15 @@ export class Dispatcher {
       if (owner) registry.refreshTaskProvisioning(owner.taskId);
     });
     this.legacy = deps.legacy ?? new LegacyTreehouseService();
-    this.teardown = teardown ?? ((task, legacy, priority) =>
-      teardownWorktree(task, legacy ?? this.legacy, priority, this.worktrees));
+    this.teardown = teardown ?? ((task, legacy, priority, _manager, beforeReturn) =>
+      teardownWorktree(task, legacy ?? this.legacy, priority, this.worktrees, beforeReturn));
   }
 
   async dispatch(taskId: string, options: TaskDispatchOptions = {}): Promise<void> {
     const task = this.registry.getTask(taskId);
     if (!task) return;
+    using worktreeUse = reserveWorktreeUse(taskRepoRefs(task).flatMap((ref) => ref.worktreePath ? [ref.worktreePath] : []));
+    if (!worktreeUse) return;
     // This attempt's identity, for the shaping commit: a later dispatch of the same task
     // replaces it, and an attempt that is no longer current never writes the record.
     const attempt = Symbol(taskId);
@@ -493,9 +528,45 @@ export class Dispatcher {
     // task running on its agent - the only outcome that confirms it (see the `finally`).
     let expectedWorkUnit: TerminalLaunchWorkUnit | null = null;
     let launchSucceeded = false;
+    let uncertainTerminal: UnconfirmedDispatchError | undefined;
+    let awaitingLateExit = false;
+    let submitted: PendingTerminalLaunch | undefined;
+    const beforeSubmit = (record: PendingTerminalLaunch) => {
+      if (!currentAttempt()) throw new TerminalLaunchError("Terminal dispatch was superseded", false);
+      recordTerminalSubmission(taskId, record);
+      submitted = record;
+    };
+    const ownsLaunch = () => currentAttempt() && this.stillDispatching(taskId);
+    const spawnTerminal = (label: string, cwd: string, command: string, args: readonly string[], options?: {
+      stateHome: string; backend: string | null; extraEnv: Record<string, string>;
+      fallback: readonly string[] | null; named?: NamedAgentEnvironment;
+    }) => (this.deps.spawn ?? spawnUniquely)(
+      label, taskId.slice(0, 6), cwd, command, args,
+      options?.stateHome, options?.backend, options?.extraEnv, options?.fallback, options?.named,
+      this.deps.homeDeps, ownsLaunch, beforeSubmit,
+    );
+    const recordHome = (home: SpawnedHome) => {
+      this.patch(taskId, homeRecord(home));
+      if (submitted) discardTerminalReceipt(submitted.receipt);
+      submitted = undefined;
+    };
+    const closeObservation = () => {
+      uncertainTerminal?.exitRecord.close();
+      const receipt = submitted?.receipt ?? uncertainTerminal?.pendingTerminal.receipt;
+      if (!receipt) return;
+      const current = this.registry.getTask(taskId);
+      if (current?.launchFailure?.pendingTerminal?.receipt === receipt) return;
+      if (current?.status === "dispatching" && pendingTerminalSubmissions().get(taskId)?.receipt === receipt) return;
+      discardTerminalReceipt(receipt);
+    };
     noteDispatchStarted(taskId);
+    // A task dispatched without a call sign takes one now, in the same write that claims it, so
+    // nothing can launch between the choice and the row that holds it. Kept by every later
+    // attempt: the row already has it.
+    const assignedCallSign = this.deps.assignCallSign?.(this.registry.getTask(taskId) ?? task) ?? null;
     // Clear any stale error from a prior failed attempt so a retry starts honest.
     this.patch(taskId, {
+      ...(assignedCallSign ? { callSign: assignedCallSign } : {}),
       status: "dispatching",
       error: null,
       // A new attempt: whatever the last one failed of is no longer this task's state, and a
@@ -518,8 +589,36 @@ export class Dispatcher {
       this.launchPersona(task);
       // Resolve and reserve before provisioning or binding any publication workflow.
       reserveTaskPlans(task);
+      const origin = options.operatorRequest ? reserveOperatorDispatch(taskId) : null;
+      const policy = origin ? operatorAnswerPolicy(task.intent, "typed") : null;
+      const markedOrigin = origin && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) ? origin : null;
+      const markPrompt = (prompt: string) => markedOrigin
+        ? markOperatorRequest(prompt, markedOrigin, policy)
+        : prompt;
+      const confirmRequest = (sessionId: string, accepted: SdkLaunchReceipt["acceptedPromptFingerprint"]) => {
+        if (!origin) return;
+        const record = (fingerprint: string | null) => {
+          if (!fingerprint) return;
+          const session = this.registry.getSession(sessionId);
+          const identity = session?.agentSessionId ? this.registry.operatorReplyIdentity(sessionId) : null;
+          confirmOperatorDispatch(taskId, origin, sessionId, identity, policy, markedOrigin ? fingerprint : null);
+        };
+        // Pi can publish its session while the operator is answering a startup question.
+        const failed = (error: unknown) => console.error("Could not confirm operator dispatch", error);
+        if (accepted instanceof Promise) void accepted.then(record).catch(failed);
+        else {
+          try { record(accepted); } catch (error) { failed(error); }
+        }
+      };
       if (task.kind === "pipeline") {
-        await this.dispatchPipeline(taskId, task, workUnitId);
+        await this.dispatchPipeline(taskId, task, workUnitId, markPrompt, confirmRequest, async (label, cwd, command, args) => {
+          const home = await spawnTerminal(label, cwd, command, args);
+          if (!currentAttempt()) {
+            await this.retireSupersededHome(home);
+            throw new TerminalLaunchError("Terminal dispatch was superseded", true);
+          }
+          recordHome(home);
+        });
         // Symmetric with the failure arm below, which would otherwise be the ONLY pipeline
         // dispatch this facility ever recorded - and a launch-success rate computed from
         // failures alone is worse than no rate at all. Nothing is resolved on this path: the
@@ -535,7 +634,7 @@ export class Dispatcher {
         return;
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
-      const missionMcp = withDecisionAskTool(
+      const missionMcp = withOperatorInputTools(
         kindMissionMcpRequirement(task, options.missionMcp ?? null, workflowEvidence),
         capabilitiesFor(task.agent).missionTools?.mechanism,
       );
@@ -547,10 +646,12 @@ export class Dispatcher {
       const runtime = taskKindForcedRuntime(task.kind)
         ?? (this.deps.resolveRuntime ?? resolveDispatchRuntime)(task.agent);
       const missionTools = capabilitiesFor(task.agent).missionTools;
+      // oxlint-disable-next-line repository/agent-comparison -- Managed Pi is the only runtime that uses this launch path.
       const piManagedRuntime = task.agent === "pi" && runtime === "sdk";
       const configured = resolveAgentBin(task.agent);
       const agentBin = await resolveBinPath(configured);
-      const toolsAvailability = missionMcp || piManagedRuntime
+      // Installed extensions supply the input tools on both runtimes.
+      const toolsAvailability = missionMcp || missionTools?.mechanism === "installed-extension"
         ? await missionToolsAvailability(task.agent, this.deps.piExtensionInstalled)
         : null;
       if (piManagedRuntime && !piManagedRuntimeReady({
@@ -798,6 +899,9 @@ export class Dispatcher {
       // Turn one up to and including the kind contract. The task context section, when this
       // launch is shaped, follows it through `withTaskContext` below, and the repository task
       // skills come last: kind contract, task context, repository task skill.
+      const terminalGuidance = runtime === "terminal"
+        ? await harnessFor(task.agent).terminalInputGuidance?.(standing)
+        : null;
       const contractTurnOne = (standingBlock: string) =>
         claimNote +
         withTaskKindContract(provisioned, intentWithRepoManifest(provisioned, standingBlock), {
@@ -808,10 +912,10 @@ export class Dispatcher {
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
           // base it names is that pull request's branch. `undefined`: no episode exists yet.
           stackInstruction: stackPrInstruction(provisioned, undefined),
-        });
+        }) + (terminalGuidance?.turnOneSuffix ?? "");
       // The whole turn one an unshaped launch sends, skills included: what the shaping budget
       // measures, and byte-identical to a launch from before shaping.
-      const unshapedTurnOne = (standingBlock: string) => appendRepoTaskSkills(contractTurnOne(standingBlock), repoSkills);
+      const unshapedTurnOne = (standingBlock: string) => markPrompt(appendRepoTaskSkills(contractTurnOne(standingBlock), repoSkills));
       if (task.kind === "scout") {
         (this.deps.provisionScoutCredential ?? provisionScoutSubmissionCredential)(taskId, wt.path);
       }
@@ -869,7 +973,7 @@ export class Dispatcher {
         // contributor merges into one JSON value here, the way `systemPromptAppendArgs` does.
         const advisorSpec = harnessFor(task.agent).advisor;
         const advisorArgs = advisor ? (advisorSpec?.launchArgs(advisor) ?? []) : [];
-        const advisorEnv = advisor ? (advisorSpec?.launchEnv(advisor) ?? {}) : {};
+        const advisorEnv = { ...(advisor ? advisorSpec?.launchEnv(advisor) : {}), ...terminalGuidance?.env };
         // "Auto mode on dispatch" as a LAUNCH FLAG (`--permission-mode auto` for Claude),
         // not a post-launch Shift+Tab walk. The walk read the mode off the pane's footer,
         // which a fresh session's folder-trust dialog hides, so it gave up and the session
@@ -886,18 +990,18 @@ export class Dispatcher {
         // started and we merely discovered. It returns nothing rather than half its flags on
         // ANY failure - a missing bundle, an unwritable state dir - and says why, and the
         // launch is then refused below with that reason; see `askChannelContribution`.
+        // oxlint-disable-next-line repository/agent-comparison -- This dispatch adapter assembles Codex launch instructions.
         const codexLaunch = task.agent === "codex"
           ? await prepareCodexLaunch(
               getHarnessesConfig().autoModeOnDispatch,
               missionMcp,
               wt.path,
               stateHome,
+              { executable: agentBin, read: this.deps.readCodexTerminalConfig ?? readCodexTerminalConfig },
             )
           : { args: [] as string[], instrumented: true, missionMcp: false };
         const askChannel = await askChannelContribution(task.agent, missionMcp, wt.path, stateHome);
-        // Every decision a task asks goes through `request_input`. A launch that needs the ask
-        // channel and cannot have it is refused, with the reason, rather than started with the
-        // built-in menu (a decision asked outside it) or with no way to ask at all.
+        // Refuse incomplete ask-channel setup before the session can start.
         if (askChannel.unavailable) throw new Error(askChannel.unavailable);
         // Claude: ONE `--append-system-prompt`, carrying every contributor to it. The flag is
         // single-valued and repeating it is last-wins with no warning, so a second flag beside
@@ -923,11 +1027,6 @@ export class Dispatcher {
         // drift apart.
         const extraDirArgs =
           extraDirs.length > 0 && multiRepo?.kind === "flags" ? multiRepo.launchArgs(extraDirs) : [];
-        // Pi accepts repeated appends; do not fold it through Claude's single-value helper.
-        // Flags precede piLaunch.args, whose final argument is the positional first turn.
-        const piStandingArgs = standing.mechanism === "pi-append-system-prompt"
-          ? ["--append-system-prompt", standing.text]
-          : [];
         return { stateHome, advisorEnv, codexLaunch, askChannel, leadingArgs: [
           ...(model ? ["--model", model] : []),
           ...effortArgs,
@@ -936,7 +1035,7 @@ export class Dispatcher {
           ...askArgs,
           ...extraDirArgs,
           ...codexLaunch.args,
-          ...piStandingArgs,
+          ...(terminalGuidance?.args ?? []),
         ] };
       })();
       // Read once for this launch, so the step and everything it decides agree on it.
@@ -947,6 +1046,7 @@ export class Dispatcher {
       const sdkSessionId = runtime === "sdk" && shapingOn ? newSdkSessionId() : null;
       // Pi's memory pointer, read once: the budget below and the launch message after shaping
       // must prefix the same text, even if the checkout gains an index while shapers run.
+      // oxlint-disable-next-line repository/agent-comparison -- Pi needs an explicit repository memory pointer.
       const piHasMemory = task.agent === "pi" && hasRepoMemory(wt.path);
       // Task shaping, the one awaited call before turn one is built. With the flag off it does
       // nothing at all, and with no shaper that applies it adds nothing, so either launch is
@@ -970,7 +1070,7 @@ export class Dispatcher {
         return;
       }
       const composeTurnOne = (standingBlock: string) =>
-        appendRepoTaskSkills(withTaskContext(contractTurnOne(standingBlock), shaping.section), repoSkills);
+        markPrompt(appendRepoTaskSkills(withTaskContext(contractTurnOne(standingBlock), shaping.section), repoSkills));
       const intent = composeTurnOne(standingPrefix);
       // The SAME turn one with the block in the SAME slot, for an out-of-band pair whose
       // channel turns out to be unusable once the driver is already talking to its subprocess.
@@ -1016,9 +1116,12 @@ export class Dispatcher {
           shaping.summary ? sdkSessionId : null,
           currentAttempt,
           workUnitId,
-          // Turn one IS the start on this runtime, so the launch reached its worker the moment
-          // `supervisor.start` returned, and binding the task to it records that delivery.
-          (session) => this.bindLaunch(taskId, attempt, shaping, session),
+          // Bind the task to the launched session. Its accepted prompt fingerprint confirms
+          // delivery, which can still be pending while Pi waits for a startup answer.
+          (session) => {
+            this.bindLaunch(taskId, attempt, shaping, session.id);
+            confirmRequest(session.id, session.acceptedPromptFingerprint);
+          },
         );
         // A later attempt took the task while this driver started: `dispatchEmbedded` stopped
         // the worker, and nothing of this attempt is recorded or reported as a launch.
@@ -1050,6 +1153,7 @@ export class Dispatcher {
       // needs it to build the argv, and the launch marker needs to fingerprint the exact
       // text that argv carries. Recomposing it at the second site is how the two answers
       // drift apart.
+      // oxlint-disable-next-line repository/agent-comparison -- Pi consumes memory through the launch prompt.
       const piText = task.agent === "pi" ? withRepoMemoryPointer(wt.path, intent, piHasMemory) : null;
       const piLaunch = piText !== null
         ? preparePiLaunch(piText)
@@ -1123,6 +1227,13 @@ export class Dispatcher {
       // `preparePiLaunch` has already minted the native conversation id, so this needs no
       // provisional key and no later move: it is written under the key the session will hold
       // once `bindLaunchedAgentSession` runs.
+      const named = await terminalLaunchEnvironment(stateHome, resident);
+      if (!ownsLaunch()) {
+        cleanupDisposableAgentStateHome(stateHome);
+        pendingAgentStateHome = null;
+        if (currentAttempt()) await this.abortIfSettled(taskId);
+        return;
+      }
       const piMarker = piLaunch.sessionId && piText !== null
         ? this.recordLaunchPresentationForKey(piLaunch.sessionId, piText, task.intent)
         : null;
@@ -1132,18 +1243,13 @@ export class Dispatcher {
         // the one its wrapper runs from. The agent is discovered, and announced, before this
         // function gets control back, and the registry installs the launch record when it
         // first sees the agent beneath THIS wrapper. Settled when the launch ends below.
-        expectedWorkUnit = expectTerminalLaunchWorkUnit(stateHome, workUnitId);
-        home = await (this.deps.spawn ?? spawnUniquely)(
-          label,
-          shortId,
-          wt.path,
-          agentBin,
-          agentArgs,
-          stateHome,
-          terminalBackend,
-          { ...advisorEnv, ...workUnitEnv(workUnitId) },
-          piFallbackArgs,
-        );
+        expectedWorkUnit = expectTerminalLaunchWorkUnit(stateHome, workUnitId, null, named?.missing, named?.unread, extraDirs);
+        // The real spawner owns cleanup even if the backend cannot confirm its outcome.
+        if (!this.deps.spawn) pendingAgentStateHome = null;
+        home = await spawnTerminal(label, wt.path, agentBin, agentArgs, {
+          stateHome, backend: terminalBackend, extraEnv: { ...advisorEnv, ...workUnitEnv(workUnitId) },
+          fallback: piFallbackArgs, named,
+        });
         // The terminal cleanup wrapper now owns this home until its agent command exits.
         // An injected spawn seam starts no wrapper, so its disposable fixture can go now -
         // unless it ran the real wrapper and says so, which then owns the home as it would.
@@ -1154,12 +1260,7 @@ export class Dispatcher {
         this.registry.discardLaunchTurn(piMarker);
         throw err;
       }
-      // Closed only by the identity this spawn returned, never by its name: a name a cancel freed can
-      // already belong to the replacement. With no identity the terminal is left standing.
-      retireOwnHome = async () => {
-        if (!home.terminalResourceId) return;
-        await (this.deps.killHome ?? killHome)(home.homeName, undefined, home.homeBackend ?? null, home.terminalResourceId).catch(() => {});
-      };
+      retireOwnHome = () => this.retireSupersededHome(home);
       // From here every checkpoint also asks whether a cancel and a redispatch replaced this
       // attempt while it waited, and if so retires its worker before it can bind the task.
       const settled = async () => {
@@ -1173,7 +1274,7 @@ export class Dispatcher {
         await retireOwnHome();
         return;
       }
-      this.patch(taskId, homeRecord(home));
+      recordHome(home);
       if (await settled()) return;
 
       // Only the worker this spawn started: matched by the terminal resource or launch wrapper
@@ -1325,6 +1426,8 @@ export class Dispatcher {
       this.bindLaunch(taskId, attempt, delivered, deliverySession.id);
       launchSucceeded = true;
       this.registry.bindTaskToWorkEpisode(taskId, deliverySession.id);
+      const acceptedPrompt = outcome === "shaped" ? piText ?? intent : outcome === "original" ? piUnshapedText : null;
+      if (origin && acceptedPrompt) confirmRequest(deliverySession.id, injectionFingerprint(acceptedPrompt));
       observeDispatchFinished({
         taskId,
         workUnitId,
@@ -1333,6 +1436,7 @@ export class Dispatcher {
         sessionId: deliverySession.id,
       });
     } catch (err) {
+      if (err instanceof UnconfirmedDispatchError) uncertainTerminal = err;
       cleanupDisposableAgentStateHome(pendingAgentStateHome ?? undefined);
       pendingAgentStateHome = null;
       // A replaced attempt's failure is its own: the task row, its status and its resources
@@ -1415,15 +1519,20 @@ export class Dispatcher {
       // a `homeName`-less task would otherwise read as "no home was ever spawned" - true,
       // and the wrong reason - and reclaim a worktree an embedded agent is working in.
       const embedded = this.deps.supervisor?.taskLiveness(taskId) ?? null;
-      const alive = embedded ?? (
-        cur.homeName ? await homeAlive(cur.homeName, configuredTerminalDeps, cur.homeBackend ?? null, cur.terminalResourceId) : false
-      );
+      // A timeout before a backend returns its name gives us no identity to check. Its
+      // delayed pane still needs the checkout even though no home record was confirmed.
+      const unconfirmedSpawn = err instanceof TerminalLaunchError && err.outcomeUnknown;
+      const alive = embedded ?? (cur.homeName
+        ? await homeAlive(cur.homeName, configuredTerminalDeps, cur.homeBackend ?? null, cur.terminalResourceId)
+        : unconfirmedSpawn ? null : false);
       if (alive !== false) {
+        const pendingTerminal = alive === null && !cur.homeName && err instanceof UnconfirmedDispatchError
+          ? err.pendingTerminal : undefined;
         this.patch(taskId, {
           status: "failed",
           // Its agent and worktree are kept, so this failure is answered by opening or
           // cancelling it - never by a retry that would reclaim them.
-          launchFailure: { ...launchFailure, sessionKept: true },
+          launchFailure: { ...launchFailure, sessionKept: true, pendingTerminal },
           error:
             alive === true
               ? embedded === true
@@ -1431,8 +1540,39 @@ export class Dispatcher {
                   ? `${message} - its managed session was kept; Focus or Cancel it`
                   : `${message} - its session and worktree were kept; open or Cancel it`
                 : `${message} - its terminal home and worktree were kept; Focus or Cancel it`
-              : `${message} - and no terminal backend could say whether the agent survived, so its worktree was kept; Focus or Cancel it`,
+              : message + UNKNOWN_TERMINAL_GUIDANCE,
         });
+        if (alive === null && !cur.homeName && err instanceof UnconfirmedDispatchError) {
+          const ownsFailure = () => {
+            const latest = this.registry.getTask(taskId);
+            return currentAttempt() && latest?.status === "failed" && !latest.homeName && !latest.sessionId
+              && latest.worktreePath === cur.worktreePath && latest.launchFailure?.at === launchFailure.at
+              && (latest.launchFailure.sessionKept || latest.launchFailure.terminalInactive === true);
+          };
+          const reclaim = async () => {
+            if (!ownsFailure()) return;
+            const failure = this.registry.getTask(taskId)!.launchFailure!;
+            this.patch(taskId, { error: message, launchFailure: { ...failure, sessionKept: false, terminalInactive: true, pendingTerminal: undefined } });
+            const checkCheckout = (path: string) => inactiveTerminalCheckoutBlocker(path,
+              taskRepoRefs(cur).find((ref) => ref.worktreePath === path)?.provider);
+            await this.teardownTaskResources(taskId, cur, message, ownsFailure, checkCheckout);
+          };
+          if (err.exitRecord.confirmed()) {
+            await reclaim();
+          } else if (ownsFailure()) {
+            // Dispatch has already reported the backend timeout. Neither the launch deadline
+            // nor a surviving wrapper's eventual exit may hold the caller here.
+            awaitingLateExit = true;
+            void err.unstarted.then(async (unstarted) => {
+              if (ownsFailure() && (unstarted || await err.exitRecord.waitForExit(ownsFailure))) await reclaim();
+            }).catch((error) => {
+              console.warn(`[dispatch] could not reconcile late terminal exit for task ${taskId}:`, error);
+            }).finally(() => {
+              closeObservation();
+              if (currentAttempt()) this.dispatchAttempts.delete(taskId);
+            });
+          }
+        }
       } else {
         this.patch(taskId, {
           status: "failed",
@@ -1449,8 +1589,10 @@ export class Dispatcher {
       // be running with the variable, and its record must outlive the failure for as long as
       // that agent does. A no-op for an embedded launch.
       settleTerminalLaunchWorkUnit(expectedWorkUnit, launchSucceeded ? "succeeded" : "failed");
-      // Settled: nothing of this attempt writes after here. A successor's entry is its own.
-      if (currentAttempt()) this.dispatchAttempts.delete(taskId);
+      if (!awaitingLateExit) {
+        closeObservation();
+        if (currentAttempt()) this.dispatchAttempts.delete(taskId);
+      }
       // A Pi wrapper's answer outlives its state home on purpose; this attempt is done with it.
       // Best-effort: the worker is already launched, and restart recovery reclaims a leftover file.
       if (outcomeStateHome) {
@@ -1473,7 +1615,10 @@ export class Dispatcher {
    * the host would tag their MCP calls with a work unit their sessions never emit. It therefore
    * carries none (and inherits none: `agentSubprocessEnv` and the wrapper remove it).
    */
-  private async dispatchPipeline(taskId: string, task: Task, workUnitId: string | null): Promise<void> {
+  private async dispatchPipeline(taskId: string, task: Task, workUnitId: string | null,
+    markPrompt: (prompt: string) => string,
+    confirmRequest: (sessionId: string, accepted: SdkLaunchReceipt["acceptedPromptFingerprint"]) => void,
+    launchTerminal: (label: string, cwd: string, command: string, args: readonly string[]) => Promise<void>): Promise<void> {
     if (task.extraRepos.length > 0) {
       throw new Error("a pipeline task owns one enabled conductor repository; detach the other repos");
     }
@@ -1822,13 +1967,13 @@ export class Dispatcher {
         }
         const published = await (this.deps.verifyMissionMcpTools ?? verifyMissionMcpTools)(
           "provider" in launch
-            ? ["report_pipeline_workspace"]
-            : ["adopt_pipeline_run", "report_pipeline_workspace"],
+            ? [...OPERATOR_INPUT_TOOLS, "report_pipeline_workspace"]
+            : [...OPERATOR_INPUT_TOOLS, "adopt_pipeline_run", "report_pipeline_workspace"],
           descriptor,
         );
         if (!published.ok) {
           throw new Error(
-            `managed Pipeline dispatch requires its Pipeline reporting tools, but ${published.reason}`,
+            `managed Pipeline dispatch requires operator input and Pipeline reporting tools, but ${published.reason}`,
           );
         }
         mcp = descriptor;
@@ -1857,7 +2002,7 @@ export class Dispatcher {
       // invocation rather than in front of it, where it would stop the skill from running.
       const personaStanding = pipelineHostStanding(persona, task.agent, "agent-sdk");
       const personaInTurn = personaStanding.mechanism === "prompt-prefix";
-      const hostPrompt = personaInTurn ? `${engineerPrompt}\n\n${personaStanding.text}` : engineerPrompt;
+      const hostPrompt = markPrompt(personaInTurn ? `${engineerPrompt}\n\n${personaStanding.text}` : engineerPrompt);
       if ("provider" in launch) {
         while (true) {
           const cancellation = this.registry.claimPipelineEngineerHostLaunch(taskId);
@@ -1887,7 +2032,7 @@ export class Dispatcher {
         launch.cwd,
         callerCredential,
       );
-      let session: Session;
+      let session: Session & SdkLaunchReceipt;
       try {
         this.registry.beginManagedPipelineLaunch(taskId, sessionId, launch.cwd);
         const problem = taskPlanInputProblem(task);
@@ -1914,7 +2059,7 @@ export class Dispatcher {
             ? {
               standingInstructions: {
                 delivery: personaStanding,
-                fallbackPrompt: personaInTurn ? "" : `${engineerPrompt}\n\n${personaStanding.text}`,
+                fallbackPrompt: personaInTurn ? "" : markPrompt(`${engineerPrompt}\n\n${personaStanding.text}`),
               },
             }
             : {}),
@@ -1959,6 +2104,7 @@ export class Dispatcher {
       // Cover both driver-binding orders, as ordinary embedded dispatch does. A bound
       // session is linked now; a later `bound` event sees Task.sessionId and links then.
       this.registry.bindTaskToWorkEpisode(taskId, session.id);
+      confirmRequest(session.id, session.acceptedPromptFingerprint);
       if (engineerCommissionId && engineerRecoveryAttempt !== null) {
         const complete = updatePipelineCommissionRecovery({
           commissionId: engineerCommissionId,
@@ -1971,6 +2117,7 @@ export class Dispatcher {
       return;
     }
 
+    // oxlint-disable-next-line repository/agent-comparison -- This dispatch path validates Claude advisor mode.
     if (task.agent !== "claude") {
       throw new Error(
         "Terminal Pipeline launches are Claude-only; choose Claude or switch the Pipelines launch runtime to Agent SDK",
@@ -1986,20 +2133,12 @@ export class Dispatcher {
     }
 
     const label = sessionLabel(task.title);
-    const shortId = taskId.slice(0, 6);
     const problem = taskPlanInputProblem(task);
     if (problem) throw new Error(problem);
     const terminalLaunch = launch;
     const [command, ...args] = terminalLaunch.argv;
     if (!command) throw new Error("the pipeline provider returned no launch command");
-    const home = await (this.deps.spawn ?? spawnUniquely)(
-      label,
-      shortId,
-      terminalLaunch.cwd,
-      command,
-      args,
-    );
-    this.patch(taskId, homeRecord(home));
+    await launchTerminal(label, terminalLaunch.cwd, command, args);
     if (await this.abortIfSettled(taskId)) return;
 
     // The terminal is conductor's live stdin, not an agent session. Agent sessions appear
@@ -2196,10 +2335,9 @@ export class Dispatcher {
     workUnitId: string | null = null,
     /**
      * Binds the task to the started session, with this launch's shaping record and delivery id
-     * in the same transaction (`bindLaunch`). Turn one IS the start on this runtime, so the
-     * binding is where its delivery is recorded.
+     * in the same transaction (`bindLaunch`). The driver's receipt confirms prompt acceptance.
      */
-    bind: (sessionId: string) => void = (id) => this.patch(taskId, { status: "running", sessionId: id }),
+    bind: (session: Session & SdkLaunchReceipt) => void = (session) => this.patch(taskId, { status: "running", sessionId: session.id }),
   ): Promise<string | null> {
     const supervisor = this.deps.supervisor;
     if (!supervisor) {
@@ -2325,7 +2463,7 @@ export class Dispatcher {
     // The launch snapshot for this runtime was written by `supervisor.start`, which is the
     // only caller that sees what the driver reported back. See the terminal arm below for the
     // same record on the path where the argv settles the question synchronously.
-    bind(session.id);
+    bind(session);
     // Both orders are covered on purpose. If the driver has already bound, the episode
     // exists and this binds it; if it has not, `applyDriverBinding` binds it when it does,
     // because the task now records this session id. Neither can be relied on alone.
@@ -2523,6 +2661,14 @@ export class Dispatcher {
     }
   }
 
+  /** A replacement can own the same display name. Only the returned resource identifies the old terminal. */
+  private async retireSupersededHome(home: SpawnedHome): Promise<void> {
+    if (!home.terminalResourceId) return;
+    await (this.deps.killHome ?? killHome)(
+      home.homeName, this.deps.homeDeps, home.homeBackend ?? null, home.terminalResourceId,
+    ).catch(() => {});
+  }
+
   /**
    * A dispatch stays `dispatching` until its own final transition; if the status
    * changed underneath it (a cancel or a mid-flight complete), that transition
@@ -2577,6 +2723,7 @@ export class Dispatcher {
   ): Promise<LaunchShaping> {
     const delivery = harnessFor(provisioned.agent).turnOne[runtime === "sdk" ? "sdk" : "terminal"];
     const variants = [unshapedTurnOne(standingPrefix), ...(!standingPrefix && standing.text ? [unshapedTurnOne(standing.text)] : [])];
+    // oxlint-disable-next-line repository/agent-comparison -- Pi terminal input may be delivered at launch.
     const launchArgument = delivery.path === "launch-argument" && provisioned.agent === "pi" && launch.terminal;
     const carried = launchArgument
       // Composed exactly as the terminal arm composes Pi's launch message below.
@@ -2784,9 +2931,16 @@ export class Dispatcher {
     taskId: string,
     task: Task,
     baseError: string | null,
+    stillOwned?: () => boolean,
+    checkWorktree?: (path: string) => Promise<string | null>,
   ): Promise<boolean> {
     try {
-      await this.teardown(task);
+      await this.teardown(task, undefined, undefined, undefined,
+        stillOwned && (async (path) => {
+          const blocked = await checkWorktree?.(path);
+          return stillOwned() ? blocked ?? null : "task ownership changed before cleanup";
+        }));
+      if (stillOwned && !stillOwned()) return false;
       this.patch(taskId, {
         ...releasedTaskResources(task, null),
         homeName: null,
@@ -2795,6 +2949,7 @@ export class Dispatcher {
       });
       return true;
     } catch (error) {
+      if (stillOwned && !stillOwned()) return false;
       const detail = error instanceof Error ? error.message : String(error);
       // The trees that DID come back are released even though the teardown failed overall.
       // Anything still standing keeps its record, so it remains reclaimable; anything gone
@@ -3154,7 +3309,7 @@ export async function provisionWorktree(
     const acquired = await manager.acquire({
       repositoryPath: repoRoot,
       baseSha: exactBase,
-      owner: { kind: "task", key: `${taskId}:${slot}` },
+      owner: { kind: "task", key: taskOwnerKey(taskId, slot) },
       awaitingDomainRecord: true,
       runClaim: true,
       ...(abandoned ? { abandoned } : {}),
@@ -3313,6 +3468,11 @@ export async function teardownWorktree(
   manager?: WorktreeManager,
   /** Automatic lifecycle policy, checked before home cleanup and each destructive provider boundary. */
   beforeReturn?: (path: string) => Promise<string | null>,
+  /**
+   * Automatic retention supplies its orphaned-checkout proofs and any native return targets
+   * against which it archived local work.
+   */
+  extensions: TeardownExtensions = {},
 ): Promise<void> {
   // Every tree the task holds, primary first. Each is attempted even if an earlier one
   // failed, and the failures are reported together: stopping at the first would leave the
@@ -3355,7 +3515,7 @@ export async function teardownWorktree(
       // A refused close is harmless only when the recorded resource is proved absent.
       // Keep the checkout when the terminal is live or its identity cannot be checked.
       const alive = await homeAlive(task.homeName, configuredTerminalDeps, task.homeBackend ?? null, task.terminalResourceId ?? null);
-      if (alive !== false) {
+      if (alive !== false && !(await extensions.homeAbsent?.())) {
         throw new Error(`${killed.error ?? `could not close terminal home '${task.homeName}'`}; worktree preserved`);
       }
     }
@@ -3381,7 +3541,7 @@ export async function teardownWorktree(
   const failures: string[] = [];
   const reclaimed: string[] = [];
   for (const tree of trees) {
-    await teardownOneWorktree(tree, legacy, manager, beforeReturn).then(
+    await teardownOneWorktree(tree, legacy, manager, beforeReturn, extensions).then(
       () => {
         if (tree.worktreePath) reclaimed.push(tree.worktreePath);
       },
@@ -3394,6 +3554,21 @@ export async function teardownWorktree(
   // back. Without it a partial failure reads as a total one and the row goes on naming
   // worktrees that no longer exist - see `releasedTaskResources`.
   if (failures.length > 0) throw new WorktreeTeardownError(failures.join("; "), reclaimed);
+}
+
+/** See `teardownWorktree`'s `extensions`. */
+export interface TeardownExtensions {
+  /** Pin the reset plan used to exclude warm dependencies from a retention archive. */
+  retainedUnder?: ReadonlyMap<string, NativeReturnRetention>;
+  /**
+   * A disposable Git checkout Git no longer knows cannot be removed by `git worktree remove`.
+   * Called after `beforeReturn` passes; `removed`/`absent` means the exact slot directory is
+   * gone and the tree counts as released, `registered` hands it back to the ordinary path.
+   * Throws to refuse, and the tree keeps its record.
+   */
+  unregistered?: (path: string) => Promise<"removed" | "absent" | "registered">;
+  /** A refused home close is harmless when this positively proves the home absent. */
+  homeAbsent?: () => Promise<boolean>;
 }
 
 /**
@@ -3469,6 +3644,21 @@ export function releasedTaskResources(
   };
 }
 
+/** A timed-out terminal may leave a process in a fallback checkout after its wrapper exits. */
+export async function inactiveTerminalCheckoutBlocker(
+  path: string,
+  provider: WorktreeProvider | null | undefined,
+  inspectOccupancy = inspectWorktreeOccupancy,
+): Promise<string | null> {
+  const unsafe = await worktreeReturnBlocker(path, { fetch: true });
+  if (unsafe || provider === "mission") return unsafe; // Native leases verify occupancy before reset.
+  const occupancy = (await inspectOccupancy([path])).get(path);
+  if (occupancy?.status !== "known" || occupancy.occupants.length) return "checkout is occupied or occupancy is unknown";
+  // An editor may write or commit and exit before the scan observes it. Compare the
+  // checkout again against the just-refreshed refs before handing it back for removal.
+  return worktreeReturnBlocker(path);
+}
+
 /** One tree's return-or-remove, provider-aware. See `teardownWorktree` for the policy. */
 async function teardownOneWorktree(
   task: {
@@ -3483,12 +3673,15 @@ async function teardownOneWorktree(
   legacy: LegacyTreehouseService,
   manager?: WorktreeManager,
   beforeReturn?: (path: string) => Promise<string | null>,
+  extensions: TeardownExtensions = {},
 ): Promise<void> {
   if (!task.worktreePath) return;
   // Read once so every provider check and diagnostic names the same requested path.
   const worktreePath = task.worktreePath;
   const blocked = await beforeReturn?.(worktreePath);
   if (blocked) throw new Error(blocked);
+  if (beforeReturn && extensions.unregistered && task.provider === "git" &&
+      (await extensions.unregistered(worktreePath)) !== "registered") return;
 
   if (task.provider === "mission") {
     if (!manager) throw new Error("native worktree manager is unavailable");
@@ -3510,6 +3703,7 @@ async function teardownOneWorktree(
     }
     const released = await manager.release(lookup.lease, {
       ownerAuthorized: true,
+      retainedUnder: extensions.retainedUnder?.get(worktreePath),
       beforeReset: beforeReturn ? () => beforeReturn(worktreePath) : undefined,
     });
     if (released.outcome === "released" || released.outcome === "alreadyReleased") return;
@@ -3524,7 +3718,7 @@ async function teardownOneWorktree(
       position: task.position,
       path: worktreePath,
       leaseId: task.worktreeLeaseId,
-    });
+    }, beforeReturn ? () => beforeReturn(worktreePath) : undefined);
     if (returned.outcome !== "returned") {
       throw new Error(
         `legacy Treehouse cleanup refused for ${task.repoRoot} at ${worktreePath} ` +
@@ -3533,13 +3727,16 @@ async function teardownOneWorktree(
     }
     return;
   }
-  const removed = await run("git", ["-C", task.repoRoot, "worktree", "remove", "--force", task.worktreePath], {
+  const removeOptions = beforeReturn ? ["--"] : ["--force"];
+  const removed = await run("git", ["-C", task.repoRoot, "worktree", "remove", ...removeOptions, worktreePath], {
+    env: beforeReturn ? isolatedGitEnvironment() : undefined,
     // Native worktree removal carries the same minute-long budget. Keep fallback teardown
     // aligned so host contention cannot turn a completed archive capture into a false reclaim
     // failure while preserving the bounded, fail-closed outcome when git never answers.
     timeoutMs: 60_000,
   });
-  if (removed.code !== 0) {
+  if (removed.code !== 0 || removed.outcomeUnknown || removed.overflowed) {
+    if (beforeReturn) throw new Error("automatic Git worktree removal could not be confirmed");
     // Same budget as the dispatch preflight, and for the same reason: on the 4s default a
     // loaded machine turned "the tree is already gone, nothing to reclaim" into a spurious
     // reclaim failure. A non-zero `code` here already covers `outcomeUnknown` (a killed
@@ -3554,7 +3751,7 @@ async function teardownOneWorktree(
   }
   // Our git-fallback trees sit on a throwaway `harness/…` branch; drop it so a
   // retry of the same task can recreate it. Never touch a non-harness branch.
-  if (task.branch && task.branch.startsWith("harness/")) {
+  if (!beforeReturn && task.branch && task.branch.startsWith("harness/")) {
     const deleted = await run("git", ["-C", task.repoRoot, "branch", "-D", task.branch], {
       timeoutMs: 15000,
     });
@@ -3677,15 +3874,65 @@ export async function spawnUniquely(
   extraEnv: Readonly<Record<string, string>> = {},
   /** The arguments to launch with instead if `agentArgs` would not fit at exec (a shaped Pi turn one). */
   fallbackAgentArgs: readonly string[] | null = null,
+  named?: NamedAgentEnvironment,
+  deps?: HomeDeps,
+  ownsLaunch?: () => boolean,
+  beforeSubmit?: (pending: PendingTerminalLaunch) => void,
 ): Promise<SpawnedHome> {
   const effectiveStateHome = stateHome ?? createDisposableAgentStateHome();
+  let pending: ReturnType<typeof retainPendingTerminalHome> | undefined;
+  let exitRecord: ReturnType<typeof observeTerminalWrapperExit> | undefined;
+  let receipt: string | undefined;
+  let submissionRecorded = false;
+  let handoff: Awaited<ReturnType<typeof terminalEnvironmentArgv>> | undefined;
   try {
-    const argv = dispatchLaunchArgv(cwd, agentBin, agentArgs, effectiveStateHome, extraEnv, fallbackAgentArgs);
-    return await spawnWrappedUniquely(baseName, shortId, cwd, argv, effectiveStateHome, terminalBackend);
+    exitRecord = observeTerminalWrapperExit(effectiveStateHome);
+    let argv: string[];
+    if (named) {
+      handoff = await terminalEnvironmentArgv([agentBin, ...agentArgs], { cwd, stateHome: effectiveStateHome }, named, {
+        wrap: (reader) => isolatedAgentArgv(reader, { cwd, stateHome: effectiveStateHome, extraEnv }),
+        fallbackArgv: fallbackAgentArgs && [agentBin, ...fallbackAgentArgs],
+      });
+      argv = handoff.argv;
+      pending = retainPendingTerminalHome(effectiveStateHome, RESUME_START_MS, exitRecord.revokeUnstarted);
+    } else {
+      argv = dispatchLaunchArgv(cwd, agentBin, agentArgs, effectiveStateHome, extraEnv, fallbackAgentArgs);
+    }
+    // A pane can run its EXIT trap and remove the source before the backend replies.
+    receipt = exitRecord.pinReceipt();
+    const submit = () => spawnWrappedUniquely(baseName, shortId, cwd, argv, effectiveStateHome, terminalBackend, deps, ownsLaunch);
+    if (beforeSubmit) {
+      beforeSubmit({ receipt, deadline: pending?.deadline ?? Date.now() + RESUME_START_MS });
+      submissionRecorded = true;
+      return await withSubmittedTerminalHome(effectiveStateHome, submit);
+    }
+    return await submit();
   } catch (error) {
-    cleanupDisposableAgentStateHome(effectiveStateHome);
+    if (error instanceof TerminalLaunchError && error.outcomeUnknown && exitRecord && receipt) {
+      pending ??= retainPendingTerminalHome(effectiveStateHome, RESUME_START_MS, exitRecord.revokeUnstarted);
+      const record = exitRecord;
+      exitRecord = undefined; // The dispatcher takes ownership of both the descriptor and the pin.
+      throw new UnconfirmedDispatchError(error.message, { receipt, deadline: pending.deadline }, pending.unstarted, record);
+    }
+    await handoff?.dispose();
+    if (pending) pending.release();
+    else cleanupDisposableAgentStateHome(effectiveStateHome);
     throw error;
+  } finally {
+    if (exitRecord) {
+      exitRecord.close();
+      if (receipt && !submissionRecorded) discardTerminalReceipt(receipt);
+    }
   }
+}
+
+class UnconfirmedDispatchError extends TerminalLaunchError {
+  constructor(
+    message: string,
+    readonly pendingTerminal: PendingTerminalLaunch,
+    readonly unstarted: Promise<boolean>,
+    readonly exitRecord: ReturnType<typeof observeTerminalWrapperExit>,
+  ) { super(message, true); }
 }
 
 /** Managed counterpart: preparation is the sole command source and owns launch cleanup. */
@@ -3708,12 +3955,13 @@ export async function spawnWrappedUniquely(
   baseName: string, shortId: string, cwd: string, argv: string[], stateHome: string,
   terminalBackend: string | null,
   deps?: HomeDeps,
+  ownsLaunch?: () => boolean,
 ): Promise<SpawnedHome> {
   const held = await heldHomeNames(deps, terminalBackend);
   const unique = `${baseName}-${shortId}`;
   const name = held === null || held.has(baseName) ? unique : baseName;
 
-  const first = await launchHome({ name, cwd, argv, sidePane: true }, deps, terminalBackend);
+  const first = await launchHome({ name, cwd, argv, sidePane: true }, deps, terminalBackend, ownsLaunch);
   if (first.ok) {
     return { homeName: name, homeBackend: first.backend.id, terminalResourceId: first.resourceId,
       // On every axis: the wrapper always runs from this home, so a pane whose address the
@@ -3726,6 +3974,7 @@ export async function spawnWrappedUniquely(
     { name: unique, cwd, argv, sidePane: true },
     deps,
     terminalBackend,
+    ownsLaunch,
   );
   if (retry.ok) {
     return { homeName: unique, homeBackend: retry.backend.id, terminalResourceId: retry.resourceId,

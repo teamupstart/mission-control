@@ -1,14 +1,14 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { tempDir } from "./temp-root.mjs";
 
 // The ai-conductor integration is hidden behind one switch. These pin the shipped state - off -
 // at every boundary it is applied, and pin that the same helpers restore everything when the
 // switch is on, so flipping it back is the whole of the change.
 
-const home = mkdtempSync(join(tmpdir(), "mission-conductor-switch-"));
+const home = tempDir("mission-conductor-switch-");
 process.env.HARNESS_HOME = join(home, "state");
 process.env.MISSION_CONDUCTOR_BIN = join(home, "no-such-conductor");
 process.env.AI_CONDUCTOR_REGISTRY = join(home, "no-such-registry.json");
@@ -21,7 +21,7 @@ const {
   setupFamilyAvailable,
   visibleSetupFamilyIds,
 } = await import("../src/shared/conductor-integration.ts");
-const { SETUP_DEPENDENCY_IDS, SETUP_DEPENDENCY_INFO, SETUP_FAMILY_IDS } = await import(
+const { ACTIVE_SETUP_DEPENDENCY_IDS, SETUP_DEPENDENCY_IDS, SETUP_DEPENDENCY_INFO, SETUP_FAMILY_IDS } = await import(
   "../src/shared/setup-catalog.ts"
 );
 const {
@@ -91,7 +91,7 @@ test("Setup hides the ai-conductor row and the Pipelines family it empties, and 
   assert.equal(setupDependencyAvailable("ai-conductor", false), false);
   assert.deepEqual(
     availableSetupDependencyIds(false),
-    SETUP_DEPENDENCY_IDS.filter((id) => id !== "ai-conductor"),
+    ACTIVE_SETUP_DEPENDENCY_IDS.filter((id) => id !== "ai-conductor"),
   );
   assert.equal(setupFamilyAvailable("pipelines", false), false);
   assert.deepEqual(
@@ -108,8 +108,8 @@ test("Setup hides the ai-conductor row and the Pipelines family it empties, and 
   // The defaults are the shipped switch.
   assert.deepEqual(availableSetupDependencyIds(), availableSetupDependencyIds(CONDUCTOR_INTEGRATION_ENABLED));
 
-  // Flipped back on, everything returns.
-  assert.deepEqual(availableSetupDependencyIds(true), [...SETUP_DEPENDENCY_IDS]);
+  // Flipped back on, everything but a retired id returns.
+  assert.deepEqual(availableSetupDependencyIds(true), [...ACTIVE_SETUP_DEPENDENCY_IDS]);
   assert.deepEqual(visibleSetupFamilyIds([], true), [...SETUP_FAMILY_IDS]);
 });
 
@@ -296,6 +296,7 @@ test("the pipeline routes answer 'nothing observed' to pollers and 404 to everyt
 
   for (const [method, path] of [
     ["GET", "/api/pipelines/config"],
+    ["PATCH", "/api/pipelines/config"],
     ["GET", "/api/pipelines/installers?provider=ai-conductor"],
     ["POST", "/api/pipelines/register"],
     ["POST", "/api/pipelines/install"],

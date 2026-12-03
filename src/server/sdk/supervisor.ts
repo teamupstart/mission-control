@@ -1,3 +1,11 @@
+import { createSdkChildOwner } from "./child-lifetime.ts";
+import { managedRestoreState, managedDeparture } from "../managed-episodes.ts";
+import { ResumeDeferred } from "../harness/restore-deferred.ts";
+import { OPERATOR_INPUT_TOOLS } from "../ask-channel-prompt.ts";
+import { canonicalWorktreePath } from "../worktrees/path.ts";
+import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
+import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
+import { launchAgentEnvironment } from "../agent-environment.ts";
 import { residentNativeCompactionForTask, residentStateForTask } from "../residents/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
 import type { PauseRelease } from "../pause/release.ts";
@@ -6,7 +14,7 @@ import { transferForSource, transferRetiredSource, TRANSFER_HOLD_REASON } from "
 import { randomUUID } from "node:crypto";
 import { darwinCheckIdentity } from "../../../scripts/darwin-process-identity.mjs";
 import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 import { MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV } from "@shared/harness-runtime.mjs";
 import { sessionScoutCredentialLocator } from "../scouts/submission-auth.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
@@ -22,7 +30,7 @@ import type {
   ThinkingLevel,
 } from "@shared/types.ts";
 import type { Registry, SdkSessionRegistration } from "../registry.ts";
-import type { ResidentMcpLaunch, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
+import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
 import { sdkFor } from "../harness/index.ts";
 import {
   missionMcpDescriptor,
@@ -64,6 +72,7 @@ import {
   recordSdkSessionBinding,
   setSdkSessionConversation,
   recordSdkSessionProcess,
+  recordSdkRuntimeClosed,
   sdkSessionIsLive,
   setSdkSessionEffort,
   setSdkSessionModel,
@@ -117,21 +126,25 @@ function requiresInstalledMissionTools(agent: AgentType, taskId: string | null):
   return taskId !== null && capabilitiesFor(agent).missionTools?.mechanism === "installed-extension";
 }
 
+function missionToolCaller(sessionId: string) {
+  return { sessionId, locator: sessionScoutCredentialLocator(sessionId) };
+}
+
 /** Bind one launch-scoped MCP process to the SDK session Mission Control registered. */
 function missionMcpForSession(
   descriptor: MissionMcpDescriptor | null,
   sessionId: string,
 ): MissionMcpDescriptor | null {
-  return descriptor
-    ? {
-        ...descriptor,
-        env: {
-          ...descriptor.env,
-          [MISSION_SESSION_ID_ENV]: sessionId,
-          [SCOUT_SESSION_LOCATOR_ENV]: sessionScoutCredentialLocator(sessionId),
-        },
-      }
-    : null;
+  if (!descriptor) return null;
+  const caller = missionToolCaller(sessionId);
+  return {
+    ...descriptor,
+    env: {
+      ...descriptor.env,
+      [MISSION_SESSION_ID_ENV]: caller.sessionId,
+      [SCOUT_SESSION_LOCATOR_ENV]: caller.locator,
+    },
+  };
 }
 
 /** The block a pair with an out-of-band channel carries there, or `""` for one without. */
@@ -177,7 +190,6 @@ function standingInstructionsForResume(noteKey: string): string {
  * A resume that could not be confirmed safe NOW, for a reason that can clear by itself. Restore
  * leaves such a row `suspended` for the next restore instead of failing it.
  */
-class ResumeDeferred extends Error {}
 
 /**
  * How many consecutive restores may defer a row before it is refused like any other failure.
@@ -346,6 +358,12 @@ export class SdkSupervisor {
         // A detached cancellation with no owner must not launch or receive continuation.
         setSdkSessionTurnInProgress(row.id, false);
         this.registerAndEvict(row, "cancelled task no longer owns this session", "exited");
+        continue;
+      }
+      const episodeState = managedRestoreState(row.id);
+      if (episodeState && (episodeState !== "live" || row.status !== "suspended")) {
+        managedDeparture(row.id);
+        setSdkSessionStatus(row.id, "exited");
         continue;
       }
       const closure = taskSessionClosureForSession(row.id);
@@ -555,11 +573,15 @@ export class SdkSupervisor {
     gitBranch?: string | null;
     gitRoot?: string | null;
     repoRoot?: string | null;
-  }): Promise<Session> {
+  }): Promise<Session & SdkLaunchReceipt> {
+    const extraDirs = (input.extraDirs ?? []).map((path) => canonicalWorktreePath(resolve(input.cwd, path)));
+    using reservation = reserveWorktreeUse([input.cwd, ...extraDirs]);
+    if (!reservation) throw new Error("automatic cleanup currently owns this checkout");
     if (this.shuttingDown) throw new Error("the SDK supervisor is shutting down");
     const spec = sdkFor(input.agent);
     if (!spec) throw new Error(`${input.agent} has no embedded driver`);
     const id = input.sessionId ?? newSdkSessionId();
+    const childOwner = createSdkChildOwner(id);
     const stateHome = input.mcp?.env.MISSION_HOME ?? createDisposableAgentStateHome();
     // Out of band only when this pair HAS a channel. A pair without one already carries the
     // block inside `prompt`, and sending it here as well would have the agent read the same
@@ -574,13 +596,18 @@ export class SdkSupervisor {
       releaseOwnership();
       this.startOwnership.delete(ownership);
     };
-    let handle: SdkSessionHandle;
+    let handle: LaunchedSdkSession;
+    let namedEnvironment: NamedAgentEnvironment | undefined;
     try {
+      const residentStateDir = await residentStateForTask(input.taskId);
+      namedEnvironment = await launchAgentEnvironment(!!residentStateDir || !!input.residentMcp);
       handle = await spec.launch({
+        childOwner,
         cwd: input.cwd,
         stateHome,
         prompt: input.prompt,
-        residentStateDir: await residentStateForTask(input.taskId),
+        residentStateDir,
+        namedEnvironment,
         residentCompaction: await residentNativeCompactionForTask(input.taskId),
         model: input.model,
         effort: input.effort,
@@ -588,8 +615,10 @@ export class SdkSupervisor {
         permissionMode: input.permissionMode,
         mcp: missionMcpForSession(input.mcp, id),
         ...(requiresInstalledMissionTools(input.agent, input.taskId) ? { missionToolsRequired: true } : {}),
+        ...(capabilitiesFor(input.agent).missionTools?.mechanism === "installed-extension"
+          ? { missionToolCaller: missionToolCaller(id) } : {}),
         residentMcp: input.residentMcp ?? null,
-        extraDirs: input.extraDirs ?? [],
+        extraDirs,
         standingInstructions: outOfBandStanding,
         // What to send instead if that channel turns out to be unusable. Composed by the
         // DISPATCHER, which is the only place that can put the block in the same slot the
@@ -624,6 +653,8 @@ export class SdkSupervisor {
         registration: {
           id,
           agent: input.agent,
+          missingEnvironment: namedEnvironment?.missing,
+          unreadEnvironment: namedEnvironment?.unread,
           name: input.name,
           cwd: input.cwd,
           permissionMode: input.permissionMode,
@@ -638,7 +669,10 @@ export class SdkSupervisor {
         acceptedInitialPrompt: input.acceptedGoalPrompt ?? input.prompt,
         launchPresentation: input.launchPresentation,
         durable: {
+          driverInstance: childOwner.driverInstance,
+          trackedChildDaemon: childOwner.trackedChildDaemon,
           taskId: input.taskId,
+          extraDirs,
           model: input.model,
           effort: input.effort,
           advisorModel: input.advisorModel,
@@ -674,7 +708,7 @@ export class SdkSupervisor {
           input.standingInstructions.repoTaskSkills ?? null,
         );
       }
-      return started;
+      return { ...started, acceptedPromptFingerprint: handle.acceptedPromptFingerprint };
     } finally {
       releaseStartOwnership();
     }
@@ -706,7 +740,10 @@ export class SdkSupervisor {
      * it, so nothing durable is inferred from what a card happens to render.
      */
     durable: {
+      driverInstance?: string;
+      trackedChildDaemon?: string | null;
       taskId: string | null;
+      extraDirs?: readonly string[];
       model: string | null;
       effort: ThinkingLevel | null;
       advisorModel?: AdvisorChoice | null;
@@ -754,11 +791,14 @@ export class SdkSupervisor {
         );
       }
     }
-    upsertSdkSession({
+    const instance = upsertSdkSession({
+      driverInstance: durable.driverInstance,
+      trackedChildDaemon: durable.trackedChildDaemon,
       id: registration.id,
       agent: registration.agent,
       agentSessionId: durable.agentSessionId ?? null,
       cwd: registration.cwd,
+      extraDirs: durable.extraDirs,
       taskId: durable.taskId,
       model: durable.model,
       effort: durable.effort,
@@ -784,7 +824,7 @@ export class SdkSupervisor {
       this.pendingLaunchGoalPrompts.set(registration.id, [{ prompt: input.acceptedInitialPrompt, ticket: null }]);
       this.launchGoalNoteKeys.set(registration.id, null);
     }
-    const pump = this.pump(registration.id, handle);
+    const pump = this.pump(registration.id, handle, instance);
     this.pumps.set(registration.id, pump);
     void pump.catch((err) => {
       console.error(`[sdk] detached event pump for ${registration.id} failed:`, err);
@@ -1646,13 +1686,19 @@ export class SdkSupervisor {
     ownerTaskId: string | null = null,
     workUnitId: string | null = this.restoreWorkUnitId(row, ownerTaskId),
   ): Promise<void> {
+    if (row.extraDirs === null) throw new ResumeDeferred("additional checkout grants could not be read");
+    const task = row.taskId ? this.registry.getTask(row.taskId) : null;
+    // Older task-backed rows reconstruct the launch grants once and record them on adoption.
+    const extraDirs = row.extraDirs ?? (task?.extraRepos ?? [])
+      .flatMap((entry) => entry.worktreePath ? [entry.worktreePath] : []);
+    using reservation = reserveWorktreeUse([row.cwd, ...extraDirs]);
+    if (!reservation) throw new ResumeDeferred("automatic cleanup currently owns this checkout");
     if (!row.agent) throw new Error("its harness is not one this build knows");
     const spec = sdkFor(row.agent);
     if (!spec) throw new Error(`${row.agent} has no embedded driver in this build`);
     if (!row.agentSessionId) {
       throw new Error("it never reported a session id, so there is nothing to continue");
     }
-    const task = row.taskId ? this.registry.getTask(row.taskId) : null;
     const stateHome = createDisposableAgentStateHome();
     let mcp: MissionMcpDescriptor | null = null;
     let callerCredential: string | null = null;
@@ -1707,24 +1753,22 @@ export class SdkSupervisor {
         );
       }
     }
-    // Every decision a resumed session asks goes through `request_input`, exactly as at
-    // dispatch (`withDecisionAskTool`): a harness that carries Mission tools through an MCP
-    // client resumes only with a registration whose bundle actually publishes it.
+    // A resumed MCP-client session needs both tools named by the launch guidance.
     //
     // Unlike a refused dispatch, a refused resume costs a conversation, so only a VERDICT is
-    // terminal: a bundle that answered the handshake without the tool. Everything short of
+    // terminal: a bundle that answered the handshake without a required tool. Everything short of
     // that - no server resolved, a bundle not built (yet), a handshake that threw or never
     // completed - says nothing about the bundle a rebuild or a calmer boot will find, so the
     // row is DEFERRED: left `suspended` for the next restore rather than failed and evicted.
     if (capabilitiesFor(row.agent).missionTools?.mechanism === "mcp-client") {
-      const ask = "this session asks its decisions through Mission Control's request_input tool, but";
+      const ask = "this session requires Mission Control's request_input and request_plan_decisions tools, but";
       if (!mcp) {
         cleanupDisposableAgentStateHome(stateHome);
         throw new ResumeDeferred(`${ask} its MCP server could not be resolved for the resume - rebuild with: npm run build`);
       }
       let published: Awaited<ReturnType<typeof verifyMissionMcpTools>>;
       try {
-        published = await (this.deps.verifyMissionMcpTools ?? verifyMissionMcpTools)(["request_input"], mcp);
+        published = await (this.deps.verifyMissionMcpTools ?? verifyMissionMcpTools)(OPERATOR_INPUT_TOOLS, mcp);
       } catch (error) {
         cleanupDisposableAgentStateHome(stateHome);
         throw new ResumeDeferred(`${ask} its MCP server could not be checked: ${error instanceof Error ? error.message : String(error)}`);
@@ -1757,13 +1801,18 @@ export class SdkSupervisor {
     // started: nothing else owns it, and a retried wake would start a second one.
     let launched: SdkSessionHandle | null = null;
     try {
+      const residentStateDir = await residentStateForTask(row.taskId);
+      const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
+      const childOwner = createSdkChildOwner(row.id);
       const handle = await spec.launch({
+        childOwner,
+        namedEnvironment,
         cwd: row.cwd,
         stateHome,
         // No prompt: this is a continuation, and re-sending the original intent would make the
         // agent start the task over on top of whatever it had already done.
         prompt: "",
-        residentStateDir: await residentStateForTask(row.taskId),
+        residentStateDir,
         residentCompaction: await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit),
         model: row.model,
         effort: row.effort,
@@ -1773,17 +1822,12 @@ export class SdkSupervisor {
         permissionMode: row.permissionMode,
         mcp: missionMcpForSession(mcp, row.id),
         ...(requiresInstalledMissionTools(row.agent, row.taskId) ? { missionToolsRequired: true } : {}),
+        ...(capabilitiesFor(row.agent).missionTools?.mechanism === "installed-extension"
+          ? { missionToolCaller: missionToolCaller(row.id) } : {}),
         // A resident's MCP set comes from its run's snapshot, never from native configuration,
         // so a restart resumes exactly the servers it launched with.
         residentMcp: task ? this.residentMcp?.(task) ?? null : null,
-        // Rebuilt from the task row rather than remembered on the session row, because the
-        // task is where the repo set durably lives - and this grant can only be made at
-        // launch, so a resumed multi-repo session that omitted it would come back able to
-        // read its secondary worktrees and unable to write to them, which is the failure
-        // nobody would attribute to a daemon restart.
-        extraDirs: (task?.extraRepos ?? [])
-          .map((entry) => entry.worktreePath)
-          .filter((p): p is string => p !== null),
+        extraDirs,
         // Replayed from THIS session's launch snapshot, never re-resolved. A daemon restart
         // ends the process that carried the operator's text, so a resume that omitted it
         // would quietly drop a rule the session had been running under - but re-reading live
@@ -1828,6 +1872,8 @@ export class SdkSupervisor {
         registration: {
           id: row.id,
           agent: row.agent,
+          missingEnvironment: namedEnvironment?.missing,
+          unreadEnvironment: namedEnvironment?.unread,
           name: restoredName(row, task?.title ?? null),
           cwd: row.cwd,
           // An idle resume emits a binding but owes no assistant/result frame, so carry the
@@ -1843,7 +1889,10 @@ export class SdkSupervisor {
         handle,
         stateHome,
         durable: {
+          driverInstance: childOwner.driverInstance,
+          trackedChildDaemon: childOwner.trackedChildDaemon,
           taskId: row.taskId,
+          extraDirs,
           model: row.model,
           effort: row.effort,
           advisorModel: row.advisorModel,
@@ -1998,7 +2047,7 @@ export class SdkSupervisor {
    * finishing - converges on the same eviction, because a card left behind by a driver that
    * is gone is a card whose Send button lies.
    */
-  private async pump(id: string, handle: SdkSessionHandle): Promise<void> {
+  private async pump(id: string, handle: SdkSessionHandle, instance: string): Promise<void> {
     // The final write covers a stream that returns or throws without an `exited` event; the
     // event path writes earlier too, because a daemon dying between that event and the
     // stream ending must not leave a row claiming the session is still resumable.
@@ -2099,6 +2148,10 @@ export class SdkSupervisor {
       outcome = "failed";
     } finally {
       if ((handle.recoveryProcessId ?? null) !== observedPid) await captureProcess(handle.recoveryProcessId ?? null);
+      // A pipe or event stream may close while its child lives. Only the adapter can
+      // acknowledge OS child closure (or disposal for an in-process runtime).
+      void handle.runtimeClosed?.then(() => recordSdkRuntimeClosed(id, instance))
+        .catch(error => console.warn("[sdk] runtime closure could not be confirmed", id, error));
       this.handles.delete(id);
       // A driver that ended never reports, so nobody waits on it past this point.
       this.noteReportedConversation(id, null);

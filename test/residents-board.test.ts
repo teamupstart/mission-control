@@ -1,20 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { withChildren } from "./helpers/element.ts";
 
 import type { ResidentProfile, ResidentRunSummary } from "../src/shared/residents.ts";
 import type { ReviewItem, Session, SessionGoalSummary } from "../src/shared/types.ts";
 import { mkSession, mkTask, mkTaskSummary } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Phase 2 of residents: how a resident is FOUND. The board section of a profile revision, the
 // pinned partition the board, the rail and the arrow keys all walk, the join from a session to
 // its live run, and the two run frames' deliberate absence from the Line's inputs.
 
-const home = mkdtempSync(join(tmpdir(), "mission-residents-board-"));
+const home = tempDir("mission-residents-board-");
 process.env.HARNESS_HOME = home;
 
 const {
@@ -34,6 +33,7 @@ const {
   residentMarksBySession,
   residentProfileMark,
   residentReplacementsBySession,
+  residentSessionMark,
 } = await import("../src/web/residents/marker.ts");
 const { DISPLAY_ITEMS } = await import("../src/web/lib/board-card.ts");
 const { UI_CONFIG_DEFAULTS } = await import("../src/shared/protocol.ts");
@@ -125,6 +125,21 @@ test("the palette ids are append-only and each names a CSS token", async () => {
 });
 
 // ---- the run summary and the join ----
+
+test("a resident card quotes the current reference name only while listening", () => {
+  const run = summary({ taskId: "t1" });
+  run.settings.identity.referenceName = "Original";
+  const current = profile();
+  current.settings.identity.referenceName = "Marlowe";
+
+  assert.equal(residentSessionMark(run, current, true).listeningTitle, '"Marlowe"');
+  assert.equal(residentSessionMark(run, current, false).listeningTitle, undefined);
+  assert.equal(residentSessionMark(run, null, true).listeningTitle, '"Original"');
+
+  const cleared = residentSessionMark(run, profile(), true);
+  assert.equal(cleared.listeningTitle, undefined);
+  assert.equal(cleared.name, "Triage Bot");
+});
 
 test("only a live run has a wire summary", () => {
   const run = {
@@ -232,6 +247,19 @@ test("a session joins its run through its task id; every other session is absent
   assert.equal(marks.get("s-res")!.name, "Triage Bot");
   assert.equal(marks.get("s-res")!.changedTo, null);
   assert.equal(residentMarksBySession([resident], [], [profile()]).size, 0);
+});
+
+test("only colliding listening titles are marked as shared across live resident sessions", () => {
+  const runs = ["Marlowe", "MARLOWE", "Robin"].map((referenceName, index) => {
+    const run = summary({ taskId: `task-${index}` });
+    run.settings.identity.referenceName = referenceName;
+    return run;
+  });
+  const sessions = runs.map(run => mkSession({ id: run.id, task: mkTaskSummary({ id: run.taskId, kind: "resident" }) }));
+  const marks = residentMarksBySession(sessions, runs, [], true);
+  assert.deepEqual([...marks.values()].map(mark => Boolean(mark.sharedListeningTitle)), [true, true, false]);
+  const muted = residentMarksBySession(sessions, runs, [], false);
+  assert.ok([...muted.values()].every(mark => !mark.sharedListeningTitle));
 });
 
 test("a profile's marker is a chip mark, with no run fields to fill in", () => {
@@ -416,7 +444,6 @@ test("in Drawer placement the Residents button keeps its name and opens the draw
 const { ResidentDrawerCardBody, ResidentsDrawer, ResidentsEdgeTab, defaultResidentSelection, residentDrawerEntries, residentDrawerGroups } = await import("../src/web/residents/ResidentsDrawer.tsx");
 const { residentShortcutIndex } = await import("../src/web/lib/keybindings.ts");
 const { useResidentLaunches } = await import("../src/web/residents/useResidentLaunches.ts");
-const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
 
 /** Ten live residents, oldest launch first, each with its own session. */
 function tenResidents(): { runs: ResidentRunSummary[]; sessions: Session[] } {
@@ -430,9 +457,9 @@ function tenResidents(): { runs: ResidentRunSummary[]; sessions: Session[] } {
 }
 
 /** The drawer, pinned so it renders without an overlay host, with a stub launcher. */
-function drawerMarkup(runs: ResidentRunSummary[], sessions: Session[], overrides: Record<string, boolean> = {}): string {
+function drawerMarkup(runs: ResidentRunSummary[], sessions: Session[]): string {
   const launcher: ReturnType<typeof useResidentLaunches> = { launches: {}, launch: async () => {} };
-  return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides } }, createElement(ResidentsDrawer, {
+  return renderToStaticMarkup(createElement(ResidentsDrawer, {
     entries: residentDrawerEntries(runs, [profile()], sessions),
     live: runs.length,
     loopFeedback: new Map(),
@@ -449,7 +476,7 @@ function drawerMarkup(runs: ResidentRunSummary[], sessions: Session[], overrides
     onManage: () => {},
     reviews: [],
     onOpenReview: () => {},
-  })));
+  }));
 }
 
 test("resident nine is ⌥9 and resident ten has no shortcut, in the order ⌥N opens", () => {
@@ -506,15 +533,14 @@ function residentAsk(sessionId: string, over: Partial<ReviewItem> = {}): ReviewI
 
 /** The body as the drawer draws it, opening the conversation and the review modal. */
 function cardBodyMarkup(session: Session, reviews: ReviewItem[] = [], extra: { compressed?: boolean; status?: React.ReactNode } = {}): string {
-  return renderToStaticMarkup(createElement(ResidentDrawerCardBody, {
+  return renderToStaticMarkup(withChildren(ResidentDrawerCardBody, {
     session,
     name: "Triage Bot",
     reviews,
     onOpen: () => {},
     onOpenReview: () => {},
     ...extra,
-    children: createElement("div", { className: "residents-drawer-actions" }, "actions"),
-  }));
+  }, createElement("div", { className: "residents-drawer-actions" }, "actions")));
 }
 
 test("a pending ask is a row in the Needs you color naming it, never the form that answers it", () => {
@@ -742,7 +768,7 @@ test("everything between a card's title and its actions is one way into the conv
   for (const compressed of [false, true]) {
     const html = cardBodyMarkup(session, [], { compressed, status: compressed ? null : status });
     // The body is the target - the region and the gap under it - and the region sits first in it.
-    assert.match(html, new RegExp(`^<div class="residents-drawer-card-body${compressed ? " is-compressed" : ""} is-openable"><div class="residents-drawer-card-main">`));
+    assert.match(html, new RegExp(`^<div class="residents-drawer-card-body${compressed ? " is-compressed" : ""} is-openable" role="presentation"><div class="residents-drawer-card-main">`));
     const main = html.indexOf('class="residents-drawer-card-main"');
     assert.ok(main >= 0, `the ${compressed ? "compressed" : "open"} card's body opens the conversation`);
     // The latest message sits inside the region, and the actions after it, outside.
@@ -757,9 +783,9 @@ test("everything between a card's title and its actions is one way into the conv
   }
 
   // Without a way to open the conversation, the region is not dressed as one.
-  const inert = renderToStaticMarkup(createElement(ResidentDrawerCardBody, {
-    session, name: "Triage Bot", reviews: [], children: null,
-  }));
+  const inert = renderToStaticMarkup(withChildren(ResidentDrawerCardBody, {
+    session, name: "Triage Bot", reviews: [],
+  }, null));
   assert.match(inert, /class="residents-drawer-card-main"/);
   assert.doesNotMatch(inert, /is-openable/);
   assert.doesNotMatch(inert, /Open Triage Bot&#x27;s conversation/);
@@ -768,7 +794,7 @@ test("everything between a card's title and its actions is one way into the conv
 test("a drawer card draws its loop facts inside the body that opens the conversation", () => {
   const { runs, sessions } = twoResidents();
   const card = cardMarkup(drawerMarkup(runs, sessions), "s1");
-  assert.match(card, /class="residents-drawer-card-body is-openable"><div class="residents-drawer-card-main">/);
+  assert.match(card, /class="residents-drawer-card-body is-openable" role="presentation"><div class="residents-drawer-card-main">/);
   const main = card.indexOf("residents-drawer-card-main");
   assert.ok(main >= 0);
   assert.ok(main < card.indexOf('aria-label="Resident loop status"'));
@@ -785,39 +811,23 @@ test("Manage residents is drawn under the title, before the cards and the profil
   assert.equal(html.split(">Manage residents ").length, 2, "drawn once");
 });
 
-test("with the Profiles fold preview off, the heading is plain text and a stored fold never hides the list", () => {
-  const { runs, sessions } = twoResidents();
-  toggleResidentProfilesCollapsed();
-  try {
-    const html = drawerMarkup(runs, sessions);
-    assert.match(html, /<h3 class="residents-drawer-sec" id="residents-drawer-profiles">Profiles<\/h3>/);
-    assert.doesNotMatch(html, /residents-drawer-sec-toggle/);
-    assert.match(html, /<footer class="residents-drawer-foot">/);
-    assert.match(html, /<div id="residents-drawer-profiles-list" class="residents-drawer-profiles">/);
-    assert.match(html, /aria-label="Launch /);
-  } finally {
-    toggleResidentProfilesCollapsed();
-  }
-});
-
 test("the Profiles heading folds the launch list away and opens it again", () => {
   const { runs, sessions } = twoResidents();
-  const fold = { "resident-profiles-fold": true };
-  const open = drawerMarkup(runs, sessions, fold);
+  const open = drawerMarkup(runs, sessions);
   assert.match(open, /<button type="button" class="residents-drawer-sec-toggle" aria-expanded="true" aria-controls="residents-drawer-profiles-list"[^>]*>Profiles<svg class="brh-chevron"/);
   assert.match(open, /<div id="residents-drawer-profiles-list" class="residents-drawer-profiles">/);
   assert.match(open, /aria-label="Launch /);
 
   toggleResidentProfilesCollapsed();
   try {
-    const folded = drawerMarkup(runs, sessions, fold);
+    const folded = drawerMarkup(runs, sessions);
     assert.match(folded, /class="residents-drawer-foot is-collapsed"/);
     assert.match(folded, /aria-expanded="false" aria-controls="residents-drawer-profiles-list"[^>]*>Profiles<svg class="brh-chevron"/);
     assert.match(folded, /<div id="residents-drawer-profiles-list" class="residents-drawer-profiles" hidden="">/);
   } finally {
     toggleResidentProfilesCollapsed();
   }
-  assert.match(drawerMarkup(runs, sessions, fold), /class="residents-drawer-foot">/);
+  assert.match(drawerMarkup(runs, sessions), /class="residents-drawer-foot">/);
 });
 
 test("a card carries the Board column it sits in: working, needs you, or neither", () => {
@@ -900,7 +910,6 @@ test("the edge tab lights for working, for needs you, and for both at once", () 
 
 test("a visitor card says it opens the resident's conversation, on the Board and in the rail", async () => {
   const { ResidentVisitorCard } = await import("../src/web/residents/ResidentVisitorCard.tsx");
-  const { residentSessionMark } = await import("../src/web/residents/marker.ts");
   const mark = residentSessionMark(summary({ taskId: "t1" }), profile());
   const session = mkSession({ id: "s1", pendingReviews: 1, task: mkTaskSummary({ id: "t1", kind: "resident" }) });
   for (const variant of ["tile", "rail"] as const) {

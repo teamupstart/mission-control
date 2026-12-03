@@ -1,13 +1,13 @@
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { Session } from "../src/shared/types.ts";
 import type { Persona } from "../src/shared/workflow.ts";
 import { mkMuxHandle, mkTask, openedResource } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // A dispatch Persona: the Library Persona an ordinary task names under Advanced, delivered to
 // the launched agent as part of its standing instructions.
@@ -18,12 +18,14 @@ import { mkMuxHandle, mkTask, openedResource } from "./helpers/session-fixture.t
 // Persona's text exactly once, on the pair's own channel, after the repository block. And a
 // task with no Persona launches byte-identically to one filed before this existed.
 
-const home = mkdtempSync(join(tmpdir(), "mission-dispatch-persona-"));
+const home = tempDir("mission-dispatch-persona-");
 process.env.HARNESS_HOME = home;
 // Binaries that exist, so bin resolution is never what fails a launch. The terminal home is
 // faked through the dispatcher's `spawn` seam.
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_CODEX_BIN = "/bin/echo";
+process.env.MISSION_CODEX_HOOK = join(home, "codex-hook.mjs");
+writeFileSync(process.env.MISSION_CODEX_HOOK, "// Launch fixture.\n");
 // No MCP bundle: with the ask channel off, only standing instructions can put
 // `--append-system-prompt` on a Claude command line, so the argv is a clean measurement.
 // A stand-in bundle: the ask channel only checks that the path EXISTS, and every
@@ -334,6 +336,7 @@ async function terminalDispatch(options: {
   await new Dispatcher(registry, async () => {}, {
     resolveRuntime: () => "terminal",
     missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    readCodexTerminalConfig: async () => ({ config: { mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, layers: [] }),
     verifyMissionMcpTools: async () => ({ ok: true }),
     persona: options.library ?? lookup,
     spawn: async (_label, _short, cwd, _bin, args) => {

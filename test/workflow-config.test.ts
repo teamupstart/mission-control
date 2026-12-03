@@ -1,8 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { repoAllowlisted } from "../src/shared/allowlist.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID, PLAN_VALIDATION_WORKFLOW_ID, BUG_FIX_REVIEW_WORKFLOW_ID } from "../src/shared/builtin-workflow.ts";
@@ -10,12 +9,13 @@ import { DEFAULT_WORKFLOW_CONFIG, DEFAULT_WORKFLOW_POLICY } from "../src/shared/
 import { WorkflowConfigSchema } from "../src/shared/protocol.ts";
 import { taskDefaultWorkflowId } from "../src/shared/task.ts";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-workflow-config-"));
+const home = tempDir("mission-workflow-config-");
 process.env.MISSION_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
-const { getWorkflowPolicy, legacyCheckCommandsToImport, setWorkflowPolicy } =
+const { getWorkflowPolicy, getWorkflowRetentionForSweep, legacyCheckCommandsToImport, patchWorkflowPolicy, setWorkflowPolicy } =
   await import("../src/server/workflows/config.ts");
 const { getAppConfig, setAppConfig } = await import("../src/server/db.ts");
 const { resolveRepoRoot } = await import("../src/server/repos.ts");
@@ -203,7 +203,7 @@ test("task creation owns Workflow inheritance and preserves explicit opt-outs", 
   );
 });
 
-test("workflow config HTTP writes use the shared parser and replace the complete object", async () => {
+test("Workflow config PUT replaces policy and PATCH preserves unrelated fields", async (t) => {
   const { Registry } = await import("../src/server/registry.ts");
   const { ReviewManager } = await import("../src/server/reviews.ts");
   const { TaskManager } = await import("../src/server/tasks.ts");
@@ -242,6 +242,27 @@ test("workflow config HTTP writes use the shared parser and replace the complete
     })).json(),
     { ...DEFAULT_WORKFLOW_CONFIG, liveEnabled: true, repoAllowlist: ["/one", "/two"] },
   );
+
+  const previous = getAppConfig(APP_CONFIG_ENTRIES.workflows)!;
+  t.after(() => setAppConfig(APP_CONFIG_ENTRIES.workflows, previous));
+  const patch = (body: object) => app.request("/api/workflows/config", {
+    method: "PATCH",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  assert.equal((await patch({ checkCommands: [] })).status, 400);
+  assert.equal((await patch({ kindWorkflowDefaults: { ship: "missing" } })).status, 409);
+  assert.equal((await patch({ skipPassedJudges: false, checksEnabled: false })).status, 200);
+  const retention = await patch({ retention: { maxCompletedRuns: 1_100 } });
+  assert.equal(retention.status, 200);
+  assert.deepEqual(await retention.json(), {
+    ...DEFAULT_WORKFLOW_CONFIG,
+    liveEnabled: true,
+    repoAllowlist: ["/one", "/two"],
+    checksEnabled: false,
+    skipPassedJudges: false,
+    retention: { ...DEFAULT_WORKFLOW_CONFIG.retention, maxCompletedRuns: 1_100 },
+  });
 });
 
 test("canonical repo roots allow linked worktree identity but reject path-prefix lookalikes", async () => {
@@ -395,7 +416,6 @@ test("an unreadable stored policy falls back to defaults rather than throwing", 
   for (const blob of [
     { liveEnabled: "yes", repoAllowlist: [] },
     { liveEnabled: false, repoAllowlist: [""] },
-    { liveEnabled: false, repoAllowlist: [], retention: { rawEvidenceDays: -1 } },
     { liveEnabled: false, repoAllowlist: [], checksEnabled: "sure" },
     "not even an object",
     [1, 2, 3],
@@ -414,6 +434,73 @@ test("an unreadable stored policy falls back to defaults rather than throwing", 
     );
   }
   setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [] });
+});
+
+test("an evidence-only edit preserves implicit history defaults and explicitly saved durations across policy changes", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOW_HISTORY_RETENTION_FLAG: id } = await import("../src/shared/feature-flag-registry.ts");
+  const before = getAppConfig(APP_CONFIG_ENTRIES.workflows);
+  t.after(() => {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    setAppConfig(APP_CONFIG_ENTRIES.workflows, before ?? {});
+  });
+  setAppConfig(APP_CONFIG_ENTRIES.workflows, { checksEnabled: true });
+  assert.equal(patchWorkflowPolicy({ retention: { rawEvidenceDays: 45 } }).retention.completedRunDays, 30);
+  assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.retention, { rawEvidenceDays: 45 });
+
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+  assert.equal(getWorkflowPolicy().retention.completedRunDays, 180);
+  assert.equal(patchWorkflowPolicy({ retention: { completedRunDays: 365 } }).retention.rawEvidenceDays, 45);
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  assert.equal(patchWorkflowPolicy({ retention: { rawEvidenceDays: 60 } }).retention.completedRunDays, 365);
+});
+
+test("a partial retention edit cannot erase an unreadable history limit", t => {
+  const before = getAppConfig(APP_CONFIG_ENTRIES.workflows);
+  t.after(() => setAppConfig(APP_CONFIG_ENTRIES.workflows, before ?? {}));
+  setAppConfig(APP_CONFIG_ENTRIES.workflows, { retention: { completedRunDays: -1 } });
+  assert.throws(() => patchWorkflowPolicy({ retention: { rawEvidenceDays: 45 } }), /unreadable Workflow retention/);
+  assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.retention, { completedRunDays: -1 });
+  assert.equal(patchWorkflowPolicy({ retention: { completedRunDays: 75 } }).retention.completedRunDays, 75);
+});
+
+test("damaged retention preserves workflow authorization before and after repair", t => {
+  const before = getAppConfig(APP_CONFIG_ENTRIES.workflows);
+  t.after(() => setAppConfig(APP_CONFIG_ENTRIES.workflows, before ?? {}));
+  const preferences = {
+    liveEnabled: true, checksEnabled: false, repoAllowlist: ["/trusted"],
+    skipPassedJudges: false, kindWorkflowDefaults: { ship: "saved-workflow" },
+  };
+  const retention = { rawEvidenceDays: 90, completedRunDays: 365, maxCompletedRuns: -1 };
+  setAppConfig(APP_CONFIG_ENTRIES.workflows, { ...preferences, retention });
+  assert.deepEqual(getWorkflowPolicy(), {
+    ...preferences, retention: { ...retention, maxCompletedRuns: DEFAULT_WORKFLOW_POLICY.retention.maxCompletedRuns },
+  });
+  assert.equal(getWorkflowRetentionForSweep(), null);
+  const repaired = { ...retention, maxCompletedRuns: 200 };
+  assert.deepEqual(patchWorkflowPolicy({ retention: { maxCompletedRuns: 200 } }), { ...preferences, retention: repaired });
+  assert.deepEqual(getWorkflowRetentionForSweep()?.limits, repaired);
+});
+
+test("an unreadable authorization field preserves valid retention and clears repository grants in either mode", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOW_HISTORY_RETENTION_FLAG: id } = await import("../src/shared/feature-flag-registry.ts");
+  const before = getWorkflowPolicy();
+  t.after(() => {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    setWorkflowPolicy(before);
+  });
+  for (const enabled of [false, true]) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled });
+    const blob = { repoAllowlist: ["/repo"], retention: { ...DEFAULT_WORKFLOW_POLICY.retention, completedRunDays: 75 } };
+    setAppConfig(APP_CONFIG_ENTRIES.workflows, blob);
+    assert.equal(getWorkflowPolicy().retention.completedRunDays, 75);
+    setAppConfig(APP_CONFIG_ENTRIES.workflows, { ...blob, checksEnabled: "invalid" } as never);
+    assert.deepEqual(getWorkflowPolicy(), {
+      ...DEFAULT_WORKFLOW_POLICY,
+      retention: blob.retention,
+    });
+  }
 });
 
 test("an unreadable POLICY no longer takes an operator's commands down with it", () => {

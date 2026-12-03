@@ -9,15 +9,14 @@ import { stubRun, type RunResult } from "../src/server/util/exec.ts";
 
 const spec = { name: "agent", cwd: "/tmp/Anne's worktree", argv: ["/bin/echo", "first\nsecond"] };
 
-test("preview exposes the macOS adapter and explicit launch uses its new window", async () => {
+test("the macOS adapter is listed and explicit launch uses its new window", async () => {
   const scripts: string[] = [];
-  let enabled = false;
   const emulator = macosTerminalEmulator(async (bin, args, opts) => {
     assert.equal(bin, FIXED_OS_EXECUTABLES.osascript);
     assert.deepEqual(args, []);
     scripts.push(opts!.input!);
     return stubRun({ code: 0, stdout: "/dev/ttys001\n", stderr: "" });
-  }, () => enabled);
+  });
   const deps = {
     ...defaultTerminalTargetDeps,
     multiplexers: {},
@@ -25,10 +24,6 @@ test("preview exposes the macOS adapter and explicit launch uses its new window"
     installed: () => true,
     unsupported: (bin: typeof emulator.bin) => bin.unsupportedReason?.("darwin") ?? null,
   };
-  assert.deepEqual(terminalTargetViews(deps), []);
-  assert.equal((await launchTerminal(emulator.id, spec, deps)).status, 404);
-  assert.equal(scripts.length, 0);
-  enabled = true;
   const target = terminalTargetViews(deps)[0];
   assert.equal(target?.unavailable, null);
   assert.match(target?.dispatchUnavailable ?? "", /Choose a multiplexer/);
@@ -65,7 +60,7 @@ test("matches tabs by TTY and refuses untrustworthy inventories", async () => {
   const emulator = macosTerminalEmulator(async (_bin, _args, opts) => {
     scripts.push(opts!.input!);
     return { code: 0, stdout, stderr: "", outcomeUnknown: false, overflowed };
-  }, () => true);
+  });
   const panes = await emulator.list!();
   assert.deepEqual(panes?.map(({ tty, paneId, windowId, isActive }) => ({ tty, paneId, windowId, isActive })), [
     { tty: "ttys001", paneId: "ttys001", windowId: "17", isActive: true },
@@ -96,7 +91,7 @@ test("distinguishes denied, unconfirmed and untargetable launches", async () => 
   let result: RunResult = {
     ...stubRun({ code: 1, stdout: "", stderr: "private launch arguments (-1743)" }),
   };
-  const emulator = macosTerminalEmulator(async () => result, () => true);
+  const emulator = macosTerminalEmulator(async () => result);
   const launch = () => emulator.spawn!.tab({ ...spec, title: spec.name });
   const denied = await launch();
   assert.equal(denied.ok, false);

@@ -1,6 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { execPath } from "node:process";
 import { fileURLToPath } from "node:url";
@@ -8,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
 
 import type { DaemonHandle } from "./daemon.ts";
+import { tempDir } from "../../test/temp-root.mjs";
 
 /**
  * An idle, hook-instrumented agent that holds no task resources: the one kind of session
@@ -42,6 +42,7 @@ export interface PaneAgent {
   name: string;
   /** The tmux pane id, which stays stable across that rename. */
   id: string;
+  pid: number;
   /** What the pane shows now. */
   screen: () => string;
   /** Each submission's full text, in order. Empty unless started with `turns: true`. */
@@ -51,21 +52,20 @@ export interface PaneAgent {
 }
 
 /**
- * Start one pane agent in `daemon.repo`.
+ * Start one pane agent in the fixture checkout (`daemon.repo` by default).
  *
  * `turns: true` runs it in whole-turn mode (`PANE_AGENT_TURNS`): bracketed paste is honoured,
  * each submission's text is logged for `turns()`, and each turn is reported through
  * `UserPromptSubmit` and `Stop` as Claude reports one. Without it the agent records only each
  * submission's length on screen.
  *
- * Two spawns, not one: the agent has to be told its own pane id so its hooks bind to this card,
- * and tmux only issues that id once the pane exists. `respawn-pane -k` replaces the placeholder
- * in place, keeping the id. The session name is unique per run, so a parallel worker's pane or
- * a stray from an earlier run is never this one.
+ * tmux sets TMUX_PANE for the agent and reports the same pane and PID to the test.
+ * Matching both keeps a stale card for a reused pane out of handover.
  */
-export function startPaneAgent(daemon: DaemonHandle, opts: { prefix?: string; turns?: boolean } = {}): PaneAgent {
+export function startPaneAgent(daemon: DaemonHandle, opts: { prefix?: string; turns?: boolean; cwd?: string } = {}): PaneAgent {
   const prefix = opts.prefix ?? "mc-e2e-pane";
-  const dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
+  const cwd = opts.cwd ?? daemon.repo;
+  const dir = tempDir(`${prefix}-`);
   const bin = join(dir, "fake-bin");
   mkdirSync(bin);
   // argv0's basename is what `harnessOf` matches, so the link's name is the whole disguise.
@@ -74,19 +74,16 @@ export function startPaneAgent(daemon: DaemonHandle, opts: { prefix?: string; tu
   const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
   const log = opts.turns ? join(dir, "turns.jsonl") : null;
   const name = `${prefix}-${process.pid}-${Date.now()}`;
-  // tmux runs this through a shell: every argument is quoted, so a path with spaces stays one.
-  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-  const run = (paneId: string) => [
-    "env",
-    ...(log ? [`PANE_AGENT_TURNS=${log}`] : []),
-    join(bin, "claude"), agent, daemon.baseURL, token, paneId, daemon.repo, dir,
-  ].map(quote).join(" ");
   const tmux = (args: string[]) => execFileSync("tmux", args, { encoding: "utf8", stdio: "pipe" });
   let id: string;
+  let pid: number;
   try {
-    tmux(["new-session", "-d", "-s", name, "-x", "120", "-y", "40", "-c", daemon.repo, run("%0")]);
-    id = tmux(["list-panes", "-t", name, "-F", "#{pane_id}"]).trim();
-    tmux(["respawn-pane", "-k", "-t", id, "-c", daemon.repo, run(id)]);
+    const pane = tmux(["new-session", "-d", "-P", "-F", "#{pane_id} #{pane_pid}", "-s", name,
+      "-x", "120", "-y", "40", "-c", cwd, "env", ...(log ? [`PANE_AGENT_TURNS=${log}`] : []),
+      join(bin, "claude"), agent, daemon.baseURL, token, cwd, dir]).trim().split(" ");
+    id = pane[0]!;
+    pid = Number(pane[1]);
+    if (!/^%\d+$/.test(id) || !Number.isInteger(pid) || pid <= 1) throw new Error("tmux returned an invalid pane identity");
   } catch (error) {
     // A half-started agent is never handed back, so nothing else would ever stop it. By name:
     // nothing has renamed the session yet, and the pane id may be the step that failed.
@@ -97,6 +94,7 @@ export function startPaneAgent(daemon: DaemonHandle, opts: { prefix?: string; tu
   return {
     name,
     id,
+    pid,
     screen: () => {
       try {
         return tmux(["capture-pane", "-p", "-t", id]);
@@ -116,7 +114,7 @@ export function startPaneAgent(daemon: DaemonHandle, opts: { prefix?: string; tu
   };
 }
 
-interface SessionRow { id: string; state: string; instrumented?: boolean; terminals?: Array<{ paneId?: string }> }
+interface SessionRow { id: string; pid: number; state: string; instrumented?: boolean; terminals?: Array<{ paneId?: string }> }
 
 async function sessions(daemon: DaemonHandle): Promise<SessionRow[]> {
   const response = await fetch(`${daemon.baseURL}/api/sessions`);
@@ -128,7 +126,8 @@ async function sessions(daemon: DaemonHandle): Promise<SessionRow[]> {
 export async function paneSession(daemon: DaemonHandle, agent: PaneAgent, timeout = 30_000): Promise<string> {
   let sessionId = "";
   await expect.poll(async () => {
-    const ours = (await sessions(daemon)).find((session) => session.terminals?.some((terminal) => terminal.paneId === agent.id));
+    const ours = (await sessions(daemon)).find((session) => session.pid === agent.pid &&
+      session.terminals?.some((terminal) => terminal.paneId === agent.id));
     sessionId = ours?.state === "idle" && ours.instrumented ? ours.id : "";
     return sessionId;
   }, { timeout, message: `the pane agent on ${agent.id} was never carded idle and instrumented` }).not.toBe("");

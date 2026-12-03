@@ -1,7 +1,8 @@
-import type { Session } from "@shared/types.ts";
-import type { TranscriptSpec } from "../types.ts";
+import { createHash } from "node:crypto";
+import { parseRequestLine, writtenReplyReceipt } from "@shared/voice-direct-answers.ts";
+import type { EmitReplyRecord, TranscriptSession, TranscriptSpec } from "../types.ts";
 import type { ToolCall, TranscriptMessage } from "@shared/types.ts";
-import { jsonlMessages } from "../../transcript.ts";
+import { jsonlMessages, jsonlReplyEvidence } from "../../transcript.ts";
 import { readTailLines } from "../../util/file-tail.ts";
 import { TOOL_INPUT_CAP } from "../claude/transcript.ts";
 import {
@@ -59,7 +60,7 @@ const bindings = new Map<string, RolloutBinding>();
  * or agent session changes; a miss is retried only every `RESCAN_MS`, so a rollout-less session doesn't
  * trigger a filesystem walk every tick.
  */
-function locate(s: Session): string | null {
+function locate(s: TranscriptSession): string | null {
   if (s.transcriptPath) {
     // Explicit SDK/hook paths own the same retained metadata as discovered paths.
     // Otherwise retain() drops their verified turn after every poll.
@@ -115,7 +116,7 @@ function cappedInput(value: unknown): string | undefined {
  * trusted that casing would drop exactly half of every conversation. Parts concatenate and
  * trim, which is what Claude's reader already does with its own text blocks.
  *
- * An item with no prose returns null rather than an empty turn, and the caller drops it.
+ * The dashboard drops items with no prose. Native user items still mark an input boundary.
  * That covers `Reasoning`, `CommandExecution` and `FileChange`, which are the same work the
  * `response_item` records already describe, and it matters beyond tidiness: an empty
  * assistant turn would absorb the tool calls that follow it into a run whose id does not
@@ -134,7 +135,6 @@ function itemProse(
     if (typeof value === "string") text += value;
   }
   text = text.trim();
-  if (!text) return null;
   return {
     role: kind === "UserMessage" ? "user" : "assistant",
     text,
@@ -158,7 +158,7 @@ function assistantNarration(p: Record<string, unknown>): string | null {
   if (p.type === "agent_message") return typeof p.message === "string" ? p.message : null;
   if (p.type !== "item_completed") return null;
   const prose = itemProse((p.item ?? {}) as Record<string, unknown>);
-  return prose?.role === "assistant" ? prose.text : null;
+  return prose?.role === "assistant" && prose.text ? prose.text : null;
 }
 
 /** What the conversation draws in front of a failed turn's reason. */
@@ -203,121 +203,106 @@ function turnFailureText(error: unknown): string | null {
  */
 let parseSeq = 0;
 
-/** Parse Codex rollout records into clean user/assistant segments, grouping tool calls. */
+/** Decode a rollout record once for either reader. Only the dashboard groups tool runs
+ * and synthesizes display IDs. Marked prose needs a stable ID across independent pages. */
+function decodeCodexRecord(value: unknown) {
+  if (!value || typeof value !== "object") return null;
+  const rec = value as Record<string, unknown>;
+  const p = (rec.payload ?? {}) as Record<string, unknown>;
+  const turnId = typeof p.turn_id === "string" && p.turn_id ? p.turn_id : undefined;
+  const threadId = typeof p.thread_id === "string" ? p.thread_id : undefined;
+  const ts = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) || 0 : 0;
+  const base = { turnId, threadId, ts, timestamp: rec.timestamp, id: p.id ?? p.call_id };
+  if (rec.type === "event_msg") {
+    if (p.type === "task_started" && turnId) return { ...base, kind: "start" as const, turnId };
+    if (p.type === "turn_aborted" && p.reason === "interrupted") return { ...base, kind: "abort" as const };
+    if (p.type === "task_complete") return { ...base, kind: "completion" as const,
+      finalText: !p.error && typeof p.last_agent_message === "string" && p.last_agent_message.trim() ? p.last_agent_message : null,
+      failure: turnFailureText(p.error) };
+    const legacy = p.type === "agent_message" || p.type === "user_message";
+    if (!legacy && p.type !== "item_completed") return null;
+    const item = (p.item ?? {}) as Record<string, unknown>;
+    const prose = legacy ? {
+      role: p.type === "user_message" ? "user" as const : "assistant" as const,
+      text: typeof p.message === "string" ? p.message : typeof p.text === "string" ? p.text : "", id: null,
+    } : itemProse(item);
+    if (!prose) return null;
+    const { role, text } = prose;
+    const awaitsCompletion = role === "assistant" && (legacy || (!!prose.id && item.phase == null));
+    const final = !legacy && role === "assistant" && !!prose.id && item.phase === "final_answer" && !!text;
+    const candidate = awaitsCompletion ? writtenReplyReceipt(text) : null;
+    const stableId = prose.id ?? (candidate || (role === "user" && parseRequestLine(text))
+      ? "legacy-prose:" + createHash("sha256").update(JSON.stringify(rec)).digest("hex") : null);
+    const source = legacy ? p : item;
+    return { ...base, kind: "message" as const, role, text, stableId, legacy, awaitsCompletion, final, candidate,
+      clientId: source.client_id ?? source.clientId };
+  }
+  if (rec.type !== "custom_tool_call" && rec.type !== "function_call" &&
+      !(rec.type === "response_item" && (p.type === "custom_tool_call" || p.type === "function_call"))) return null;
+  const body = rec.type === "response_item" ? p : rec;
+  const payload = (body.payload ?? body) as Record<string, unknown>;
+  const tool: ToolCall = { name: String(payload.name ?? "tool") };
+  const input = cappedInput(payload.arguments ?? payload.input);
+  if (input) tool.input = input;
+  return { ...base, kind: "tool" as const, tool };
+}
+
+function codexReplyEvidence(value: unknown, emit: EmitReplyRecord) {
+  const r = decodeCodexRecord(value);
+  if (!r) return;
+  const { threadId, turnId } = r;
+  switch (r.kind) {
+    case "start": emit({ kind: "start", turnId: r.turnId, threadId }); break;
+    case "abort": emit({ kind: "abort", turnId, threadId }); break;
+    case "completion":
+      if (turnId) emit(r.finalText ? { kind: "complete", turnId, threadId, text: r.finalText } : { kind: "end", turnId, threadId });
+      break;
+    case "message":
+      emit({ kind: "message", id: r.stableId ?? String(r.id ?? ""), role: r.role, text: r.text,
+        turnId, threadId, confirmsUptake: r.role === "user", final: r.final, awaitsCompletion: r.awaitsCompletion });
+      break;
+  }
+}
+
+/** Project prose and group consecutive commands into one dashboard tool run. */
 export function parseCodexMessages(records: unknown[]): TranscriptMessage[] {
   const out: TranscriptMessage[] = [];
-  let currentAssistant: TranscriptMessage | null = null;
   const batch = parseSeq++;
   let seq = 0;
-  /**
-   * Register one prose turn, whichever record it was read out of.
-   *
-   * The branches below detect three different records - an interrupt, `item_completed`,
-   * and the older `user_message` / `agent_message` - and that separation is correct,
-   * because they are genuinely different shapes. What they DO with what they find is one
-   * step, not three: build the `TranscriptMessage`, append it, and decide whether a
-   * following run of commands extends it or starts its own turn.
-   *
-   * Giving that step one owner is not tidiness. The defect this file exists to fix was
-   * precisely one record shape's prose silently not reaching the transcript while the
-   * other kept working, and each branch passing its own tests is why it went unnoticed.
-   * Independent copies of the construction step reproduce that failure on the next edit:
-   * capping text the way `cappedInput` already caps tool input, adding a field to
-   * `TranscriptMessage`, or changing how `currentAssistant` is chosen would have to be
-   * applied three times, and would be caught nowhere if applied twice.
-   */
-  const pushProse = (
-    role: "user" | "assistant",
-    text: string,
-    id: string,
-    ts: number,
-  ): void => {
-    const msg: TranscriptMessage = { id, role, text, tools: [], ts };
-    out.push(msg);
-    // A user turn ends any assistant turn: a following run of commands starts a new one.
-    currentAssistant = role === "assistant" ? msg : null;
-  };
+  let currentAssistant: TranscriptMessage | null = null;
   for (const value of records) {
-    if (!value || typeof value !== "object") continue;
-    const rec = value as Record<string, unknown>;
-    const p = (rec.payload ?? {}) as Record<string, unknown>;
-    const ts = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) || 0 : 0;
-    const id = String(p.id ?? p.call_id ?? `${rec.timestamp ?? "codex"}:b${batch}:${seq++}`);
-    // Codex records an operator interrupt as lifecycle only. Unlike Claude, it writes no
-    // companion user turn, so ignoring this record makes the conversation jump directly
-    // from the cut-off response to the next prompt with no indication that anyone stopped
-    // it. Project the marker Claude already writes verbatim so both harnesses tell the same
-    // human story. Narrowing to the measured reason matters: another future abort reason
-    // must not be attributed to the operator merely because it shares the record kind.
-    if (
-      rec.type === "event_msg" &&
-      p.type === "turn_aborted" &&
-      p.reason === "interrupted"
-    ) {
-      pushProse(
-        "user",
-        "[Request interrupted by user]",
-        `interrupt:${String(p.turn_id ?? id)}`,
-        ts,
-      );
-      continue;
-    }
-    // The failure reason is recorded ONLY here - no `agent_message` accompanies it. Assistant
-    // rather than user, or the conversation's "Yours" rail would claim it.
-    if (rec.type === "event_msg" && p.type === "task_complete") {
-      const failure = turnFailureText(p.error);
-      if (failure) {
-        pushProse(
-          "assistant",
-          `${FAILURE_MARKER} ${failure}`,
-          `error:${String(p.turn_id ?? id)}`,
-          ts,
-        );
+    const r = decodeCodexRecord(value);
+    if (!r) continue;
+    const ts = r.ts;
+    const id = String(r.id ?? `${r.timestamp ?? "codex"}:b${batch}:${seq++}`);
+    let msg: TranscriptMessage;
+    switch (r.kind) {
+      case "start": continue;
+      case "abort":
+        msg = { id: "interrupt:" + (r.turnId ?? id), ts, role: "user", text: "[Request interrupted by user]", tools: [] };
+        break;
+      case "completion":
+        if (!r.failure) continue;
+        msg = { id: "error:" + (r.turnId ?? id), ts, role: "assistant", text: FAILURE_MARKER + " " + r.failure, tools: [] };
+        break;
+      case "message": {
+        if (!r.legacy && !r.text) continue;
+        const receipt = r.final && writtenReplyReceipt(r.text);
+        msg = { id: r.stableId ?? id, role: r.role, text: r.text, ts, tools: [],
+          ...(r.role === "user" && typeof r.clientId === "string" && r.clientId && { clientMessageId: r.clientId }),
+          ...(receipt && { writtenReplyReceipt: receipt }), ...(r.candidate && { writtenReplyReceiptCandidate: r.candidate }) };
+        break;
       }
-      continue;
+      case "tool":
+        if (!currentAssistant || currentAssistant.text) {
+          currentAssistant = { id: "tool:" + id, role: "assistant", text: "", tools: [], ts };
+          out.push(currentAssistant);
+        }
+        currentAssistant.tools.push(r.tool);
+        continue;
     }
-    // The 0.153.4 spelling, beside the older one rather than instead of it - the two test
-    // different record types and neither shadows the other. Only DETECTION is split: both
-    // hand the result to `pushProse`, so everything downstream - the tool-run grouping
-    // below, `joinCodexBatches`, the browser's fold - cannot tell which shape a session
-    // was recorded in, which is the point.
-    if (rec.type === "event_msg" && p.type === "item_completed") {
-      const prose = itemProse((p.item ?? {}) as Record<string, unknown>);
-      if (!prose) continue;
-      pushProse(prose.role, prose.text, prose.id ?? id, ts);
-      continue;
-    }
-    if (rec.type === "event_msg" && (p.type === "user_message" || p.type === "agent_message")) {
-      // Deliberately NOT normalized through `itemProse`: that reader trims and drops empty
-      // prose, and this record has always produced a turn even when its text is empty.
-      // Changing that would alter every rollout already on disk, so normalization stays
-      // per-shape while the construction step is shared.
-      const text = typeof p.message === "string" ? p.message : typeof p.text === "string" ? p.text : "";
-      pushProse(p.type === "user_message" ? "user" : "assistant", text, id, ts);
-      continue;
-    }
-    if (rec.type !== "custom_tool_call" && rec.type !== "function_call" &&
-        !(rec.type === "response_item" && (p.type === "custom_tool_call" || p.type === "function_call"))) continue;
-    const body = rec.type === "response_item" ? p : rec;
-    const bp = ((body.payload ?? body) as Record<string, unknown>);
-    const tool: ToolCall = { name: String(bp.name ?? "tool") };
-    const input = cappedInput(bp.arguments ?? bp.input);
-    if (input) tool.input = input;
-    // A run of commands is its OWN assistant turn, never an extension of the prose turn above
-    // it. This used to append to whichever `agent_message` came last, which made every Codex
-    // turn carry both prose and tools - and `transcriptRows` (`src/web/lib/tools.ts`) folds
-    // tool-ONLY turns, so the fold could not fire for this harness at all. A stretch of work
-    // that reads as one record on Claude read as one block per command here.
-    //
-    // The rollout agrees with the split: `custom_tool_call` is its own record, with `reasoning`
-    // records between calls, and the prose arrives as a separate `agent_message`. Consecutive
-    // calls still accumulate into ONE turn, so nothing downstream sees more turns than before -
-    // only turns of a single kind.
-    if (!currentAssistant || currentAssistant.text) {
-      currentAssistant = { id: `tool:${id}`, role: "assistant", text: "", tools: [], ts };
-      out.push(currentAssistant);
-    }
-    currentAssistant.tools.push(tool);
+    out.push(msg);
+    currentAssistant = msg.role === "assistant" ? msg : null;
   }
   return out;
 }
@@ -387,14 +372,15 @@ export function latestCodexNarration(lines: string[]): string | null {
 export const codexTranscript: TranscriptSpec = {
   metaSource: "codex-rollout",
   locate,
+  locateByConversation: (session) => findRolloutForSession(session),
   // Codex lifecycle markers report task start/completion directly; `readRolloutPassive`
   // reads them from the same bounded tail as runtime metadata.
   passiveRead: readRolloutPassive,
-  messages: jsonlMessages({
+  messages: { ...jsonlMessages({
     parseBatch: parseCodexMessages,
     joinBatches: joinCodexBatches,
     narration: (path) => latestCodexNarration(readTailLines(path, 128 * 1024)),
-  }),
+  }), replyEvidenceAfter: jsonlReplyEvidence(codexReplyEvidence) },
   retain: (live) => {
     for (const id of bindings.keys()) if (!live.has(id)) bindings.delete(id);
     // The path-keyed half of the same cache. Dropping only the session bindings would

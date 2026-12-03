@@ -1,6 +1,11 @@
 import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthCompatibility } from "@shared/daemon-protocol.ts";
 import {
   HomeDispatchInboxSchema,
+  HomeDispatchResidentsSchema,
+  HomeDispatchSendResultSchema,
+  HomeDispatchTranscriptSchema,
+  type HomeDispatchResidents,
+  type HomeDispatchTranscript,
   HomeDispatchReceiptSchema,
   HomeSessionRegistrationAnswerSchema,
   type HomeDispatchAnswerRequest,
@@ -27,6 +32,8 @@ export const HEALTH_PATH = "/api/health";
 export const SESSIONS_PATH = "/dispatch/sessions";
 export const INBOX_PATH = "/dispatch/inbox";
 export const ANSWERS_PATH = "/dispatch/answers";
+export const RESIDENTS_PATH = "/dispatch/residents";
+export const taskPath = (taskId: string, tail: "transcript" | "send"): string => `/dispatch/tasks/${encodeURIComponent(taskId)}/${tail}`;
 
 export type DaemonResult<T> =
   | { kind: "ok"; value: T }
@@ -59,6 +66,16 @@ export async function checkHealth(host: Fetcher): Promise<DaemonResult<null>> {
   return verdict === "compatible" ? { kind: "ok", value: null } : { kind: "off" };
 }
 
+/**
+ * Whether a daemon reply is the "flag is off" answer: while the headless-mode flag is off the whole
+ * `/dispatch/*` group answers 404 `{ feature: "headless-mode" }`. The one definition of that contract,
+ * used by every daemon call the mod makes (this file's and the flows'), so a missing route is never
+ * read as the flag being off.
+ */
+export function isFlagOffAnswer(status: number, body: unknown): boolean {
+  return status === 404 && body !== null && typeof body === "object" && (body as { feature?: unknown }).feature === "headless-mode";
+}
+
 /** The daemon's refusal text (`{ error }`), so a stale plan or a settled question can be told to the person. */
 function refusalMessage(text: string): { message?: string; featureOff?: true } {
   try {
@@ -87,20 +104,18 @@ async function call<T>(
   } catch {
     return { kind: "down" };
   }
-  // While the flag is off the whole group answers 404 `{ feature: "headless-mode" }`.
-  // A 404 that carries the daemon's own `error` is a refusal (no such review), not the flag.
-  if (reply.status === 404) {
-    const refusal = refusalMessage(reply.text);
-    return refusal.message && !refusal.featureOff ? { kind: "error", status: 404, message: refusal.message } : { kind: "off" };
-  }
-  if (reply.status === 401) return { kind: "unauthorized" };
-  if (reply.status !== 200) return { kind: "error", status: reply.status, ...messageOf(reply.text) };
   let body: unknown;
   try {
     body = JSON.parse(reply.text);
   } catch {
-    return { kind: "error", status: reply.status };
+    body = undefined;
   }
+  // Any other 404 (a route that is not there, a session the daemon forgot) is an error, not the flag being
+  // off; the daemon's own refusal text, when it sent one, travels with it.
+  if (reply.status === 404) return isFlagOffAnswer(reply.status, body) ? { kind: "off" } : { kind: "error", status: 404, ...messageOf(reply.text) };
+  if (reply.status === 401) return { kind: "unauthorized" };
+  if (reply.status !== 200) return { kind: "error", status: reply.status, ...messageOf(reply.text) };
+  if (body === undefined) return { kind: "error", status: reply.status };
   const value = parse(body);
   return value === null ? { kind: "error", status: reply.status } : { kind: "ok", value };
 }
@@ -132,6 +147,39 @@ export function fetchInbox(
 export function postAnswer(host: Fetcher, body: HomeDispatchAnswerRequest): Promise<DaemonResult<HomeDispatchReceipt>> {
   return call(host, ANSWERS_PATH, { method: "POST", body }, (v) => {
     const parsed = HomeDispatchReceiptSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
+}
+
+/** `GET /dispatch/residents` (7.24). A 404 or 501 is `error`: the route is off or not in this daemon yet. */
+export function fetchResidents(host: Fetcher, query: { repoRoot: string | null; sessionId: string }): Promise<DaemonResult<HomeDispatchResidents>> {
+  const params = new URLSearchParams();
+  if (query.repoRoot) params.set("repo", query.repoRoot);
+  params.set("session", query.sessionId);
+  return call(host, `${RESIDENTS_PATH}?${params.toString()}`, { method: "GET" }, (v) => {
+    const parsed = HomeDispatchResidentsSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
+}
+
+/** `POST /dispatch/residents/{runId}/{run-now|pause|resume}`. */
+export function postResidentAction(host: Fetcher, runId: string, action: string, caller: { sessionId: string; cwd: string }): Promise<DaemonResult<unknown>> {
+  return call(host, `${RESIDENTS_PATH}/${encodeURIComponent(runId)}/${encodeURIComponent(action)}`, { method: "POST", body: caller }, (v) => v);
+}
+
+/** `GET /dispatch/tasks/{taskId}/transcript?session=&since=` (7.23): what the chat view reads. */
+export function fetchTranscript(host: Fetcher, query: { taskId: string; sessionId: string; since: number }): Promise<DaemonResult<HomeDispatchTranscript>> {
+  const params = new URLSearchParams({ session: query.sessionId, since: String(query.since) });
+  return call(host, `${taskPath(query.taskId, "transcript")}?${params.toString()}`, { method: "GET" }, (v) => {
+    const parsed = HomeDispatchTranscriptSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
+}
+
+/** `POST /dispatch/tasks/{taskId}/send`: the person's words, unchanged, to the worker. */
+export function postSend(host: Fetcher, taskId: string, body: { sessionId: string; text: string }): Promise<DaemonResult<{ ok: true; at: number }>> {
+  return call(host, taskPath(taskId, "send"), { method: "POST", body }, (v) => {
+    const parsed = HomeDispatchSendResultSchema.safeParse(v);
     return parsed.success ? parsed.data : null;
   });
 }

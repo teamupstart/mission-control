@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { linuxSessionIdentity, type LinuxSessionIdentity } from "./util/process-birth.ts";
 import { PORT, STATE_DIR } from "./config.ts";
 import {
   loadNativeStateLockBinding,
@@ -13,25 +14,88 @@ type StateOwner = {
   pid: number;
   port: number;
   startedAt: string;
+  ancestors?: number[];
+  linuxSession?: LinuxSessionIdentity;
+};
+
+export type RetiredOwner = {
+  pid: number;
+  acquiredBy: number;
+  lastWriteAt?: number;
+  ancestors?: number[];
+  linuxSession?: LinuxSessionIdentity;
 };
 
 export type StateOwnership = {
   path: string;
+  previousOwnerStartedAt: number | null;
+  previousOwner?: RetiredOwner;
+  lockCreatedAt: number | null;
   release(): void;
 };
 
-function readOwner(path: string): Partial<StateOwner> | null {
+// Linux may reparent a retired daemon's children to an ancestor subreaper.
+// Capture possible adopters while that daemon can still read its own lineage.
+function linuxAncestors(): number[] | undefined {
+  if (process.platform !== "linux") return undefined;
+  const chain = () => {
+    const entries = new Map<number, string>();
+    let pid: number = process.pid;
+    while (!entries.has(pid) && entries.size < 128) {
+      const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      const parent = Number(fields[1]);
+      const birth = fields[19];
+      if (!birth || !/^\d+$/.test(birth) || !Number.isSafeInteger(parent)) break;
+      entries.set(pid, birth);
+      if (pid === 1) return entries;
+      if (parent <= 0) break;
+      pid = parent;
+    }
+    return null;
+  };
   try {
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    const first = chain();
+    const second = chain();
+    if (first && second && first.size === second.size && [...first].every(([pid, birth]) => second.get(pid) === birth))
+      return [...first.keys()].slice(1);
+  } catch { /* Missing procfs lineage cannot exclude a potential adopter. */ }
+  return undefined;
+}
+
+function parseOwner(bytes: string): Partial<StateOwner> | null {
+  try {
+    const parsed: unknown = JSON.parse(bytes);
     if (!parsed || typeof parsed !== "object") return null;
     const value = parsed as Record<string, unknown>;
+    if (value.version !== 1) return null;
+    const session = value.linuxSession as Partial<LinuxSessionIdentity> | null;
     return {
-      ...(typeof value.pid === "number" ? { pid: value.pid } : {}),
+      ...(session && typeof session.sid === "number" && Number.isSafeInteger(session.sid) && session.sid > 0 &&
+        typeof session.namespace === "string" && typeof session.boot === "string"
+        ? {linuxSession: {sid: session.sid, namespace: session.namespace, boot: session.boot}} : {}),
+      ...(typeof value.pid === "number" && Number.isSafeInteger(value.pid) && value.pid > 0 ? { pid: value.pid } : {}),
+      ...(Array.isArray(value.ancestors) && value.ancestors.at(-1) === 1 &&
+        value.ancestors.every(pid => Number.isSafeInteger(pid) && pid > 0) ? {ancestors: value.ancestors} : {}),
       ...(typeof value.port === "number" ? { port: value.port } : {}),
       ...(typeof value.startedAt === "string" ? { startedAt: value.startedAt } : {}),
     };
+  } catch { return null; }
+}
+
+function readOwner(path: string): Partial<StateOwner> | null {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    const file = fstatSync(fd);
+    if (!file.isFile() || file.size <= 0 || file.size > 4096) return null;
+    const bytes = Buffer.alloc(file.size);
+    if (readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length) return null;
+    return parseOwner(bytes.toString("utf8"));
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -66,6 +130,8 @@ export function acquireStateOwnership(
     pid: input.pid ?? process.pid,
     port: input.port ?? PORT,
     startedAt: input.startedAt ?? new Date().toISOString(),
+    linuxSession: linuxSessionIdentity(input.pid ?? process.pid),
+    ancestors: !input.pid || input.pid === process.pid ? linuxAncestors() : undefined,
   };
 
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -79,9 +145,21 @@ export function acquireStateOwnership(
     throw error;
   }
 
+  // This inode is created before opening SQLite and retained on clean release.
+  let lockCreatedAt: number | null = null;
+  try { lockCreatedAt = statSync(lockPath).birthtimeMs || null; } catch { /* optional recovery evidence */ }
+  const metadata = handle && typeof handle === "object" ? handle : {};
+  const previous = "previousOwner" in metadata && typeof metadata.previousOwner === "string"
+    ? parseOwner(metadata.previousOwner) : null;
+  const previousStart = Date.parse(previous?.startedAt ?? "");
+  const acquiredBy = "previousWrittenAt" in metadata ? Number(metadata.previousWrittenAt) : NaN;
   let active = true;
   return {
     path: lockPath,
+    previousOwner: previous?.pid && acquiredBy >= previousStart && acquiredBy <= Date.now()
+      ? {pid: previous.pid, acquiredBy, ancestors: previous.ancestors, linuxSession: previous.linuxSession} : undefined,
+    previousOwnerStartedAt: Number.isFinite(previousStart) ? previousStart : null,
+    lockCreatedAt,
     release() {
       if (!active) return;
       binding.release(handle);

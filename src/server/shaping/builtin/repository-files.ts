@@ -1,3 +1,4 @@
+import { CallStopped, FsGate } from "../../util/fs-gate.ts";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -72,91 +73,14 @@ export const NODE_REPOSITORY_FILES_FS: RepositoryFilesFs = {
   },
 };
 
-/** Thrown by a gated call that was stopped before it started. Read as `stopped`, never as a skip. */
-export class CallStopped extends Error {
-  constructor() { super("The shaping call stopped before this filesystem call started."); }
-}
-
-/**
- * At most one filesystem call in flight across every `repository-files` call in the daemon.
- *
- * Node runs these calls on its shared worker pool, four threads by default, and a call already
- * running on a hung network mount cannot be cancelled: it holds its thread until the mount
- * answers, deadline or not. With every call through this gate, a stalled worktree can hold at most
- * one of those threads, and unrelated daemon file work keeps the others. A caller waits for the
- * gate without holding a thread, and gives up as soon as its call is stopped. Local reads are a
- * few milliseconds, so the queue costs little.
- */
-export class FsGate {
-  private busy = false;
-  private readonly waiting = new Set<() => void>();
-
-  /**
-   * Hold the gate until the returned release is called, for work that spans several calls. A
-   * `signal` stopped while waiting, or before the gate is taken, throws `CallStopped` and takes
-   * nothing. Release is idempotent.
-   */
-  async acquire(signal?: AbortSignal): Promise<() => void> {
-    // A stopped caller may have been the one a release woke. It passes the turn on before it
-    // leaves, or the waiters behind it would wait on a gate nobody holds.
-    const stop = (): never => {
-      if (!this.busy) this.wakeOne();
-      throw new CallStopped();
-    };
-    while (this.busy) {
-      if (signal?.aborted) stop();
-      await new Promise<void>((resolve) => {
-        const wake = () => {
-          this.waiting.delete(wake);
-          signal?.removeEventListener("abort", wake);
-          resolve();
-        };
-        this.waiting.add(wake);
-        signal?.addEventListener("abort", wake, { once: true });
-      });
-    }
-    if (signal?.aborted) stop();
-    this.busy = true;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      this.busy = false;
-      this.wakeOne();
-    };
-  }
-
-  /** Run `op` alone. A `signal` stopped before `op` starts throws `CallStopped` and starts nothing. */
-  async run<T>(op: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    const release = await this.acquire(signal);
-    try {
-      return await op();
-    } finally {
-      release();
-    }
-  }
-
-  /** Whether the gate is held, for tests. */
-  get held(): boolean { return this.busy; }
-
-  /** Wake one waiter. It looks again, and waits again if another call took the gate first. */
-  private wakeOne(): void {
-    const [next] = this.waiting;
-    next?.();
-  }
-
-  /** Calls waiting for the gate, for tests. */
-  get queued(): number { return this.waiting.size; }
-}
+export { CallStopped, FsGate } from "../../util/fs-gate.ts";
 
 /** The daemon's gate for this gatherer's lookups, opens, stats and reads. */
 export const REPOSITORY_FILES_GATE = new FsGate();
 
 /**
- * A second gate, for closes alone. A close queued behind a lookup stalled on a hung mount would
- * keep an unrelated run's file open until that mount answered, so closes never wait for lookups.
- * One close in flight at a time still bounds them: with both gates, a stalled worktree holds at
- * most two of the worker pool's threads, one lookup or read and one close.
+ * Close is cleanup for existing handles. Keep one close in flight independently so a
+ * hung lookup or scan cannot defer cleanup indefinitely while another worker is free.
  */
 export const REPOSITORY_FILES_CLOSE_GATE = new FsGate();
 

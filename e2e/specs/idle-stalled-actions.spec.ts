@@ -10,12 +10,14 @@ import type { Stall, StallFacts } from "../../src/shared/stall.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: every parked-run fix on a Stalled card (`idle-stalled`) does what it says when
+ * What is at stake: every parked-run fix on a Stalled card does what it says when
  * it is clicked. `stalled-tile-facts.test.ts` proves which controls a card draws; this proves each
  * one's handler sends the request it should and that its effect lands. Tell it to push and
  * Continue put their fixed words in the agent's conversation, Resubmit asks for the run the card
  * names and reports the answer, Open run opens that run, and a failed action shows its error on
- * the card and gives the controls back.
+ * the card and gives the controls back. A run an ensemble started offers neither Resubmit nor
+ * Continue and says who must act. An error never outlives its stall, a reply that lands after its
+ * stall was replaced is not shown on the new one, and a change to the facts alone redraws the card.
  *
  * `idle-stalled.spec.ts` proves the real detector feeds the section, waiting out its one-minute
  * floor. Here the browser's copy of `/api/away/stalls` is SERVED, as `inbox-stuck-actions.spec.ts`
@@ -32,7 +34,7 @@ async function capture(target: Locator, name: string, page: Page): Promise<void>
   mkdirSync(EVIDENCE, { recursive: true });
   await page.mouse.move(0, 0);
   await expect(page.locator(".tooltip")).toHaveCount(0, { timeout: 3000 }).catch(() => undefined);
-  await target.screenshot({ path: join(EVIDENCE, `${name}.png`) });
+  await target.screenshot({ path: join(EVIDENCE, `${name}.png`), animations: "disabled" });
   // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/idle-stalled-actions/${name}.png`);
 }
@@ -80,9 +82,6 @@ async function expectDismissalRefusal(page: Page, dismiss: Locator, name: string
 
 test("each parked-run fix on a Stalled card sends its request and lands its effect, and a failure shows on the card", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
-  const flags = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id: "idle-stalled", enabled: true }, "PUT");
-  expect(flags.config.overrides["idle-stalled"]).toBe(true);
   const task = await api<Task>(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Fix the parser", intent: "fix the parser", kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
   });
@@ -194,9 +193,13 @@ test("each parked-run fix on a Stalled card sends its request and lands its effe
   // 3. A resubmittable run: Resubmit asks for the run the card names. Its first answer is a
   //    refusal, shown on the card with the controls given back; the retry succeeds and clears it.
   let resubmits = 0;
+  // Set to hold a reply until the spec releases it, to land a response after the stall changed.
+  let held: Promise<void> | null = null;
   await page.route("**/api/workflow-runs/*/resubmit", async (route) => {
     resubmits += 1;
-    return resubmits === 1
+    const count = resubmits;
+    if (held) await held;
+    return count === 1
       ? route.fulfill({ status: 409, json: { error: "The run left waiting_for_session before the resubmission" } })
       : route.fulfill({ status: 200, json: { idempotent: false } });
   });
@@ -215,16 +218,79 @@ test("each parked-run fix on a Stalled card sends its request and lands its effe
   await expect(card().getByRole("alert")).toHaveCount(0);
   expect(sent("/workflow-runs/run-e2e/resubmit")).toHaveLength(2);
 
-  // 4. Open run opens the run the card names on the Runs page.
+  // 4. A run an ensemble started: only its source can submit again, so the card offers neither
+  //    Resubmit nor Continue and says who must act. A different stall than the one above, so the
+  //    earlier Resubmit's feedback is cleared from the card.
+  served = [parked(id, { runId: "run-external", externalSource: "ensemble" }, "parked-external")];
+  await expect(card()).toContainText("the ensemble that started No-Mistakes Review must submit again.", { timeout: 15_000 });
+  await expect(card().getByRole("status")).toHaveCount(0);
+  await expect(card().getByRole("button", { name: "Resubmit" })).toHaveCount(0);
+  await expect(card().getByRole("button", { name: "Continue" })).toHaveCount(0);
+  await expect(card().getByRole("button", { name: "Open run", exact: true })).toBeVisible();
+  await capture(card(), "06-parked-external", page);
+
+  // 5. A refused fix's error does not outlive its stall: fail a Resubmit, then serve a different
+  //    stall, and the error is gone from the card.
+  served = [parked(id, { round: 3, resubmittable: true }, "parked-round-3")];
+  await expect(card()).toContainText("round 3", { timeout: 15_000 });
+  resubmits = 0;
+  await card().getByRole("button", { name: "Resubmit", exact: true }).click();
+  await expect(card().getByRole("alert")).toHaveText("The run left waiting_for_session before the resubmission");
+  served = [parked(id, { round: 4, resubmittable: true }, "parked-round-4")];
+  await expect(card()).toContainText("round 4", { timeout: 15_000 });
+  await expect(card().getByRole("alert")).toHaveCount(0);
+
+  // 6. A reply that arrives after its stall was replaced is not shown on the new one. The
+  //    Resubmit reply is held while the next poll serves a different stall, then released as a
+  //    refusal: the new card shows neither that error nor a success line, and its fixes are not
+  //    left disabled by the request that no longer concerns it.
+  let release!: () => void;
+  held = new Promise<void>((resolve) => { release = resolve; });
+  resubmits = 0;
+  const before = sent("/workflow-runs/run-e2e/resubmit").length;
+  await card().getByRole("button", { name: "Resubmit", exact: true }).click();
+  await expect.poll(() => sent("/workflow-runs/run-e2e/resubmit").length).toBe(before + 1);
+  await expect(card().getByRole("button", { name: "Resubmit", exact: true })).toBeDisabled();
+  const reason = "idle 21m with work unfinished";
+  const unfinished = (fingerprint: string): Stall => ({
+    sessionId: id, kind: "unfinished-work", forMs: 21 * 60_000, reason,
+    facts: { kind: "unfinished-work", task: { id: task.id, title: task.title }, queueOpen: 0 }, fingerprint,
+  });
+  served = [unfinished("open-1")];
+  await expect(card()).toContainText(task.title, { timeout: 15_000 });
+  await expect(card().getByRole("button", { name: "Nudge", exact: true })).toBeEnabled();
+  const answered = page.waitForResponse("**/api/workflow-runs/run-e2e/resubmit");
+  release();
+  held = null;
+  expect((await answered).status()).toBe(409);
+  // Give the settled request its chance to write, then check that it did not.
+  await page.waitForTimeout(500);
+  await expect(card().getByRole("alert")).toHaveCount(0);
+  await expect(card().getByRole("status")).toHaveCount(0);
+  await expect(card().getByRole("button", { name: "Nudge", exact: true })).toBeEnabled();
+
+  // 7. A change to the facts alone: the reason stays the same, the fingerprint and the open work
+  //    do not, and the card redraws what is open.
+  await expect(card().getByRole("button", { name: "Open queue" })).toHaveCount(0);
+  const queueItems: Array<{ id: string }> = [];
+  for (const intent of ["Review parser warnings", "Rerun parser checks"]) {
+    queueItems.push(await api<{ id: string }>(daemon, queuePath, { intent }));
+  }
+  served = [unfinished("open-2")];
+  await expect(card()).toContainText("2 open items", { timeout: 15_000 });
+  await expect(card().getByRole("button", { name: "Open queue" })).toBeVisible();
+  await capture(card(), "07-facts-only-redraw", page);
+  for (const item of queueItems) await api(daemon, `${queuePath}/${item.id}`, undefined, "DELETE");
+
+  // 8. Open run opens the run the card names on the Runs page.
+  served = [parked(id, { resubmittable: true }, "parked-open-run")];
+  await expect(card()).toContainText("a resubmission to reopen No-Mistakes Review round 2.", { timeout: 15_000 });
   await card().getByRole("button", { name: "Open run", exact: true }).click();
   await expect.poll(() => new URL(page.url()).hash).toBe("#/runs/run-e2e");
 });
 
 test("Mark done on a Stalled card opens the session's Complete dialog, which offers a retro and completes it", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
-  const flags = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id: "idle-stalled", enabled: true }, "PUT");
-  expect(flags.config.overrides["idle-stalled"]).toBe(true);
   const task = await api<Task>(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Tidy the changelog", intent: "tidy the changelog", kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
   });
@@ -313,11 +379,6 @@ test("in the Console layout the stalled rail row's detail carries the facts, the
   // Use the approved B viewport to compare the rail summary and the full selected-session sheet.
   await page.setViewportSize({ width: 1500, height: 1000 });
   test.setTimeout(180_000);
-  for (const id of ["inbox", "idle-stalled"]) {
-    const flags = await api<{ config: { overrides: Record<string, boolean> } }>(
-      daemon, "/api/feature-flags", { kind: "flag", id, enabled: true }, "PUT");
-    expect(flags.config.overrides[id]).toBe(true);
-  }
   const task = await api<Task>(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Fix login redirect loop", intent: "Fix login redirect loop", kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
   });
@@ -355,12 +416,41 @@ test("in the Console layout the stalled rail row's detail carries the facts, the
   await capture(page.locator(".rail-group.tone-idle").locator(".."), "04-console-rail-fact", page);
   await row.click();
   const band = page.getByRole("region", { name: "Session stalled" });
-  await expect(band).toContainText("Idle with work open");
+  const toggle = band.getByRole("button", { name: /^Stalled\s*Idle with work open/ });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toContainText(task.title);
+  await expect(band.locator("dl")).toBeHidden();
+  await expect(band.getByRole("button")).toHaveText([/^Stalled/, "Nudge", "Message…", "Mark done", "Dismiss"]);
+  await capture(band, "03-console-stalled-band-collapsed", page);
+  await page.setViewportSize({ width: 360, height: 1000 });
+  await expect.poll(() => band.evaluate((el) => el.clientWidth), { intervals: [100] }).toBeLessThan(320);
+  expect(await band.evaluate((el) => el.scrollWidth - el.clientWidth), "the fixes scroll the band sideways").toBeLessThanOrEqual(0);
+  const [narrowBand, dismissAt] = [(await band.boundingBox())!, (await band.getByRole("button", { name: `Dismiss ${name} from Stalled` }).boundingBox())!];
+  expect(dismissAt.x + dismissAt.width, "Dismiss runs past the band's edge").toBeLessThanOrEqual(narrowBand.x + narrowBand.width + 0.5);
+  await capture(band, "03-console-stalled-band-narrow", page);
+  await page.setViewportSize({ width: 1500, height: 1000 });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(band.locator("dt")).toHaveText(["Task", "Last", "Foreman"]);
   await expect(band.locator("dd").first()).toContainText(task.title);
   await expect(band.locator("dd").last()).toHaveText(brief);
-  await expect(band.getByRole("button")).toHaveText(["Nudge", "Message…", "Mark done", "Dismiss"]);
+  await expect(band.getByRole("button", { name: "Nudge", exact: true })).toBeVisible();
   await capture(band, "03-console-stalled-band", page);
+  await toggle.click();
+  await expect(band.locator("dl")).toBeHidden();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  const nudgePath = `**/api/sessions/${encodeURIComponent(session.id)}/inbox-message`;
+  await page.route(nudgePath, route => route.request().method() === "POST"
+    ? route.fulfill({ status: 503, json: { error: "Outbox unavailable" } }) : route.fallback());
+  await band.getByRole("button", { name: "Nudge", exact: true }).click();
+  const refusal = band.getByRole("alert");
+  await expect(refusal).toBeVisible();
+  await expect(refusal).toContainText("Outbox unavailable");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(band.locator("dl")).toBeHidden();
+  await expect(band.getByRole("button", { name: "Nudge", exact: true })).toBeEnabled();
+  await capture(band, "03-console-stalled-band-collapsed-error", page);
+  await page.unroute(nudgePath);
 
   await band.getByRole("button", { name: "Mark done", exact: true }).click();
   const complete = page.getByRole("dialog", { name: "Complete task and close session" });

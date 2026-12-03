@@ -267,6 +267,32 @@ No Git proof can pass for an orphaned slot, so none is waited for:
 Copy anything worth keeping out of an orphaned slot before destroying it: Git can no longer show
 what in it was never committed or pushed.
 
+#### How the daemon deletes a tree
+
+Every recursive delete of an operator tree the daemon makes - an orphaned slot's Destroy, an
+orphaned task checkout's reclaim, leftover seed staging from an older build, and archive staging
+and deletion graves - goes through one helper, `removeTree` in `src/server/util/remove-tree.ts`. It
+runs the platform's `/bin/rm -rf` as a child process rather than Node's `fs.rm`. The daemon runs
+inside Electron, whose `fs` reads `.asar` files as virtual archives, and a checkout with
+dependencies installed holds Electron's own
+`node_modules/electron/dist/Electron.app/Contents/Resources/default_app.asar`. `fs.rm` there
+neither deletes that file nor fails: it hangs, or reports `ENOTEMPTY` for every directory above
+it. Turning Electron's `process.noAsar` off for the delete is not an option, because the flag is
+process-global and every other file read in the daemon would see it while the delete ran.
+
+Each delete has a deadline of five minutes, after which its process group is killed. An `rm`
+that exits with an error, or exits cleanly while the path is still there, is retried twice, as
+the `fs.rm` it replaced was, with a pause of 100 ms and then 200 ms; every attempt and pause
+counts against the same deadline, and a Stop or the deadline ends the delete without a retry.
+A delete that cannot finish, by its deadline or for any other reason, is a bounded, reported failure and
+never a hang. The path is then checked again: an orphaned slot whose delete failed stays in a
+**transition** quarantine, with the delete's own reason (for example `rm -rf exited with code 1`
+and what `rm` printed), and Destroy can be retried. A failed reclaim renames the checkout back
+to its slot, as described in [Orphaned task checkouts](#orphaned-task-checkouts). Registered
+slots and check trees are removed by `git worktree remove`, which runs as its own process and
+was never affected. Lint enforces the helper in `src/server/worktrees/` and `src/server/archives/`
+(`repository/tree-removal`).
+
 ### Dependency claims
 
 A warm slot keeps whatever its last occupant installed, which is not necessarily what the next
@@ -292,11 +318,7 @@ repository's `worktrees` entry, so settings backups capture it, and it is set th
           { "argv": ["yarn", "rebuild"], "env": [] }
         ],
         "timeoutMinutes": 10,
-        "fingerprintPaths": ["yarn.lock", ".yarnrc.yml", "package.json", "apps/*/package.json", ".yarn/releases/**"],
-        "seed": {
-          "paths": ["node_modules", "apps/*/node_modules", "packages/*/node_modules", ".yarn/install-state.gz"],
-          "exclude": ["**/node_modules/.cache"]
-        }
+        "fingerprintPaths": ["yarn.lock", ".yarnrc.yml", "package.json", "apps/*/package.json", ".yarn/releases/**"]
       }
     }
   }
@@ -315,13 +337,9 @@ repository's `worktrees` entry, so settings backups capture it, and it is set th
   dotfile directory is named literally (`.yarn/releases/**`). A glob that cannot be a
   repository-relative path is refused: a leading `/`, a `.` or `..` segment, an empty segment,
   or a backslash.
-- `seed` is optional. `seed.paths` holds 1 to 64 repository-relative globs naming the ignored
-  dependency trees a cold slot clones from a sibling (see "Seeding" below). Each segment is a
-  literal name or a one-level pattern such as `apps/*/node_modules`. `**` is refused, because
-  matching it would mean walking every installed tree to find what to clone. `seed.exclude` holds
-  up to 64 globs removed from the clone before it is placed, and these may use `**`
-  (`**/node_modules/.cache`). The seed is not a fingerprint input: it changes how a cold slot
-  gets its dependencies, never which dependencies a commit needs.
+- A claim from an older build may still carry `seed`, the dependency seeding that was removed.
+  It is accepted and dropped when the claim is read, so a stored claim or a settings backup that
+  names one still loads.
 - A patch's `claim` replaces the whole claim, and `"claim": null` removes it.
 
 **Fingerprints.** Before a claim runs, Mission Control hashes three inputs:
@@ -335,90 +353,6 @@ The hash is recorded on the slot only after every step succeeds. When the next c
 computes the same hash, the steps are skipped, so a slot that already matches costs nothing. Any
 change to a matching file, an argv or a name runs the steps again. An empty `fingerprintPaths`
 means the claim runs on every lease.
-
-**Seeding.** A full monorepo install is the slow part of a cold slot, and an idle sibling slot
-usually holds the very trees it needs. A claim whose pool configures `seed.paths` therefore
-seeds before its steps run when either of these holds:
-
-- the slot is cold: it is new, was never claimed, its last claim failed, or its last claim or
-  seed was interrupted. A slot whose last claim succeeded is not cold, even when its claim lists
-  no fingerprint paths and so recorded no fingerprint, or every lease would copy a sibling's tree
-  over its own fresh install;
-- its fingerprint is stale, **and** an idle sibling's fingerprint matches the leased commit's
-  exactly. A slot whose last claim succeeded with no fingerprint, before fingerprint paths were
-  configured, is stale as soon as the claim can compute one.
-
-Otherwise the claim runs in place, so a small lockfile change stays an incremental install.
-
-- **The source** is an idle sibling: an available slot of the same pool, with no active lease,
-  whose last owner is provably gone, with no process inside, and whose last claim succeeded. It
-  is screened by the same code acquisition screens an available slot with, so a sibling
-  acquisition would quarantine is quarantined here too, and is never a source. The first choice
-  is one whose fingerprint matches the leased commit's, and the next is the one most recently
-  claimed successfully, including one whose claim recorded no fingerprint. A stale slot takes
-  only the first choice. The main checkout is never a source. With no idle sibling
-  there is no seed, and the steps run alone.
-- **The `warm` lease.** The source is leased to a `warm` owner for the length of the copy,
-  through the same reservation, `finalizeLease` and release paths as any lease. Nothing can
-  lease, reset or quarantine it meanwhile: a process in a leased slot does not quarantine it, and
-  another acquisition never sees it as available. Settings shows the owner as **warm**, "Seeding
-  another slot's dependencies", with no Return or Destroy, and never as a task. The owner is
-  referenced exactly while its seed runs in this daemon. Nothing about it is stored anywhere
-  else, so at startup every `warm` owner is definitely not referenced. The source goes back to
-  the pool through the ordinary owner-authorized return as soon as its clone is staged, before
-  anything is placed in the target. A source is only read, so its fingerprint stays valid.
-- **Copy-on-write only.** Each path is cloned with `cp -c -R` on macOS (clonefile). Where the
-  filesystem cannot clone, `cp` refuses and there is no seed, and on any other platform there is
-  no seed at all. It is never replaced by a byte copy, which would be slower than the install. The clone
-  runs from the pool's directory, never from inside a slot. `cp` is the pinned `/bin/cp`, never
-  a PATH search, because those flags are the platform's own: a GNU `cp` found first on a Mac
-  would not clone.
-- **Only ignored paths.** Every matched path must be ignored by Git in the target and hold
-  nothing tracked (`git ls-files`, then `git check-ignore`, asked with a trailing slash for a
-  directory). A path whose parent directory the target's commit does not have is left out.
-  `.git`, in any letter case and at any depth, is never a seed path: the schema refuses it, and
-  expansion drops it whether it was named or matched by a pattern, because on a case-insensitive
-  disk `.Git` is the checkout's own Git administrative pointer.
-- **Staging, then rename.** Each matched path is cloned into
-  `<pool directory>/.seed-staging/<id>/`, on the same volume and outside every checkout, and the
-  exclusions are removed there. Only then is each path renamed into the target, with any existing
-  tree renamed aside first. A path in the checkout is therefore the old tree, absent for one
-  rename, or the whole new one. The staging directory is removed when the seed ends. A Stop
-  and the claim's deadline are checked before every rename and once more after the last, so a
-  seed either one ends while it is being placed is recorded `interrupted`, never `current`, even
-  when its source matched the leased commit.
-- **After a seed** the target inherits the source's fingerprint, and the ordinary skip rule
-  decides. A source that matched the leased commit records `current`, and the steps are skipped.
-  Any other seed is followed by every step.
-- **An incomplete seed inherits nothing.** A seed inherits the source's fingerprint only when
-  it replaced every seed path the target has with the source's own. It is incomplete when an
-  exclusion removes a whole matched path (the target keeps its own copy), when a source path is
-  left out because the target's commit lacks its parent directory, or when the target holds a
-  seed path the source does not have (the target's own, possibly stale, copy stays). Then what
-  was placed is not the source's tree, the target inherits no fingerprint, and every step runs.
-  Exclusions that remove every path are no seed at all: the target is untouched and the steps
-  run.
-- **A failed clone** abandons the seed, removes its staging, and the steps run. It is not a
-  failed claim, and the target was never touched. So does a placement whose first rename fails
-  before anything in the target changed, as when the cold check fallback's tree sits on another
-  volume than the pool's staging and the rename is refused with `EXDEV`. A rename that fails
-  after something was placed or moved aside records `interrupted`.
-- **One deadline.** The seed spends the claim's `timeoutMinutes` together with the steps. Every
-  phase of a seed checks the Stop and that deadline: expanding the globs, proving the paths
-  ignored (each Git call is bounded by what is left of the claim's time, and by a minute at
-  most), each clone, the exclusion walk, and placement. Whichever lands first ends the seed as
-  `interrupted`. The interrupted wipe works within the same budget: it checks both before each
-  Git call and between the entries of every seed path it removes, so a large `node_modules`
-  cannot hide a Stop, and a wipe that a Stop or the deadline ends leaves the slot `interrupted`.
-- **An exclusion walk that cannot read** a directory in the clone, or cannot look up the staged
-  clone itself, for any reason other than it having vanished, abandons the seed and the steps
-  run. The excluded content may
-  still be in that directory, so the clone is never placed.
-- **A tree that cannot be inspected is never read as empty.** Expanding the seed paths treats
-  only a path that is genuinely not there as no match. A permission or I/O error while listing a
-  directory or looking up a path abandons the seed, so the steps run, and fails an interrupted
-  wipe without removing anything, so the slot stays `interrupted` and its next claim tries
-  again.
 
 **The environment.** Each step gets the same scrubbed base a check command gets (see "A trimmed
 environment" under [Running a check command](#running-a-check-command)), plus only the variables
@@ -473,37 +407,27 @@ inventory, as a claim step's tail is.
   to honor that.
 
 **Crash and restart recovery.** Before anything touches the tree, one durable write records the
-slot's `deps_state` as `claiming` and clears its fingerprint. A seed writes `seeding` the same
-way once its source is held, before any clone starts. Success then records `current` with the
-new fingerprint, and failure records `failed` with the failing step and its tail. A daemon that
-dies anywhere after that write leaves no fingerprint for a later lease to trust. Startup finds
-the slot still `provisioning` and quarantines it as an interrupted provisioning intent, exactly
-as it does after a restart during setup, and marks its `deps_state` as `interrupted`, whether it
-found `claiming` or `seeding`. That marking happens on every reconciliation path, including one
-that quarantines the whole pool because its identity or marker cannot be proven. If that slot
-ever returns to the pool, its next claim first removes the pool's seed paths, then starts cold:
-it seeds if a sibling qualifies, and runs every step either way. That recovering claim never
-skips the steps on an inherited fingerprint, even from an exact match. The write-ahead does not
-record which seed paths the cut-off seed touched, and the operator may have narrowed
-`seed.paths` since, so the wipe can only remove the paths configured now. The steps repair
-whatever an older configuration's seed left behind.
+slot's `deps_state` as `claiming` and clears its fingerprint. Success then records `current` with
+the new fingerprint, and failure records `failed` with the failing step and its tail. A daemon
+that dies anywhere after that write leaves no fingerprint for a later lease to trust. Startup
+finds the slot still `provisioning` and quarantines it as an interrupted provisioning intent,
+exactly as it does after a restart during setup, and marks its `deps_state` as `interrupted`.
+That marking happens on every reconciliation path, including one that quarantines the whole pool
+because its identity or marker cannot be proven. If that slot ever returns to the pool, its next
+claim runs every step.
 
-- **The interrupted wipe** removes a seed path only once Git confirms it is ignored and holds
-  nothing tracked. A matched path that is tracked, or not ignored, is never removed, and then
-  nothing else is either: the claim fails with a warning naming the path, and the lease is
-  granted with it. A wipe that fails partway, after removing some paths, fails the same way.
-  Either way the slot stays `interrupted` rather than `failed`, so the obligation to remove its
-  seed paths stays with it and its next claim tries the wipe again before anything else. A pool
-  with no `seed.paths` has nothing to remove, and the claim runs every step.
-- **A seed source** that a crash left leased to its `warm` owner is returned at startup through
-  the ordinary return path: the occupancy check, the reset to origin's default, and the clean,
-  detached proof. It becomes available with its fingerprint intact. A source the return cannot
-  prove, for example one a process is still inside, is quarantined.
-- **Seed staging** under `<pool directory>/.seed-staging/` that no live seed owns is removed by
-  every reconciliation, first, before any check that can fail the whole pool. A pool whose
-  identity or marker cannot be proven still loses its leftover staging, because removing it
-  touches no checkout. It is removed only when the pool's directory lies inside the daemon's
-  pools directory and the staging root is a real directory there, never a symlink.
+An older build could also leave state behind from the dependency seeding that was removed, and
+startup clears it:
+
+- A slot whose `deps_state` is `seeding` is marked `interrupted`, like one found `claiming`.
+- A seed source that a crash left leased to a `warm` owner is returned through the ordinary
+  return path: the occupancy check, the reset to origin's default, and the clean, detached proof.
+  It becomes available with its fingerprint intact. A source the return cannot prove, for
+  example one a process is still inside, is quarantined.
+- Seed staging under `<pool directory>/.seed-staging/` is removed by every reconciliation, first,
+  before any check that can fail the whole pool. It is removed only when the pool's directory
+  lies inside the daemon's pools directory and the staging root is a real directory there, never
+  a symlink.
 
 A claim step's process group that outlived the daemon still has its working directory inside
 the slot. The occupancy check therefore sees it, and the slot is never handed out while it runs.
@@ -532,12 +456,10 @@ acquisition stops the claim as it registers, before its first step. The stopped 
 task settled, and it tears the tree down exactly as it does for any cancel it notices. A task
 with attached repositories provisions them one at a time, and stops provisioning further
 repositories once the task is no longer dispatching, so no later repository's claim starts in
-place of the stopped one. A Stop, a cancel or the claim's timeout decides `deps_state` by when it
-lands. During a step it records `failed`, like any failed claim, and the next claim reruns the
-steps in place. During a seed, including while its paths are renamed into place, it records
-`interrupted`, because the renames may be half done,
-and the next claim removes the seed paths and starts cold. Either way the lease is granted with
-the warning.
+place of the stopped one. A Stop, a cancel or the claim's timeout records `failed`, like any
+failed claim, and the next claim reruns the steps in place. The lease is granted with the
+warning only when the tree still passes the final proof. A tree the stopped step left with a
+tracked file modified is quarantined and no lease is granted.
 
 **What the task shows.** While a dispatch waits on a claim step, its placeholder in the Board's
 and the Console rail's Working group says **Installing dependencies**, with the step, the
@@ -564,7 +486,7 @@ Each slot of a pool with a claim reports one dependency state:
 | stale | The last claim succeeded, but the fetched default branch's fingerprint differs from the slot's. The next lease runs the claim again. |
 | installing | A claim is running in the slot right now, with its claim id, its step, its command and its start time. |
 | failed | The last claim failed, timed out or was stopped, with the failing step, its reason, its command and the output tail, claim variable values redacted. |
-| interrupted | A restart, or a stop or timeout during a seed, cut off the slot's last claim. Its next claim removes the seed paths and starts cold. |
+| interrupted | A restart cut off the slot's last claim. Its next claim runs every step. |
 
 It also names the commit the slot's fingerprint was taken at. **Stale is judged against the
 last fetched `origin/<default>` ref**, the same cached ref the slot's "Default" relation uses.
@@ -761,99 +683,239 @@ and every foreign lease has been reviewed. `MISSION_POOL_REAP_MS` is retired and
 
 ### Task worktree retention
 
-Final task completion closes its owned session, saves required archives, and resets and returns
-all task-owned worktrees. Remaining local changes are discarded. The initial agent handoff to
-a shipping workflow keeps the checkout until the task reaches final completion. Native slots
-become available only after the allocator verifies the reset. A refused or uncertain return
-keeps its resource records for retry or manual reconciliation; a failed native reset may quarantine
-the slot rather than making it available.
+Final completion records the outcome and closes the owned session. Kill requests a stop, and
+the normal exit handling settles a task whose session disappears. All three paths leave the
+checkout for background retention. A task that holds only native pool slots can leave sooner,
+and its slots stop being held for ever once the window ends; see
+[Pool slots of finished tasks](#pool-slots-of-finished-tasks). The initial handoff to a shipping workflow keeps the
+checkout while the workflow owns the work.
 
-**Kill** keeps its existing failed-task outcome. Once the session has actually left, Mission
-Control returns its worktrees automatically only if **every** attached checkout is clean
-(including untracked and ignored files), its commits are reachable from freshly fetched origin refs, and
-no session or process still occupies it. Unreadable Git state, an unreachable origin, ambiguous
-ownership or unknown occupancy all preserve the checkout. Reset retains its lease and session;
-a subsequent safe Kill can return it even after Reset detached the task binding. Cancel keeps
-its existing immediate cleanup behavior. Ignored files also block safe Kill because provider
-removal or a reset onto a different commit can discard them; this includes ignored caches.
+The clock starts at the first verified owner-free observation after the last tracked session
+leaves. Idle sessions and exiting cards still in their linger period hold their checkouts.
+Board filters and folding do not change that inventory. Hidden discoveries, subdirectory users,
+attached repositories, hibernation, and launch, resume and transfer reservations also count.
+SDK sessions keep their additional checkout grants through exit linger and restart, including
+sessions launched without a task binding.
+If a session returns, it invalidates the deadline and any pending cleanup claim. Its next
+verified departure earns a fresh window. Restart preserves a verified deadline. An older ledger
+without a verified departure earns a full window on its first eligible observation.
 
-Retained work remains available through **Clean up** and **Settings > Worktrees**. The fallback
-is unchanged: **Mission Control removes a terminal task's retained worktrees automatically after
-the configured retention window without a Git-visible change.** The best-effort safe-Kill intent
-is in memory; a daemon
-restart before it runs falls back to that retention policy. New final completions record an
-explicit return obligation atomically with completion and any session closure. Those durable
-obligations resume after discovery. Refused completion returns wait 30 seconds after the attempt
-finishes, then double the delay on each refusal up to 30 minutes. Partial progress or changed
-ownership restarts the delay; daemon restart also starts fresh from the durable obligation. Tasks
-completed before this policy keep their existing retained checkouts and activity window;
-upgrade never infers return permission from an old done status or session-closure record.
-Another live session or process always blocks automatic return. Settings > Worktrees shows up to
-four blocking PIDs and bounded commands in each native slot. Return logs carry the same detail
-and the next retry time; quarantine, recovery and release logs identify the pool and slot ordinal.
-These observations never terminate an operator shell or an orphaned program automatically.
+One task has one deadline across its primary and attached repositories. Changes to HEAD, the
+index, tracked files, or non-ignored untracked files grant a fresh window from observation.
+Ignored file churn leaves the clock alone. Ignored files still block deletion because their
+contents may include local work. The observer runs every six hours, so the deadline is the
+earliest possible release.
 
-The policy is destructive at the boundary. Staged changes, unstaged changes,
-untracked files, local commits, and commits that were never pushed are all deleted when the
-window expires. None of them exempts a tree, and push, upstream, pull request, and merge status
-are deliberately not consulted at all. What they do is **reset the clock**: any change to the
-observable Git state grants another full configured window from the moment it is observed.
+At release, the daemon rechecks task and provider ownership, Git registration and activity,
+and process occupancy. After occupancy and publication verification, it fingerprints
+Git activity and confirms the published HEAD in a clean status scan that includes ignored
+files. A final index check protects files hidden by Git index flags. The daemon verifies
+publication against refreshed origin tracking refs, without applying the repository's configured
+fetch mappings to local branches. An unfinished Git operation also blocks return.
+Disposable Git worktrees must match the task's recorded branch. Initialized submodules and
+retained submodule metadata block automatic removal. Missing metadata, unknown occupancy,
+unpublished commits, local files, or an unsettled required archive hold the checkout. Ordinary failures are retried
+with backoff capped at a day. A partial return clears only the repos the provider returned,
+and a surviving checkout with a changed resource generation gets a fresh window. Automatic
+Git removal also preserves the local branch. Native leases return under the slot lock.
+Explicit Cancel, Clean up and Delete keep their own rules. Workflow checks release their
+own attempt leases after proving the process group empty.
 
-See the [task worktree retention setting](configuration.md#task-worktree-retention) for its
-location, storage, default, and bounds. The configured window applies to every provider.
-The observer reads the current
-value after each probe. On the next successful observation after a setting change, an unclaimed
-deadline is recomputed from `last_changed_at + window`, subject to the grace rules below.
-Shortening grants at least six hours from that observation,
-so saving never deletes a tree and delayed or unreadable observations only add grace. The
-applied window is persisted beside the deadline so restarts and repeated passes do not renew
-that grace. Lengthening recomputes unclaimed deadlines, including retries, while preserving an
-outstanding six-hour grace period if it ends later than `last_changed_at + window`. A deadline
-already protected by that later grace period therefore stays unchanged. Active claims and retry
-backoff are unchanged. Native task-owned slots show the persisted deadline in Worktrees.
+The window is the [configured retention](configuration.md#task-worktree-retention),
+**Settings > Worktrees > Task worktree retention** (`worktrees.taskRetentionDays`), seven days
+by default. The worker adopts a change on its next successful observation and checks the current
+window again before returning a checkout. A provider operation already issued can finish.
 
-What counts as a change:
+The daemon environment setting `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates due
+checkouts against read-only evidence, including locally available origin refs, and returns
+nothing. An unrecognized nonempty value also selects report-only. `enforce`, or no value, is the
+normal behavior. The modes preserve the stored Worktrees retention setting.
 
-- `HEAD`, including a new local commit;
-- the complete index - anything staged, unstaged, or removed from staging;
-- tracked worktree content, including deletions, mode changes, and symlink targets; and
-- every non-ignored untracked file and its current content.
+The existing local `GET /api/worktrees` diagnostics include `retention` with eligibility times
+and blockers, and `disposable` with a bounded, read-only census of the task and check roots.
+Neither carries a checkout path or claim data: a census entry is named by its `root` (`task` or
+`check`) and its directory `name`, and a retention entry by its task and each checkout's
+repository `position`. The census reports checkout metadata and task or check provenance when
+available. It provides
+review evidence for unowned directories, check residue and broken Git links. Those entries
+do not authorize cleanup. `retention.nativeLeaseReturn` reports `report-only` or `enforce` for
+[pool slots of finished tasks](#pool-slots-of-finished-tasks), and `retention.orphanReclaim` the
+same for the [orphaned-checkout class](#orphaned-task-checkouts). Each entry's `checkouts` list
+gives every held checkout's `position`, `provider` and `class`: what is on disk there right now,
+`registered`, `absent`, `dangling-link` or `no-link`. It is read from the filesystem for each
+response and never cached, so it cannot describe an earlier task that used the same slot.
+`dangling-link` is what an orphan looks like; the entry's blocker says whether its full proof
+passed. A census entry's
+`orphanEvidence` is `dangling-link` when its `.git` file names an administrative directory that
+is gone, or `no-link` when it has no `.git` at all. Blockers are bounded sentences that never
+carry a path or claim data.
 
-What does not: anything `.gitignore` covers. Warm dependency directories, build caches, and log
-files churn without anybody working, and a tree pinned by them would never be reclaimed.
+#### Orphaned task checkouts
 
-**One task has one deadline.** A multi-repository task's primary and attached checkouts are
-combined into a single fingerprint in repository order, so the most recently touched tree
-protects the whole set, and the task is reclaimed as one operation.
+A disposable Git task checkout is **orphaned** when Git no longer recognizes it. Re-cloning the
+main checkout leaves every one of them with a `.git` file that names
+`<repo>/.git/worktrees/<taskId>`, an administrative directory the new clone never registered.
+Every Git command in such a checkout fails, so the ordinary activity probe answers unknown and
+the checkout would be held with `git rev-parse exit 128`. Retention therefore adds one narrow,
+positive finding modelled on [orphaned slots](#orphaned-slots):
 
-**How the clock is kept.** The daemon observes each eligible task's checkouts on a fixed
-internal cadence, well inside the window, and persists the result - the fingerprint, when it
-last changed, and the resulting deadline - so a restart resumes the boundary that was actually
-granted rather than starting over. A restart preserves failed or cancelled tasks' worktrees under the same retention rule. Final
-completed tasks resume explicitly recorded closure and return obligations after session discovery.
+- The checkout's provider is `git` and its path is exactly the task's slot path.
+- The path resolves to exactly itself, with no symbolic link at the slot or in any parent.
+- Its `.git` is a regular file whose administrative directory does not exist, sits in the
+  recorded repository's own `worktrees` directory, and has the name Git gives this slot's
+  checkout. A link naming a sibling task's administrative directory is not this task's orphan.
+- A `git worktree list` of the recorded repository answered and does not name it.
 
-**The clock starts when the tree is first observed, not when the task ended.** No timestamp in
-the database can prove when a checkout was last touched, so every tree that existed before this
-shipped - and every tree whose resources are replaced - is seeded at its first successful
-observation and gets one full window from there.
+A link into another repository, a `.git` directory, a missing `.git`, a symbolic link, or any
+read that fails is never orphaned, and the checkout is held with a bounded reason. Everything
+else the retention clock already requires still applies: the task is terminal and no longer
+owned, and no tracked session, lease, reservation or process is using the checkout.
 
-**Uncertainty retries; it never deletes.** A checkout Git cannot be read, a provider that
-refuses, a process still occupying a tree, a scout report that cannot be published, or a
-partial multi-repository release all keep every durable resource fact, record a bounded reason,
-and try again with exponential backoff capped at a day. The tree stays past due - a failed
-cleanup never buys it another full window - and the ordinary **Clean up** action still reaches it.
-While a due cleanup is retrying, the task's card says so, separately from its outcome or
-failure reason.
+No Git proof is possible inside an orphan, so the daemon proves from other read-only evidence
+that nothing unrecoverable is there. It builds a throwaway bare repository under the system
+temp directory that borrows the recorded repository's objects through `objects/info/alternates`,
+reads a commit into a throwaway index, and compares the checkout with it. Only the work-tree
+column and untracked files count; the index column describes the scratch repository, not the
+checkout. The user's repository is never written.
 
-Cleanup runs through the same provider-aware teardown as **Clean up**, so a native slot, a
-disposable Git worktree, and a historical Treehouse lease are each released under the provider
-and lease identity recorded on the task. At most one automatic cleanup touches a given physical
-repository at a time, and it releases at background priority, so a large stale fleet cannot
-stand in front of a dispatch that needs a slot now.
+1. If tracked and non-ignored untracked content equals the task's recorded `baseSha`, the
+   checkout is provably disposable.
+2. Otherwise, if the daemon recorded a **merged** pull request for exactly the task's branch in
+   that repository (a record with no branch proves nothing), the content is compared with that pull request's recorded head commit. A head the
+   repository lacks is fetched from its `origin` into the scratch repository, never into the
+   user's. An unreachable host, a missing head, an unrecorded head or two different merged heads
+   hold the checkout.
+3. Anything that matches neither is local-only work: modified tracked files and untracked files
+   such as a stray `report.html`, `evidence.csv` or script. These are never deleted silently.
+   The same required-archive step task return uses publishes them as a
+   [`checkout` archive](archives.md) and verifies the bundle again at the provider boundary. If
+   the archive cannot settle, the checkout is held with that blocker and retried with backoff.
+   Deleting that archive from the library before the checkout is removed holds it too: the
+   daemon never recreates a bundle an operator deleted. At the delete itself the local-only set
+   is computed again from the exact bytes about to be removed, and the delete runs under that
+   set's archive lock after re-verifying the bundle and every file's digest, so a delete
+   requested while the checkout is being removed waits until the removal has finished. Files
+   under dot-prefixed directories such as `.github` are stored at an escaped bundle path and
+   keep their original path in the manifest.
 
-This policy applies only to worktrees Mission Control provisioned for a task. Manual
-development worktrees, [check leases](#check-leases), and Git worktrees Mission Control does not
-own are never touched by it.
+A tracked file missing from the checkout does not hold it: its content is in the proof commit.
+A clean status is not trusted for a tracked path with the `ident`, `filter` or
+`working-tree-encoding` attribute, because those conversions can make different bytes compare
+equal (`ident` turns `$Id: anything $` into `$Id$`). Such a path's raw bytes are compared with the
+commit's blob, and a difference is local-only work. A missing or unreadable base commit,
+submodules in the proof commit, a nested repository, a symbolic link or special file among the
+local-only paths, and a path that is not valid UTF-8 all hold.
+
+Ignored files follow a deliberately different rule from registered checkouts. A registered
+return holds on any ignored file, because it has no cache-disposal policy. An orphan cannot be
+recovered any other way, so it tolerates ignored entries inside directories named
+`node_modules`, `dist`, `test-results`, `.evidence` or `.pipeline`, or whose name starts with
+`.tmp`, at any depth, after walking each such directory without following links: a nested
+repository inside one, whether a `.git` entry or a bare repository's own `HEAD`, `objects` and
+`refs`, is not regenerable output and holds the checkout. Every other ignored
+entry, such as `.env`, still holds it. As for registered checkouts, ignored content never moves
+the retention clock; it holds the delete.
+
+Removal deletes the exact slot directory, because `git worktree remove` cannot remove what Git
+does not know. Under the retention claim, the daemon proves the orphan again, remembers the slot
+directory's identity (device and inode), requires the exact content digest the claim was taken
+against with no ignored file outside the regenerable directories, and checks process occupancy.
+It then renames the slot, atomically and within its parent, to a private name, so nothing can
+reach it by the slot path any more, and requires that what moved is the very directory it
+proved rather than a byte-identical copy swapped in. On that set-aside directory it checks
+occupancy, re-reads the content against the claimed digest and the ignored-file rule, and
+requires the same `.git` link naming the same administrative directory. It then computes the
+local-only files from those bytes and holds their archive as described above. Under that hold
+it checks occupancy, re-reads the content and the ignored-file rule once more, checks occupancy
+a final time, and deletes the directory. The task then releases the checkout and
+the ledger row finishes through the ordinary claim and complete flow. A checkout that is
+already gone, for example removed by hand, completes the same way with nothing to delete.
+
+Any refusal, and a delete that fails part-way, renames the directory back to its slot first, so
+a file written or a directory swapped in during these checks is never deleted and the task keeps
+tracking whatever remains. If even that rename fails, the directory stays beside the slot under
+its private name, and the slot is not treated as already gone while it is there: the task and
+its ledger row are held with that blocker until the operator resolves it. Manual **Clean up**,
+**Cancel** and **Delete** keep their own rules.
+
+One residual is accepted: a writer that process occupancy cannot see - one holding a descriptor
+it opened before the rename, or one that writes and exits during the final occupancy sample -
+inside a directory reachable only by its private name.
+
+**Terminal homes proved absent.** Retention also holds a terminal task while its terminal home
+is present or its absence cannot be verified. A home with no `terminal_resource_id`, or one
+whose multiplexer cannot be read, can never pass `homeAlive`: a title cannot identify a
+resource, and a title miss after a rename must not undo `killHome`'s refusal. Such a home is
+also treated as absent when the backend that recorded it positively answers that
+its server is not running and no process of that backend runs for the current user. tmux must
+report `no server running` for its default server, and Herdr's own status must report the
+server stopped. Only then can no session or pane of any name carry the home. A backend that
+cannot answer, a running server, any process of that backend, an emulator-axis home, and a
+legacy home with no recorded backend all stay held, as before.
+
+`MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates both classes from local objects only.
+It records what it would do, such as
+`report only: orphaned checkout would be removed after archiving 2 local-only file(s)`, and
+never archives, fetches or deletes.
+
+#### Pool slots of finished tasks
+
+A native pool slot is a shared, bounded resource. Holding one for a finished task through the
+whole retention window starves the pool: with ten slots, ten tasks that ended days ago leave
+every new dispatch to fall back to a cold disposable worktree, and those are then held for the
+same window. Retention therefore returns a finished task's slots sooner. It applies
+only to a terminal task (done, failed or cancelled) whose every checkout is a native pool lease.
+A task that also holds a disposable or Treehouse checkout keeps the ordinary rules for all of
+them.
+
+**What a slot's return keeps.** The allocator's return resets to the remote default and cleans
+without `-x`, so ignored dependency and build caches survive it, and the previous occupant's
+branch ref stays where it was. For a pool slot, retention therefore stops counting ignored files
+as local work, so a slot with an installed `node_modules` can still be returned.
+
+**Early return.** Once the daemon has verified, as for any retention clock, that the last
+tracked user has left, it proves each slot read-only and right now:
+
+- no tracked change, no untracked file that is not ignored, no unfinished merge or rebase, and
+  no hidden index flag;
+- no process in the slot and no live terminal home;
+- every commit published: reachable from a ref of `origin` after a fresh fetch, or exactly the
+  head the daemon recorded for a merged pull request on the task's branch. The second case
+  covers a squash merge whose branch was then deleted, which leaves the commits on no `origin`
+  ref at all.
+
+A task that passes is claimed at once, with no window to wait out, and returned through the same
+guarded reclaim as any retention cleanup, which proves everything again before it resets. A task
+that does not pass is left exactly as it was: no claim is taken, no backoff is recorded, and its
+deadline is the one it earned. The proof runs when a task reaches a terminal state or a session
+leaves, a few seconds later and coalesced, as well as on the six-hourly pass, so a slot goes back
+when its task ends and not up to six hours after.
+
+**After the window.** When the deadline arrives and the slot still holds local work, retention
+no longer holds it for ever. In order:
+
+1. Every uncommitted and untracked file that is not ignored is archived as a `checkout` archive
+   in the [library](archives.md), and the archive is verified.
+2. The activity guards that already bracket the provider, which hash the content of every
+   modified and untracked file, confirm nothing changed since the claim's probe.
+3. The allocator resets the slot, while the library holds the archive present and re-verified.
+   An operator's delete of that archive waits until the reset has finished, and an archive that
+   is gone or no longer holds the files stops the reset before it starts.
+
+Commits are not archived: they stay on the slot's branch, which the reset keeps. A slot whose
+unpublished commits are on a detached HEAD is therefore held, because after the reset nothing
+would reference them. Also held, with a bounded reason that becomes the row's blocker: an
+unresolved merge conflict, a nested repository, a symbolic link or special file among the local
+files, a path that is not valid text, a file past the read limit, staged content that is not
+also what is on disk (staged and then edited, or staged and then deleted), and a process in the
+slot. A refused or failed archive resets nothing; the failure is retried on the ordinary 1 hour, doubling
+to a day, schedule.
+
+The window is the one every task has: it starts at the verified departure, and a change to the
+slot's Git-visible state starts it again. Two things never change. A disposable checkout with
+local work is still held, and `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` still returns,
+archives and fetches nothing. Manual **Return** and **Destroy** keep
+their own previews and acknowledgements.
 
 ### Check leases
 
@@ -882,11 +944,8 @@ claim describes the repository's dependencies, not the pool. The claim is looked
 repository's Git common directory, read from Git when the pool cannot identify the repository,
 for example one whose metadata is relocated. A lookup that fails is infrastructure and the tree
 is removed. Only settings that were read and carry no claim let the command run without one.
-That tree has no slot row, so it has no recorded fingerprint and is always cold. When the
-repository's pool is enabled and configures `seed.paths`, the tree seeds under the same rule as a
-slot, from an idle slot of that pool, and skips its steps when the source's fingerprint matches
-the check's commit. There is no write-ahead to take, because the tree is removed with the
-attempt, so a seed stopped or timed out there is simply a failed claim. The final proof still applies to
+That tree has no slot row, so it has no recorded fingerprint, is always cold, and runs every
+step. The final proof applies to
 a claim that succeeded: a step that rewrites a tracked file, leaves an untracked file Git does
 not ignore, moves HEAD or attaches a branch leaves a tree the command is never run in. A claim
 that failed is reported as a dependency failure with its tail even if it also dirtied the tree,
@@ -985,22 +1044,84 @@ What a Command gets:
   worktree as a commit parented on HEAD, through a temporary index, and names it
   `refs/mission-control/workflow-reviews/<commit>`. No branch, index or file in your checkout
   moves, and the ref is pruned 30 days after capture. The tree is `reset --hard` to that exact
-  commit and cleaned with `clean -fd`, never `-fdx`, which preserves the pool's ignored
-  dependencies. That keeps whatever the slot last installed, which is not necessarily what this
+  commit. With the preview off, `clean -fd` preserves ignored dependencies. The
+  [ignored file sweep preview](#ignored-file-sweep-preview) archives ignored output and
+  selectively cleans ordinary untracked paths. That keeps whatever the slot last installed, which is not necessarily what this
   commit needs. Making it current is the pool's [dependency claim](#dependency-claims), which
   runs inside the check's lease before the command (see
   [The dependency claim in a check lease](#the-dependency-claim-in-a-check-lease)). A
   subdirectory command runs in that subdirectory *of the leased tree*.
-- **Ignored Go source contamination.** Before a reused native slot is reset or its dependency
+- **Ignored Go source contamination (sweep preview off).** Before a reused native slot is reset or its dependency
   claim runs for a check, Mission Control lists ignored, untracked `*.go` files through Git.
-  If any are present, it quarantines the slot without changing its files and stops that attempt
-  as infrastructure trouble, not a source failure. The diagnostic names the checkout, file
-  count and a bounded sample of paths. An incomplete scan also blocks the attempt. A later
-  attempt can use another slot or the existing disposable fallback; it cannot reuse the
-  quarantined slot. Inspect and preserve its artifacts before manually recovering or destroying
-  it. This is conservative: ignored generated or vendored Go source also blocks reuse, because
-  an ignore rule cannot prove it belongs to the next task. Tracked Go source and ignored
-  non-Go caches are unaffected. This preflight covers pre-existing Go source, not all possible
+  When Git reports an ignored nested repository as a directory, Mission Control walks its
+  working files, skipping symlinks and pruning the entry that resolves as `.git`, including
+  alternate casing on case-insensitive filesystems. It resolves the checkout's parent path
+  and opens the checkout and each directory component below it relative to held directory
+  descriptors with `O_NOFOLLOW`. The Git launcher enters the checkout and records its
+  device and inode before handing that same working directory to Git. The opened checkout must match that
+  identity. The guard checks it again on a separate thread before accepting
+  any result, including an empty Git result. Nested walks and shipped-file verification use
+  dedicated threads. A pool can hold one such worker. The daemon allows two nested workers and
+  two shipped-file workers, including their respective final proof checks. A timed-out worker
+  keeps its permits until its filesystem operation returns and its handles close. One stalled
+  worker leaves room for another pool. When both permits of a scan type are held, further scans
+  of that type wait for admission. Shaping lookups use separate capacity.
+  Git launches and identity probes share two admission slots independent of shaping and nested walks.
+  A check that runs out of time waiting for that capacity fails as infrastructure trouble
+  and returns its unused reservation to the pool. An admitted scan gets a fresh deadline.
+  Entries are opened using their original
+  filename bytes and count against a shared 50,000-entry budget. The walk holds at most 32
+  directory descriptors across recursive visits, plus one for native enumeration.
+  The walk uses each nested repository's Git index to exclude tracked Go files. It reads
+  directory entries and Git metadata without reading Go source contents. Before accepting the
+  result, the guard verifies the nested roots, scanned descendant directories, and tracked
+  paths it excluded through the same bounded, descriptor-relative traversal. It resolves the Git directory and index
+  paths without following symlinks. After every nested Git check, it verifies the Git directory
+  identity, any `.git` pointer, and the bytes and identity of the index files behind tracked
+  exclusions, including shared files used by split indexes. It confirms the outer ignored Go
+  inventory from the held checkout directory before and after checking the directory, index,
+  and shipped-file stamps. It checks those stamps again after the last Git invocation.
+  A changed inventory or nested proof invalidates the scan.
+  Index reads are capped at 16 MiB per file and use the scan deadline.
+  A changed directory or incomplete walk stops
+  the attempt and quarantines the slot as an **observation**.
+
+  A finding quarantines the slot as **state** and stops the attempt as infrastructure trouble.
+  A failed quarantine transition reports that the quarantine could not be confirmed.
+  The diagnostic names the checkout, file count and a bounded, quoted sample of paths. For five
+  minutes after a quarantine, a check with the same sorted repository-relative paths in the
+  same pool fails as infrastructure trouble and names the first quarantined slot and a sample
+  of the paths in the duplicate checkout. It cancels the duplicate reservation and preserves
+  the checkout for inspection. If the earlier quarantine has cleared, the diagnostic directs
+  the operator to clear the residue from the duplicate checkout before retrying. This covers immediate
+  retries and bursts of checks while allowing a later finding to be handled normally. The
+  breaker is daemon-local retry state and clears on restart. Quarantines remain in the slot
+  store. Inspect the paths and preserve any needed artifacts before clearing the residue. In
+  **Settings > Worktrees**, preview **Recover** on each unleased slot and execute it once all
+  checks pass. **Reconcile** does not recover a **state** quarantine.
+
+  Ignored generated or vendored Go source also blocks reuse, because an ignore rule cannot
+  prove it belongs to the next task. Git excludes tracked Go in the outer and nested checkouts from the
+  scan. Known Node package versions can ship exempt Go files,
+  such as `node_modules/flatted/golang/pkg/flatted/flatted.go` from `flatted` 3.4.4 and the
+  `cdk init` Go templates from `aws-cdk` 2.1149.0, because a fresh checkout with the same
+  dependencies installed holds the same bytes. A file counts as shipped only when all of these
+  hold: the innermost `node_modules/<name>` or `node_modules/@<scope>/<name>` directory's own
+  regular `package.json` declares a `name` and exact `version` pinned in
+  `src/server/worktrees/check-inputs.ts`; that version lists the file's exact path inside the
+  package; and the file is a regular file whose SHA-256 matches the digest taken from that
+  version's registry tarball. A bounded worker verifies the checkout identity and reads the
+  manifest and Go files relative to the same held package directory. After nested verification,
+  it checks that the package directory, manifest, and Go file still match what it read.
+  It closes each intermediate directory after opening the next component, so a deep package
+  path does not exhaust the descriptor budget. File opens are nonblocking and only regular files
+  can qualify.
+  Being inside a package directory, or at a listed path, is not
+  enough: a listed file that was edited, Go added beside a package's shipped sources, a listed
+  path under an unpinned version, and Go anywhere else in `node_modules` still quarantine the
+  slot. The diagnostic lists only those unexplained files and counts the shipped files it left
+  out. A new version of a listed package quarantines until its paths and digests, read from its
+  registry tarball, are pinned in that list. This preflight covers pre-existing Go source, not all possible
   contamination in other languages or files generated by the current setup or claim.
 - **A trimmed environment.** The daemon's auth token is removed, along with any variable that
   overrides where its state directory lives and anything whose name reads like a credential
@@ -1051,6 +1172,45 @@ failure instead, the run blocks and says so, and it clears once the lease is rec
 command's own exit code is kept in the reason, so you can still tell "the build failed and then
 cleanup broke" from "the build passed and then cleanup broke".
 
+## Ignored file sweep preview
+
+Enable **Sweep ignored worktree files** in Settings > Feature flags. On native lease return and before a reused check slot resets, Git lists ignored entries with `ls-files --others --ignored --exclude-standard --directory -z`. The preview replaces the Go scan and its package pins.
+
+Settings > Worktrees > repository > **Preserved dependency paths** accepts one repository-relative glob per line. Each segment matches one level, wildcards skip leading dots, and a matching directory keeps its contents. An operator declaration takes priority, including inside a larger ignored directory. When the declared root is inside an ignored nested repository, the sweep keeps that root and moves the remaining debris, including the nested repository’s `.git` entry, into evidence. The retired `claim.seed` field continues to be discarded.
+
+Each marker tracked as a regular file or symlink in the reset target commit keeps the indicated roots relative to the marker’s own directory. A workspace that links its `package.json` to a shared manifest therefore keeps its own `node_modules`.
+
+The sweep checks links in kept roots even when there is no debris to move. Before reset it also reads tracked dependency links from the target commit, so a new or retargeted workspace link keeps its installed package. For example, if the target commit links `node_modules/workspace` to `.local/packages/workspace`, the sweep preserves that package and its in-checkout dependencies while moving `.local/build.log` into evidence. When a link points to a tracked workspace, its installed dependencies stay in place and its unrelated ignored output is swept. If reset removes that workspace or renames a tracked executable used by an installed alias, the sweep first archives the install-created link so the next dependency claim can rebuild it. An incoming tracked link can still use the installed link if the new commit supplies a replacement destination. If the incoming chain still requires the departing workspace, the sweep holds the slot before reset and preserves the original checkout. If the incoming commit retargets a link, including an intermediate hop in an installed alias, the sweep keeps the incoming package and moves the retired package to evidence. Link discovery shares the filesystem observation budget and covers tracked links even when Git lists no ignored files under the root.
+
+If a tracked link points to a package that the claim has yet to install, the sweep checks the path and its existing symlink hops for escapes. A missing package inside the checkout lets the sweep finish and the claim run. An unreadable tracked link blob or an escaping hop stops the check before files move.
+
+| Tracked marker | Dependency roots |
+| --- | --- |
+| `package.json` | `node_modules` |
+| `Package.swift` | `.build` |
+| `Cargo.toml` | `target` |
+| `pyproject.toml`, `requirements*.txt` | `.venv`, `venv` |
+| `Gemfile` | `vendor/bundle` |
+| `Podfile` | `Pods` |
+| `Cartfile` | `Carthage` |
+| `composer.json` | `vendor` |
+| `mix.exs` | `deps`, `_build` |
+| `build.gradle*` | `.gradle` |
+
+If the target commit stops ignoring an installed dependency, the pool still keeps it through reset while its marker or operator declaration qualifies it. Only untracked install files receive this exemption from cleanup and cleanliness checks. Before reset overwrites an ignored or ordinary untracked install entry with tracked content, the sweep moves the existing entry into evidence. An installed alias can remain in place while reset supplies the replacement file. The sweep verifies its saved target against the batch and its replacement against the incoming commit. The pool invalidates the cached claim before moving an installed entry, even when its parent directory stays in place. If a tracked file replaces a directory that backs an install-created link, the sweep archives the link with the directory. An incoming dependency that still needs the displaced path holds the slot before either entry moves. If reset removes a tracked hop needed by an install-created link, the sweep preserves the retired link so the next dependency claim can recreate it.
+
+When an idle slot has ordinary untracked paths, the preview inventories its dependencies to decide which paths belong to the install. If that inventory still fails on retry, the pool records observation quarantine for the slot before reset.
+
+Safe prune uses the stricter cleanliness check that Git removal requires. An ordinary untracked dependency can stay in a reused slot and still keep that slot out of the safe prune list.
+
+For a Python virtual environment kept by its workspace marker or explicitly named in `preservePaths`, the sweep preserves interpreter links under `bin/`. It reads the local `pyvenv.cfg` and accepts Python interpreter names in its configured `home` or the exact configured `executable`, including same-directory interpreter aliases. The sweep leaves the host executable opaque. External links elsewhere in the environment still hold the slot for inspection.
+
+Checks trust the contents of kept roots, including local edits. A stale dependency claim fingerprint still triggers installation. Under the preview, a warm claim also requires the same preservation rules and installed roots. When preservation rules change while a slot is idle, the next reset can clean ordinary install files verified at return. An added or modified ordinary file outside the current preservation rules still blocks reuse. A claim that leaves output eligible for cleanup runs again on the next preview check. If the preview is switched off before cleanup, the legacy check can reuse a matching claim whose install stays ignored. If the target commit makes previously ignored install output eligible for legacy cleanup, the slot discards the cached claim before cleaning, so the next check reinstalls its dependencies. After a preview return, switching the flag off allows legacy cleanup of ordinary install files that still match the return record. New or edited ordinary work still blocks reuse. A legacy reset invalidates a claim that relied on preserving ordinary untracked files, so the next check reinstalls its dependencies. Other ignored entries move by rename into `<pool>/.ignored-evidence/<timestamp>-<uuid>/` with their relative paths intact. The pool-owned location permits same-volume moves of large trees. The pool checks occupancy and revalidates files before each rename. Writers must respect the slot lease because a pathname can change between the final check and the rename. Renames preserve symlink text. When a batch contains an absolute link, the manifest records `absoluteLinkSource`, the checkout prefix. Replace that prefix with the manifest’s `evidence` directory to locate a moved target at its original relative path. A target that stayed in the checkout keeps its original location. The checkout archive used for uncommitted work copies bounded individual files and cannot serve that purpose. The slot log records the batch, previous lease and owner, and whether the sweep completed. It records the number of candidates, the number actually preserved, and a bounded sample of preserved paths and sizes, including when a later rename or the final scan fails. Pool reconciliation deletes batches older than seven days while enforcement is enabled.
+
+Before automatic return archives a finished task’s local work, it checks which ordinary untracked dependencies the reset target will preserve. Tracked edits and unrelated files still go into the archive. When the archive omits dependencies, return verifies the same target commit and preservation policy under the slot lock and checks each omitted path against the incoming tree before checkout can replace it. Return also compares the omitted paths with the actual cleanup list under the incoming commit. If cleanup would remove an omitted path, it holds the lease before running Git clean.
+
+If the target commit stops ignoring workspace output, selective cleanup preserves that output in evidence before cleaning ordinary untracked files. After reset installs the target commit’s ignore rules, a second scan preserves newly ignored files. On return, the retiring lease still owns the slot during this scan. On check acquisition, the scan finishes before the dependency claim or check command runs. An incomplete observation stops acquisition. An escaping symlink encountered in the inventory or a failed move holds the slot for inspection. Repeated matching state failures use the pool quarantine circuit breaker. With `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only`, the daemon logs the proposed sweep. Candidates found before a return reset keep the lease active because reset could delete them. Candidates found after reset stay in place, and a subsequent check is deferred while they remain.
+
 ## Residents without a repository
 
 A resident launched with **No repository** uses a Mission-owned run directory instead of a
@@ -1072,3 +1232,36 @@ a submit-again remedy. Missing/invalid YAML and exhausted allowance skip with
 warnings before any availability probe. Complete normalized findings have their own 4 MiB /
 1,000-finding bound within the shared 64 MiB run quota; raw stdout/stderr keep their independent
 2 MiB cap. A semantic overflow or unavailable findings artifact blocks even on exit zero.
+
+### Quarantined slots from terminal tasks
+
+The daemon automatically removes a quarantined native pool slot, including its
+checkout and local work, once it verifies that the completed or explicitly killed
+task held the exact lease and has left the checkout. Kill requires both a successful stop acknowledgement
+and verified departure of the same session and task attempt. An acknowledgement survives
+a daemon restart. Kill records the leases present when the stop begins. A release
+during the stop remains eligible when its lease, owner, and dispatch still match.
+Each repository is checked independently, so a new owner of one slot keeps it
+while eligible sibling slots can be removed. If cleanup cannot read the leases, record the acknowledgement,
+or verify proof at departure, the stop and task settlement proceed. The slot stays
+quarantined while proof is missing.
+A routine discovery update for the same terminal process preserves a pending Kill.
+Forced retirement of the session card still needs runtime departure evidence. A
+restored session, replacement process, or newer dispatch invalidates the acknowledgement.
+Cancellation alone and unexplained session exits hold the slot. A released slot
+requires the same dispatch at the original task claim, release, and terminal
+settlement, even when the task still names the lease. That release history can also identify a killed task's slot
+after the task clears its checkout reference. Complete
+warns about loss of local work even after that reference has cleared. Cleanup compares the physical Git
+registration with the identity recorded at lease grant. A mismatch at the final
+check holds the checkout. Older leases without that record stay quarantined.
+Terminal cleanup can proceed after the remote default disappears. After the last
+Git preflight, the daemon rechecks checkout use before committing
+the handoff and starting removal. Git resolves the checkout path in the removal
+process. If an external process replaces the checkout after the daemon starts Git
+and before Git resolves the path, Git can delete the replacement and its local
+files.
+A partial prune carries the observed fingerprint of the remaining checkouts forward so their deadline survives. A later edit starts the usual new retention window. The completion handoff remains task-wide until retention verifies departure. If Git unregisters a checkout but leaves files behind, Reconcile records the partial removal and points the operator to explicit Destroy.
+The next dispatch can provision fresh capacity. Session discovery, process occupancy, workflow
+ownership, task archives and cleanup reservations must all permit removal.
+Report-only mode holds the slot. Existing retention deadlines still apply to other checkouts.

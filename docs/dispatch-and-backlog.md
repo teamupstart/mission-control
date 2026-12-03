@@ -208,11 +208,18 @@ word, a name that sounds like another agent's, one short syllable, or a voice co
 warnings explain and never block; **Dispatch** stays enabled whatever they say. Closed, the fold's
 summary names the call sign beside the Persona.
 
+Left blank, the task is given a call sign as it launches when a safe one is free: a distinctive
+name no other agent is heard as, from a short built-in list. If every safe name is taken, it
+launches without one. Your own call sign is always kept. See
+[Automatic call signs](voice.md#automatic-call-signs).
+
 A call sign is not the title and changes nothing the launch provisions. It is annotation, like
 priority: an update may set or clear it while the agent runs (a resident's task takes none; see
 [Call signs](voice.md#call-signs)), and with the
-[inbox](attention-and-alerts.md) naming rule and voice both on it is the name the inbox, the review
-modal, question cards and alerts print for the session.
+[inbox](attention-and-alerts.md) naming rule and voice both on it is the name the review modal,
+question cards outside the inbox and alerts print for the session. The inbox prints it in quotes
+beside the title instead; see [One name for an agent](attention-and-alerts.md#one-name-for-an-agent). [Call signs](voice.md#call-signs) covers
+when it also titles the session's card.
 
 A task in the backlog answers to its call sign only once it launches. From then on it is listed
 while it runs and while it is hibernated, however long it sleeps. Once it stops it stays listed
@@ -875,8 +882,7 @@ attributed to that work" - and the backlog autopilot does not offer it that task
 dispatched to a new agent. An agent started for the task's own work unit takes it, which is how
 a plan's phase tasks can follow one another on one agent. An agent started with none takes any
 task, and that task emits no work unit until the agent's next start. The rule reads only what
-the agent was started with, never the `work-unit-id` preview, so it holds after the preview is
-switched off; with the preview never switched on no agent has one and nothing is refused.
+the agent was started with.
 
 **Each task keeps its own record.** The card shows the task the agent is executing, or the
 one it most recently finished until it takes another; the previous task keeps its own
@@ -1109,11 +1115,14 @@ handoff to a workflow keeps those resources until final completion. **Clean up**
 explicit way to discard a retained checkout. A task assigned to an existing agent without
 an owned worktree has no task checkout to collect.
 
-That reprieve is not indefinite. A terminal task's checkouts are removed automatically once
-**30 days pass without a Git-visible change** in any of them - see
-[task worktree retention](worktrees-and-checks.md#task-worktree-retention). Uncommitted,
-untracked and unpushed work is deleted at that boundary, and any change to a tree resets the
-clock for the whole task. **Clean up** works exactly as before throughout the window, and when
+That reprieve is not indefinite. A terminal task's checkouts are removed automatically once the
+[retention window](configuration.md#task-worktree-retention), **7 days** by default, passes
+**without a Git-visible change** in any of them - see
+[task worktree retention](worktrees-and-checks.md#task-worktree-retention). Local files and
+unpublished commits hold an ordinary checkout rather than being deleted. A native pool slot's
+local work and an orphaned checkout's local-only files are archived before the return, and a
+slot's unpublished commits stay on their branch. Any change to a tree resets the clock for the
+whole task. **Clean up** works exactly as before throughout the window, and when
 the automatic cleanup succeeds the row's cleanup control simply disappears from every open
 dashboard. If a due cleanup cannot finish - a provider refuses, a process still holds the
 tree, a checkout cannot be read - the resources stay recorded, the row says the cleanup is
@@ -1134,6 +1143,12 @@ keeps every checkout it holds - it does not free one on the spot, because a rebo
 evidence that anybody is finished with the work in a tree. The retention clock a checkout
 already had survives the settlement rather than restarting, so a daemon restarted every day
 cannot postpone cleanup forever.
+
+Before sending a command to a terminal backend, the daemon records the launch receipt on the task.
+If it restarts while waiting for a reply or after a timeout, it uses that receipt to check the
+wrapper's start and exit records. A confirmed inactive terminal is shown as ended. Its checkouts
+keep their existing retention deadline, and retry stays blocked while any checkout is retained.
+An unverifiable launch keeps its uncertain status.
 
 ### Send a dispatched task back to the backlog
 
@@ -1988,9 +2003,10 @@ a self-hosted Jira reached through the CLI needs no allowlist entry at all.
 
 Two operational notes. The environment is the **daemon's**, read when it sweeps - exporting
 the variables in a shell after the daemon started does not reach it, so restart the daemon
-(`make restart`) after adding them. And behind a TLS-inspecting VPN the REST rung needs the
-proxy's CA in `NODE_EXTRA_CA_CERTS` in that same environment; certificate verification is
-never disabled to work around it.
+(`make restart`) after adding them. Behind a TLS-inspecting VPN the REST rung trusts the
+proxy's CA when it is in the operating system's certificate store (the macOS keychain), which the
+daemon adds to Node's roots at start, or in `NODE_EXTRA_CA_CERTS` in that same environment;
+certificate verification is never disabled to work around it.
 
 **A broken credential never reads as "no issues".** That is the whole reason `preflight`
 exists, and **Check it works** distinguishes, each naming one thing to go and do:
@@ -2005,7 +2021,7 @@ exists, and **Check it works** distinguishes, each naming one thing to go and do
 | `the jira CLI is installed but not configured … run jira init` | installed, never pointed at a site |
 | `the jira CLI is not authenticated` / `Jira rejected the JIRA_API_TOKEN / JIRA_EMAIL credential (HTTP 401)` | the credential is wrong or expired |
 | `Jira could not run this query (HTTP 400) - <what Jira said>` | the JQL is the problem, not the credential |
-| `could not reach Jira at <host> (ECONNREFUSED)` | wrong host, or the VPN/CA above. The code in brackets is the cause - `ENOTFOUND` is a typo'd host, a certificate error is `NODE_EXTRA_CA_CERTS` |
+| `could not reach Jira at <host> (ECONNREFUSED)` | wrong host, or the VPN/CA above. The code in brackets is the cause - `ENOTFOUND` is a typo'd host, a certificate error is the proxy's CA missing from the system store and `NODE_EXTRA_CA_CERTS` |
 | `the jira CLI did not answer within 20s - it may be waiting for input` | the CLI is prompting, which a background sweep cannot answer. Run it once by hand to see what it wants |
 | `the Jira site must be a host, not a URL carrying a credential` | the site names one server and would send the token to another - set it to the host on its own |
 | `refusing to send JIRA_API_TOKEN to <host>` | that host is not Jira Cloud and is not in `JIRA_ALLOWED_HOSTS`. Name it there if it really is your Jira; the CLI rung keeps working regardless |
@@ -2270,10 +2286,9 @@ never satisfies those ordinary edges. Repository plans and mixed code-and-plan s
 using their ordinary planning-task merge dependency. See [managed plans](managed-plans.md) for
 the versioned tool contract, validation compatibility, retention and recovery.
 
-### Change a pinned plan revision (preview)
+### Change a pinned plan revision
 
-Enable **Change pinned plan revision** in Settings > Feature flags. In a backlog task's
-Dependencies section, choose **Change pinned revision**, enter the exact plan ID, revision,
+In a backlog task's Dependencies section, choose **Change pinned revision**, enter the exact plan ID, revision,
 and comma-separated Markdown filenames, then choose **Preview revision change**. The preview
 shows the old and new pins and the prerequisites it will remove, add, and retain. Save applies
 the input and originating prerequisite together; Cancel revision change leaves them untouched.
@@ -2294,8 +2309,7 @@ The MCP **update_task** tool accepts the same action as
 `repoKey`, `planId`, `revision`, and `files`. Use `previewOnly: true` to inspect
 `before` and `after` without writing, then repeat with `previewOnly: false` to save.
 The optional timestamp binds the preview to the task configuration you read.
-This release also adds explicit `planInputs` and `dependencies` array edits to MCP `update_task`,
-independently of the preview flag. This extends to MCP the raw atomic edit already supported by
-the dashboard endpoint. MCP requests remain authenticated and use existing task, repository, and
-dependency validation. Do not combine those arrays with `planInputChange`. Only the `planInputChange`
-action and `previewOnly` mode require the flag; omitted fields keep their saved values.
+MCP `update_task` also accepts explicit `planInputs` and `dependencies` array edits, the raw
+atomic edit the dashboard endpoint supports. MCP requests remain authenticated and use existing
+task, repository, and dependency validation. Do not combine those arrays with `planInputChange`.
+Omitted fields keep their saved values.

@@ -2,7 +2,6 @@ import { Fragment, useContext, useEffect, useState } from "react";
 import type { Session } from "@shared/types.ts";
 import { residentRestartRequestId } from "@shared/residents.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { authorizeResidentLaunch } from "../lib/session-control-authorization.ts";
 import { controlResident, type ResidentControlAction } from "./api.ts";
 import { residentLoopActions, residentLoopPresentation, type ResidentLoopDetails } from "./loop-presentation.ts";
@@ -36,8 +35,7 @@ export function ResidentLoopStatusLine({ loop, session, tags = false }: {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [loop.nextWakeAt]);
-  const activeHours = useFeatureFlag("resident-active-hours");
-  const { tone, label, iteration, next, queued, reasons, compaction, summary, compactionSummary } = residentLoopPresentation(loop, session, now, activeHours);
+  const { tone, label, iteration, next, queued, reasons, compaction, summary, compactionSummary } = residentLoopPresentation(loop, session, now);
   if (tags) {
     return <span className="resident-loop-status resident-loop-tags" aria-label="Resident loop status">
       <span className="resident-loop-tag-row">
@@ -103,7 +101,8 @@ export function ResidentLoopControls({ mark, menu = false, feedback }: {
     catch (err) { failure = err instanceof Error ? err.message : String(err); }
     finally { setFeedback({ busy: false, error: failure }); }
   };
-  return <span className="resident-loop-controls" onClick={(event) => event.stopPropagation()}>
+  // The click only stops propagation so a press does not also open the row beneath.
+  return <span className="resident-loop-controls" role="presentation" onClick={(event) => event.stopPropagation()}>
     {residentLoopActions(mark).map(({ label, action }, index) => (
       <Tooltip key={index} label={actionDescriptions[action]}>
         <button type="button" role={menu ? "menuitem" : undefined} className="btn btn-ghost" disabled={busy}

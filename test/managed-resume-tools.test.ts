@@ -1,17 +1,17 @@
 // Transport must be usable before stop; a terminal's credentials outlive daemon uncertainty.
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, renameSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { managedResumeFixture } from "./helpers/managed-resume-fixture.ts";
+import { managedResumeFixture, writeResumeProcessInventory } from "./helpers/managed-resume-fixture.ts";
 import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 import { meta, mkSession, mkTask } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "managed-resume-"));
+const home = tempDir("managed-resume-");
 process.env.MISSION_HOME = home;
 process.env.MISSION_CLAUDE_BIN = process.execPath;
 process.env.MISSION_CODEX_BIN = process.execPath;
@@ -32,6 +32,29 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 const session = (id: string) => mkSession({ id, runtime: "sdk", agentSessionId: id, cwd: home, terminals: [] });
 const context = { managed: true, requiredTools: [], extraDirs: [] } as const;
+
+for (const replaced of ["cwd", "extra"] as const) {
+  test(`a queued history guard refuses a replaced ${replaced} before executing the agent`, async () => {
+    const {directoryIdentity} = await import("../src/server/terminal/directory-grant.ts");
+    const cwd = tempDir("queued-cwd-"), extra = tempDir("queued-extra-");
+    const marker = join(home, "executed-" + replaced);
+    const prepared = await prepareTerminalResume({...session("queued-" + replaced), cwd}, {...context, extraDirs: [extra],
+      directoryGrants: [cwd, extra].map(path => ({path, identity: directoryIdentity(path)}))});
+    const path = join(prepared.stateHome, "launch.json");
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({...record, argv: [process.execPath, "-e", "require('fs').writeFileSync(process.argv[1], 'ran')", marker]}));
+    prepared.beginLaunch();
+    const directory = replaced === "cwd" ? cwd : extra;
+    renameSync(directory, directory + "-original");
+    mkdirSync(directory);
+    const result = spawnSync(prepared.wrappedArgv[0]!, prepared.wrappedArgv.slice(1), {cwd: prepared.lease.home,
+      encoding: "utf8", timeout: 15000, env: {...process.env, MISSION_PS_BIN: writeResumeProcessInventory(home)}});
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /directory grant is unavailable/);
+    assert.equal(existsSync(marker), false);
+    assert.equal(resumeLeaseStatus(prepared.lease).state, "completed");
+  });
+}
 
 test("concurrent session aliases admit only one preparation for a native conversation", async () => {
   const source = session("shared-native-conversation");
@@ -394,16 +417,7 @@ const t=setInterval(()=>{if(existsSync(${JSON.stringify(stop)}))clearInterval(t)
     // Parallel workers can start new orphans that correctly make real inventory ambiguous.
     // Isolate only this positive cleanup proof; crash and detached regressions use real ps.
     // Use shell builtins so cold Node startup cannot consume the guard's ps timeout.
-    const ps = join(home, "unambiguous-ps");
-    writeFileSync(ps, `#!/bin/sh
-date='Wed Sep 30 12:34:56 2026'
-if [ "$1" = '-p' ]; then
-  printf '%s\\n' "$date"
-else
-  printf '1 0 %s\\n%s 1 %s\\n' "$date" "$PPID" "$date"
-fi
-`, { mode: 0o755 });
-    env.MISSION_PS_BIN = ps;
+    env.MISSION_PS_BIN = writeResumeProcessInventory(home);
   }
   const child = spawn(p.wrappedArgv[0]!, p.wrappedArgv.slice(1), { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   let stderr = "";
@@ -466,16 +480,7 @@ renameSync(${JSON.stringify(marker + ".tmp")},${JSON.stringify(marker)});`);
   writeFileSync(configPath, JSON.stringify({ ...config, argv: [process.execPath, script] }));
   p.beginLaunch();
   // The same unambiguous inventory the real-wrapper cases use, so the guard's ps reads are quick.
-  const ps = join(home, "work-unit-ps");
-  writeFileSync(ps, `#!/bin/sh
-date='Wed Sep 30 12:34:56 2026'
-if [ "$1" = '-p' ]; then
-  printf '%s\\n' "$date"
-else
-  printf '1 0 %s\\n%s 1 %s\\n' "$date" "$PPID" "$date"
-fi
-`, { mode: 0o755 });
-  const env: NodeJS.ProcessEnv = { ...process.env, MISSION_PS_BIN: ps, WORK_UNIT_ID: "wu_01JD00000000000000000000PN" };
+  const env: NodeJS.ProcessEnv = { ...process.env, MISSION_PS_BIN: writeResumeProcessInventory(home), WORK_UNIT_ID: "wu_01JD00000000000000000000PN" };
   const child = spawn(p.wrappedArgv[0]!, p.wrappedArgv.slice(1), { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   let stderr = "";
   child.stderr.on("data", (data) => { stderr += data; });

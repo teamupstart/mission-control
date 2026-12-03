@@ -1,3 +1,5 @@
+import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV } from "@shared/harness-runtime.mjs";
+import { operatorInputGuidance } from "../ask-channel-prompt.ts";
 import { claudeAdvisorEnvironment } from "./claude/advisor-environment.ts";
 import { piHooks } from "./pi/hooks.ts";
 import { claudeResumeTools, codexResumeTools, piResumeTools } from "./resume-tools.ts";
@@ -17,6 +19,7 @@ import type {
   SdkSpec,
   TranscriptMessages,
   TranscriptSpec,
+  TranscriptSession,
   TuiSpec,
   UsageSpec,
 } from "./types.ts";
@@ -136,6 +139,7 @@ export const HARNESSES: Record<AgentType, Harness> = {
     advisorEnvironment: claudeAdvisorEnvironment,
     // Stream-json stdin embedded, a pane paste in a terminal: neither has a byte ceiling.
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
+    terminalInputGuidance: null,
   },
   // `hooks` was null here, as a statement rather than a gap - "Codex pushes nothing at
   // us". The spike that was supposed to test that claim did, and refuted it: Codex takes
@@ -197,6 +201,8 @@ export const HARNESSES: Record<AgentType, Harness> = {
     advisorEnvironment: null,
     // App-server JSON-RPC embedded, a pane paste in a terminal: neither has a byte ceiling.
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
+    // Carry the full request format in turn one. The startup hook supplies the Plan Mode rule.
+    terminalInputGuidance: async () => ({ turnOneSuffix: `\n\n${operatorInputGuidance()}` }),
   },
   // Pi (`@earendil-works/pi-coding-agent`), the Phase 5 acceptance harness. The mirror image
   // of Codex on this axis: `hooks: null` (pi pushes nothing - its extensions are in-process
@@ -253,6 +259,15 @@ export const HARNESSES: Record<AgentType, Harness> = {
     // In-process embedded. In a terminal, turn one is the positional launch message
     // (`preparePiLaunch`), bounded by the kernel per argument and with the environment.
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: launchArgumentTurnOne() },
+    terminalInputGuidance: async (standing) => {
+      const { piExtensionLinkPath } = await import("../environment/pi-extension.ts");
+      return {
+        args: ["--extension", piExtensionLinkPath()],
+        env: {
+          [MISSION_PI_DISPATCH_INSTRUCTIONS_ENV]: standing.mechanism === "pi-append-system-prompt" ? standing.text : "",
+        },
+      };
+    },
   },
 };
 
@@ -288,7 +303,7 @@ export function allHarnesses(): Harness[] {
 }
 
 /** A session's transcript capability, or null when its harness records nothing readable. */
-export function transcriptFor(session: Session): TranscriptSpec | null {
+export function transcriptFor(session: Pick<Session, "agent">): TranscriptSpec | null {
   return HARNESSES[session.agent].transcript;
 }
 
@@ -463,7 +478,7 @@ export interface SessionMessages {
  * Order matters: the capability is checked BEFORE the file is located, so a harness that
  * cannot answer never pays for the search.
  */
-export function sessionMessages(session: Session): SessionMessages | null {
+export function sessionMessages(session: TranscriptSession): SessionMessages | null {
   const spec = transcriptFor(session);
   if (!spec?.messages) return null;
   const path = spec.locate(session);

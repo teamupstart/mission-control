@@ -24,26 +24,28 @@ import { getTaskTitles } from "./db.ts";
 // the session row, the review row, Foreman's prompts and every agent's tool results keep the
 // agent's own words, ids included: those readers act on ids. The seams that call it are the
 // dashboard's channels and nothing else - the event stream (`sse.ts`), the conversation's
-// stream and history pages (`transcript-stream.ts`, `routes.ts`), and the Sitrep report built
-// from the same snapshot (`/api/report`, `/api/report.md`).
+// stream and history pages (`transcript-stream.ts`, `routes.ts`), and the Sitrep report's
+// activity and reasons (`/api/report`, `/api/report.md`).
 
 /** The part of the registry this reads: the tasks it holds live. */
 export interface LiveTaskTitles {
   getTask(id: string): { title: string } | undefined;
 }
 
-/**
- * Id-shaped tokens already known to name no task, so a session whose activity line carries an
- * agent session id or a request id does not query the database on every upsert. Bounded, and
- * consulted only after the live registry, so a task created later is still named.
- */
-const NOT_A_TASK_LIMIT = 4096;
+const TEXT_CACHE_LIMIT = 1024;
+const TEXT_CACHE_MAX_LENGTH = 4096;
+
+interface PresentedText {
+  candidates: readonly string[];
+  titles: ReadonlyMap<string, string>;
+  output: string;
+}
 
 /** The durable half of a lookup: titles of whichever ids name a saved task, in any status. */
 export type SavedTaskTitles = (ids: readonly string[]) => Map<string, string>;
 
 export class TaskTitlePresenter {
-  private readonly notATask = new Set<string>();
+  private readonly presentedText = new Map<string, PresentedText>();
 
   constructor(
     private readonly live: LiveTaskTitles,
@@ -52,28 +54,30 @@ export class TaskTitlePresenter {
 
   /** `text` with every task id in it replaced by that task's quoted title. */
   text(text: string): string {
-    const candidates = taskIdCandidates(text);
-    if (candidates.length === 0) return text;
+    const cached = this.presentedText.get(text);
+    if (cached?.candidates.length === 0) return text;
+    const candidates = cached?.candidates ?? taskIdCandidates(text);
     const titles = new Map<string, string>();
     const missing: string[] = [];
     for (const id of candidates) {
       const title = this.live.getTask(id)?.title;
       if (title) titles.set(id, title);
-      else if (!this.notATask.has(id)) missing.push(id);
+      else missing.push(id);
     }
     if (missing.length > 0) {
       const durable = this.savedTitles(missing);
-      // A failed read learns nothing, so nothing is remembered as "not a task": the next frame
-      // asks again rather than showing the id for as long as the cache holds it.
-      if (durable) {
-        for (const id of missing) {
-          const title = durable.get(id);
-          if (title) titles.set(id, title);
-          else this.rememberNotATask(id);
-        }
-      }
+      for (const [id, title] of durable ?? []) if (title) titles.set(id, title);
     }
-    return titles.size === 0 ? text : withTaskTitles(text, titles);
+    // The same words can reference a renamed, newly created or deleted task.
+    if (cached && candidates.every((id) => cached.titles.get(id) === titles.get(id))) return cached.output;
+    const output = titles.size === 0 ? text : withTaskTitles(text, titles);
+    if (text.length <= TEXT_CACHE_MAX_LENGTH && output.length <= TEXT_CACHE_MAX_LENGTH) {
+      if (!cached && this.presentedText.size >= TEXT_CACHE_LIMIT) {
+        this.presentedText.delete(this.presentedText.keys().next().value!);
+      }
+      this.presentedText.set(text, { candidates, titles, output });
+    }
+    return output;
   }
 
   /** A session's agent-written lines: what it says it is doing, and why it is blocked. */
@@ -207,11 +211,6 @@ export class TaskTitlePresenter {
       console.warn(`[task-titles] could not read saved task titles: ${String(error)}`);
       return null;
     }
-  }
-
-  private rememberNotATask(id: string): void {
-    if (this.notATask.size >= NOT_A_TASK_LIMIT) this.notATask.clear();
-    this.notATask.add(id);
   }
 }
 

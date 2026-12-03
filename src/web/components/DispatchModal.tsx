@@ -1,10 +1,9 @@
 import { PinnedPlanChange, type PinnedPlanSelection } from "./PinnedPlanChange.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
-import { PINNED_PLAN_CHANGE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { managedPlanPreview, type TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
 import { dependencyInputKey, dependencyInputOf } from "@shared/task-bulk.ts";
 import { STACKING_SHIPPED_DEFAULT, type StackingMode } from "@shared/stacking.ts";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type MutableRefObject } from "react";
 import {
   AGENT_TYPES,
   TASK_KINDS,
@@ -24,7 +23,7 @@ import {
   taskKindModel,
 } from "@shared/kind-defaults.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import { modelLabel } from "@shared/model.ts";
+import { modelLabel, providerModelDefault } from "@shared/model.ts";
 import { ADVISOR_CHOICE_LABELS, resolveLaunchAdvisor, type AdvisorResolution } from "@shared/advisor.ts";
 import {
   SEE_WORK_TOUR_DEMO_INTENT,
@@ -204,6 +203,8 @@ export function pipelineAgentForKindTransition(
   return agent;
 }
 
+const dependencyKey = dependencyInputKey;
+
 /**
  * What a fresh dispatch form holds: nothing, except the repo the last one went to.
  *
@@ -212,10 +213,10 @@ export function pipelineAgentForKindTransition(
  * than beside the rest of the draft shape because it is the one piece that reads the
  * browser: `lib/task-draft.ts` stays a pure translation between a form and a task.
  */
-function freshDispatchDraft(): DispatchDraft {
+function freshDispatchDraft(repoRoot = readLastDispatchRepo()): DispatchDraft {
   return {
     ...EMPTY_DISPATCH_DRAFT,
-    repoRoot: readLastDispatchRepo(),
+    repoRoot,
     // Secondary repos widen one task's worktree and write scope. They are never a default
     // for the next task, even though the primary repo deliberately remains sticky.
     extraRepoRoots: [],
@@ -247,7 +248,7 @@ function freshTourDispatchDraft(preview: SeeWorkTourDispatchPreview): DispatchDr
     title: "Tour demo",
     kind: "ship",
     agent: "codex",
-    model: "gpt-6-sol",
+    model: providerModelDefault("codex", "balanced"),
     workflowId: null,
   };
 }
@@ -303,9 +304,9 @@ type StashedDependencies = DispatchDraft["dependencies"] | typeof NO_STASH;
  * against the seed instead of "" is what keeps Clear greyed out on a form nobody has
  * touched yet.
  */
-function isEmptyDispatchDraft(d: DispatchDraft): boolean {
+function isEmptyDispatchDraft(d: DispatchDraft, seedRepo = readLastDispatchRepo()): boolean {
   return (
-    d.repoRoot.trim() === readLastDispatchRepo() &&
+    d.repoRoot.trim() === seedRepo &&
     d.extraRepoRoots.length === 0 &&
     !d.intent.trim() &&
     !d.title.trim() &&
@@ -646,8 +647,9 @@ export function harnessDefaultsLine(
  * a save that was only meant to fix a typo. So the slot carries the seed it was built
  * from, and a reopen whose row has moved on drops it and starts from the row.
  */
-export function DispatchLayer({
+function DispatchDraftOwner({
   opening,
+  suspended = false,
   tasks = [],
   sessions = [],
   personas = [],
@@ -679,6 +681,8 @@ export function DispatchLayer({
    * applies it.
    */
   opening: DispatchOpening | null;
+  /** A card-only route hides the form while this owner retains its drafts and attachment URLs. */
+  suspended?: boolean;
   tasks?: Task[];
   sessions?: Session[];
   /** Live Personas, for the Ensemble evaluator-guidance selector and the Advanced Persona choice. */
@@ -739,7 +743,8 @@ export function DispatchLayer({
   const requested = openingProblem ? null : opening;
   const editTask = requested?.kind === "edit" ? requested.task : null;
   const tourDemo = requested?.kind === "tour" ? requested.demo : null;
-  const [draft, setDraft] = useState<DispatchDraft>(freshDispatchDraft);
+  const seedRepo = requested?.kind === "new" ? requested.followUp?.repoRoot : undefined;
+  const [draft, setDraft] = useState<DispatchDraft>(() => freshDispatchDraft(seedRepo));
   // Lives with the draft, which outlives the modal: a guess left by a closed form is still a guess.
   const draftProvisionalWorkflow = useRef<ProvisionalWorkflow | null>(null);
   // The tour demonstrates the real form without borrowing or erasing the operator's draft.
@@ -790,6 +795,7 @@ export function DispatchLayer({
   const tourDraftRef = useRef(tourSlot?.draft ?? null);
   const ensembleDraftRef = useRef(ensembleDraft);
   draftRef.current = draft;
+  useEffect(() => () => revokeAttachments(draftRef.current.attachments), []);
   tourDraftRef.current = tourSlot?.draft ?? null;
   ensembleDraftRef.current = ensembleDraft;
 
@@ -1022,9 +1028,9 @@ export function DispatchLayer({
 
   /** Clear, for a fresh dispatch: blank but for the seeded repo, as it opened. */
   const onNewRevert = useCallback(() => {
-    setDraft(freshDispatchDraft());
+    setDraft(freshDispatchDraft(seedRepo));
     setGuidedPass(null);
-  }, []);
+  }, [seedRepo]);
 
   /**
    * Clear the Ensemble draft: reset the compose fields AND rotate the request id, so the next
@@ -1032,10 +1038,10 @@ export function DispatchLayer({
    */
   const onEnsembleClear = useCallback(() => {
     revokeAttachments(draftRef.current.attachments);
-    setDraft(freshDispatchDraft());
+    setDraft(freshDispatchDraft(seedRepo));
     setGuidedPass(null);
     setEnsembleDraft(freshEnsembleDraft());
-  }, []);
+  }, [seedRepo]);
 
   /**
    * An Ensemble was accepted. Like a Single dispatch it clears the compose draft and revokes
@@ -1066,7 +1072,7 @@ export function DispatchLayer({
   );
 
   if (openingProblem) return refuse(openingProblem);
-  if (requested === null) return null;
+  if (requested === null || suspended) return null;
   refused.current = null;
 
   /**
@@ -1207,6 +1213,7 @@ export function DispatchLayer({
       onDraftChange={setDraft}
       provisionalWorkflowRef={draftProvisionalWorkflow}
       onAttachmentsChange={onAttachmentsChange}
+      seedRepo={seedRepo}
       onRevert={onNewRevert}
       onClose={onClose}
       onSubmitted={onSubmitted}
@@ -1220,6 +1227,16 @@ export function DispatchLayer({
       personas={personas}
     />
   );
+}
+
+export function DispatchLayer({ repairFollowUpId, ...props }: React.ComponentProps<typeof DispatchDraftOwner> & { repairFollowUpId?: string }) {
+  const followUp = props.opening?.kind === "new" ? props.opening.followUp : undefined;
+  const retainedId = followUp?.id ?? repairFollowUpId;
+  // Keep the regular owner's drafts and guided progress mounted underneath the temporary form.
+  return <>
+    <DispatchDraftOwner {...props} opening={followUp ? null : props.opening} />
+    {retainedId && <DispatchDraftOwner key={retainedId} {...props} opening={followUp ? props.opening : null} />}
+  </>;
 }
 
 /**
@@ -1245,6 +1262,7 @@ function DispatchModal({
   onDraftChange,
   provisionalWorkflowRef,
   onAttachmentsChange,
+  seedRepo,
   onRevert,
   onClose,
   onSubmitted,
@@ -1275,6 +1293,7 @@ function DispatchModal({
   provisionalWorkflowRef?: MutableRefObject<ProvisionalWorkflow | null>;
   onAttachmentsChange: (attachments: PendingAttachment[]) => void;
   /** Discard the working copy - an empty form for a create, the live row for an edit. */
+  seedRepo?: string;
   onRevert: () => void;
   onClose: () => void;
   onSubmitted: (submitted: DispatchDraft, savedPinTask?: Task) => void;
@@ -1516,7 +1535,10 @@ function DispatchModal({
    * hold the no-pass value even while the separate new-dispatch draft has saved progress.
    */
   const pass = guidedApplies ? (guidedPass ?? startGuidedPass()) : NO_GUIDED_PASS;
-  const setPass = (next: GuidedPass | null): void => onGuidedPassChange?.(next);
+  const setPass = useCallback(
+    (next: GuidedPass | null): void => onGuidedPassChange?.(next),
+    [onGuidedPassChange],
+  );
   const guidedRunning = isGuidedPassRunning(pass);
   const drop = useImageDrop({
     attachments: draft.attachments,
@@ -1558,7 +1580,6 @@ function DispatchModal({
         ? undefined
         : (runId, submittedEnsemble) => onEnsembleLaunched(runId, draft, submittedEnsemble),
   });
-  const pinChangesEnabled = useFeatureFlag(PINNED_PLAN_CHANGE_FLAG_ID);
   // Voice addressing: the Advanced fold's call sign, checked against who else answers to a name.
   const voiceNames = useFeatureFlag(VOICE_FLAG);
   const voiceRoster = useContext(VoiceRosterContext);
@@ -1587,7 +1608,6 @@ function DispatchModal({
   const planRequirementsProblem = hasPlanPins
     ? planRequirementsResult?.error ?? (planRequirementsResult ? null : "Checking pinned plan prerequisites…")
     : null;
-  const dependencyKey = dependencyInputKey;
   function removalReason(key: string): string | null {
     if (pinPreviewPending) return "Wait for the revision preview before editing dependencies.";
     if (busy) return "Wait for the current task action before editing dependencies.";
@@ -1919,6 +1939,16 @@ function DispatchModal({
     return agent === draft.agent ? {} : { model: "", effort: "", advisorModel: "" };
   }
 
+  // The two agent-following effects below answer a change of kind, runtime or defaults, not
+  // every render: these read the latest draft writer and agent list without becoming triggers.
+  const switchDraftAgent = useEffectEvent((agent: AgentType) => {
+    update({ agent, ...overridesForAgent(agent) });
+  });
+  const agentSelectable = useEffectEvent((agent: AgentType) => selectableAgents.includes(agent));
+  // The Agent label wraps its select through a Tooltip, which hides the nesting from a
+  // static check; the explicit id says the same association outright.
+  const agentSelectId = useId();
+
   // Pipeline host constraints can change while this modal stays open. Kind selection applies
   // the same rule immediately, while this effect preserves it when a live config refresh moves
   // an existing Pipeline draft between the managed SDK and Claude-only Terminal hosts.
@@ -1929,10 +1959,7 @@ function DispatchModal({
       draft.agent,
     );
     if (normalizedAgent === draft.agent) return;
-    update({
-      agent: normalizedAgent,
-      ...overridesForAgent(normalizedAgent),
-    });
+    switchDraftAgent(normalizedAgent);
   }, [draft.agent, draft.kind, pipelineLaunchRuntime]);
 
   /**
@@ -1962,8 +1989,8 @@ function DispatchModal({
     if (editing || tourDemo || draft.agentPinned || !defaults) return;
     if (!usesHarness) return;
     const wanted = taskKindAgent(defaults, draft.kind);
-    if (wanted === draft.agent || !selectableAgents.includes(wanted)) return;
-    update({ agent: wanted, ...overridesForAgent(wanted) });
+    if (wanted === draft.agent || !agentSelectable(wanted)) return;
+    switchDraftAgent(wanted);
   }, [defaults, draft.agent, draft.agentPinned, draft.kind, editing, tourDemo, usesHarness]);
 
   // ---- the guided pass ----------------------------------------------------------------
@@ -2198,7 +2225,7 @@ function DispatchModal({
   const guidedLeave = useCallback((): void => {
     setPass(endGuidedPass(pass));
     setHighlight(null);
-  }, [onGuidedPassChange, pass]);
+  }, [setPass, pass]);
 
   /**
    * The pass's keys, offered the event before the dialog's own ⌘↵ and reporting whether it
@@ -3225,7 +3252,7 @@ function DispatchModal({
                 under it. Always rendered, so the grid's items do not change shape when a
                 pass starts. */}
             <div className={`dispatch-crew-cell${guidedAnchor("harness")}`}>
-              <label className={`field${guidedDimUnless("harness")}`}>
+              <label className={`field${guidedDimUnless("harness")}`} htmlFor={agentSelectId}>
                 <span className="field-label">Agent</span>
                 <Tooltip label={AGENT_FIELD_TIP}>
                   <span
@@ -3233,6 +3260,7 @@ function DispatchModal({
                     style={{ ["--agent-accent" as string]: AGENT_IDENTITY[draft.agent].accent }}
                   >
                     <select
+                      id={agentSelectId}
                       className="field-input"
                       value={draft.agent}
                       disabled={!usesHarness && !managedPipeline}
@@ -3439,7 +3467,7 @@ function DispatchModal({
                     value={draft.callSign}
                     onChange={(callSign) => update({ callSign })}
                     roster={callSignRoster}
-                    placeholder="A short spoken name, like Atlas"
+                    placeholder="Leave blank to get one automatically"
                   />
                 )}
                 {draft.kind === "plan" && (
@@ -3700,8 +3728,8 @@ function DispatchModal({
                           {planRequirementsResult?.requirements.find(requirement => requirement.input.planId === input.planId && requirement.input.revision === input.revision)?.title ?? input.planId} revision {input.revision}
                         </a>
                       </Tooltip>{" · "}{input.files.join(", ")}
-                      {(pinChangesEnabled || editingPin === inputIndex) && editing && <PinnedPlanChange key={pinReset} task={editing} input={input}
-                        disabled={!pinChangesEnabled || busy || (editingPin !== null && editingPin !== inputIndex) || JSON.stringify(draft.dependencies) !== JSON.stringify(editing.dependencies.map(dependencyInputOf))}
+                      {editing && <PinnedPlanChange key={pinReset} task={editing} input={input}
+                        disabled={busy || (editingPin !== null && editingPin !== inputIndex) || JSON.stringify(draft.dependencies) !== JSON.stringify(editing.dependencies.map(dependencyInputOf))}
                         onPending={setPinPreviewPending}
                         onEditing={open => setEditingPin(open ? inputIndex : null)}
                         onChange={selection => { setPinSelection(selection); if (selection) update({}); }} />}
@@ -3968,7 +3996,7 @@ function DispatchModal({
             onClick={mode.kind === "ensemble" ? mode.onEnsembleClear : clearDraft}
             disabled={
               busy ||
-              (ensembleMode ? false : editing ? !editDirty : isEmptyDispatchDraft(draft))
+              (ensembleMode ? false : editing ? !editDirty : isEmptyDispatchDraft(draft, seedRepo))
             }
           >
             {editing ? "Revert" : "Clear"}

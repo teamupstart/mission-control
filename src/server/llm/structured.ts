@@ -105,7 +105,7 @@ export async function runStructured<S extends ZodTypeAny = ZodTypeAny, T = TypeO
   extract: (raw: string) => T | ModelReplyMiss | null,
   label = "The model",
   observer?: StructuredAttemptObserver,
-  opts?: { shapeGuaranteed?: boolean; maxAttempts?: 1 | 2 },
+  opts?: { shapeGuaranteed?: boolean; maxAttempts?: 1 | 2; preparePrompt?: (request: string) => string | null },
 ): Promise<StructuredResult<T>> {
   // A provider-guaranteed INPUT shape makes a JSON-syntax re-prompt redundant. Extraction
   // still runs below on every path: callers consume Zod's OUTPUT type, including transforms
@@ -114,7 +114,9 @@ export async function runStructured<S extends ZodTypeAny = ZodTypeAny, T = TypeO
   const attempts = opts?.shapeGuaranteed || opts?.maxAttempts === 1 ? 1 : 2;
   let miss: ModelReplyMiss | null = null;
   for (let index = 0; index < attempts; index++) {
-    const p = index === 0 ? prompt : `${prompt}\n\n${retryInstruction(miss)}`;
+    const request = index === 0 ? prompt : `${prompt}\n\n${retryInstruction(miss)}`;
+    const p = opts?.preparePrompt ? opts.preparePrompt(request) : request;
+    if (p === null) return { kind: "failed", reason: "Correction cannot fit the request ceiling", cause: "cancelled" };
     const attempt = index + 1;
     let raw: string;
     try {
@@ -151,9 +153,8 @@ export async function runStructured<S extends ZodTypeAny = ZodTypeAny, T = TypeO
  * Why a model reply could not be used, in terms safe to hand straight back to the model.
  *
  * `json` means no candidate parsed as JSON at all. `schema` means one did and failed
- * validation; `issues` then names at most `MAX_REPLY_ISSUES` field paths with a clipped
- * message each, built from the issue's code and never from the reply's own content, so a
- * retry prompt can quote it without echoing untrusted text back.
+ * validation. The default formatter bounds schema issues and omits reply content. Persona
+ * citation diagnostics also identify rejected references in the frozen evidence manifest.
  *
  * A class rather than a tagged object so `runStructured` can tell it apart from any value a
  * caller's schema could produce.
@@ -258,11 +259,19 @@ export function parseModelJson<S extends ZodTypeAny>(raw: string, schema: S): Ty
 /**
  * `parseModelJson`, but a miss says why: the extractor to hand `runStructured`, so its retry
  * names the real problem. Issues come from the first candidate that parsed as JSON, which
- * is the most specific one the ladder found.
+ * is the most specific one the ladder found. A caller may use that candidate to describe
+ * domain-specific errors, such as a citation against a frozen evidence manifest. Callers
+ * that already decoded a result envelope can pass it directly.
  */
-export function parseModelReply<S extends ZodTypeAny>(raw: string, schema: S): TypeOf<S> | ModelReplyMiss {
-  let firstIssues: ZodIssue[] | null = null;
-  for (const candidate of jsonCandidates(unwrapEnvelope(raw))) {
+export function parseModelReply<S extends ZodTypeAny>(
+  reply: string | ResultEnvelope,
+  schema: S,
+  schemaMiss: (issues: ZodIssue[], input: unknown) => ModelReplyMiss =
+    issues => new ModelReplyMiss("schema", describeReplyIssues(issues)),
+): TypeOf<S> | ModelReplyMiss {
+  let firstFailure: { issues: ZodIssue[]; input: unknown } | null = null;
+  const text = typeof reply === "string" ? unwrapEnvelope(reply) : reply.result;
+  for (const candidate of jsonCandidates(text)) {
     let obj: unknown;
     try {
       obj = JSON.parse(candidate);
@@ -271,11 +280,28 @@ export function parseModelReply<S extends ZodTypeAny>(raw: string, schema: S): T
     }
     const r = schema.safeParse(obj);
     if (r.success) return r.data;
-    firstIssues ??= r.error.issues;
+    firstFailure ??= { issues: r.error.issues, input: obj };
   }
-  return firstIssues
-    ? new ModelReplyMiss("schema", describeReplyIssues(firstIssues))
+  return firstFailure
+    ? schemaMiss(firstFailure.issues, firstFailure.input)
     : new ModelReplyMiss("json");
+}
+
+export type ResultEnvelope = { result: string };
+
+export function isResultEnvelope(value: unknown): value is ResultEnvelope {
+  return value !== null && typeof value === "object" && "result" in value && typeof value.result === "string";
+}
+
+/** Bare model text and JSON primitives have no provider envelope metadata. */
+export function parseReplyObject(raw: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(raw.trim());
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  } catch {
+    // Older CLIs can print bare text even when JSON output was requested.
+  }
+  return null;
 }
 
 /**
@@ -287,15 +313,8 @@ export function parseModelReply<S extends ZodTypeAny>(raw: string, schema: S): T
  * because two copies of "is this an envelope?" is how one of them starts answering
  * differently.
  */
-export function unwrapEnvelope(raw: string): string {
-  const trimmed = raw.trim();
-  try {
-    const env = JSON.parse(trimmed) as { result?: unknown };
-    if (env && typeof env === "object" && typeof env.result === "string") return env.result;
-  } catch {
-    // not an envelope - the raw output is the text
-  }
-  return trimmed;
+export function unwrapEnvelope(raw: string, envelope = parseReplyObject(raw)): string {
+  return isResultEnvelope(envelope) ? envelope.result : raw.trim();
 }
 
 /** Candidate JSON strings to try, most-specific first. */

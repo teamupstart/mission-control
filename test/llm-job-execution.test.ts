@@ -1,7 +1,6 @@
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
@@ -19,14 +18,12 @@ import { z } from "zod";
 // override SET, because with none set the wrong answer and the right one coincide and a test
 // that only covers the default case cannot see the bug at all.
 
-const home = mkdtempSync(join(tmpdir(), "mission-llm-exec-"));
+const home = tempDir("mission-llm-exec-");
 // Set before importing anything that resolves the state dir.
 process.env.HARNESS_HOME = join(home, "state");
 
 const { openDb } = await import("../src/server/db.ts");
 const { setLlmConfig } = await import("../src/server/llm/config.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-const { BACKGROUND_REASONING_EFFORT_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { LLM_RUNNERS } = await import("../src/server/llm/index.ts");
 const { runJob, runJobStructured } = await import("../src/server/llm/jobs.ts");
 const { LLM_JOB_SPECS } = await import("../src/shared/llm-jobs.ts");
@@ -35,6 +32,7 @@ const { compactWorkflowContext } = await import("../src/server/workflows/context
 import type { ThinkingLevel } from "../src/shared/types.ts";
 import type { LlmRunnerId } from "../src/shared/llm.ts";
 import type { RawWorkflowContext } from "../src/server/workflows/context.ts";
+import { tempDir } from "./temp-root.mjs";
 
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -55,7 +53,6 @@ beforeEach(() => {
   timeouts = [];
   efforts = [];
   reply = "";
-  applyFeatureFlagIntent({ kind: "flag", id: BACKGROUND_REASONING_EFFORT_FLAG_ID, enabled: false });
   // Stubbed per runner rather than through one shared fake, because the whole question here
   // is WHICH runner was reached, and a single fake standing in for both cannot answer it.
   for (const id of LLM_RUNNER_IDS) {
@@ -96,16 +93,14 @@ test("the reported pair is the POST-GUARD one when a fallback was substituted", 
   assert.deepEqual(result.execution, { runner: "codex", model: "gpt-6-luna" });
 });
 
-test("background effort uses the provider default until enabled and when unsupported", async () => {
+test("background effort uses the provider default when unsupported", async () => {
   setLlmConfig({
     runners: { goal: "codex" },
     models: { goal: "gpt-5.6-test" },
     efforts: { goal: "max" },
   });
-  await runJob("goal", "flag off");
-  applyFeatureFlagIntent({ kind: "flag", id: BACKGROUND_REASONING_EFFORT_FLAG_ID, enabled: true });
   await runJob("goal", "unsupported");
-  assert.deepEqual(efforts, [undefined, undefined]);
+  assert.deepEqual(efforts, [undefined]);
 
   setLlmConfig({ models: { goal: "gpt-6-luna" } });
   const result = await runJob("goal", "supported");
@@ -118,7 +113,6 @@ test("background effort uses the provider default until enabled and when unsuppo
 });
 
 test("structured-job retries reuse the effort chosen on the first attempt", async () => {
-  applyFeatureFlagIntent({ kind: "flag", id: BACKGROUND_REASONING_EFFORT_FLAG_ID, enabled: true });
   setLlmConfig({ runners: { "task-title": "codex" }, efforts: { "task-title": "low" } });
   await runJobStructured("task-title", "prompt", () => {
     setLlmConfig({ efforts: { "task-title": "high" } });

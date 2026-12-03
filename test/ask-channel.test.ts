@@ -1,8 +1,8 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync, readFileSync, existsSync, chmodSync } from "node:fs";
 import { join } from "node:path";
+import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: an agent that has been gagged and given nothing to say instead.
 //
@@ -18,7 +18,7 @@ import { join } from "node:path";
 // status quo), never to a partial one and never to a throw that takes an otherwise-fine
 // dispatch down with it.
 
-const home = mkdtempSync(join(tmpdir(), "mission-ask-channel-"));
+const home = tempDir("mission-ask-channel-");
 // Set before importing anything that resolves the state dir.
 process.env.HARNESS_HOME = join(home, "state");
 
@@ -53,7 +53,7 @@ test("the disallow never ships without the replacement, the pre-approval and the
   assert.equal(flag(args, "--disallowed-tools"), DISALLOWED_TOOL);
   // Each of the other three answers a way the disallow alone fails.
   assert.equal(flag(args, "--mcp-config"), askChannelPaths.mcpConfig, "supplies request_input");
-  assert.equal(flag(args, "--allowed-tools"), ASK_TOOL, "so calling it is not itself a menu");
+  assert.equal(flag(args, "--allowed-tools"), `${ASK_TOOL},mcp__mission-control__request_plan_decisions`);
   // The redirect travels INLINE, as the flag's own value. This asserts the TEXT and not just
   // the flag on purpose: the predecessor of this line checked that a path had been built and
   // passed while the CLI was rejecting the flag that path was attached to, so the feature was
@@ -61,13 +61,11 @@ test("the disallow never ships without the replacement, the pre-approval and the
   const redirect = flag(args, "--append-system-prompt");
   assert.equal(redirect, askChannelPrompt, "tells the agent where to go instead");
   assert.doesNotMatch(String(redirect), /^\S*\/\S*$/, "the prompt itself, never a path to it");
-  assert.match(String(redirect), /NEVER ask a question as ordinary prose and end your turn/);
   assert.match(String(redirect), new RegExp(ASK_TOOL), "and names the tool it is redirecting to");
   assert.ok(
     String(redirect).includes(DECISION_CONTEXT_RULE),
     "and says a decision carries its context and tradeoffs, in the shared wording",
   );
-  assert.match(String(redirect), /context: "/, "and its example passes context");
 });
 
 test("a missing MCP bundle disarms the whole channel, not half of it, and says why", async () => {
@@ -208,7 +206,9 @@ test("the redirect prompt closes the escape hatch the agent actually took", asyn
   assert.match(text, /options/, "asks for structured choices, not prose alternatives");
   // The measured failure was prose-and-stop, not silence. A prompt that merely names the
   // replacement is arm C; this sentence is the one that made the difference.
-  assert.match(text, /NEVER ask a question as ordinary prose and end your turn/);
+  assert.match(text, /Never ask as ordinary prose/);
+  assert.match(text, /For selectable decisions on a plan or approval of a plan, use `mcp__mission-control__request_plan_decisions`/);
+  assert.match(text, /A receipt or dismissal grants no approval/);
 });
 
 test("the mcp config is rewritten when stale and left alone when current", async () => {

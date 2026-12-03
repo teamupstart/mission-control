@@ -1,7 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ReportItem } from "../src/shared/reports.ts";
 import type { ServerEvent } from "../src/shared/types.ts";
@@ -10,24 +9,23 @@ import type { QueueManager } from "../src/server/queue.ts";
 import type { TaskManager } from "../src/server/tasks.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // The report routes, as the MCP tool and the dashboard reach them.
 //
 // `POST /mcp/reports` is the tool's own channel: the machine token and the caller's own session,
-// never a body-named target. With the `inbox` flag off it refuses with a 404 carrying `feature`,
-// which the tool turns into "turned off in Settings". Opening and marking read are the
-// operator's: the machine token, an agent-attributed request and Foreman are refused, so nothing
-// but a person takes a report out of to read. A session's history is answered after the session
-// has gone, because the session is a report's permanent home.
+// never a body-named target. Opening and marking read are the operator's: the machine token, an
+// agent-attributed request and Foreman are refused, so nothing but a person takes a report out of
+// to read. A session's history is answered after the session has gone, because the session is a
+// report's permanent home.
 
-const home = mkdtempSync(join(tmpdir(), "mission-reports-http-"));
+const home = tempDir("mission-reports-http-");
 process.env.HARNESS_HOME = home;
 
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ReportManager } = await import("../src/server/reports.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
-const flags = await import("../src/server/feature-flags/index.ts");
 
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -71,9 +69,6 @@ function liveSession(registry: InstanceType<typeof Registry>): { id: string; cwd
   } as DiscoveredSession]);
   return { id, cwd };
 }
-
-const setInbox = (enabled: boolean) => flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled });
-setInbox(true);
 
 test("the tool's post is token-guarded, bound to its caller, and answers with the receipt", async () => {
   const { registry, call, agent, events } = setup();
@@ -168,30 +163,6 @@ test("a session's history lists every version, read or not, after the session is
   assert.deepEqual((history.body.reports as ReportItem[]).map((r) => [r.id, r.version, r.readBy]), [[a.id, 1, null], [b.id, 2, "mark-read"]]);
 });
 
-test("with the inbox flag off every report route refuses with the feature named, and stored rows are kept", async () => {
-  const { registry, call, agent } = setup();
-  const { id, cwd } = liveSession(registry);
-  const report = (await call("/mcp/reports", { env: {}, cwd, title: "kept", body: "b" }, agent)).body.report as ReportItem;
-  setInbox(false);
-  try {
-    for (const [path, body, headers] of [
-      ["/mcp/reports", { env: {}, cwd, title: "t", body: "b" }, agent],
-      [`/api/reports/${report.id}/opened`, {}, {}],
-      [`/api/reports/${report.id}/read`, {}, {}],
-      [`/api/sessions/${id}/reports`, undefined, {}],
-    ] as const) {
-      const refused = await call(path, body, headers);
-      assert.equal(refused.status, 404, path);
-      assert.equal(refused.body.feature, "inbox", path);
-    }
-    assert.equal(registry.snapshot().reports, undefined);
-  } finally {
-    setInbox(true);
-  }
-  const history = await call(`/api/sessions/${id}/reports`);
-  assert.deepEqual((history.body.reports as ReportItem[]).map((r) => [r.id, r.readAt]), [[report.id, null]]);
-});
-
 test("GET /api/reports/:id answers a read report, and a replaced one with the latest of its chain", async () => {
   const { registry, call, agent } = setup();
   const { cwd } = liveSession(registry);
@@ -215,14 +186,6 @@ test("GET /api/reports/:id answers a read report, and a replaced one with the la
   const agentRead = await call(`/api/reports/${v1.id}`, undefined, agent);
   assert.equal(agentRead.status, 403);
   assert.equal(agentRead.body.report, undefined);
-  setInbox(false);
-  try {
-    const refused = await call(`/api/reports/${v1.id}`);
-    assert.equal(refused.status, 404);
-    assert.equal(refused.body.feature, "inbox");
-  } finally {
-    setInbox(true);
-  }
 });
 
 test("an app built without the manager answers 503 rather than building a second owner", async () => {

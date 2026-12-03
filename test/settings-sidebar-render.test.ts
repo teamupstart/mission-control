@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { SettingsPage } from "../src/web/components/SettingsPage.tsx";
+import { SettingsPageFixture } from "./helpers/settings-page.ts";
 import { CONDUCTOR_INTEGRATION_ENABLED } from "../src/shared/conductor-integration.ts";
 import {
   SETTINGS_CATEGORIES,
@@ -101,7 +101,7 @@ function render(
   } = {},
 ): string {
   return renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: opts.flags ?? FLAGS_ON }, createElement(SettingsPage, {
+    createElement(FeatureFlagsContext.Provider, { value: opts.flags ?? FLAGS_ON }, createElement(SettingsPageFixture, {
       category,
       shapingSettings: opts.shaping ?? shapingSettings(),
       ...(opts.reportMutes ? { reportMutes: opts.reportMutes } : {}),
@@ -188,16 +188,8 @@ test("with its flag on, Task shaping is a Sessions category whose panel renders"
 });
 
 // Reports follows the `inbox` preview flag, exactly as Task shaping follows its own.
-test("with the inbox flag off, Reports is not drawn and naming it renders Display", () => {
-  const html = render("reports", { settingsStatus: status(), flags: FLAGS_OFF });
-  assert.doesNotMatch(railMarkup(html), />Reports</, "no rail row");
-  assert.doesNotMatch(html, /aria-label="Reports"/, "no panel");
-  assert.match(html, LAYOUT_ONLY, "the default panel instead");
-  assert.ok(!visibleSettingsCategories(FLAGS_OFF).some((c) => c.id === "reports"));
-});
-
-test("with the inbox flag on, Reports is a Sessions category with the guidance and the muted agents", () => {
-  const flags = { enableAll: false, overrides: { inbox: true } };
+test("Reports is a Sessions category with the guidance and the muted agents", () => {
+  const flags = FLAGS_OFF;
   const html = render("reports", {
     settingsStatus: status(),
     flags,

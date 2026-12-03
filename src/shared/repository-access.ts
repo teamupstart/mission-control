@@ -1,3 +1,4 @@
+import { InspectorVerdictSchema } from "./inspector-review.ts";
 import {
   RepositoryPathSchema,
   RepositoryGlobSchema,
@@ -12,13 +13,15 @@ import { boundedRecord } from "./zod-shapes.ts";
 import { WORKFLOW_FINDING_REASONS } from "./workflow-reasons.ts";
 import { WORKFLOW_EXECUTION_LIMITS } from "./workflow.ts";
 import {
+  RepositoryEvidenceReferenceSchema,
   PersonaSnapshotSchema,
   PersonaVerdictSchema,
-  WorkflowEvidenceRefSchema,
+  WorkflowContextEvidenceRefSchema,
   WorkflowRequestedChangeSchema,
 } from "./protocol.ts";
 
-export const PERSONA_REPOSITORY_ACCESS_MODES = ["none", "read"] as const;
+import { PERSONA_REPOSITORY_ACCESS_MODES } from "./workflow.ts";
+export { PERSONA_REPOSITORY_ACCESS_MODES };
 export const PersonaRepositoryAccessSchema = z
   .enum(PERSONA_REPOSITORY_ACCESS_MODES)
   .default("none");
@@ -46,6 +49,7 @@ export const RepositoryOperationSchemas = {
     unit: z.enum(["line", "byte"]).default("line"),
     start: count.default(0),
     length: z.number().int().min(1).max(65536).default(200),
+    verifyAbsence: z.boolean().optional().describe("When true, report exact path absence in the captured worktree."),
     cursor,
   }),
   search: z.strictObject({
@@ -113,6 +117,14 @@ export const REPOSITORY_HISTORY_POLICY_V1 =
     overflow: "stop_before_overflow",
     timestampCutoff: null,
   });
+// New artifacts expose HEAD history metadata and keep a distinct base for comparisons.
+const SubmissionHistoryPolicySchema = z.strictObject({
+  version: z.literal(2),
+  traversal: z.literal("head_only"),
+});
+export const SUBMISSION_HISTORY_POLICY = SubmissionHistoryPolicySchema.parse({
+  version: 2, traversal: "head_only",
+});
 export const RepositoryBudgetsSchema = z.strictObject({
   callBytes: z.number().int().min(4096).max(1048576).default(1048576),
   callItems: z.number().int().min(1).max(1000).default(100),
@@ -155,7 +167,21 @@ const entry = z.strictObject({
     )
     .max(6),
 });
-export const RepositoryViewDescriptorSchema = z
+export const MAX_REPOSITORY_VIEW_ENTRIES = 200_000;
+export const MAX_REPOSITORY_REVISION_PARENTS = 100;
+
+/** Append only the first distinct revisions that can still enter the breadth-first prefix. */
+export function enqueueHistoryParents(queue: string[], scheduled: Set<string>, parents: readonly string[], limit: number) {
+  for (const parent of parents) {
+    if (queue.length >= limit) break;
+    if (!scheduled.has(parent)) {
+      scheduled.add(parent);
+      queue.push(parent);
+    }
+  }
+}
+
+export const RepositoryViewFieldsSchema = z
   .strictObject({
     version: z.literal(1),
     snapshotDigest: sha,
@@ -166,28 +192,37 @@ export const RepositoryViewDescriptorSchema = z
     base: oid.nullable(),
     indexTree: oid,
     worktreeTree: oid,
-    historyPolicy: RepositoryHistoryPolicyV1Schema,
+    worktreeDiffTree: oid.optional(),
+    historyPolicy: z.discriminatedUnion("version", [RepositoryHistoryPolicyV1Schema, SubmissionHistoryPolicySchema]),
     retainedRevisions: z
       .array(
-        z.strictObject({ id: oid, parents: z.array(oid).max(100), tree: oid }),
+        z.strictObject({ id: oid, parents: z.array(oid).max(MAX_REPOSITORY_REVISION_PARENTS), tree: oid }),
       )
       .max(2048),
     frontier: z
       .array(
         z.strictObject({
           revision: oid,
-          omittedParents: z.array(oid).max(100),
+          omittedParents: z.array(oid).max(MAX_REPOSITORY_REVISION_PARENTS),
         }),
       )
       .max(2048),
     retainedCommitCount: count.max(2048),
     retainedBlobBytes: count.max(536870912),
-    worktree: z.array(entry).max(200000),
-    index: z.array(entry).max(200000),
-  })
-  .superRefine((v, ctx) => {
+    worktree: z.array(entry).max(MAX_REPOSITORY_VIEW_ENTRIES),
+    index: z.array(entry).max(MAX_REPOSITORY_VIEW_ENTRIES),
+  });
+export const RepositoryViewDescriptorSchema = RepositoryViewFieldsSchema.extend({
+  // A replacement can hide disjoint sets of deleted HEAD and index leaves.
+  // Each layer has its own entry bound. These records only describe status.
+  statusDeletions: z.array(z.strictObject({
+    path: RepositoryPathSchema,
+    classifications: entry.shape.classifications.refine(values => values.includes("deleted")),
+  })).max(2 * MAX_REPOSITORY_VIEW_ENTRIES).optional(),
+}).superRefine((v, ctx) => {
     const ids = new Set(v.retainedRevisions.map((r) => r.id));
     if (
+      (v.historyPolicy.version === 2 && (ids.size > 1 || v.retainedBlobBytes !== 0)) ||
       ids.size !== v.retainedRevisions.length ||
       ids.size !== v.retainedCommitCount ||
       (v.head !== null && v.retainedRevisions[0]?.id !== v.head)
@@ -202,12 +237,10 @@ export const RepositoryViewDescriptorSchema = z
         message: "Unborn view cannot retain history",
       });
     const queue = v.head ? [v.head] : [];
-    const visited = new Set<string>();
+    const scheduled = new Set(queue);
     let ordinal = 0;
-    while (queue.length && ordinal < v.retainedRevisions.length) {
-      const next = queue.shift()!;
-      if (visited.has(next)) continue;
-      visited.add(next);
+    while (ordinal < queue.length && ordinal < v.retainedRevisions.length) {
+      const next = queue[ordinal];
       const record = v.retainedRevisions[ordinal++];
       if (!record || record.id !== next) {
         ctx.addIssue({
@@ -216,7 +249,7 @@ export const RepositoryViewDescriptorSchema = z
         });
         break;
       }
-      queue.push(...record.parents);
+      enqueueHistoryParents(queue, scheduled, record.parents, v.retainedRevisions.length);
     }
     if (ordinal !== v.retainedRevisions.length)
       ctx.addIssue({
@@ -246,6 +279,14 @@ export const RepositoryViewDescriptorSchema = z
     for (const layer of [v.worktree, v.index])
       if (new Set(layer.map((e) => e.path)).size !== layer.length)
         ctx.addIssue({ code: "custom", message: "Duplicate manifest path" });
+    if (v.statusDeletions) {
+      const paths = new Set(v.worktree.map(entry => entry.path));
+      for (const deletion of v.statusDeletions) {
+        if (paths.has(deletion.path))
+          ctx.addIssue({ code: "custom", message: "Duplicate status path" });
+        paths.add(deletion.path);
+      }
+    }
   });
 export type RepositoryViewDescriptor = z.infer<
   typeof RepositoryViewDescriptorSchema
@@ -316,6 +357,8 @@ export const RepositoryQueryAuditMetadataSchema = z
     attemptId: id,
     snapshotDigest: sha,
     operation: z.enum(REPOSITORY_OPERATION_IDS),
+    readLayer: z.enum(["worktree", "index"]).optional(),
+    absentWorktreePath: RepositoryPathSchema.optional(),
     inputHash: sha,
     status: z.enum(["ok", "denied", "failed", "cancelled"]),
     code: z.enum(REPOSITORY_FAILURE_CODES).nullable(),
@@ -323,9 +366,17 @@ export const RepositoryQueryAuditMetadataSchema = z
     items: count.max(1000),
     durationMs: count,
     truncated: z.boolean(),
+    hasNextPage: z.boolean().optional(),
     handles: z.array(RepositoryEvidenceHandleSchema).max(1000),
   })
   .superRefine((audit, ctx) => {
+    if (audit.readLayer !== undefined && audit.operation !== "read")
+      ctx.addIssue({ code: "custom", message: "Only a read query has a checkout layer" });
+    if (audit.absentWorktreePath !== undefined && (
+      audit.operation !== "read" || audit.readLayer !== "worktree" || audit.status !== "ok"
+      || audit.code !== null || audit.items !== 1 || audit.truncated || audit.hasNextPage
+      || audit.handles.length > 0 || !approvedPath(audit.absentWorktreePath)
+    )) ctx.addIssue({ code: "custom", message: "Invalid worktree absence evidence" });
     const ids = new Set<string>();
     const ordinals = new Set<number>();
     if (audit.status !== "ok" && audit.handles.length)
@@ -397,17 +448,19 @@ export const RepositoryResultSchema = z.strictObject({
 });
 export type RepositoryResult = z.infer<typeof RepositoryResultSchema>;
 export const REPOSITORY_EVIDENCE_CAPABILITY = "repository_evidence_v1" as const;
+export const PERSONA_WORKLOAD_PROMPT_CHARS = 2_000_000;
+
 export const PersonaWorkloadRequestSchema = z.strictObject({
   version: z.literal(1),
   workloadId: id,
   attemptId: id,
   submissionId: id,
   idempotencyKey: id,
-  persona: PersonaSnapshotSchema,
+  persona: PersonaSnapshotSchema.optional(),
   accounting: z.strictObject({
     callId: id,
     runId: id,
-    purpose: z.literal("persona_review"),
+    purpose: z.enum(["persona_review", "inspector_review"]),
     attempt: count.min(1),
   }),
   execution: z.strictObject({
@@ -415,7 +468,9 @@ export const PersonaWorkloadRequestSchema = z.strictObject({
     model: id,
     effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   }),
-  prompt: z.string().max(2000000),
+  prompt: z.string().max(PERSONA_WORKLOAD_PROMPT_CHARS + WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes),
+  /** UTF-16 boundary between the frozen prompt and its byte-limited citation correction. */
+  citationCorrectionOffset: count.max(PERSONA_WORKLOAD_PROMPT_CHARS).optional(),
   images: z
     .array(
       z.strictObject({
@@ -438,15 +493,19 @@ export const PersonaWorkloadRequestSchema = z.strictObject({
   deadline: count,
   cancellationGeneration: count,
   requiredCapability: z.literal(REPOSITORY_EVIDENCE_CAPABILITY),
-});
+}).refine(request => (request.accounting.purpose === "persona_review") === Boolean(request.persona),
+  "Persona workload identity must match the review purpose").refine(request => {
+    const offset = request.citationCorrectionOffset;
+    if (offset === undefined) return request.prompt.length <= PERSONA_WORKLOAD_PROMPT_CHARS;
+    const length = request.prompt.length - offset;
+    return request.accounting.purpose === "persona_review" && request.accounting.attempt === 2
+      && length > 0 && length <= WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes
+      && new TextEncoder().encode(request.prompt.slice(offset)).length <= WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes;
+  }, "Only a second Persona call may append a bounded citation correction to its frozen prompt");
 export type PersonaWorkloadRequest = z.infer<
   typeof PersonaWorkloadRequestSchema
 >;
-export const RepositoryEvidenceReferenceSchema = z.strictObject({
-  kind: z.literal("repository"),
-  operationId: z.string().uuid(),
-  evidenceHandleId: RepositoryEvidenceHandleIdSchema,
-});
+export { RepositoryEvidenceReferenceSchema } from "./protocol.ts";
 // Strict providers express an omitted optional as null. Keep the output contract unchanged.
 const wireOptional = <S extends z.ZodType>(schema: S) =>
   schema
@@ -455,11 +514,11 @@ const wireOptional = <S extends z.ZodType>(schema: S) =>
     .optional();
 const workloadContextEvidence = z
   .object({
-    ...WorkflowEvidenceRefSchema.shape,
-    path: wireOptional(WorkflowEvidenceRefSchema.shape.path),
-    line: wireOptional(WorkflowEvidenceRefSchema.shape.line),
+    ...WorkflowContextEvidenceRefSchema.shape,
+    path: wireOptional(WorkflowContextEvidenceRefSchema.shape.path),
+    line: wireOptional(WorkflowContextEvidenceRefSchema.shape.line),
   })
-  .pipe(WorkflowEvidenceRefSchema);
+  .pipe(WorkflowContextEvidenceRefSchema);
 const workloadEvidence = z
   .array(z.union([workloadContextEvidence, RepositoryEvidenceReferenceSchema]))
   .max(WORKFLOW_EXECUTION_LIMITS.verdictEvidence);
@@ -493,17 +552,19 @@ export const PersonaWorkloadVerdictSchema = z
     "Persona verdict exceeds its UTF-8 budget",
   );
 // Append only: Phase 4 adds inspector_verdict at this discriminator, without a transport bump.
-export const PERSONA_WORKLOAD_RESULT_KINDS = ["persona_verdict"] as const;
+export const PERSONA_WORKLOAD_RESULT_KINDS = ["persona_verdict", "inspector_verdict"] as const;
 const capabilityReason = z.enum(["unverified_build", "tool_inventory", "unsupported_effort"]);
 export type RepositoryCapabilityReason = z.infer<typeof capabilityReason>;
 export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("completed"),
+    providerRunId: id.optional(),
     result: z.discriminatedUnion("kind", [
       z.strictObject({
         kind: z.literal("persona_verdict"),
         verdict: PersonaWorkloadVerdictSchema,
       }),
+      z.strictObject({ kind: z.literal("inspector_verdict"), verdict: InspectorVerdictSchema }),
     ]),
     usage: boundedRecord(
       z.string().max(100),
@@ -513,7 +574,10 @@ export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
   }),
   z.strictObject({
     status: z.literal("failed"),
+    providerRunId: id.optional(),
     capabilityReason: capabilityReason.optional(),
+    providerFailure: z.enum(["retryable", "token_exhausted", "authentication"]).optional(),
+    diagnostic: z.string().max(300).optional(),
     usage: boundedRecord(
       z.string().max(100),
       z.number().nonnegative().finite(),
@@ -528,14 +592,21 @@ export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
       "cancelled",
       "deadline",
       "capability_mismatch",
+      "provider_authentication_required",
     ]),
   }),
 ]);
 export type PersonaWorkloadResult = z.infer<typeof PersonaWorkloadResultSchema>;
 // Provider APIs require an object root; future result kinds append inside this envelope.
-export const PersonaWorkloadProviderResultSchema = z.strictObject({
-  result: PersonaWorkloadResultSchema.options[0].shape.result,
-});
+const [personaResultSchema, inspectorResultSchema] = PersonaWorkloadResultSchema.options[0].shape.result.options;
+export const PersonaWorkloadProviderResultSchema = z.strictObject({ result: personaResultSchema });
+export const InspectorWorkloadProviderResultSchema = z.strictObject({ result: inspectorResultSchema });
+
+export function parseRepositoryWorkloadVerdict(purpose: PersonaWorkloadRequest["accounting"]["purpose"], verdict: unknown) {
+  return purpose === "inspector_review"
+    ? inspectorResultSchema.safeParse({ kind: "inspector_verdict", verdict })
+    : personaResultSchema.safeParse({ kind: "persona_verdict", verdict });
+}
 const eventBase = {
   eventId: z.string().uuid(),
   workloadId: id,
@@ -547,6 +618,10 @@ export const PersonaWorkloadEventSchema = z.discriminatedUnion("type", [
   z.strictObject({ ...eventBase, type: z.literal("accepted") }),
   z.strictObject({ ...eventBase, type: z.literal("repository_verified") }),
   z.strictObject({ ...eventBase, type: z.literal("persona_started") }),
+  // The provider returned a response. Everything after this point - verdict parsing, audit
+  // sealing, repository-evidence checks - judges a reply that was actually bought, so the
+  // daemon's execution accounting reads this event, never the verdict's fate.
+  z.strictObject({ ...eventBase, type: z.literal("persona_returned") }),
   z.strictObject({ ...eventBase, type: z.literal("cancelled") }),
   z.strictObject({
     ...eventBase,
@@ -555,6 +630,7 @@ export const PersonaWorkloadEventSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     ...eventBase,
+    capability: z.literal(REPOSITORY_EVIDENCE_CAPABILITY),
     type: z.literal("terminal"),
     result: PersonaWorkloadResultSchema,
   }),
@@ -563,8 +639,17 @@ export type PersonaWorkloadEvent = z.infer<typeof PersonaWorkloadEventSchema>;
 export const PersonaWorkloadReconciliationSchema = z.strictObject({
   workloadId: id,
   state: z.enum(["unknown", "running", "terminal"]),
+  // 128 audited queries plus accepted, repository_verified, persona_started,
+  // persona_returned, cancelled and terminal.
   events: z.array(PersonaWorkloadEventSchema).max(134),
 });
 export type PersonaWorkloadReconciliation = z.infer<
   typeof PersonaWorkloadReconciliationSchema
 >;
+
+export function repositoryCitationLabel(handle: RepositoryEvidenceHandle): string {
+  const range = handle.range;
+  if (range.kind === "line") return `${handle.path} · lines [${range.startLine}, ${range.endLineExclusive})`;
+  if (range.kind === "byte") return `${handle.path} · bytes [${range.startByte}, ${range.endByteExclusive})`;
+  return `${handle.path} · old [${range.oldStartLine}, ${range.oldEndLineExclusive}), new [${range.newStartLine}, ${range.newEndLineExclusive})`;
+}

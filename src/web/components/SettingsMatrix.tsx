@@ -32,11 +32,11 @@ export interface SettingsMatrixColumn {
   label: string;
 }
 
-export function modelSlotColumns(showEffort: boolean): SettingsMatrixColumn[] {
+export function modelSlotColumns(): SettingsMatrixColumn[] {
   return [
     { key: "provider", label: "Provider" },
     { key: "model", label: "Model" },
-    ...(showEffort ? [{ key: "effort", label: "Reasoning effort" }] : []),
+    { key: "effort", label: "Reasoning effort" },
   ];
 }
 
@@ -87,9 +87,12 @@ export function SettingsMatrix({
         <caption className="settings-matrix-caption">{caption}</caption>
         <thead>
           <tr>
-            {/* Empty rather than captioned: the row headings below name themselves, and a
-                word here ("Job", "Role") would be a third vocabulary for the same thing. */}
-            <th scope="col" className="settings-matrix-corner" />
+            {/* Visually empty rather than captioned: the row headings below name themselves,
+                and a printed word here ("Job", "Role") would be a third vocabulary for the
+                same thing. A screen reader still gets a column name instead of a blank. */}
+            <th scope="col" className="settings-matrix-corner">
+              <span className="sr-only">Setting</span>
+            </th>
             {columns.map((column) => (
               <th scope="col" key={column.key}>
                 {column.label}
@@ -273,6 +276,7 @@ export function modelSlotRow({
   runnerResolved,
   inheritedRunner,
   modelValue,
+  fixedModels,
   modelResolved,
   disabled,
   reset,
@@ -311,6 +315,7 @@ export function modelSlotRow({
   inheritedRunner: ResolvedLlmRunner | undefined;
   /** The stored model override, or "" for the ladder. */
   modelValue: string;
+  fixedModels?: Record<LlmRunnerId, string>;
   modelResolved: (ResolvedModel & { unsupported?: string | null }) | undefined;
   disabled: boolean;
   /** What this row reset, and why - shown until the operator's next edit to it. */
@@ -361,7 +366,7 @@ export function modelSlotRow({
           }}
         />
       ),
-      model: (
+      model: fixedModels ? <code>{fixedModels[runnerForCatalog]}</code> : (
         <ModelField
           id={`${key}-model`}
           anchor={null}

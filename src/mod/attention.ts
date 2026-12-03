@@ -1,14 +1,15 @@
-import { MISSION_CONTROL_MARK } from "@shared/home-dispatch-banner.ts";
-import type { HomeDispatchInbox, HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
+import type { HomeDispatchGlobal, HomeDispatchInbox, HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
+import { STATUS_LABEL, STATUS_LEAD, STATUS_SEPARATOR, statusLine, statusSegments, type StatusSegmentKind } from "@shared/home-dispatch-status.ts";
 import type { ModBand } from "./host.ts";
+import { span, spansText, STATE_GLYPH, type PaneRole, type PaneSpan } from "./pane/roles.ts";
 
 /**
  * The glance layer's decisions (spec 7.12), as pure functions of the inbox: what needs the
- * person, which of it is new, and the band and status entry that say so. Nothing here touches
+ * person, which of it is new, and the band that says so. Nothing here touches
  * the host, so every rule is a plain assertion.
  *
- * Quiet by construction: the band and the status entry exist only while something needs the
- * person, a toast fires once per new item, and nothing colours a background.
+ * Quiet by construction: the band is one row (dim while nothing needs the person), a toast fires
+ * once per new item, and nothing colours a background. There is no status entry (spec 7.12).
  */
 
 /** Longest task title a toast or the status entry quotes, in characters. */
@@ -87,28 +88,80 @@ export function nextAttention(
   return { toasts, memory: { asks, states } };
 }
 
-/** The status entry: set only while something needs the person, else `undefined` to clear it. */
-export function statusFor(inbox: HomeDispatchInbox): string | undefined {
-  const waiting = needsYouItems(inbox);
-  const first = waiting[0];
-  if (!first) return undefined;
-  return waiting.length === 1
-    ? `${MISSION_CONTROL_MARK} ${short(first.title)} needs you`
-    : `${MISSION_CONTROL_MARK} ${waiting.length} tasks need you`;
-}
+/** The band button that toggles the pane: its hotkey, and the label for each state. */
+export const PANE_HOTKEY = "1";
+export const PANE_BUTTON_OPEN = `${PANE_HOTKEY} Open`;
+export const PANE_BUTTON_CLOSE = `${PANE_HOTKEY} Close`;
 
 /**
- * The band above the prompt, with its `1` button (which opens the pane on Needs you). `error`
- * tone while any item is blocked, otherwise `warning`. `undefined` while nothing waits.
+ * The counts the band shows: the inbox's `global` block, so the band agrees with the Electron app and
+ * `mctl status --line`. A daemon from before that block answers without it, and then the band falls back
+ * to this session's own counts rather than going blank.
  */
-export function bandFor(inbox: HomeDispatchInbox): ModBand | undefined {
-  const waiting = needsYouItems(inbox);
-  if (waiting.length === 0) return undefined;
-  const blocked = waiting.some((item) => item.state === "blocked");
-  const noun = waiting.length === 1 ? "task needs" : "tasks need";
+function globalOf(inbox: HomeDispatchInbox): HomeDispatchGlobal {
+  if (inbox.global) return inbox.global;
+  const needing = needsYouItems(inbox);
+  const blocked = needing.filter((item) => item.state === "blocked").length;
   return {
-    text: `${MISSION_CONTROL_MARK} ${waiting.length} ${noun} you`,
-    tone: blocked ? "error" : "warning",
-    button: { label: "1 Open Needs you", hotkey: "1" },
+    running: inbox.counts.running ?? 0,
+    waiting: needing.length - blocked,
+    blocked,
+    queued: inbox.counts.queued ?? 0,
+    ready: inbox.counts.ready ?? 0,
+    slots: inbox.slots,
+  };
+}
+
+const SEGMENT_ROLE: Record<StatusSegmentKind, PaneRole> = {
+  running: "running",
+  waiting: "waiting",
+  blocked: "blocked",
+  ready: "ready",
+  queued: "meta",
+  slots: "meta",
+};
+
+/**
+ * The band above the prompt (spec 7.12), always on while the person is connected. Two states, one
+ * set of numbers (`statusSegments`, shared with `mctl status --line`):
+ *
+ * - Needs you: a worst-state glyph, the coloured status line and the `1 Open` (or `1 Close`) button, while any task
+ *   anywhere waits or is blocked.
+ * - Idle: one dim row with the same line and the same `1` toggle, so a person sees what is in flight and can
+ *   open or close the pane from it. The person's setting (`prefs.idleBandHidden`) turns this row off.
+ *
+ * The text is coloured by role and the row never is, so a person's theme decides the colours and a
+ * monochrome terminal still reads the glyphs. Nothing here decides "daemon down" or "flag off": the
+ * core clears the band in those phases and never calls this.
+ */
+export function bandFor(inbox: HomeDispatchInbox, paneOpen = false): ModBand | undefined {
+  // The pane toggle (spec 7.22): one key, labelled with what it does now. It is on both rows, so the key never vanishes while idle.
+  const button = { label: paneOpen ? PANE_BUTTON_CLOSE : PANE_BUTTON_OPEN, hotkey: PANE_HOTKEY };
+  const global = globalOf(inbox);
+  const needsYou = global.waiting + global.blocked > 0;
+  const segments = statusSegments(global);
+  const line = statusLine(global);
+  if (!needsYou) {
+    if (inbox.prefs?.idleBandHidden) return undefined;
+    return {
+      glyph: "",
+      role: "meta",
+      spans: [span(line, "meta")],
+      text: line,
+      button,
+    };
+  }
+  const glyph = global.blocked > 0 ? STATE_GLYPH.blocked : STATE_GLYPH.waiting;
+  const spans: PaneSpan[] = [span(STATUS_LABEL, "strong"), span(STATUS_LEAD)];
+  segments.forEach((segment, i) => {
+    if (i > 0) spans.push(span(STATUS_SEPARATOR, "meta"));
+    spans.push(span(segment.text, SEGMENT_ROLE[segment.kind]));
+  });
+  return {
+    glyph: glyph.glyph,
+    role: glyph.role,
+    spans,
+    text: `${glyph.glyph} ${spansText(spans)}`,
+    button,
   };
 }

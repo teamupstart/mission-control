@@ -27,7 +27,7 @@ import { answeredDecisions, reviewAnswerVerb } from "../lib/reviews.ts";
  * focusable thing is the "What the agent received" disclosure on a delivered answer, which
  * opens a record rather than acting on one.
  *
- * `delivery` says how the answer reached its agent when that was a message (`async-input`):
+ * `delivery` says how the answer reached its agent when that was a message:
  * on its way while still in the outbox, or delivered at the turn this card is drawn at.
  */
 export function ReviewAnswerCard({
@@ -163,19 +163,19 @@ export function ReviewDeliveryNote({ delivery }: { delivery: ReviewCardDelivery 
         Delivered to the agent
         <ConversationTimestamp at={delivery.at} className="turn-time" />
       </p>
-      {delivery.received && (
-        <details
-          className="review-received"
-          aria-label="What the agent received"
-          open={delivery.received.open || undefined}
-        >
-          <Tooltip label="Show the exact message Mission Control sent the agent">
-            <summary>What the agent received</summary>
-          </Tooltip>
-          <div className="review-received-text">{delivery.received.text}</div>
-        </details>
-      )}
+      {delivery.received && <ReceivedMessage {...delivery.received} />}
     </>
+  );
+}
+
+export function ReceivedMessage({ text, open }: { text: React.ReactNode; open?: boolean }): React.JSX.Element {
+  return (
+    <details className="review-received" aria-label="What the agent received" open={open || undefined}>
+      <Tooltip label="Show the exact message Mission Control sent the agent">
+        <summary>What the agent received</summary>
+      </Tooltip>
+      <div className="review-received-text">{text}</div>
+    </details>
   );
 }
 

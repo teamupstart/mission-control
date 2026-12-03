@@ -1,10 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import type { LlmSpendReport } from "../src/shared/llm-spend.ts";
 
 import { codexRunner, configureCodexRunnerTransport } from "../src/server/llm/codex.ts";
-import { killLiveCodexSdkRuns, runCodexSdkOneShot } from "../src/server/llm/codex-sdk.ts";
+import { killLiveCodexSdkRuns, runCodexSdkOneShot, runWithProviderEvents } from "../src/server/llm/codex-sdk.ts";
+import { ProviderFailure } from "../src/server/llm/provider-failure.ts";
+import { setLlmSpendSink } from "../src/server/llm/spend.ts";
+import { testTempRoot } from "./temp-root.mjs";
+import { withProcessEnv } from "./helpers/process-env.ts";
 
 /**
  * What is at stake: this transport is a PARSING change, not a fetching one. `@openai/codex-sdk`
@@ -85,6 +89,158 @@ test("an empty final response is an error rather than an empty answer", async ()
       }),
     /no final response/i,
   );
+});
+
+test("the Codex SDK resumes the captured review ID with the original tool restrictions", async () => {
+  const id = "611f74f7-30c1-4ae9-b2c4-25f99393896f";
+  const usage = (input: number) => ({ input_tokens: input, output_tokens: 1, cached_input_tokens: 0 });
+  const reports: [string, number][] = [];
+  const previousSink = setLlmSpendSink(report => reports.push([report.runId, report.models[0]!.input]));
+  let posture: unknown;
+  const restore = configureCodexRunnerTransport(() => "sdk", {
+    createClient: () => ({
+      startThread(options) {
+        posture = options;
+        return { id, run: async () => ({ finalResponse: "rejected", usage: usage(20) }) };
+      },
+      resumeThread(requested, options) {
+        assert.equal(requested, id);
+        assert.deepEqual(options, posture);
+        return { id, run: async () => ({ finalResponse: "corrected", usage: usage(5) }) };
+      },
+    }),
+  });
+  try {
+    await withProcessEnv({ MISSION_CODEX_BIN: process.execPath }, async () => {
+      let captured: string | undefined;
+      await codexRunner.run("frozen review", { role: "inspector:review", reviewConversation: { capture(value) { captured = value; } } });
+      assert.equal(captured, id);
+      assert.equal(await codexRunner.run("review correction", { role: "inspector:review", reviewConversation: { resume: captured } }), "corrected");
+      assert.deepEqual(reports, [[id, 20], [id + ":correction", 5]]);
+    });
+  } finally {
+    setLlmSpendSink(previousSink);
+    restore();
+  }
+});
+
+test("the Codex SDK accepts a correction when the matching thread ID first appears during execution", async t => {
+  const id = "611f74f7-30c1-4ae9-b2c4-25f99393896f";
+  const order: string[] = [];
+  let reportedId: string | null = null;
+  t.after(configureCodexRunnerTransport(() => "sdk", { createClient: () => ({
+    startThread() { throw new Error("unexpected fresh thread"); },
+    resumeThread(requested) {
+      assert.equal(requested, id);
+      order.push("prepare");
+      return { get id() { return reportedId; }, run: async () => {
+        order.push("turn");
+        reportedId = id;
+        return { finalResponse: "corrected verdict" };
+      } };
+    },
+  }) }));
+  assert.ok(codexRunner.withReviewResumeStart);
+  const run = codexRunner.withReviewResumeStart(() => { order.push("launch"); });
+  await withProcessEnv({ MISSION_CODEX_BIN: process.execPath }, async () => {
+    assert.equal(await run("correct the citations", { reviewConversation: { resume: id } }), "corrected verdict");
+  });
+  assert.deepEqual(order, ["prepare", "launch", "turn"]);
+});
+
+const otherThreadId = "afbe2c2f-bf7c-41f1-91a4-8348cd1483ae";
+for (const [preparedMatches, completedId, role, title] of [
+  [false, otherThreadId, "inspector:review", "the Codex SDK records usage once and rejects a thread mismatch first reported during the resumed turn"],
+  [true, otherThreadId, "foreman:review", "the Codex SDK records usage once and rejects a thread that changes ID after a matching prelaunch check"],
+  [false, null, "inspector:reply", "the Codex SDK records usage once and rejects a completed correction that never reports a thread ID"],
+] as const) test(title, async t => {
+  const { recordSpendReport } = await import("../src/server/spend-ledger.ts");
+  const { automationSpendSince } = await import("../src/server/db.ts");
+  const requestedId = "611f74f7-30c1-4ae9-b2c4-25f99393896f";
+  const reports: LlmSpendReport[] = [];
+  const previousSink = setLlmSpendSink(report => reports.push(report));
+  t.after(() => { setLlmSpendSink(previousSink); });
+  const options = { role, model: "gpt-5.6-terra" };
+  let turns = 0;
+  let preparedIdRead = false;
+  t.after(configureCodexRunnerTransport(() => "sdk", { createClient: () => ({
+    startThread() {
+      return { id: requestedId, run: async () => ({
+        finalResponse: "rejected citation", usage: { input_tokens: 20, output_tokens: 2 },
+      }) };
+    },
+    resumeThread(id) {
+      assert.equal(id, requestedId);
+      return {
+        get id() {
+          if (turns) return completedId;
+          preparedIdRead = true;
+          return preparedMatches ? requestedId : null;
+        },
+        async run() {
+          assert.ok(preparedIdRead);
+          turns++;
+          return {
+            usage: { input_tokens: 7, output_tokens: 3 },
+            finalResponse: JSON.stringify({ verdict: "pass", summary: "Verified", confidence: 1,
+              approvalDetails: { reason: "Reviewed", evidence: [{ kind: "artifact", path: "A1", quote: "ok" }] } }),
+          };
+        },
+      };
+    },
+  }) }));
+  await withProcessEnv({ MISSION_CODEX_BIN: process.execPath }, async () => {
+    let captured: string | undefined;
+    await codexRunner.run("frozen review", { ...options, reviewConversation: { capture(id) { captured = id; } } });
+    assert.equal(captured, requestedId);
+    await assert.rejects(codexRunner.run("correct the citations", { ...options, reviewConversation: { resume: captured } }),
+      { message: "The provider did not resume the frozen Persona review conversation" });
+  });
+  assert.equal(turns, 1);
+  assert.deepEqual(reports.map(r => [r.runId, r.models[0]!.input, r.models[0]!.output]), [
+    [requestedId, 20, 2], [requestedId + ":correction", 7, 3],
+  ]);
+  for (const report of reports) assert.equal(recordSpendReport(report).kind, "recorded");
+  const total = () => automationSpendSince(0).find(row => row.role === options.role);
+  const expected = { role: options.role, runs: 2, tokens: 32,
+    costUsd: reports.reduce((sum, r) => sum + codexRunner.price(r.models[0]!)!.costUsd, 0) };
+  assert.deepEqual(total(), expected);
+  for (const report of reports) assert.equal(recordSpendReport(report).kind, "recorded");
+  assert.deepEqual(total(), expected);
+});
+
+test("a Codex SDK client without resume support refuses the correction before starting a fresh thread", async () => {
+  let starts = 0;
+  await assert.rejects(runCodexSdkOneShot("correct the citations", "/fake/codex", {
+    reviewConversation: { resume: "611f74f7-30c1-4ae9-b2c4-25f99393896f" },
+  }, {
+    createClient: () => ({
+      startThread() {
+        starts++;
+        return { run: async () => ({ finalResponse: "fresh" }) };
+      },
+    }),
+  }), { message: "This Codex SDK cannot resume the frozen review conversation" });
+  assert.equal(starts, 0);
+});
+
+test("a Codex repository stream ending without a terminal event preserves the last authentication diagnostic", async () => {
+  const diagnostic = "Unexpected status 401 Unauthorized";
+  const thread = {
+    run: async () => assert.fail("expected the streamed SDK transport"),
+    runStreamed: async () => ({
+      events: (async function* () {
+        yield { type: "error" as const, message: "Reconnecting to provider" };
+        yield { type: "error" as const, message: diagnostic };
+      })(),
+    }),
+  };
+  await assert.rejects(runWithProviderEvents(thread, "review", {}, "await_terminal"), (error: unknown) => {
+    assert.ok(error instanceof ProviderFailure);
+    assert.equal(error.kind, "authentication");
+    assert.equal(error.message, diagnostic);
+    return true;
+  });
 });
 
 test("an SDK turn.failed event retains provider origin and token exhaustion", async () => {
@@ -330,7 +486,7 @@ test("an sdk run is pinned to the exec transport's posture, not the process's", 
 
   assert.equal(
     sawThread?.workingDirectory,
-    tmpdir(),
+    testTempRoot(),
     "an unset working directory silently scopes the run to the daemon's own checkout",
   );
   assert.equal(sawThread?.sandboxMode, "read-only");

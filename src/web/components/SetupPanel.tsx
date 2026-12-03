@@ -22,9 +22,11 @@ import type {
 } from "@shared/pipeline.ts";
 import { visibleSetupFamilyIds } from "@shared/conductor-integration.ts";
 import { resolveFeatureFlag, type FeatureFlagId } from "@shared/feature-flags.ts";
-import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
 import { formatBytes } from "@shared/format-bytes.ts";
-import type { VoiceModelState, VoiceState } from "@shared/voice.ts";
+import { VoiceModelProgress } from "./VoiceModelProgress.tsx";
+import type { VoiceState } from "@shared/voice.ts";
+import { formatChord } from "@shared/keyboard-chords.ts";
+import { confirmedVoiceHotkey } from "./VoiceIndicators.tsx";
 import { voiceModelSetupStatus } from "@shared/voice-models.ts";
 import { FeatureFlagsContext, useFeatureFlag } from "../useFeatureFlag.ts";
 import {
@@ -35,7 +37,6 @@ import {
   type TerminalBackendId,
   type TerminalTargetView,
 } from "@shared/terminal.ts";
-import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../lib/clipboard.ts";
 import {
   api,
   fetchPipelineInstallers,
@@ -56,24 +57,7 @@ import {
   TerminalPreferencePicker,
 } from "./TerminalPreferencePicker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-
-function CopyCommand({ argv, note }: { argv: readonly string[]; note: string }): React.JSX.Element {
-  const text = argv.join(" ");
-  const copy = useCopyFeedback({ resetOn: text });
-  return (
-    <>
-      <div className="setup-command">
-        <code>{text}</code>
-        <Tooltip label={copy.copied ? COPY_FEEDBACK_LABEL : note}>
-          <button type="button" className="btn btn-ghost" onClick={() => void copy.copy(text)}>
-            {copy.copied ? COPY_FEEDBACK_LABEL : "Copy"}
-          </button>
-        </Tooltip>
-      </div>
-      {copy.error && <span className="settings-error">{copy.error}</span>}
-    </>
-  );
-}
+import { CopyCommand, RemedyNotice, SetupStatusPill } from "./SetupParts.tsx";
 
 function OwnedIntegrationRepair(): React.JSX.Element | null {
   const [busy, setBusy] = useState(false);
@@ -162,23 +146,6 @@ function TerminalPicker({
         </ul>
       )}
     </>
-  );
-}
-
-function RemedyNotice({
-  tone,
-  detail,
-  hint,
-}: {
-  tone: "attention" | "error";
-  detail: string;
-  hint?: string;
-}): React.JSX.Element {
-  return (
-    <div className={`setup-launch-notice is-${tone}`} role="status">
-      <strong>{detail}</strong>
-      {hint && <span>{hint}</span>}
-    </div>
   );
 }
 
@@ -569,73 +536,10 @@ function ProviderInstallerRemedy({
 }
 
 /**
- * Turn on the preview flags a row names, one `PUT /api/feature-flags` each, the way the Feature
- * flags panel switches them. Stops at the first refusal and says which flag it was.
- */
-function FeatureFlagsRemedy({
-  flags,
-  label,
-  note,
-  onRepaired,
-}: {
-  flags: readonly FeatureFlagId[];
-  label: string;
-  note: string;
-  onRepaired(): void;
-}): React.JSX.Element {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function turnOn(): Promise<void> {
-    setBusy(true);
-    setError(null);
-    try {
-      for (const id of flags) {
-        const result = await api.setFeatureFlags({ kind: "flag", id, enabled: true });
-        if (!result.ok) {
-          // Named by its label, the name Settings > Feature flags shows, so the hint below leads there.
-          const label = FEATURE_FLAGS.find((flag) => flag.id === id)?.label ?? id;
-          setError(`${label} could not be turned on${result.error ? `: ${result.error}` : "."}`);
-          return;
-        }
-      }
-    } finally {
-      setBusy(false);
-      onRepaired();
-    }
-  }
-  return (
-    <div className="setup-remedy-actions">
-      <div className="setup-run-controls">
-        <Tooltip label={note}>
-          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void turnOn()}>
-            {busy ? "Turning on..." : label}
-          </button>
-        </Tooltip>
-      </div>
-      {error && <RemedyNotice tone="error" detail={error} hint="Switch it in Settings > Feature flags, then press Re-check." />}
-    </div>
-  );
-}
-
-/**
  * The voice state from the event stream, so the speech model's row follows a download as it runs
  * instead of waiting for a Re-check. Null outside Settings or before the first snapshot.
  */
 const SetupVoiceContext = createContext<VoiceState | null>(null);
-
-/** "45 s left", "3 min left". */
-function timeLeft(seconds: number): string {
-  if (seconds < 90) return `${Math.max(1, Math.round(seconds))} s left`;
-  return `${Math.round(seconds / 60)} min left`;
-}
-
-export function voiceModelProgressText(model: Pick<VoiceModelState, "status" | "doneBytes" | "totalBytes" | "bytesPerSecond">): string {
-  const amount = `${formatBytes(model.doneBytes)} of ${formatBytes(model.totalBytes)}`;
-  if (model.status === "verifying") return `Checked ${amount}`;
-  if (model.bytesPerSecond === null || model.bytesPerSecond <= 0) return amount;
-  const left = Math.max(0, model.totalBytes - model.doneBytes) / model.bytesPerSecond;
-  return `${amount} · ${formatBytes(model.bytesPerSecond)}/s · ${timeLeft(left)}`;
-}
 
 /**
  * The daemon owns the download; this draws `VoiceState.model` as the event stream delivers it, so
@@ -670,33 +574,7 @@ function VoiceModelRemedy({ label, note }: { label: string; note: string }): Rea
   if (model && model.status === "missing" && model.revision === null) return null;
   const notice = error && <RemedyNotice tone="error" detail={error} hint="Press Re-check, then try again." />;
   if (model && (model.status === "downloading" || model.status === "verifying")) {
-    const downloading = model.status === "downloading";
-    const percent = model.totalBytes > 0 ? Math.min(100, Math.floor((model.doneBytes / model.totalBytes) * 100)) : 0;
-    const figures = voiceModelProgressText(model);
-    return (
-      <div className="setup-remedy-actions voice-model-progress">
-        <div
-          className="app-banner-progress"
-          role="progressbar"
-          aria-label={downloading ? "Downloading the speech model" : "Checking the speech model"}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={percent}
-          aria-valuetext={figures}
-        >
-          <span className="app-banner-progress-fill" style={{ width: `${percent}%` }} />
-        </div>
-        <div className="voice-model-progress-line">
-          <span className="voice-model-figures">{figures}</span>
-          {downloading && (
-            <Tooltip label="Stop the download and delete what it has written">
-              <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void cancel()}>Cancel</button>
-            </Tooltip>
-          )}
-        </div>
-        {notice}
-      </div>
-    );
+    return <><VoiceModelProgress model={model} busy={busy} onCancel={() => void cancel()} />{notice}</>;
   }
   const failed = model?.status === "failed";
   return (
@@ -716,20 +594,40 @@ function VoiceModelRemedy({ label, note }: { label: string; note: string }): Rea
   );
 }
 
-/**
- * Microphone access. Nothing in the dashboard can grant it: macOS asks when voice first listens,
- * and a denial is undone in System Settings. Check again re-reads what the listener or the desktop
- * app last reported.
- */
-function MicrophoneRemedy({ label, note, onRepaired }: { label: string; note: string; onRepaired(): void }): React.JSX.Element {
+function MicrophoneRemedy({ label, note, action, onRepaired }: {
+  label: string; note: string; action?: "settings" | "ask"; onRepaired(): void;
+}): React.JSX.Element {
+  const desktop = typeof window !== "undefined" ? window.missionDesktop : undefined;
+  const fix = desktop?.fixVoiceMicrophone;
+  const check = desktop?.checkVoiceMicrophone;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function apply(run: NonNullable<typeof fix>) {
+    setBusy(true);
+    setError("");
+    try {
+      if (await run() === "unavailable") setError("Desktop microphone controls are unavailable. Check that Voice is enabled.");
+      else onRepaired();
+    }
+    catch { setError("Could not access the macOS microphone controls."); }
+    finally { setBusy(false); }
+  }
   return (
     <div className="setup-remedy-actions">
-      <p className="setup-remedy-note">{note}</p>
+      {!fix && <p className="setup-remedy-note">{desktop?.isDesktop ? "Microphone controls are unavailable in this desktop app." : note}</p>}
       <div className="setup-run-controls">
-        <Tooltip label="Read the microphone permission again">
-          <button type="button" className="btn btn-ghost" onClick={onRepaired}>{label}</button>
-        </Tooltip>
+        {fix && action && (
+          <Tooltip label={action === "settings" ? "Open the macOS Microphone privacy pane" : "Ask macOS to allow Mission Control to use the microphone"}>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void apply(fix)}>
+              {action === "settings" ? "Open System Settings" : "Ask macOS"}
+            </button>
+          </Tooltip>
+        )}
+        {(!fix || action !== "ask") && <Tooltip label="Read the microphone permission again">
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={check ? () => void apply(check) : onRepaired}>{label}</button>
+        </Tooltip>}
       </div>
+      {error && <p role="alert">{error}</p>}
     </div>
   );
 }
@@ -744,14 +642,11 @@ function liveStatusLabel(row: SetupRowView, voice: VoiceState | null): string | 
 
 function Remedy({ row, onRepaired }: { row: SetupRowView; onRepaired(): void }): React.JSX.Element | null {
   const remedy = row.remedy;
-  if (remedy.kind === "feature-flags") {
-    return <FeatureFlagsRemedy flags={remedy.flags} label={remedy.label} note={remedy.note} onRepaired={onRepaired} />;
-  }
   if (remedy.kind === "voice-model-download") {
     return <VoiceModelRemedy label={remedy.label} note={remedy.note} />;
   }
   if (remedy.kind === "microphone-access") {
-    return <MicrophoneRemedy label={remedy.label} note={remedy.note} onRepaired={onRepaired} />;
+    return <MicrophoneRemedy action={remedy.action} label={remedy.label} note={remedy.note} onRepaired={onRepaired} />;
   }
   if (remedy.kind === "service") {
     return (
@@ -955,6 +850,7 @@ export function ExternalSessionsSetting({ terminals }: { terminals: TerminalsCon
             type="checkbox"
             checked={on}
             disabled={terminals.config === null}
+            aria-label="Show sessions started outside Mission Control"
             aria-describedby="setup-external-sessions-warning"
             onChange={(e) => { void terminals.update({ externalSessions: e.target.checked }); }}
           />
@@ -1008,7 +904,9 @@ function SetupRow({
   const packagesEnabled = useFeatureFlag(ENTERPRISE_PACKAGES_FLAG);
   const status = row.status;
   const satisfied = status.state === "satisfied";
-  const liveLabel = liveStatusLabel(row, useContext(SetupVoiceContext));
+  const voice = useContext(SetupVoiceContext);
+  const liveLabel = liveStatusLabel(row, voice);
+  const hotkey = row.remedy.kind === "microphone-access" && voice ? confirmedVoiceHotkey(voice) : null;
   const main = (
     <div className="setup-row-main">
       <div className="setup-row-title">
@@ -1027,7 +925,7 @@ function SetupRow({
             worth repeating on a row that is already fine - "recommended" on ten healthy
             rows describes a decision made long ago and says nothing about now. */}
         {!satisfied && (
-          <span className={`setup-status setup-status-${status.state}`}>{liveLabel ?? STATUS_LABEL[status.state]}</span>
+          <SetupStatusPill state={status.state}>{liveLabel ?? STATUS_LABEL[status.state]}</SetupStatusPill>
         )}
         {(!satisfied || row.requirement === "required") && (
           <span className={`setup-requirement setup-requirement-${row.requirement}`}>{row.requirement}</span>
@@ -1050,6 +948,7 @@ function SetupRow({
         </>
       )}
       {packagesEnabled && row.recommendations && <PackageRecommendations packages={row.recommendations} home={home} />}
+      {hotkey && <p className="setup-source">{voice?.pushToTalkSession ? "Hold" : "Tap"} <kbd>{formatChord(hotkey)}</kbd> {voice?.pushToTalkSession ? "to talk" : "to mute voice"} from any app.</p>}
       {row.guide && (
         <div className="setup-guide">
           <Tooltip label={row.guide.label}>
@@ -1340,6 +1239,14 @@ export function SetupPanel({
   // reports the new truth rather than waiting for the operator to press Re-check on a
   // question they have already answered.
   const refresh = state.refresh;
+  // The shell can obtain or lose access after Setup's initial probe, including while
+  // macOS has focus. Re-read the daemon's merged listener/shell reading on a transition.
+  const microphone = voice?.capabilities.microphone;
+  const microphoneStatus = microphone && (microphone.available ? "granted" : microphone.reason ?? "unknown");
+  useEffect(() => {
+    if (microphoneStatus !== undefined) void refresh();
+  }, [microphoneStatus, refresh]);
+
   const onRepaired = useCallback(() => { void refresh(); }, [refresh]);
 
   // Chosen, not derived on every read. `null` means "nobody has chosen", which is the only

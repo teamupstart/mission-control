@@ -16,6 +16,7 @@ import {
   workflowSelectionRestore,
 } from "../src/web/workflows/WorkflowLibrary.tsx";
 import { WorkflowApiError } from "../src/web/workflows/workflowApi.ts";
+import { PAGE_SEGMENTS } from "../src/shared/topbar-items-settings.ts";
 import {
   clearRequestedWorkflowVersion,
   readRequestedWorkflowVersion,
@@ -245,7 +246,7 @@ test("the top-bar segment reaches the Library, and the builder is one level unde
   // a Workflows shelf card, which is what makes the shelf the place you learn what a
   // workflow is before you open one. The segment table lives in the topbar registry, the
   // button in `Topbar`, and `App` turns the page id into a route with nothing added.
-  assert.match(read("lib/topbar-items.ts"), /id: "runs",[\s\S]*?action: "runs"/);
+  assert.equal(PAGE_SEGMENTS.find(segment => segment.id === "runs")?.action, "runs");
   assert.match(read("components/Topbar.tsx"), /onClick=\{\(\) => props\.onNavigatePage\(id\)\}/);
   assert.match(source, /onNavigatePage=\{\(page\) => navigate\(\{ page \}\)\}/);
   assert.match(source, /<WorkflowLibrary[\s\S]*?initialWorkflowId=\{libraryAssetId\}/);
@@ -333,8 +334,8 @@ test("workflow lifecycle refusals use the existing load error surface", () => {
 
   const source = readFileSync(fileURLToPath(new URL("../src/web/workflows/WorkflowLibrary.tsx", import.meta.url)), "utf8");
   assert.match(source, /catch \(caught\) \{\s*draft\.showError\(workflowLifecycleError\(caught\)\)/);
-  assert.match(source, /draft\.dirty \|\| draft\.saving/);
-  assert.match(source, /draft\.showError\(workflowLifecycleError\(new Error\(WORKFLOW_REMOVED_UNSAVED_ERROR\)\)\)/);
+  assert.match(source, /draftDirty \|\| draftSaving/);
+  assert.match(source, /showDraftError\(workflowLifecycleError\(new Error\(WORKFLOW_REMOVED_UNSAVED_ERROR\)\)\)/);
 });
 
 test("last workflow restoration excludes archived history unless a version link requested it", () => {

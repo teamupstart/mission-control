@@ -121,6 +121,7 @@ export function computeVoiceRoster(inputs: VoiceRosterInputs): VoiceRosterResult
       key: residentSpokenNameKey(profile.id),
       name: identity.referenceName?.trim() || identity.name,
       kind: "resident",
+      ...(identity.referenceName?.trim() ? { isReferenceName: true as const } : {}),
       taskId: run?.taskId ?? null,
       sessionId: run ? sessionForTask.get(run.taskId) ?? null : null,
       role: oneLine(identity.description),
@@ -390,7 +391,10 @@ export function wireVoiceNameEvents(
   store: VoiceStateStore = voiceStateStore,
 ): () => void {
   store.useRoster(() => names.roster());
-  const stopEmit = names.onChange(emit);
+  const stopEmit = names.onChange((roster) => {
+    emit(roster);
+    store.publish();
+  });
   const stopNames = names.start();
   return () => {
     stopEmit();

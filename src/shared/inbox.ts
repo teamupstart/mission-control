@@ -1,18 +1,10 @@
-// Reports and inbox upgrades (`inbox` preview flag), said once for every side.
+// Reports and inbox upgrades, said once for every side.
 //
-// Browser-safe: no `node:` import may reach this module. The flag id, and the registry of every
-// action an inbox card offers with the words a voice command would use for it, live here so the
+// Browser-safe: no `node:` import may reach this module. The registry of every action an inbox
+// card offers with the words a voice command would use for it, live here so the
 // daemon, the dashboard and a later voice layer read one declaration rather than three copies.
 
-/**
- * The preview flag for reports and inbox upgrades. Today it turns on agent reports (the Reports
- * section and the to read figure) and the one naming rule (`agentDisplayName`) on alert titles,
- * inbox rows, the review modal and question cards. Stuck rows are planned to join it in a later
- * phase, behind this same flag.
- * "inbox" also names headless mode's dispatch inbox, which is why the flag's label spells out
- * what it turns on.
- */
-export const INBOX_FLAG = "inbox" as const;
+import { spokenNameLabel, type SpokenNameIdentity } from "./voice-names.ts";
 
 /**
  * Why an inbox control has no spoken form. A control that only moves you somewhere else, only
@@ -150,13 +142,22 @@ export function inboxAction(id: InboxActionId): InboxActionSpec {
   return ACTIONS_BY_ID.get(id)!;
 }
 
+export type HintName = string | SpokenNameIdentity;
+
+export function spokenHintExample(name: HintName, template: string) {
+  const label = typeof name === "string" ? name : spokenNameLabel(name);
+  const phrase = template.replaceAll("{name}", () => label);
+  return { phrase, quoteCommand: typeof name === "string" || !name.isReferenceName };
+}
+
 /**
  * The hint a card prints beside a control: its spoken form with the agent's name filled in,
  * and the open-card form after it when there is one. Null for a click-only action.
  */
-export function spokenHintText(action: InboxActionSpec, name: string, cardOpen = false): string | null {
+export function spokenHintText(action: InboxActionSpec, name: HintName, cardOpen = false): string | null {
   if (!action.spoken) return null;
-  const named = `"${action.spoken.named.replaceAll("{name}", name)}"`;
+  const { phrase, quoteCommand } = spokenHintExample(name, action.spoken.named);
+  const named = quoteCommand ? `"${phrase}"` : phrase;
   return cardOpen && action.spoken.whileOpen ? `${named} or "${action.spoken.whileOpen}"` : named;
 }
 

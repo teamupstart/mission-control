@@ -8,13 +8,15 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   readdirSync,
   realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
+  type BigIntStats,
 } from "node:fs";
-import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { LlmImageInput } from "@shared/llm.ts";
 import type {
   WorkflowAgentEvidenceLocator,
@@ -36,6 +38,7 @@ import {
 } from "@shared/workflow.ts";
 import { WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
 import { sniffRasterImageMimeType } from "@shared/images.ts";
+import { checkoutDigest } from "./continuation-evidence.ts";
 import { STATE_DIR } from "../config.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { resolveCheckoutFile, resolveRoots, isIgnored } from "../archives/checkout.ts";
@@ -48,8 +51,9 @@ import {
 import { resolveImageUpload } from "../uploads.ts";
 import { validateLlmImages } from "../llm/images.ts";
 import { WorkflowImageEvidenceError, withEvidenceItem } from "./evidence-error.ts";
+import { restorePersonaManifest } from "./persona-citations.ts";
 import { workflowLog } from "./log.ts";
-import { frozenEvidenceId } from "./store.ts";
+import { frozenEvidenceId, legacyLocalReportStagingId, LOCAL_REPORT_STAGING_PREFIX } from "./store.ts";
 import type {
   WorkflowInheritableEvidence,
   WorkflowReservedEvidence,
@@ -326,10 +330,14 @@ export async function stageAgentWorkflowEvidence(input: {
   commandOutputs?: readonly WorkflowAgentCommandEvidenceLocator[];
   coverage?: readonly WorkflowEvidenceCoverageClaim[];
   withdrawClientCriterionIds?: readonly string[];
+  continuationContract?: string | null;
   now?: number;
   episodeKey?: string | null;
 }): Promise<WorkflowStagedEvidenceList> {
   const roots = await resolveRoots(scoutRepoSlots(input.task, input.fallbackRoot));
+  const root = roots.length === 1 ? roots[0]?.realRoot : null;
+  const before = input.continuationContract && root && (input.images.length || input.commandOutputs?.length || input.artifacts?.length)
+    ? await checkoutDigest(root) : null;
   const citedClaims = (input.coverage ?? []).filter((claim) => claim.criterionId);
   if (citedClaims.length > 0) {
     const criteriaByRun = input.store.activeBindingsForNote(input.noteKey).flatMap((binding) => {
@@ -503,6 +511,9 @@ export async function stageAgentWorkflowEvidence(input: {
       sourceRoot: selected.realRoot,
     });
   }
+  // Only a self-contained, single-checkout registration can witness an entire packet.
+  const checkout = before && root
+    ? await checkoutDigest(root) : null;
   return input.store.stageWorkflowEvidence(
     input.noteKey,
     writes,
@@ -510,7 +521,76 @@ export async function stageAgentWorkflowEvidence(input: {
     input.episodeKey ?? null,
     coverageWrites,
     input.withdrawClientCriterionIds,
+    checkout && checkout === before && input.continuationContract && root
+      ? { contract: input.continuationContract, root, checkout } : undefined,
   );
+}
+
+/** Commands were digest-checked while decoding staging rows. Reopen path sources with
+ * the same checkout containment and byte validators as registration and capture.
+ */
+export async function continuationFileStatus(root: string, tray: WorkflowStagedEvidenceList): Promise<"stale" | "unavailable" | "revalidated"> {
+  try {
+    for (const item of [...tray.images, ...tray.artifacts]) {
+      if (item.sourceKind === "command") continue;
+      if (item.sourceKind !== "agent" || !await isIgnored(root, item.sourceLocator)) return "stale";
+      const file = item.mimeType === "text/plain"
+        ? await inspectCheckoutTextArtifact(root, item.sourceLocator)
+        : await inspectCheckoutImage(root, item.sourceLocator);
+      if (file.bytes !== item.bytes || file.sha256 !== item.sha256 || file.mimeType !== item.mimeType) return "stale";
+    }
+    return "revalidated";
+  } catch {
+    return "unavailable";
+  }
+}
+
+function sameEvidenceFile(before: BigIntStats, after: BigIntStats): boolean {
+  return before.dev === after.dev && before.ino === after.ino && before.size === after.size &&
+    before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
+}
+
+/** Reopen already-validated file sources under the completion claim's synchronous budget.
+ * Read only the registered length, even if a concurrent writer grows the file. Inline
+ * commands have already been hash-checked by the staging reader in the same transaction.
+ */
+export function continuationFileBytesMatch(root: string, tray: WorkflowStagedEvidenceList, deadline: number): boolean {
+  try {
+    const checked: Array<{ path: string; stat: BigIntStats }> = [];
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    for (const item of [...tray.images, ...tray.artifacts]) {
+      if (performance.now() >= deadline) return false;
+      if (item.sourceKind === "command") continue;
+      if (item.sourceKind !== "agent" || isAbsolute(item.sourceLocator)) return false;
+      const path = resolve(root, item.sourceLocator);
+      if (path === root || !isInside(root, path) || realpathSync(path) !== path) return false;
+      const fd = openSync(path, checkoutOpenFlags(root) | constants.O_NONBLOCK);
+      try {
+        const stat = fstatSync(fd, { bigint: true });
+        if (!stat.isFile() || stat.size !== BigInt(item.bytes)) return false;
+        assertOpenedInsideCheckout(fd, path, root, item.mimeType === "text/plain" ? "artifact" : "image");
+        const hash = createHash("sha256");
+        let remaining = item.bytes;
+        while (remaining > 0) {
+          if (performance.now() >= deadline) return false;
+          const read = readSync(fd, buffer, 0, Math.min(remaining, buffer.length), null);
+          if (read === 0) return false;
+          hash.update(buffer.subarray(0, read));
+          remaining -= read;
+        }
+        if (hash.digest("hex") !== item.sha256 || !sameEvidenceFile(stat, fstatSync(fd, { bigint: true }))) return false;
+        checked.push({ path, stat });
+      } finally {
+        closeSync(fd);
+      }
+    }
+    // A source checked early must still name the same file after the rest of the packet.
+    return checked.every(({ path, stat }) => performance.now() < deadline &&
+      realpathSync(path) === path && sameEvidenceFile(stat, lstatSync(path, { bigint: true }))) &&
+      performance.now() < deadline;
+  } catch {
+    return false;
+  }
 }
 
 export async function stageUploadedWorkflowEvidence(input: {
@@ -873,18 +953,41 @@ async function inspectReservedTextSourceBytes(
   throw new WorkflowImageEvidenceError("artifact_source", "Reserved text evidence has an invalid source");
 }
 
+function isLocalReport(item: WorkflowInheritableEvidence): boolean {
+  return item.kind === "text" && item.sourceKind === null && item.stagingId.startsWith(LOCAL_REPORT_STAGING_PREFIX);
+}
+
+/** Persisted staging identity for an automatically captured report or companion. */
+export function localReportStagingId(path: string, repository: string): string {
+  return LOCAL_REPORT_STAGING_PREFIX + createHash("sha256").update(JSON.stringify([repository, path])).digest("hex");
+}
+
 /** Freeze every reserved UTF-8 text/log source before context compaction or Persona spend. */
 export async function captureSubmissionTextArtifacts(
   store: WorkflowStore,
   submissionId: string,
   now = Date.now(),
-  localArtifacts: readonly WorkflowEvidenceTextArtifact[] = [],
+  localArtifacts?: readonly WorkflowEvidenceTextArtifact[],
 ): Promise<WorkflowEvidenceTextArtifact[]> {
   const existing = store.listSubmissionTextArtifacts(submissionId);
-  if (existing.length > 0) return existing;
+  if (existing.length > 0) {
+    // Text rows can survive an interruption before the manager saves its first checkpoint.
+    // An omitted list replays a snapshot. An explicit list describes a fresh publication.
+    if (localArtifacts) {
+      const reports = store.listInheritableSubmissionEvidence(submissionId).filter(isLocalReport);
+      const fresh = localArtifacts.filter(artifact => artifact.id.startsWith(LOCAL_REPORT_STAGING_PREFIX));
+      if (reports.length !== fresh.length || !fresh.every(artifact => reports.some(row =>
+        row.sha256 === artifact.sha256 && (row.stagingId === artifact.id
+          || row.stagingId === legacyLocalReportStagingId(artifact.id, artifact.displayName))))) {
+        throw new WorkflowImageEvidenceError("artifact_changed",
+          "Local reports changed after capture. Start a fresh submission to review the updated publication.");
+      }
+    }
+    return existing;
+  }
   const reserved = store.listReservedWorkflowEvidence(submissionId)
     .filter((item) => item.evidenceKind === "text");
-  if (reserved.length === 0 && localArtifacts.length === 0) return [];
+  if (reserved.length === 0 && !localArtifacts?.length) return [];
   const writes: WorkflowSubmissionTextArtifactWrite[] = [];
   let aggregate = 0;
   for (const item of reserved) {
@@ -897,7 +1000,6 @@ export async function captureSubmissionTextArtifacts(
       );
     }
     writes.push({
-      id: frozenEvidenceId("txt", submissionId, item.id),
       stagingId: item.id,
       ordinal: item.ordinal,
       displayName: item.displayName,
@@ -910,12 +1012,11 @@ export async function captureSubmissionTextArtifacts(
       createdAt: now,
     });
   }
-  for (const artifact of localArtifacts) {
+  for (const { id: stagingId, ...artifact } of localArtifacts ?? []) {
     aggregate += artifact.bytes;
     writes.push({
       ...artifact,
-      id: frozenEvidenceId("txt", submissionId, artifact.id),
-      stagingId: artifact.id,
+      stagingId,
       ordinal: writes.reduce((max, item) => Math.max(max, item.ordinal + 1), 0),
       createdAt: now,
     });
@@ -954,6 +1055,8 @@ async function carriedEvidenceStillMatches(item: WorkflowInheritableEvidence): P
       : inspectOpenTextFile(resolved.path, undefined, item.sourceRoot);
     return inspected.sha256 === item.sha256;
   } catch (error) {
+    if (error instanceof WorkflowImageEvidenceError
+      && (error.code === "artifact_size" || error.code === "artifact_encoding")) return false;
     /*
      * An unexpected failure still carries, and says so.
      *
@@ -1011,6 +1114,9 @@ export async function inheritSubmissionEvidence(
     const candidates = store.listInheritableSubmissionEvidence(resolved.source.id);
     const carried: string[] = [];
     for (const item of candidates) {
+      // Fresh captures take local reports from the reviewed checkout. Reconciliation
+      // recovery reuses the parent's snapshot, including its retained reports.
+      if (submission.refinementReason !== "evidence_recovery" && isLocalReport(item)) continue;
       if (verifySources && !(await carriedEvidenceStillMatches(item))) continue;
       carried.push(item.stagingId);
     }
@@ -1026,8 +1132,9 @@ export async function inheritSubmissionEvidence(
 export function resolveSubmissionImageInputs(
   store: WorkflowStore,
   submissionId: string,
+  imageOrder?: readonly string[],
 ): readonly LlmImageInput[] {
-  const records = store.submissionImageStorageRecords(submissionId);
+  const records = restorePersonaManifest(imageOrder, store.submissionImageStorageRecords(submissionId));
   const unavailable = records.find((image) => image.availability !== "retained");
   if (unavailable) {
     throw new WorkflowImageEvidenceError("image_pruned", `Evidence image ${unavailable.id} is no longer retained`, 410);

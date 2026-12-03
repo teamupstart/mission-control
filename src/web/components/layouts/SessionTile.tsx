@@ -20,7 +20,7 @@ import type { PipelineCommission, PipelineRun, PipelineRunLink } from "@shared/p
 import { liveActivity, sessionWorkspaceRoot } from "@shared/session.ts";
 import { subagentActivityLine } from "@shared/subagents.ts";
 import { relativeTime, repoLeaf, sessionTitleDetail, uptime } from "../../lib/format.ts";
-import { useDisplayChoice, useDisplayItems } from "../../lib/board-card.ts";
+import { useDisplayChoice, useDisplayItems, useResidentCardNameStyles } from "../../lib/board-card.ts";
 import { ariaKeyshortcuts, formatChord } from "../../lib/keybindings.ts";
 import { pipelineSessionDisplay } from "../../lib/attention.ts";
 import type { RuntimeMetaPart } from "../session-bits.tsx";
@@ -54,6 +54,7 @@ import { Keycap } from "../Keycap.tsx";
 import { ModePicker } from "../ModePicker.tsx";
 import { canAcceptTask, dropTaskOnSession } from "./BacklogColumn.tsx";
 import { TaskKindMark } from "../TaskKindMark.tsx";
+import { CallSignMark } from "./CallSignMark.tsx";
 import { SubagentChip } from "./SubagentChip.tsx";
 import { Tooltip } from "../Tooltip.tsx";
 import { StackLifecycle } from "../StackLifecycle.tsx";
@@ -62,7 +63,14 @@ import { PipelinePhaseMeter } from "../../pipelines/PipelinePhaseMeter.tsx";
 import type { WorkflowDisclosureHandle } from "./types.ts";
 import { useIsTourTask, useTourTaskTargetRef } from "../../tour/target-context.tsx";
 import { ResidentChip } from "../../residents/ResidentChip.tsx";
-import { residentAccentStyle, residentMarkTitle, type ResidentSessionMark } from "../../residents/marker.ts";
+import {
+  residentAccentStyle,
+  residentActionName,
+  residentCardProfileName,
+  residentCardTitle,
+  residentMarkTitle,
+  type ResidentSessionMark,
+} from "../../residents/marker.ts";
 
 /**
  * A session shrunk to what you'd triage by, without opening it: who it is, what it's
@@ -101,12 +109,18 @@ export function SessionTile({
   pipelineRun = null,
   pipelineCommission = null,
   shortcutChord = null,
+  callSignElement,
   resident = null,
   residentLoopFeedback,
   stall = null,
   onDismissStall,
 }: {
   session: Session;
+  /**
+   * The call sign to draw BESIDE the title while Always-on listens or the Push-to-talk shortcut
+   * is held, in the operator's `callSignCardStyle`. The title stays the session's own.
+   */
+  callSignElement?: string;
   /** The board's arrow-key cursor. Selection does not open the tile until Enter. */
   selected?: boolean;
   onOpen: () => void;
@@ -175,7 +189,7 @@ export function SessionTile({
   resident?: ResidentSessionMark | null;
   residentLoopFeedback?: ResidentLoopFeedbackBinding;
   /**
-   * The idle stall this card sits under Idle's Stalled rule for (`idle-stalled`), or null. The
+   * The idle stall this card sits under Idle's Stalled rule for, or null. The
    * view passes it only for a card it draws in that section, so the tag, the fact sheet and the
    * section rule cannot disagree about one card.
    */
@@ -231,7 +245,7 @@ export function SessionTile({
   // and the run owns its next turn. Same source as the `held` flag above, so the tag and the
   // refusal cannot disagree about one tile.
   const droppable = canAcceptTask(session, draggingRepo, workflowRuns);
-  const openName = session.name ? sessionTitleDetail(session) : "unnamed session";
+  const openName = residentActionName(resident, session.name ? sessionTitleDetail(session) : "unnamed session");
 
   // Which optional items this operator asked the card to draw. ONE registry
   // (`lib/board-card.ts`) owns the ids and the prose the settings panel prints, and this
@@ -350,6 +364,20 @@ export function SessionTile({
   // chip is this tile's to draw.
   const agentsChip = useDisplayChoice("backgroundAgentsStyle") === "chip";
   const agentDot = <AgentDot agent={session.agent} />;
+  const residentNameStyles = useResidentCardNameStyles();
+  const residentProfileName = residentNameStyles.size > 0 ? residentCardProfileName(resident) : null;
+  const nameSubtitle = residentNameStyles.has("subtitle") ? residentProfileName : null;
+  const chipName = residentNameStyles.has("chip") ? residentProfileName ?? undefined : undefined;
+  const tileName = residentCardTitle(resident, session.name || "(unnamed)");
+  const callSignStyle = useDisplayChoice("callSignCardStyle");
+  const callSignMark = callSignElement && callSignStyle !== "off" ? callSignStyle : null;
+  const callSignTab = callSignMark === "tab" && callSignElement
+    ? <CallSignMark name={callSignElement} style="tab" />
+    : null;
+  const callSignSub = callSignMark === "subtitle" && callSignElement
+    ? <CallSignMark name={callSignElement} style="subtitle" />
+    : null;
+  const nameStacked = !!nameSubtitle || !!callSignSub;
 
   return (
     <div
@@ -362,10 +390,13 @@ export function SessionTile({
         workflowVisiblyExpanded ? " workflow-expanded" : ""
       }${
         isTourTask ? " mc-tour-task" : ""
-      }${kindMark === "tab" ? " has-kind-tab" : ""}${kindMark === "band" ? " has-kind-band" : ""}${
+      }${kindMark === "tab" || callSignTab ? " has-kind-tab" : ""}${kindMark === "band" ? " has-kind-band" : ""}${
         residentMark ? " is-resident" : ""
       }${paused ? " is-paused" : ""}${priority ? " is-priority" : ""}`}
       style={residentMark ? residentAccentStyle(residentMark.colorId) : undefined}
+      // The pointer half of opening the session; the stretched `.tile-open` button below is
+      // the keyboard half, so the root itself has no role to announce.
+      role="presentation"
       onDragOver={(e) => {
         if (!droppable) return;
         e.preventDefault();
@@ -425,10 +456,17 @@ export function SessionTile({
 
       {/* The folder tab rides the tile's top border (absolutely placed), and the band is the
           tile's first row; both come before the head so the head reads under them. */}
-      {kindMark === "tab" && <TaskKindMark kind={taskKind!} variant="tab" />}
+      {/* An Always-on call sign tab rides the same border, after the kind tab when there is one:
+          both sit in one row so neither has to know how wide the other is. */}
+      {callSignTab ? (
+        <span className="tile-edge-tabs">
+          {kindMark === "tab" && <TaskKindMark kind={taskKind!} variant="tab" />}
+          {callSignTab}
+        </span>
+      ) : kindMark === "tab" && <TaskKindMark kind={taskKind!} variant="tab" />}
       {kindMark === "band" && <TaskKindMark kind={taskKind!} variant="band" />}
 
-      <span className="tile-head">
+      <span className={nameStacked ? "tile-head has-name-sub" : "tile-head"}>
         {kindMark === "medallion" ? (
           <TaskKindMark kind={taskKind!} variant="medallion">
             {agentDot}
@@ -437,10 +475,22 @@ export function SessionTile({
           agentDot
         )}
         {kindMark === "chip" && <TaskKindMark kind={taskKind!} variant="chip" />}
-        {residentMark && <ResidentChip mark={residentMark} title={residentMarkTitle(residentMark)} />}
+        {residentMark && (
+          <ResidentChip mark={residentMark} title={residentMarkTitle(residentMark)} expandedName={chipName} />
+        )}
+        {callSignMark === "chip" && callSignElement && <CallSignMark name={callSignElement} style="chip" />}
         <Tooltip label={`Open ${openName}`}>
-          <span className="tile-name">{session.name || "(unnamed)"}</span>
+          {nameStacked ? (
+            <span className="tile-name-stack">
+              <span className="tile-name">{tileName}</span>
+              {nameSubtitle && <span className="tile-name-sub">{nameSubtitle}</span>}
+              {callSignSub}
+            </span>
+          ) : (
+            <span className="tile-name">{tileName}</span>
+          )}
         </Tooltip>
+        {callSignMark === "badge" && callSignElement && <CallSignMark name={callSignElement} style="badge" />}
         {/* Says the same thing as the section rule this tile sits under, and is not redundant
             with it: the rule scrolls off the top of a full column, and a tile dragged into view
             by the arrow keys has to carry its own answer to "why can I not use this one". */}
@@ -472,7 +522,7 @@ export function SessionTile({
           this tree, so without the stop every menu action would also open the session. */}
       {resident?.loop && <span className="resident-card-loop">
         <ResidentLoopStatusLine loop={resident.loop} session={session} />
-        <span className="resident-card-loop-menu" onClick={(event) => event.stopPropagation()}>
+        <span className="resident-card-loop-menu" role="presentation" onClick={(event) => event.stopPropagation()}>
           <SessionToolbarMenu label={RESIDENT_LOOP_CONTROLS_LABEL} title={RESIDENT_LOOP_CONTROLS_LABEL} icon={<span aria-hidden>⋯</span>}>
             {() => <ResidentLoopControls mark={resident} menu feedback={residentLoopFeedback} />}
           </SessionToolbarMenu>
@@ -637,7 +687,7 @@ export function SessionTile({
           </span>
         )}
         {session.pendingReviews > 0 && <span className="tile-flag tf-review">review</span>}
-        {/* Message-mode questions (`async-input`): listed while the agent keeps working, in the
+        {/* Message-mode questions: listed while the agent keeps working, in the
             working blue rather than amber. Once the agent stops on them the tile's tone turns
             amber through `stateDisplay`, and the flag stays to say what it is waiting on. */}
         {openQuestionCount(session) > 0 && (

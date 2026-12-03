@@ -7,19 +7,11 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expect, test } from "../fixtures/test.ts";
+import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 
-/**
- * A call sign, end to end (voice plan, Phase 2). With voice on, Dispatch > Advanced offers a
- * Call sign field whose heard-as preview shows the sentence the operator would say and a
- * four-step meter. "Will" is an everyday word, so it draws a warning, and Dispatch stays enabled
- * anyway. Dispatched as "Alice", the task carries its call sign, Settings > Voice lists Alice as a
- * running session, and with the inbox naming rule on the agent's question card names it Alice.
- *
- * Real daemon, routes, SSE and the built dashboard. Every agent is the suite's fake, the question
- * is filed on the channel the MCP `request_input` tool uses, and nothing listens to a microphone.
- */
+// The suite dispatches fixture agents and files their questions through the MCP review route.
 
 const EVIDENCE = artifactsDir("voice-call-sign");
 
@@ -46,11 +38,9 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   return await response.json() as T;
 }
 
-/** Voice and the three previews it needs, through the Feature flags route the panel uses. */
+/** Voice, through the Feature flags route the panel uses. */
 async function turnVoiceOn(daemon: DaemonHandle): Promise<void> {
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice"]) {
-    await api(daemon, "/api/feature-flags", { kind: "flag", id, enabled: true }, "PUT");
-  }
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: true }, "PUT");
 }
 
 async function openDispatch(page: Page, daemon: DaemonHandle, intent: string): Promise<Locator> {
@@ -87,11 +77,10 @@ const advancedOf = (dialog: Locator) => dialog.getByRole("button", { name: /^Adv
 const callSignOf = (scope: Locator) => scope.getByRole("textbox", { name: "Call sign", exact: true });
 const meterOf = (scope: Locator) => scope.getByRole("meter", { name: "Distinctiveness" });
 
-test("a call sign is chosen with a heard-as preview that warns without blocking, and names the session only while voice is on", async ({ dashboard: page, daemon }) => {
+test("a call sign is chosen with a heard-as preview that warns without blocking, and is named beside the session's title only while voice is on", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1280, height: 1200 });
 
-  // Off: Advanced offers no call sign, and the voice routes are closed.
   let dialog = await openDispatch(page, daemon, "Check the build");
   await advancedOf(dialog).click();
   await expect(dialog.getByRole("combobox", { name: "Persona", exact: true })).toBeVisible();
@@ -99,14 +88,13 @@ test("a call sign is chosen with a heard-as preview that warns without blocking,
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 
-  // On, with the page left open: the field is drawn in Advanced for every kind.
   await turnVoiceOn(daemon);
   dialog = await openDispatch(page, daemon, "Check the build");
   const advanced = advancedOf(dialog);
   if ((await advanced.getAttribute("aria-expanded")) !== "true") await advanced.click();
   const field = callSignOf(dialog);
   await expect(field).toBeVisible();
-  await expect(field).toHaveAttribute("placeholder", "A short spoken name, like Atlas");
+  await expect(field).toHaveAttribute("placeholder", "Leave blank to get one automatically");
   await expect(dialog.getByText("Type a name to see how you would say it.")).toBeVisible();
   const kind = dialog.getByRole("combobox", { name: "Kind", exact: true });
   for (const value of ["scout", "plan", "chat", "bugfix", "document", "ship"]) {
@@ -116,8 +104,6 @@ test("a call sign is chosen with a heard-as preview that warns without blocking,
   await expectContentClearsBorder(dialog);
   await shoot(dialog, "01-advanced-empty");
 
-  // "Will": an everyday word and one short syllable. Two warnings, two of four steps, and a line
-  // for each; Dispatch stays enabled.
   await field.fill("Will");
   await expect(dialog.locator(".voice-heard")).toHaveText("Will, check the build");
   await expect(meterOf(dialog)).toHaveAttribute("aria-valuenow", "2");
@@ -135,7 +121,6 @@ test("a call sign is chosen with a heard-as preview that warns without blocking,
   await field.fill("サクラ Stop");
   await expect(meterOf(dialog)).toHaveAttribute("aria-valuenow", "4");
 
-  // "Alice": distinctive, all four steps.
   await field.fill("Alice");
   await expect(dialog.locator(".voice-heard")).toHaveText("Alice, check the build");
   await expect(meterOf(dialog)).toHaveAttribute("aria-valuenow", "4");
@@ -143,7 +128,6 @@ test("a call sign is chosen with a heard-as preview that warns without blocking,
   await expect(dialog.locator(".voice-name-warning")).toHaveCount(0);
   await shoot(dialog, "03-distinctive");
 
-  // Collapsed, the summary names the call sign.
   await advanced.click();
   await expect(field).toBeHidden();
   await expect(advanced).toContainText("Call sign: Alice");
@@ -165,8 +149,7 @@ test("a call sign is chosen with a heard-as preview that warns without blocking,
   }, { timeout: 60_000 }).toBe("idle");
   expect(session.task?.callSign).toBe("Alice");
 
-  // Settings > Voice lists Alice: a running session, saying Alice, with a distinctive name.
-  await page.goto(`${daemon.baseURL}/#/settings/voice`);
+  await openVoiceTab(page, "Names & routing", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   const row = roster.getByRole("row").filter({ has: page.getByRole("cell", { name: "Alice", exact: true }) });
   await expect(row).toHaveCount(1);
@@ -175,7 +158,6 @@ test("a call sign is chosen with a heard-as preview that warns without blocking,
   await expect(page.getByRole("tabpanel", { name: "Voice" })).toContainText("A resident's reference name is set on its profile");
   await shoot(page.getByRole("tabpanel", { name: "Voice" }), "05-roster");
 
-  // The agent asks a question: with the inbox naming rule on, its card names it Alice.
   await ask(daemon, session.cwd!);
   const inbox = page.getByRole("dialog", { name: "Attention inbox" });
   const button = page.locator("button.pulse-seg", { hasText: "to answer" });
@@ -183,15 +165,18 @@ test("a call sign is chosen with a heard-as preview that warns without blocking,
     if (!(await inbox.isVisible())) await button.click({ timeout: 3000 });
     await expect(inbox).toBeVisible({ timeout: 3000 });
   }).toPass({ timeout: 45_000 });
-  await expect(inbox.locator("section.inbox-reviews .inbox-head strong")).toHaveText("Alice");
-  await expect(inbox.locator("section.review .review-head .review-agent")).toHaveText("Alice");
+  // The row header keeps the task's title and draws the quoted call sign beside it, in the board
+  // card's badge; the card below leaves the name to that header.
+  const head = inbox.locator("section.inbox-reviews .inbox-head");
+  await expect(head.locator("strong")).toHaveText(session.task!.title);
+  await expect(head.locator(".cs-mark.cs-badge")).toHaveText('Call sign "Alice"');
+  await expect(inbox.locator("section.review .review-head .review-agent")).toHaveCount(0);
   await shoot(inbox, "06-question-card-names-alice");
 
-  // Voice off, with the inbox left open: the call sign is kept but names nothing, so the card
-  // falls back to the task title the inbox naming rule printed before voice.
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: false }, "PUT");
-  await expect(inbox.locator("section.inbox-reviews .inbox-head strong")).toHaveText(session.task!.title);
-  await expect(inbox.locator("section.review .review-head .review-agent")).toHaveText(session.task!.title);
+  await expect(head.locator("strong")).toHaveText(session.task!.title);
+  await expect(head.locator(".cs-mark")).toHaveCount(0);
+  await expect(inbox.locator("section.review .review-head .review-agent")).toHaveCount(0);
   const kept = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.id === session.id)!;
   expect(kept.task?.callSign, "the call sign stays saved while voice is off").toBe("Alice");
   await shoot(inbox, "07-voice-off-names-task-title");
@@ -205,7 +190,6 @@ test("a warned call sign is dispatched as typed: the task keeps it and the roste
   const advanced = advancedOf(dialog);
   if ((await advanced.getAttribute("aria-expanded")) !== "true") await advanced.click();
 
-  // "Will" draws two warnings, and the dispatch goes ahead with it unchanged.
   await callSignOf(dialog).fill("Will");
   await expect(meterOf(dialog)).toHaveAttribute("aria-valuenow", "2");
   await expect(dialog.locator(".voice-meter-bad")).toHaveText("Everyday word");
@@ -228,8 +212,7 @@ test("a warned call sign is dispatched as typed: the task keeps it and the roste
   }, { timeout: 60_000 }).toBe("idle");
   expect(session.task?.callSign).toBe("Will");
 
-  // The roster lists Will, running, with both warnings in its check.
-  await page.goto(`${daemon.baseURL}/#/settings/voice`);
+  await openVoiceTab(page, "Names & routing", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   const row = roster.getByRole("row").filter({ has: page.getByRole("cell", { name: "Will", exact: true }) });
   await expect(row).toHaveCount(1);
@@ -246,7 +229,6 @@ test("a shelved task's call sign survives a restart, reads back in the editor, a
   });
   expect(task.callSign).toBe("Marlowe");
 
-  // It survives a daemon restart.
   await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
   await daemon.shutdown();
   await daemon.restart();
@@ -254,9 +236,8 @@ test("a shelved task's call sign survives a restart, reads back in the editor, a
   await page.reload();
   await expect(page.locator("main.board")).toBeVisible();
 
-  // A task in the backlog is not an agent yet: with Marlowe still saved, the roster leaves it out.
   // The built-in resident's row shows the roster has loaded, so the absence is not just early.
-  await page.goto(`${daemon.baseURL}/#/settings/voice`);
+  await openVoiceTab(page, "Names & routing", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   await expect(roster.getByRole("cell", { name: "Agent Shepherd", exact: true }).first()).toBeVisible();
   await expect(roster.getByRole("cell", { name: "Marlowe", exact: true })).toHaveCount(0);
@@ -288,7 +269,6 @@ test("a shelved task's call sign survives a restart, reads back in the editor, a
   if ((await advancedOf(editor).getAttribute("aria-expanded")) !== "true") await advancedOf(editor).click();
   await expect(callSignOf(editor)).toHaveValue("Marlowe");
 
-  // Cleared and saved: the update takes it off with null.
   await callSignOf(editor).fill("");
   const updated = page.waitForResponse((r) => new URL(r.url()).pathname === `/api/tasks/${task.id}/update`);
   await editor.getByRole("button", { name: "Save", exact: true }).click();
@@ -313,7 +293,7 @@ test("a running resident's question card follows its renamed profile only with V
   await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
   const inbox = page.getByRole("dialog", { name: "Attention inbox" });
   await expectContentClearsBorder(inbox);
-  const author = inbox.locator("section.review .review-head .review-agent");
+  const author = inbox.locator("section.inbox-reviews .inbox-head strong");
   await expect(author).toHaveText("Release Captain");
   await api(daemon, `/api/residents/profiles/${profile.id}`, {
     expectedRevision: profile.revision, settings: { ...profile.settings, identity: { ...profile.settings.identity, name: "Release Lead" } },
@@ -322,4 +302,128 @@ test("a running resident's question card follows its renamed profile only with V
   await shoot(inbox, "09-running-resident-renamed");
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: false }, "PUT");
   await expect(author).toHaveText("Release Captain");
+});
+
+test("a resident's question in the split inbox is named by its profile name in its board colour with its quoted reference name beside it", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await turnVoiceOn(daemon);
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+    identity: { name: "Dependency Steward", referenceName: "Scout" },
+    persona: { personaId: "builtin:code-risk-reviewer" },
+    execution: { model: "claude-fable-5" },
+    board: { colorId: "violet" },
+    loop: { delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 },
+  } });
+  expect(profile.settings.identity.referenceName).toBe("Scout");
+  await api(daemon, `/api/residents/profiles/${profile.id}/launch`, { repoRoot: daemon.repo, requestId: "scout-inbox" });
+  const residentCwd = async () => (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.kind === "resident")?.cwd;
+  await expect.poll(residentCwd, { timeout: 60_000 }).toBeTruthy();
+  await ask(daemon, (await residentCwd())!);
+
+  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+  await expect(async () => {
+    if (!(await inbox.isVisible())) await page.locator("button.pulse-seg", { hasText: "to answer" }).click({ timeout: 3000 });
+    await expect(inbox).toBeVisible({ timeout: 3000 });
+  }).toPass({ timeout: 45_000 });
+  await expectContentClearsBorder(inbox);
+
+  // The list row: the profile name in the resident's colour, then the quoted reference name pill.
+  const meta = inbox.getByRole("option").filter({ hasText: LINTER }).locator(".inbox-split-row-meta");
+  await expect(meta.locator("strong.agent-name-resident")).toHaveText("Dependency Steward");
+  await expect(meta.locator("strong.agent-name-resident")).toHaveAttribute("style", /--resident:\s*var\(--resident-violet\)/);
+  await expect(meta.locator(".cs-mark.cs-rail")).toHaveText('Call sign "Scout"');
+
+  // The pane header: the same, in the board card's badge, with no name repeated on the card.
+  await inbox.getByRole("option").filter({ hasText: LINTER }).click();
+  const head = inbox.getByRole("region", { name: "Selected item" }).locator("section.inbox-reviews .inbox-head");
+  const name = head.locator("strong");
+  await expect(name).toHaveText("Dependency Steward");
+  await expect(name).toHaveClass(/agent-name-resident/);
+  // Drawn in the violet the profile chose, not inherited from the header around it.
+  expect(await name.evaluate((el) => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--resident-violet)";
+    el.parentElement!.appendChild(probe);
+    const violet = getComputedStyle(probe).color;
+    probe.remove();
+    return violet !== getComputedStyle(el.parentElement!).color && getComputedStyle(el).color === violet;
+  })).toBe(true);
+  const badge = head.locator(".cs-mark.cs-badge");
+  await expect(badge).toHaveText('Call sign "Scout"');
+  // Adjacent: the badge is the element right after the name.
+  expect(await name.evaluate((el) => el.nextElementSibling?.classList.contains("cs-badge"))).toBe(true);
+  await expect(inbox.locator("section.review .review-head .review-agent")).toHaveCount(0);
+  await shoot(inbox, "13-split-inbox-resident-reference-name");
+
+  // Voice off: the profile name alone, still in its colour, with no pill.
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: false }, "PUT");
+  await expect(inbox.locator(".cs-mark")).toHaveCount(0);
+  await expect(name).toHaveText("Dependency Steward");
+  await expect(name).toHaveClass(/agent-name-resident/);
+});
+
+test("the split inbox names a question's agent by its title with the quoted call sign beside it, in the list and the pane", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await turnVoiceOn(daemon);
+  // Long enough to be cut short in the list, which must never cut the call sign.
+  const title = "Split the inbox question card header so the title and the call sign both show";
+  const task = await api<Task>(daemon, "/api/tasks", {
+    repoRoot: daemon.repo, title, intent: "split the header", kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
+    callSign: "Granite",
+  });
+  let session!: Session;
+  await expect.poll(async () => {
+    session = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.id === task.id)!;
+    return session?.agentSessionId ? session.state : null;
+  }, { timeout: 60_000 }).toBe("idle");
+  expect(session.task?.callSign).toBe("Granite");
+  await ask(daemon, session.cwd!);
+
+  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+  await expect(async () => {
+    if (!(await inbox.isVisible())) await page.locator("button.pulse-seg", { hasText: "to answer" }).click({ timeout: 3000 });
+    await expect(inbox).toBeVisible({ timeout: 3000 });
+  }).toPass({ timeout: 45_000 });
+  await expectContentClearsBorder(inbox);
+
+  const row = inbox.getByRole("option").filter({ hasText: LINTER });
+  const meta = row.locator(".inbox-split-row-meta");
+  await expect(meta.locator("strong")).toHaveText(title);
+  const pill = meta.locator(".cs-mark.cs-rail");
+  await expect(pill).toHaveText('Call sign "Granite"');
+  // The title gives way, the pill does not: the pill sits wholly inside the row.
+  const [rowBox, pillBox] = [await meta.boundingBox(), await pill.boundingBox()];
+  expect(pillBox!.x + pillBox!.width).toBeLessThanOrEqual(rowBox!.x + rowBox!.width + 0.5);
+  expect(await meta.locator("strong").evaluate((el) => el.scrollWidth > el.clientWidth), "the long title is cut short").toBe(true);
+
+  await row.click();
+  const head = inbox.getByRole("region", { name: "Selected item" }).locator("section.inbox-reviews .inbox-head");
+  await expect(head.locator("strong")).toHaveText(title);
+  await expect(head.locator(".cs-mark.cs-badge")).toHaveText('Call sign "Granite"');
+  await expect(inbox.locator("section.review .review-head .review-agent")).toHaveCount(0);
+  await expect(inbox.getByRole("button", { name: `Dismiss ${title} from the inbox` })).toBeVisible();
+  await shoot(inbox, "10-split-inbox-title-and-call-sign");
+
+  // Narrow: below 800 px the list and the pane stack. At 480 px the pane header still draws the
+  // badge inside the card, and back in the list the title gives way while the pill stays whole.
+  await page.setViewportSize({ width: 480, height: 1000 });
+  await expect(head.locator(".cs-mark.cs-badge")).toBeVisible();
+  const [headBox, badgeBox] = [await head.boundingBox(), await head.locator(".cs-mark.cs-badge").boundingBox()];
+  expect(badgeBox!.x + badgeBox!.width).toBeLessThanOrEqual(headBox!.x + headBox!.width + 0.5);
+  await shoot(inbox, "11-split-inbox-narrow-pane");
+  await inbox.getByRole("button", { name: "‹ Inbox" }).click();
+  await expect(pill).toBeVisible();
+  const [narrowRow, narrowPill] = [await meta.boundingBox(), await pill.boundingBox()];
+  expect(narrowPill!.x + narrowPill!.width).toBeLessThanOrEqual(narrowRow!.x + narrowRow!.width + 0.5);
+  expect(await meta.locator("strong").evaluate((el) => el.scrollWidth > el.clientWidth), "the title is cut short, not the pill").toBe(true);
+  await shoot(inbox, "12-split-inbox-narrow-list");
+  await page.setViewportSize({ width: 1280, height: 1000 });
+
+  // Voice off: the title alone, with no pill, in the list and the pane.
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: false }, "PUT");
+  await expect(inbox.locator(".cs-mark")).toHaveCount(0);
+  await expect(meta.locator("strong")).toHaveText(title);
+  await expect(head.locator("strong")).toHaveText(title);
 });

@@ -5,13 +5,14 @@ import { TaskShapingPanel } from "./TaskShapingPanel.tsx";
 import { ReportsSettingsPanel } from "./ReportsSettingsPanel.tsx";
 import type { ReportMute } from "@shared/reports.ts";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel.tsx";
-import { useVoiceConfig } from "../useVoiceConfig.ts";
+import type { VoiceConfigState } from "../useVoiceConfig.ts";
 import type { VoiceState } from "@shared/voice.ts";
 import type { ResidentProfile } from "@shared/residents.ts";
 
 const NO_SESSIONS: readonly Session[] = [];
 const NO_RESIDENT_PROFILES: readonly ResidentProfile[] = [];
 import type { ShapingSettings } from "../useShapingSettings.ts";
+import type { ShapingSignInView } from "@shared/shaping.ts";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { PauseControlsPanel } from "./PauseControlsPanel.tsx";
 import { KeyboardPanel } from "./KeyboardPanel.tsx";
@@ -237,8 +238,10 @@ export function SettingsPage({
   onOpenForemanProfile,
   featureFlagsSettings,
   shapingSettings,
+  shapingSignIns,
   reportMutes = [],
   voice = null,
+  voiceConfig,
   sessions = NO_SESSIONS,
   residentProfiles = NO_RESIDENT_PROFILES,
   jump = null,
@@ -248,8 +251,11 @@ export function SettingsPage({
   featureFlagsSettings?: FeatureFlagsSettings;
   /** Settings > Task shaping's state, App's because its confirmed config is the event stream's. */
   shapingSettings?: ShapingSettings;
+  /** Shaper sign-in's list, the event stream's, which Settings > Task shaping's marked rows show. */
+  shapingSignIns?: readonly ShapingSignInView[];
   /** `MissionState.voice`, which Settings > Voice's mode line and roster draw. */
   voice?: VoiceState | null;
+  voiceConfig: VoiceConfigState;
   /** The live sessions, which Settings > Voice counts when no spoken name reaches them. */
   sessions?: readonly Session[];
   /** The live resident profiles, which name Settings > Voice's roster rows. */
@@ -381,8 +387,6 @@ export function SettingsPage({
   // uncommitted text, so a poll running while the operator is elsewhere is pure noise
   // against a document only this panel edits.
   const standingInstructions = useStandingInstructions(shown === "standing-instructions");
-  // Read only while its own category is on screen, which also means only while its flag is on.
-  const voiceConfig = useVoiceConfig(shown === "voice");
   // Owned here for the same reason as the four above: nothing outside this page reads the
   // Workflow config, so it polls only while the page is open. Its poll is load-bearing
   // rather than tidy - the health strip, retention readout and health card are what it
@@ -565,7 +569,7 @@ export function SettingsPage({
   // the FLAT registry, which is why the registry's order has to match the grouped render
   // order (see `SETTINGS_CATEGORIES`) - otherwise Down moves the selection somewhere the
   // eye is not. The stopPropagation keeps these keys inside the rail.
-  function onTablistKey(e: React.KeyboardEvent<HTMLDivElement>): void {
+  function onTablistKey(e: React.KeyboardEvent<HTMLButtonElement>): void {
     const walk = visibleSettingsCategories(flags);
     const last = walk.length - 1;
     const idx = walk.findIndex((c) => c.id === shown);
@@ -647,20 +651,19 @@ export function SettingsPage({
         // link to a row in an unselected family has to move the rail before this page's
         // flash observer can ever find that row in the DOM.
         return (
-          <>
-            <UpdateSettingsPanel />
+          <UpdateSettingsPanel>
             <SetupPanel
               state={setup}
               voice={voice}
               jumpAnchor={unhandledJump?.anchor ?? null}
               jumpRequestId={unhandledJump?.id ?? null}
             />
-          </>
+          </UpdateSettingsPanel>
         );
       case "feature-flags":
         return <FeatureFlagsPanel state={featureFlagsSettings} jumpAnchor={unhandledJump?.anchor} />;
       case "task-shaping":
-        return <TaskShapingPanel state={shapingSettings} />;
+        return <TaskShapingPanel state={shapingSettings} signIns={shapingSignIns} />;
       case "reports":
         return <ReportsSettingsPanel mutes={reportMutes} />;
       case "skills":
@@ -690,6 +693,8 @@ export function SettingsPage({
             sessions={sessions}
             residentProfiles={residentProfiles}
             onNavigate={navigateWithAnchor}
+            jumpAnchor={unhandledJump?.anchor ?? null}
+            jumpRequestId={unhandledJump?.id ?? null}
           />
         );
       case "conductor":
@@ -819,7 +824,6 @@ export function SettingsPage({
           role="tablist"
           aria-orientation="vertical"
           aria-label="Settings categories"
-          onKeyDown={onTablistKey}
         >
           {SETTINGS_GROUPS.map((group) => (
             <div className="settings-nav-group" key={group.id}>
@@ -844,6 +848,8 @@ export function SettingsPage({
                       if (c.id === "trust") trustTabTourRef(el);
                     }}
                     onClick={() => onNavigate(c.id)}
+                    // On each tab rather than the tablist: only a tab holds focus here.
+                    onKeyDown={onTablistKey}
                   >
                     <span className="settings-nav-icon" aria-hidden>
                       {c.icon}

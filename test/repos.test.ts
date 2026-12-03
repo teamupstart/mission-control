@@ -1,7 +1,7 @@
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { readFileSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { realpathSync } from "node:fs";
 import fsPromises from "node:fs/promises";
@@ -25,6 +25,7 @@ import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { DEFAULT_INDEXED_DIRECTORIES } from "../src/shared/repo-index.ts";
 import { openDb, setAppConfig } from "../src/server/db.ts";
 import { STATE_DIR } from "../src/server/config.ts";
+import { tempDir, testTempRoot } from "./temp-root.mjs";
 
 const WORKSPACE_ENV_NAMES = [
   "MISSION_WORKSPACE_DIRS",
@@ -54,7 +55,7 @@ after(() => {
 
 /** Lay out a throwaway workspace tree and return its (realpath'd) root. */
 function makeWorkspace(build: (root: string) => void): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "mission-repos-")));
+  const root = realpathSync(tempDir("mission-repos-"));
   build(root);
   return root;
 }
@@ -173,7 +174,7 @@ test("MISSION_WORKSPACE_DIRS wins over the configured list", async () => {
 });
 
 test("a set but empty MISSION_WORKSPACE_DIRS indexes nothing", async () => {
-  setRepoIndexConfig({ directories: [{ path: join(tmpdir(), "configured") }] });
+  setRepoIndexConfig({ directories: [{ path: join(testTempRoot(), "configured") }] });
   process.env.MISSION_WORKSPACE_DIRS = "";
   assert.deepEqual(workspaceRoots(), []);
   assert.deepEqual(await listRepos(), []);
@@ -224,11 +225,12 @@ test("an intentionally empty configured list scans nothing", async () => {
 const SNAPSHOT = join(STATE_DIR, "repo-index-cache.json");
 
 /** Wait until the persisted scan is the one of `root` - an earlier test's write may land late. */
-async function waitForSnapshot(root: string): Promise<void> {
+async function waitForSnapshot(root: string, scannedAt?: number): Promise<void> {
   const persisted = (): boolean => {
     try {
-      const { key } = JSON.parse(readFileSync(SNAPSHOT, "utf8")) as { key?: string };
-      return JSON.stringify((JSON.parse(key ?? "{}") as { roots?: string[] }).roots) === JSON.stringify([root]);
+      const { key, at } = JSON.parse(readFileSync(SNAPSHOT, "utf8")) as { key?: string; at?: number };
+      return (scannedAt === undefined || at === scannedAt)
+        && JSON.stringify((JSON.parse(key ?? "{}") as { roots?: string[] }).roots) === JSON.stringify([root]);
     } catch {
       return false;
     }
@@ -292,10 +294,9 @@ test("a restarted daemon answers from the persisted scan before it walks again",
     makeRepo(join(root, "beta"));
     const restarted = await restartedRepos("restart");
     assert.deepEqual(await restarted.listRepos(), [join(root, "alpha")]);
-    assert.deepEqual(
-      await restarted.listRepos({ fresh: true }),
-      [join(root, "alpha"), join(root, "beta")],
-    );
+    const fresh = await restarted.listReposScan({ fresh: true });
+    assert.deepEqual(fresh.repos, [join(root, "alpha"), join(root, "beta")]);
+    await waitForSnapshot(root, fresh.scannedAt);
   } finally {
     rmSync(SNAPSHOT, { force: true });
     rmSync(root, { recursive: true, force: true });
@@ -314,6 +315,7 @@ test("a persisted scan of other roots is never served", async () => {
     setRepoIndexConfig({ directories: [{ path: after }] });
     const restarted = await restartedRepos("roots");
     assert.deepEqual(await restarted.listRepos(), [join(after, "after")]);
+    await waitForSnapshot(after);
   } finally {
     rmSync(SNAPSHOT, { force: true });
     rmSync(before, { recursive: true, force: true });

@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  enqueueHistoryParents,
+  MAX_REPOSITORY_VIEW_ENTRIES,
+  RepositoryViewDescriptorSchema,
   RepositoryOperationSchemas,
   RepositoryRangeSchema,
   RepositoryQueryAuditMetadataSchema,
@@ -8,6 +11,7 @@ import {
   PersonaWorkloadResultSchema,
   PersonaRepositoryAccessSchema,
   REPOSITORY_HISTORY_POLICY_V1,
+  SUBMISSION_HISTORY_POLICY,
 } from "../src/shared/repository-access.ts";
 import {
   approvedPath,
@@ -17,7 +21,7 @@ import {
 
 test("closed access, result kind and history policy remain the Phase 2/4 contracts", () => {
   assert.equal(PersonaRepositoryAccessSchema.parse(undefined), "none");
-  assert.deepEqual(PERSONA_WORKLOAD_RESULT_KINDS, ["persona_verdict"]);
+  assert.deepEqual(PERSONA_WORKLOAD_RESULT_KINDS, ["persona_verdict", "inspector_verdict"]);
   assert.equal(REPOSITORY_HISTORY_POLICY_V1.maxCommits, 2048);
   assert.equal(
     REPOSITORY_HISTORY_POLICY_V1.maxUniqueBlobBytes,
@@ -31,6 +35,26 @@ test("closed access, result kind and history policy remain the Phase 2/4 contrac
     }).success,
     false,
   );
+  const inspector = {
+    status: "completed", result: { kind: "inspector_verdict", verdict: { summary: "Reviewed", findings: [], resolved: [] } }, usage: {},
+  };
+  assert.deepEqual(PersonaWorkloadResultSchema.parse(inspector), inspector);
+  assert.equal(PersonaWorkloadResultSchema.safeParse({ ...inspector, result: { ...inspector.result, kind: "unknown" } }).success, false);
+});
+test("status-only deletions accept the union of two independently bounded layers", () => {
+  const entries = Array.from({ length: MAX_REPOSITORY_VIEW_ENTRIES + 1 }, (_, i) => ({
+    path: "dir/" + i, classifications: ["staged", "deleted"],
+  }));
+  assert.equal(RepositoryViewDescriptorSchema.shape.statusDeletions.safeParse(entries).success, true);
+});
+test("history queue preserves discovery order, deduplicates merge parents and stops at the retained limit", () => {
+  const queue = ["head"];
+  const scheduled = new Set(queue);
+  enqueueHistoryParents(queue, scheduled, ["left", "left", "right"], 4);
+  enqueueHistoryParents(queue, scheduled, ["right", "base", "outside"], 4);
+  enqueueHistoryParents(queue, scheduled, ["another"], 4);
+  assert.deepEqual(queue, ["head", "left", "right", "base"]);
+  assert.deepEqual([...scheduled], queue);
 });
 test("every path input rejects traversal and host spellings", () => {
   for (const path of [
@@ -167,7 +191,7 @@ test("glob wildcards are bounded and cannot trigger regex backtracking", () => {
   assert.equal(matchesGlob("日本語.ts", "???.ts"), true);
 });
 
-test("retained membership cannot smuggle a disconnected commit behind a valid HEAD", async () => {
+test("retained revisions must be connected and only the historical policy accepts ancestors or additional bytes", async () => {
   const { RepositoryViewDescriptorSchema } = await import(
     "../src/shared/repository-access.ts"
   );
@@ -203,6 +227,13 @@ test("retained membership cannot smuggle a disconnected commit behind a valid HE
     }).success,
     false,
   );
+  const withParent = {
+    ...view, retainedCommitCount: 2,
+    retainedRevisions: [{ id: head, tree, parents: [other] }, { id: other, tree, parents: [] }],
+  };
+  assert.equal(RepositoryViewDescriptorSchema.safeParse(withParent).success, true);
+  assert.equal(RepositoryViewDescriptorSchema.safeParse({ ...withParent, historyPolicy: SUBMISSION_HISTORY_POLICY }).success, false);
+  assert.equal(RepositoryViewDescriptorSchema.safeParse({ ...view, historyPolicy: SUBMISSION_HISTORY_POLICY, retainedBlobBytes: 1 }).success, false);
 });
 
 test("structured fail verdicts preserve null-as-absent without weakening repository references", async () => {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { pullRequestPolicyContract } from "../skills/pull-request-policy.ts";
 import { PersonaVerdictSchema, WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
+import { repositoryCitationLabel, type RepositoryEvidenceHandle } from "@shared/repository-access.ts";
 import { WORKFLOW_LIMITS, isVerdictNode, verdictAuthor } from "@shared/workflow.ts";
 import type {
   EvidenceRef,
@@ -57,6 +58,7 @@ export interface WorkflowFeedbackInput {
   run: WorkflowRun;
   submission: WorkflowSubmission;
   attempts: WorkflowNodeAttempt[];
+  citations?: Record<string, RepositoryEvidenceHandle>;
 }
 
 export interface InspectorFeedbackInput {
@@ -190,7 +192,12 @@ export interface EvidenceReadinessPacketInput {
   workflowEvidence: boolean;
 }
 
-function evidenceLine(reference: EvidenceRef): string {
+function evidenceLine(reference: EvidenceRef, citations: WorkflowFeedbackInput["citations"], attemptId?: string): string {
+  if (reference.kind === "repository") {
+    const handle = citations?.[reference.evidenceHandleId];
+    return handle && handle.operationId === reference.operationId && handle.attemptId === attemptId ? `[repository] ${repositoryCitationLabel(handle)} (${reference.operationId} / ${reference.evidenceHandleId})`
+      : `[repository] ${reference.operationId} / ${reference.evidenceHandleId}`;
+  }
   const location = reference.path
     ? ` (${reference.path}${reference.line ? `:${reference.line}` : ""})`
     : reference.line
@@ -481,7 +488,7 @@ export function renderWorkflowFeedback(input: WorkflowFeedbackInput): RenderedWo
       lines.push(`${index + 1}. ${bounded(change.title)}`);
       lines.push(`   Why: ${bounded(change.rationale)}`);
       for (const reference of change.evidence) {
-        lines.push(`   Evidence: ${bounded(evidenceLine(reference))}`);
+        lines.push(`   Evidence: ${bounded(evidenceLine(reference, input.citations, attempt?.id))}`);
       }
     });
     if (node.kind === "persona" && isTestEvidenceAuditorPersona(node.persona)) {
@@ -773,13 +780,16 @@ export function renderSessionAction(input: SessionActionPacketInput): RenderedSe
     workflowEvidence: input.workflowEvidence,
     workflowContinuation: input.origin.kind === "run",
   });
-  const ciPolicy = input.origin.kind === "run" && input.pullRequestCi
-    ? ["", workflowPullRequestCiContract(), ""]
-    : [];
-  const prPolicy = input.pullRequestPolicy
-    ? ["", pullRequestPolicyContract(), ...(input.stackInstruction ? ["", sanitizeWorkflowFeedback(input.stackInstruction)] : []), ""]
-    : [];
-  const payload = `${[...lines, authorization, ...ciPolicy, ...prPolicy, ""].join("\n")}${sanitizeWorkflowFeedback(input.promptMarkdown)}`;
+  // The transcript reader collapses extra blank lines. Put one between policy sections
+  // so the confirmed instruction retains its exact identity in the next intent snapshot.
+  const policies: string[] = [];
+  if (input.origin.kind === "run" && input.pullRequestCi) policies.push(workflowPullRequestCiContract());
+  if (input.pullRequestPolicy) {
+    policies.push(pullRequestPolicyContract());
+    if (input.stackInstruction) policies.push(sanitizeWorkflowFeedback(input.stackInstruction));
+  }
+  const body = [authorization, ...policies].join("\n\n");
+  const payload = [...lines, body, ...(policies.length ? [""] : []), sanitizeWorkflowFeedback(input.promptMarkdown)].join("\n");
   // REFUSED, never truncated. Every other packet in this file clips, because every other
   // packet is prose the daemon composed and a shorter summary is still a true summary. This
   // one is the operator's own instruction, frozen into an immutable version: a prefix of

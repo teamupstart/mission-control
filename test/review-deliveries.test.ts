@@ -3,25 +3,24 @@
  * "you" after a restart - or, the other way round, an operator's own message drawn as an answer
  * card because they pasted a marker into it.
  *
- * With `async-input` on, every answer reaches its agent as an outbox message the daemon writes.
+ * Every answer reaches its agent as an outbox message the daemon writes.
  * That message carries one marker line (`review-message-envelope.ts`), and a delivery the daemon
  * records before sending it (`review-deliveries.ts`). Only a turn bound to such a delivery is
  * Mission Control's and drawn as answer cards. These pin the writer, the binding, recognition,
  * retention, and the Goal reader's echo count.
  */
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, beforeEach, test } from "node:test";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { HookIngest } from "../src/shared/protocol.ts";
 import type { PlanDecision, TranscriptMessage } from "../src/shared/types.ts";
 import { fakeTranscript } from "./helpers/fake-transcript.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-review-deliveries-"));
+const home = tempDir("mission-review-deliveries-");
 process.env.HARNESS_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -35,7 +34,6 @@ const { delegatedTurnSources, reserveDelegatedTurn } = await import("../src/serv
 const { attributeTranscript } = await import("../src/server/transcript-attribution.ts");
 const { forgetInjections, HUMAN_ECHO_TTL_MS, recordInjection } = await import("../src/server/injections.ts");
 const { parseReviewEnvelope, wrapReviewEnvelope } = await import("../src/shared/review-message-envelope.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 
@@ -45,8 +43,6 @@ beforeEach(() => {
   forgetDeliveryBindingState();
   forgetInjections();
 });
-const setFlag = (enabled: boolean) => assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled }).ok, true);
-afterEach(() => setFlag(false));
 
 /** A restart: every cache the daemon holds in memory is gone; only the tables remain. */
 function restart(): void {
@@ -481,20 +477,20 @@ function sessionFixture() {
 
 const linter: PlanDecision[] = [{ id: "q", question: "Which linter?", options: [{ id: "o0", label: "biome" }, { id: "o1", label: "eslint" }] }];
 
-function writer(flag: () => boolean) {
+function writer() {
   const { registry, session } = sessionFixture();
   const reviews = new ReviewManager(registry);
   const noteKey = `note-${session.id}`;
   reviews.startContinuationRecovery((review, text, kind) => {
     const queue = kind === "snooze-instruction" ? createSnoozeInstructionPendingTurn : createReviewContinuationPendingTurn;
-    return queue({ reviewId: review.id, noteKey, text, now: Date.now(), markCallMode: flag() }) !== null;
+    return queue({ reviewId: review.id, noteKey, text, now: Date.now() }) !== null;
   });
   const rows = () => openDb().prepare("SELECT id, text FROM pending_turns WHERE note_key = ? ORDER BY seq").all(noteKey) as Array<{ id: string; text: string }>;
   return { reviews, session, rows };
 }
 
 test("a message-mode answer always carries the marker; the text under it is what the agent always received", () => {
-  const { reviews, session, rows } = writer(() => false);
+  const { reviews, session, rows } = writer();
   const filed = reviews.create(session.id, "input", "Which linter?", "Which linter?", linter, { snoozable: true, waitMode: "message" });
   reviews.resolve(filed.id, "answer", "eslint", "human");
   const [row] = rows();
@@ -506,7 +502,7 @@ test("a message-mode answer always carries the marker; the text under it is what
 });
 
 test("a fold rewrites the marker to name every answer the row carries, in delivery order", () => {
-  const { reviews, session, rows } = writer(() => false);
+  const { reviews, session, rows } = writer();
   const first = reviews.create(session.id, "input", "Which linter?", "Which linter?", linter, { snoozable: true, waitMode: "message" });
   const second = reviews.create(session.id, "input", "Which formatter?", "Which formatter?", linter, { snoozable: true, waitMode: "message" });
   reviews.resolve(first.id, "answer", "eslint", "human");
@@ -519,28 +515,21 @@ test("a fold rewrites the marker to name every answer the row carries, in delive
   assert.doesNotMatch(envelope.rest, /mission-control:/, "the line is written once, at the top");
 });
 
-test("a call-mode late answer and a snooze instruction carry the marker only while the flag is on", () => {
-  for (const on of [false, true]) {
-    const { reviews, session, rows } = writer(() => on);
-    const late = reviews.create(session.id, "input", "Late?", "Late?", linter, { snoozable: true });
-    assert.ok(reviews.detachWait(late.id, session.id));
-    reviews.resolve(late.id, "answer", "eslint", "human");
-    const snoozed = reviews.create(session.id, "input", "Later?", "Later?", linter, { snoozable: true });
-    assert.ok(reviews.detachWait(snoozed.id, session.id));
-    reviews.snooze(snoozed.id, 60 * 60_000, { mode: "option", optionId: "o1" });
-    const byId = new Map(rows().map((row) => [row.id, row.text]));
-    const answer = byId.get(`review-continuation:${late.id}`)!;
-    const instruction = byId.get(`review-continuation:snooze:${snoozed.id}`)!;
-    assert.ok(answer && instruction, "both rows were queued");
-    if (on) {
-      assert.deepEqual(parseReviewEnvelope(answer)?.reviewIds, [late.id]);
-      assert.equal(parseReviewEnvelope(instruction)?.kind, "remind-later");
-    } else {
-      assert.equal(parseReviewEnvelope(answer), null, "flag off writes no line");
-      assert.equal(parseReviewEnvelope(instruction), null);
-      assert.match(answer, /^Mission Control review /, "exactly today's text");
-    }
-  }
+test("a call-mode late answer and a snooze instruction carry the marker", () => {
+  const { reviews, session, rows } = writer();
+  const late = reviews.create(session.id, "input", "Late?", "Late?", linter, { snoozable: true });
+  assert.ok(reviews.detachWait(late.id, session.id));
+  reviews.resolve(late.id, "answer", "eslint", "human");
+  const snoozed = reviews.create(session.id, "input", "Later?", "Later?", linter, { snoozable: true });
+  assert.ok(reviews.detachWait(snoozed.id, session.id));
+  reviews.snooze(snoozed.id, 60 * 60_000, { mode: "option", optionId: "o1" });
+  const byId = new Map(rows().map((row) => [row.id, row.text]));
+  const answer = byId.get(`review-continuation:${late.id}`)!;
+  const instruction = byId.get(`review-continuation:snooze:${snoozed.id}`)!;
+  assert.ok(answer && instruction, "both rows were queued");
+  assert.deepEqual(parseReviewEnvelope(answer)?.reviewIds, [late.id]);
+  assert.equal(parseReviewEnvelope(instruction)?.kind, "remind-later");
+  assert.match(parseReviewEnvelope(answer)!.rest, /^Mission Control review /, "the text under the marker is unchanged");
 });
 
 // ---- the Goal reader ----

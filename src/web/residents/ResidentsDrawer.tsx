@@ -22,9 +22,8 @@ import { ResidentControlStatus, residentControlBadge } from "./ResidentControlSt
 import { ResidentLoopControls, ResidentLoopStatusLine, type ResidentLoopFeedback, type ResidentLoopFeedbackBinding } from "./ResidentLoopControls.tsx";
 import { residentLoopActions, residentLoopSearchFields } from "./loop-presentation.ts";
 import { ResidentProfileLaunchList } from "./ResidentProfileLaunchList.tsx";
-import { residentAccentStyle, residentSessionMark, type ResidentSessionMark } from "./marker.ts";
+import { residentAccentStyle, residentActionName, residentMarksBySession, residentSessionMark, type ResidentSessionMark } from "./marker.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { ResidentLaunches } from "./useResidentLaunches.ts";
 
 /** One live resident as the drawer lists it, in the dock's order. */
@@ -46,21 +45,27 @@ export function residentDrawerEntries(
   runs: readonly ResidentRunSummary[],
   profiles: readonly ResidentProfile[],
   sessions: readonly Session[],
+  listening = false,
+  marksBySession = residentMarksBySession(sessions, runs, profiles, listening),
 ): ResidentDrawerEntry[] {
   const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
   const sessionByTask = new Map<string, Session>();
   for (const session of sessions) if (session.task) sessionByTask.set(session.task.id, session);
-  return runs.map((run, index) => ({
-    run,
-    mark: residentSessionMark(run, profileById.get(run.profileId) ?? null),
-    session: sessionByTask.get(run.taskId) ?? null,
-    shortcut: index < 9 ? index + 1 : null,
-  }));
+  return runs.map((run, index) => {
+    const session = sessionByTask.get(run.taskId) ?? null;
+    const mark = session && marksBySession.get(session.id);
+    return {
+      run,
+      mark: mark ?? residentSessionMark(run, profileById.get(run.profileId) ?? null, listening),
+      session,
+      shortcut: index < 9 ? index + 1 : null,
+    };
+  });
 }
 
 /**
  * A listed resident whose session has started and needs you: the Board's Needs you tone, or a
- * message-mode question still open (`async-input`). A resident is never amber for its questions
+ * message-mode question still open. A resident is never amber for its questions
  * alone, because it keeps iterating on its cadence, so its card keeps the working or idle tone
  * while the group lists it with its asks.
  */
@@ -115,17 +120,18 @@ export function residentShortcutLabel(n: number): string {
 
 /** Search the card's content even while it is compressed. */
 export function matchesResidentDrawerFilter(
-  entry: ResidentDrawerEntry, query: string, reviews: readonly ReviewItem[], now: number, activeHours: boolean,
+  entry: ResidentDrawerEntry, query: string, reviews: readonly ReviewItem[], now: number,
   actionError: string | null | undefined,
 ): boolean {
   const { mark, run, session, shortcut } = entry;
   const fields = [
+    mark.listeningTitle,
     mark.name,
     mark.label,
     mark.pin ? "⤒" : null,
     session ? stateDisplay(session).label : "starting",
     shortcut !== null ? residentShortcutLabel(shortcut) : null,
-    ...residentLoopSearchFields(run, session, now, activeHours),
+    ...residentLoopSearchFields(run, session, now),
   ];
   if (session) {
     fields.push(
@@ -135,8 +141,8 @@ export function matchesResidentDrawerFilter(
       ...residentLoopActions(mark).map(({ label }) => label),
       actionError ?? null,
     );
-    if (mark.controlOtherSessions || session.sessionControlEnabled === true) {
-      fields.push(residentControlBadge(session.sessionControlEnabled === true));
+    if (mark.controlOtherSessions || session.sessionControlEnabled === true || session.sessionInspectionOnly === true) {
+      fields.push(session.sessionInspectionOnly ? "Read-only inspection" : residentControlBadge(session.sessionControlEnabled === true));
     }
   }
   return matchesEveryWord(fields, query);
@@ -201,10 +207,7 @@ export function ResidentsDrawer(props: ResidentsDrawerProps): React.JSX.Element 
   const { entries, live, pinned, selectedId } = props;
   const { bindings } = useKeybindings();
   const collapsed = useResidentCardsCollapsed();
-  // The Profiles fold is a preview: off, the heading is plain text and the list always shows, so
-  // a fold left closed when the preview is switched off never strands the Launch buttons.
-  const profilesFoldable = useFeatureFlag("resident-profiles-fold");
-  const profilesCollapsed = useResidentProfilesCollapsed() && profilesFoldable;
+  const profilesCollapsed = useResidentProfilesCollapsed();
   const rootRef = useRef<HTMLElement | null>(null);
   // The residents tour spotlights the drawer itself, then its Pin.
   const tourDrawerRef = useTourTargetRef<HTMLElement>("residents:drawer");
@@ -314,6 +317,7 @@ export function ResidentsDrawer(props: ResidentsDrawerProps): React.JSX.Element 
     />
   );
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the arrow and Enter keys are delegated from the focusable cards and buttons inside; the labelled landmark must keep its role.
     <aside
       ref={setRoot}
       className="residents-drawer"
@@ -385,20 +389,18 @@ export function ResidentsDrawer(props: ResidentsDrawerProps): React.JSX.Element 
       </div>
       <footer className={`residents-drawer-foot${profilesCollapsed ? " is-collapsed" : ""}`}>
         <h3 className="residents-drawer-sec" id="residents-drawer-profiles">
-          {profilesFoldable ? (
-            <Tooltip label={profilesCollapsed ? "Show the profiles and their Launch buttons" : "Hide the profiles and their Launch buttons"}>
-              <button
-                type="button"
-                className="residents-drawer-sec-toggle"
-                aria-expanded={!profilesCollapsed}
-                aria-controls="residents-drawer-profiles-list"
-                onClick={toggleResidentProfilesCollapsed}
-              >
-                Profiles
-                <RepoGroupCaret />
-              </button>
-            </Tooltip>
-          ) : "Profiles"}
+          <Tooltip label={profilesCollapsed ? "Show the profiles and their Launch buttons" : "Hide the profiles and their Launch buttons"}>
+            <button
+              type="button"
+              className="residents-drawer-sec-toggle"
+              aria-expanded={!profilesCollapsed}
+              aria-controls="residents-drawer-profiles-list"
+              onClick={toggleResidentProfilesCollapsed}
+            >
+              Profiles
+              <RepoGroupCaret />
+            </button>
+          </Tooltip>
         </h3>
         <div id="residents-drawer-profiles-list" className="residents-drawer-profiles" hidden={profilesCollapsed}>
           {props.profiles.length === 0 ? (
@@ -437,6 +439,7 @@ function ResidentDrawerCard({ entry, selected, collapsed, onSelect, onOpen, onOp
   loopFeedback: ResidentLoopFeedbackBinding;
 }): React.JSX.Element {
   const { mark, session, run, shortcut } = entry;
+  const name = residentActionName(mark, mark.name);
   const state = session ? stateDisplay(session) : { label: "starting", tone: "neutral" as const };
   const needsYou = residentEntryAmber(entry);
   // The tone the Board files this session under, so a working resident's card is edged in the
@@ -450,15 +453,15 @@ function ResidentDrawerCard({ entry, selected, collapsed, onSelect, onOpen, onOp
       data-resident-card={session?.id}
     >
       <Tooltip label={session
-        ? `${collapsed ? "Expand" : "Compress"} ${mark.name}; Enter or a double-click opens its conversation`
-        : `${mark.name} is still starting`}
+        ? `${collapsed ? "Expand" : "Compress"} ${name}; Enter or a double-click opens its conversation`
+        : `${name} is still starting`}
       >
         <button
           type="button"
           className="residents-drawer-card-head"
           aria-expanded={session ? !collapsed : undefined}
           aria-current={selected ? "true" : undefined}
-          aria-label={`${mark.name}, ${state.label}`}
+          aria-label={`${name}, ${state.label}`}
           disabled={!session}
           onClick={() => {
             if (!session) return;
@@ -468,7 +471,7 @@ function ResidentDrawerCard({ entry, selected, collapsed, onSelect, onOpen, onOp
           onDoubleClick={() => session && onOpen(session.id)}
         >
           <ResidentChip mark={mark} tooltip={false} />
-          <span className="residents-drawer-name">{mark.name}</span>
+          <span className="residents-drawer-name">{name}</span>
           <span
             className="residents-drawer-dot"
             style={{ "--tone": `var(--${state.tone})` } as CSSProperties}
@@ -481,7 +484,7 @@ function ResidentDrawerCard({ entry, selected, collapsed, onSelect, onOpen, onOp
       {session ? (
         <ResidentDrawerCardBody
           session={session}
-          name={mark.name}
+          name={name}
           compressed={collapsed}
           status={status}
           onOpen={() => onOpen(session.id)}
@@ -492,11 +495,11 @@ function ResidentDrawerCard({ entry, selected, collapsed, onSelect, onOpen, onOp
           reviews={residentPendingReviews(session, reviews)}
         >
           <div className="residents-drawer-actions">
-            <Tooltip label={`Open ${mark.name}'s conversation${shortcut !== null ? ` (${residentShortcutLabel(shortcut)})` : ""}`}>
+            <Tooltip label={`Open ${name}'s conversation${shortcut !== null ? ` (${residentShortcutLabel(shortcut)})` : ""}`}>
               <button
                 type="button"
                 className="btn residents-pop-action"
-                aria-label={`Open ${mark.name}`}
+                aria-label={`Open ${name}`}
                 onClick={() => onOpen(session.id)}
               >
                 Open
@@ -504,8 +507,8 @@ function ResidentDrawerCard({ entry, selected, collapsed, onSelect, onOpen, onOp
             </Tooltip>
             <ResidentLoopControls mark={mark} feedback={loopFeedback} />
             <span className="residents-pop-spacer" aria-hidden />
-            {(mark.controlOtherSessions || session.sessionControlEnabled === true) && (
-              <ResidentControlStatus session={session} name={mark.name} badge />
+            {(mark.controlOtherSessions || session.sessionControlEnabled === true || session.sessionInspectionOnly === true) && (
+              <ResidentControlStatus session={session} name={name} badge />
             )}
           </div>
         </ResidentDrawerCardBody>
@@ -589,8 +592,10 @@ export function ResidentDrawerCardBody({ session, name, compressed = false, stat
   return (
     // The whole body is the way in - the loop facts, the asks, the latest message and the gap
     // above the actions - and only the actions (`children`) keep their clicks to themselves.
+    // A pointer shortcut: the keyboard opens the card with Enter or its Open button.
     <div
       className={`residents-drawer-card-body${compressed ? " is-compressed" : ""}${onOpen ? " is-openable" : ""}`}
+      role="presentation"
       onClick={onOpen ? (e) => {
         if (bodyClickOpens(e)) onOpen();
       } : undefined}

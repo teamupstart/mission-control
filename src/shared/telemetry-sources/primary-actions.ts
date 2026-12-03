@@ -148,6 +148,7 @@ export const PRIMARY_ACTION_ROUTES = [
   ["POST", "/mcp/pipelines/adopt", "pipeline.adopt", "pipelines"],
   ["POST", "/mcp/pipelines/workspace", "pipeline.workspace", "pipelines"],
   ["PUT", "/api/pipelines/config", "pipeline.configure", "pipelines"],
+  ["PATCH", "/api/pipelines/config", "pipeline.configure", "pipelines"],
   ["POST", "/api/pipelines/action", "pipeline.action", "pipelines"],
   ["POST", "/api/pipelines/console", "pipeline.console", "pipelines"],
   ["POST", "/api/tasks/:id/pipeline/readiness", "pipeline.readiness", "pipelines"],
@@ -163,6 +164,7 @@ export const PRIMARY_ACTION_ROUTES = [
   ["POST", "/api/sessions/:id/foreman-episode/resolve", "foreman.episode_resolve", "foreman"],
   ["POST", "/api/sessions/:id/goal/accept", "foreman.goal_accept", "foreman"],
   ["POST", "/api/sessions/:id/queue/wrapup/asked", "foreman.wrapup_asked", "foreman"],
+  ["POST", "/api/sessions/:id/queue/wrapup/drain", "foreman.wrapup_asked", "foreman"],
   ["POST", "/api/sessions/:id/queue/wrapup/prompted", "foreman.completion_claim", "foreman"],
   ["POST", "/api/sessions/:id/queue/wrapup/prompted/undelivered", "foreman.completion_undelivered", "foreman"],
   ["POST", "/api/sessions/:id/queue/ship-recovery/claim", "foreman.recovery_claim", "foreman"],
@@ -176,6 +178,7 @@ export const PRIMARY_ACTION_ROUTES = [
   ["PUT", "/api/away", "away.configure", "foreman"],
   ["PUT", "/api/sessions/:id/note", "foreman.note", "foreman"],
   ["PUT", "/api/inspector/config", "inspector.configure", "inspector"],
+  ["POST", "/api/inspector/review-allowance", "inspector.grant_reviews", "inspector"],
   ["POST", "/api/inspector/resolve-findings", "inspector.resolve", "inspector"],
   ["POST", "/api/inspector/stack/await-replacement", "inspector.stack_await_replacement", "inspector"],
   ["PUT", "/api/shipping/config", "shipping.configure", "inspector"],
@@ -191,6 +194,7 @@ export const PRIMARY_ACTION_ROUTES = [
   ["PUT", "/api/instructions", "settings.instructions", "settings"],
   ["PUT", "/api/llm/config", "settings.automation_models", "settings"],
   ["PUT", "/api/harnesses/config", "settings.harnesses", "settings"],
+  ["PUT", "/api/agent-environment", "settings.agent_environment", "settings"],
   ["POST", "/api/settings-backups/:id/restore", "settings.restore", "settings"],
   ["PUT", "/api/worktrees/config", "settings.worktrees", "settings"],
   ["PUT", "/api/storage/backups/config", "settings.database_backups", "settings"],
@@ -214,6 +218,8 @@ export const PRIMARY_ACTION_ROUTES = [
   ["PUT", "/api/feature-flags", "settings.feature_flags", "settings"],
   ["PUT", "/api/shaping", "settings.shaping", "settings"],
   ["POST", "/api/shaping/test", "settings.shaping_test", "settings"],
+  ["POST", "/api/shaping/sign-in", "settings.shaper_sign_in", "settings"],
+  ["POST", "/api/shaping/sign-out", "settings.shaper_sign_out", "settings"],
 ] as const;
 export type PrimaryAction = typeof PRIMARY_ACTION_ROUTES[number][2] | typeof ensembleActions[number] | typeof pipelineActions[number];
 export type PrimaryFeature = typeof PRIMARY_ACTION_ROUTES[number][3];

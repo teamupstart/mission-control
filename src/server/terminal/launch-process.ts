@@ -161,12 +161,20 @@ export function missionLaunchAncestorHome(
   procs: readonly Proc[] | ReadonlyMap<number, Proc>,
   markers: MissionLaunchMarkers = missionLaunchMarkers(),
 ): string | null {
+  return missionLaunchAncestor(pid, procs, markers)?.home ?? null;
+}
+
+export function missionLaunchAncestor(
+  pid: number,
+  procs: readonly Proc[] | ReadonlyMap<number, Proc>,
+  markers: MissionLaunchMarkers = missionLaunchMarkers(),
+): (LaunchProcess & { home: string }) | null {
   const byPid = procs instanceof Map ? procs : new Map((procs as readonly Proc[]).map((p) => [p.pid, p]));
   let current = byPid.get(pid);
   const seen = new Set<number>();
   while (current && !seen.has(current.pid)) {
     const home = missionLaunchHomeOf(current, markers);
-    if (home) return home;
+    if (home) return {home, pid:current.pid, startMs:current.startMs};
     seen.add(current.pid);
     current = byPid.get(current.ppid);
   }

@@ -39,6 +39,7 @@ export interface AppServerTransport {
   frames: AsyncIterable<unknown>;
   /** The subprocess this connection runs over, or null when there is no separate process. */
   pid: number | null;
+  readonly runtimeClosed?: Promise<void>;
   /** End the connection. Must make `frames` finish. */
   close(): Promise<void>;
 }
@@ -77,6 +78,8 @@ export class AppServerClient {
     private readonly transport: AppServerTransport,
     private readonly listener: AppServerListener,
   ) {}
+
+  get runtimeClosed(): Promise<void> | undefined { return this.transport.runtimeClosed; }
 
   get pid(): number | null {
     return this.transport.pid;

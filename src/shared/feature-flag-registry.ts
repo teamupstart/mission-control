@@ -31,6 +31,14 @@ export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 
 export const FEATURE_FLAGS = [
   {
+    id: "managed-session-completion",
+    label: "Managed session completion",
+    description: "Keep managed conversations recoverable until you explicitly complete them.",
+    stage: "preview", optIn: true,
+    sessionSetting: "Only the operator can change the lifecycle of new sessions.",
+    keywords: ["session", "complete", "resume", "checkout"],
+  },
+  {
     id: WORKFLOW_HISTORY_RETENTION_FLAG,
     label: "Workflow history retention",
     description: "Expire finished history by age and automatically cancel stale blocked runs.",

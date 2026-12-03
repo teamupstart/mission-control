@@ -26,6 +26,8 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/api/sessions/:id/handoff", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/sessions/:id/inject", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/sessions/:id/pending-turns/:turnId/recall", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
+  ["POST", "/api/managed-episodes/:id/end", "The lifecycle owner records a durable end once per episode. A retry is the same action."],
+  ["POST", "/api/managed-episodes/:id/resume", "A guarded terminal launch is recorded by its existing launch owner."],
   ["POST", "/api/sessions/:id/kill", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/sessions/:id/interrupt", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/sessions/:id/effort", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],

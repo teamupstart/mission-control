@@ -1,4 +1,5 @@
 import { repositoryProbeEvidence } from "./workflows/repository-probe-evidence.ts";
+import { isWorkDependency, type WorkDependency } from "@shared/task-dependency.ts";
 import { workflowGraphFingerprint } from "./workflows/graph-fingerprint.ts";
 import { RETENTION_OBSERVE_INTERVAL_MS, worktreeRetentionCutoff } from "@shared/worktree-retention.ts";
 import type { SdkUsage, TranscriptBoundary, TranscriptSession } from "./harness/types.ts";
@@ -11,7 +12,7 @@ import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } fro
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
 import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
-import { taskHasWorktrees } from "@shared/task-repos.ts";
+import { taskHasWorktrees, taskRepoRefs } from "@shared/task-repos.ts";
 import { z } from "zod";
 import { TaskShapingSchema, TaskSkillPromptSchema, type TaskShaping, type TaskSkillPrompt } from "@shared/shaping.ts";
 import type { PlanPublicationContext } from "@shared/plan-publication.ts";
@@ -75,7 +76,6 @@ import type {
   InspectorInspection,
   InspectorPr,
   InspectorPrState,
-  PrState,
   InspectorSeverity,
   NoteDisposition,
   PaneDialogSummary,
@@ -89,6 +89,7 @@ import type {
   ReviewSnooze,
   ReviewClosedReason,
   ReviewStatus,
+  PrState,
   SessionCost,
   CostBasis,
   SessionGoal,
@@ -383,9 +384,10 @@ let db: DatabaseSync | undefined;
 // 93: remember superseding Local Inspector owners after their workflow history expires.
 // 94: preserve the newest expired review owner even before a pull request is adopted.
 // 95: retain the primary PR poll's disposition and observation time across restarts.
-// 96: verify the roots of a cached dependency installation after pooled checkout cleanup.
-// 97: remember the ordinary install files verified at the last completed return.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 97;
+// 96: persist managed episode enrollment, provisional completion, delivery, launch and verified shutdown.
+// 97: verify the roots of a cached dependency installation after pooled checkout cleanup.
+// 98: remember the ordinary install files verified at the last completed return.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 98;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -559,7 +561,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   migrateTelemetry(d);
   migrate(d);
   installSessionUsageTotals(d);
-  // Early retention previews used schema numbers 89-93 before the fleet migrations landed.
+  // Early retention and managed completion previews used schema numbers 89-93 before the fleet migrations landed.
   // Their legacy spend index also identifies them if a previous upgrade stopped partway.
   const legacySpendIndex = version < 94 && d.prepare(
     "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_ledger_automation_window'",
@@ -785,6 +787,26 @@ function createSchemaObjects(d: DatabaseSync): void {
       PRIMARY KEY (task_id, repo_root)
     );
     CREATE INDEX IF NOT EXISTS idx_task_repos_worktree ON task_repos(worktree_path);
+
+    CREATE TABLE IF NOT EXISTS managed_launches (
+      home TEXT PRIMARY KEY, session_id TEXT, pid INTEGER, started_at INTEGER, extra_dirs TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_managed_launch_session ON managed_launches(session_id,pid,started_at);
+    CREATE TABLE IF NOT EXISTS managed_episodes (
+      id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT, source TEXT NOT NULL,
+      name TEXT NOT NULL, grants TEXT NOT NULL, attachments TEXT NOT NULL, provenance TEXT NOT NULL,
+      refusal TEXT, state TEXT NOT NULL, disposition TEXT, ended_at INTEGER, end_session_id TEXT,
+      receipt TEXT UNIQUE, launcher TEXT, claim_state TEXT, submitted_at INTEGER, resume_hook_at INTEGER, launcher_joined INTEGER NOT NULL DEFAULT 0,
+      delivery_at INTEGER, delivery_outcome TEXT, shutdown_at INTEGER, shutdown_session_id TEXT, hold_reason TEXT
+    );
+    CREATE TABLE IF NOT EXISTS managed_episode_checkouts (
+      episode_id TEXT NOT NULL REFERENCES managed_episodes(id), repo_root TEXT NOT NULL,
+      path TEXT NOT NULL UNIQUE, generation TEXT NOT NULL, end_requested_at INTEGER, end_session_id TEXT, shutdown_at INTEGER, shutdown_session_id TEXT,
+      PRIMARY KEY(episode_id,repo_root)
+    );
+    CREATE INDEX IF NOT EXISTS idx_managed_episode_session ON managed_episodes(session_id,state);
+    CREATE INDEX IF NOT EXISTS idx_managed_episode_task ON managed_episodes(task_id);
+    CREATE INDEX IF NOT EXISTS idx_managed_episode_history ON managed_episodes(state,shutdown_at) WHERE refusal IS NULL;
 
     CREATE TABLE IF NOT EXISTS session_work_episodes (
       session_id       TEXT PRIMARY KEY,
@@ -2461,6 +2483,11 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_runtime_transfer_task
       ON session_runtime_transfers(task_id) WHERE task_id IS NOT NULL AND state NOT IN ('adopted', 'aborted', 'failed');
 
+    CREATE TABLE IF NOT EXISTS sdk_child_lifetimes (
+      id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, driver_instance TEXT NOT NULL, daemon_instance TEXT NOT NULL,
+      pid INTEGER NOT NULL, birth TEXT, closed INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_sdk_child_lifetimes_session ON sdk_child_lifetimes(session_id);
     CREATE TABLE IF NOT EXISTS sdk_sessions (
       id                TEXT PRIMARY KEY NOT NULL,
       agent             TEXT NOT NULL,
@@ -5006,6 +5033,50 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "historical_task_work_episode_bindings", "work_head_sha", "TEXT");
   addColumn(d, "task_work_episode_bindings", "repo_changes", "TEXT");
   addColumn(d, "historical_task_work_episode_bindings", "repo_changes", "TEXT");
+  d.exec("SAVEPOINT managed_episode_upgrade");
+  try {
+    addColumn(d, "sdk_sessions", "driver_instance", "TEXT");
+    addColumn(d, "sdk_sessions", "observed_boot", "TEXT");
+    addColumn(d, "sdk_sessions", "retired_child_earliest", "INTEGER");
+    addColumn(d, "sdk_sessions", "retired_child_latest", "INTEGER");
+    addColumn(d, "sdk_sessions", "retired_owner_json", "TEXT");
+    addColumn(d, "sdk_sessions", "runtime_closed_at", "INTEGER");
+    if (addColumn(d, "sdk_sessions", "tracked_child_daemon", "TEXT")) {
+      // Save the current driver's tracking provenance before compacting historical closes.
+      d.exec(`UPDATE sdk_sessions AS s SET tracked_child_daemon=c.daemon_instance
+        FROM sdk_child_lifetimes c WHERE c.session_id=s.id AND c.driver_instance=s.driver_instance;
+        DELETE FROM sdk_child_lifetimes WHERE closed=1`);
+    }
+    addColumn(d, "managed_episodes", "provisional_completed_at", "INTEGER");
+    addColumn(d, "managed_episodes", "observed_pr_url", "TEXT");
+    if (addColumn(d, "managed_episodes", "observed_pr_state", "TEXT")) {
+      // Older bindings attest the URL and merge time, but cannot distinguish open from closed.
+      d.exec(`WITH known AS (
+        SELECT episode_id, session_id, pr_url, merged_at FROM session_work_episodes WHERE pr_url IS NOT NULL
+        UNION ALL SELECT episode_id, session_id, pr_url, merged_at FROM task_work_episode_bindings WHERE pr_url IS NOT NULL
+        UNION ALL SELECT episode_id, session_id, pr_url, merged_at FROM historical_task_work_episode_bindings WHERE pr_url IS NOT NULL
+      ), primary_pr AS (
+        SELECT episode_id, session_id, MIN(pr_url) AS pr_url, MAX(merged_at) AS merged_at
+        FROM known GROUP BY episode_id, session_id HAVING COUNT(DISTINCT pr_url)=1
+      ) UPDATE managed_episodes AS e SET observed_pr_url=k.pr_url,
+        observed_pr_state=CASE WHEN k.merged_at IS NULL THEN 'observed' ELSE 'merged' END
+        FROM primary_pr k WHERE e.id=k.episode_id AND e.session_id=k.session_id`);
+    }
+    d.exec(`CREATE INDEX IF NOT EXISTS idx_managed_observed_pr ON managed_episodes(observed_pr_url)
+      WHERE observed_pr_url IS NOT NULL`);
+    d.exec(`
+      CREATE INDEX IF NOT EXISTS idx_current_pending_merge ON task_work_episode_bindings(task_id)
+        WHERE pr_url IS NOT NULL AND merged_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_historical_pending_merge ON historical_task_work_episode_bindings(task_id)
+        WHERE pr_url IS NOT NULL AND merged_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_secondary_pending_merge ON work_episode_prs(task_id)
+        WHERE task_id IS NOT NULL AND merged_at IS NULL;
+    `);
+    d.exec("RELEASE managed_episode_upgrade");
+  } catch (error) {
+    d.exec("ROLLBACK TO managed_episode_upgrade; RELEASE managed_episode_upgrade");
+    throw error;
+  }
   d.exec(`
     WITH ranked AS (
       SELECT id, ROW_NUMBER() OVER (
@@ -8831,6 +8902,30 @@ function invalidateTaskOwnershipInTransaction(
   return rows.map((row) => row.task_id);
 }
 
+/** Move a verified successor's bindings and open dependency edges in the caller's adoption transaction. */
+export function rebindWorkEpisodeSession(episodeId: string, sourceSessionId: string, successorId: string,
+  nativeId: string, taskId: string | null) {
+  const db = openDb();
+  if (!db.isTransaction) throw new Error("Work episode adoption requires a transaction");
+  for (const table of ["session_work_episodes", "session_work_episode_prompts", "task_work_episode_bindings", "work_episode_prs"]) {
+    db.prepare(`UPDATE ${table} SET session_id=? WHERE session_id=? AND episode_id=?`).run(successorId, sourceSessionId, episodeId);
+  }
+  const changes: {updated: Task; displaced: string[]}[] = [];
+  const now = Date.now();
+  const candidates = db.prepare("SELECT * FROM tasks WHERE instr(dependencies,?)>0").all(episodeId) as unknown as TaskRow[];
+  for (const dependent of rowsToTasks(candidates)) {
+    const belongs = (edge: Task["dependencies"][number]): edge is WorkDependency => isWorkDependency(edge) && edge.satisfiedAt === null &&
+      edge.sessionId === sourceSessionId && edge.episodeId === episodeId && edge.agentSessionId === nativeId &&
+      (edge.type === "session" || edge.taskId === taskId);
+    if (!dependent.dependencies.some(belongs)) continue;
+    const dependencies = dependent.dependencies.map(edge => belongs(edge) ? { ...edge, sessionId: successorId } : edge);
+    writeTaskDependencyRewrites(db, [{taskId: dependent.id, dependencies, updatedAt: now}]);
+    changes.push({ updated: { ...dependent, dependencies, updatedAt: now }, displaced: [] as string[] });
+  }
+  recordAgentBinding(successorId, nativeId, now);
+  return changes;
+}
+
 export function replaceSessionWorkEpisodeWithDependencies(
   episode: SessionWorkEpisode,
   rewrites: TaskDependencyRewrite[],
@@ -9143,6 +9238,37 @@ export function taskWorkEpisodeForTask(taskId: string): TaskWorkEpisodeBinding |
     .prepare(`SELECT * FROM task_work_episode_bindings WHERE task_id = ?`)
     .get(taskId) as unknown as TaskWorkEpisodeRow | undefined;
   return row ? taskWorkEpisodeFromRow(row) : null;
+}
+
+/** An exact primary binding can introduce a URL. By-URL polling only updates its existing
+ * associations. Once merged, that URL cannot regress on a later open or closed observation. */
+export function recordManagedPrObservation(url: string, state: PrState, binding?: Pick<SessionWorkEpisode, "episodeId" | "sessionId">, source: "creation" | "poll" = "poll"): boolean {
+  const predicate = binding ? "id=? AND session_id=?" : "observed_pr_url=?";
+  const key = binding ? [binding.episodeId, binding.sessionId] : [url];
+  // Creation seeds the first state for a URL. Only polling changes that URL's state.
+  const changed = source === "creation" ? "observed_pr_url IS NOT ?" :
+    "(observed_pr_url IS NOT ? OR (observed_pr_state IS NOT ? AND observed_pr_state IS NOT 'merged'))";
+  return !!openDb().prepare(`UPDATE managed_episodes SET observed_pr_url=?, observed_pr_state=?
+    WHERE refusal IS NULL AND ${predicate} AND ${changed}`)
+    .run(url, state, ...key, url, ...(source === "creation" ? [] : [state])).changes;
+}
+
+/** Keep each pending PR with its owning episode. Delivery by the current binding settles
+ * the task even when an older managed episode left an unmerged PR. Unresolved edges
+ * retain their own historical sources through Registry.completedDependencySources(). */
+export function managedTasksAwaitingPrMerge(): string[] {
+  return openDb().prepare(`WITH pending AS (
+    SELECT task_id, session_id, episode_id FROM task_work_episode_bindings WHERE pr_url IS NOT NULL AND merged_at IS NULL
+    UNION ALL SELECT task_id, session_id, episode_id FROM historical_task_work_episode_bindings WHERE pr_url IS NOT NULL AND merged_at IS NULL
+    UNION ALL SELECT task_id, session_id, episode_id FROM work_episode_prs WHERE task_id IS NOT NULL AND merged_at IS NULL
+  ) SELECT DISTINCT e.task_id FROM pending p JOIN managed_episodes e
+    ON e.id=p.episode_id AND e.session_id=p.session_id AND e.task_id=p.task_id
+    WHERE e.refusal IS NULL AND e.state <> 'superseded' AND e.delivery_outcome IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM task_work_episode_bindings current JOIN managed_episodes delivered
+          ON delivered.id=current.episode_id AND delivered.session_id=current.session_id AND delivered.task_id=current.task_id
+        WHERE current.task_id=e.task_id AND delivered.delivery_outcome IS NOT NULL
+      )`).all().map(row => String(row.task_id));
 }
 
 export function historicalTaskWorkEpisodeBindings(): Array<TaskWorkEpisodeBinding & { endedAt: number | null }> {
@@ -9645,6 +9771,9 @@ export function markWorkEpisodeMerged(
          WHERE session_id = ? AND episode_id = ? AND pr_url = ?`,
       )
       .run(now, now, sessionId, episodeId, prUrl);
+    if (session.changes || binding.changes || historical.changes) {
+      recordManagedPrObservation(prUrl, "merged", {episodeId, sessionId});
+    }
     if (ownsTransaction) d.exec("COMMIT");
     return (
       Number(session.changes) > 0 ||
@@ -10675,6 +10804,12 @@ export interface RetentionClaimInput {
   early?: boolean;
 }
 
+/** A previously queued job may carry an older task binding for a path now held by an episode. */
+export function managedCheckoutHeld(task: Task, paths: readonly string[] = []): boolean {
+  const reserved = openDb().prepare("SELECT 1 FROM managed_episode_checkouts WHERE path=?");
+  return paths.some(path => !!reserved.get(path)) || taskRepoRefs(task).some(ref => !!ref.worktreePath && !!reserved.get(ref.worktreePath));
+}
+
 /**
  * Take exclusive durable ownership of one task's cleanup, or say exactly why not.
  *
@@ -10712,6 +10847,7 @@ export function claimTaskWorktreeCleanup(
     // by `isRetentionCandidate` here would refuse every attempt that could finish it.
     const current = getTask(taskId);
     if (!current || !isRetentionRetryable(current)) return refuse("not-a-candidate");
+    if (managedCheckoutHeld(current)) return refuse("not-a-candidate");
     if (taskResourceGeneration(current) !== generation) return refuse("generation-moved");
     if (existing.generation !== generation) return refuse("generation-moved");
     if (existing.fingerprint !== fingerprint) return refuse("activity-changed");

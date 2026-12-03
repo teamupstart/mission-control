@@ -1176,7 +1176,8 @@ for (const scenario of [
     const slug = `recommendation-${scenario.replaceAll(" ", "-")}`;
     const question = RECOMMENDATION_FIXTURE.openingPrompt;
     const d = dispatch(slug, { title: "Investigate local inspector diff size limit", intent: question, kind: "bugfix", workflowId: "w" }, false);
-    const now = Date.now() - 30_000;
+    const transcriptAt = Date.now();
+    const now = transcriptAt - 30_000;
     const transcriptPath = join(home, `${slug}.jsonl`);
     const parked = scenario.startsWith("parked");
     /** Parked rows whose earlier verdict already saw everything the classifier can now be shown. */
@@ -1211,6 +1212,13 @@ for (const scenario of [
       ? DIRECT_INSTRUCTION
       : held ? `${RECOMMENDATION_FIXTURE.approval}. Do not open a PR.` : RECOMMENDATION_FIXTURE.approval;
     const readGoal = () => d.registry.getGoal(d.sessionId);
+    // Hook event time describes activity. The registry timestamps acceptance on receipt.
+    // Keep receipt and transcript times together even if the worker pauses between hooks.
+    const submit = (text: string, offset: number) => {
+      const clock = t.mock.method(Date, "now", () => transcriptAt + offset);
+      try { submitEcho(d.registry, d.noteKey, text, now + offset, transcriptPath); }
+      finally { clock.mock.restore(); }
+    };
     /** Turns from this index on are recorded two minutes later, as work that kept going. */
     let lateFrom = Number.POSITIVE_INFINITY;
     const recordTranscript = (turns: Array<["user" | "assistant", string]>) => {
@@ -1218,7 +1226,7 @@ for (const scenario of [
         type: role,
         uuid: String(index),
         // Recorded as the hook reports it, so each human turn sits beside its capture time.
-        timestamp: new Date(Date.now() + index + (index >= lateFrom ? 120_000 : 0)).toISOString(),
+        timestamp: new Date(transcriptAt + index + (index >= lateFrom ? 120_000 : 0)).toISOString(),
         message: { role, content },
       })).join("\n") + "\n");
     };
@@ -1369,7 +1377,7 @@ for (const scenario of [
       turns.push(["user", MISSION_PACKET], ["assistant", `**Alternative recommendation:** ${COMPETING_RECOMMENDATION}.`]);
     }
     recordTranscript(turns);
-    submitEcho(d.registry, d.noteKey, d.echoed, now, transcriptPath);
+    submit(d.echoed, 0);
     workAndPark(d.registry, d.noteKey, now + 1);
     modelAvailable = true;
     refiner = startGoalRefiner(d.registry);
@@ -1381,7 +1389,7 @@ for (const scenario of [
       // The follow-up question is its own revision, captured and reconciled in order.
       refiner();
       instruction = "What about the 200k-token models?";
-      submitEcho(d.registry, d.noteKey, instruction, now + 2, transcriptPath);
+      submit(instruction, 2);
       refiner = startGoalRefiner(d.registry);
       await waitForRevision(2);
       approvalRevision = 3;
@@ -1402,7 +1410,7 @@ for (const scenario of [
     }
     recordTranscript(turns);
     implemented = true;
-    submitEcho(d.registry, d.noteKey, approval, now + 4, transcriptPath);
+    submit(approval, 4);
     const approvalAcceptedAtOf = (revision: number) =>
       readGoal()?.recentPrompts?.find((p) => p.revision === revision)?.acceptedAt ?? revision2AcceptedAt;
     let revision2AcceptedAt = 0;
@@ -1416,8 +1424,8 @@ for (const scenario of [
       refiner();
       assert.equal(resolvedSessionIntent(readGoal())?.objective, CAP_OBJECTIVE);
       // A burst of 32 distinct instructions pushes revision 2 out of the bounded record.
-      if (evicted) for (let i = 0; i < 32; i++) submitEcho(d.registry, d.noteKey, `Note ${i} for later.`, now + 6, transcriptPath);
-      submitEcho(d.registry, d.noteKey, approval, now + 6, transcriptPath);
+      if (evicted) for (let i = 0; i < 32; i++) submit(`Note ${i} for later.`, 6);
+      submit(approval, 6);
       approvalRevision = evicted ? 35 : 3;
       if (headElided) {
         // Approval A and its reply stay in the window's six opening turns. B's reply and B's own
@@ -1447,7 +1455,7 @@ for (const scenario of [
       assert.equal(getSessionGoal(d.noteKey)?.recentPromptsSince, readGoal()?.recentPromptsSince);
     }
     if (elidedRepeat) {
-      submitEcho(d.registry, d.noteKey, approval, now + 6, transcriptPath);
+      submit(approval, 6);
       assert.equal(readGoal()?.promptRevision, 3, "the repeat is a revision of its own");
       approvalRevision = 3;
     }
@@ -1582,7 +1590,7 @@ for (const scenario of [
       // Only the human's own standalone release lifts it.
       refiner();
       instruction = "Resume automatic handoff.";
-      submitEcho(d.registry, d.noteKey, instruction, now + 8, transcriptPath);
+      submit(instruction, 8);
       workAndPark(d.registry, d.noteKey, now + 9);
       refiner = startGoalRefiner(d.registry);
       await waitForRevision(3);
@@ -1612,7 +1620,7 @@ for (const scenario of [
       // Nothing remembers revision 2, and the record says so: its turn is not attributed.
       const answered = promptSection(classifications.at(-1)!, REPLY_SECTION);
       assert.ok(answered);
-      assert.ok(answered.includes("no longer on record, so its own turn cannot be confirmed"));
+      assert.ok(answered.includes("no longer on record, so its own turn cannot be confirmed"), answered);
       assert.ok(!answered.includes(CAP_RECOMMENDATION));
       if (headElided) {
         // A's turn really was the one visible match, in the head of a truncated window.

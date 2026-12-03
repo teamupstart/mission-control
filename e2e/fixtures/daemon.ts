@@ -649,6 +649,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   const daemonBundle = extraEnv.MC_E2E_TERMINAL_BOUNDARY === "1"
     ? await (await import("./terminal-boundary-build.ts")).buildTerminalBoundaryDaemon(
         REPO_ROOT, `${process.pid}-${Date.now()}`, extraEnv.MC_E2E_WEZTERM_BOUNDARY === "1",
+        extraEnv.MC_E2E_MIXED_EPISODE === "1",
       )
     : extraEnv.MC_E2E_FEATURE_FLAGS_BUNDLE ?? join(REPO_ROOT, "dist/server/index.mjs");
 

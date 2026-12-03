@@ -105,6 +105,7 @@ import {
   INSPECTOR_PR_STATES,
   INSPECTOR_SEVERITIES,
   INSPECTOR_SOURCES,
+  MANAGED_END_DISPOSITIONS,
   PROMPTED_COMPLETION_OUTCOMES,
   PROMPTED_DIRECT_HANDOFF_KINDS,
   PROMPTED_RECOVERY_DELIVERY_STATES,
@@ -6378,6 +6379,14 @@ export type OpenSessionFile = z.infer<typeof OpenSessionFileSchema>;
  * resume argv - so a request can say which of two things to run and never what to run.
  * A free-text command here would be remote code execution on the daemon's host.
  */
+export const EndManagedEpisodeSchema = z.object({
+  expectedSessionId: z.string().min(1),
+  expectedTaskId: z.string().min(1).nullable(),
+  expectedDisposition: z.enum(MANAGED_END_DISPOSITIONS),
+});
+
+export type EndManagedEpisode = z.infer<typeof EndManagedEpisodeSchema>;
+
 export const LaunchSessionTerminalSchema = z.object({
   backend: z.enum(TERMINAL_BACKEND_IDS),
   payload: z.enum(["shell", "agent"]),

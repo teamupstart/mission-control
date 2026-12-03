@@ -133,6 +133,25 @@ test("a failed schema upgrade preserves saved settings across reopen and can be 
   }
 });
 
+test("the SDK child upgrade compacts closed records and keeps the active driver and unresolved lifetimes", () => {
+  const {d} = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec("ALTER TABLE sdk_sessions DROP COLUMN tracked_child_daemon");
+    d.exec(`INSERT INTO sdk_sessions(id, agent, cwd, status, driver_instance, created_at, updated_at)
+      VALUES('sdk:upgrade', 'claude', '/repo', 'running', 'current', 1, 1)`);
+    const child = d.prepare(`INSERT INTO sdk_child_lifetimes(session_id, driver_instance, daemon_instance, pid, closed)
+      VALUES(?,?,?,?,?)`);
+    child.run("sdk:upgrade", "current", "current-daemon", 11, 1);
+    child.run("sdk:upgrade", "previous", "previous-daemon", 12, 1);
+    child.run("sdk:upgrade", "previous", "previous-daemon", 13, 0);
+    child.run("never-adopted", "failed", "another-daemon", 14, 1);
+    upgradeDatabaseToCurrentSchema(d);
+    assert.equal(d.prepare("SELECT tracked_child_daemon FROM sdk_sessions WHERE id='sdk:upgrade'").get()?.tracked_child_daemon, "current-daemon");
+    assert.deepEqual(d.prepare("SELECT pid FROM sdk_child_lifetimes").all().map(row => row.pid), [13]);
+  } finally { d.close(); }
+});
+
 test("the v79 upgrade retains staged SDK receipts across PID changes and recalls ambiguous attachment commands unchecked", () => {
   const { d } = freshDatabase();
   try {
@@ -259,18 +278,18 @@ test("an existing pooled slot schema gains the optional installed-roots proof on
   const { d } = freshDatabase();
   try {
     upgradeDatabaseToCurrentSchema(d);
-    d.exec("ALTER TABLE worktree_slots DROP COLUMN deps_installed_roots; PRAGMA user_version = 95");
+    d.exec("ALTER TABLE worktree_slots DROP COLUMN deps_installed_roots; PRAGMA user_version = 96");
     upgradeDatabaseToCurrentSchema(d);
     const column = d.prepare("SELECT name, dflt_value FROM pragma_table_info('worktree_slots') WHERE name = ?").get("deps_installed_roots");
     assert.deepEqual({ ...column }, { name: "deps_installed_roots", dflt_value: null });
   } finally { d.close(); }
 });
 
-test("v96 slots have no evidence for ordinary files from earlier returns", () => {
+test("v97 slots have no evidence for ordinary files from earlier returns", () => {
   const { d } = freshDatabase();
   try {
     upgradeDatabaseToCurrentSchema(d);
-    d.exec("ALTER TABLE worktree_slots DROP COLUMN returned_install_proof; PRAGMA user_version = 96");
+    d.exec("ALTER TABLE worktree_slots DROP COLUMN returned_install_proof; PRAGMA user_version = 97");
     upgradeDatabaseToCurrentSchema(d);
     const column = d.prepare("SELECT name, dflt_value FROM pragma_table_info('worktree_slots') WHERE name = ?").get("returned_install_proof");
     assert.deepEqual({ ...column }, { name: "returned_install_proof", dflt_value: null });

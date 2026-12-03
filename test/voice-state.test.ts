@@ -216,6 +216,47 @@ test("dedicated Push-to-talk captures only during the hold on an active call wit
   assert.equal(h.store.releasedCapture()?.revision, hold.revision);
 });
 
+for (const durationUs of [329_999_999, 330_000_000]) {
+  test(`daemon-directed shell release after ${durationUs} µs enforces the negotiated deadline`, t => {
+    const h = harness({ config: { listeningMode: "push-to-talk" } });
+    t.after(() => h.store.reset());
+    const hello = { ...HELLO, backend: "fluidaudio" as const, version: "4.2", configurableCapture: true };
+    h.store.acceptHello(listenerId, hello);
+    const pressedAtUs = h.hostNowUs();
+    const registration = { ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+      capabilities: { hotkey: { available: true, reason: null } }, pushToTalkSession: h.store.state().pushToTalkSession };
+    const down = { ...registration, pushToTalk: true, pushToTalkPressedAtHostUs: pressedAtUs };
+    h.store.acceptShellReport({ ...down, reportedAtHostUs: pressedAtUs });
+    const held = h.store.directive();
+    assert.equal(held.capture, true);
+    assert.equal(held.captureSeconds, 300);
+    assert.equal(held.localHold, undefined);
+    h.store.directiveServed(listenerId, held);
+
+    // Keep both peers live throughout the hold, then deliver the dated key-up before the next timer callback.
+    for (let elapsedMs = 10_000; elapsedMs < 330_000; elapsedMs += 10_000) {
+      h.advance(10_000);
+      h.store.acceptHello(listenerId, hello);
+      h.store.acceptShellReport({ ...down, reportedAtHostUs: h.hostNowUs() });
+    }
+    const releasedAtUs = pressedAtUs + durationUs;
+    h.elapseWithoutTimers((releasedAtUs - h.hostNowUs()) / 1000);
+    assert.equal(h.hostNowUs(), releasedAtUs);
+    h.store.acceptShellReport({ ...registration, reportedAtHostUs: releasedAtUs, pushToTalkReleasedAtHostUs: releasedAtUs });
+    assert.equal(h.store.state().mode, "waiting-for-key");
+    const endMs = Math.floor(releasedAtUs / 1000);
+    const record = h.store.releasedCapture(held.revision);
+    const disposition = h.store.classifyUtterance(held.revision, undefined, Date.now(), { startUs: releasedAtUs - 1_000_000, endMs });
+    if (durationUs === 329_999_999) {
+      assert.deepEqual(record, { revision: held.revision, pressedAtUs, at: endMs });
+      assert.deepEqual(disposition, { kind: "released", release: record });
+    } else {
+      assert.equal(record, undefined);
+      assert.deepEqual(disposition, { kind: "rejected" });
+    }
+  });
+}
+
 test("a late listener hello invalidates a held shortcut before renewing the lease", t => {
   const h = harness({ config: { listeningMode: "push-to-talk" } });
   t.after(() => h.store.reset());

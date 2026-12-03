@@ -174,6 +174,40 @@ test("dedicated holds start immediately, expire without delivery on lost key-up,
   assert.equal(hardware.report().pushToTalkReleasedAtHostUs, undefined);
 });
 
+test("withdrawing extended hold support cancels the active desktop hold and rearms at 120 seconds", t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const clock = () => Date.now() * 1000;
+  let edge!: (down: boolean, at: number) => void;
+  const hardware = new VoiceHardware({ value: { register(_, cb) { edge = cb; return true; }, unregister() {} } },
+    { reason: "Unavailable" }, () => -1, () => assert.fail("dedicated key toggled mute"), () => {}, clock);
+  t.after(() => hardware.stop());
+  const session = crypto.randomUUID();
+  const update = (extended: boolean) => hardware.update("ctrl+k", "waiting-for-key", false, undefined, undefined, session, extended);
+  update(true);
+  edge(true, clock());
+  t.mock.timers.tick(120_000);
+  update(true);
+  assert.equal(hardware.report().pushToTalk, true);
+
+  update(false);
+  assert.equal(hardware.report().pushToTalk, false);
+  assert.equal(hardware.report().pushToTalkPressedAtHostUs, undefined);
+  assert.equal(hardware.report().pushToTalkReleasedAtHostUs, undefined);
+  t.mock.timers.tick(1);
+  edge(false, clock());
+  assert.equal(hardware.report().pushToTalkReleasedAtHostUs, undefined);
+
+  t.mock.timers.tick(1);
+  const fresh = clock();
+  edge(true, fresh);
+  t.mock.timers.tick(119_999);
+  assert.equal(hardware.report().pushToTalk, true);
+  assert.equal(hardware.report().pushToTalkPressedAtHostUs, fresh);
+  t.mock.timers.tick(1);
+  assert.equal(hardware.report().pushToTalk, false);
+  assert.equal(hardware.report().pushToTalkReleasedAtHostUs, undefined);
+});
+
 test("an input-source change remaps a retained shortcut and retries the refused preference", () => {
   let layout = new Map([["ctrl+v", 9]]);
   let physical: number | undefined;

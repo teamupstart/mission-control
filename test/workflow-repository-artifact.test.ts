@@ -3187,6 +3187,9 @@ for (const occupant of ["vacant", "verified copy"] as const) {
     });
     assert.equal((await reader.query("read", { path: "tracked" })).items[0]?.text, "fresh readable snapshot");
     await lease.release();
+    // A verified incumbent leaves the incoming seal with its own disposal
+    // ticket. Finish that worker before handing the store to a fresh daemon.
+    await t.waitFor(() => assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id), undefined));
     assert.equal(f.service.status().bytes, 2 * charge);
     execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
       import assert from "node:assert/strict";

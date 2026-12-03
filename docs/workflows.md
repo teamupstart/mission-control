@@ -2425,14 +2425,12 @@ run may spend.
 What the grant does depends on what stopped the run, and the difference is not cosmetic.
 The grant itself does not spend a round.
 
-- A **parked repair round on a self-resuming review** - `auto` resumption and `Live`
-  delivery - is put back in `waiting_for_session` at the phase it was parked in, which the
-  round-limit block records when it writes itself. That is the arm the grant used to be
-  missing, and its absence is what made the button look broken: it raised the number and left
-  the run `blocked`, a status `sweepResumptions` does not look at, so the rounds it had just
-  bought could only be spent by a human clicking the resume.
-- A **failed repository capture** stays blocked after the grant. Resubmit takes a fresh snapshot
-  of the same checkout on the existing run and sends it through the review gates.
+- A **self-resuming review** with `auto` resumption and `Live` delivery returns to
+  `waiting_for_session` when the recorded phase supports that status. For example, a grant
+  from parked Persona feedback lets the session observer pick up the next repair.
+- **Blocked-only phases**, including `capture_error` and `resumption_failed`, stay blocked
+  after the grant. Use **Resubmit** to capture the current checkout on the same run and
+  send it through the review gates.
 - A **parked round on any other posture** keeps the number alone and stays blocked, correctly:
   a `manual` version or a `Preview` binding has no observer to be handed back to, so the next
   round is the operator's to start and the header says so.

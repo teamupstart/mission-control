@@ -92,6 +92,8 @@ or a session until key-up. Each hold is a new message, routed on its own words, 
 address two agents. The safeguards below still end a hold without sending it. A missing shortcut
 or disconnected desktop keeps capture off. A missing key-up discards the hold
 after 330 seconds with configurable macOS capture, or 120 seconds with an older peer.
+The daemon publishes the watchdog duration in milliseconds to the desktop shell and includes
+it in the listener’s local hold grant. Older grants without a duration use 120 seconds.
 An input gap or capture overflow also discards the whole hold. Tap-to-mute, manual mute, call auto-mute, the automatic
 end-of-speech delay and the separator word apply to Always-on. Switching back restores their saved values.
 

@@ -48,6 +48,7 @@ test("the macOS message limit persists across Voice settings visits", async ({ d
   await openVoiceTab(page, "Listening", daemon.baseURL);
   const limit = page.getByLabel("Maximum message duration");
   await expect(limit).toHaveValue("300");
+  await expect(limit).toHaveAccessibleDescription("If your speech exceeds this limit, the listener discards the whole message.");
   await captureCard(limit.locator("../.."), "capture-duration-setting");
   await limit.selectOption("120");
   await expect.poll(async () => (await (await page.request.get(daemon.baseURL + "/api/voice/config")).json()).config.captureSeconds).toBe(120);

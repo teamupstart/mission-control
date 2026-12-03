@@ -14,7 +14,7 @@ import {
   VOICE_LISTENER_PROTOCOL_VERSION,
   VOICE_LOCAL_HOLDS_FLAG,
   VOICE_MAX_HOLD_MS,
-  voiceHoldLimitMs,
+  VOICE_LEGACY_HOLD_MS,
   VOICE_MODEL_STATE_NONE,
   VOICE_SHELL_REPORT_LAPSE_MS,
   VoiceConfigSchema,
@@ -296,7 +296,7 @@ test("a hold crossing its cutoff during publication schedules immediate capture 
     capabilities: { hotkey: { available: true, reason: null } }, pushToTalk: true,
     pushToTalkSession: h.store.state().pushToTalkSession, reportedAtHostUs: pressed, pushToTalkPressedAtHostUs: pressed });
   assert.ok(h.store.directive().capture);
-  const cutoff = pressed + voiceHoldLimitMs(false) * 1000;
+  const cutoff = pressed + VOICE_LEGACY_HOLD_MS * 1000;
   let hostTime = cutoff - 1;
   t.mock.method(h.store, "hostNowUs", () => hostTime);
   h.store.onChange(() => { hostTime = cutoff + 1; });
@@ -315,7 +315,7 @@ for (const listeningMode of ["always-on", "push-to-talk"] as const) {
     const snapshot = { ...REPORT, callActive: true, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
       capabilities: { hotkey: { available: true, reason: null } }, pushToTalk: true,
       pushToTalkSession: h.store.state().pushToTalkSession, pushToTalkPressedAtHostUs: pressed };
-    for (let seconds = 0; seconds < voiceHoldLimitMs(false) / 1000; seconds += 5) {
+    for (let seconds = 0; seconds < VOICE_LEGACY_HOLD_MS / 1000; seconds += 5) {
       h.store.acceptHello(listenerId, HELLO);
       h.store.acceptShellReport({ ...snapshot, reportedAtHostUs: h.hostNowUs() });
       assert.equal(h.store.directive().capture, true);
@@ -1022,7 +1022,7 @@ test("only capable FluidAudio listeners receive capture limits and edits revoke 
     const directive = h.store.directive();
     assert.equal(directive.capture, true);
     assert.equal(Object.hasOwn(directive, "captureSeconds"), false, `${backend} ${version} directive`);
-    assert.equal(Object.hasOwn(h.store.state(), "extendedHold"), false, `${backend} ${version} shell state`);
+    assert.equal(Object.hasOwn(h.store.state(), "holdLimitMs"), false, `${backend} ${version} shell state`);
   }
   const hello = { ...HELLO, backend: "fluidaudio" as const, version: "4.2" };
   assert.ok(h.store.acceptHello(listenerId, hello).ok);
@@ -1034,7 +1034,7 @@ test("only capable FluidAudio listeners receive capture limits and edits revoke 
   const classify = (revision: string) => h.store.classifyUtterance(revision, undefined, Date.now(), { endMs: h.hostNowUs() / 1000 }).kind;
   assert.equal(classify(before.captureRevision!), "current");
   assert.equal(before.captureSeconds, 300);
-  assert.equal(h.store.state().extendedHold, true);
+  assert.equal(h.store.state().holdLimitMs, VOICE_MAX_HOLD_MS);
   h.setConfig({ captureSeconds: 120 });
   const after = h.store.directive();
   assert.equal(after.captureSeconds, 120);
@@ -1179,7 +1179,8 @@ for (const configurable of [false, true]) test(`direct release enforces the ${co
   let grant = serveGrant();
   const classify = (press: number, release: number) => classifyDirectHold(h.store, grant, press, release).kind;
   const limit = (configurable ? VOICE_MAX_HOLD_MS : 120_000) * 1000;
-  assert.equal(!!h.store.state().extendedHold, configurable);
+  assert.equal(h.store.state().holdLimitMs, configurable ? limit / 1000 : undefined);
+  assert.equal(h.store.directive().localHold?.holdLimitMs, h.store.state().holdLimitMs);
   const advanceHoldLimit = () => {
     for (let elapsed = 0; elapsed < limit / 1000; elapsed += 5000) {
       h.advance(5000);

@@ -1981,7 +1981,8 @@ for (const ageUs of [330_000_000, 330_000_001]) {
 }
 
 test("a hold that outlasts the decode budget keeps its reserved countdown until its transcript arrives after key-up", async t => {
-  await setupOnsetCountdown(t);
+  await setupOnsetCountdown(t, "4.3", false, 120);
+  assert.equal(voiceStateStore.directive().captureSeconds, 120);
   const id = "long-hold-target";
   await say("Will check the build", id);
   assert.equal(cards.at(-1)?.state, "pending");
@@ -1999,8 +2000,8 @@ test("a hold that outlasts the decode budget keeps its reserved countdown until 
   const speechStartUs = voiceStateStore.hostNowUs();
   const started = await post("/voice/listener/speech?revision=" + held, { phase: "start", speechStartUs }, token);
   assert.deepEqual(await started.json(), { accepted: true });
-  // The key stays down past the 90-second decode budget, still inside the 330-second hold.
-  for (let i = 0; i < 10; i++) {
+  // Keep the hold alive for 160 seconds, past the 120-second capture plus 30-second decode budget.
+  for (let i = 0; i < 16; i++) {
     t.mock.timers.tick(10_000);
     await reportKey(true);
   }

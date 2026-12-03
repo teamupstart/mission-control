@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
 import type { FullConfig } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import { snapshotWebBuild } from "./fixtures/web-build.ts";
@@ -35,9 +34,11 @@ export default async function globalSetup(config: FullConfig): Promise<() => Pro
     // holds its build directory lock throughout a five-minute recording under swift test.
     if (process.platform === "darwin" && process.env.MISSION_LONG_VOICE_MODELS) {
       const args = ["-c", "release", "--package-path", "native/voice-listener"];
-      execFileSync("swift", ["test", ...args, "--filter", "testConfiguredCaptureBoundaries"], { stdio: "inherit" });
-      const bin = execFileSync("swift", ["build", ...args, "--show-bin-path"], { encoding: "utf8" }).trim();
-      process.env.MISSION_LONG_VOICE_TEST_BUNDLE = join(bin, "VoiceListenerTests.xctest");
+      const output = execFileSync("swift", ["test", ...args, "--filter", "testLocateDesktopCaptureBundle"],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+      const bundle = /^Desktop capture XCTest bundle: (.+)$/m.exec(output)?.[1];
+      if (!bundle) throw new Error(`SwiftPM did not identify the desktop capture XCTest bundle.\n${output}`);
+      process.env.MISSION_LONG_VOICE_TEST_BUNDLE = bundle;
     }
     build = snapshotWebBuild(fileURLToPath(new URL("../dist/web", import.meta.url)));
     process.env.MC_E2E_WEB_SNAPSHOT = build.directory;

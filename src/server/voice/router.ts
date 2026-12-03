@@ -21,7 +21,7 @@ import { VOICE_TURN_PREFIX } from "@shared/voice-delivery.ts";
 import type { Session } from "@shared/types.ts";
 import { voiceHostTimeUs } from "./host-clock.ts";
 import { normalizeSeparatorWord, splitAtSeparator, type SeparatedPart } from "@shared/voice-separator.ts";
-import { awaitingVoiceHold, voiceCaptures, voiceHoldLimitMs, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
+import { awaitingVoiceHold, voiceCaptures, VOICE_LEGACY_HOLD_MS, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
 import { VOICE_RESOLVING_AFTER_MS, voiceAnswersUnsure, type VoiceChoice, type VoiceDecisionResult, type VoiceQuestion } from "@shared/voice-decide.ts";
 import type { VoiceDecider } from "./decide.ts";
 
@@ -373,7 +373,7 @@ export class VoiceRouter {
   private readonly resolutions = new Map<string, Promise<void>>();
 
   constructor(
-    private readonly state: () => Pick<VoiceState, "mode" | "roster" | "extendedHold"> & {
+    private readonly state: () => Pick<VoiceState, "mode" | "roster" | "holdLimitMs"> & {
       backend: VoiceBackend | null; reportsSpeechOnset?: boolean; captureSeconds?: number;
       /** The Always-on separator word. Absent or null routes every capture whole. */
       separatorWord?: string | null;
@@ -531,8 +531,7 @@ export class VoiceRouter {
   speechStarted(key: string, onsetUs: number, options: { held?: boolean; direct?: boolean } = {}): void {
     const ageMs = (this.hostNowUs() - onsetUs) / 1000;
     if (this.dictationCaptures.has(key) || onsetUs <= this.expiredDictationThroughUs || ageMs < -MAX_CAPTURE_CLOCK_SKEW_MS) return;
-    const { captureSeconds, extendedHold } = this.state();
-    const holdLimit = voiceHoldLimitMs(extendedHold);
+    const { captureSeconds, holdLimitMs: holdLimit = VOICE_LEGACY_HOLD_MS } = this.state();
     const resultTimeout = captureSeconds ? captureSeconds * 1000 + FLUID_DECODE_MARGIN_MS : SPEECH_RESULT_TIMEOUT_MS;
     // Keep each active phrase independently. A missing finish expires after a
     // full hold plus the decoder budget since its last probe.

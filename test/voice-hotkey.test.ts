@@ -150,7 +150,7 @@ test("dedicated holds start immediately, expire without delivery on lost key-up,
   const hardware = new VoiceHardware({ value: { register(_, cb) { edge = cb; return true; }, unregister() {} } },
     { reason: "Unavailable" }, () => -1, () => assert.fail("dedicated key toggled mute"), () => {}, clock);
   t.after(() => hardware.stop());
-  hardware.update("ctrl+k", "waiting-for-key", false, undefined, undefined, crypto.randomUUID(), true);
+  hardware.update("ctrl+k", "waiting-for-key", false, undefined, undefined, crypto.randomUUID(), 330_000);
   edge(true, clock());
   assert.equal(hardware.report().pushToTalk, true);
   t.mock.timers.tick(330_000);
@@ -182,14 +182,14 @@ test("withdrawing extended hold support cancels the active desktop hold and rear
     { reason: "Unavailable" }, () => -1, () => assert.fail("dedicated key toggled mute"), () => {}, clock);
   t.after(() => hardware.stop());
   const session = crypto.randomUUID();
-  const update = (extended: boolean) => hardware.update("ctrl+k", "waiting-for-key", false, undefined, undefined, session, extended);
-  update(true);
+  const update = (limitMs?: number) => hardware.update("ctrl+k", "waiting-for-key", false, undefined, undefined, session, limitMs);
+  update(180_000);
   edge(true, clock());
   t.mock.timers.tick(120_000);
-  update(true);
+  update(180_000);
   assert.equal(hardware.report().pushToTalk, true);
 
-  update(false);
+  update();
   assert.equal(hardware.report().pushToTalk, false);
   assert.equal(hardware.report().pushToTalkPressedAtHostUs, undefined);
   assert.equal(hardware.report().pushToTalkReleasedAtHostUs, undefined);

@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { loadVoiceHostClock } from "../server/voice/native-clock.ts";
 import { formatChord } from "../shared/keyboard-chords.ts";
-import { VOICE_CALL_POLL_RETRY, VOICE_LIMITS, voiceHoldLimitMs, type VoiceCapability, type VoiceHotkeyError, type VoiceMode } from "../shared/voice.ts";
+import { VOICE_CALL_POLL_RETRY, VOICE_LIMITS, VOICE_LEGACY_HOLD_MS, type VoiceCapability, type VoiceHotkeyError, type VoiceMode } from "../shared/voice.ts";
 
 type Edge = (down: boolean, hostUs: number) => void;
 interface Registrar {
@@ -28,7 +28,7 @@ export class VoiceHardware {
   private sessionStartedUs = 0;
   private pushToTalkSession?: string;
   private press?: number;
-  private extendedHold = false;
+  private holdLimitMs = VOICE_LEGACY_HOLD_MS;
   private release?: number;
   private holdTimer?: NodeJS.Timeout;
   private pushToTalk = false;
@@ -44,13 +44,13 @@ export class VoiceHardware {
     this.callCapability = activity.value ? available : unavailable(activity.reason);
   }
 
-  update(saved: string | null, mode: VoiceMode, recording: boolean | string = false, pending?: string, trialId?: string, pushToTalkSession?: string, extendedHold = false) {
+  update(saved: string | null, mode: VoiceMode, recording: boolean | string = false, pending?: string, trialId?: string, pushToTalkSession?: string, holdLimitMs = VOICE_LEGACY_HOLD_MS) {
     const chord = pending ?? saved;
-    if (this.pushToTalkSession !== pushToTalkSession || this.extendedHold !== extendedHold) {
+    if (this.pushToTalkSession !== pushToTalkSession || this.holdLimitMs !== holdLimitMs) {
       this.cancelPress();
       this.sessionStartedUs = this.clock();
     }
-    this.extendedHold = extendedHold;
+    this.holdLimitMs = holdLimitMs;
     this.pushToTalkSession = pushToTalkSession;
     this.mode = mode;
     if (mode !== "waiting-for-key" && mode !== "auto-muted" && mode !== "push-to-talk" && this.pushToTalk) this.cancelPress();
@@ -158,7 +158,7 @@ export class VoiceHardware {
   };
 
   private startHold(pressedAtUs: number) {
-    const remaining = voiceHoldLimitMs(this.extendedHold) - (this.clock() - pressedAtUs) / 1000;
+    const remaining = this.holdLimitMs - (this.clock() - pressedAtUs) / 1000;
     if (remaining <= 0) return;
     this.pushToTalk = true;
     this.holdTimer = setTimeout(() => {

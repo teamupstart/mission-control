@@ -325,8 +325,10 @@ export function voiceCardsShowCallSigns(state: Pick<VoiceState, "mode" | "pushTo
   return state?.mode === "listening" || (state?.mode === "push-to-talk" && !!state.pushToTalkSession);
 }
 
+export const VoiceHoldLimitMsSchema = z.int32().positive();
+
 export const VoiceListenerDirectiveSchema = z.object({
-  localHold: z.object({ session: z.uuid(), grant: z.uuid() }).optional(),
+  localHold: z.object({ session: z.uuid(), grant: z.uuid(), holdLimitMs: VoiceHoldLimitMsSchema.optional() }).optional(),
   speak: SpeakDirectiveSchema.nullable().default(null),
   capture: z.boolean(),
   roster: z.array(z.string()),
@@ -446,7 +448,7 @@ export interface VoiceHotkeyError {
 export interface VoiceState {
   transcript?: { style: VoiceConfig["transcriptStyle"]; corner: VoiceConfig["transcriptCorner"];
     phase: TranscriptSample["phase"]; text: string };
-  extendedHold?: true;
+  holdLimitMs?: number;
   localHoldPolicy?: { autoMuteDuringCalls: boolean };
   /** Present only in dedicated push-to-talk. The desktop echoes this generation on each edge. */
   pushToTalkSession?: string;
@@ -499,9 +501,7 @@ export const VOICE_HELLO_INTERVAL_MS = 10_000;
 export const VOICE_SHELL_REPORT_LAPSE_MS = 15_000;
 /** Bound a missing physical key-up to the native listener’s five-minute capture plus key-down and release margin. */
 export const VOICE_MAX_HOLD_MS = 330_000;
-export function voiceHoldLimitMs(extended: boolean | undefined): number {
-  return extended ? VOICE_MAX_HOLD_MS : 120_000;
-}
+export const VOICE_LEGACY_HOLD_MS = 120_000;
 
 /** What `voiceMode` decides from. */
 export interface VoiceModeInputs {
@@ -592,7 +592,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     state.modeVersion?.revision,
     state.muted ?? false,
     state.localHoldPolicy?.autoMuteDuringCalls,
-    state.extendedHold,
+    state.holdLimitMs,
     state.pushToTalkSession,
     state.planFormsByVoice ?? true,
     state.reasons,

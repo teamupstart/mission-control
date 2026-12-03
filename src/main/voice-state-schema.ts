@@ -1,13 +1,13 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
-import { VOICE_BACKENDS, VOICE_MODEL_STATUSES, VOICE_MODES, VoiceRevisionSchema } from "../shared/voice.ts";
+import { VOICE_BACKENDS, VOICE_MODEL_STATUSES, VOICE_MODES, VoiceHoldLimitMsSchema, VoiceRevisionSchema } from "../shared/voice.ts";
 
 // Only these daemon fields drive the native listener and tray. Other event families,
 // including roster-only updates, have no consumer in this shell.
 export const ShellVoiceStateSchema = z.object({
   mode: z.enum(VOICE_MODES),
   modeVersion: VoiceRevisionSchema.optional(),
-  extendedHold: z.literal(true).optional(),
+  holdLimitMs: VoiceHoldLimitMsSchema.optional(),
   localHoldPolicy: z.object({ autoMuteDuringCalls: z.boolean() }).optional(),
   pushToTalkSession: z.uuid().optional(),
   configuredHotkey: z.string().nullable().optional(),

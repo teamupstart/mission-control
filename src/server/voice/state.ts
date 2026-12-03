@@ -24,7 +24,8 @@ import {
   VOICE_LISTENER_PROTOCOL_VERSION,
   VoiceListenerIdSchema,
   VOICE_SHELL_REPORT_LAPSE_MS,
-  voiceHoldLimitMs,
+  VOICE_MAX_HOLD_MS,
+  VOICE_LEGACY_HOLD_MS,
   voiceMode,
   voiceCaptures,
   localHoldAllowed,
@@ -268,7 +269,7 @@ export class VoiceStateStore {
   }
 
   private holdLimitMs() {
-    return voiceHoldLimitMs(supportsConfiguredCapture(this.captureListener()?.hello));
+    return supportsConfiguredCapture(this.captureListener()?.hello) ? VOICE_MAX_HOLD_MS : VOICE_LEGACY_HOLD_MS;
   }
 
   ownsCapture(id: string | undefined): boolean {
@@ -430,7 +431,8 @@ export class VoiceStateStore {
     const previousGrant = sameCapture ? last.directive.captureRevision : undefined;
     const captureRevision = automatic ? previousGrant ?? randomUUID() : undefined;
     this.timingRevision = sameCapture ? this.timingRevision + 1 : 0;
-    const localHold = armed ? previousLocal ?? { session: state.pushToTalkSession!, grant: randomUUID() } : undefined;
+    const localHold = armed ? previousLocal ?? { session: state.pushToTalkSession!, grant: randomUUID(),
+      ...(state.holdLimitMs !== undefined && { holdLimitMs: state.holdLimitMs }) } : undefined;
     const directive = { ...(localHold && { localHold }), capture, speak: null, inputDevice, ...(captureSeconds && { captureSeconds }), endOfSpeechMs, ...(separator && { separator }),
       ...(firstPreviewVoicedMs && { firstPreviewVoicedMs }), roster: state.roster.map(entry => entry.name),
       pauseMs: null, revision: captureRevision ? `${captureRevision}:${this.timingRevision}` : localHold && press !== null ? `${localHold.grant}:${press}` : randomUUID(),
@@ -705,7 +707,7 @@ export class VoiceStateStore {
     // Keep the known shortcut registration for an established pipe. Key-down itself still expires.
     const retained = (!report || !listener) ? this.retainedDirectListener() : null;
     const captureHello = hello ?? retained?.hello ?? null;
-    const extendedHold = supportsConfiguredCapture(captureHello);
+    const holdLimitMs = supportsConfiguredCapture(captureHello) ? VOICE_MAX_HOLD_MS : undefined;
     const registration = report ?? (retained ? this.report?.report : null);
     const manager = this.speech;
     const failure = manager.listenerFailure;
@@ -748,7 +750,7 @@ export class VoiceStateStore {
     // A snapshot without a native stamp is dated at the first observed transition.
     const press = this.report?.keyChangedHostUs;
     const validPress = press != null && (!dedicated || press === report?.pushToTalkPressedAtHostUs) &&
-      this.hostNowUs() - press < voiceHoldLimitMs(extendedHold) * 1000;
+      this.hostNowUs() - press < (holdLimitMs ?? VOICE_LEGACY_HOLD_MS) * 1000;
     const mode = voiceMode({
       listeningMode: config.listeningMode,
       enabled: true,
@@ -775,7 +777,7 @@ export class VoiceStateStore {
     return {
       ...(this.preview?.phase && { transcript: { style: config.transcriptStyle, corner: config.transcriptCorner,
         phase: this.preview.phase, text: transcriptTail(this.preview.text, config.transcriptWords) } }),
-      ...(extendedHold && { extendedHold: true as const }),
+      ...(holdLimitMs !== undefined && { holdLimitMs }),
       ...(dedicated && captureHello?.backend === "fluidaudio" && captureHello.version === "4.3" && this.deps.enabled(VOICE_LOCAL_HOLDS_FLAG) &&
         { localHoldPolicy: { autoMuteDuringCalls: config.autoMuteDuringCalls } }),
       ...(this.pushToTalkSession && { pushToTalkSession: this.pushToTalkSession }),
@@ -802,14 +804,14 @@ export class VoiceStateStore {
   }
 
   routingState() {
-    const { mode, roster, extendedHold } = this.state();
+    const { mode, roster, holdLimitMs } = this.state();
     const hello = this.captureListener()?.hello;
     const reported = hello?.backend ?? null;
     const backend = reported && this.backendSelected(reported) ? reported : null;
     const longCapture = backend === "fluidaudio" && Number(hello?.version.split(".")[1] ?? 0) >= 2;
     const config = this.deps.config();
-    const captureSeconds = longCapture ? (extendedHold ? config.captureSeconds : 60) : undefined;
-    return { mode, roster, backend, extendedHold, captureSeconds, reportsSpeechOnset: hello?.reportsSpeechOnset === true,
+    const captureSeconds = longCapture ? (holdLimitMs !== undefined ? config.captureSeconds : 60) : undefined;
+    return { mode, roster, backend, holdLimitMs, captureSeconds, reportsSpeechOnset: hello?.reportsSpeechOnset === true,
       separatorWord: config.separatorWord, prefixRecovery: this.deps.enabled(VOICE_PREFIX_RECOVERY_FLAG) };
   }
 
@@ -1056,7 +1058,7 @@ export class VoiceStateStore {
     const press = this.preview?.directPress ?? (state.mode === "push-to-talk" ? this.report?.keyChangedHostUs : null);
     if (press != null) {
       // Publication may have crossed the cutoff. Recompute immediately in that case.
-      lapses.push(now + Math.max(0, voiceHoldLimitMs(state.extendedHold) - (this.hostNowUs() - press) / 1000));
+      lapses.push(now + Math.max(0, (state.holdLimitMs ?? VOICE_LEGACY_HOLD_MS) - (this.hostNowUs() - press) / 1000));
     }
     if (lapses.length === 0) return;
     const wait = Math.min(...lapses) - now;

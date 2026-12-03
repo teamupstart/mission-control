@@ -38,6 +38,7 @@ struct CaptureLimit: Equatable {
 struct LocalHoldGrant: Decodable, Equatable {
     let session: String
     let grant: String
+    var holdLimitMs: Int32?
 }
 
 struct HoldEdge: Codable {
@@ -657,7 +658,8 @@ protocol SegmentTranscriber {
         }
         guard edge.session == grant.session else { return }
         // Match the host watchdog, including a host that predates configurable capture.
-        let maxHoldUs: Int64 = armed.captureSeconds == nil ? 120_000_000 : 330_000_000
+        let maxHoldUs = Int64(grant.holdLimitMs ?? 120_000) * 1000
+        guard maxHoldUs > 0 else { return }
         let revision = "\(grant.grant):\(edge.press)"
         switch edge.action {
         case .start:

@@ -3,6 +3,15 @@ import XCTest
 @testable import VoiceListener
 
 final class ContinuousSpeechTests: XCTestCase {
+    /// Playwright workers run this same bundle directly so SwiftPM can release its build lock.
+    func testLocateDesktopCaptureBundle() throws {
+        let bundle = Bundle(for: ContinuousSpeechTests.self)
+        XCTAssertEqual(bundle.bundleURL.pathExtension, "xctest")
+        let executable = try XCTUnwrap(bundle.executablePath)
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: executable))
+        print("Desktop capture XCTest bundle: \(bundle.bundleURL.path)")
+    }
+
     private func recording(_ path: String) throws -> [Float] {
         let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
         XCTAssertEqual(file.processingFormat.sampleRate, 16_000)

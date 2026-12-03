@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
@@ -414,44 +414,59 @@ for (const [schema, boundary] of [
   });
 }
 
-test("recapturing an untracked report with changed bytes requires a fresh submission and preserves its frozen citation", async (t) => {
-  const { captureWorkflowPublication } = await import("../src/server/workflows/publication.ts");
-  const root = realpathSync(tempDir("mission-report-digest-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  seedGitRepo(root, { files: { "README.md": "Report fixture\n" } });
-  const path = "docs/reports/result/report.html";
-  mkdirSync(join(root, "docs/reports/result"), { recursive: true });
-  const original = "<!doctype html><title>Run A</title>";
-  writeFileSync(join(root, path), original);
-  const { store, runId, binding } = fixture(root);
-  const { submission } = store.createInitialSubmission(
-    { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 1 },
-    { id: runId + "-1", triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 1 },
-  );
-  const before = await captureWorkflowPublication(root);
-  assert.equal(before.artifacts.length, 1);
-  const frozen = await captureSubmissionTextArtifacts(store, submission.id, 2, before.artifacts);
-  assert.equal(frozen.length, 1);
-  assert.equal(frozen[0]!.content, original);
+for (const change of ["changed bytes", "a renamed path"] as const) {
+  test(`recapturing an untracked report with ${change} requires a fresh submission and preserves its frozen citation`, async (t) => {
+    const { captureWorkflowPublication } = await import("../src/server/workflows/publication.ts");
+    const root = realpathSync(tempDir("mission-report-recapture-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    seedGitRepo(root, { files: { "README.md": "Report fixture\n" } });
+    const path = "docs/reports/result/report.html";
+    mkdirSync(join(root, "docs/reports/result"), { recursive: true });
+    const original = "<!doctype html><title>Run A</title>";
+    writeFileSync(join(root, path), original);
+    const { store, runId, binding } = fixture(root);
+    const { submission } = store.createInitialSubmission(
+      { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 1 },
+      { id: runId + "-1", triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 1 },
+    );
+    const before = await captureWorkflowPublication(root);
+    assert.equal(before.artifacts.length, 1);
+    const frozen = await captureSubmissionTextArtifacts(store, submission.id, 2, before.artifacts);
+    assert.equal(frozen.length, 1);
+    assert.equal(frozen[0]!.content, original);
 
-  writeFileSync(join(root, path), "<!doctype html><title>Run B</title>");
-  const after = await captureWorkflowPublication(root);
-  assert.equal(after.publication.treeOid, before.publication.treeOid);
-  assert.equal(after.artifacts.length, 1);
-  const fresh = after.artifacts[0]!;
-  assert.equal(fresh.displayName, path);
-  assert.equal(fresh.id, before.artifacts[0]!.id);
-  assert.equal(fresh.bytes, frozen[0]!.bytes);
-  assert.notEqual(fresh.sha256, frozen[0]!.sha256);
-  await assert.rejects(captureSubmissionTextArtifacts(store, submission.id, 3, after.artifacts),
-    { code: "artifact_changed", message: /Start a fresh submission/ });
+    const renamedPath = "docs/reports/renamed/report.html";
+    if (change === "a renamed path") {
+      mkdirSync(join(root, "docs/reports/renamed"), { recursive: true });
+      renameSync(join(root, path), join(root, renamedPath));
+    } else {
+      writeFileSync(join(root, path), "<!doctype html><title>Run B</title>");
+    }
+    const after = await captureWorkflowPublication(root);
+    assert.equal(after.publication.treeOid, before.publication.treeOid);
+    assert.equal(after.artifacts.length, 1);
+    const fresh = after.artifacts[0]!;
+    assert.equal(fresh.bytes, frozen[0]!.bytes);
+    if (change === "a renamed path") {
+      assert.equal(fresh.displayName, renamedPath);
+      assert.notEqual(fresh.id, before.artifacts[0]!.id);
+      assert.equal(fresh.content, original);
+      assert.equal(fresh.sha256, frozen[0]!.sha256);
+    } else {
+      assert.equal(fresh.displayName, path);
+      assert.equal(fresh.id, before.artifacts[0]!.id);
+      assert.notEqual(fresh.sha256, frozen[0]!.sha256);
+    }
+    await assert.rejects(captureSubmissionTextArtifacts(store, submission.id, 3, after.artifacts),
+      { code: "artifact_changed", message: /Start a fresh submission/ });
 
-  const manifest = store.listSubmissionTextArtifacts(submission.id);
-  assert.deepEqual(manifest, frozen);
-  const verdict = citationVerdict(manifest, frozen);
-  assert.ok(!(verdict instanceof ModelReplyMiss) && verdict.verdict === "pass");
-  assert.deepEqual(verdict.approvalDetails.evidence, [{ kind: "artifact", path: frozen[0]!.id, quote: original }]);
-});
+    const manifest = store.listSubmissionTextArtifacts(submission.id);
+    assert.deepEqual(manifest, frozen);
+    const verdict = citationVerdict(manifest, frozen);
+    assert.ok(!(verdict instanceof ModelReplyMiss) && verdict.verdict === "pass");
+    assert.deepEqual(verdict.approvalDetails.evidence, [{ kind: "artifact", path: frozen[0]!.id, quote: original }]);
+  });
+}
 
 test("a repair rejects the old citation after an auto-captured report is edited and committed", async (t) => {
   const { captureWorkflowPublication } = await import("../src/server/workflows/publication.ts");

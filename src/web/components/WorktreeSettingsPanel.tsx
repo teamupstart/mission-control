@@ -480,8 +480,10 @@ function PoolRow({
               <textarea value={paths} onChange={(event) => setPaths(event.target.value)} />
             </label>
             {!validPaths && <p role="alert">Enter up to 64 repository-relative paths using one-level globs.</p>}
-            <button type="button" className="btn btn-secondary" disabled={!validPaths || paths === savedPaths}
-              onClick={() => void updateConfig(repoPatch({ preservePaths }))}>Save paths</button>
+            <Tooltip label="Save the dependency paths to keep in this repository’s pooled worktrees">
+              <button type="button" className="btn btn-secondary" disabled={!validPaths || paths === savedPaths}
+                onClick={() => void updateConfig(repoPatch({ preservePaths }))}>Save paths</button>
+            </Tooltip>
           </fieldset>}
           <fieldset className="wt-argv">
             <legend>Setup argv for newly created slots</legend>

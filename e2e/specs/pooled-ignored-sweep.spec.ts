@@ -31,6 +31,8 @@ test("the sweep toggle reaches a second window and the pool saves its dependency
     await peer.screenshot({ path: join(dir, "invalid-path.png") });
   }
   await paths.fill("cache/*/deps");
+  await save.hover();
+  await expect(peer.locator(".tooltip")).toHaveText("Save the dependency paths to keep in this repository’s pooled worktrees");
   await save.click();
   await expect(save).toBeDisabled();
   await peer.reload();

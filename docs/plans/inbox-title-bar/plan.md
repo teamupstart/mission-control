@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 10. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 10 correct gaps that
+Status: revision 11. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 11 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -33,6 +33,11 @@ reviews found, without changing any decision:
   first question row, then the top, never to an open report; a notification or an untargeted
   open keeps today's report-first order. The `i` key's typing and overlay stand-downs are
   verified in the browser (sections 5, 8 and Tests).
+- The Inbox has one layout, which stacks below about 800 px, and one selection that both
+  widths show. The question focused on open is derived from that selection, so the fallback
+  holds at every width. Focus lands on the selected row, or on the pane when it fills a
+  narrow Inbox, and a narrow-width browser case checks the top-row fallback (sections 5, 8
+  and Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -405,6 +410,11 @@ The store already unifies residents and sessions. What changes is where answerin
     `e`, and every open with the flag off): today's order, unchanged. A notification's pinned
     report, then the report already open on screen, then the top. `e` keeps today's order
     in full, including its focused session's first question before the open report.
+- **One selection at every width.** The Inbox has one layout, the split view. Below about
+  800 px it stacks: the selected entry's pane fills the Inbox, with a back button to the
+  list. Both widths show the one selection the order above chooses. The question whose
+  heading the pane focuses is derived from that selection, never looked up separately, so
+  it cannot name a different ask or skip the fallback.
 - **Kept as is.** The ensemble dossier keeps its inline `ReviewCard`. Answering it resolves
   the same `reviews` row, so the Inbox row leaves through the existing event.
 - **Retirement.** `ReviewModal` is deleted when the flag reaches default-on. Until then it
@@ -487,8 +497,10 @@ The daemon records both rules, so they hold across windows and restarts:
     first question row, else the top row. With no conversation open, it opens as the mark does,
     with the untargeted order.
   - `e` is unchanged.
-- **Focus on open.** Focus moves to the selected list row, so `j`, `k` and the arrow keys
-  work at once. A deep-linked item is selected and scrolled into view.
+- **Focus on open.** At full width, focus moves to the selected list row, so `j`, `k` and the
+  arrow keys work at once. Below the stacking width, where the selected entry's pane fills
+  the Inbox, focus moves to that pane, and `j` and `k` still step. A deep-linked item is
+  selected and scrolled into view. A fallback selection is focused the same way.
 - **Focus on close.** Escape, `i` or the close button return focus to the opener through
   `Overlay`'s existing focus return: the mark when it was clicked, or the element that had
   focus when `i` was pressed. When a click inside Inbox navigates away (a checkout link, or
@@ -651,6 +663,8 @@ flowchart LR
   - `initialSplitKey`'s two orders: a session-targeted open whose review id is no longer
     listed, on a session with nothing else pending and with a report open, selects the top
     row, not the report; the same entries opened untargeted select the open report's row.
+  - The pane's focused question follows the chosen row: the review id of a chosen question
+    row, and none when the fallback chose a row that is not a question.
   - Tooltip coverage for the mark.
 - **E2E (`e2e/specs/`, new `inbox-rules.spec.ts`, `inbox-title-bar.spec.ts` and
   `inbox-daemon-figures.spec.ts`):**
@@ -662,6 +676,11 @@ flowchart LR
     it types the letter and Inbox neither opens nor closes. With another dialog topmost, `i`
     leaves that dialog open with focus where it was, and Inbox does not open.
   - `i` in a conversation selects that session's row.
+  - The fallback at both widths: in the conversation of a session whose only ask was just
+    answered, with a report expanded there and another session's question pending, `i`
+    selects and focuses the top row at full width. Below the stacking width the pane fills
+    the Inbox with the top row's entry and holds focus, and the list behind it has that row
+    selected. Neither width selects the open report.
   - The card flag, drawer ask row and conversation Answer open Inbox on the item.
   - Routing: a session and a resident each file a `request_input` question and a
     `request_plan_decisions` form. All four are rows on **To answer**, each is answered from the

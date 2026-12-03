@@ -103,6 +103,8 @@ export async function pruneIgnoredEvidence(pool: string): Promise<void> {
 }
 
 // A positive finding participates in the per-pool breaker. Incomplete reads are observations.
+class RetiredArchiveLink extends Error {}
+
 class UnsafeEntry extends Error {
   constructor(readonly entry: string, message: string) { super(message); }
 }
@@ -184,8 +186,8 @@ async function verifyBatchLink(path: string, entry: string, batch: MoveBatch) {
 const pythonInterpreter = /^(?:python(?:3(?:\.\d+)?t?)?|𝜋thon)$/u;
 const maxVenvConfig = 16 * 1024;
 
-function sweepInventory(path: string, { roots, trackedLinks, directories, files, venvConfigs, committedTarget, isSourceDirectory }: Awaited<ReturnType<typeof dependencyTree>>,
-  preservePaths: readonly string[], device: number, budget: () => void, outgoingTree?: () => ReturnType<typeof dependencyTree>) {
+function sweepInventory(path: string, { roots, trackedLinks, directories, gitlinks, files, venvConfigs, committedTarget, isSourceDirectory }: Awaited<ReturnType<typeof dependencyTree>>,
+  preservePaths: readonly string[], device: number, budget: () => void, outgoingTree?: () => ReturnType<typeof dependencyTree>, archive = false) {
   const ancestors = new Set<string>();
   for (const root of roots) {
     for (let dir = dirname(root); dir !== "."; dir = dirname(dir)) ancestors.add(dir);
@@ -283,9 +285,13 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
   }
   // Keep every hop needed to resolve a retained link. A path such as cache/../deps
   // needs cache to remain a directory, but its unrelated contents can still move.
-  async function traceLink(entry: string, view: "installed" | "target" | "uninstalled" | "retiring", depth = 0): Promise<string> {
+  async function traceLink(entry: string, view: "installed" | "target" | "uninstalled" | "retiring", depth = 0, hops = linkedRoots): Promise<string> {
     if (depth >= 40) throw new Error(`Cannot resolve dependency link: ${entry}`);
     const oid = view === "target" ? trackedLinks.get(entry) : undefined;
+    if (archive && !oid && outgoingTree && (await outgoingTree()).trackedLinks.has(entry)) {
+      // The link exists on disk but reset removes or replaces it.
+      throw new RetiredArchiveLink();
+    }
     let target = oid ? await committedTarget(oid) : await readlink(join(path, entry));
     let dir = dirname(entry);
     if (isAbsolute(target)) {
@@ -294,7 +300,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       dir = ".";
     }
     if (!oid && view !== "retiring") {
-      linkedRoots.add(entry);
+      hops.add(entry);
       keepDirectory(dirname(entry));
     }
     for (const segment of target.split("/")) {
@@ -310,7 +316,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       // Reset can install an intermediate directory or link which has no
       // counterpart in the outgoing checkout. Resolve those hops from Git.
       if (view === "target" && trackedLinks.has(dir)) {
-        dir = await traceLink(dir, view, depth + 1);
+        dir = await traceLink(dir, view, depth + 1, hops);
         continue;
       }
       if (view === "target" && (directories.has(dir) || files.has(dir))) continue;
@@ -319,7 +325,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       const item = await (view === "installed" || view === "retiring" ? lookup : lookup.catch(missingPath));
       if (!item) continue;
       seen.set(dir, item);
-      if (item.isSymbolicLink()) dir = await traceLink(dir, view, depth + 1);
+      if (item.isSymbolicLink()) dir = await traceLink(dir, view, depth + 1, hops);
       else if (item.isDirectory() && view !== "retiring") keepDirectory(dir);
     }
     if (view === "target" && !oid) incomingInstallHops.set(entry, dir);
@@ -395,8 +401,13 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     // Reset installs the tracked link from the incoming tree. Its outgoing target
     // can be retired debris even while the outgoing link still resolves.
     if (outgoingTree && trackedLinks.has(entry)) return;
-    if (await isHostInterpreter(entry, false)) return;
     const absolute = join(path, entry);
+    if (archive && (await lstat(absolute)).isSymbolicLink()) {
+      // The install's own alias can survive while a tracked hop in the middle changes.
+      await retainIncoming(entry);
+      return;
+    }
+    if (await isHostInterpreter(entry, false)) return;
     const lookup = realpath(absolute);
     const physical = await (trackedLinks.has(entry) ? lookup.catch(missingPath) : lookup);
     if (physical === null) {
@@ -439,25 +450,47 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     // A tracked dependency link can precede the package that the claim installs.
     return item === null || item.isDirectory();
   }
+  async function retainIncoming(link: string) {
+    budget();
+    if (await isHostInterpreter(link, true)) return;
+    if (archive) {
+      // A tracked replacement can remove this installed link or its containing directory.
+      if (files.has(link) || directories.has(link) || gitlinks.has(link)) return;
+      for (let dir = dirname(link); dir !== "."; dir = dirname(dir)) {
+        if (files.has(dir) || trackedLinks.has(dir) || gitlinks.has(dir)) return;
+      }
+    }
+    const hops = archive ? new Set<string>() : linkedRoots;
+    const backing = await traceLink(link, "target", 0, hops).catch(error => {
+      if (error instanceof RetiredArchiveLink) return null;
+      throw error;
+    });
+    if (backing === null) return;
+    const source = files.has(backing) || await isSourceDirectory(backing);
+    if (archive) {
+      // Only publish hops from a complete, surviving chain. A retired install alias
+      // can still lead to ordinary local files that need an archive.
+      if (!source && outgoingTree && !trackedLinks.has(link) && await (await outgoingTree()).isSourceDirectory(backing)) return;
+      for (const hop of hops) linkedRoots.add(hop);
+    }
+    if (source) return;
+    const { declaredRoot, conventionalRoot } = matchRoots(link.split("/"));
+    if (!directories.has(backing)) {
+      const item = await lstat(join(path, backing)).catch(missingPath);
+      if (!item || (!declaredRoot && conventionalRoot === link && !item.isDirectory())) return;
+    }
+    linkedRoots.add(backing);
+    keepDirectory(dirname(backing));
+    retainedEntries.add(backing);
+  }
   async function discoverInstalledLinks(emptyListing: boolean) {
     const inspected = new Set<string>();
-    async function retainIncoming(link: string) {
+    async function visitIncoming(link: string) {
       if (inspected.has(link)) return;
       inspected.add(link);
-      budget();
-      if (await isHostInterpreter(link, true)) return;
-      const backing = await traceLink(link, "target");
-      if (files.has(backing) || await isSourceDirectory(backing)) return;
-      const { declaredRoot, conventionalRoot } = matchRoots(link.split("/"));
-      if (!directories.has(backing)) {
-        const item = await lstat(join(path, backing)).catch(missingPath);
-        if (!item || (!declaredRoot && conventionalRoot === link && !item.isDirectory())) return;
-      }
-      linkedRoots.add(backing);
-      keepDirectory(dirname(backing));
-      retainedEntries.add(backing);
+      await retainIncoming(link);
     }
-    for (const link of dependencyLinks) await retainIncoming(link);
+    for (const link of dependencyLinks) await visitIncoming(link);
     // A root containing only tracked files may be absent from the ignored listing.
     // Observe its installed links before making the first move in this checkout.
     for (const root of trackedLinkRoots) {
@@ -477,7 +510,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     // and packages can link back to one already visited.
     for (const entry of retainedEntries) {
       budget();
-      for (const link of linksBelow.get(entry) ?? []) await retainIncoming(link);
+      for (const link of linksBelow.get(entry) ?? []) await visitIncoming(link);
       const absolute = join(path, entry);
       const item = await lstat(absolute).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT" && directories.has(entry)) return null;
@@ -609,17 +642,19 @@ export async function installedRootFingerprint(path: string, sha: string, preser
   }
 }
 
-async function classifyOrdinaryPaths(path: string, sha: string, preservePaths: readonly string[], ordinary: string[]) {
+async function classifyOrdinaryPaths(path: string, sha: string, preservePaths: readonly string[], ordinary: string[], archive = false) {
   const ignored = await listUntracked(path, true, isolatedGit);
   const tree = await dependencyTree(path, sha, isolatedGit);
-  const scan = sweepInventory(path, tree, preservePaths, (await lstat(path)).dev, createSweepBudget());
+  let outgoing: ReturnType<typeof dependencyTree> | undefined;
+  const outgoingTree = archive ? () => outgoing ??= dependencyTree(path, "HEAD", isolatedGit) : undefined;
+  const scan = sweepInventory(path, tree, preservePaths, (await lstat(path)).dev, createSweepBudget(), outgoingTree, archive);
   await scan.inventory({ ordinary, ignored }, "ordinary");
   return { tree, cleanable: [...scan.selectedPaths.keys()] };
 }
 
 /** Only omit paths the return target can keep through both hard reset and selective clean. */
 export async function retainedArchiveDependencies(path: string, sha: string, preservePaths: readonly string[], ordinary: string[]) {
-  const { tree, cleanable } = await classifyOrdinaryPaths(path, sha, preservePaths, ordinary);
+  const { tree, cleanable } = await classifyOrdinaryPaths(path, sha, preservePaths, ordinary, true);
   const removed = new Set(cleanable);
   const retained = new Set<string>();
   for (const entry of ordinary) {

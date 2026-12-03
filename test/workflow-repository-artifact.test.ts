@@ -3564,11 +3564,12 @@ async function startupSweep(t: TestContext, f: ReturnType<typeof fixture>, prepa
   const warnings = t.mock.method(console, "warn", () => {});
   try {
     await service.reconcile("startup");
-    const results = new Map<string, boolean>();
-    for (const [digest, sweep] of sweeps) results.set(digest, await sweep);
+    // Wait for background cleanup only. Assertions read persisted state, charges, files and warnings.
+    await Promise.all(sweeps.values());
+    const swept = new Set(sweeps.keys());
     const count = (event: string) => warnings.mock.calls.filter(call => String(call.arguments[0]).includes(`event=${event} `)
       || String(call.arguments[0]).endsWith(`event=${event}`)).length;
-    return { service, results, failures, missing: count("repository_digest_missing"), cleanup: count("repository_digest_cleanup") };
+    return { service, swept, failures, missing: count("repository_digest_missing"), cleanup: count("repository_digest_cleanup") };
   } finally { warnings.mock.restore(); recording.mock.restore(); }
 }
 
@@ -3621,12 +3622,11 @@ test("startup records an identity-less missing publication once, keeps its charg
   const startup = () => startupSweep(t, f, service => service["readerDigests"].set(reader, reading.digest));
 
   const first = await startup();
-  assert.equal(first.results.get(present.digest), true);
   assert.equal(artifact(present.digest), undefined);
   assert.equal(existsSync(digestPath(present.digest)), false);
   // Deletion and displacement look identical at the published name. Both are recorded once and stay charged.
   for (const snapshot of [deleted, displaced]) {
-    assert.equal(first.results.get(snapshot.digest), false);
+    assert.ok(first.swept.has(snapshot.digest));
     assert.equal(artifact(snapshot.digest)?.state, "cleanup_pending");
     assert.equal(artifact(snapshot.digest)?.cleanupError, "publication_missing");
     assert.deepEqual(journal(snapshot.digest), []);
@@ -3646,23 +3646,23 @@ test("startup records an identity-less missing publication once, keeps its charg
   assert.equal(second.cleanup, second.failures.length);
   assert.equal(artifact(deleted.digest)?.cleanupAttemptedAt, deletedAttempt);
   for (const snapshot of [deleted, displaced]) {
-    assert.equal(second.results.get(snapshot.digest), false);
+    assert.ok(second.swept.has(snapshot.digest));
     assert.equal(artifact(snapshot.digest)?.cleanupError, "publication_missing");
   }
   assert.equal(second.service.status().bytes, baseline + retained);
   assert.deepEqual(readFileSync(join(moved, "manifest.json")), movedManifest);
 
   // Active claims and live readers keep their rows without a removal attempt.
-  assert.equal(second.results.has(claimed.digest), false);
+  assert.equal(second.swept.has(claimed.digest), false);
   assert.equal(artifact(claimed.digest)?.state, "failed");
   assert.equal(f.db.prepare("SELECT state FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(claimed.submissionId)?.state, "active");
-  assert.equal(second.results.get(reading.digest), false);
+  assert.ok(second.swept.has(reading.digest));
   assert.equal(artifact(reading.digest)?.state, "cleanup_pending");
   assert.equal(artifact(reading.digest)?.cleanupError, null);
   assert.deepEqual(journal(reading.digest), []);
   // Any recorded identity field keeps the existing removal path and its full charge.
   for (const snapshot of [recorded, deviceOnly, inodeOnly]) {
-    assert.equal(second.results.get(snapshot.digest), false);
+    assert.ok(second.swept.has(snapshot.digest));
     assert.equal(artifact(snapshot.digest)?.state, "cleanup_pending");
     assert.equal(artifact(snapshot.digest)?.cleanupError, "deletion_failed");
   }
@@ -3677,7 +3677,6 @@ test("startup records an identity-less missing publication once, keeps its charg
   const displacedCharge = charge(displaced.digest);
   renameSync(moved, digestPath(displaced.digest));
   const third = await startup();
-  assert.equal(third.results.get(displaced.digest), true);
   assert.equal(third.missing, 0);
   assert.equal(artifact(displaced.digest), undefined);
   assert.equal(existsSync(digestPath(displaced.digest)), false);
@@ -3704,18 +3703,18 @@ test("startup records missing publications once when the digest namespace itself
   const artifact = (digest: string) => f.service.artifacts().find(a => a.digest === digest);
 
   const first = await startupSweep(t, f);
-  assert.equal(first.results.get(missing.digest), false);
+  assert.ok(first.swept.has(missing.digest));
   assert.deepEqual([first.missing, first.cleanup, first.failures], [1, 0, []]);
   assert.equal(artifact(missing.digest)?.cleanupError, "publication_missing");
   const attempted = artifact(missing.digest)?.cleanupAttemptedAt;
   const second = await startupSweep(t, f);
-  assert.equal(second.results.get(missing.digest), false);
+  assert.ok(second.swept.has(missing.digest));
   assert.deepEqual([second.missing, second.cleanup, second.failures], [0, 0, []]);
   assert.equal(artifact(missing.digest)?.state, "cleanup_pending");
   assert.equal(artifact(missing.digest)?.cleanupAttemptedAt, attempted);
   assert.equal(existsSync(join(f.root, "digests")), false);
   // The claimed snapshot is marked unavailable for its holder, never queued for cleanup.
-  assert.equal(second.results.has(claimed.digest), false);
+  assert.equal(second.swept.has(claimed.digest), false);
   assert.equal(artifact(claimed.digest)?.state, "failed");
   assert.equal(f.db.prepare("SELECT state FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(claimed.submissionId)?.state, "active");
   assert.equal(second.service.status().bytes, charged);

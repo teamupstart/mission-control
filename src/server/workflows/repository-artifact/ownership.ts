@@ -347,14 +347,15 @@ export class RepositoryOwnership {
       VALUES(?,?,?,?,?,1,1,?,'artifact','ready') RETURNING *`)
       .get(id, digest, String(dir.dev), String(dir.ino), bytes, nonce)));
   }
-  reserveRollback(id: string, nonce: string, digest: string, dir: DirectoryIdentity, files: Array<RemovalFile & { bytes: number }>,
+  reserveRollback(id: string, nonce: string, digest: string, dir: DirectoryIdentity,
+    payload: Array<RemovalFile & { bytes: number }> | { byteCount: number },
     entry: DigestRemoval["rollback_entry"] = "previous") {
     return this.store.transact(db => {
-      const bytes = files.reduce((sum, file) => sum + file.bytes, 0);
+      const bytes = Array.isArray(payload) ? payload.reduce((sum, file) => sum + file.bytes, 0) : payload.byteCount;
       const ticket = removal.parse(db.prepare(`INSERT INTO workflow_repository_digest_removals
         (id, digest, device, inode, byte_count, detached, superseded, rollback_nonce, rollback_entry)
         VALUES(?,?,?,?,?,1,1,?,?) RETURNING *`).get(id, digest, String(dir.dev), String(dir.ino), bytes, nonce, entry));
-      this.recordRemovalFiles(id, files.map(({ name, identity }) => ({ name, identity })), true);
+      if (Array.isArray(payload)) this.recordRemovalFiles(id, payload.map(({ name, identity }) => ({ name, identity })), true);
       return this.transferDisplacedCharge(ticket);
     });
   }

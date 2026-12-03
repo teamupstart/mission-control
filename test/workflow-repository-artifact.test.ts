@@ -2,7 +2,7 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   appendFileSync,
@@ -1033,6 +1033,46 @@ for (const legacy of [false, true]) {
     assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
   });
 }
+
+test("prepare rejects a changed checkout after manifest write while its charged disposal runs in the background", { timeout: 20_000 }, async t => {
+  const storage = new RepositoryArtifactStorage(), f = fixture(t, "sha1", storage);
+  f.write("file", "before the boundary check");
+  const displaced = f.checkout + "-displaced";
+  const write = storage.write.bind(storage);
+  let pending = "", bytes = 0;
+  const hook = t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
+    await write(...args);
+    if (args[1] === join(args[0], "artifact", "manifest.json")) {
+      pending = args[0];
+      bytes = storage.allocationBytes(pending);
+      renameSync(f.checkout, displaced);
+    }
+  });
+  const io = nativePlanFiles(), stalled = deferred(), resume = deferred();
+  t.signal.addEventListener("abort", resume.resolve, { once: true });
+  const restore = interceptRemovalIO(t, { async unlinkEntryAt(parent, name, expected) {
+    if (pending && name.startsWith(basename(pending) + ".file.")) { stalled.resolve(); await resume.promise; }
+    return io.unlinkEntryAt(parent, name, expected);
+  } });
+  try {
+    await assert.rejects(f.prepare(), RepositoryCaptureChanged);
+    assert.ok(bytes > 0);
+    assert.equal(f.service.status().bytes, bytes);
+    await stalled.promise;
+    assert.equal(storage.allocationBytes(pending), bytes);
+    hook.mock.restore();
+    renameSync(displaced, f.checkout);
+    f.write("file", "another capture");
+    const next = await f.service.promote(await f.prepare(), f.submission());
+    f.activate(next);
+    assert.ok(await f.service.verify(next, signal));
+    const published = f.service.activeSnapshot(next.submissionId)!.artifact.byteCount;
+    assert.equal(f.service.status().bytes, published + bytes);
+    resume.resolve();
+    await t.waitFor(() => assert.equal(f.service.status().bytes, published));
+    assert.equal(existsSync(pending), false);
+  } finally { resume.resolve(); restore(); }
+});
 
 test("discard of an unpublished sealed candidate preserves changed object bytes and the full removal charge", async t => {
   const storage = new RepositoryArtifactStorage();
@@ -5152,6 +5192,67 @@ for (const limit of [{ entries: 4, pathBytes: 100 }, { entries: 100, pathBytes: 
     await assert.rejects(seal({ checkout: f.checkout, sourceBase: excluded }, required, signal, limit),
       { code: "tree_expansion_limit" });
     assert.equal(existsSync(join(required, "artifact", "manifest.json")), false);
+  });
+}
+
+for (const occupant of ["vacant", "verified copy"] as const) {
+  test(`restart after first publication retains the displaced durable seal and preserves the published name (${occupant})`, async t => {
+    const f = fixture(t);
+    f.write("file", "sealed before first claim");
+    const submission = f.submission();
+    const output = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { createRequire } from "node:module";
+      import { WorkflowStore } from "./src/server/workflows/store.ts";
+      import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+      const [root, checkout, submission, addon] = process.argv.slice(1);
+      const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+      const candidate = await service.prepare({ checkout, sourceBase: null }, AbortSignal.timeout(10_000));
+      console.log(JSON.stringify(candidate));
+      const require = createRequire(import.meta.url), io = require(addon);
+      require.cache[addon].exports = Object.create(io, { renamePlanEntry: { value(...args) {
+        io.renamePlanEntry(...args);
+        if (args[1] === "artifact" && args[2] === candidate.digest) process.exit(0);
+      } } });
+      await service.promote(candidate, submission);
+      throw new Error("missed first publication rename");
+    `, f.root, f.checkout, submission, nativeAddon], { encoding: "utf8" });
+    const { id, digest } = JSON.parse(output.trimEnd().split("\n").at(-1)!);
+    const pending = join(f.root, "pending", id), payload = join(pending, "artifact");
+    const published = join(f.root, "digests", digest), displaced = join(f.root, "displaced");
+    const { sealed } = JSON.parse(readFileSync(join(pending, "owner.json"), "utf8"));
+    assert.equal(readFileSync(join(pending, "promotion"), "utf8"), sealed.digest);
+    assert.equal(sealed.inode, String(lstatSync(published, { bigint: true }).ino));
+    assert.ok(sealed.bytes > 0);
+    assert.equal(existsSync(payload), false);
+    assert.equal(f.service.status().bytes, 0);
+    assert.equal(f.db.prepare("SELECT 1 FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(submission), undefined);
+    renameSync(published, displaced);
+    if (occupant === "verified copy") cpSync(displaced, published, { recursive: true });
+    const copy = lstatSync(published, { bigint: true, throwIfNoEntry: false });
+    if (copy) {
+      assert.notEqual(String(copy.ino), sealed.inode);
+      await verifyDirectory(published, digest, signal);
+    }
+    const ticket = f.db.prepare("SELECT device,inode,byte_count,cleanup_error FROM workflow_repository_digest_removals WHERE id=?");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.equal((await f.service.reconcile()).deleted, 0);
+      assert.deepEqual({ ...ticket.get(id) }, {
+        device: sealed.device, inode: sealed.inode, byte_count: sealed.bytes, cleanup_error: "deletion_failed",
+      });
+      assert.equal(f.service.status().bytes, sealed.bytes);
+      assert.equal(existsSync(join(pending, "owner.json")), true);
+      assert.equal(lstatSync(published, { bigint: true, throwIfNoEntry: false })?.ino, copy?.ino);
+      await verifyDirectory(displaced, digest, signal);
+      if (copy) await verifyDirectory(published, digest, signal);
+    }
+    renameSync(displaced, payload);
+    assert.equal((await f.service.reconcile()).deleted, 1);
+    assert.equal(ticket.get(id), undefined);
+    assert.equal(f.service.status().bytes, 0);
+    assert.equal(existsSync(pending), false);
+    assert.equal((await f.service.reconcile()).deleted, 0);
+    assert.equal(lstatSync(published, { bigint: true, throwIfNoEntry: false })?.ino, copy?.ino);
+    if (copy) await verifyDirectory(published, digest, signal);
   });
 }
 

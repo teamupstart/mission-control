@@ -479,37 +479,59 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const prior = { installedAtMissingName: !existing || !existsSync(src), rollback };
     return { manifest, publish, prior };
   }
+  private async firstPublicationFiles(path: string, digest: string, identity: { dev: bigint; ino: bigint }) {
+    const entry = await fs.lstat(path, { bigint: true });
+    if (!entry.isDirectory() || entry.dev !== identity.dev || entry.ino !== identity.ino) unavailable();
+    const manifest = await verifyDirectory(path, digest, AbortSignal.timeout(600_000));
+    const files = await this.inspectRemovalFiles(path, digest, identity, manifest);
+    if (files.length !== manifest.objects.length + 1) unavailable();
+    return files;
+  }
+
   /** A first publication can outlive the transaction that would have attached its
    * claim. Journal the exact generation before moving it back to its allocation.
    * Both names can survive a failed attempt. Only the reserved inode may proceed. */
   private async recoverAbandonedPublication(pending: string, digest: string, ticket: DigestRemoval | null) {
     const id = basename(pending);
-    const owner = markerSchema.parse(JSON.parse(readFileSync(join(pending, "owner.json"), "utf8")));
-    if (this.marked("pending", id, ticket?.rollback_nonce ?? owner.nonce) !== pending) unavailable();
-    const root = this.namespace("digests", false);
-    const payload = join(pending, "artifact");
-    const published = root && join(root, digest);
-    if (!ticket) {
-      const source = lstatSync(payload, { throwIfNoEntry: false }) ? payload : published;
-      const identity = source && lstatSync(source, { bigint: true, throwIfNoEntry: false });
-      if (!source || !identity) {
-        syncDirectory(this.digestParent(root));
-        return null;
-      }
-      const manifest = await verifyDirectory(source, digest, AbortSignal.timeout(600_000));
-      const files = await this.inspectRemovalFiles(source, digest, identity, manifest);
-      if (files.length !== manifest.objects.length + 1) unavailable();
-      ticket = this.ownership.reserveRollback(id, owner.nonce, digest, identity, files, "artifact");
-    } else if (published) {
-      // An earlier daemon may have committed a claim before it transferred this
-      // reservation. Match the publication record to the directory still on disk.
-      const current = lstatSync(published, { bigint: true, throwIfNoEntry: false });
-      if (current?.isDirectory() && current.dev.toString() === ticket.device && current.ino.toString() === ticket.inode
-        && this.ownership.adoptAbandonedPublication(digest, current)) return this.ownership.removalById(id) ?? unavailable();
+    const { marker: owner, path } = this.allocation("pending", id, ticket?.rollback_nonce ?? undefined);
+    if (path !== pending) unavailable();
+    const seal = owner.sealed;
+    if (!ticket && seal) {
+      // The rename may have survived even when neither name still identifies
+      // our directory. Its durable seal owns this charge before any inspection.
+      ticket = this.ownership.reserveRollback(id, owner.nonce, seal.digest, { dev: BigInt(seal.device), ino: BigInt(seal.inode) },
+        { byteCount: seal.bytes }, "artifact");
     }
     const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
     const allocation = openSync(pending, flags);
     try {
+      const root = this.namespace("digests", false);
+      const payload = join(pending, "artifact");
+      const published = root && join(root, digest);
+      const sourcePath = () => lstatSync(payload, { throwIfNoEntry: false }) ? payload : published;
+      if (!ticket) {
+        // Older owner markers have no seal. Establish their identity and inventory together.
+        const source = sourcePath();
+        const identity = source && lstatSync(source, { bigint: true, throwIfNoEntry: false });
+        if (!source || !identity) {
+          syncDirectory(this.digestParent(root));
+          return null;
+        }
+        const files = await this.firstPublicationFiles(source, digest, identity);
+        ticket = this.ownership.reserveRollback(id, owner.nonce, digest, identity, files, "artifact");
+      }
+      if (seal && (seal.digest !== digest || seal.device !== ticket.device || seal.inode !== ticket.inode)) unavailable();
+      const current = published ? lstatSync(published, { bigint: true, throwIfNoEntry: false }) : undefined;
+      if (current?.isDirectory() && current.dev.toString() === ticket.device && current.ino.toString() === ticket.inode
+        && this.ownership.adoptAbandonedPublication(digest, current)) return this.ownership.removalById(id) ?? unavailable();
+      let inventory = this.ownership.removalFiles(id)?.files;
+      if (!inventory) {
+        if (!seal) return unavailable();
+        const files = await this.firstPublicationFiles(sourcePath() ?? unavailable(), digest, { dev: BigInt(seal.device), ino: BigInt(seal.inode) });
+        if (files.reduce((sum, file) => sum + file.bytes, 0) !== seal.bytes) unavailable();
+        inventory = files.map(({ name, identity }) => ({ name, identity }));
+        this.ownership.recordRemovalFiles(id, inventory, true);
+      }
       let recovered = DetachedDigestDirectory.open(allocation, "artifact", ticket);
       if (!recovered) {
         if (this.ownership.hasArtifact(digest) && !this.ownership.currentRemoval(digest)) unavailable();
@@ -522,13 +544,13 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         } finally { closeSync(parent); }
       }
       try {
-        await recovered.checkInventory((this.ownership.removalFiles(id) ?? unavailable()).files);
+        await recovered.checkInventory(inventory);
         fsyncSync(allocation);
         syncDirectory(this.digestParent(root));
         return this.ownership.readyRollback(ticket);
       } finally { recovered.close(); }
     } catch (error) {
-      this.ownership.recordDeletionFailure(digest, error, ticket);
+      if (ticket) this.ownership.recordDeletionFailure(ticket.digest, error, ticket);
       throw error;
     } finally { closeSync(allocation); }
   }

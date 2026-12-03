@@ -129,10 +129,11 @@ Discard, startup recovery, and successful publication that reuses or repairs an 
 copy hand the surviving candidate to a worker. Publication can return its claim while
 the worker verifies and removes the files. The charge survives restart until removal
 and the parent directory sync finish.
-If publication stopped before the first claim committed, recovery records the
-published directory and its verified files before moving it into a vacant pending
-slot. The same identity checks protect those files through disposal. Recovery
-records the full byte charge even when the temporary allowance defers that move.
+If publication stopped before the first claim committed, recovery charges the byte
+count from the durable seal and looks for its device and inode in the pending and
+published directories. A missing inode keeps its charge, and a different directory
+at the published name stays in place. Recovery verifies the original files before
+moving them into a vacant pending slot. The charge survives a deferred move.
 If another claim adopts the same published directory, its verified device and inode
 transfer the charge to that claim. A distinct copy keeps a separate charge.
 After restart, capture and materialization wait for reconciliation. It measures the

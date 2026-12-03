@@ -2186,6 +2186,22 @@ function createSchemaObjects(d: DatabaseSync): void {
       provider               TEXT    NOT NULL DEFAULT 'treehouse',
       -- Opaque native allocator identity. NULL on every historical provider row.
       lease_id                TEXT,
+      -- The "<dev>:<ino>" a disposable Git check tree had when it was created. The repair of
+      -- a tree whose removal was interrupted deletes nothing whose identity differs. NULL on
+      -- every other provider, and on Git rows written before the column existed.
+      tree_identity           TEXT,
+      -- The name of that tree's registration under the repository's worktrees directory, read
+      -- from its .git file when it was created, so a repair finds it without scanning the rest.
+      tree_registration       TEXT,
+      -- That registration's dev:ino when it was created, so a retry removes only that very
+      -- directory and never one that has come to stand at its name.
+      tree_registration_identity TEXT,
+      -- What a person must do before this lease can settle, when a hand-back was refused for
+      -- a reason no later pass resolves on its own. NULL whenever no one is needed.
+      attention               TEXT,
+      -- 1 once a pre-identity path was seen without its .git, or with nothing there: git's
+      -- removal is barred for it until the lease settles. Never shown to anyone.
+      guarded                 INTEGER NOT NULL DEFAULT 0,
       created_at             INTEGER NOT NULL,
       updated_at             INTEGER NOT NULL
     );
@@ -5663,6 +5679,15 @@ function migrate(d: DatabaseSync): void {
   // selects the row it already has by primary key.
   addColumn(d, "workflow_check_leases", "provider", "TEXT NOT NULL DEFAULT 'treehouse'");
   addColumn(d, "workflow_check_leases", "lease_id", "TEXT");
+  // Nullable on purpose: NULL is exactly "a build that did not record it", the only kind of
+  // row that can exist before this column. Those Git rows keep the registration as their
+  // evidence of ownership; see `clearInterruptedRemoval` in check-lease.ts.
+  addColumn(d, "workflow_check_leases", "tree_identity", "TEXT");
+  addColumn(d, "workflow_check_leases", "attention", "TEXT");
+  addColumn(d, "workflow_check_leases", "tree_registration", "TEXT");
+  addColumn(d, "workflow_check_leases", "tree_registration_identity", "TEXT");
+  // 0 is the truth about every earlier row: no build before this one barred a path.
+  addColumn(d, "workflow_check_leases", "guarded", "INTEGER NOT NULL DEFAULT 0");
 
   // `inspector_comments(pr_key)` is the leftmost prefix of the unique index on
   // (pr_key, fingerprint), so it can serve no query that one cannot. Dropped rather

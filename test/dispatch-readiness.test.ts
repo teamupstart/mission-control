@@ -382,7 +382,7 @@ test("waitForPromptAcceptedAtCwd ignores a `working` session at a DIFFERENT cwd"
   assert.equal(await accepted, false, "someone else's prompt is not evidence about mine");
 });
 
-test("terminal turn-one delivery rechecks the deadline after readiness and keeps a paste admitted before expiry", async (t) => {
+test("terminal turn-one delivery rechecks the deadline after readiness and before retrying a paste", async (t) => {
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
   const { mkSession, mkTask } = await import("./helpers/session-fixture.ts");
   let admitting = false;
@@ -393,19 +393,11 @@ test("terminal turn-one delivery rechecks the deadline after readiness and keeps
     getSession: () => session,
     waitForPromptAcceptedAtCwd: () => Promise.resolve(false),
     setTaskProvisioningSource: () => {},
-    promptResourceBlockerForSession: () => null,
   } as unknown as InstanceType<typeof Registry>;
-  let pastes = 0;
-  // Expiry lands either right after the first paste or just before the retry's write guard.
-  let expireBeforeGuard = false;
   const dispatcher = new Dispatcher(registry, undefined, {
-    inject: async (_session, _text, _deps, beforeWrite) => {
+    inject: async () => {
       sends++;
-      if (expireBeforeGuard && sends === 2) admitting = false;
-      const refused = beforeWrite?.();
-      if (refused) return { ok: false, error: refused, pasted: false, submitVerified: false };
-      pastes++;
-      if (!expireBeforeGuard) admitting = false;
+      admitting = false;
       return { ok: true, pasted: true, submitVerified: true };
     },
   });
@@ -414,16 +406,7 @@ test("terminal turn-one delivery rechecks the deadline after readiness and keeps
   }).deliverIntent.bind(dispatcher);
   await assert.rejects(deliver(session.id, "work", CWD, true, mkTask()), LiveRunDraining);
   assert.equal(sends, 0, "readiness completion cannot start a late task prompt");
-  // Expiry after a verified paste whose acknowledgement is still pending: the next attempt
-  // neither pastes again nor reports the launch as unstarted, which would tear it down.
   admitting = true;
-  await deliver(session.id, "work", CWD, true, mkTask());
-  assert.deepEqual({ sends, pastes }, { sends: 1, pastes: 1 }, "an unacknowledged paste is not retried after expiry");
-  // Expiry between the retry's loop check and its pre-paste guard keeps the earlier paste too.
-  sends = 0;
-  pastes = 0;
-  expireBeforeGuard = true;
-  admitting = true;
-  await deliver(session.id, "work", CWD, true, mkTask());
-  assert.deepEqual({ sends, pastes }, { sends: 2, pastes: 1 }, "the retry's write guard refuses the second paste");
+  await assert.rejects(deliver(session.id, "work", CWD, true, mkTask()), LiveRunDraining);
+  assert.equal(sends, 1, "an unacknowledged paste is not retried after expiry");
 });

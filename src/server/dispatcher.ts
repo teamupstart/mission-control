@@ -2649,13 +2649,7 @@ export class Dispatcher {
     task: Task,
   ): Promise<void> {
     for (let attempt = 1; ; attempt++) {
-      if (!liveRun.allowsStart()) {
-        // Attempt one has written nothing, so its launch can return unstarted. A later attempt
-        // follows a paste admitted before expiry: keep that launch for normal completion and
-        // never paste it again.
-        if (attempt > 1) return;
-        throw new LiveRunDraining();
-      }
+      liveRun.assertCanStart();
       // Preflight before subscribing. If the process already exited, there will be no
       // prompt acknowledgement and no reason to retain a listener until its timeout.
       const session = this.requireLiveSession(sessionId);
@@ -2681,8 +2675,6 @@ export class Dispatcher {
         );
       } catch (err) {
         acceptanceAbort?.abort();
-        // Expiry reached the retry's pre-paste guard. The earlier paste stands, as above.
-        if (attempt > 1 && err instanceof LiveRunDraining) return;
         throw err;
       }
       if (!sent.ok) {

@@ -4077,6 +4077,7 @@ for (const [phase, deliveryMode, restored] of [
   ["persona_feedback", "preview", false],
   ["persona_feedback", "live", true],
   ["capture_error", "live", false],
+  ["resumption_failed", "live", false],
 ] as const) {
   test(`a grant from ${phase} preserves Inspector findings and the ${deliveryMode} resumption policy`, async () => {
     const { workflowInspectorGate } = await import("../src/shared/workflow-lifecycle.ts");
@@ -4093,10 +4094,12 @@ for (const [phase, deliveryMode, restored] of [
       store.updateBinding(ids.binding, { deliveryMode });
       const result = manager.grantRepairRounds(ids.run, { requestId: "parked", rounds: 2 });
       assert.ok(result.ok);
-      assert.equal(result.value.status, restored ? "waiting_for_session" : "blocked");
-      assert.equal(result.value.currentPhase, restored ? phase : "round_limit");
-      assert.equal(result.value.maxRepairRounds, 3);
-      assert.deepEqual(gate(result.value), before);
+      const persisted = store.getRun(ids.run)!;
+      assert.equal(persisted.status, restored ? "waiting_for_session" : "blocked");
+      assert.equal(persisted.currentPhase, restored ? phase : "round_limit");
+      assert.equal(persisted.maxRepairRounds, 3);
+      if (!restored) assert.partialDeepStrictEqual(persisted.gateState, { parkedPhase: phase });
+      assert.deepEqual(gate(persisted), before);
     } finally { await manager.stop(); }
   });
 }

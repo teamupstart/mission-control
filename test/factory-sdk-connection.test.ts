@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { listFactoryModels, probeFactorySession } from "../src/server/factory-sdk.ts";
+import { tempDir } from "./temp-root.mjs";
+
+const testKey = "synthetic-factory-key";
+
+async function fixture(mode: "success" | "vendor-error" | "wrong-cwd") {
+  const root = await realpath(tempDir("factory-sdk-"));
+  const cwd = join(root, "checkout");
+  const home = join(root, "home");
+  const executable = join(root, "droid");
+  const tracePath = join(root, "calls.jsonl");
+  await Promise.all([mkdir(cwd), mkdir(home)]);
+  await writeFile(executable, `#!${process.execPath}
+const assert = require("node:assert/strict");
+const { appendFileSync } = require("node:fs");
+const { createInterface } = require("node:readline");
+
+assert.equal(process.env.FACTORY_API_KEY, ${JSON.stringify(testKey)});
+assert.equal(process.env.HOME, ${JSON.stringify(home)});
+assert.equal(process.env.MISSION_FACTORY_FIXTURE_SECRET, undefined);
+assert.equal(process.cwd(), ${JSON.stringify(cwd)});
+assert.deepEqual(process.argv.slice(2), [
+  "exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc",
+]);
+
+const mode = ${JSON.stringify(mode)};
+const sessionId = "factory-fixture-session";
+const session = { messages: [] };
+const settings = { modelId: "fixture-model", reasoningEffort: "low" };
+const models = [{
+  id: "fixture-model", displayName: "Fixture Model", shortDisplayName: "Fixture",
+  modelProvider: "anthropic", supportedReasoningEfforts: ["low"], defaultReasoningEffort: "low",
+}];
+
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params, factoryApiVersion, factoryProtocolVersion } = JSON.parse(line);
+  const envelope = { type: "response", jsonrpc: "2.0", id, factoryApiVersion, factoryProtocolVersion };
+  assert.ok(!line.includes(process.env.FACTORY_API_KEY));
+  appendFileSync(${JSON.stringify(tracePath)}, JSON.stringify({ method, params, pid: process.pid }) + "\\n");
+  if (mode === "vendor-error") {
+    console.log(JSON.stringify({ ...envelope, error: {
+      code: -32603, message: process.env.FACTORY_API_KEY,
+    } }));
+    return;
+  }
+  let result;
+  switch (method) {
+    case "droid.list_models":
+      result = { models };
+      break;
+    case "droid.initialize_session":
+      assert.equal(params.cwd, process.cwd());
+      assert.equal(params.autoRejectPermissionRequests, true);
+      result = { sessionId, session, settings };
+      break;
+    case "droid.load_session":
+      assert.equal(params.sessionId, sessionId);
+      assert.equal(params.autoRejectPermissionRequests, true);
+      result = { session, settings, cwd: mode === "wrong-cwd" ? process.env.HOME : process.cwd() };
+      break;
+    case "droid.close_session":
+      result = {};
+      break;
+    default:
+      assert.fail("Unexpected Droid method " + method);
+  }
+  console.log(JSON.stringify({ ...envelope, result }));
+});
+`, { mode: 0o700 });
+  return {
+    options: { cwd, home, executable, apiKey: testKey },
+    async calls(): Promise<Array<{ method: string; pid: number }>> {
+      const raw = await readFile(tracePath, "utf8");
+      return raw.trim().split("\n").map((line) => JSON.parse(line));
+    },
+  };
+}
+
+test("discovers models and opens and resumes through the real SDK transport", async (t) => {
+  const before = process.env.MISSION_FACTORY_FIXTURE_SECRET;
+  process.env.MISSION_FACTORY_FIXTURE_SECRET = "do-not-inherit";
+  t.after(() => {
+    if (before === undefined) delete process.env.MISSION_FACTORY_FIXTURE_SECRET;
+    else process.env.MISSION_FACTORY_FIXTURE_SECRET = before;
+  });
+  const { options, calls } = await fixture("success");
+  const models = await listFactoryModels(options);
+  assert.deepEqual(models.map(({ id }) => id), ["fixture-model"]);
+  await probeFactorySession(options);
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), [
+    "droid.list_models",
+    "droid.initialize_session", "droid.close_session",
+    "droid.load_session", "droid.close_session",
+  ]);
+  const children = new Set(requests.map(({ pid }) => pid));
+  assert.equal(children.size, 3);
+  for (const pid of children) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("refuses missing credentials or executable before talking to Droid", async () => {
+  const { options, calls } = await fixture("success");
+  await assert.rejects(listFactoryModels({ ...options, apiKey: " " }), /Set FACTORY_API_KEY/);
+  await assert.rejects(listFactoryModels({ ...options, executable: `${options.executable}-missing` }), /Droid CLI is unavailable/);
+  await assert.rejects(calls(), { code: "ENOENT" });
+});
+
+test("reports a vendor failure without including its potentially sensitive details", async () => {
+  const { options } = await fixture("vendor-error");
+  await assert.rejects(listFactoryModels(options), (error: Error) => {
+    assert.equal(error.message, "Factory model discovery failed. Check the Droid CLI version, API key, and network.");
+    assert.equal(error.cause, undefined);
+    return true;
+  });
+});
+
+test("rejects a resumed session in another directory and closes its child", async () => {
+  const { options, calls } = await fixture("wrong-cwd");
+  await assert.rejects(probeFactorySession(options), /Factory session resume failed or restored a different directory/);
+  const requests = await calls();
+  const resumed = requests.find(({ method }) => method === "droid.load_session");
+  assert.ok(resumed);
+  assert.throws(() => process.kill(resumed.pid, 0), { code: "ESRCH" });
+});

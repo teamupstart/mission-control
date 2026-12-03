@@ -6722,6 +6722,20 @@ test("checkout ownership accepts separate Git metadata with an explicit reciproc
   await f.service.reconcile();
 });
 
+test("Linux directory watch reports a change for an IN_Q_OVERFLOW record", { skip: process.platform !== "linux" }, () => {
+  const reader = createRequire(import.meta.url)(nativeAddon);
+  const queue = join(tempDir("directory-watch-"), "events");
+  // Linux struct inotify_event in native byte order: wd, mask, cookie, len.
+  // Overflow has wd -1 and no name. A file supplies the exact bytes to FIONREAD/read.
+  const IN_Q_OVERFLOW = 0x00004000;
+  writeFileSync(queue, new Int32Array([-1, IN_Q_OVERFLOW, 0, 0]));
+  const fd = openSync(queue, "r");
+  try {
+    assert.equal(reader.directoryWatchChanged(fd), true);
+    assert.equal(reader.directoryWatchChanged(fd), false);
+  } finally { closeSync(fd); }
+});
+
 // Keep fixtures under the test preload even when the user's TMPDIR is on a
 // fallback filesystem. Only these watch-specific tests need a different worker.
 function testWithDirectoryWatch(name: string, run: (t: TestContext) => Promise<void>) {
@@ -6795,11 +6809,16 @@ for (const attribute of ["group", "permissions", "permissions on NFS"] as const)
       syncBuiltinESMExports();
       const addon = createRequire(import.meta.url).cache[nativeAddon]!;
       const original = addon.exports;
-      addon.exports = Object.create(original, { directoryWatchChanged: { value: () => false } });
+      const setup = t.mock.fn((fd: number) => original.watchDirectoryIdentity(fd));
+      addon.exports = Object.create(original, {
+        watchDirectoryIdentity: { value: setup },
+        directoryWatchChanged: { value: () => false },
+      });
       t.after(() => {
         addon.exports = original;
         statfs.mock.restore();
         syncBuiltinESMExports();
+        assert.equal(setup.mock.callCount(), 0, "NFS capture must skip native watch setup");
       });
     }
     const otherGroup = process.getgroups!().find(group => group !== gid) ?? (process.getuid!() === 0 ? gid + 1 : undefined);

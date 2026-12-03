@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { afterEach, type TestContext } from "node:test";
 import { openDb } from "../src/server/db.ts";
@@ -605,6 +605,82 @@ test("lease return keeps Cargo, pyproject, CocoaPods, Carthage, Composer and Mix
     assert.equal(readFileSync(join(batch, swept, "lib/installed"), "utf8"), swept);
   }
 });
+
+test("a linked Python virtual environment remains usable after lease return and check reuse", async () => {
+  const { origin, path, manager, lease, acquire } = await fixture();
+  put(origin, "python/pyproject.toml", "");
+  put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8") + ".venv/\n");
+  gitIn(origin, "add", ".");
+  gitIn(origin, "commit", "-qm", "track the Python workspace");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+  assert.equal((await manager.release(lease)).outcome, "released");
+  const env = join(path, "python/.venv");
+  const setup = await run("python3", ["-m", "venv", "--without-pip", "--symlinks", env]);
+  assert.equal(setup.code, 0, setup.stderr);
+  const python = join(env, "bin/python");
+  const inode = lstatSync(python).ino;
+  const text = readlinkSync(python);
+  put(path, "dist/old");
+  const check = await acquire("check", target);
+  assert.equal(check.outcome, "acquired", JSON.stringify(check));
+  assert.equal(check.lease.slotId, lease.slotId);
+  assert.equal(existsSync(join(path, "dist/old")), false);
+  const probe = await run(python, ["-c", "import sys; print(sys.prefix)"]);
+  assert.equal(probe.code, 0, probe.stderr);
+  assert.equal(probe.stdout.trim(), env);
+  assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+  assert.equal(lstatSync(python).ino, inode);
+  assert.equal(readlinkSync(python), text);
+});
+
+test("an incoming virtual environment interpreter link is preserved without inspecting its host", async () => {
+  const { origin, path, manager, lease, acquire } = await fixture();
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  const host = tempDir("uninstalled-host-python-");
+  const env = "cache/py/deps"; // An explicitly preserved environment.
+  const interpreter = join(host, "python3");
+  put(origin, join(env, "pyvenv.cfg"), `home = ${host}\n`);
+  mkdirSync(join(origin, env, "bin"));
+  symlinkSync(interpreter, join(origin, env, "bin/python3"));
+  gitIn(origin, "add", "-f", env);
+  gitIn(origin, "commit", "-qm", "supply a linked interpreter in the incoming checkout");
+  gitIn(path, "fetch", "-q", "origin");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+  put(path, "dist/output");
+  const check = await acquire("check", target);
+  assert.equal(check.outcome, "acquired", JSON.stringify(check));
+  assert.equal(check.lease.slotId, lease.slotId);
+  assert.equal(readlinkSync(join(path, env, "bin/python3")), interpreter);
+  assert.equal(existsSync(interpreter), false);
+  assert.equal(existsSync(join(path, "dist/output")), false);
+  assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+});
+
+for (const entry of ["bin/unrelated", "lib/python3", "bin/python3"]) {
+  test("a Python environment refuses an external link outside its interpreter policy at " + entry, async () => {
+    const { origin, path, manager, lease } = await fixture();
+    put(origin, "requirements.txt", "");
+    put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8") + ".venv/\n");
+    gitIn(origin, "add", ".");
+    gitIn(origin, "commit", "-qm", "track the Python environment marker");
+    const external = tempDir("external-python-");
+    put(external, "bin/python3", "external file");
+    const home = entry === "bin/python3" ? join(external, "different-bin") : join(external, "bin");
+    put(path, ".venv/pyvenv.cfg", `home = ${home}\n`);
+    const link = join(path, ".venv", entry);
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(join(external, "bin/python3"), link);
+    put(path, "dist/old");
+    const result = await manager.release(lease);
+    assert.equal(result.outcome, "outcomeUnknown", JSON.stringify(result));
+    assert.ok(result.reason.includes("escapes checkout: .venv/" + entry), result.reason);
+    assert.equal(manager.store.slot(lease.slotId)?.quarantineCategory, "state");
+    assert.equal(readlinkSync(link), join(external, "bin/python3"));
+    assert.equal(readFileSync(join(external, "bin/python3"), "utf8"), "external file");
+    assert.equal(existsSync(join(path, "dist/old")), true);
+    assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+  });
+}
 
 test("tracked wildcard markers preserve only the matching workspace's ignored root", async () => {
   const { origin, path, manager, lease, acquire } = await fixture();

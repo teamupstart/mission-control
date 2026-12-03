@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, readlink, realpath, rename, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, matchesGlob, relative } from "node:path";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, readdir, readlink, realpath, rename, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, matchesGlob, normalize, relative } from "node:path";
 import { removeTree } from "../util/remove-tree.ts";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
 import { pathContains } from "./occupancy.ts";
@@ -33,6 +34,7 @@ async function dependencyTree(path: string, sha: string, git: typeof isolatedGit
   const trackedLinks = new Map<string, string>();
   const directories = new Set<string>();
   const files = new Set<string>();
+  const venvConfigs = new Map<string, string>();
   for (const record of await records(path, ["ls-tree", "-rtz", sha], git)) {
     const tab = record.indexOf("\t");
     const file = record.slice(tab + 1);
@@ -40,7 +42,10 @@ async function dependencyTree(path: string, sha: string, git: typeof isolatedGit
     // Regular files and symlinks are both blobs. Match the tracked name without following it.
     if (!/^\d+ blob /.test(record)) continue;
     if (record.startsWith("120000 blob ")) trackedLinks.set(file, record.slice("120000 blob ".length, tab));
-    else files.add(file);
+    else {
+      files.add(file);
+      if (basename(file) === "pyvenv.cfg") venvConfigs.set(file, record.slice(record.indexOf(" blob ") + " blob ".length, tab));
+    }
     for (const [marker, names] of conventions) {
       const filename = basename(file);
       if (marker.includes("*") ? matchesGlob(filename, marker) : filename === marker) {
@@ -75,7 +80,7 @@ async function dependencyTree(path: string, sha: string, git: typeof isolatedGit
     sourceDirectories.set(entry, source);
     return source;
   }
-  return { roots, trackedLinks, directories, files, committedTarget, isSourceDirectory };
+  return { roots, trackedLinks, directories, files, venvConfigs, committedTarget, isSourceDirectory };
 }
 
 const evidenceName = ".ignored-evidence";
@@ -173,7 +178,11 @@ async function verifyBatchLink(path: string, entry: string, batch: MoveBatch) {
   }
 }
 
-function sweepInventory(path: string, { roots, trackedLinks, directories, files, committedTarget, isSourceDirectory }: Awaited<ReturnType<typeof dependencyTree>>,
+// CPython 3.14 also installs the mathematical-pi alias beside python and python3.
+const pythonInterpreter = /^(?:python(?:3(?:\.\d+)?t?)?|𝜋thon)$/u;
+const maxVenvConfig = 16 * 1024;
+
+function sweepInventory(path: string, { roots, trackedLinks, directories, files, venvConfigs, committedTarget, isSourceDirectory }: Awaited<ReturnType<typeof dependencyTree>>,
   preservePaths: readonly string[], device: number, budget: () => void, outgoingTree?: () => ReturnType<typeof dependencyTree>) {
   const ancestors = new Set<string>();
   for (const root of roots) {
@@ -314,10 +323,77 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     if (view === "target" && !oid) incomingInstallHops.set(entry, dir);
     return dir;
   }
+  async function readLocalVenvConfig(config: string) {
+    await verifyTargetParent(config);
+    const absolute = join(path, config);
+    const item = await lstat(absolute).catch(missingPath);
+    if (!item?.isFile() || item.size > maxVenvConfig) return null;
+    const handle = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const opened = await handle.stat();
+      if (opened.ino !== item.ino || opened.dev !== item.dev || !opened.isFile()) return null;
+      const buffer = Buffer.alloc(maxVenvConfig + 1);
+      const { bytesRead } = await handle.read(buffer);
+      if (bytesRead !== item.size) throw new Error(`Virtual environment configuration changed: ${config}`);
+      seen.set(config, item);
+      return buffer.toString("utf8", 0, bytesRead);
+    } finally { await handle.close(); }
+  }
+  // Only interpreter entries directly in a preserved virtual environment's bin
+  // directory may name a host executable. Inspect local aliases and configuration
+  // as data. Never resolve, open, or traverse the configured host path.
+  async function isHostInterpreter(entry: string, incoming: boolean) {
+    const bin = dirname(entry);
+    if (basename(bin) !== "bin" || !pythonInterpreter.test(basename(entry))) return false;
+    const root = dirname(bin);
+    const { declaredRoot } = matchRoots(root.split("/"));
+    if (declaredRoot !== root && !(roots.has(root) && [".venv", "venv"].includes(basename(root)))) return false;
+    const config = join(root, "pyvenv.cfg");
+    if (incoming && trackedLinks.has(config)) return false;
+    let link = entry;
+    const visited = new Set<string>();
+    while (!visited.has(link) && visited.size < 40) {
+      budget();
+      visited.add(link);
+      const oid = incoming && trackedLinks.get(link);
+      let target: string;
+      if (oid) target = await committedTarget(oid);
+      else {
+        if (incoming && files.has(link)) return false;
+        await verifyTargetParent(link);
+        const absolute = join(path, link);
+        const item = await lstat(absolute).catch(missingPath);
+        if (!item?.isSymbolicLink()) return false;
+        seen.set(link, item);
+        target = await readlink(absolute);
+      }
+      if (pythonInterpreter.test(target)) {
+        link = join(bin, target);
+        continue;
+      }
+      if (!isAbsolute(target) || normalize(target) !== target || pathContains(path, target) ||
+          !pythonInterpreter.test(basename(target))) return false;
+      let contents: string;
+      const configOid = incoming && venvConfigs.get(config);
+      if (configOid) contents = await committedTarget(configOid);
+      else {
+        if (incoming && outgoingTree && (await outgoingTree()).files.has(config)) return false;
+        const local = await readLocalVenvConfig(config);
+        if (local === null) return false;
+        contents = local;
+      }
+      if (contents.length > maxVenvConfig) return false;
+      const home = /^home[ \t]*=[ \t]*(.+)$/m.exec(contents)?.[1]?.trim();
+      const executable = /^executable[ \t]*=[ \t]*(.+)$/m.exec(contents)?.[1]?.trim();
+      return dirname(target) === home || target === executable;
+    }
+    return false;
+  }
   async function retainDependency(entry: string) {
     // Reset installs the tracked link from the incoming tree. Its outgoing target
     // can be retired debris even while the outgoing link still resolves.
     if (outgoingTree && trackedLinks.has(entry)) return;
+    if (await isHostInterpreter(entry, false)) return;
     const absolute = join(path, entry);
     const lookup = realpath(absolute);
     const physical = await (trackedLinks.has(entry) ? lookup.catch(missingPath) : lookup);
@@ -367,6 +443,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       if (inspected.has(link)) return;
       inspected.add(link);
       budget();
+      if (await isHostInterpreter(link, true)) return;
       const backing = await traceLink(link, "target");
       if (files.has(backing) || await isSourceDirectory(backing)) return;
       const { declaredRoot, conventionalRoot } = matchRoots(link.split("/"));

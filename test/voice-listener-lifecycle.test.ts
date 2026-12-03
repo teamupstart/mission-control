@@ -931,6 +931,19 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.deepEqual(events.filter(e => /^(opened|stopped) /.test(e)), ["opened 1", "stopped 1", "opened 2"]);
   });
 
+  it("restarts an open Swift microphone with the new limit when a duration edit replaces its capture grant", async t => {
+    const { events, posted, nextPoll } = await launch(t, { initialCapture: false });
+    const capture = { capture: true, inputDevice: "built-in", roster: [] };
+    (await nextPoll("first")).end(JSON.stringify({ ...capture, revision: "original:0", captureRevision: "original", captureSeconds: 300 }));
+    await until(() => events.includes("decode in-flight"), "speech from the five-minute microphone to enter decoding");
+    (await nextPoll("original:0")).end(JSON.stringify({ ...capture, revision: "replacement:0", captureRevision: "replacement", captureSeconds: 120 }));
+    await until(() => events.includes("opened 2") && posted.some(p => p.revision === "replacement"), "replacement microphone to capture and post");
+    assert.deepEqual(events.filter(e => /^(capture limit|opened|stopped) /.test(e)), [
+      "capture limit 300 s", "opened 1", "stopped 1", "capture limit 120 s", "opened 2",
+    ]);
+    assert.deepEqual(posted, [{ text: "fresh", revision: "replacement" }]);
+  });
+
   it("rejects an invalid end-of-speech duration before opening the microphone", async t => {
     const { events, diagnostics, nextPoll, child, closed } = await launch(t, { initialCapture: false });
     const poll = await nextPoll("first");

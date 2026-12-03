@@ -1015,8 +1015,15 @@ test("a Push-to-talk hold never carries the first-preview hold", t => {
 });
 
 test("only capable FluidAudio listeners receive capture limits and edits revoke the old grant", t => {
-  const h = harness({ config: { backend: "fluidaudio", muted: false, listeningMode: "always-on" } });
+  const h = harness({ config: { backend: "auto", muted: false, listeningMode: "always-on" } });
   t.after(() => h.store.reset());
+  for (const [backend, version] of [["sherpa-onnx", "4.2"], ["fluidaudio", "4.1"]] as const) {
+    assert.ok(h.store.acceptHello(listenerId, { ...HELLO, backend, version, configurableCapture: true }).ok);
+    const directive = h.store.directive();
+    assert.equal(directive.capture, true);
+    assert.equal(Object.hasOwn(directive, "captureSeconds"), false, `${backend} ${version} directive`);
+    assert.equal(Object.hasOwn(h.store.state(), "extendedHold"), false, `${backend} ${version} shell state`);
+  }
   const hello = { ...HELLO, backend: "fluidaudio" as const, version: "4.2" };
   assert.ok(h.store.acceptHello(listenerId, hello).ok);
   assert.equal(h.store.directive().captureSeconds, undefined);
@@ -1027,6 +1034,7 @@ test("only capable FluidAudio listeners receive capture limits and edits revoke 
   const classify = (revision: string) => h.store.classifyUtterance(revision, undefined, Date.now(), { endMs: h.hostNowUs() / 1000 }).kind;
   assert.equal(classify(before.captureRevision!), "current");
   assert.equal(before.captureSeconds, 300);
+  assert.equal(h.store.state().extendedHold, true);
   h.setConfig({ captureSeconds: 120 });
   const after = h.store.directive();
   assert.equal(after.captureSeconds, 120);

@@ -241,3 +241,14 @@ test("an existing pooled slot schema gains the optional installed-roots proof on
     assert.deepEqual({ ...column }, { name: "deps_installed_roots", dflt_value: null });
   } finally { d.close(); }
 });
+
+test("v89 slots have no evidence for ordinary files from earlier returns", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec("ALTER TABLE worktree_slots DROP COLUMN returned_install_proof; PRAGMA user_version = 89");
+    upgradeDatabaseToCurrentSchema(d);
+    const column = d.prepare("SELECT name, dflt_value FROM pragma_table_info('worktree_slots') WHERE name = ?").get("returned_install_proof");
+    assert.deepEqual({ ...column }, { name: "returned_install_proof", dflt_value: null });
+  } finally { d.close(); }
+});

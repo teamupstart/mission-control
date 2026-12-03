@@ -715,6 +715,12 @@ export class WorktreeManager {
     return { mode, preservePaths: (policy ?? this.deps.resolvePolicy(pool.gitCommonDirectory)).preservePaths ?? [] };
   }
 
+  private inspectIdleInstall(slot: WorktreeSlotRow, pool: WorktreePoolRow) {
+    const policy = this.sweepPolicy(pool);
+    const proof = policy?.mode === "enforce" && !slot.activeLeaseId && slot.returnedInstallProof;
+    return this.deps.git.inspect(slot.path, policy?.preservePaths, proof ? { expected: proof } : undefined);
+  }
+
   private selectiveReset(slot: WorktreeSlotRow, policy?: SweepPolicy, omittedPaths?: readonly string[]) {
     if (!policy) return undefined;
     return { preservePaths: policy.preservePaths, omittedPaths, installedProof: slot.depsInstalledRoots,
@@ -1046,7 +1052,7 @@ export class WorktreeManager {
       }
       let inspection: Awaited<ReturnType<WorktreeGit["inspect"]>>;
       try {
-        inspection = await this.deps.git.inspect(slot.path, this.sweepPolicy(pool)?.preservePaths);
+        inspection = await this.inspectIdleInstall(slot, pool);
       } catch (error) {
         unobserved(`slot Git state could not be inspected: ${String(error)}`);
         continue;
@@ -1851,7 +1857,7 @@ export class WorktreeManager {
     }
     let inspected: Awaited<ReturnType<WorktreeGit["inspect"]>>;
     try {
-      inspected = await this.deps.git.inspect(slot.path, sweepPolicy?.preservePaths);
+      inspected = await this.deps.git.inspect(slot.path, sweepPolicy?.preservePaths, { capture: true });
     } catch (error) {
       const reason = bounded(String(error));
       this.quarantine(returning, "transition", "return verification failed", reason);
@@ -1880,6 +1886,7 @@ export class WorktreeManager {
         returning.version,
         target.value,
         this.deps.now(),
+        inspected.value.returnedInstallProof,
       );
     } catch (error) {
       return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
@@ -2112,7 +2119,7 @@ export class WorktreeManager {
     check("Git registration", registered, registered ? "Safe Git registration" : "slot path or safe Git registration is missing or unknown");
     let inspection: Awaited<ReturnType<WorktreeGit["inspect"]>> | null = null;
     if (registered) {
-      try { inspection = await this.deps.git.inspect(slot.path, this.sweepPolicy(pool)?.preservePaths); } catch { /* Unknown. */ }
+      try { inspection = await this.inspectIdleInstall(slot, pool); } catch { /* Unknown. */ }
     }
     const git = inspection?.ok ? inspection.value : null;
     const matching = git ? git.path === slot.path && git.commonDirectory === pool.gitCommonDirectory : null;
@@ -2145,7 +2152,7 @@ export class WorktreeManager {
     // External Git writes do not advance the durable version. Inspect again at the boundary.
     let final: Awaited<ReturnType<WorktreeGit["inspect"]>> | null = null;
     if (matching) {
-      try { final = await this.deps.git.inspect(slot.path, this.sweepPolicy(pool)?.preservePaths); } catch { /* Unknown. */ }
+      try { final = await this.inspectIdleInstall(slot, pool); } catch { /* Unknown. */ }
     }
     const unchanged = final?.ok ? final.value.path === slot.path && final.value.commonDirectory === pool.gitCommonDirectory &&
       final.value.head === git!.head && !final.value.dirty && final.value.detached : null;
@@ -2298,7 +2305,7 @@ export class WorktreeManager {
         }
         let inspection: Awaited<ReturnType<WorktreeGit["inspect"]>>;
         try {
-          inspection = await this.deps.git.inspect(slot.path, this.sweepPolicy(pool)?.preservePaths);
+          inspection = await this.inspectIdleInstall(slot, pool);
         } catch (error) {
           reject("observation", "slot Git state is unknown", String(error));
           continue;
@@ -2357,7 +2364,7 @@ export class WorktreeManager {
               continue;
             }
             try {
-              inspection = await this.deps.git.inspect(slot.path, sweepPolicy.preservePaths);
+              inspection = await this.deps.git.inspect(slot.path, sweepPolicy.preservePaths, { capture: true });
             } catch (error) {
               reject("observation", "interrupted return verification failed", String(error));
               continue;
@@ -2377,7 +2384,7 @@ export class WorktreeManager {
               continue;
             }
           }
-          const completed = this.store.completeRelease(slot.id, slot.version, inspection.value.head, now);
+          const completed = this.store.completeRelease(slot.id, slot.version, inspection.value.head, now, inspection.value.returnedInstallProof);
           if (!completed) errors.push(`slot ${slot.ordinal}: proven return completion raced`);
           else {
             this.logSlot(slot, "released", "interrupted return positively verified");
@@ -2406,7 +2413,7 @@ export class WorktreeManager {
             const detail = `recorded=${slot.currentHeadSha}; observed=${inspection.value.head}`;
             let confirmation: Awaited<ReturnType<WorktreeGit["inspect"]>>;
             try {
-              confirmation = await this.deps.git.inspect(slot.path, this.sweepPolicy(pool)?.preservePaths);
+              confirmation = await this.inspectIdleInstall(slot, pool);
             } catch (error) {
               reject("observation", "available slot HEAD mismatch could not be confirmed", `${detail}; confirmation failed: ${String(error)}`);
               continue;

@@ -808,9 +808,9 @@ export async function verifyArchiveOmissions(path: string, sha: string, omitted:
 export async function untrackedDependencyInventory(path: string, sha: string, preservePaths: readonly string[], collapse = true, installedProof?: string | null) {
   try {
     const ordinary = await listUntracked(path, false, isolatedGit, collapse);
-    if (!ordinary.length) return { cleanable: [], displacesInstall: false };
+    if (!ordinary.length) return { ordinary, cleanable: [], displacesInstall: false };
     const { cleanable, displacesInstall } = await classifyOrdinaryPaths(path, sha, preservePaths, ordinary, false, installedProof);
-    return { cleanable, displacesInstall };
+    return { ordinary, cleanable, displacesInstall };
   } catch (error) {
     throw new DependencyInventoryError(error instanceof Error ? error.message : String(error), { cause: error });
   }

@@ -156,6 +156,7 @@ export interface WorktreeSlotRow {
   depsState: string | null;
   depsFingerprint: string | null;
   depsInstalledRoots: string | null;
+  returnedInstallProof: string | null;
   /** The commit the fingerprint was taken at. */
   depsFingerprintSha: string | null;
   depsClaimedAt: number | null;
@@ -215,6 +216,7 @@ function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
     depsState: nullableString(row.deps_state),
     depsFingerprint: nullableString(row.deps_fingerprint),
     depsInstalledRoots: nullableString(row.deps_installed_roots),
+    returnedInstallProof: nullableString(row.returned_install_proof),
     depsFingerprintSha: nullableString(row.deps_fingerprint_sha),
     depsClaimedAt: row.deps_claimed_at === null || row.deps_claimed_at === undefined
       ? null
@@ -442,7 +444,7 @@ export class WorktreeStore {
     const changed = this.db
       .prepare(
         `UPDATE worktree_slots SET
-           state = 'leased', terminal_registration = ?,
+           state = 'leased', terminal_registration = ?, returned_install_proof = NULL,
            task_claim_lease_id = CASE WHEN active_owner_kind = 'task' THEN active_lease_id END, task_claim_dispatch = NULL,
            released_task_dispatch = NULL, killed_task_attempt = NULL, version = version + 1, current_head_sha = ?, last_used_at = ?,
            last_released_lease_id = NULL, last_released_owner_kind = NULL,
@@ -474,11 +476,11 @@ export class WorktreeStore {
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 
-  completeRelease(slotId: string, version: number, currentHeadSha: string, now: number): WorktreeSlotRow | null {
+  completeRelease(slotId: string, version: number, currentHeadSha: string, now: number, returnedInstallProof: string | null = null): WorktreeSlotRow | null {
     const changed = this.db
       .prepare(
         `UPDATE worktree_slots SET
-           state = 'available', version = version + 1, current_head_sha = ?,
+           state = 'available', version = version + 1, current_head_sha = ?, returned_install_proof = ?,
            last_released_lease_id = active_lease_id,
            last_released_owner_kind = active_owner_kind,
            last_released_owner_key = active_owner_key, released_task_dispatch = ${releasedTaskDispatch},
@@ -488,7 +490,7 @@ export class WorktreeStore {
            updated_at = ?
          WHERE id = ? AND state = 'returning' AND version = ?`,
       )
-      .run(currentHeadSha, now, now, slotId, version);
+      .run(currentHeadSha, returnedInstallProof, now, now, slotId, version);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 

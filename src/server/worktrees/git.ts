@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { DependencyInventoryError, untrackedDependencyInventory, verifyArchiveOmissions } from "./ignored-sweep.ts";
+import { createSweepBudget, DependencyInventoryError, untrackedDependencyInventory, verifyArchiveOmissions } from "./ignored-sweep.ts";
 import { remoteDefaultRef } from "../actions.ts";
 import { resetWorktreeToCommit } from "../git/ensemble-snapshot.ts";
 import { freshRemoteDefaultSha } from "../git/remote-default.ts";
@@ -39,7 +40,10 @@ export type GitResult<T> =
   | InventoryFailure
   | { ok: false; reason: string; outcomeUnknown: boolean };
 
+type ReturnedInstall = { capture: true } | { expected: string };
+
 export interface WorktreeInspection {
+  returnedInstallProof?: string;
   path: string;
   head: string;
   dirty: boolean;
@@ -73,7 +77,7 @@ export interface SelectiveReset {
 
 export interface WorktreeGit {
   list(identity: WorktreeRepositoryIdentity): Promise<GitResult<WorktreeRegistration[]>>;
-  inspect(path: string, preservePaths?: readonly string[]): Promise<GitResult<WorktreeInspection>>;
+  inspect(path: string, preservePaths?: readonly string[], returnedInstall?: ReturnedInstall): Promise<GitResult<WorktreeInspection>>;
   add(identity: WorktreeRepositoryIdentity, path: string, commit: string): Promise<GitResult<void>>;
   reset(path: string, commit: string, selective?: SelectiveReset): Promise<GitResult<void>>;
   observedDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
@@ -82,6 +86,20 @@ export interface WorktreeGit {
   prepareTerminalRemoval(identity: WorktreeRepositoryIdentity, path: string, dirty: boolean,
     registrationCurrent: () => boolean): Promise<GitResult<PreparedWorktreeRemoval>>;
   remove(identity: WorktreeRepositoryIdentity, path: string, force: boolean): Promise<GitResult<void>>;
+}
+
+// A prior return can vouch only for the exact ordinary files it left at this HEAD.
+// Git collapses nested repositories even with -uall. Their contents are unobserved.
+async function ordinaryInstallProof(path: string, head: string, entries: string[]): Promise<string | undefined> {
+  const hash = createHash("sha256").update(head);
+  const budget = createSweepBudget();
+  for (const entry of entries) {
+    budget();
+    const info = await lstat(join(path, entry), { bigint: true });
+    if (!info.isFile() && !info.isSymbolicLink()) return undefined;
+    hash.update(JSON.stringify([entry, String(info.dev), String(info.ino), String(info.size), String(info.ctimeNs)]));
+  }
+  return hash.digest("hex");
 }
 
 function failure(step: string, result: RunResult): GitResult<never> {
@@ -303,7 +321,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     return { ok: true, value: { dirty: false, scratch } };
   }
 
-  async inspect(path: string, preservePaths?: readonly string[]): Promise<GitResult<WorktreeInspection>> {
+  async inspect(path: string, preservePaths?: readonly string[], returnedInstall?: ReturnedInstall): Promise<GitResult<WorktreeInspection>> {
     const identity = worktreeRepositoryIdentity(path);
     if (!identity) {
       return { ok: false, reason: `${path} is not a provable linked worktree`, outcomeUnknown: false };
@@ -315,17 +333,15 @@ export class NativeWorktreeGit implements WorktreeGit {
     const read = await this.observe(
       ["-C", path, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all"],
       15_000,
-      (status) => commandFailed(status) ? failure("git status", status) : this.inspectionOf(path, status.stdout, preservePaths),
+      (status) => commandFailed(status) ? failure("git status", status) : this.inspectionOf(path, status.stdout, preservePaths, returnedInstall),
     );
     if (!read.ok) return read;
     return {
       ok: true,
       value: {
+        ...read.value,
         path: await canonical(path),
-        head: read.value.head,
-        dirty: read.value.dirty,
         commonDirectory: identity.gitCommonDirectory,
-        detached: read.value.detached,
       },
     };
   }
@@ -346,7 +362,8 @@ export class NativeWorktreeGit implements WorktreeGit {
     path: string,
     stdout: string,
     preservePaths?: readonly string[],
-  ): Promise<GitResult<{ head: string; detached: boolean; dirty: boolean }>> {
+    returnedInstall?: ReturnedInstall,
+  ): Promise<GitResult<Omit<WorktreeInspection, "path" | "commonDirectory">>> {
     const unanswered = (what: string): GitResult<never> => ({
       ok: false,
       reason: `git status --branch did not report ${what}`,
@@ -401,9 +418,19 @@ export class NativeWorktreeGit implements WorktreeGit {
     // Only untracked entries can be part of a warm install. Tracked changes
     // inside those same directories still make a checkout dirty.
     let ordinary = untracked;
+    let returnedInstallProof: string | undefined;
     if (!tracked && untracked.length && preservePaths) {
       try {
-        ordinary = (await untrackedDependencyInventory(path, oid, preservePaths, false)).cleanable;
+        const inventory = await untrackedDependencyInventory(path, oid, preservePaths, false);
+        ordinary = inventory.cleanable;
+        if (returnedInstall && inventory.ordinary.length) {
+          if ("capture" in returnedInstall && !ordinary.length) {
+            returnedInstallProof = await ordinaryInstallProof(path, oid, inventory.ordinary);
+          } else if ("expected" in returnedInstall && ordinary.length &&
+              await ordinaryInstallProof(path, oid, inventory.ordinary) === returnedInstall.expected) {
+            ordinary = [];
+          }
+        }
       } catch (error) {
         return inventoryFailure(`Could not verify untracked dependencies: ${String(error)}`);
       }
@@ -412,7 +439,11 @@ export class NativeWorktreeGit implements WorktreeGit {
       ? { ok: true as const, value: { dirty: true, scratch: [] } }
       : await this.scratchOnly(path, ordinary);
     if (!status.ok) return status;
-    return { ok: true, value: { head: oid, detached: branch === "(detached)", dirty: status.value.dirty } };
+    return {
+      ok: true,
+      value: { head: oid, detached: branch === "(detached)", dirty: status.value.dirty,
+        ...(returnedInstallProof && { returnedInstallProof }) },
+    };
   }
 
   async add(

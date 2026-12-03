@@ -376,7 +376,8 @@ let db: DatabaseSync | undefined;
 // 87: retain the observed end of a work turn independently of its verified written final.
 // 88: keep untagged legacy reply evidence until its owning Codex turn confirms the final.
 // 89: verify the roots of a cached dependency installation after pooled checkout cleanup.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 89;
+// 90: remember the ordinary install files verified at the last completed return.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 90;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1298,6 +1299,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       deps_fingerprint          TEXT,
       deps_fingerprint_sha      TEXT,
       deps_installed_roots      TEXT,
+      returned_install_proof    TEXT,
       deps_claimed_at           INTEGER,
       deps_last_error           TEXT,
       created_at                INTEGER NOT NULL,
@@ -4334,6 +4336,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "worktree_slots", "deps_fingerprint", "TEXT");
   addColumn(d, "worktree_slots", "deps_fingerprint_sha", "TEXT");
   addColumn(d, "worktree_slots", "deps_installed_roots", "TEXT");
+  addColumn(d, "worktree_slots", "returned_install_proof", "TEXT");
   addColumn(d, "worktree_slots", "deps_claimed_at", "INTEGER");
   addColumn(d, "worktree_slots", "deps_last_error", "TEXT");
   migrateWorktreeQuarantineCategory(d);

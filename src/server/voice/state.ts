@@ -150,7 +150,9 @@ export class VoiceStateStore {
   private cancelWindowOpen = false;
   private timingRevision = 0;
   private releases = new Map<string, { issuedAt?: number; pressedAtUs: number; releasedAtUs: number; at: number; retryUtteranceId?: string }>();
-  private localGrantFromUs = 0;
+  // Physical presses in this session's direct-capture interval must stay on the pipe
+  // even if their shell reports arrive after the grant changes.
+  private directCapture?: { session: string; firstServedUs: number; grantFromUs: number; throughUs?: number };
   private lastLocalReleaseUs = -1;
   private clippedRetryRevision?: string;
   private localKeyHistory: number[] = [];
@@ -310,10 +312,13 @@ export class VoiceStateStore {
     const freshReadings = this.liveHello() && this.freshReport();
     const eligible = !!(freshReadings || previousLocal) && granted && !this.manager?.held &&
       localHoldAllowed(state, !!this.report?.report.callActive);
-    // A press before grant issuance belongs to daemon-directed capture until key-up.
+    const direct = this.directCapture;
+    if (direct && !local && direct.throughUs === undefined) direct.throughUs = this.hostNowUs();
+    const directPress = press !== null && direct !== undefined && direct.session === state.pushToTalkSession &&
+      press >= direct.firstServedUs && (direct.throughUs === undefined || press <= direct.throughUs);
     const armed = eligible && (press === null ||
-      (!!previousLocal && last?.issuedAt !== undefined && press >= this.localGrantFromUs));
-    const capture = (!local || eligible) && voiceCaptures(state.mode) && granted && !this.manager?.held;
+      (!!previousLocal && last?.issuedAt !== undefined && !!direct && press >= direct.grantFromUs));
+    const capture = (!directPress || armed) && (!local || eligible) && voiceCaptures(state.mode) && granted && !this.manager?.held;
     const sameCapture = sameSession && last.speechKey === speechKey && last.mode === state.mode && last.granted === granted &&
       !!last.directive.localHold === armed && last.directive.capture === capture && last.directive.inputDevice === inputDevice && last.recipients === recipients && last.press === press;
     // Protocol 4.0 reopens its microphone on every revision, dropping the unfinished phrase.
@@ -443,16 +448,21 @@ export class VoiceStateStore {
     }
     const last = this.lastDirective;
     if (!last || (!last.directive.capture && !last.directive.localHold) || last.directive.revision !== directive.revision || last.issuedAt !== undefined) return;
-    if (directive.localHold) this.localGrantFromUs = this.hostNowUs();
+    if (directive.localHold) {
+      const { session } = directive.localHold;
+      const now = this.hostNowUs();
+      const firstServedUs = this.directCapture?.session === session ? this.directCapture.firstServedUs : now;
+      this.directCapture = { session, firstServedUs, grantFromUs: now };
+    }
     last.issuedAt = (this.deps.wallNow ?? Date.now)();
     this.manager?.captureGranted(last.issuedAt);
   }
 
   private servedDirectPress(directive: VoiceListenerDirective, revision: string | undefined) {
     const grant = directive.localHold?.grant;
-    if (!grant || !revision || this.lastDirective?.issuedAt === undefined) return;
+    if (!grant || !revision || !this.directCapture || this.lastDirective?.issuedAt === undefined) return;
     const press = Number(revision.slice(grant.length + 1));
-    if (revision === `${grant}:${press}` && Number.isSafeInteger(press) && press >= this.localGrantFromUs) return press;
+    if (revision === `${grant}:${press}` && Number.isSafeInteger(press) && press >= this.directCapture.grantFromUs) return press;
   }
 
   /** Speech onset can reserve a spoken Cancel before the shell reports key-down.
@@ -897,6 +907,7 @@ export class VoiceStateStore {
     this.muted = false;
     this.playbackOff = false;
     this.pushToTalkSession = undefined;
+    this.directCapture = undefined;
     this.lastLocalReleaseUs = -1;
     this.clippedRetryRevision = undefined;
     this.localKeyHistory = [];

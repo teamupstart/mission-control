@@ -1171,8 +1171,63 @@ function shellHoldFixture(t: TestContext) {
     h.store.acceptShellReport({ ...registration, reportedAtHostUs: releasedAtUs, pushToTalkReleasedAtHostUs: releasedAtUs });
     return { revision, pressedAtUs, at: releasedAtUs / 1000 };
   }
-  return { store: h.store, grant: armed.localHold.grant, completeHold, nextTimestamp, reportPress };
+  function releaseKey() {
+    const stamp = nextTimestamp();
+    h.store.acceptShellReport({ ...registration, reportedAtHostUs: stamp, pushToTalkReleasedAtHostUs: stamp });
+  }
+  return { store: h.store, flags: h.flags, setConfig: h.setConfig, grant: armed.localHold.grant, completeHold, nextTimestamp, reportPress, releaseKey };
 }
+
+for (const change of ["input change", "opt-out"] as const) {
+  test(`${change} during a direct hold keeps daemon capture closed until a fresh press`, t => {
+    const h = shellHoldFixture(t);
+    const press = h.nextTimestamp();
+    h.reportPress(press);
+    const held = h.store.directive();
+    assert.equal(held.revision, `${h.grant}:${press}`);
+    assert.equal(held.capture, true);
+
+    if (change === "input change") h.setConfig({ inputDevice: "system-default" });
+    else h.flags.delete(VOICE_LOCAL_HOLDS_FLAG);
+    const revoked = h.store.directive();
+    assert.equal(revoked.localHold, undefined);
+    assert.equal(revoked.capture, false, "revocation must not reopen the held microphone");
+    h.nextTimestamp();
+    h.reportPress(press);
+    assert.deepEqual(h.store.directive(), revoked, "a repeated report cannot revive the same press");
+
+    h.releaseKey();
+    const idle = h.store.directive();
+    assert.equal(idle.capture, false);
+    h.store.directiveServed(listenerId, idle);
+    const fresh = h.nextTimestamp();
+    h.reportPress(fresh);
+    const next = h.store.directive();
+    assert.equal(next.capture, true);
+    if (change === "input change") {
+      assert.ok(next.localHold);
+      assert.notEqual(next.localHold.grant, h.grant);
+      assert.equal(next.revision, `${next.localHold.grant}:${fresh}`);
+    } else {
+      assert.equal(next.localHold, undefined, "the fresh press honors opt-out");
+    }
+  });
+}
+
+test("a shell press delayed past an input change cannot open the new input under the replacement grant", t => {
+  const h = shellHoldFixture(t);
+  const press = h.nextTimestamp();
+  h.nextTimestamp();
+  h.setConfig({ inputDevice: "system-default" });
+  const replacement = h.store.directive();
+  assert.ok(replacement.localHold);
+  assert.notEqual(replacement.localHold.grant, h.grant);
+  h.store.directiveServed(listenerId, replacement);
+  h.reportPress(press);
+  const revoked = h.store.directive();
+  assert.equal(revoked.localHold, undefined);
+  assert.equal(revoked.capture, false);
+});
 
 test("a delayed shell key-down cannot reopen a completed direct hold, but a newer press starts capture", t => {
   const { store, grant, nextTimestamp, reportPress } = shellHoldFixture(t);

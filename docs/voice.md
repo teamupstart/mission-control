@@ -320,6 +320,8 @@ on receipt if the shortcut is still held and the session matches. For direct del
 the daemon checks the original key-down timestamp. It rejects a press that predates
 issuance even if the listener later opened the microphone. Daemon-directed capture for
 that hold depends on the daemon processing the shell's key-down report while the hold is active.
+If a grant is withdrawn during a direct hold, the microphone closes for the rest of that
+press. Release the shortcut and press it again to capture with the new input or mode.
 
 The daemon accepts a direct release only under the currently valid grant it served to the
 listener. Key-down must be at or after grant issuance. Key-up must be after key-down and

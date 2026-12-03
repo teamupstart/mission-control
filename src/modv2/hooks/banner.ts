@@ -1,4 +1,4 @@
-import type { BoxProps, ClientProps, Color, ElementConstructor, LinkProps, RenderElement, TextProps } from "claude-code";
+import type { BoxProps, ButtonProps, ClientProps, Color, ElementConstructor, LinkProps, RenderElement, TextProps } from "claude-code";
 import { TASK_KIND_INFO } from "@shared/task.ts";
 import { type CountedKind, type DaemonHealth, type DegradedBy, type ForemanState, type KindCounts, type MissionStatus } from "./status.ts";
 import { SETUP_COMMAND } from "./version.ts";
@@ -273,6 +273,23 @@ export interface BannerElements {
   Link?: ElementConstructor<LinkProps>;
   /** Absent on a surface without surface modules: a green dot is then drawn still. */
   Client?: ElementConstructor<ClientProps>;
+  /** Absent on a surface without buttons: the inbox toggle is then left out. */
+  Button?: ElementConstructor<ButtonProps>;
+}
+
+/**
+ * The banner's inbox toggle, as v1's band button is: one key that opens the pane while it is closed
+ * and closes it while it is open, so the key stays on screen. Not `1` as in v1: the launcher's menu
+ * shares the band and holds the digits.
+ */
+export const PANE_TOGGLE_HOTKEY = "i";
+export const PANE_TOGGLE_OPEN = `${PANE_TOGGLE_HOTKEY} Open inbox`;
+export const PANE_TOGGLE_CLOSE = `${PANE_TOGGLE_HOTKEY} Close inbox`;
+
+/** The pane the toggle drives: whether it is open now, and what a press does. */
+export interface PaneToggle {
+  open: boolean;
+  onToggle: () => void;
 }
 
 /** The dot before the daemon: its color says how the daemon is, and a ring says it has not answered yet. */
@@ -333,7 +350,7 @@ export const HEALTH_LABEL = "Health";
 /** The link that opens the dashboard in the browser, after the services. */
 export const OPEN_LABEL = "Open app ↗";
 
-function daemonRow(model: BannerModel, els: BannerElements): RenderElement[] {
+function daemonRow(model: BannerModel, els: BannerElements, pane: PaneToggle | undefined): RenderElement[] {
   const { before, url, isLink, after } = model.daemon;
   const address = isLink && els.Link ? els.Link({ href: url, label: url }) : els.Text({ dimColor: true, children: url });
   const parts: RenderElement[] = [
@@ -372,10 +389,14 @@ function daemonRow(model: BannerModel, els: BannerElements): RenderElement[] {
   if (model.open) {
     parts.push(els.Link ? els.Link({ href: model.open.url, label: OPEN_LABEL }) : els.Text({ dimColor: true, children: model.open.url }));
   }
+  if (pane && els.Button) {
+    const label = pane.open ? PANE_TOGGLE_CLOSE : PANE_TOGGLE_OPEN;
+    parts.push(els.Button({ key: "inbox-toggle", label, hotkey: PANE_TOGGLE_HOTKEY, onPress: pane.onToggle }));
+  }
   return parts;
 }
 
-function rows(model: BannerModel, els: BannerElements, spaced: boolean): RenderElement[] {
+function rows(model: BannerModel, els: BannerElements, spaced: boolean, pane: PaneToggle | undefined): RenderElement[] {
   const logo = els.Text({ children: LOGO.map((cell) => els.Text({ color: cell.top, backgroundColor: cell.bottom, children: "▀" })) });
   return [
     els.Box({
@@ -391,13 +412,14 @@ function rows(model: BannerModel, els: BannerElements, spaced: boolean): RenderE
     }),
     // The one blank row sets the title apart from the rows below it, which read together.
     els.Box({ key: "work", flexDirection: "row", ...(spaced ? { marginTop: 1 } : {}), children: [workCells(els, model.work)] }),
-    els.Box({ key: "daemon", flexDirection: "row", gap: DAEMON_GAP, children: daemonRow(model, els) }),
+    els.Box({ key: "daemon", flexDirection: "row", gap: DAEMON_GAP, children: daemonRow(model, els, pane) }),
   ];
 }
 
-export function bannerTree(model: BannerModel, els: BannerElements): RenderElement {
+/** `pane`, when given, adds the inbox toggle to the Health row. */
+export function bannerTree(model: BannerModel, els: BannerElements, pane?: PaneToggle): RenderElement {
   if (model.frame === "bare") {
-    return els.Box({ key: "banner", flexDirection: "column", paddingX: 1, children: rows(model, els, false) });
+    return els.Box({ key: "banner", flexDirection: "column", paddingX: 1, children: rows(model, els, false, pane) });
   }
   return els.Box({
     key: "banner",
@@ -405,6 +427,6 @@ export function bannerTree(model: BannerModel, els: BannerElements): RenderEleme
     borderStyle: "round",
     borderColor: model.borderColor,
     paddingX: 1,
-    children: rows(model, els, true),
+    children: rows(model, els, true, pane),
   });
 }

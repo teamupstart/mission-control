@@ -1,4 +1,4 @@
-import type { HomeDispatchInboxItem, InboxState } from "@shared/home-dispatch.ts";
+import type { HomeDispatchInbox, HomeDispatchInboxItem, InboxState } from "@shared/home-dispatch.ts";
 
 /**
  * What changed in the inbox between two polls, worded for a toast. Pure: the poller keeps the
@@ -9,11 +9,13 @@ import type { HomeDispatchInboxItem, InboxState } from "@shared/home-dispatch.ts
  * - `started`: a task begins running, new or taken off the backlog. A task that resumes after the
  *   person answered it was already started, so it is not announced again.
  * - `backlog`: a task is added to the backlog, queued or shelved.
+ * - `failed`: a task fails.
+ * - `ready`: a task becomes ready to ship, its pull request waiting on the person.
  */
-export type NoticeKind = "needsYou" | "started" | "backlog";
+export type NoticeKind = "needsYou" | "failed" | "ready" | "started" | "backlog";
 
 /** Every kind, in the order its toast is shown: what wants the person first. */
-export const NOTICE_KINDS = ["needsYou", "started", "backlog"] as const satisfies readonly NoticeKind[];
+export const NOTICE_KINDS = ["needsYou", "failed", "ready", "started", "backlog"] as const satisfies readonly NoticeKind[];
 
 export interface Notice {
   kind: NoticeKind;
@@ -35,6 +37,9 @@ const BACKLOG_STATES: ReadonlySet<InboxState> = new Set<InboxState>(["queued", "
 function noticeFor(item: Item, before: InboxState | undefined): NoticeKind | null {
   if (item.state === before) return null;
   if (item.state === "waiting") return "needsYou";
+  // As v1: a task first read as ready or failed was not seen becoming so, and is not announced.
+  if (item.state === "failed") return before === undefined ? null : "failed";
+  if (item.state === "ready") return before === undefined ? null : "ready";
   if (item.state === "running") return before === undefined || BACKLOG_STATES.has(before) ? "started" : null;
   // Moving into the backlog from another state (a paused task) is not an addition.
   if (BACKLOG_STATES.has(item.state)) return before === undefined ? "backlog" : null;
@@ -59,6 +64,30 @@ export function noticesBetween(previous: InboxSnapshot | null, inbox: { items: r
   });
 }
 
+/**
+ * One key per ask waiting on the person: the task and the review it waits on, as v1 keys one. A
+ * question replaced under the same task is a new ask; the same one read on every poll is not.
+ */
+export function askKeys(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">): Set<string> {
+  const byId = new Map(inbox.items.map((item) => [item.taskId, item]));
+  const keys = new Set<string>();
+  for (const id of inbox.needsYou) {
+    const item = byId.get(id);
+    if (item) keys.add(`${item.taskId}:${item.pending?.reviewId ?? item.state}`);
+  }
+  return keys;
+}
+
+/**
+ * The asks in `now` not in `previous`: what newly needs the person, so the pane opens once per ask
+ * and a pane the person closed is not opened again for the same one. With no `previous` (the first
+ * read) nothing is new, so a session never opens the pane for work already waiting.
+ */
+export function freshAsks(previous: ReadonlySet<string> | null, now: ReadonlySet<string>): string[] {
+  if (!previous) return [];
+  return [...now].filter((key) => !previous.has(key));
+}
+
 /** The longest a title may run in a toast before it is cut. */
 const TITLE_CELLS = 48;
 
@@ -66,6 +95,8 @@ const clip = (title: string): string => (title.length > TITLE_CELLS ? `${title.s
 
 const WORDING: Record<NoticeKind, { one: string; many: (n: number) => string }> = {
   needsYou: { one: "Needs you", many: (n) => `${n} tasks need you` },
+  failed: { one: "Failed", many: (n) => `${n} tasks failed` },
+  ready: { one: "Ready to ship", many: (n) => `${n} tasks ready to ship` },
   started: { one: "Started", many: (n) => `${n} tasks started` },
   backlog: { one: "Added to backlog", many: (n) => `${n} tasks added to the backlog` },
 };

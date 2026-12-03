@@ -1,6 +1,6 @@
 import type { HomeDispatchInbox, HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import type { DaemonResult } from "../../mod/client.ts";
-import { noticesBetween, snapshotOf, type InboxSnapshot, type Notice } from "./notices.ts";
+import { askKeys, freshAsks, noticesBetween, snapshotOf, type InboxSnapshot, type Notice } from "./notices.ts";
 import { nextPollDelay, type PollContext } from "./poll-policy.ts";
 import { isModApiRefusal } from "./version.ts";
 import { countsFromInbox, foremanStateOf, initialStatus, kindsFromInbox, sameStatus, type DegradedBy, type MissionStatus } from "./status.ts";
@@ -20,6 +20,8 @@ export interface PollerDeps {
   publish: (status: MissionStatus) => void | Promise<void>;
   /** Called on every poll that finds tasks newly waiting, started or in the backlog, never on the first. */
   notify: (notices: readonly Notice[]) => void;
+  /** Called on a poll that finds asks newly waiting on the person (`freshAsks`), never on the first. */
+  newAsks?: (keys: readonly string[]) => void;
   after: (ms: number, fn: () => void) => { cancel: () => void };
   now: () => Promise<number>;
   log: (line: string) => void;
@@ -47,6 +49,8 @@ export function createPoller(deps: PollerDeps): Poller {
   let registered = false;
   /** What the last poll saw, to tell what is new. Dropped when the daemon goes quiet, so what happened meanwhile is not announced late. */
   let seen: InboxSnapshot | null = null;
+  /** The asks the last poll saw waiting on the person, dropped with `seen`. */
+  let asked: ReadonlySet<string> | null = null;
   let failures = 0;
   let lastActivityAt = Number.NEGATIVE_INFINITY;
   let enabled = false;
@@ -64,6 +68,7 @@ export function createPoller(deps: PollerDeps): Poller {
     // Any answer other than ok may mean the daemon restarted and forgot this session.
     registered = false;
     seen = null;
+    asked = null;
     if (health === "unreachable") failures += 1;
     return { ...status, health, degradedBy, counts: null, kinds: null, foreman: null };
   };
@@ -90,6 +95,10 @@ export function createPoller(deps: PollerDeps): Poller {
     const notices = noticesBetween(seen, inbox);
     seen = snapshotOf(inbox);
     if (notices.length > 0) deps.notify(notices);
+    const asks = askKeys(inbox);
+    const fresh = freshAsks(asked, asks);
+    asked = asks;
+    if (fresh.length > 0) deps.newAsks?.(fresh);
     return {
       health: "healthy",
       degradedBy: null,

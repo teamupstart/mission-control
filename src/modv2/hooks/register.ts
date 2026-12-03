@@ -2,7 +2,7 @@ import { atom, read, update } from "claude-code";
 import type { EngineInterface, On, PluginOptions } from "claude-code";
 import { fetchInbox, registerSession } from "../../mod/client.ts";
 import { MOD_VERSION } from "../../mod/constants.ts";
-import { bannerModel, bannerTree } from "./banner.ts";
+import { bannerModel, bannerTree, type PaneToggle } from "./banner.ts";
 import { createDaemonFetcher } from "./daemon.ts";
 import { dispatchIntentFor } from "@shared/home-dispatch.ts";
 import { intentNudge } from "../../mod/flows/tool.ts";
@@ -194,6 +194,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       await update($, statusAtom, () => status);
     },
     notify: (notices) => toastNotices($, notices),
+    newAsks: () => void openInboxForAsk($).catch((error: unknown) => $.ui.log(`mission-controller inbox: opening for a new ask failed: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" })),
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
     log: (line) => $.ui.log(line, { to: "debug" }),
@@ -208,6 +209,23 @@ async function openInboxFocused($: EngineInterface): Promise<void> {
     await applyOverrides($, overrides, true);
   }
   await focusInbox($);
+}
+
+/**
+ * Something newly needs the person: show the pane for this session, without focusing it and without
+ * storing it shown, so the keyboard stays at the prompt and the `inbox` setting stands. The poller
+ * calls this once per ask (`freshAsks`), so a pane the person closed stays closed for that ask.
+ */
+async function openInboxForAsk($: EngineInterface): Promise<void> {
+  if (!inboxAvailable() || (await currentVisibility($)).inbox) return;
+  await update($, visibilityAtom, (visibility) => (visibility ? { ...visibility, inbox: true } : visibility));
+  await syncInbox($, true);
+}
+
+/** The banner's toggle: opens or closes the pane, as `/mission-control-inbox` does. */
+function inboxToggle($: EngineInterface, open: boolean): PaneToggle | undefined {
+  if (!inboxAvailable()) return undefined;
+  return { open, onToggle: () => void toggleComponent($, "inbox") };
 }
 
 /** Shows or hides one component for this and every later session, as its own command does. */
@@ -383,7 +401,8 @@ export function register(on: On, options: PluginOptions): void {
           Text: els.Text,
           Link: "Link" in els ? els.Link : undefined,
           Client: "Client" in els ? els.Client : undefined,
-        })
+          Button: "Button" in els ? els.Button : undefined,
+        }, inboxToggle($, visibility?.inbox ?? false))
       : null;
     if (!banner && !launcher) return next(e);
     if (!launcher) return banner!;

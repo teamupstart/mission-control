@@ -7,6 +7,9 @@ import {
   LOGO,
   HEALTH_LABEL,
   OPEN_LABEL,
+  PANE_TOGGLE_CLOSE,
+  PANE_TOGGLE_HOTKEY,
+  PANE_TOGGLE_OPEN,
   ROWS_CARD,
   bannerModel,
   bannerTree,
@@ -281,4 +284,26 @@ test("without surface modules or links the dots are drawn still and the address 
   const texts = find(tree, "Text").map((t) => t.props);
   assert.equal(texts.filter((p) => p.children === "●" && p.color === BRAND.green).length, 2);
   assert.ok(texts.some((p) => p.children === DAEMON));
+});
+
+test("the Health row carries the inbox toggle, worded for the pane's state, where the surface has buttons", () => {
+  const withButton = { ...fakeElements(true), Button: ((props: object) => ({ type: "Button", props })) as never };
+  const model = bannerModel(healthy(1, 1, 1), WIDE, TALL)!;
+  let pressed = 0;
+  const onToggle = () => {
+    pressed += 1;
+  };
+  const [closed] = find(bannerTree(model, withButton, { open: false, onToggle }), "Button");
+  assert.ok(closed);
+  assert.equal(closed.props.label, PANE_TOGGLE_OPEN);
+  assert.equal(closed.props.hotkey, PANE_TOGGLE_HOTKEY);
+  (closed.props.onPress as () => void)();
+  assert.equal(pressed, 1);
+  const [open] = find(bannerTree(model, withButton, { open: true, onToggle }), "Button");
+  assert.equal(open?.props.label, PANE_TOGGLE_CLOSE);
+  assert.equal(PANE_TOGGLE_OPEN, "i Open inbox");
+  assert.equal(PANE_TOGGLE_CLOSE, "i Close inbox");
+  // No toggle without a pane to drive, or on a surface without buttons.
+  assert.deepEqual(find(bannerTree(model, withButton), "Button"), []);
+  assert.deepEqual(find(bannerTree(model, fakeElements(true), { open: false, onToggle }), "Button"), []);
 });

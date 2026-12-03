@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { InboxState } from "../src/shared/home-dispatch.ts";
-import { noticeText, noticesBetween, snapshotOf } from "../src/modv2/hooks/notices.ts";
+import { askKeys, freshAsks, noticeText, noticesBetween, snapshotOf } from "../src/modv2/hooks/notices.ts";
 
 type Row = [id: string, title: string, state: InboxState];
 const inbox = (...rows: Row[]) => ({ items: rows.map(([taskId, title, state], changedAt) => ({ taskId, title, state, changedAt })) });
@@ -32,9 +32,9 @@ test("a task newly in the backlog is added, but one that only changed state into
   ]);
 });
 
-test("an unchanged inbox, and tasks that finish or fail, announce nothing", () => {
+test("an unchanged inbox, and a task first read already ready or failed, announce nothing", () => {
   const was = before(["a", "A", "running"], ["b", "B", "waiting"]);
-  assert.deepEqual(noticesBetween(was, inbox(["a", "A", "ready"], ["b", "B", "waiting"], ["c", "C", "failed"])), []);
+  assert.deepEqual(noticesBetween(was, inbox(["a", "A", "running"], ["b", "B", "waiting"], ["c", "C", "failed"], ["d", "D", "ready"])), []);
 });
 
 test("a needs-you notice comes before the others", () => {
@@ -51,4 +51,41 @@ test("a toast names one task and counts several, and cuts a long title", () => {
   assert.equal(noticeText({ kind: "backlog", titles: ["a", "b"] }), "2 tasks added to the backlog");
   const long = noticeText({ kind: "started", titles: ["x".repeat(80)] });
   assert.ok(long.endsWith("…") && long.length < 80);
+});
+
+test("a task that becomes ready or fails is announced once, by title, and not on the next poll", () => {
+  const first = inbox(["a", "Ship login", "running"], ["b", "Scout logs", "running"]);
+  assert.deepEqual(noticesBetween(null, first), []);
+  const second = inbox(["a", "Ship login", "ready"], ["b", "Scout logs", "failed"]);
+  assert.deepEqual(noticesBetween(snapshotOf(first), second), [
+    { kind: "failed", titles: ["Scout logs"] },
+    { kind: "ready", titles: ["Ship login"] },
+  ]);
+  assert.deepEqual(noticesBetween(snapshotOf(second), second), []);
+});
+
+test("ready and failed tasks read the session started with are not announced", () => {
+  const start = inbox(["a", "Ship login", "ready"], ["b", "Scout logs", "failed"]);
+  assert.deepEqual(noticesBetween(null, start), []);
+  assert.deepEqual(noticesBetween(snapshotOf(start), start), []);
+});
+
+test("ready and failed toasts name the task, or count several", () => {
+  assert.equal(noticeText({ kind: "ready", titles: ["Ship login"] }), "Ready to ship: Ship login");
+  assert.equal(noticeText({ kind: "failed", titles: ["Scout logs"] }), "Failed: Scout logs");
+  assert.equal(noticeText({ kind: "ready", titles: ["a", "b"] }), "2 tasks ready to ship");
+  assert.equal(noticeText({ kind: "failed", titles: ["a", "b"] }), "2 tasks failed");
+});
+
+test("an ask is fresh once: never on the first read, and not again while it waits", () => {
+  const waiting = (reviewId: string) => ({
+    items: [{ taskId: "a", title: "Ship login", state: "waiting" as const, changedAt: 1, pending: { reviewId } }],
+    needsYou: ["a"],
+  });
+  const first = askKeys(waiting("r1") as never);
+  assert.deepEqual(freshAsks(null, first), []);
+  assert.deepEqual(freshAsks(first, first), []);
+  const replaced = askKeys(waiting("r2") as never);
+  assert.deepEqual(freshAsks(first, replaced), ["a:r2"]);
+  assert.deepEqual(freshAsks(replaced, replaced), []);
 });

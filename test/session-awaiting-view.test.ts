@@ -2,9 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
 import type { SessionAwaiting } from "../src/shared/types.ts";
-import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import { readAwaiting, awaitingDuration, keepAwaitingIds } from "../src/web/lib/awaiting.ts";
 import { AwaitingRailMark, AwaitingTileTrack, SessionAwaitingBand } from "../src/web/components/SessionAwaiting.tsx";
 import { BoardView } from "../src/web/components/layouts/BoardView.tsx";
@@ -14,8 +12,7 @@ import type { SessionFilesController } from "../src/web/lib/sessionFiles.ts";
 import { mkSession } from "./helpers/session-fixture.ts";
 
 // The dashboard's deadline track for a session awaiting a background process: one reading of
-// the wait (`readAwaiting`) behind the card, the rail mark and the Conversation band, and every
-// surface drawn only while the `session-awaiting` preview is on.
+// the wait (`readAwaiting`) behind the card, the rail mark and the Conversation band.
 
 const MIN = 60_000;
 
@@ -27,11 +24,6 @@ function wait(over: Partial<SessionAwaiting> = {}): SessionAwaiting {
     details: "Started `gh pr checks 1612 --watch`.", startedAt: now - 12 * MIN, updatedAt: now - 12 * MIN,
     ...over,
   };
-}
-
-function render(el: React.ReactElement, enabled: boolean): string {
-  const flags: FeatureFlagsConfig = { enableAll: false, overrides: { "session-awaiting": enabled } };
-  return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: flags }, el));
 }
 
 test("the reading counts time left up and time elapsed down, and fills toward the deadline", () => {
@@ -50,35 +42,34 @@ test("the reading counts time left up and time elapsed down, and fills toward th
   assert.equal(readAwaiting({ ...a, wakeSource: "other" }, 0).wakePhrase, "wakes on its own");
 });
 
-test("the card draws what, the due time and a deadline track, and nothing while the preview is off", () => {
+test("the card draws what, the due time and a deadline track, and nothing without a wait", () => {
   const session = mkSession({ state: "idle", awaiting: wait() });
-  const on = render(createElement(AwaitingTileTrack, { session }), true);
+  const on = renderToStaticMarkup(createElement(AwaitingTileTrack, { session }));
   assert.match(on, /class="tile-awaiting"/);
   assert.match(on, /Awaiting <b>CI checks on PR #1612<\/b>/);
   assert.match(on, /due \d{1,2}:\d{2}/);
   assert.match(on, /role="progressbar"/);
   assert.match(on, /10m left|9m left/);
-  assert.equal(render(createElement(AwaitingTileTrack, { session }), false), "");
-  assert.equal(render(createElement(AwaitingTileTrack, { session: mkSession({ awaiting: null }) }), true), "");
+  assert.equal(renderToStaticMarkup(createElement(AwaitingTileTrack, { session: mkSession({ awaiting: null }) })), "");
 });
 
 test("an overdue wait reads Overdue in amber with how late it is, on the card and the rail", () => {
   const now = Date.now();
   const session = mkSession({ state: "idle", awaiting: wait({ startedAt: now - 40 * MIN, expectedBy: now - 8 * MIN - 5_000 }) });
-  const card = render(createElement(AwaitingTileTrack, { session }), true);
+  const card = renderToStaticMarkup(createElement(AwaitingTileTrack, { session }));
   assert.match(card, /class="tile-awaiting is-late"/);
   assert.match(card, /Overdue <b>CI checks on PR #1612<\/b>/);
   assert.match(card, /8m late/);
   assert.match(card, /was due/);
   assert.match(card, /awaiting-track-over/);
-  const rail = render(createElement(AwaitingRailMark, { session }), true);
+  const rail = renderToStaticMarkup(createElement(AwaitingRailMark, { session }));
   assert.match(rail, /class="rail-awaiting is-late"/);
   assert.match(rail, />overdue</);
 });
 
 test("the Conversation band names the wait, how it wakes, its link and a Clear, never as a blocker", () => {
   const session = mkSession({ state: "idle", awaiting: wait() });
-  const band = render(createElement(SessionAwaitingBand, { session }), true);
+  const band = renderToStaticMarkup(createElement(SessionAwaitingBand, { session }));
   assert.match(band, /aria-label="Session awaiting"/);
   assert.match(band, />Awaiting</);
   // The flag alone is a polite live region, so Awaiting turning Overdue is announced once.
@@ -91,7 +82,6 @@ test("the Conversation band names the wait, how it wakes, its link and a Clear, 
   assert.match(band, />Clear</);
   assert.match(band, />Details</);
   assert.doesNotMatch(band, /blocker-band|btn-danger/, "a wait must not borrow the blocker's red");
-  assert.equal(render(createElement(SessionAwaitingBand, { session }), false), "");
 });
 
 test("the Board's Idle head counts a pinned resident inside a wait as awaiting, not free", () => {
@@ -117,15 +107,14 @@ test("the Board's Idle head counts a pinned resident inside a wait as awaiting, 
     // App's one set: the Board draws from it rather than reading its own clock.
     awaitingIds: new Set(["res-1", "aw-1"]),
   } as unknown as SessionViewProps;
-  const html = render(createElement(BoardView, props), true);
+  const html = renderToStaticMarkup(createElement(BoardView, props));
   const idleColumn = html.slice(html.indexOf('class="board-col tone-idle'));
   // Both waiting sessions are counted; the pin only decides where the resident's card sits.
   assert.match(idleColumn, /class="board-col-n n-awaiting"[^>]*>2 awaiting</);
-  // Nothing is held, and the head still says how many can take work rather than the total.
+  // The Free section reports capacity, while the head counts both waiting sessions.
   const headHtml = idleColumn.slice(0, idleColumn.indexOf("</header>"));
-  assert.match(headHtml, /class="board-col-n n-free"[^>]*>1 free</);
-  assert.doesNotMatch(headHtml, /class="board-col-n">3</, "the head drew the column total beside the awaiting count");
-  assert.doesNotMatch(headHtml, /n-held/);
+  assert.doesNotMatch(headHtml, /class="board-col-n(?:"| n-free"| n-held")/);
+  assert.match(idleColumn, /<b>free<\/b><span class="fleet-section-n">1</);
   assert.ok(idleColumn.indexOf("Release Watch") < idleColumn.indexOf("awaiting background work"),
     "the pinned resident left its pinned place for the Awaiting section");
   assert.match(idleColumn, /fleet-section-awaiting[\s\S]*?fleet-section-n">1</, "the section rule counts only the cards under it");
@@ -149,7 +138,7 @@ test("the Board draws the Awaiting section from App's set, not from a clock of i
     inputReviewBySession: new Map<string, string>(), pendingReviewIds: new Set<string>(), reviews: [],
   };
   const idleColumn = (awaitingIds: ReadonlySet<string> | undefined) => {
-    const html = render(createElement(BoardView, { ...base, awaitingIds } as unknown as SessionViewProps), true);
+    const html = renderToStaticMarkup(createElement(BoardView, { ...base, awaitingIds } as unknown as SessionViewProps));
     return html.slice(html.indexOf('class="board-col tone-idle'));
   };
   assert.match(idleColumn(new Set(["aw-b"])), /class="board-col-n n-awaiting"[^>]*>1 awaiting</);
@@ -177,13 +166,13 @@ test("a pinned free resident above the Awaiting section is drawn under a Free ru
     inputReviewBySession: new Map<string, string>(), pendingReviewIds: new Set<string>(), reviews: [],
     residentBySession: new Map([["res-free", mark]]), awaitingIds: new Set(["aw-mid"]),
   } as unknown as SessionViewProps;
-  const html = render(createElement(BoardView, props), true);
+  const html = renderToStaticMarkup(createElement(BoardView, props));
   const idleColumn = html.slice(html.indexOf('class="board-col tone-idle'));
   const freeRule = idleColumn.indexOf("fleet-section-free");
   assert.ok(freeRule >= 0 && freeRule < idleColumn.indexOf("Release Watch"), "the pinned free resident is not under a Free rule");
   assert.ok(idleColumn.indexOf("Release Watch") < idleColumn.indexOf("fleet-section-awaiting"));
   assert.ok(idleColumn.indexOf("fleet-section-free", freeRule + 1) > idleColumn.indexOf("Awaiting CI"), "no Free rule below the Awaiting section");
-  assert.match(idleColumn, /class="board-col-n n-free"[^>]*>2 free</);
+  assert.equal([...idleColumn.matchAll(/<b>free<\/b><span class="fleet-section-n">1</g)].length, 2);
 });
 
 test("the awaiting set keeps its identity while its members are unchanged", () => {

@@ -6,9 +6,20 @@ import * as registry from "../src/shared/feature-flag-registry.ts";
 import {
   applyFeatureFlagIntent, explicitlyDisabledFeatureFlags, FEATURE_FLAGS_DEFAULTS,
   FeatureFlagIntentSchema, FeatureFlagsConfigSchema, resolveFeatureFlag, resolveFeatureFlags,
-  type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagIntent, type FeatureFlagsConfig,
+  type FeatureFlagDefinition, type FeatureFlagIntent, type FeatureFlagsConfig,
 } from "../src/shared/feature-flags.ts";
-import { INBOX_FLAG } from "../src/shared/inbox.ts";
+import { VOICE_FLAG } from "../src/shared/voice.ts";
+
+// The previews made permanent by deleting their gates. Each id is a tombstone: a stored choice
+// under it enables nothing, a write under it is refused, and the next write drops it.
+const RETIRED_ALWAYS_ON = [
+  "session-settings-mcp", "agent-environment", "pinned-plan-change", "resident-active-hours",
+  "automatic-pr-branch-update", "task-hibernation", "session-control-requests", "resident-profiles-fold",
+  "async-input", "filed-plan-decisions", "work-unit-id", "session-awaiting", "inbox", "inbox-split",
+  "idle-rail-section-counts", "idle-stalled", "mcp-schedules", "macos-terminal", "background-reasoning-effort",
+  "markdown-questions", "seven-day-worktree-cleanup", "orphaned-worktree-reclaim", "native-lease-auto-return",
+  "terminal-task-quarantine-cleanup",
+] as const;
 
 const definitions = [
   { id: "preview-one", label: "Preview", description: "Try the preview.", stage: "preview", keywords: [] },
@@ -55,6 +66,75 @@ test("master preserves choices, or explicitly clears only known disabled choices
   assert.equal(original.overrides["retired-one"], true, "input is never mutated");
   assert.deepEqual(applyFeatureFlagIntent(original, { kind: "flag", id: "unknown", enabled: true }, definitions), { ok: false, error: "unknown_flag" });
 });
+test("an opt-in preview stays off under Enable all until its own choice turns it on", () => {
+  const optIn = [{ id: "opt-in-one", label: "Opt in", description: "Only by hand.", stage: "preview", optIn: true, keywords: [] }] as const satisfies readonly FeatureFlagDefinition[];
+  assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: true, overrides: {} }, optIn), false);
+  assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: false, overrides: {} }, optIn), false);
+  assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: true, overrides: { "opt-in-one": true } }, optIn), true);
+  assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: true, overrides: { "opt-in-one": false } }, optIn), false);
+});
+test("headless-pane-extras is retired: headless-mode is the only headless flag, and a stored choice is ignored without error", () => {
+  assert.ok((registry.RETIRED_FEATURE_FLAG_IDS as readonly string[]).includes("headless-pane-extras"));
+  assert.deepEqual(registry.FEATURE_FLAGS.map((flag) => flag.id).filter((id) => id.startsWith("headless")), ["headless-mode"]);
+  // An operator who had it on or off: headless mode resolves on its own, and the old id enables nothing.
+  for (const stored of [true, false]) {
+    const config = { enableAll: false, overrides: { "headless-mode": true, "headless-pane-extras": stored } };
+    assert.equal(resolveFeatureFlag("headless-mode", config), true);
+    assert.equal(resolveFeatureFlag("headless-pane-extras", config), false);
+    const write = applyFeatureFlagIntent(config, { kind: "flag", id: "headless-mode", enabled: true });
+    assert.equal(write.ok, true);
+    if (write.ok) assert.equal(Object.hasOwn(write.config.overrides, "headless-pane-extras"), false, "the next write drops it");
+  }
+  // The retired id is no longer a known flag, so it cannot be written again.
+  assert.equal(applyFeatureFlagIntent({ enableAll: false, overrides: {} }, { kind: "flag", id: "headless-pane-extras", enabled: true }).ok, false);
+});
+test("Local Inspector upgrade: every stored choice under the old id is dropped and the new id is opt-in", () => {
+  const id = registry.LOCAL_INSPECTOR_FLAG_ID;
+  assert.equal(id, "local-inspector-opt-in");
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === id)?.optIn, true);
+  assert.ok((registry.RETIRED_FEATURE_FLAG_IDS as readonly string[]).includes("local-inspector"));
+  // An alpha operator who had switched the old flag on: Enable all plus an explicit on.
+  const alpha = { enableAll: true, overrides: { "local-inspector": true } };
+  assert.equal(resolveFeatureFlag(id, alpha), false, "the upgrade turns it off even with Enable all");
+  assert.equal(resolveFeatureFlag("local-inspector", alpha), false, "the retired id enables nothing");
+  const anyWrite = applyFeatureFlagIntent(alpha, { kind: "master", enabled: true, enableDisabled: true });
+  assert.equal(anyWrite.ok, true);
+  if (!anyWrite.ok) return;
+  assert.equal(Object.hasOwn(anyWrite.config.overrides, "local-inspector"), false, "the next write drops the old choice");
+  assert.equal(resolveFeatureFlag(id, anyWrite.config), false);
+  const manual = applyFeatureFlagIntent(anyWrite.config, { kind: "flag", id, enabled: true });
+  assert.equal(manual.ok && resolveFeatureFlag(id, manual.config), true, "the operator can turn it on again by hand");
+});
+test("retired previews: a stored choice enables nothing, a write is refused, the next write drops it", () => {
+  const stored = { enableAll: true, overrides: Object.fromEntries(RETIRED_ALWAYS_ON.map((id) => [id, false])) };
+  for (const id of RETIRED_ALWAYS_ON) {
+    assert.equal((registry.FEATURE_FLAGS as readonly FeatureFlagDefinition[]).some((flag) => flag.id === id), false, `${id} is no longer declared`);
+    assert.equal(resolveFeatureFlag(id, { enableAll: true, overrides: { [id]: true } }), false, `${id} resolves nothing`);
+    assert.equal(applyFeatureFlagIntent(stored, { kind: "flag", id, enabled: true }).ok, false, `${id} is refused`);
+  }
+  const next = applyFeatureFlagIntent(stored, { kind: "master", enabled: true });
+  assert.equal(next.ok, true);
+  if (next.ok) assert.deepEqual(next.config.overrides, {}, "an earlier explicit off no longer survives under a retired id");
+});
+test("changing one live flag after an upgrade purges only retired choices", () => {
+  const stored = {
+    enableAll: true,
+    overrides: {
+      ...Object.fromEntries(RETIRED_ALWAYS_ON.map((id, index) => [id, index % 2 === 0])),
+      "task-shaping": true,
+      [VOICE_FLAG]: false,
+      "future-preview": true,
+    },
+  };
+  const next = applyFeatureFlagIntent(stored, { kind: "flag", id: "task-shaping", enabled: false });
+  assert.equal(next.ok, true);
+  assert.deepEqual(next.config, {
+    enableAll: true,
+    overrides: { "task-shaping": false, [VOICE_FLAG]: false, "future-preview": true },
+  });
+  assert.equal(resolveFeatureFlag(VOICE_FLAG, next.config), false, "the unrelated explicit off still wins over Enable all");
+});
+
 test("schemas bound keys and entries while accepting future ids", () => {
   assert.deepEqual(FeatureFlagsConfigSchema.parse({}), FEATURE_FLAGS_DEFAULTS);
   assert.deepEqual(FeatureFlagsConfigSchema.parse(undefined), FEATURE_FLAGS_DEFAULTS);
@@ -70,40 +150,42 @@ test("schemas bound keys and entries while accepting future ids", () => {
 });
 test("shipped registry is data-only, well formed, and disjoint from append-only tombstones", () => {
   assert.deepEqual(Object.keys(registry).sort(), [
-    "FEATURE_FLAGS", "HEADLESS_MODE_FLAG_ID", "PINNED_PLAN_CHANGE_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SESSION_AWAITING_FLAG_ID",
-    "WORK_UNIT_ID_FLAG_ID",
+    "BUG_FIX_INSPECTOR_FLAG_ID", "FEATURE_FLAGS", "HEADLESS_MODE_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "RESIDENT_CARD_NAMES_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SHAPER_SIGN_IN_FLAG_ID", "WORKFLOW_HISTORY_RETENTION_FLAG",
   ]);
-  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.WORK_UNIT_ID_FLAG_ID)?.stage, "preview",
-    "the work unit id ships as a preview");
-  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.SESSION_AWAITING_FLAG_ID)?.stage, "preview",
-    "awaiting background work ships as a preview");
-  assert.ok(registry.FEATURE_FLAGS.some(flag => flag.id === "automatic-pr-branch-update" && flag.stage === "preview"));
-  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === "resident-active-hours")?.stage, "preview",
-    "resident active hours ships as a preview");
-  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === "resident-profiles-fold")?.stage, "preview",
-    "the Residents drawer's Profiles fold ships as a preview");
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.BUG_FIX_INSPECTOR_FLAG_ID)?.stage, "preview");
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.LOCAL_INSPECTOR_FLAG_ID)?.stage, "preview");
   assert.equal(registry.HEADLESS_MODE_FLAG_ID, "headless-mode");
   assert.deepEqual(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.HEADLESS_MODE_FLAG_ID), {
     id: "headless-mode",
     label: "Headless mode",
     description: "Dispatch work to Mission Control from a Claude Code terminal session.",
     stage: "preview",
-    keywords: ["headless", "terminal", "cli", "dispatch"],
+    sessionSetting: "Enables terminal dispatch authority.",
+    keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
   });
-  // Session control requests ships off until the operator opts in.
-  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === "session-control-requests")?.stage, "preview");
-  assert.deepEqual(registry.RETIRED_FEATURE_FLAG_IDS, []);
+  // Retired features are unconditional: their ids are tombstones, never definitions.
+  assert.deepEqual(registry.RETIRED_FEATURE_FLAG_IDS, [
+    "codex-resident-native-mcp", "local-inspector", "headless-pane-extras", ...RETIRED_ALWAYS_ON,
+  ]);
   const flags: readonly FeatureFlagDefinition[] = registry.FEATURE_FLAGS;
   const ids = flags.map((flag) => flag.id);
   assert.ok(ids.includes("task-shaping"), "the task shaping preview is declared");
-  assert.equal(flags.find((flag) => flag.id === "async-input")?.stage, "preview", "ask without stopping ships as a preview");
-  assert.equal(flags.find((flag) => flag.id === "filed-plan-decisions")?.stage, "preview", "filed plan decisions ships as a preview");
-  assert.ok(ids.indexOf("filed-plan-decisions") === ids.indexOf("async-input") + 1, "filed plan decisions sits beside the flag it needs");
-  // Reports and inbox upgrades ships as a preview, off until the operator opts in.
-  const inbox = flags.find((flag) => flag.id === INBOX_FLAG);
-  assert.equal(inbox?.stage, "preview", "reports and inbox upgrades ships as a preview");
-  assert.equal(inbox?.label, "Reports and inbox upgrades");
-  assert.equal(resolveFeatureFlag(INBOX_FLAG as FeatureFlagId, FEATURE_FLAGS_DEFAULTS, flags), false, "off by default");
+  // Shaper sign-in ships as a preview beside the task shaping preview it extends.
+  assert.deepEqual(flags.find((flag) => flag.id === "shaper-sign-in"), {
+    id: "shaper-sign-in",
+    label: "Shaper sign-in",
+    description: "Sign a remote shaper in to an OAuth-protected server from Settings > Task shaping.",
+    stage: "preview",
+    sessionSetting: "Enables credential enrollment for remote shapers.",
+    keywords: ["shaping", "shaper", "oauth", "sign-in", "login", "token"],
+  });
+  assert.equal(registry.SHAPER_SIGN_IN_FLAG_ID, "shaper-sign-in");
+  assert.ok(ids.indexOf("shaper-sign-in") === ids.indexOf("task-shaping") + 1, "shaper sign-in sits beside task shaping");
+  // Voice addressing ships as a preview, off until the operator opts in.
+  const voice = flags.find((flag) => flag.id === VOICE_FLAG);
+  assert.equal(voice?.stage, "preview", "voice addressing ships as a preview");
+  assert.equal(voice?.label, "Voice addressing");
+  assert.equal(resolveFeatureFlag(VOICE_FLAG, FEATURE_FLAGS_DEFAULTS, flags), false, "off by default");
   assert.equal(new Set(ids).size, ids.length);
   for (const flag of flags) {
     assert.match(flag.id, /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/);
@@ -116,14 +198,13 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
   assert.equal(new Set(registry.RETIRED_FEATURE_FLAG_IDS).size, registry.RETIRED_FEATURE_FLAG_IDS.length);
   // Off by default: the suite's default is every preview off.
   assert.equal(resolveFeatureFlag("task-shaping", FEATURE_FLAGS_DEFAULTS), false);
-  assert.equal(resolveFeatureFlag("async-input", FEATURE_FLAGS_DEFAULTS), false);
-  assert.equal(resolveFeatureFlag("filed-plan-decisions", FEATURE_FLAGS_DEFAULTS), false);
+  assert.equal(resolveFeatureFlag("shaper-sign-in", FEATURE_FLAGS_DEFAULTS), false);
   const files = ["src/shared/feature-flags.ts", "src/shared/feature-flag-registry.ts",
     ...readdirSync("src/server/feature-flags").map((name) => `src/server/feature-flags/${name}`)];
   for (const file of files) {
     const source = readFileSync(file, "utf8");
     assert.doesNotMatch(source, /(?:from\s*|import\s*\()["'][^"']*(?:update-preferences|\/update)\.ts/);
-    if (file.startsWith("src/shared")) assert.doesNotMatch(source, /["'](?:node:|[^"']*protocol\.ts)/);
+    if (file.startsWith("src/shared")) assert.doesNotMatch(source, /["'][^"']*protocol\.ts/);
   }
 });
 

@@ -4,8 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VERIFY_FAILURE_CAP } from "../src/server/foreman/queue-machine.ts";
@@ -14,6 +13,7 @@ import type { Session, SessionQueue } from "../src/shared/types.ts";
 import type { WorkflowStagedEvidenceList } from "../src/shared/workflow.ts";
 import { mkMuxHandle, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { waitForWorkerObservation } from "./helpers/worker-observation.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // The `prompted` wrap-up trigger, driven END TO END: the real worker binary, a stub
 // daemon, and a fake `claude`.
@@ -43,7 +43,7 @@ after(() => {
 });
 
 function tmp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = tempDir(prefix);
   temps.push(dir);
   return dir;
 }
@@ -1793,7 +1793,7 @@ test("a broken verifier gives up after the strike cap, at one strike per unhurri
   // work at all - so there are no gaps to send back and none are recorded.
   const decision = (stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted")[0]?.body as {
     decision?: { outcome: string; gaps: unknown[] };
-  }).decision;
+  })?.decision;
   assert.equal(decision?.outcome, "verification_failed", out);
   assert.deepEqual(decision?.gaps ?? [], [], out);
 });
@@ -2383,7 +2383,7 @@ test("the verification-evidence fallback claims only at its structural and verdi
     }
     if (entry.excludes) {
       const prompt = readFileSync(result.prompt, "utf8");
-      assert.match(prompt, /No evidence is registered for this work/);
+      assert.match(prompt, /2 registered items belong to another or unknown intent episode and are excluded/);
       for (const token of entry.excludes) assert.doesNotMatch(prompt, new RegExp(token));
     }
     if (entry.heldFallback) {
@@ -2742,7 +2742,6 @@ process.stdin.on("end", () => {
   assert.equal(stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0, out);
 });
 
-
 test("a held plan whose foreman_complete workflow waits on the claim receives its gaps in the same pass", async () => {
   // The reported stall: Plan Validation starts only from Foreman's completion claim, so a
   // held plan verdict used to spend that cycle silently - no run, no message, no next turn.
@@ -2935,7 +2934,6 @@ process.stdin.on("end", () => {
   assert.match(decisions[0]!, /summary="phase 3 has no dependency on phase 2"$/);
   assert.doesNotMatch(decisions[0]!, /reads the reports table/, "gap details stay out of the log");
 });
-
 
 test("capture timestamps and unrelated episodes do not invalidate registered proof", async () => {
   const original = registeredCommandEvidence();

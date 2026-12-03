@@ -5,29 +5,22 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
-import { INBOX_MESSAGES } from "../../src/shared/inbox.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
+import type { ResidentProfile } from "../../src/shared/residents.ts";
 
 /**
- * What is at stake: with the `inbox` preview flag on, a session the daemon's stall rules flag
- * gets a row in the inbox's Stuck section that says why and offers the fix in place, counts in
- * "to answer", leaves on its own when the session moves, and stays dismissed across a reload.
- * A row about a queue alone offers no Mark done, because there is no task to complete, and no
- * card offers Cancel.
+ * What is at stake: the daemon's real stall detector feeds the dashboard. An idle resident between
+ * turns raises no stall, while an ordinary session idle with work open does, and that idle stall
+ * is drawn as a Stalled card in Idle rather than as an inbox Stuck row. A real parked workflow
+ * run's Stalled card resubmits that run through the daemon. The Stuck rows the inbox still draws
+ * (stalls that are not idle) are driven by `inbox-stuck-actions.spec.ts`; the Stalled card's other
+ * fixes by `idle-stalled.spec.ts` and `idle-stalled-actions.spec.ts`.
  *
  * Real daemon, real stall detector, real routes and the real built dashboard; the agents are
  * the suite's fakes. The idle rule's threshold is lowered to its one-minute floor and the spec
  * waits it out, as `line-review-parked-run.spec.ts` does: the clock the rule reads is the
  * session's in-memory `lastActivity`, which is not stored in the database, so there is no row
  * to age instead.
- *
- * One reply is scripted. A queue-only stall needs a live session whose task is over while its
- * queue is open, and no route produces one from a dispatch: completing a task closes its
- * worktree session (`TaskManager.complete`), and a dispatch always cuts a worktree. So session B
- * really stalls on its open task, and the browser's copy of `/api/away/stalls` reports B's
- * facts as the daemon reports a queue-only stall (`detectStall`'s facts are pinned in
- * `test/stall.test.ts`). Everything the row then does goes through the real daemon.
  */
 
 const EVIDENCE = artifactsDir("inbox-stuck");
@@ -38,7 +31,6 @@ async function capture(target: Locator, name: string, page: Page): Promise<void>
   await page.mouse.move(0, 0);
   await expect(page.locator(".tooltip")).toHaveCount(0, { timeout: 3000 }).catch(() => undefined);
   await target.screenshot({ path: join(EVIDENCE, `${name}.png`) });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/inbox-stuck/${name}.png`);
 }
 
@@ -50,12 +42,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
-}
-
-async function setInbox(daemon: DaemonHandle, enabled: boolean): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id: "inbox", enabled }, "PUT");
-  expect(config.overrides.inbox).toBe(enabled);
 }
 
 /** Dispatch one fake agent on a task and wait for its first turn to settle. */
@@ -71,129 +57,60 @@ async function dispatch(daemon: DaemonHandle, title: string): Promise<{ task: Ta
   return { task, session };
 }
 
-async function openInbox(page: Page): Promise<Locator> {
-  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
-  const button = page.locator("button.pulse-seg", { hasText: "to answer" });
-  await expect(async () => {
-    if (!(await inbox.isVisible())) await button.click({ timeout: 3000 });
-    await expect(inbox).toBeVisible({ timeout: 3000 });
-  }).toPass({ timeout: 45_000 });
-  await expectContentClearsBorder(inbox);
-  return inbox;
+/**
+ * Put the dashboard in the Board layout, where a Stalled card's facts and fixes are drawn. The
+ * fixture pins Console; written to the daemon as `idle-stalled.spec.ts` does it.
+ */
+async function useBoardLayout(page: Page, daemon: DaemonHandle): Promise<void> {
+  const { config } = await api<{ config?: { layout?: string } }>(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  expect(config?.layout, "the daemon accepted the Board layout").toBe("board");
+  await page.reload();
+  await expect(page.locator("main.board")).toBeVisible();
 }
 
-const toAnswer = (page: Page) => page.locator("button.pulse-seg", { hasText: "to answer" }).locator(".pulse-n");
-const stuckRow = (inbox: Locator, name: string) => inbox.getByRole("region", { name: `${name} is stuck` });
+const toAnswer = (page: Page) => page.locator("button.pulse-seg", { hasText: "to answer" });
+const stalledCard = (page: Page, session: Session) => page.getByRole("group", { name: `Why ${session.name} stalled` });
 
-test("a stalled session gets a Stuck row with the fix in place, and the row leaves when the fix lands", async ({ dashboard: page, daemon }) => {
-  test.setTimeout(330_000);
-  await setInbox(daemon, true);
-  await api(daemon, "/api/away", { detectStalls: true, stallUnfinishedMinutes: 1 }, "PUT");
-
-  // A: an open task, finished from the row. C: an open task, told to continue. B: drawn as a
-  // queue-only stall (see the note above), so its row has no task to mark done.
-  const a = await dispatch(daemon, "Fix the parser");
-  const c = await dispatch(daemon, "Tidy the changelog");
-  const b = await dispatch(daemon, "Drain the queue");
-  await page.route("**/api/away/stalls", async (route) => {
-    const response = await route.fetch();
-    const stalls = await response.json() as Array<{ sessionId: string; facts?: unknown; fingerprint?: string }>;
-    const facts = { kind: "unfinished-work", task: null, queueOpen: 1 };
-    await route.fulfill({
-      response,
-      json: stalls.map((stall) => stall.sessionId === b.session.id
-        ? { ...stall, facts, fingerprint: JSON.stringify(facts) }
-        : stall),
-    });
-  });
-
-  // The daemon's own answer first, so a failure separates "the rule never fired" from "the
-  // dashboard never drew it".
-  await expect.poll(async () => {
-    const stalls = await api<Array<{ sessionId: string; kind: string }>>(daemon, "/api/away/stalls");
-    return [a, b, c].map(({ session }) => stalls.find((s) => s.sessionId === session.id)?.kind ?? null);
-  }, { timeout: 180_000, intervals: [2_000] }).toEqual(["unfinished-work", "unfinished-work", "unfinished-work"]);
-
-  await expect(toAnswer(page)).toHaveText("3", { timeout: 15_000 });
-  const inbox = await openInbox(page);
-  await expect(inbox.locator("h4.inbox-section", { hasText: /^Stuck$/ })).toBeVisible();
-  // One row per stuck session, never also drawn under Waiting on you.
-  await expect(inbox.locator("h4.inbox-section", { hasText: "Waiting on you" })).toHaveCount(0);
-
-  const rowA = stuckRow(inbox, a.task.title);
-  await expect(rowA).toContainText("Idle with work open");
-  await expect(rowA).toContainText(/idle \d+m with work unfinished/);
-  await expect(rowA).toContainText('Open: the task "Fix the parser".');
-  for (const name of ["Continue", "Mark done", "Open session"]) {
-    await expect(rowA.getByRole("button", { name, exact: true })).toBeVisible();
-  }
-  await expect(rowA.getByRole("button", { name: `Dismiss ${a.task.title} from the inbox` })).toBeVisible();
-  await expect(rowA.getByRole("textbox", { name: `Message ${a.task.title}` })).toBeVisible();
-
-  const rowB = stuckRow(inbox, b.task.title);
-  await expect(rowB).toContainText("Open: 1 open queue item. A queue's items are handled in the session.");
-  await expect(rowB.getByRole("button", { name: "Continue", exact: true })).toBeVisible();
-  await expect(rowB.getByRole("button", { name: "Open session", exact: true })).toBeVisible();
-  await expect(rowB.getByRole("button", { name: "Mark done" })).toHaveCount(0);
-
-  // No inbox card offers Cancel.
-  await expect(inbox.getByRole("button", { name: /cancel/i })).toHaveCount(0);
-  await capture(inbox, "01-stuck-section", page);
-
-  // Dismiss holds across a reload, and leaves "to answer".
-  await rowB.getByRole("button", { name: `Dismiss ${b.task.title} from the inbox` }).click();
-  await expect(rowB).toHaveCount(0);
-  await expect(toAnswer(page)).toHaveText("2");
-  await page.reload();
-  await expect(toAnswer(page)).toHaveText("2", { timeout: 15_000 });
-  let reopened = await openInbox(page);
-  await expect(stuckRow(reopened, b.task.title)).toHaveCount(0);
-
-  // Continue puts the fixed text in the agent's conversation, and the session working again
-  // takes its row away.
-  const rowC = stuckRow(reopened, c.task.title);
-  await rowC.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect.poll(async () => {
-    const served = await api<{ messages: Array<{ role: string; text: string }> }>(
-      daemon, `/api/sessions/${encodeURIComponent(c.session.id)}/transcript`);
-    return served.messages.some((m) => m.role === "user" && m.text.includes(INBOX_MESSAGES.continue));
-  }, { timeout: 30_000 }).toBe(true);
-  await expect(rowC).toHaveCount(0, { timeout: 30_000 });
-  await expect(toAnswer(page)).toHaveText("1", { timeout: 15_000 });
-
-  // Mark done completes the task, and the row leaves.
-  reopened = page.getByRole("dialog", { name: "Attention inbox" });
-  if (!(await reopened.isVisible())) reopened = await openInbox(page);
-  await stuckRow(reopened, a.task.title).getByRole("button", { name: "Mark done", exact: true }).click();
-  await expect.poll(async () => (await api<Task[]>(daemon, "/api/tasks")).find((t) => t.id === a.task.id)?.status,
-    { timeout: 15_000 }).toBe("done");
-  await expect(stuckRow(reopened, a.task.title)).toHaveCount(0, { timeout: 30_000 });
-  await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toHaveCount(0, { timeout: 15_000 });
-});
-
-test("with the inbox flag off a stalled session draws no Stuck row, and the fixed-message route refuses", async ({ dashboard: page, daemon }) => {
+test("an idle resident between turns raises no stall while an unfinished task is a Stalled card, and neither is an inbox row", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
   await api(daemon, "/api/away", { detectStalls: true, stallUnfinishedMinutes: 1 }, "PUT");
-  const a = await dispatch(daemon, "Fix the parser");
+  const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+    identity: { name: "Between-turn inspector" },
+    instructions: { markdown: "Wait for your next scheduled inspection." },
+    workspace: { defaultRepoRoot: daemon.repo },
+    execution: { model: "claude-fable-5" },
+    loop: { prompt: "Inspect again.", delaySeconds: 3600, minDelaySeconds: 1 },
+  } });
+  await api(daemon, `/api/residents/profiles/${profile.id}/launch`, {
+    repoRoot: daemon.repo, requestId: "inbox-resident-idle",
+  });
+  let resident!: Session;
+  await expect.poll(async () => {
+    resident = (await api<Session[]>(daemon, "/api/sessions")).find(s => s.task?.kind === "resident")!;
+    return resident?.state;
+  }, { timeout: 60_000 }).toBe("idle");
+  expect(resident.task?.status).toBe("running");
+
+  // Launch the control afterward: once it stalls, the resident's quiet clock has also
+  // crossed the same threshold. Neither the detector nor its HTTP response is mocked.
+  const ordinary = await dispatch(daemon, "Unfinished parser repair");
   await expect.poll(async () => {
     const stalls = await api<Array<{ sessionId: string }>>(daemon, "/api/away/stalls");
-    return stalls.some((s) => s.sessionId === a.session.id);
+    return stalls.some(s => s.sessionId === ordinary.session.id);
   }, { timeout: 180_000, intervals: [2_000] }).toBe(true);
-  // Long enough for the dashboard's 5s poll to have carried the stall in.
-  await page.waitForTimeout(6_000);
-  await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toHaveCount(0);
-  const refused = await fetch(`${daemon.baseURL}/api/sessions/${a.session.id}/inbox-message`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "continue" }),
-  });
-  expect(refused.status).toBe(403);
 
-  // Turned on with the page open, the same stall becomes a row.
-  await setInbox(daemon, true);
-  await expect(toAnswer(page)).toHaveText("1", { timeout: 15_000 });
-  const inbox = await openInbox(page);
-  await expect(stuckRow(inbox, a.task.title)).toBeVisible();
+  await useBoardLayout(page, daemon);
+  await expect(stalledCard(page, ordinary.session)).toBeVisible({ timeout: 15_000 });
+  await expect(stalledCard(page, resident)).toHaveCount(0);
+  await page.waitForTimeout(6_000); // one stall poll, so a row that was coming would be drawn
+  await expect(toAnswer(page)).toHaveCount(0);
+  const stalls = await api<Array<{ sessionId: string }>>(daemon, "/api/away/stalls");
+  expect(stalls.map(s => s.sessionId)).toEqual([ordinary.session.id]);
+  const current = (await api<Session[]>(daemon, "/api/sessions")).find(s => s.id === resident.id)!;
+  expect(current.state).toBe("idle");
+  expect(current.task?.status).toBe("running");
+  expect(current.lastActivity).toBe(resident.lastActivity);
+  await capture(page.locator("main.board"), "resident-between-turns", page);
 });
 
 /**
@@ -259,9 +176,8 @@ async function runOf(daemon: DaemonHandle, runId: string): Promise<{ status: str
   return run;
 }
 
-test("Resubmit on a real parked run's Stuck row reopens that run through the daemon", async ({ dashboard: page, daemon }) => {
+test("Resubmit on a real parked run's Stalled card reopens that run through the daemon", async ({ dashboard: page, daemon }) => {
   test.setTimeout(330_000);
-  await setInbox(daemon, true);
   await api(daemon, "/api/away", { detectStalls: true, stallUnfinishedMinutes: 1 }, "PUT");
   const { runId, sessionId } = await seedParkedRun(page, daemon, "Stuck review");
   const parked = await runOf(daemon, runId);
@@ -273,29 +189,28 @@ test("Resubmit on a real parked run's Stuck row reopens that run through the dae
     return mine ? `${mine.kind}:${mine.facts?.resubmittable}` : null;
   }, { timeout: 180_000, intervals: [2_000] }).toBe("workflow-parked:true");
 
-  const inbox = await openInbox(page);
-  const row = inbox.getByRole("region").filter({ hasText: "Stuck review repair round" });
-  await expect(row).toContainText("Workflow run parked");
-  await expect(row).toContainText(`Missing step: a resubmission to reopen Stuck review round ${parked.round}.`);
+  await useBoardLayout(page, daemon);
+  const session = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.id === sessionId)!;
+  const row = stalledCard(page, session);
+  await expect(row).toContainText(`a resubmission to reopen Stuck review round ${parked.round}.`, { timeout: 15_000 });
   await expect(row.getByRole("button", { name: "Tell it to push" })).toHaveCount(0);
   await expect(row.getByRole("button", { name: "Continue" })).toHaveCount(0);
   await capture(row, "07-real-parked-resubmit", page);
 
   // Nothing changed since the round: the daemon refuses until someone confirms an unchanged
-  // resubmission, which only the run's own page offers, so the row says to go there.
+  // resubmission, which only the run's own page offers, so the card says to go there.
   await row.getByRole("button", { name: "Resubmit", exact: true }).click();
   await expect(row.getByRole("alert")).toHaveText(
     "The repository has not changed since round 1; confirm an unchanged resubmission to review it anyway. Open run to confirm it there.");
   expect((await runOf(daemon, runId)).round).toBe(parked.round);
   await capture(row, "08-real-parked-unchanged", page);
 
-  // Open run leaves the inbox for that run's page on the Runs page.
+  // Open run leaves the Board for that run's page on the Runs page.
   await row.getByRole("button", { name: "Open run", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "Attention inbox" })).toBeHidden();
   await expect.poll(() => new URL(page.url()).hash).toBe(`#/runs/${encodeURIComponent(runId)}`);
   await expect(page.getByText("Stuck review").first()).toBeVisible();
-  await openInbox(page);
-  await expect(row).toBeVisible();
+  await page.goBack();
+  await expect(row).toBeVisible({ timeout: 15_000 });
 
   // The session's fix lands in its checkout, as it does when an agent fixed the findings and
   // went quiet. Now Resubmit opens the next round.
@@ -303,13 +218,14 @@ test("Resubmit on a real parked run's Stuck row reopens that run through the dae
   writeFileSync(join(cwd, "stuck-fix.txt"), "the findings are fixed\n");
   execFileSync("git", ["-C", cwd, "add", "stuck-fix.txt"]);
   execFileSync("git", ["-C", cwd, "-c", "user.name=E2E", "-c", "user.email=e2e@example.invalid", "commit", "-q", "-m", "fix the findings"]);
+  // Keep the previous round in every stall poll so only a live run update can retire its controls.
+  const previousRound = await api(daemon, "/api/away/stalls");
+  await page.route("**/api/away/stalls", route => route.fulfill({ json: previousRound }));
   await row.getByRole("button", { name: "Resubmit", exact: true }).click();
-  await expect(row.getByRole("status")).toHaveText("Resubmitted the run.", { timeout: 30_000 });
-  await expect(row.getByRole("alert")).toHaveCount(0);
 
   // The daemon opened the next round on the same run.
   await expect.poll(async () => (await runOf(daemon, runId)).round, { timeout: 60_000 }).toBe(parked.round + 1);
-  // And the session is no longer stuck on that round.
-  await expect(inbox.getByRole("region").filter({ hasText: `Stuck review repair round ${parked.round} never reopened` }))
+  // And the session is no longer stalled on that round.
+  await expect(page.getByRole("group").filter({ hasText: `Stuck review repair round ${parked.round} never reopened` }))
     .toHaveCount(0, { timeout: 30_000 });
 });

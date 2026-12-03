@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { after, afterEach, test } from "node:test";
-import { mkdtempSync, rmSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
 import { execFileSync } from "node:child_process";
@@ -11,8 +10,9 @@ import type { PlanIdentity } from "../src/shared/managed-plans.ts";
 import type { ReviewItem } from "../src/shared/types.ts";
 import { STANDING_APPROVAL_NOTE, isConversationResolvedReview, isHumanResolvedReview } from "../src/shared/review-item.ts";
 import { reviewAnswerVerb } from "../src/web/lib/reviews.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = realpathSync(mkdtempSync(join(tmpdir(), "mission-standing-approval-")));
+const home = realpathSync(tempDir("mission-standing-approval-"));
 process.env.MISSION_HOME = join(home, "state");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
@@ -26,18 +26,10 @@ const { closeDb, openDb, loadConversationResolvedReviews, loadPendingReviews } =
 const { savePlan } = await import("../src/server/plans/store.ts");
 const { planAuthority } = await import("../src/server/plans/authority.ts");
 const { STANDING_FOLLOW_UP_NOTE, describeFiledPlanIdentity } = await import("../src/server/plans/publication.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { filedPlanReceipt } = await import("../src/shared/async-input.ts");
 
-/** Both flags on: `request_plan_decisions` files its form (`filed-plan-decisions`). */
-function fileForms(enabled: boolean): void {
-  for (const id of ["async-input", "filed-plan-decisions"]) {
-    assert.equal(applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
-  }
-}
-
 const managers: InstanceType<typeof WorkflowManager>[] = [];
-afterEach(async () => { for (const m of managers.splice(0)) await m.stop(); fileForms(false); });
+afterEach(async () => { for (const m of managers.splice(0)) await m.stop(); });
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
 
@@ -251,7 +243,6 @@ test("the filed answer's managed identity line is worded from the review and its
 });
 
 test("a filed final-bundle approval is bound, approves, grants the standing approval, and its answer names the plan", async () => {
-  fileForms(true);
   const f = await fixture({ messageable: true });
   const messages = new Map<string, string>();
   f.reviews.startContinuationRecovery((review, text) => { messages.set(review.id, text); return true; });
@@ -292,7 +283,6 @@ test("a filed final-bundle approval is bound, approves, grants the standing appr
 });
 
 test("publishing after a filed final-bundle approval issues the receipt for that review, and nothing publishes before it is answered", async () => {
-  fileForms(true);
   const f = await fixture({ messageable: true });
   // Withdrawn and dismissed filed forms leave publication refused.
   const withdrawn = await f.post(undefined, { asyncCapable: true });
@@ -320,7 +310,6 @@ test("publishing after a filed final-bundle approval issues the receipt for that
 });
 
 test("a withdrawn or dismissed filed final-bundle approval never approves", async () => {
-  fileForms(true);
   const f = await fixture({ messageable: true });
   const messages = new Map<string, string>();
   f.reviews.startContinuationRecovery((review, text) => { messages.set(review.id, text); return true; });
@@ -337,16 +326,6 @@ test("a withdrawn or dismissed filed final-bundle approval never approves", asyn
   assert.match(messages.get(dismissed.id)!, /nothing was approved/);
 });
 
-test("with either flag off a managed final-bundle approval still blocks in the call", async () => {
-  const f = await fixture({ messageable: true });
-  const call = await f.post(undefined, { asyncCapable: true });
-  assert.equal(call.wait, "call");
-  assert.equal(f.registry.getReview(call.id)?.waitMode, undefined);
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true }).ok, true);
-  const still = await f.post(undefined, { asyncCapable: true, title: "Approve bundle twice" });
-  assert.equal(still.wait, "call", "filed-plan-decisions alone is off");
-});
-
 /** Save the fixture's plan again as revision 2, as a scope change would. */
 async function reviseBundle(f: Awaited<ReturnType<typeof fixture>>): Promise<PlanIdentity> {
   const files = [{ name: "plan.md", content: "# Exact local plan, revised" }, { name: "plan.html", content: "<h1>Exact local plan, revised</h1>" }];
@@ -355,7 +334,6 @@ async function reviseBundle(f: Awaited<ReturnType<typeof fixture>>): Promise<Pla
 }
 
 test("a revised managed bundle form binds its own revision, approving it publishes that revision, and the withdrawn earlier form never approves", async () => {
-  fileForms(true);
   const f = await fixture({ messageable: true });
   const first = await f.post(undefined, { asyncCapable: true });
   assert.equal(first.wait, "message");
@@ -385,7 +363,6 @@ test("a revised managed bundle form binds its own revision, approving it publish
 });
 
 test("a revised bundle a standing approval covers outright is recorded as the revision, and an invalid revises binds nothing", async () => {
-  fileForms(true);
   const f = await fixture({ messageable: true });
   const open = await f.post(undefined, { asyncCapable: true, title: "Approve bundle, still open" });
   const granted = await f.post(undefined, { asyncCapable: true });
@@ -412,7 +389,6 @@ test("a revised bundle a standing approval covers outright is recorded as the re
 
 
 test("a reused standing approval answers a revision request only when it is that same revision; otherwise revises is checked and applied", async () => {
-  fileForms(true);
   const f = await fixture({ messageable: true });
   const open = await f.post(undefined, { asyncCapable: true, title: "Approve bundle, still open" });
   const granted = await f.post(undefined, { asyncCapable: true });
@@ -448,7 +424,6 @@ test("a reused standing approval answers a revision request only when it is that
 });
 
 test("a standing approval whose record fails takes its plan binding back, so no binding names a missing review", async () => {
-  fileForms(true);
   const f = await fixture({ messageable: true });
   const granted = await f.post(undefined, { asyncCapable: true });
   assert.equal((await f.resolve(granted.id, { ...f.approve, approveFutureBundles: true })).status, 200);

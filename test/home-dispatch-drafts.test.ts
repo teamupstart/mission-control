@@ -3,12 +3,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, mock, test } from "node:test";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
-const home = realpathSync(mkdtempSync(join(tmpdir(), "mission-home-dispatch-drafts-")));
+const home = realpathSync(tempDir("mission-home-dispatch-drafts-"));
 process.env.MISSION_HOME = home;
 
 const { buildApp } = await import("../src/server/routes.ts");
@@ -29,6 +28,7 @@ const { configuredTerminalDeps } = await import("../src/server/terminals-config.
 const { OK, fakeEmulator, fakeMultiplexer } = await import("./helpers/terminal-fakes.ts");
 const { mkMuxHandle } = await import("./helpers/session-fixture.ts");
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
+import { tempDir } from "./temp-root.mjs";
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
@@ -59,7 +59,7 @@ const tmux = fakeMultiplexer({
 const focusTerminals = {
   ...configuredTerminalDeps,
   multiplexers: { tmux, herdr: fakeMultiplexer({ id: "herdr" }), cmux: fakeMultiplexer({ id: "cmux" }) },
-  emulators: { wezterm: fakeIterm, ghostty: fakeIterm, iterm: fakeIterm },
+  emulators: { ...configuredTerminalDeps.emulators, wezterm: fakeIterm, ghostty: fakeIterm, iterm: fakeIterm },
   installed: () => true,
 };
 const app = buildApp({
@@ -130,6 +130,12 @@ test("dispatch-options answers a registered home session with pages, and refuses
   const { questions } = shared.HomeDispatchOptionsResponseSchema.parse(await res.json());
   assert.deepEqual([...new Set(questions.map((q) => q.id))], ["start", "kind"], "inside a repository there is no Repo page");
   assert.equal(questions.find((q) => q.id === "kind")!.options[0]!.value, "bugfix");
+  // The first screen is built by the daemon: two choices under the Mission Control header, check-in inside Dispatch.
+  const start = questions.filter((q) => q.id === "start");
+  assert.equal(start.length, 1);
+  assert.equal(start[0]!.header, "Mission Control");
+  assert.deepEqual(start[0]!.options.map((o) => o.label), ["Dispatch a Mission Control task", "Just chat"]);
+  assert.equal(questions.filter((q) => q.id === "kind").flatMap((q) => q.options).at(-1)!.value, "check-in");
 
   const withKind = await post("/dispatch/dispatch-options", { sessionId: "s1", cwd: repo, entry: "command", kind: "ship" });
   const pages = shared.HomeDispatchOptionsResponseSchema.parse(await withKind.json()).questions;
@@ -447,8 +453,7 @@ test("the daemon builds the banner on a startup registration only", async () => 
     entrypoint: "cli", interactive: true, beforeFirstPrompt: true, launcherDisabled: false,
   });
   const startup = shared.HomeSessionRegistrationAnswerSchema.parse(await (await reg("startup")).json());
-  assert.equal(startup.banner?.length, 3);
-  assert.equal(startup.banner![2], "mod and daemon versions differ | run mctl doctor");
+  assert.deepEqual(startup.banner, ["◆ mod and daemon versions differ | run mctl doctor"]);
   for (const source of ["resume", "clear", "compact"]) {
     assert.equal(shared.HomeSessionRegistrationAnswerSchema.parse(await (await reg(source)).json()).banner, undefined, source);
   }
@@ -464,15 +469,16 @@ test("a startup registration with matching versions returns the daemon's counts 
   });
   const first = shared.HomeSessionRegistrationAnswerSchema.parse(await (await reg()).json());
   assert.equal(first.offerLauncher, true);
-  assert.equal(first.banner![0]!.includes("Claude Code"), true);
-  const expected = (counts: typeof first.counts, menuOffered: boolean) =>
-    dispatchBannerPlain({ harness: "claude", counts, menuOffered, versionMismatch: false })[2];
-  assert.equal(first.banner![2], expected(first.counts, true), "the banner shows the daemon's own counts and the launcher decision");
-  assert.match(first.banner![2]!, /I will ask how you want to start$/);
+  assert.equal(first.banner!.length, 1, "the banner is one line");
+  assert.ok(first.global, "the answer carries the global counts the banner words");
+  const expected = (menuOffered: boolean) =>
+    dispatchBannerPlain({ harness: "claude", global: first.global!, menuOffered, versionMismatch: false })[0];
+  assert.equal(first.banner![0], expected(true), "the banner shows the global counts and the launcher decision");
+  assert.doesNotMatch(first.banner![0]!, /\/mission-dispatch/);
   const again = shared.HomeSessionRegistrationAnswerSchema.parse(await (await reg()).json());
   assert.equal(again.offerLauncher, false);
-  assert.equal(again.banner![2], expected(again.counts, false));
-  assert.match(again.banner![2]!, /\/mission-dispatch opens the menu$/);
+  assert.equal(again.banner![0], expected(false));
+
 });
 
 test("a repository name matches case-insensitively, and several matches are refused by name", async () => {

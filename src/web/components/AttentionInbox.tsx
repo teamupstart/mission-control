@@ -1,8 +1,8 @@
-import { useContext, useState } from "react";
-import { INBOX_FLAG } from "@shared/inbox.ts";
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { VOICE_FLAG } from "@shared/voice.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
-import { ResidentNamesContext, agentNameView, type AgentNameView } from "../lib/agent-names.ts";
-import { AgentName } from "./AgentName.tsx";
+import { ResidentNamesContext, agentNamePairView, agentNameView, type AgentNameView } from "../lib/agent-names.ts";
+import { AgentNameWithCallSign, InboxActionButton } from "./AgentName.tsx";
 import { ensembleStageWord } from "@shared/ensemble.ts";
 import {
   PIPELINE_HALT_ACTIONS,
@@ -19,11 +19,18 @@ import { Tooltip } from "./Tooltip.tsx";
 import { AgentDot, EnsembleProgressDots } from "./session-bits.tsx";
 import { ReviewCard } from "./ReviewModal.tsx";
 import { requestComposerFocus } from "../lib/composer-focus.ts";
+import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
+import type { Session, ReviewItem } from "@shared/types.ts";
 import type { SnoozedQuestion } from "../lib/review-snooze.ts";
 import { SnoozedInboxRow } from "./ReviewSnooze.tsx";
 import { ReportCard } from "./ReportCard.tsx";
-import type { ReplyTarget, ReportItem } from "@shared/reports.ts";
+import { reportAuthorLabel, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
 import type { ReportEntryControls, ReportPublishState } from "../lib/sessionReports.ts";
+import { SessionControlRequestCard } from "./SessionControlRequestCard.tsx";
+import { activePaneDialog } from "@shared/session.ts";
+import { PaneDialogPrompt } from "./PaneDialogPrompt.tsx";
+import { InboxSplitView } from "./InboxSplitView.tsx";
+import { inboxSplitEntries, initialSplitKey, type InboxSplitEntry } from "../lib/inbox-split.ts";
 import { StuckCard } from "./StuckCard.tsx";
 import {
   PausedResidentsContext,
@@ -57,7 +64,7 @@ import {
  * one button without deciding what a stale menu does to it. It gets a row saying who is stuck
  * and a click through to the card that can answer it.
  *
- * EVERY row can be dismissed, whether or not what it reports has been resolved. Some rows have
+ * Most rows can be dismissed before they are resolved. Control requests stay until answered or withdrawn. Some rows have
  * nothing to answer here at all - a Pipeline lifecycle problem, a halt the engine's own CLI
  * clears - and a queue that could only be drained by fixing everything in it kept showing them
  * on every open. Dismiss removes the row from this list and from the `to answer` count, and the
@@ -69,6 +76,7 @@ import {
 /** The heading each kind of obligation sits under. The fold groups them; this names them. */
 const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   ensemble_decision: "Decisions",
+  session_control_request: "Session control requests",
   session_reviews: "Questions from agents",
   session_dialog: "Parked on a menu",
   pipeline_halt: "Pipeline halts",
@@ -90,6 +98,15 @@ export interface InboxReportControls extends ReportEntryControls {
   onReply: (report: ReportItem, text: string) => Promise<string | null>;
   /** Start, or retry, its follow-up task. Resolves to why it failed, or null. */
   onFollowUp: (report: ReportItem, text: string) => Promise<string | null>;
+  /** Author keys whose reports are muted. A listed row never has one; the pinned band may. */
+  mutedAuthors: ReadonlySet<string>;
+  /** Mute this report's author. Resolves to why the daemon refused, or null. */
+  onMute: (report: ReportItem) => Promise<string | null>;
+  /**
+   * Mark all read, for exactly these ids: the reports the Reports section lists at the click.
+   * Resolves to why the daemon refused, or null.
+   */
+  onMarkAllRead: (ids: readonly string[]) => Promise<string | null>;
   /** Publish its attached document as a scout archive. The outcome lands in `publishStateFor`. */
   onPublish: (report: ReportItem) => void;
   /** Its Publish as scout state: in flight, and why the last attempt published nothing. */
@@ -98,9 +115,19 @@ export interface InboxReportControls extends ReportEntryControls {
   onOpenArchive: (report: ReportItem) => void;
 }
 
+/**
+ * A report opened from its notification that the inbox does not list: unlisted by
+ * the setting, already read, or from an author muted after the notification arrived. Drawn on its
+ * own above every section, outside the fold, so it moves no section and changes no figure.
+ */
+export type PinnedReport =
+  | { status: "loading" }
+  | { status: "ready"; report: ReportItem }
+  | { status: "failed" };
 
 export function AttentionInbox({
   fold,
+  focusSessionId,
   snoozed = [],
   onClose,
   onDismiss,
@@ -112,9 +139,15 @@ export function AttentionInbox({
   onOpenRun = (runId) => {
     window.location.hash = `#/runs/${encodeURIComponent(runId)}`;
   },
+  onComplete,
   onReplyBox,
+  pinned = null,
+  files,
+  onOpenPath,
 }: {
   fold: AttentionFold;
+  /** Session whose first visible question should receive focus when the inbox opens. */
+  focusSessionId?: string | null;
   /**
    * Questions the operator chose "Remind me later" on, listed in their own section after
    * everything that needs an answer now. Outside the fold and its `total` on purpose: nothing
@@ -133,22 +166,48 @@ export function AttentionInbox({
   onOpenSession: (sessionId: string) => void;
   onOpenPipelineCommission?: (commissionId: string) => void;
   /**
-   * The Reports section's state and actions (`inbox` flag). Required, with no inert default: a
+   * The Reports section's state and actions. Required, with no inert default: a
    * Reports row whose toggle and Mark read did nothing would look like a working inbox.
    */
   reports: InboxReportControls;
   /**
    * The operator's dismissals are not known yet (still loading, or unreadable), so every row
-   * that can be dismissed is held back and only reports are listed. The heading then says the
+   * that can be dismissed is held back. Reports and control requests remain available. The heading then says the
    * answers are held rather than claiming there is nothing to answer.
    */
   held?: boolean;
   /** Open a workflow run on the Runs page, for a Stuck row about a parked run. */
   onOpenRun?: (runId: string) => void;
+  /** Open a session's Complete dialog, for a Stuck row's Mark done. The inbox closes first, like every deep link. */
+  onComplete?: (sessionId: string) => void;
   /** A Stuck row's message box appearing or going, by session (the `onReplyBox` contract). */
   onReplyBox?: (sessionId: string, present: boolean) => void;
+  /** The report a notification opened that no section lists, drawn above them; null for none. */
+  pinned?: PinnedReport | null;
+  /**
+   * The session files store, for the checkout listing that decides which paths a question's
+   * text names - the same listing the per-session review modal reads, so a question links its
+   * files the same way whichever surface the operator answers it from.
+   */
+  files?: SessionFilesController;
+  /** Open one checkout file in the session's Files tab. The inbox closes first, like every deep link. */
+  onOpenPath?: (sessionId: string, path: string) => void;
 }): React.JSX.Element {
-  const reportsOn = useFeatureFlag(INBOX_FLAG);
+  const [initialQuestionId] = useState(() => {
+    if (!focusSessionId) return;
+    for (const item of fold.items) {
+      if (item.kind === "session_reviews" && item.session.id === focusSessionId) {
+        return item.reviews[0]?.id;
+      }
+    }
+  });
+  const questionTitle = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    const title = questionTitle.current;
+    if (!title) return;
+    title.focus({ preventScroll: true });
+    title.scrollIntoView({ block: "center" });
+  }, []);
   // A refused Mark read, by report, drawn under its card until it is tried again.
   const [readRefused, setReadRefused] = useState<ReadonlyMap<string, string>>(new Map());
   const markRead = (report: ReportItem) => {
@@ -162,8 +221,48 @@ export function AttentionInbox({
       if (error) setReadRefused((current) => new Map(current).set(report.id, error));
     });
   };
+  // A refused Mute shares the card's error line with a refused Mark read: one line, the latest.
+  const mute = (report: ReportItem) => {
+    void reports.onMute(report).then((error) => {
+      if (error) setReadRefused((current) => new Map(current).set(report.id, error));
+    });
+  };
+  // Mark all read sends the ids the Reports section lists now, never the pinned band's report:
+  // a report that arrives after the click, or one opened only from a notification, stays.
+  const listedReportIds = fold.items.flatMap((item) => (item.kind === "agent_reports" ? item.reports.map((report) => report.id) : []));
+  // A refused Mark all read, kept with the reports the press was for, and drawn only while one of
+  // them is still listed. Cleared another way (Mark read, a reply, a mute), the line goes with
+  // them, and a report that arrives later never brings back a refusal nobody made for it. After a
+  // press refused partway, the reports of the refused batch are still listed, so the reason stays.
+  const [markAllRefused, setMarkAllRefused] = useState<{ error: string; ids: ReadonlySet<string> } | null>(null);
+  const markAllRead = () => {
+    setMarkAllRefused(null);
+    const ids = listedReportIds;
+    void reports.onMarkAllRead(ids).then((error) => setMarkAllRefused(error ? { error, ids: new Set(ids) } : null));
+  };
+  const markAllRefusal = markAllRefused && listedReportIds.some((id) => markAllRefused.ids.has(id))
+    ? markAllRefused.error
+    : null;
   // Every deep link LEAVES: what it opens is somewhere else, and an inbox still covering it
   // would hide the thing the click asked for. Answering a review in place does not close.
+  // The path handler is built ONCE and reads the latest `onClose` and `onOpenPath` through refs.
+  // It reaches every question's `Markdown`, whose memo compares the link handler by identity,
+  // and App rebuilds both props on every render - a fresh wrapper here re-parsed every open
+  // question on every SSE frame, where the inbox used to pass no handler and never did.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const openPathRef = useRef(onOpenPath);
+  openPathRef.current = onOpenPath;
+  const pathsLinkable = Boolean(onOpenPath);
+  const openPathAndLeave = useMemo(
+    () => pathsLinkable
+      ? (sessionId: string, path: string) => {
+          closeRef.current();
+          openPathRef.current?.(sessionId, path);
+        }
+      : undefined,
+    [pathsLinkable],
+  );
   const leave = (go: () => void) => () => {
     onClose();
     go();
@@ -192,19 +291,84 @@ export function AttentionInbox({
       if (error) setRefused((current) => new Map(current).set(item.id, { error, said }));
     });
   };
-  let section: AttentionItem["kind"] | null = null;
+
+  // The report a notification opened, as its band draws it. The split pane draws the same card.
+  const pinnedCard = (report: ReportItem) => (
+    <ReportCard
+      report={report}
+      open={reports.openReportId === report.id}
+      target={reports.targetFor(report)}
+      onToggle={() => reports.onToggle(report)}
+      onMarkRead={() => markRead(report)}
+      onReply={(text) => reports.onReply(report, text)}
+      onFollowUp={(text) => reports.onFollowUp(report, text)}
+      muted={reports.mutedAuthors.has(report.author.key)}
+      onMute={() => mute(report)}
+      onOpenDocument={() => reports.onOpenDocument(report)}
+      onPublish={() => reports.onPublish(report)}
+      publishState={reports.publishStateFor(report)}
+      onOpenArchive={() => reports.onOpenArchive(report)}
+      error={readRefused.get(report.id) ?? null}
+    />
+  );
+  // One row's card and its refused dismissal, drawn in the pane for the selected entry, narrowed
+  // to its one question or report.
+  const itemNode = (item: AttentionItem) => (
+    <>
+      <InboxItem
+        item={item}
+        initialQuestionId={initialQuestionId}
+        questionTitleRef={questionTitle}
+        reports={reports}
+        onMarkRead={markRead}
+        onMute={mute}
+        readRefused={readRefused}
+        dismissButton={<DismissButton item={item} onDismiss={dismiss(item)} />}
+        onOpenEnsemble={(runId) => leave(() => onOpenEnsemble(runId))()}
+        onOpenSession={(sessionId) => leave(() => onOpenSession(sessionId))()}
+        onOpenPipelineCommission={(commissionId) => leave(() => onOpenPipelineCommission(commissionId))()}
+        onOpenRun={(runId) => leave(() => onOpenRun(runId))()}
+        onComplete={onComplete && ((sessionId) => leave(() => onComplete(sessionId))())}
+        onReplyBox={onReplyBox}
+        files={files}
+        onOpenPath={openPathAndLeave}
+        onDismiss={dismiss(item)}
+        onLeave={onClose}
+      />
+      {saysNothingNew(item, refused.get(item.id)?.said) && (
+        <p className="inbox-line inbox-error" role="alert">
+          {refused.get(item.id)!.error}
+        </p>
+      )}
+    </>
+  );
+  const markAllButton = (
+    <InboxActionButton
+      action="mark-all-read"
+      name={SECTION_TITLES.agent_reports}
+      className="btn btn-ghost inbox-section-action"
+      tooltip={`Mark the ${listedReportIds.length} listed report${listedReportIds.length === 1 ? "" : "s"} read. A report that arrives after this click stays`}
+      onClick={markAllRead}
+    />
+  );
+  const emptyText = snoozed.length > 0
+    ? "Nothing needs an answer right now. Snoozed questions come back here on their own at the time you chose."
+    : "You are all clear. Agents' questions, ensemble decisions and stuck finalizations collect here as they arrive.";
+  const pinnedReport = pinned?.status === "ready" ? pinned.report : null;
+  const splitEntries = inboxSplitEntries(fold, snoozed, pinnedReport);
 
   return (
     <Overlay
       id={OVERLAY_IDS.attention}
       onClose={onClose}
-      className="modal attention-inbox"
+      className="modal attention-inbox is-split"
       // `Overlay` defaults `role` to undefined, and an `aria-label` on a role-less div is
       // dropped by most screen readers - so this modal announced itself as nothing at all,
       // alone among the overlays (every sibling passes this). It is also what lets a test
       // address the inbox by role instead of by class.
       role="dialog"
       ariaLabel="Attention inbox"
+      ariaModal
     >
       <header className="modal-head">
         <div>
@@ -215,14 +379,12 @@ export function AttentionInbox({
             figure at the moment they were trying to drain it.
           */}
           <strong>{fold.total > 0 ? `${fold.total} to answer` : held ? "Answers held" : "Nothing to answer"}</strong>
-          {held && <span className="dim"> · they appear once your inbox dismissals can be read</span>}
+          {held && <span className="dim"> · held items appear once your inbox dismissals can be read</span>}
           {/* Enumerates the sections below, so it has to grow when one does - a subtitle that
               lists four kinds of obligation over a panel holding five reads as a panel showing
               you less than it has. */}
           <span className="dim">
-            {reportsOn
-              ? " · answers, decisions, halts, stuck sessions, stuck finalizations and reports"
-              : " · answers, decisions, halts and stuck finalizations"}
+            {" · answers, decisions, halts, stuck sessions, stuck finalizations and reports"}
           </span>
           {fold.toRead > 0 && <span className="dim"> · {fold.toRead} to read</span>}
           {snoozed.length > 0 && <span className="dim"> · {snoozed.length} snoozed</span>}
@@ -233,52 +395,117 @@ export function AttentionInbox({
           </button>
         </Tooltip>
       </header>
-      <div className="modal-body">
-        {fold.items.length === 0 && (
-          <p className="inbox-empty">
-            {snoozed.length > 0
-              ? "Nothing needs an answer right now. Snoozed questions come back here on their own at the time you chose."
-              : "You are all clear. Agents' questions, ensemble decisions and stuck finalizations collect here as they arrive."}
+      {/* A notification's report joins the list once it has loaded; until then, or when it could
+          not be loaded, this band says so. */}
+      {pinned && pinned.status !== "ready" && (
+        <section className="modal-bleed inbox-split-notice" aria-label="Opened from a notification">
+          <span className="inbox-split-kind">Opened from a notification</span>
+          <p className={`inbox-line${pinned.status === "failed" ? " inbox-error" : " dim"}`} role={pinned.status === "failed" ? "alert" : undefined}>
+            {pinned.status === "failed" ? "This report could not be loaded." : "Loading the report..."}
           </p>
-        )}
-        {fold.items.map((item) => {
-          const heading = item.kind === section ? null : SECTION_TITLES[item.kind];
-          section = item.kind;
+        </section>
+      )}
+      <InboxSplitView
+        entries={splitEntries}
+        initialKey={initialSplitKey(splitEntries, focusSessionId ?? null, reports.openReportId)}
+        openReportId={reports.openReportId}
+        onToggleReport={reports.onToggle}
+        renderEntry={(entry) => {
+          if (entry.type === "item") return itemNode(entry.item);
+          if (entry.type === "snoozed") return <SnoozedInboxRow review={entry.snoozed.review} session={entry.snoozed.session} />;
           return (
-            <div key={item.id} className="inbox-entry">
-              {heading && <h4 className="inbox-section">{heading}</h4>}
-              <InboxItem
-                item={item}
-                reports={reports}
-                onMarkRead={markRead}
-                readRefused={readRefused}
-                dismissButton={<DismissButton item={item} onDismiss={dismiss(item)} />}
-                onOpenEnsemble={(runId) => leave(() => onOpenEnsemble(runId))()}
-                onOpenSession={(sessionId) => leave(() => onOpenSession(sessionId))()}
-                onOpenPipelineCommission={(commissionId) => leave(() => onOpenPipelineCommission(commissionId))()}
-                onOpenRun={(runId) => leave(() => onOpenRun(runId))()}
-                onReplyBox={onReplyBox}
-                onDismiss={dismiss(item)}
-                onLeave={onClose}
-              />
-              {saysNothingNew(item, refused.get(item.id)?.said) && (
-                <p className="inbox-line inbox-error" role="alert">
-                  {refused.get(item.id)!.error}
-                </p>
-              )}
-            </div>
+            <section aria-label="Opened from a notification">
+              {pinnedCard(entry.report)}
+            </section>
           );
-        })}
-        {snoozed.length > 0 && (
-          <div className="inbox-entry">
-            <h4 className="inbox-section">Snoozed</h4>
-            {snoozed.map(({ review, session }) => (
-              <SnoozedInboxRow key={review.id} review={review} session={session} />
-            ))}
-          </div>
-        )}
-      </div>
+        }}
+        renderSubject={(entry) => <SplitSubject entry={entry} />}
+        headingFor={splitHeading}
+        reportsHeadAction={
+          <>
+            {markAllButton}
+            {markAllRefusal && <p className="inbox-line inbox-error inbox-split-refusal" role="alert">{markAllRefusal}</p>}
+          </>
+        }
+        emptyText={emptyText}
+      />
     </Overlay>
+  );
+}
+
+function splitHeading(entry: InboxSplitEntry): string {
+  switch (entry.group) {
+    case "pinned":
+      return "Opened from a notification";
+    case "elsewhere":
+      return "Opens elsewhere";
+    case "snoozed":
+      return "Snoozed";
+    case "read":
+      return SECTION_TITLES.agent_reports;
+    case "answer":
+      return entry.type === "item" ? SECTION_TITLES[entry.item.kind] : "";
+  }
+}
+
+/** Who a list row is about, by the same naming rule as the pane's header. */
+function SplitSubject({ entry }: { entry: InboxSplitEntry }): React.JSX.Element {
+  if (entry.type === "item") return <ItemSubject item={entry.item} />;
+  if (entry.type === "snoozed") return <span>{entry.snoozed.session.name || "(unnamed)"}</span>;
+  return <span>{reportAuthorLabel(entry.report.author)}</span>;
+}
+
+function ItemSubject({ item }: { item: AttentionItem }): React.JSX.Element {
+  return <AgentNameWithCallSign view={useInboxSubject(item)} compact />;
+}
+
+/**
+ * One session's questions, drawn through the same `ReviewCard` the per-session modal draws and
+ * fed the same checkout listing, through the same hook. Without it a question opened from here
+ * printed its paths as plain text while the very same question, opened from the conversation's
+ * badge, linked them.
+ */
+function InboxReviewCards({
+  session,
+  reviews,
+  initialQuestionId,
+  questionTitleRef,
+  onOpenSession,
+  files,
+  onOpenPath,
+}: {
+  session: Session;
+  reviews: readonly ReviewItem[];
+  initialQuestionId?: string;
+  questionTitleRef: Ref<HTMLHeadingElement>;
+  onOpenSession: (sessionId: string) => void;
+  files?: SessionFilesController;
+  onOpenPath?: (sessionId: string, path: string) => void;
+}): React.JSX.Element {
+  const checkoutPaths = useWorkspacePaths(files, session.id, Boolean(session.cwd && onOpenPath));
+  const sessionId = session.id;
+  // Stable while the handler and session are, for `Markdown`'s memo - see `openPathAndLeave`.
+  const openSessionFile = useCallback((path: string) => onOpenPath?.(sessionId, path), [onOpenPath, sessionId]);
+  const openPath = onOpenPath ? openSessionFile : undefined;
+  return (
+    <>
+      {reviews.map((review) => (
+        <ReviewCard
+          key={review.id}
+          review={review}
+          namesAsker={false}
+          titleRef={review.id === initialQuestionId ? questionTitleRef : undefined}
+          session={session}
+          note={session.note}
+          onMovedToChat={(sessionId) => {
+            onOpenSession(sessionId);
+            requestComposerFocus(sessionId);
+          }}
+          checkoutPaths={checkoutPaths}
+          onOpenPath={openPath}
+        />
+      ))}
+    </>
   );
 }
 
@@ -303,14 +530,16 @@ function saysNothingNew(item: AttentionItem, said: ReadonlySet<string> | undefin
  * What a row is about: the name its header prints, and the name its Dismiss says it removes.
  * One function for both, so the button's accessible name always matches the row it sits in.
  *
- * A row about a session names its agent by the one naming rule while the `inbox` flag is on,
- * in a resident's board colour; off, it prints the session name exactly as before.
+ * A row about a session names its agent by the one naming rule, in a resident's board colour.
+ * With `voice` on, the name stays the title and the call sign rides beside it (`agentNamePairView`), so a row
+ * reads as what the agent is working on as well as what to say to it. `spoken` is the single name
+ * the row's spoken hints address, where a call sign does stand in for the title.
  */
-function useInboxSubject(item: AttentionItem): AgentNameView {
-  const enabled = useFeatureFlag(INBOX_FLAG);
+function useInboxSubject(item: AttentionItem, form: "pair" | "spoken" = "pair"): AgentNameView {
+  const spokenNames = useFeatureFlag(VOICE_FLAG);
   const runs = useContext(ResidentNamesContext);
-  const legacy = inboxSubject(item);
-  return "session" in item ? agentNameView(item.session, legacy, enabled, runs) : { name: legacy, colorId: null };
+  if (!("session" in item)) return { name: inboxSubject(item), colorId: null };
+  return (form === "pair" ? agentNamePairView : agentNameView)(item.session, runs, spokenNames);
 }
 
 function inboxSubject(item: AttentionItem): string {
@@ -324,6 +553,7 @@ function inboxSubject(item: AttentionItem): string {
       return item.run.slug;
     case "agent_reports":
       return item.authorName;
+    case "session_control_request":
     case "session_reviews":
     case "session_dialog":
     case "session_blocked":
@@ -343,7 +573,7 @@ function inboxSubject(item: AttentionItem): string {
 function DismissButton({ item, onDismiss }: { item: AttentionItem; onDismiss: () => void }): React.JSX.Element {
   const paused = useContext(PausedResidentsContext);
   const subject = useInboxSubject(item);
-  // A row of message-mode questions (`async-input`) never had its agent waiting inside a call: the
+  // A row of message-mode questions never had its agent waiting inside a call: the
   // words follow whether that agent is still working or has stopped, as the cards below say.
   const tip =
     item.kind !== "session_reviews"
@@ -366,21 +596,30 @@ function DismissButton({ item, onDismiss }: { item: AttentionItem; onDismiss: ()
 
 function InboxItem({
   item,
+  initialQuestionId,
+  questionTitleRef,
   reports,
   onMarkRead,
+  onMute,
   readRefused,
   dismissButton,
   onOpenEnsemble,
   onOpenSession,
   onOpenPipelineCommission,
   onOpenRun,
+  onComplete,
   onDismiss,
   onReplyBox,
+  files,
+  onOpenPath,
   onLeave,
 }: {
   item: AttentionItem;
+  initialQuestionId?: string;
+  questionTitleRef: Ref<HTMLHeadingElement>;
   reports: InboxReportControls;
   onMarkRead: (report: ReportItem) => void;
+  onMute: (report: ReportItem) => void;
   readRefused: ReadonlyMap<string, string>;
   /** Drawn last in the row's header, whatever the kind but a report row's, which Mark read clears. */
   dismissButton: React.ReactNode;
@@ -388,15 +627,21 @@ function InboxItem({
   onOpenSession: (sessionId: string) => void;
   onOpenPipelineCommission: (commissionId: string) => void;
   onOpenRun: (runId: string) => void;
+  onComplete?: (sessionId: string) => void;
   /** Dismiss this row, for a card that draws its own Dismiss from the action registry. */
   onDismiss: () => void;
   onReplyBox?: (sessionId: string, present: boolean) => void;
+  files?: SessionFilesController;
+  onOpenPath?: (sessionId: string, path: string) => void;
   /** Close the inbox, for the one row whose deep link is an `href` rather than a handler. */
   onLeave: () => void;
 }): React.JSX.Element {
   const subjectView = useInboxSubject(item);
-  const subject = <AgentName view={subjectView} />;
+  const spokenView = useInboxSubject(item, "spoken");
+  const subject = <AgentNameWithCallSign view={subjectView} />;
   switch (item.kind) {
+    case "session_control_request":
+      return <SessionControlRequestCard sessionId={item.session.id} subject={subject} request={item.request} />;
     case "session_stuck":
       // Draws its own Dismiss, like every other control on it, from the action registry.
       return (
@@ -404,9 +649,11 @@ function InboxItem({
           session={item.session}
           stall={item.stall}
           context={item.context}
-          subject={subjectView}
+          subject={spokenView}
+          title={subjectView}
           onOpenSession={onOpenSession}
           onOpenRun={onOpenRun}
+          onComplete={onComplete}
           onDismiss={onDismiss}
           onReplyBox={onReplyBox ? (present) => onReplyBox(item.session.id, present) : undefined}
         />
@@ -461,7 +708,7 @@ function InboxItem({
           <div className="inbox-head">
             <AgentDot agent={item.session.agent} />
             {subject}
-            <span className="dim"> · {item.reviews.length} pending</span>
+            {/* The pane draws one question of the row, and its toolbar says which of how many. */}
             {item.context && <span className="inbox-context">{item.context}</span>}
             <span className="inbox-spacer" />
             <Tooltip label="Focus this session on the fleet">
@@ -471,21 +718,20 @@ function InboxItem({
             </Tooltip>
             {dismissButton}
           </div>
-          {item.reviews.map((review) => (
-            <ReviewCard
-              key={review.id}
-              review={review}
-              session={item.session}
-              note={item.session.note}
-              onMovedToChat={(sessionId) => {
-                onOpenSession(sessionId);
-                requestComposerFocus(sessionId);
-              }}
-            />
-          ))}
+          <InboxReviewCards
+            session={item.session}
+            reviews={item.reviews}
+            initialQuestionId={initialQuestionId}
+            questionTitleRef={questionTitleRef}
+            onOpenSession={onOpenSession}
+            files={files}
+            onOpenPath={onOpenPath}
+          />
         </section>
       );
-    case "session_dialog":
+    case "session_dialog": {
+      // A parked menu is answered in place with the prompt the review modal draws.
+      const dialog = activePaneDialog(item.session);
       return (
         <section className="inbox-item inbox-dialog">
           <div className="inbox-head">
@@ -500,15 +746,20 @@ function InboxItem({
             </Tooltip>
             {dismissButton}
           </div>
-          <p className="inbox-line">
-            {item.prompt ? `Parked on: ${item.prompt}` : "Parked on a menu in its terminal."}
-            {/* The agent's own text ends without punctuation, so the aside used to butt
-                straight onto it ("...use Bash Answered on the session card"). The app's
-                separator rather than a full stop, because the clause is a different voice. */}
-            <span className="dim"> · Answered on the session card, not here.</span>
-          </p>
+          {dialog ? (
+            <PaneDialogPrompt sessionId={item.session.id} dialog={dialog} note={item.session.note} />
+          ) : (
+            <p className="inbox-line">
+              {item.prompt ? `Parked on: ${item.prompt}` : "Parked on a menu in its terminal."}
+              {/* The agent's own text ends without punctuation, so the aside used to butt
+                  straight onto it ("...use Bash Answered on the session card"). The app's
+                  separator rather than a full stop, because the clause is a different voice. */}
+              <span className="dim"> · Answered on the session card, not here.</span>
+            </p>
+          )}
         </section>
       );
+    }
     case "pipeline_halt":
       return (
         <section className="inbox-item inbox-halt">
@@ -634,6 +885,8 @@ function InboxItem({
               onMarkRead={() => onMarkRead(report)}
               onReply={(text) => reports.onReply(report, text)}
               onFollowUp={(text) => reports.onFollowUp(report, text)}
+              muted={reports.mutedAuthors.has(report.author.key)}
+              onMute={() => onMute(report)}
               onOpenDocument={() => reports.onOpenDocument(report)}
               onPublish={() => reports.onPublish(report)}
               publishState={reports.publishStateFor(report)}

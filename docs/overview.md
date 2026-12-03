@@ -44,8 +44,7 @@ and get your decision back.
   A checkout already on the default branch is left on it.
 - **Reviews**: an instrumented agent can push a diff, a markdown plan, or a
   question into the dashboard and block until you approve / request changes /
-  answer - your decision flows straight back to the agent. With the `async-input`
-  preview flag, a question is
+  answer - your decision flows straight back to the agent. A question is normally
   [filed without stopping](sessions.md#asking-without-stopping): the agent keeps
   working and your answer reaches it later as a message.
 - **Answers the menus** a session is parked on - a permission prompt, an
@@ -72,10 +71,9 @@ and get your decision back.
   rest and hands you one digest when you come back.
 - **Keeps the Mac awake**, if you ask it to: the live indicator opens a **Keep awake**
   dropdown whose switch prevents idle system sleep while the display still dims and locks,
-  so agents keep working with the screen dark. Deliberately transient - on until Mission
-  Control quits or restarts, never persisted or reacquired - and lid close, manual Sleep,
-  and the battery safeguards all still win. macOS only; elsewhere it says so instead of
-  pretending. See [Keep awake](sessions.md#keep-awake-prevent-idle-system-sleep).
+  so agents keep working with the screen dark. The switch stays where you leave it across
+  restarts and upgrades, and lid close, manual Sleep, and the battery safeguards all still
+  win. macOS only; elsewhere it says so instead of pretending. See [Keep awake](sessions.md#keep-awake-prevent-idle-system-sleep).
 - **Tracks fleet economics**: a badge on every priced session detail and a topbar cost chip whose
   popover carries the sessions' Claude + Codex API-equivalent estimate, tokens, estimated
   cost per pull request, and rate-limit runway. A separate automation figure attributes the

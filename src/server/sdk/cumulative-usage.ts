@@ -37,6 +37,24 @@ export function cumulativeModelUsageReset(
   );
 }
 
+export function cumulativeModelUsageDelta(
+  model: LlmSpendModelUsage,
+  prior: LlmSpendModelUsage | undefined,
+): LlmSpendModelUsage {
+  return {
+    ...model,
+    input: cumulativeDelta(model.input, prior?.input ?? 0),
+    output: cumulativeDelta(model.output, prior?.output ?? 0),
+    reasoningOutput: cumulativeDelta(model.reasoningOutput, prior?.reasoningOutput ?? 0),
+    cacheRead: cumulativeDelta(model.cacheRead, prior?.cacheRead ?? 0),
+    cacheWrite: cumulativeDelta(model.cacheWrite, prior?.cacheWrite ?? 0),
+    reportedCostUsd:
+      model.reportedCostUsd === null
+        ? null
+        : cumulativeDelta(model.reportedCostUsd, prior?.reportedCostUsd ?? 0),
+  };
+}
+
 /**
  * Advance cumulative counters without forgetting the last price the provider knew.
  *
@@ -82,18 +100,7 @@ export function cumulativeUsageDelta(
   const previousModels = new Map(previous?.models?.map((model) => [model.modelId, model]) ?? []);
   const models = current.models?.map((model) => {
     const prior = previousModels.get(model.modelId);
-    return {
-      ...model,
-      input: cumulativeDelta(model.input, prior?.input ?? 0),
-      output: cumulativeDelta(model.output, prior?.output ?? 0),
-      reasoningOutput: cumulativeDelta(model.reasoningOutput, prior?.reasoningOutput ?? 0),
-      cacheRead: cumulativeDelta(model.cacheRead, prior?.cacheRead ?? 0),
-      cacheWrite: cumulativeDelta(model.cacheWrite, prior?.cacheWrite ?? 0),
-      reportedCostUsd:
-        model.reportedCostUsd === null
-          ? null
-          : cumulativeDelta(model.reportedCostUsd, prior?.reportedCostUsd ?? 0),
-    };
+    return cumulativeModelUsageDelta(model, prior);
   });
   return {
     input: cumulativeDelta(current.input, previous?.input ?? 0),

@@ -32,7 +32,6 @@ async function capture(target: Locator | Page, name: string, page: Page): Promis
   await page.mouse.move(0, 0);
   await expect(page.locator(".tooltip")).toHaveCount(0, { timeout: 3000 }).catch(() => undefined);
   await target.screenshot({ path: join(EVIDENCE, `${name}.png`) });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/reports-reply/${name}.png`);
 }
 
@@ -46,12 +45,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
-}
-
-async function setInbox(daemon: DaemonHandle, enabled: boolean): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id: "inbox", enabled }, "PUT");
-  expect(config.overrides.inbox).toBe(enabled);
 }
 
 /** Post a report the way the MCP `post_report` tool does. */
@@ -96,7 +89,6 @@ test("a report is answered from its card: a reply reaches the agent, and a follo
   test.setTimeout(240_000);
   const title = "Diagnose the flaky build";
   const { task, session } = await startSession(daemon, title);
-  await setInbox(daemon, true);
   await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
   const detail = page.locator(".console-detail");
   await expect(detail).toBeVisible();
@@ -110,19 +102,6 @@ test("a report is answered from its card: a reply reaches the agent, and a follo
   await expect(entry).toBeVisible({ timeout: 30_000 });
   await expect(entry).toContainText("Waiting to be read");
   await expect(entry.getByRole("button", { name: "Mark read" })).toBeVisible();
-
-  // The entry is behind the `inbox` flag: off, it leaves the open conversation; on again, it
-  // returns. Neither needs a reload.
-  let navigations = 0;
-  page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) navigations++; });
-  await setInbox(daemon, false);
-  await expect(entry).toHaveCount(0, { timeout: 30_000 });
-  await expect(detail.locator(".report-entry")).toHaveCount(0);
-  await capture(detail.locator(".transcript-log"), "00-flag-off-no-entry", page);
-  await setInbox(daemon, true);
-  await expect(entry).toBeVisible({ timeout: 30_000 });
-  await expect(entry).toContainText("Waiting to be read");
-  expect(navigations, "the entry went and came back without a reload").toBe(0);
 
   await entry.getByRole("button", { name: "Build failure diagnosed" }).click();
   await expect(entry.locator(".agent-report-body strong", { hasText: "cache key" })).toBeVisible();
@@ -167,7 +146,7 @@ test("a report is answered from its card: a reply reaches the agent, and a follo
 
   inbox = await openInbox(page);
   card = inbox.getByRole("article", { name: "Report: Flaky test traced" });
-  await card.getByRole("button", { name: "Flaky test traced" }).click();
+  await expect(card.getByRole("button", { name: "Flaky test traced" })).toHaveAttribute("aria-expanded", "true");
   await expect(card.getByRole("textbox", { name: `Reply to ${title}` })).toHaveCount(0);
   await expect(card.getByRole("button", { name: "Send reply" })).toHaveCount(0);
   await expect(card).toContainText("never resumed");
@@ -208,7 +187,7 @@ test("a report is answered from its card: a reply reaches the agent, and a follo
     { timeout: 30_000 }).toBeNull();
   inbox = await openInbox(page);
   card = inbox.getByRole("article", { name: "Report: Flaky test traced" });
-  await card.getByRole("button", { name: "Flaky test traced" }).click();
+  await expect(card.getByRole("button", { name: "Flaky test traced" })).toHaveAttribute("aria-expanded", "true");
   await expect(card.getByRole("textbox", { name: "Instructions for the follow-up task" })).toBeVisible();
   await expect(card.getByRole("button", { name: "Start a follow-up task" })).toBeDisabled();
   await expect(card.getByRole("button", { name: "Retry" })).toHaveCount(0);
@@ -220,14 +199,13 @@ test("a refused reply stays on its card with the draft, and a follow-up whose di
   test.setTimeout(240_000);
   const title = "Trace the slow build";
   const { task, session } = await startSession(daemon, title);
-  await setInbox(daemon, true);
   const posted = await report(daemon, session.cwd!, { title: "Slow build traced", body: "The test shards wait on one runner." });
 
   // A reply the daemon refuses: the reason is shown beneath the card, the words stay in the box,
   // and the report is still waiting to be read.
   let inbox = await openInbox(page);
   let card = inbox.getByRole("article", { name: "Report: Slow build traced" });
-  await card.getByRole("button", { name: "Slow build traced" }).click();
+  await expect(card.getByRole("button", { name: "Slow build traced" })).toHaveAttribute("aria-expanded", "true");
   const box = card.getByRole("textbox", { name: `Reply to ${title}` });
   const tooLong = `Split the shards. ${"x".repeat(4_000)}`;
   await box.fill(tooLong);
@@ -288,13 +266,11 @@ test("a conversation whose report history read fails retries it, and the entry a
   test.setTimeout(150_000);
   const title = "Audit the cache keys";
   const { session } = await startSession(daemon, title);
-  await setInbox(daemon, true);
   // Read before the conversation opens, so the live stream (which keeps only reports waiting to
   // be read) never carries it: the history route is the entry's only source.
   const posted = await report(daemon, session.cwd!, { title: "Cache keys audited", body: "Two keys ignore the lockfile." });
   await api(daemon, `/api/reports/${posted.id}/read`, {});
   await expect(toRead(page)).toHaveCount(0, { timeout: 30_000 });
-  await setInbox(daemon, false);
 
   // The first history read fails as a transient server error; every later one goes through.
   let reads = 0;
@@ -313,7 +289,6 @@ test("a conversation whose report history read fails retries it, and the entry a
   const detail = page.locator(".console-detail");
   await expect(detail).toBeVisible();
   const entry = detail.getByRole("note", { name: "Report: Cache keys audited" });
-  await setInbox(daemon, true);
 
   // The failed read leaves no entry; the retry brings it in.
   await expect.poll(() => reads, { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
@@ -329,11 +304,11 @@ test("a reply being written survives the agent replacing its report, and the new
   test.setTimeout(150_000);
   const title = "Profile the slow query";
   const { session } = await startSession(daemon, title);
-  await setInbox(daemon, true);
   const first = await report(daemon, session.cwd!, { title: "Slow query found", body: "The orders join scans every row." });
 
   const inbox = await openInbox(page);
-  await inbox.getByRole("article", { name: "Report: Slow query found" }).getByRole("button", { name: "Slow query found" }).click();
+  await expect(inbox.getByRole("article", { name: "Report: Slow query found" }).getByRole("button", { name: "Slow query found" }))
+    .toHaveAttribute("aria-expanded", "true");
   const draft = "Add the index, then measure again.";
   await inbox.getByRole("article", { name: "Report: Slow query found" }).getByRole("textbox", { name: `Reply to ${title}` }).fill(draft);
 
@@ -370,7 +345,7 @@ test("a reply being written survives the agent replacing its report, and the new
 
   // Back in the inbox, the newer card still holds the words typed before the replacement.
   await openInbox(page);
-  await replaced.getByRole("button", { name: "Slow query fixed" }).click();
+  await expect(replaced.getByRole("button", { name: "Slow query fixed" })).toHaveAttribute("aria-expanded", "true");
   await expect(replaced.getByRole("textbox", { name: `Reply to ${title}` })).toHaveValue(draft);
 
   // Sent from the card, it answers the new version and the draft is cleared.
@@ -400,14 +375,13 @@ test("a resident that is not running gets a line and a relaunch hint instead of 
     "SELECT COUNT(*) AS n FROM resident_runs WHERE ended_at IS NULL AND launch_state = 'launched' AND loop_state = 'waiting'",
   ).get() as { n: number }).n), { timeout: 60_000 }).toBe(1);
   const resident = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task)!;
-  await setInbox(daemon, true);
   const posted = await report(daemon, resident.cwd!, { title: "Two risky migrations", body: "Both drop a column." });
   expect(posted.author.residentProfileId).toBe(profile.id);
 
   // Running, the card offers a reply box addressed to the resident.
   let inbox = await openInbox(page);
   let card = inbox.getByRole("article", { name: "Report: Two risky migrations" });
-  await card.getByRole("button", { name: "Two risky migrations" }).click();
+  await expect(card.getByRole("button", { name: "Two risky migrations" })).toHaveAttribute("aria-expanded", "true");
   await expect(card.getByRole("textbox", { name: `Reply to ${RESIDENT}` })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(inbox).toBeHidden();

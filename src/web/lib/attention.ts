@@ -1,6 +1,6 @@
 import { RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, type ResidentRunSummary } from "@shared/residents.ts";
 import type { EnsembleSummary, TaskEnsembleLink } from "@shared/ensemble.ts";
-import type { ReviewItem, Session, Task } from "@shared/types.ts";
+import type { ReviewItem, Session, SessionControlRequestView, Task } from "@shared/types.ts";
 import {
   pipelineCommissionAttention,
   pipelineCommissionAttentionEntries,
@@ -13,8 +13,9 @@ import {
 } from "@shared/pipeline.ts";
 import { activePaneDialog } from "@shared/session.ts";
 import type { AttentionDismissalKey } from "@shared/protocol.ts";
-import { reportToRead, type ReportItem } from "@shared/reports.ts";
-import type { Stall } from "@shared/stall.ts";
+import { reportAuthorLabel, reportToRead, type ReportItem } from "@shared/reports.ts";
+import { legacyStallFingerprint, type Stall } from "@shared/stall.ts";
+import type { ObservedStall } from "./stalls.ts";
 import { stateDisplay } from "./format.ts";
 import { asQuestionAgent, pausedResidentSessionIds, stoppedOnQuestions } from "./async-questions.ts";
 
@@ -73,6 +74,7 @@ function isSettling(session: Session): boolean {
 
 /** One thing to act on. Ordered by SECTION first (see `foldAttention`), never interleaved. */
 export type AttentionItem =
+  | { kind: "session_control_request"; id: string; session: Session; request: SessionControlRequestView }
   | {
       kind: "pipeline_commission";
       id: string;
@@ -154,7 +156,7 @@ export type AttentionItem =
     }
   | {
       /**
-       * A session the daemon's stall rules flagged (`inbox` flag). One row per stuck session,
+       * A session the daemon's stall rules flagged. One row per stuck session,
        * naming the rule that fired and carrying its facts, so the card offers the fix in place.
        * It claims its session before the backstop runs, so a stuck session that is also amber is
        * drawn here and not again under Waiting on you.
@@ -174,7 +176,7 @@ export type AttentionItem =
     }
   | {
       /**
-       * One agent's reports waiting to be read (`inbox` flag). Something to READ, never something
+       * One agent's reports waiting to be read. Something to READ, never something
        * owed: these rows count toward `toRead` and never toward `total`, and they claim no session,
        * so a report can neither turn a session amber nor hide one from the backstop.
        *
@@ -204,6 +206,7 @@ export type AttentionItem =
 export const INBOX_SECTION_ORDER = [
   "ensemble_decision",
   "session_reviews",
+  "session_control_request",
   "session_dialog",
   "pipeline_commission",
   "pipeline_halt",
@@ -311,8 +314,13 @@ export interface AttentionInput {
    */
   reports?: readonly ReportItem[];
   /**
-   * The daemon's current stalls (`GET /api/away/stalls`), passed only while the `inbox` flag is
-   * on. Absent, or with stall detection off, the fold draws no Stuck rows and is the fold every
+   * Author keys whose reports are muted (`report_mutes`). Their reports are left out of the
+   * Reports section and `toRead`, and are not marked read: drop a key and they are listed again.
+   * Optional, and absent means nobody is muted.
+   */
+  mutedAuthors?: ReadonlySet<string>;
+  /**
+   * The daemon's current stalls (`GET /api/away/stalls`). Absent, or with stall detection off, the fold draws no Stuck rows and is the fold every
    * caller that predates them already gets.
    */
   stalls?: readonly Stall[];
@@ -365,15 +373,49 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
       return [{ itemId: item.id, occurrence: occurrenceOf(item.session.state, item.activity) }];
     case "parked_finalization":
       return [{ itemId: item.id, occurrence: occurrenceOf(item.error) }];
+    case "session_control_request":
+      // The inbox is the only answer surface. Decline settles the waiting MCP call.
+      return [];
     case "agent_reports":
       // Mark read is a report row's dismissal; there is nothing to dismiss without reading.
       return [];
     case "session_stuck":
-      // The rule and its clock-free facts, never the sentence: the sentence carries the minutes,
-      // so a dismissed row keyed on it would come back every minute. A stall from a daemon that
-      // predates fingerprints falls back to the sentence, which is the most it can say.
-      return [{ itemId: item.id, occurrence: occurrenceOf(item.stall.kind, item.stall.fingerprint ?? item.stall.reason) }];
+      return [stallDismissalKey(item.session.id, item.stall)];
   }
+}
+
+/**
+ * The one key a stall is dismissed under, whether the operator dismissed it as the inbox's Stuck
+ * row or as a card in Idle's Stalled section. One key for both, so a stall hidden
+ * on one surface is not drawn again on the other when the flag is switched.
+ *
+ * The rule and its clock-free facts, never the sentence: the sentence carries the minutes, so a
+ * dismissal keyed on it would come back every minute. A stall from a daemon that predates
+ * fingerprints uses its work identity and any available session episode data.
+ */
+export function stallDismissalKey(
+  sessionId: string,
+  stall: Stall,
+): AttentionDismissalKey {
+  return { itemId: `stuck:${sessionId}`, occurrence: occurrenceOf(stall.kind, stall.fingerprint ?? legacyStallFingerprint(stall)) };
+}
+
+/** Read pre-upgrade reason hashes only for stalls that arrived without a daemon fingerprint.
+ * New writes always use the stable occurrence from stallDismissalKey. */
+export function isStallDismissed(stall: ObservedStall, dismissed: ReadonlyMap<string, string> | null): boolean {
+  if (!dismissed?.size) return false;
+  const key = stallDismissalKey(stall.sessionId, stall);
+  const stored = dismissed.get(key.itemId);
+  return stored === key.occurrence || (
+    (!stall.fingerprint || stall.legacy === true) && stored === occurrenceOf(stall.kind, stall.reason)
+  );
+}
+
+/** Only an exact pre-upgrade match can be rewritten to this episode's stable key. */
+export function legacyStallDismissalUpgrade(stall: ObservedStall, stored: ReadonlyMap<string, string>): AttentionDismissalKey | null {
+  if (!stall.legacy) return null;
+  const key = stallDismissalKey(stall.sessionId, stall);
+  return stored.get(key.itemId) !== key.occurrence && isStallDismissed(stall, stored) ? key : null;
 }
 
 /** A question's own dismissal key, separate from its session's row so each is dismissed alone. */
@@ -414,6 +456,7 @@ function occurrenceOf(...parts: (string | null | undefined)[]): string {
 }
 
 function isDismissed(item: AttentionItem, dismissed: ReadonlyMap<string, string>): boolean {
+  if (item.kind === "session_stuck") return isStallDismissed(item.stall, dismissed);
   const keys = attentionDismissalKeys(item);
   return keys.length > 0 && keys.every((key) => dismissed.get(key.itemId) === key.occurrence);
 }
@@ -433,11 +476,12 @@ function isDismissed(item: AttentionItem, dismissed: ReadonlyMap<string, string>
  *  4. **Pipeline lifecycle** - a commission whose provider lifecycle needs a person.
  *  5. **Pipeline halts** - an external engine stopped a feature and is waiting for a person.
  *  6. **Blocked sessions** - amber on the fleet with no row above; the invariant's backstop.
- *  7. **Stuck sessions** - the daemon's stall rules fired (`inbox` flag); derived before the
+ *  7. **Stuck sessions** - the daemon's stall rules fired; derived before the
  *     backstop so a stuck session is not drawn twice.
  *  8. **Parked finalizations** - a stuck destructive step.
  *  9. **Reports** - agent reports waiting to be read, grouped by author. Last, so the inbox's own
- *     Snoozed heading always follows it, and counted in `toRead` rather than `total`.
+ *     Snoozed heading always follows it, and counted in `toRead` rather than `total`. A muted
+ *     author's reports are left out (`mutedAuthors`) without being marked read.
  *
  * The five that predate pipelines keep their relative order exactly: the pipeline sections were
  * inserted, never interleaved, so a fleet observing no engine renders the identical list.
@@ -497,10 +541,8 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     else bySession.set(review.sessionId, [review]);
   }
   // Sessions that have stopped on their questions lead, then oldest question first. A row of
-  // message-mode questions (`async-input`) whose agent is still working past them waits below
-  // every stopped one: it is owed an answer, but nothing has stopped for it yet. With the flag off
-  // every review is one its agent waits on inside a call, so every row is stopped and the order
-  // is oldest first, exactly as before.
+  // message-mode questions whose agent is still working past them waits below
+  // every stopped one: it is owed an answer, but nothing has stopped for it yet.
   const pausedResidents = pausedResidentSessionIds(input.residentRuns, input.sessions);
   const groups = [...bySession.entries()].map(([sessionId, reviews]) => {
     const session = sessionById.get(sessionId)!;
@@ -525,6 +567,11 @@ export function foldAttention(input: AttentionInput): AttentionFold {
       reviews: group.reviews,
       context: contextFor(group.session),
     });
+  }
+
+  for (const item of controlRequestItems(input.sessions)) {
+    represented.add(item.session.id);
+    items.push(item);
   }
 
   // (3) Any session parked on a TUI/driver menu. A deep link, not an answer surface: a pane
@@ -597,7 +644,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     });
   }
 
-  // (7) Sessions the daemon's stall rules flagged, while the `inbox` flag passes them in. Derived
+  // (7) Sessions the daemon's stall rules flagged, when the caller passes them in. Derived
   // BEFORE the backstop for the reason the pipeline sections are: the backstop claims what
   // nothing else did, and a stuck session it had already drawn as "Waiting on you" would be one
   // problem shown twice. A session with questions keeps its question row; only the backstop
@@ -610,7 +657,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     if (!session || isSettling(session)) continue;
     const item: AttentionItem = {
       kind: "session_stuck",
-      id: `stuck:${session.id}`,
+      id: stallDismissalKey(session.id, stall).itemId,
       session,
       stall,
       context: contextFor(session),
@@ -668,7 +715,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   // queue; authors are ordered by their oldest report, so the longest wait still leads.
   const reportsByAuthor = new Map<string, ReportItem[]>();
   for (const report of input.reports ?? []) {
-    if (!reportToRead(report)) continue;
+    if (!reportToRead(report) || input.mutedAuthors?.has(report.author.key)) continue;
     const group = reportsByAuthor.get(report.author.key);
     if (group) group.push(report);
     else reportsByAuthor.set(report.author.key, [report]);
@@ -679,7 +726,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     .map(([key, group]) => [key, [...group].sort(byQueuePlace)] as const)
     .sort(([keyA, a], [keyB, b]) => byQueuePlace(a[0]!, b[0]!) || (keyA < keyB ? -1 : 1))) {
     const newest = reports.reduce((latest, report) => (report.createdAt > latest.createdAt ? report : latest));
-    items.push({ kind: "agent_reports", id: `agent-reports:${authorKey}`, authorKey, authorName: newest.author.name, reports });
+    items.push({ kind: "agent_reports", id: `agent-reports:${authorKey}`, authorKey, authorName: reportAuthorLabel(newest.author), reports });
   }
 
   // Every other dismissed row leaves LAST, after every section has claimed its sessions, for
@@ -704,15 +751,34 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   return { items: visible, total, toRead };
 }
 
+function controlRequestItems(sessions: readonly Session[]) {
+  return sessions.flatMap((session) => {
+    const ask = session.sessionControlRequest;
+    if (!ask || session.sessionControlEnabled || isSettling(session)) return [];
+    return [{ kind: "session_control_request" as const, id: `control-request:${ask.id}`, session, request: ask }];
+  }).sort((a, b) => a.request.requestedAt - b.request.requestedAt || a.id.localeCompare(b.id));
+}
+
 const NOTHING_DISMISSED: ReadonlyMap<string, string> = new Map();
 
 /**
  * The fold while the operator's dismissals are unknown: still loading, or unreadable for as long
  * as the read keeps failing. Every row that can be dismissed is held back, because drawing one
- * over "nothing dismissed" would bring back rows the operator hid. A report row is never
- * dismissed (Mark read is how it leaves), so reports fold exactly as they always do: the Reports
- * section and the to read figure do not wait on a read they do not depend on.
+ * over "nothing dismissed" would bring back rows the operator hid. Session control requests and reports have their
+ * own resolution actions and stay available while dismissals load.
  */
-export function foldWhileDismissalsUnknown(reports?: readonly ReportItem[]): AttentionFold {
-  return foldAttention({ sessions: [], reviews: [], ensembles: [], ...(reports ? { reports } : {}) });
+export function foldWhileDismissalsUnknown(
+  reports?: readonly ReportItem[],
+  controlRequestSessions: readonly Session[] = [],
+  mutedAuthors?: ReadonlySet<string>,
+): AttentionFold {
+  const reportFold = foldAttention({
+    sessions: [],
+    reviews: [],
+    ensembles: [],
+    ...(reports ? { reports } : {}),
+    ...(mutedAuthors ? { mutedAuthors } : {}),
+  });
+  const requests = controlRequestItems(controlRequestSessions);
+  return { ...reportFold, items: [...requests, ...reportFold.items], total: requests.length };
 }

@@ -1,23 +1,20 @@
 /**
  * What is at stake: a Stuck row's Nudge, Continue and Tell it to push send words the operator
  * adopted, and send them as the DAEMON's words. A fixed message recorded as the operator's would
- * be captured as the session's Goal and journaled as something the operator said. The route is
- * also behind the `inbox` flag, like every other part of Stuck rows.
+ * be captured as the session's Goal and journaled as something the operator said.
  */
 import { unexpectedActiveSdkDelivery } from "./helpers/pending-turn-sender.ts";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-inbox-message-http-"));
+const home = tempDir("mission-inbox-message-http-");
 process.env.MISSION_HOME = home;
 
 const { buildApp } = await import("../src/server/routes.ts");
 const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
 const { Registry } = await import("../src/server/registry.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { originOf } = await import("../src/server/injections.ts");
 const { INBOX_MESSAGES, INBOX_MESSAGE_TURN_PREFIX } = await import("../src/shared/inbox.ts");
 
@@ -29,11 +26,6 @@ type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
 after(() => rmSync(home, { recursive: true, force: true }));
 
 const HEADERS = { host: "127.0.0.1:7317", "content-type": "application/json" };
-
-function setInbox(enabled: boolean): void {
-  const result = applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled });
-  assert.equal(result.ok, true);
-}
 
 let serial = 0;
 
@@ -85,17 +77,7 @@ async function settles(check: () => boolean): Promise<void> {
   }
 }
 
-test("with the inbox flag off the route refuses and queues nothing", async () => {
-  setInbox(false);
-  const f = fixture();
-  const response = await f.post({ kind: "nudge" });
-  assert.equal(response.status, 403);
-  assert.deepEqual(f.registry.getSession(f.session.id)?.pendingTurns, []);
-  f.pending.stop();
-});
-
 test("each kind queues its fixed text under the daemon-written prefix", async () => {
-  setInbox(true);
   for (const kind of ["nudge", "continue", "push"] as const) {
     const f = fixture();
     const response = await f.post({ kind });
@@ -120,7 +102,6 @@ test("each kind queues its fixed text under the daemon-written prefix", async ()
 });
 
 test("a delivered fixed message is the daemon's words, never the operator's Goal", async () => {
-  setInbox(true);
   const f = fixture();
   f.registry.applyDriverEvent(f.session.id, { kind: "state", state: "idle", activity: null });
   const response = await f.post({ kind: "continue" });
@@ -133,7 +114,6 @@ test("a delivered fixed message is the daemon's words, never the operator's Goal
 });
 
 test("the route takes a kind, never free text, and needs a session", async () => {
-  setInbox(true);
   const f = fixture();
   assert.equal((await f.post({ kind: "cancel" })).status, 400);
   assert.equal((await f.post({ text: "anything" })).status, 400);
@@ -148,7 +128,6 @@ test("the route takes a kind, never free text, and needs a session", async () =>
 });
 
 test("the operator's own submit never carries the daemon-written mark, even with the same words", async () => {
-  setInbox(true);
   const f = fixture();
   const typed = f.pending.submit(f.session.id, INBOX_MESSAGES.nudge);
   assert.equal(typed.ok, true);
@@ -160,7 +139,6 @@ test("the operator's own submit never carries the daemon-written mark, even with
 });
 
 test("without a pending-turn outbox the route answers 503 and sends nothing", async () => {
-  setInbox(true);
   const registry = new Registry();
   const session = registry.registerSdkSession({
     id: "sdk:inbox-message:no-outbox",
@@ -186,7 +164,6 @@ test("without a pending-turn outbox the route answers 503 and sends nothing", as
 });
 
 test("an outbox that cannot accept a turn refuses the fixed message with 409 and queues nothing", async () => {
-  setInbox(true);
   const registry = new Registry();
   const session = registry.registerSdkSession({
     id: "sdk:inbox-message:stopped-outbox",

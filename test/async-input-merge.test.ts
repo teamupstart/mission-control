@@ -1,24 +1,22 @@
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync, rmSync } from "node:fs";
 import { setImmediate as tick } from "node:timers/promises";
 import { mkTask as baseTask } from "./helpers/session-fixture.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { PlanDecision } from "../src/shared/types.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // A merged pull request is the operator's own conclusion (`async-input`): it completes the task
 // even with a request_input question open, and closes every outstanding one with the recorded
 // reason `merged` before the session can be stopped, so none is left behind it unexplained.
 
-const home = mkdtempSync(join(tmpdir(), "mission-async-input-merge-"));
+const home = tempDir("mission-async-input-merge-");
 process.env.HARNESS_HOME = home;
 const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
-const { applyFeatureFlagIntent, featureEnabled } = await import("../src/server/feature-flags/index.ts");
 const {
   openDb, createSnoozeInstructionPendingTurn, createPendingTurn, listPendingTurns,
   claimNextPendingTurn, markPendingTurnUncertain,
@@ -27,7 +25,6 @@ const { reserveSessionTransfer, updateSessionTransfer } = await import("../src/s
 const { reviewToolResult } = await import("../src/shared/review-item.ts");
 
 after(() => rmSync(home, { recursive: true, force: true }));
-afterEach(() => { applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: false }); });
 
 const PR = "https://github.com/example/repo/pull/91";
 const decisions = (question: string): PlanDecision[] => [
@@ -44,10 +41,10 @@ function fleet(id: string, closeFails = { times: 0 }, scout?: { ready: boolean }
   };
   const tasks = new TaskManager(registry, undefined, undefined, undefined, archives);
   const reviews = new ReviewManager(registry);
-  // The daemon's wiring (`src/server/index.ts`), with the flag read per merge.
+  // The daemon's wiring (`src/server/index.ts`).
   tasks.useMergeQuestions({
     closure: (sessionId) => {
-      const closure = reviews.mergeClosure(sessionId, featureEnabled("async-input"));
+      const closure = reviews.mergeClosure(sessionId);
       return {
         persist: () => {
           if (closeFails.times > 0) { closeFails.times--; throw new Error("the review store refused the write"); }
@@ -56,7 +53,7 @@ function fleet(id: string, closeFails = { times: 0 }, scout?: { ready: boolean }
         publish: () => { closure.publish(); },
       };
     },
-    blockedInCall: (sessionId) => reviews.blockedInRequestInputCall(sessionId, featureEnabled("async-input")),
+    blockedInCall: (sessionId) => reviews.blockedInRequestInputCall(sessionId),
   });
   const cwd = `/repo/${id}`;
   const d: DiscoveredSession = {
@@ -100,11 +97,10 @@ function queuedSnooze(f: ReturnType<typeof fleet>, waitMode?: "message") {
   return { review, instruction: listPendingTurns(noteKey)[0]!, noteKey };
 }
 
-for (const [waitMode, flagOn] of [["message", true], ["message", false], [undefined, true]] as const) {
-  test(`merge cancels an unclaimed ${waitMode ?? "call"} snooze instruction with async-input ${flagOn}`, async () => {
+for (const waitMode of ["message", undefined] as const) {
+  test(`merge cancels an unclaimed ${waitMode ?? "call"} snooze instruction`, async () => {
     setShippingConfig({ closeSessionAfterMerge: false });
-    applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: flagOn });
-    const f = fleet(`s-merge-snooze-${waitMode ?? "call"}-${flagOn}`);
+    const f = fleet(`s-merge-snooze-${waitMode ?? "call"}`);
     const { review, noteKey } = queuedSnooze(f, waitMode);
     const ordinary = createPendingTurn({ id: `ordinary:${review.id}`, noteKey, text: "An unrelated message", now: Date.now() });
     f.registry.refreshPendingTurns(noteKey);
@@ -121,7 +117,6 @@ for (const [waitMode, flagOn] of [["message", true], ["message", false], [undefi
 for (const state of ["sending", "uncertain"] as const) {
   test(`merge preserves ${state} snooze instructions for reconciliation`, async () => {
     setShippingConfig({ closeSessionAfterMerge: false });
-    applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
     const f = fleet(`s-merge-snooze-${state}`);
     const { review, noteKey } = queuedSnooze(f, "message");
     const claimed = claimNextPendingTurn(noteKey, Date.now())!;
@@ -140,7 +135,6 @@ for (const state of ["sending", "uncertain"] as const) {
 
 test("a failed snooze cancellation rolls back merge completion and question closure", async () => {
   setShippingConfig({ closeSessionAfterMerge: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
   const f = fleet("s-merge-snooze-delete-fails");
   const { review, instruction, noteKey } = queuedSnooze(f, "message");
   const db = openDb();
@@ -167,7 +161,6 @@ test("a failed snooze cancellation rolls back merge completion and question clos
 
 test("a merge completes the task past open questions and closes each with the reason merged", async () => {
   setShippingConfig({ closeSessionAfterMerge: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
   const f = fleet("s-merge-open");
   const filed = f.reviews.create(f.id, "input", "Filed?", "Filed?", decisions("Filed?"), { snoozable: true, waitMode: "message" });
   const parked = f.reviews.create(f.id, "input", "Parked?", "Parked?", decisions("Parked?"), { snoozable: true });
@@ -187,7 +180,6 @@ test("a merge completes the task past open questions and closes each with the re
 
 test("a merge completes the task past an open filed plan form and closes it as merged in the task's transaction", async () => {
   setShippingConfig({ closeSessionAfterMerge: false });
-  // Both flags off at the merge: a filed form keeps its rule after the flags that filed it are gone.
   const f = fleet("s-merge-plan");
   const form = f.reviews.create(f.id, "plan-decisions", "Plan", "Plan", decisions("Plan?"), { waitMode: "message" });
   const call = f.reviews.create(f.id, "plan-decisions", "Call plan", "Call plan", decisions("Call?"));
@@ -219,18 +211,6 @@ test("a closure that fails leaves a filed plan form open with its task running, 
   assert.equal(f.registry.getReview(form.id)?.closedReason, "merged");
 });
 
-test("with the flag off a merge records no reason on a snoozed call-mode question, as today", async () => {
-  setShippingConfig({ closeSessionAfterMerge: false });
-  const f = fleet("s-merge-off");
-  const { review: parked, instruction, noteKey } = queuedSnooze(f);
-  f.merge();
-  await tick();
-  assert.equal(f.registry.getTask(f.taskId)?.status, "done");
-  assert.equal(f.registry.getReview(parked.id)?.status, "snoozed");
-  assert.equal(f.registry.getReview(parked.id)?.closedReason, undefined);
-  assert.deepEqual(listPendingTurns(noteKey), [instruction], "flag-off call-mode questions are outside the merge closure");
-});
-
 test("merge-driven completion reads no review hold: closing the questions is part of it, never a reason to wait", () => {
   const source = readFileSync(new URL("../src/server/tasks.ts", import.meta.url), "utf8");
   const start = source.indexOf("  private settleIfEpisodeFinished(s: Session): void {");
@@ -244,7 +224,6 @@ test("merge-driven completion reads no review hold: closing the questions is par
 
 test("a closure that fails leaves the task running with every question open, and the next observation completes it", async () => {
   setShippingConfig({ closeSessionAfterMerge: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
   const failing = { times: Number.POSITIVE_INFINITY };
   const f = fleet("s-merge-close-fails", failing);
   const filed = f.reviews.create(f.id, "input", "Filed?", "Filed?", decisions("Filed?"), { snoozable: true, waitMode: "message" });
@@ -263,33 +242,31 @@ test("a closure that fails leaves the task running with every question open, and
 });
 
 test("a merge closes every question in one transaction: a write that fails part way closes none", () => {
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
   const f = fleet("s-merge-atomic");
   const first = f.reviews.create(f.id, "input", "First?", "First?", decisions("First?"), { snoozable: true, waitMode: "message" });
   const second = f.reviews.create(f.id, "input", "Second?", "Second?", decisions("Second?"), { snoozable: true, waitMode: "message" });
   const db = openDb();
   db.exec(`CREATE TRIGGER refuse_second BEFORE UPDATE ON reviews WHEN NEW.id = '${second.id}' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
   try {
-    assert.throws(() => f.reviews.closeQuestionsForMerge(f.id, true), /refused/);
+    assert.throws(() => f.reviews.closeQuestionsForMerge(f.id), /refused/);
   } finally {
     db.exec("DROP TRIGGER refuse_second");
   }
   const stored = db.prepare("SELECT id, status, closed_reason FROM reviews WHERE id IN (?, ?) ORDER BY created_at").all(first.id, second.id);
   assert.deepEqual(stored.map((r) => [r.status, r.closed_reason]), [["pending", null], ["pending", null]], "the first write rolled back with the second");
   assert.equal(f.registry.getReview(first.id)?.status, "pending", "nothing was published either");
-  assert.equal(f.reviews.closeQuestionsForMerge(f.id, true).length, 2, "and a retry closes both");
+  assert.equal(f.reviews.closeQuestionsForMerge(f.id).length, 2, "and a retry closes both");
 });
 
-test("with the flag on, a merge reaches an agent blocked inside a request_input call: the task completes and the call is closed together", async () => {
+test("a merge reaches an agent blocked inside a request_input call: the task completes and the call is closed together", async () => {
   setShippingConfig({ closeSessionAfterMerge: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
   const f = fleet("s-merge-blocked");
   f.hook("UserPromptSubmit");
   assert.equal(f.registry.getSession(f.id)?.state, "working");
   // An older MCP child, or a session no message can reach: the agent waits inside the call.
   const asked = f.reviews.create(f.id, "input", "Blocking?", "Blocking?", decisions("Blocking?"), { snoozable: true });
   const call = f.reviews.wait(asked.id, 60_000);
-  assert.equal(f.reviews.blockedInRequestInputCall(f.id, true), true);
+  assert.equal(f.reviews.blockedInRequestInputCall(f.id), true);
 
   f.merge();
   await tick();
@@ -311,22 +288,8 @@ test("with the flag on, a merge reaches an agent blocked inside a request_input 
   assert.equal(f.registry.getTask(f.taskId)?.status, "done");
 });
 
-test("with the flag off, an agent blocked inside a request_input call keeps today's behavior on merge", async () => {
-  setShippingConfig({ closeSessionAfterMerge: false });
-  const f = fleet("s-merge-blocked-off");
-  f.hook("UserPromptSubmit");
-  const asked = f.reviews.create(f.id, "input", "Blocking?", "Blocking?", decisions("Blocking?"), { snoozable: true });
-  void f.reviews.wait(asked.id, 60_000);
-  f.merge();
-  await tick();
-  assert.equal(f.registry.getReview(asked.id)?.status, "pending");
-  assert.equal(f.registry.getTask(f.taskId)?.status, "running");
-  f.reviews.resolve(asked.id, "dismiss", null, "human");
-});
-
 test("a merge during a runtime transfer holds completion until the questions can be closed with the reason merged", async () => {
   setShippingConfig({ closeSessionAfterMerge: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
   const f = fleet("s-merge-transfer");
   const filed = f.reviews.create(f.id, "input", "Filed?", "Filed?", decisions("Filed?"), { snoozable: true, waitMode: "message" });
   const transfer = reserveSessionTransfer({ sourceSessionId: f.id, noteKey: f.id, taskId: null,
@@ -350,11 +313,10 @@ test("a merge during a runtime transfer holds completion until the questions can
 
 test("a merge seen between a call-mode ask and its first poll closes the question, and the first poll collects that", async () => {
   setShippingConfig({ closeSessionAfterMerge: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
   const f = fleet("s-merge-before-poll");
   f.hook("UserPromptSubmit");
   const asked = f.reviews.create(f.id, "input", "Blocking?", "Blocking?", decisions("Blocking?"), { snoozable: true });
-  assert.equal(f.reviews.blockedInRequestInputCall(f.id, true), true, "the call owns the question before any poll attaches");
+  assert.equal(f.reviews.blockedInRequestInputCall(f.id), true, "the call owns the question before any poll attaches");
 
   f.merge();
   await tick();
@@ -370,7 +332,6 @@ test("a merge seen between a call-mode ask and its first poll closes the questio
 
 test("a merged scout whose report is not ready keeps its questions open, and closes them when it completes", async () => {
   setShippingConfig({ closeSessionAfterMerge: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
   const scout = { ready: false };
   const f = fleet("s-merge-scout", { times: 0 }, scout);
   const filed = f.reviews.create(f.id, "input", "Filed?", "Filed?", decisions("Filed?"), { snoozable: true, waitMode: "message" });
@@ -392,7 +353,6 @@ test("a merged scout whose report is not ready keeps its questions open, and clo
 
 test("a task status write that fails rolls the question closure back with it", async () => {
   setShippingConfig({ closeSessionAfterMerge: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
   const f = fleet("s-merge-write-fails");
   const { review: filed, instruction, noteKey } = queuedSnooze(f, "message");
   const db = openDb();
@@ -425,7 +385,6 @@ test("a task status write that fails rolls the question closure back with it", a
 
 test("an older child polling a filed question after the merge is released at once by the closure its attach triggers", async () => {
   setShippingConfig({ closeSessionAfterMerge: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
   const f = fleet("s-merge-late-poll");
   f.hook("UserPromptSubmit");
   const filed = f.reviews.create(f.id, "input", "Filed?", "Filed?", decisions("Filed?"), { snoozable: true, waitMode: "message" });
@@ -446,7 +405,6 @@ test("an older child polling a filed question after the merge is released at onc
 
 test("a scout blocked in a call keeps its question open on merge, since its archive may still refuse", async () => {
   setShippingConfig({ closeSessionAfterMerge: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
   const f = fleet("s-merge-blocked-scout", { times: 0 }, { ready: false });
   f.hook("UserPromptSubmit");
   const asked = f.reviews.create(f.id, "input", "Blocking?", "Blocking?", decisions("Blocking?"), { snoozable: true });
@@ -460,7 +418,6 @@ test("a scout blocked in a call keeps its question open on merge, since its arch
 
 test("an agent blocked in a call whose task status write fails keeps its question open and its call waiting", async () => {
   setShippingConfig({ closeSessionAfterMerge: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
   const f = fleet("s-merge-blocked-write-fails");
   f.hook("UserPromptSubmit");
   const asked = f.reviews.create(f.id, "input", "Blocking?", "Blocking?", decisions("Blocking?"), { snoozable: true });
@@ -492,7 +449,6 @@ test("an agent blocked in a call whose task status write fails keeps its questio
 test("a merge releases a blocked request_input call even with a non-terminal workflow", async () => {
   const { LADDER_SUMMARY } = await import("./helpers/workflow-ladder.ts");
   setShippingConfig({ closeSessionAfterMerge: false });
-  applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true });
   const f = fleet("s-merge-blocked-workflow");
   f.hook("UserPromptSubmit");
   f.registry.upsertWorkflowRun({ ...LADDER_SUMMARY, id: "blocked-call-workflow", sessionId: f.id,

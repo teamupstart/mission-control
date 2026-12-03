@@ -9,11 +9,11 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: with the `async-input` preview flag on, every answer the operator gives
- * reaches its agent as a message the daemon writes. Drawn literally, that message is a block of
- * daemon text that looks typed - bylined "mission control", and "you" once the daemon restarts -
- * beside the gold answer card. It must instead be the same gold card, once, at the turn the
- * agent received it, in both renderings and across a restart. A Remind me later instruction is
+ * What is at stake: every answer the operator gives reaches its agent as a message the daemon
+ * writes. Drawn literally, that message is a block of daemon text that looks typed - bylined
+ * "mission control", and "you" once the daemon restarts - beside the gold answer card. It must
+ * instead be the same gold card, once, at the turn the agent received it, in both renderings and
+ * across a restart. A Remind me later instruction is
  * the snoozed line. An operator who pastes the marker line keeps their own visible message.
  *
  * Real daemon, real routes, real SSE and the real built dashboard. Questions are posted on the
@@ -33,7 +33,6 @@ async function capture(target: Locator | Page, name: string, page: Page): Promis
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.mouse.move(0, 0);
   await target.screenshot({ path: join(EVIDENCE, `${name}.png`) });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/async-input-answer-cards/${name}.png`);
 }
 
@@ -47,12 +46,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
-}
-
-async function enableAsyncInput(daemon: DaemonHandle): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id: "async-input", enabled: true }, "PUT");
-  expect(config.overrides["async-input"]).toBe(true);
 }
 
 async function setConversationView(daemon: DaemonHandle, view: "chat" | "terminal"): Promise<void> {
@@ -128,7 +121,6 @@ const FORMATTER = "Which formatter should this repo use?";
 
 test("an inbox answer is one gold card at the turn the agent received it, in chat and terminal renderings, across a restart", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
-  await enableAsyncInput(daemon);
   const session = await dispatch(daemon, "Add a linter to CI", "add a linter to CI", "idle");
   const filed = await ask(daemon, session.cwd!, LINTER);
 
@@ -217,7 +209,6 @@ test("an inbox answer is one gold card at the turn the agent received it, in cha
 
 test("two answers delivered together draw two cards on the one turn, each on its way until then", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  await enableAsyncInput(daemon);
   // The fake holds its first turn open, so both answers wait in the outbox and fold into one.
   const session = await dispatch(daemon, "Add lint and format", `${HELD_TURN} add lint and format to CI`, "working");
   const linter = await ask(daemon, session.cwd!, LINTER);
@@ -254,7 +245,6 @@ test("two answers delivered together draw two cards on the one turn, each on its
 
 test("a delivered answer whose question is no longer available is still a card, never the raw message", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  await enableAsyncInput(daemon);
   const session = await dispatch(daemon, "Add a linter to CI", "add a linter to CI", "idle");
   const filed = await ask(daemon, session.cwd!, LINTER);
   await api(daemon, `/api/reviews/${filed.id}/resolve`, { action: "answer", response: "eslint", selections: [{ decisionId: "q", selected: ["o1"] }] });
@@ -286,7 +276,6 @@ test("a delivered answer whose question is no longer available is still a card, 
 
 test("while the review history is still loading, a delivered answer reads as loading, then becomes its card", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  await enableAsyncInput(daemon);
   const session = await dispatch(daemon, "Add a linter to CI", "add a linter to CI", "idle");
   const filed = await ask(daemon, session.cwd!, LINTER);
   await api(daemon, `/api/reviews/${filed.id}/resolve`, { action: "answer", response: "eslint", selections: [{ decisionId: "q", selected: ["o1"] }] });
@@ -323,7 +312,6 @@ test("while the review history is still loading, a delivered answer reads as loa
 
 test("a failed review-history read keeps a delivered answer loading, never gone, and the retry brings its card", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  await enableAsyncInput(daemon);
   const session = await dispatch(daemon, "Add a linter to CI", "add a linter to CI", "idle");
   const filed = await ask(daemon, session.cwd!, LINTER);
   await api(daemon, `/api/reviews/${filed.id}/resolve`, { action: "answer", response: "eslint", selections: [{ decisionId: "q", selected: ["o1"] }] });
@@ -359,7 +347,6 @@ test("a failed review-history read keeps a delivered answer loading, never gone,
 
 test("a review-history read that keeps failing ends in a read error, never \"no longer available\"", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
-  await enableAsyncInput(daemon);
   const session = await dispatch(daemon, "Add a linter to CI", "add a linter to CI", "idle");
   const filed = await ask(daemon, session.cwd!, LINTER);
   await api(daemon, `/api/reviews/${filed.id}/resolve`, { action: "answer", response: "eslint", selections: [{ decisionId: "q", selected: ["o1"] }] });
@@ -415,7 +402,6 @@ test("a review-history read that keeps failing ends in a read error, never \"no 
 
 test("a review-history read the daemon refuses outright settles at once as a read error, and is not retried", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  await enableAsyncInput(daemon);
   const session = await dispatch(daemon, "Add a linter to CI", "add a linter to CI", "idle");
   const filed = await ask(daemon, session.cwd!, LINTER);
   await api(daemon, `/api/reviews/${filed.id}/resolve`, { action: "answer", response: "eslint", selections: [{ decisionId: "q", selected: ["o1"] }] });
@@ -453,7 +439,6 @@ test("a review-history read the daemon refuses outright settles at once as a rea
 
 test("Remind me later with a provisional option draws the snoozed line, not raw instructions", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
-  await enableAsyncInput(daemon);
   const session = await dispatch(daemon, "Add a linter to CI", "add a linter to CI", "idle");
   const filed = await ask(daemon, session.cwd!, LINTER);
   await api(daemon, `/api/reviews/${filed.id}/snooze`, { delay: "1h", meanwhile: { mode: "option", optionId: "o1" } });

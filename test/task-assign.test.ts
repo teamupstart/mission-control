@@ -2,16 +2,16 @@ import { test, after } from "node:test";
 import { mkMuxHandle, mkTask as baseTask } from "./helpers/session-fixture.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 import type { ResetResult, Task } from "../src/shared/types.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { muxHandle } from "../src/shared/pane.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Throwaway state dir, set before anything reads config - see tasks-db.test.ts.
-const home = mkdtempSync(join(tmpdir(), "mission-assign-"));
+const home = tempDir("mission-assign-");
 process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
@@ -26,7 +26,6 @@ const shapingFlags = await import("../src/server/feature-flags/index.ts");
 const { currentShaping, SHAPING_SECTION_PREAMBLE } = await import("../src/shared/shaping.ts");
 const { getTaskShapingText } = await import("../src/server/db.ts");
 const workUnitHandOver = await import("../src/server/terminal-launch-work-units.ts");
-const { WORK_UNIT_ID_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 
 /** Every git fixture this file built, removed together - they are whole checkouts. */
 const roots: string[] = [];
@@ -379,6 +378,43 @@ test("a retriage made while the prompt is being typed survives the assignment", 
   assert.equal(after.sessionId, sessionId);
   assert.equal(after.priority, "blocker");
   assert.deepEqual(after.labels, ["infra", "urgent"]);
+});
+
+test("an unnamed task handed to a running agent takes a distinct call sign in the claim, and a named one keeps its own", async () => {
+  // The assign claim is the second launch path that names a task (the dispatcher's is the
+  // first). It must read the names already spoken for at the moment it commits, so a task
+  // launching meanwhile under the very name this one would have taken keeps it, and the
+  // name this one does take lands on the stored row.
+  const { AUTO_CALL_SIGN_DICTIONARY, chooseAutoCallSign } = await import("../src/shared/voice-call-signs.ts");
+  const { namesSoundAlike } = await import("../src/shared/voice-names.ts");
+  const { allocateCallSign } = await import("../src/server/voice/call-sign-allocation.ts");
+  for (const [id, own] of [["unnamed", undefined], ["named", "Captain"]] as const) {
+    const { r, tasks, sessionId, clone } = setupInRepo(`mission-assign-call-sign-${id}-`);
+    tasks.useCallSignAllocation((task) => allocateCallSign(task, [], r.listTasks()));
+    r.upsertTask(mkTask({ id, repoRoot: clone, ...(own ? { callSign: own } : {}) }));
+    const firstChoice = chooseAutoCallSign([], id)!;
+    const res = await tasks.assign(id, sessionId, {
+      paneReady,
+      reset: cleanReset,
+      inject: async () => {
+        // Another launch claims a name while the prompt is being typed.
+        r.upsertTask(mkTask({ id: `${id}-other`, status: "dispatching", callSign: firstChoice, repoRoot: clone }));
+        return { ok: true, pasted: true, submitVerified: true };
+      },
+    });
+    assert.equal(res.ok, true, res.ok ? undefined : res.error);
+    const stored = getStoredTask(id)!;
+    assert.equal(stored.status, "running");
+    if (own) {
+      assert.equal(stored.callSign, own, "an operator's own call sign is kept");
+      continue;
+    }
+    const sign = stored.callSign!;
+    assert.ok((AUTO_CALL_SIGN_DICTIONARY as readonly string[]).includes(sign), `took ${sign}`);
+    assert.notEqual(sign, firstChoice, "the name claimed while typing was not taken");
+    assert.equal(namesSoundAlike(sign, firstChoice), false, "never heard as a name claimed before the commit");
+    assert.equal(r.getTask(id)!.callSign, sign, "the Registry holds the stored name");
+  }
 });
 
 test("dependency edits cannot enter while assignment owns the task", async () => {
@@ -1640,6 +1676,86 @@ test("a handover is shaped like a launch: the section follows the contract and t
   }
 });
 
+/** Hand `t1` to the session, back to the backlog, and over to the same session again with `second`. */
+async function handBackToSameSession(prefix: string, second: (r: InstanceType<typeof Registry>) => Promise<unknown>) {
+  const { r, tasks, sessionId, clone } = setupInRepo(prefix);
+  r.upsertTask(mkTask({ repoRoot: clone, intent: "THE-HANDED-OVER-TASK" }));
+  const verified = async () => ({ ok: true, pasted: true, submitVerified: true });
+  const first = await tasks.assign("t1", sessionId, {
+    paneReady, reset: cleanReset, shapeTask: handoverStandIn(HANDOVER_SECTION, r).shapeTask, inject: verified,
+  });
+  assert.equal(first.ok, true);
+  const earlier = currentShaping(r.getTask("t1")!)!;
+  assert.equal(earlier.sessionId, sessionId, "the first handover's record shows");
+  r.upsertTask({ ...r.getTask("t1")!, status: "backlog", sessionId: null });
+  await second(r);
+  const handBack = () => tasks.assign("t1", sessionId, {
+    paneReady, reset: cleanReset, shapeTask: handoverStandIn(HANDOVER_SECTION, r).shapeTask, inject: verified,
+  });
+  return { r, sessionId, earlier, handBack };
+}
+
+test("a handover back to the same session whose record cannot be written never shows the earlier record, even after a restart", async () => {
+  setShaping(true);
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    let assigned: unknown;
+    const { r, sessionId, earlier, handBack } = await handBackToSameSession("mission-assign-shaping-failed-commit-", async (registry) => {
+      // SQLite refuses the record's write every time; nothing tries, or needs, to clear the earlier one.
+      registry.shapingCommitter = () => { throw new Error("disk full"); };
+    });
+    assigned = await handBack();
+    r.shapingCommitter = null;
+    assert.deepEqual(assigned, { ok: true }, "the handover itself goes ahead");
+    const stored = getStoredTask("t1")!;
+    assert.equal(stored.status, "running");
+    assert.equal(stored.sessionId, sessionId, "bound to the receiving session on disk");
+    assert.deepEqual(stored.shaping, earlier, "the earlier delivery's record is still on disk, naming that session");
+    assert.equal(currentShaping(r.getTask("t1")!), null, "no live reader shows it");
+    assert.equal(currentShaping(stored), null, "no durable reader shows it");
+    const restarted = new Registry();
+    assert.equal(restarted.getTask("t1")?.sessionId, sessionId);
+    assert.equal(currentShaping(restarted.getTask("t1")!), null, "and a restarted daemon shows nothing either");
+  } finally {
+    console.warn = warn;
+    setShaping(false);
+  }
+});
+
+test("a handover stopped between its record and its binding leaves neither written", async () => {
+  setShaping(true);
+  const warn = console.warn;
+  console.warn = () => {};
+  const d = openDb();
+  try {
+    const { r, sessionId, earlier, handBack } = await handBackToSameSession("mission-assign-shaping-torn-", async () => {
+      // The process stops at the second write: the row naming the receiving session.
+      d.exec(`CREATE TRIGGER stop_at_handover_binding BEFORE UPDATE OF status ON tasks WHEN NEW.id = 't1' AND NEW.status = 'running'
+              BEGIN SELECT RAISE(ABORT, 'process stopped'); END;`);
+    });
+    await assert.rejects(handBack(), /process stopped/);
+    d.exec("DROP TRIGGER stop_at_handover_binding");
+    const stored = getStoredTask("t1")!;
+    assert.equal(stored.status, "backlog", "the binding was not written");
+    assert.deepEqual(stored.shaping, earlier, "and neither was this handover's record");
+    assert.equal(getTaskShapingText("t1")?.text, HANDOVER_SECTION);
+    // The live registry did not move ahead of the row either.
+    const live = r.getTask("t1")!;
+    assert.equal(live.status, "backlog");
+    assert.equal(live.shapingDelivery, stored.shapingDelivery, "live and durable carry the same delivery id");
+    assert.deepEqual(live.shaping, stored.shaping);
+    const restarted = new Registry();
+    assert.equal(currentShaping(restarted.getTask("t1")!), null, "a restart reads no record for a handover that did not bind");
+    assert.equal(restarted.getTask("t1")?.shaping?.deliveryId, earlier.deliveryId, "the only record on disk is the first handover's");
+    assert.notEqual(restarted.getTask("t1")?.sessionId, sessionId);
+  } finally {
+    d.exec("DROP TRIGGER IF EXISTS stop_at_handover_binding");
+    console.warn = warn;
+    setShaping(false);
+  }
+});
+
 test("with the flag off a handover calls nothing and types no task context", async () => {
   setShaping(false);
   const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-shaping-off-");
@@ -1657,14 +1773,10 @@ test("with the flag off a handover calls nothing and types no task context", asy
   assert.equal(getTaskShapingText("t1"), null);
 });
 
-function setWorkUnitPreview(enabled: boolean): void {
-  assert.equal(shapingFlags.applyFeatureFlagIntent({ kind: "flag", id: WORK_UNIT_ID_FLAG_ID, enabled }).ok, true);
-}
-
 /**
  * An idle agent in a real checkout, started beneath a launch wrapper that was handed
  * `workUnitId` as its decision, so the registry installs that launch record when it first sees
- * the agent. Null starts it with none, as an agent launched with the preview off was.
+ * the agent. Null starts it with none, as an agent launched without a work unit was.
  */
 function setupLaunchedWith(prefix: string, workUnitId: string | null) {
   const launchHome = mkdtempSync(join(home, "launch-"));
@@ -1675,23 +1787,21 @@ function setupLaunchedWith(prefix: string, workUnitId: string | null) {
   return fixture;
 }
 
-test("a handover's shapers carry the work unit the agent was started with, whatever the preview says now", async (t) => {
+test("a handover's shapers carry the work unit the agent was started with", async (t) => {
   setShaping(true);
-  t.after(() => { setShaping(false); setWorkUnitPreview(false); });
+  t.after(() => { setShaping(false); });
   const WU = "wu_01JD00000000000000000000AA";
-  // Started with the preview on, and handed a task of its own work unit after it was switched off.
+  // Started with a work unit, and handed a task of its own work unit.
   const started = setupLaunchedWith("mission-assign-work-unit-shaping-", WU);
-  setWorkUnitPreview(false);
   started.r.upsertTask(mkTask({ id: "wu-own", repoRoot: started.clone, workUnitId: WU }));
   const own = handoverStandIn(HANDOVER_SECTION, started.r);
   const handed = await started.tasks.assign("wu-own", started.sessionId, {
     paneReady, reset: cleanReset, shapeTask: own.shapeTask, inject: async () => ({ ok: true, pasted: true, submitVerified: true }),
   });
   assert.equal(handed.ok, true, handed.error);
-  assert.equal(own.calls[0]!.input.workUnitId, WU, "its launch record, not the preview as it reads now");
-  // Started with none, and handed a task after the preview was switched on: still none.
+  assert.equal(own.calls[0]!.input.workUnitId, WU, "its launch record");
+  // Started with none, and handed a task of another work unit: still none.
   const bare = setupLaunchedWith("mission-assign-work-unit-shaping-none-", null);
-  setWorkUnitPreview(true);
   bare.r.upsertTask(mkTask({ id: "wu-bare", repoRoot: bare.clone, workUnitId: "wu_01JD00000000000000000000BB" }));
   const none = handoverStandIn(HANDOVER_SECTION, bare.r);
   const plain = await bare.tasks.assign("wu-bare", bare.sessionId, {
@@ -2188,7 +2298,7 @@ test("the branch probe tells a detached checkout from one it could not read", as
   assert.equal(await headBranch(clone), "feature/probe");
   gitIn(clone, "checkout", "--detach");
   assert.equal(await headBranch(clone), null, "detached HEAD has no branch");
-  const notARepo = mkdtempSync(join(tmpdir(), "mission-not-a-repo-"));
+  const notARepo = tempDir("mission-not-a-repo-");
   try {
     assert.equal(await headBranch(notARepo), undefined, "an unreadable checkout is unknown, not detached");
   } finally {

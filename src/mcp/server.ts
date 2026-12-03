@@ -1,3 +1,9 @@
+import { finalReceiptLine, SpokenReplyInputSchema, SpokenReplyOutcomeSchema } from "@shared/voice-direct-answers.ts";
+import { resolve } from "node:path";
+import {
+  SettingsRequestSchema, SettingsToolInputSchema, isBoundedSettingsValue, settingsFailure, type SettingsResult,
+} from "@shared/settings-mcp.ts";
+import { McpCreateScheduleSchema, McpSchedulePreviewSchema } from "@shared/protocol.ts";
 import { ScheduleNextIterationSchema } from "@shared/residents.ts";
 import { requestInputReview } from "@shared/request-input.ts";
 import { MEANWHILE_MAX_CHARS } from "@shared/async-input.ts";
@@ -16,8 +22,10 @@ import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthSupports } from "@shared/daem
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import type { ReviewItem, Task } from "@shared/types.ts";
+import type { ReviewWaitResponse } from "@shared/async-input.ts";
+import type { Task } from "@shared/types.ts";
 import {
   SESSION_AWAITING_LIMITS, SESSION_AWAITING_WAKE_SOURCES, SESSION_BLOCKER_KINDS, SESSION_BLOCKER_LIMITS,
 } from "@shared/types.ts";
@@ -45,7 +53,7 @@ import {
 import { TASK_REFERENCE_RULE } from "@shared/task-references.ts";
 import { taskShapingRead, type TaskShapingRead } from "@shared/shaping.ts";
 import { DECISION_CONTEXT_MAX_CHARS, DECISION_CONTEXT_RULE } from "@shared/decision-asks.ts";
-import { REPORT_GUIDANCE, REPORT_ID_PATTERN, REPORT_LIMITS } from "@shared/reports.ts";
+import { REPORT_GUIDANCE, REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, postReportGuidance } from "@shared/reports.ts";
 import {
   PRODUCT_ISSUE_CLIENT_ENV,
   productIssueClientFromEnvironment,
@@ -125,7 +133,7 @@ async function createReview(
 }
 
 /**
- * How the daemon said a review waits (`async-input`): `call` means long-poll it as always;
+ * How the daemon said a review waits: `call` means long-poll it as always;
  * `message` means the agent hears the answer later as a message, and `receipt` is the tool result.
  * A daemon from an older build says nothing, which is `call`.
  */
@@ -161,7 +169,7 @@ async function postReview(input: {
     decisions: input.decisions,
     managedPlan: input.managedPlan,
     ...(input.snoozable ? { snoozable: true } : {}),
-    ...(input.asyncCapable ? { asyncCapable: true } : {}),
+    ...(input.asyncCapable ? { asyncCapable: true, convertible: true } : {}),
     ...(input.meanwhile ? { meanwhile: input.meanwhile } : {}),
     ...(input.revises ? { revises: input.revises } : {}),
   });
@@ -227,6 +235,9 @@ function heartbeat(call?: BlockingCall): () => void {
   };
 }
 
+/** A listening daemon can still be temporarily unavailable while it starts. */
+class WaitServiceUnavailable extends Error {}
+
 /**
  * Long-poll the daemon until the human resolves the review.
  *
@@ -236,14 +247,35 @@ function heartbeat(call?: BlockingCall): () => void {
  * away whatever it returns, so an abandoned ask left a poller hammering the daemon for the
  * rest of the session's life. Aborting the in-flight fetch ends it at the cancellation.
  */
-async function waitForResolution(id: string, call?: BlockingCall): Promise<ReviewItem> {
+async function waitForResolution(id: string, call?: BlockingCall, convertible = false): Promise<ReviewWaitResponse> {
   const beat = heartbeat(call);
+  const retryDelays = [250, 500, 1000, 2000, 4000, 8000];
+  let failures = 0;
   try {
     for (;;) {
       if (call?.signal.aborted) throw new Error("the client cancelled this request");
-      const res = await http(`/mcp/reviews/${id}/wait`, "GET", undefined, false, call?.signal);
-      if (!res.ok) throw new Error(`harness wait ${res.status}`);
-      const review = (await res.json()) as ReviewItem;
+      let review: ReviewWaitResponse;
+      try {
+        const query = convertible ? "?convertible=1" : "";
+        const res = await http(`/mcp/reviews/${id}/wait${query}`, "GET", undefined, false, call?.signal);
+        if (!res.ok) {
+          await res.body?.cancel();
+          if (res.status === 503) throw new WaitServiceUnavailable("harness wait 503");
+          throw new Error(`harness wait ${res.status}`);
+        }
+        review = await res.json() as ReviewWaitResponse;
+        failures = 0;
+      } catch (err) {
+        // The receipt can commit just before daemon shutdown. Allow time to bind the port again.
+        const backoff = retryDelays[failures];
+        const temporarilyUnavailable = err instanceof TypeError || err instanceof WaitServiceUnavailable;
+        if (!temporarilyUnavailable || !convertible || backoff === undefined || call?.signal.aborted) throw err;
+        failures++;
+        beat();
+        await delay(backoff, undefined, { signal: call?.signal });
+        continue;
+      }
+      if (convertible && review.converted && !call?.signal.aborted) return review;
       if (review.status !== "pending") {
         // The host can cancel after the daemon has answered the long poll but before this
         // result crosses the MCP response boundary. Recheck at the fast-path handoff so that
@@ -307,7 +339,7 @@ const server = new McpServer(
 );
 
 server.registerTool("list_workflow_runs", {
-  description: "List your own Mission Control workflow runs, with optional status, workflowId and session filters. Reading other sessions' runs requires the operator's Control other sessions opt-in on your session. Follow nextCursor for more results. Use get_workflow_run before changing a run.",
+  description: "List your own Mission Control workflow runs, with optional status, workflowId and session filters. Reading other sessions' runs requires a read-only inspection or session-control grant. Follow nextCursor for more results. Use get_workflow_run before changing a run.",
   inputSchema: ListWorkflowRunsSchema,
 }, async (input) => {
   try {
@@ -319,7 +351,7 @@ server.registerTool("list_workflow_runs", {
 });
 
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. Reading another session's run requires the operator's Control other sessions opt-in on your session. Returns IDs needed by trigger_workflow_action.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
@@ -331,7 +363,7 @@ server.registerTool("get_workflow_run", {
 });
 
 server.registerTool("read_workflow_command_output", {
-  description: "Read one bounded page of retained stdout, stderr, or provider findings for a Command attempt in your workflow run. Use the opaque ids from get_workflow_run or a repair packet and follow nextCursor until null. Reading another session's run requires Control other sessions.",
+  description: "Read one bounded page of retained stdout, stderr, or provider findings for a Command attempt in your workflow run. Use the opaque ids from get_workflow_run or a repair packet and follow nextCursor until null. Reading another session's run requires a read-only inspection or session-control grant.",
   inputSchema: ReadWorkflowCommandOutputMcpSchema,
 }, async (input) => {
   try {
@@ -391,7 +423,7 @@ server.registerTool(
   "read_sessions",
   {
     title: "Inspect sessions for delegated control",
-    description: "Requires the operator to enable Control other sessions on THIS session (off by default). Omit sessionId to list other live sessions, each with its blocker summary (set blocked: true to list only blocked sessions) and its awaiting summary: what it declared it is waiting for, how it expects to be woken, when it is due and whether it is overdue (set awaiting: true to list only sessions idle on purpose); supply it to read current state, pending reviews, approval dialogs, queued input and the full work queue (item ids, revisions, states and proposed payloads). Set transcript to include recent conversation. Use the returned ids, requestIds, labels and revisions when calling control_session.",
+    description: "Requires an operator grant for read-only inspection or Control other sessions on THIS session. Omit sessionId to list other live sessions, each with its blocker summary (set blocked: true to list only blocked sessions) and its awaiting summary: what it declared it is waiting for, how it expects to be woken, when it is due and whether it is overdue (set awaiting: true to list only sessions idle on purpose); supply it to read current state, pending reviews, approval dialogs, queued input and the full work queue (item ids, revisions, states and proposed payloads). Set transcript to include recent conversation. With sessionId, pass history: 'latest' to read a bounded transcript page, then pass history.next as history for older pages until next is null. Without sessionId, history reports that only the current live list is available. Record unavailable intervals when a session has ended. Use the returned ids, requestIds, labels and revisions when calling control_session.",
     inputSchema: SessionControlReadSchema.shape,
   },
   async (args) => {
@@ -457,7 +489,7 @@ server.registerTool(
   {
     title: "Ask the operator to let this session control other sessions",
     description: "Ask your human operator to grant THIS session Control other sessions, which read_sessions and " +
-      "control_session require. Mission Control shows your reason on a card on this session and BLOCKS until the " +
+      "control_session require. Mission Control shows your reason in the attention inbox and BLOCKS until the " +
       "operator decides. Only the operator's own click on Accept in the Mission Control desktop app grants it: no " +
       "tool, answer, Foreman or other session can. Ask only when your task needs to read or steer other sessions, " +
       "and say which ones and why. Returns granted, declined, or why it ended without a decision. If this session " +
@@ -471,11 +503,6 @@ server.registerTool(
     const beat = heartbeat(extra);
     try {
       const raised = await http("/mcp/session-control/requests", "POST", { reason }, true, untilCancelledOr(extra.signal, 15_000));
-      if (raised.status === 404) {
-        return textResult("Not asked: session control requests are turned off in Mission Control (Settings > Feature " +
-          "flags). Nothing was shown to the operator. If you need this, ask them with request_input to turn on " +
-          "Control other sessions from this session's toolbar.", true);
-      }
       if (!raised.ok) return textResult(`Not asked: ${await raised.text()}`, true);
       let result = (await raised.json()) as SessionControlRequestResult;
       // Best-effort: the session's status line says what it is waiting on.
@@ -489,11 +516,6 @@ server.registerTool(
         // The daemon no longer recognises this conversation as the one that asked.
         if (res.status === 403) {
           result = { id: result.id, status: "expired", detail: "this conversation changed before the operator answered" };
-          break;
-        }
-        // The preview was switched off between rounds; that withdrew the card as well.
-        if (res.status === 404 && ((await res.clone().json().catch(() => null)) as { feature?: string } | null)?.feature) {
-          result = { id: result.id, status: "expired", detail: "session control requests were turned off in Settings > Feature flags" };
           break;
         }
         if (!res.ok) return textResult(`Could not wait on the request: ${await res.text()}`, true);
@@ -579,11 +601,12 @@ server.registerTool(
   },
   async ({ title, plan, decisions, managedPlan, revises }, extra) => {
     try {
-      // `asyncCapable`: the daemon decides how this form waits (`filed-plan-decisions`). Told
+      // `asyncCapable`: the daemon decides how this form waits. Told
       // `message`, the plan is filed and the receipt is the whole result - nothing long-polls.
       const created = await postReview({ kind: "plan-decisions", title, body: plan, decisions, managedPlan, asyncCapable: true, revises });
       if (created.wait === "message") return textResult(created.receipt);
-      const review = await waitForResolution(created.id, extra);
+      const review = await waitForResolution(created.id, extra, true);
+      if (review.converted) return textResult(review.converted.receipt);
       const result = reviewToolResult(review);
       return textResult(result.text, result.isError);
     } catch (err) {
@@ -635,6 +658,7 @@ function taskConfiguration(task: Task) {
     effort: task.effort,
     advisorModel: task.advisorModel,
     personaId: task.personaId,
+    callSign: task.callSign ?? null,
     workflowId: task.workflowId,
     planPolicy: task.planPolicy,
     enabled: task.enabled,
@@ -654,7 +678,10 @@ server.registerTool(
       "unless an absolute local checkout path or unique repository directory name is supplied, " +
       "and it can attach additional local repositories to the same task. " +
       "Set agent (harness), model, effort, kind, workflowId, enabled (backlog autopilot), priority, " +
-      "labels, planStorage (plan tasks only), and dependencies as needed. Omitted agent uses the kind default; omitted or null " +
+      "labels, callSign, planStorage (plan tasks only), and dependencies as needed. callSign is a short spoken name " +
+      "the task's session is listed under in Settings > Voice, for the operator to address it by once voice routing is available; " +
+      "it is not the title and is set only when asked for; omitted, the task is given a distinctive one when it launches if a safe name is free, and launches without one when every safe name is taken. " +
+      "Omitted agent uses the kind default; omitted or null " +
       "model/effort follows launch-time defaults. The advisor is not a task setting: Settings -> Harnesses " +
       "chooses it per launch model. Null workflowId opts out of an after-work workflow. " +
       "Pass direct prerequisite " +
@@ -791,6 +818,78 @@ server.registerTool(
   },
 );
 
+server.registerTool("mission_settings", {
+  title: "Read or change Mission Control settings",
+  description: "Find supported settings with operation find and a short query. Get the current value and choices with its exact key. "
+    + "Set a value only on a human's request. Pass a get result's version as expectedVersion when replacing an object or list. "
+    + "Repeat find with nextCursor as cursor, or get with nextChoiceCursor as choiceCursor, to continue.",
+  inputSchema: SettingsToolInputSchema,
+}, async input => {
+  const reply = (result: SettingsResult) => textResult(JSON.stringify(result), !result.ok);
+  const parsed = SettingsRequestSchema.safeParse(input);
+  if (!parsed.success) return reply(settingsFailure("invalid_request"));
+  if (parsed.data.operation === "set" && !isBoundedSettingsValue(parsed.data.value)) {
+    return reply(settingsFailure("value_too_large"));
+  }
+  try {
+    const response = await http("/mcp/settings", "POST", parsed.data, true, AbortSignal.timeout(10_000));
+    if (!response.headers.get("content-type")?.includes("application/json")) return reply(settingsFailure("unavailable"));
+    return reply(await response.json() as SettingsResult);
+  } catch {
+    return reply(settingsFailure("unavailable"));
+  }
+});
+
+// Schedules use the existing daemon service, never local timers or direct database writes.
+const scheduleToolGuidance =
+  "Use five-field cron and an explicit IANA time zone; runs must be at least an hour apart. " +
+  "A due run files a backlog task, not an immediate agent launch. Foreman's existing gates govern execution. " +
+  "Mission Control must be running; missed runs follow missedPolicy on wake or restart. ";
+
+async function scheduleRequest(path: string, method: string, body?: unknown) {
+  try {
+    const res = await http(path, method, body, false, AbortSignal.timeout(30_000));
+    if (res.status === 404 && !res.headers.get("content-type")?.includes("application/json")) {
+      return textResult("This daemon does not support recurring missions through MCP. Update or restart Mission Control; no schedule was created.", true);
+    }
+    if (!res.ok) return textResult(`Schedule request failed (${res.status}): ${await res.text()}`, true);
+    return textResult(JSON.stringify(await res.json(), null, 2));
+  } catch (err) {
+    return textResult(`Could not reach Mission Control: ${String(err)}. If creating a schedule, check list_schedules before retrying; the outcome may be unknown.`, true);
+  }
+}
+
+server.registerTool("create_schedule", {
+  title: "Create a recurring mission",
+  description: scheduleToolGuidance +
+    "Save a recurring task template with its name, cadence and task intent. Preview first with preview_schedule. " +
+    "Enabled by default; enabled:false saves paused. Defaults: skip active work, coalesce missed runs to the latest, " +
+    "manual completion, inherited kind agent and no after-work workflow. Choose auto-on-conclusion for runs " +
+    "Foreman may complete without a merged PR. Returns the durable schedule, canonical repository and nextRunAt. " +
+    "Use list_schedules to inspect saved missions and the Missions dashboard to edit, pause or archive them.",
+  inputSchema: McpCreateScheduleSchema,
+}, async (input) => scheduleRequest("/mcp/schedules", "POST", {
+  ...input, template: { ...input.template, repoRoot: resolve(input.template.repoRoot) },
+}));
+
+server.registerTool("preview_schedule", {
+  title: "Preview a recurring mission",
+  description: scheduleToolGuidance +
+    "Validate the exact unsaved definition and enumerate its next occurrences without writing a schedule or task. " +
+    "Returns UTC instants, offsets, DST shifts and collisions; optional standby simulation uses the same missed-run policy as execution.",
+  inputSchema: McpSchedulePreviewSchema,
+}, async (input) => scheduleRequest("/mcp/schedules/preview", "POST", {
+  ...input, template: { ...input.template, repoRoot: resolve(input.template.repoRoot) },
+}));
+
+server.registerTool("list_schedules", {
+  title: "List recurring missions",
+  description: "Read-only: list saved, non-archived recurring missions, including paused missions, task templates, " +
+    "schedule ids, nextRunAt and health. " +
+    "Use this to check whether a mission already exists before creating one or retrying an uncertain create.",
+  inputSchema: {},
+}, async () => scheduleRequest("/mcp/schedules", "GET"));
+
 /** Saved task facts only: never resolve another session's private state. */
 function taskReadResult(task: McpTaskSnapshot, includeIntent: boolean) {
   const { intent, ...configuration } = taskConfiguration(task);
@@ -880,9 +979,10 @@ server.registerTool(
     description:
       "Edit an existing Mission Control backlog task by taskId. Only supplied fields change; " +
       "running or finished tasks are refused. Supports title, intent, kind, agent (harness), " +
-      "model, effort, workflowId, enabled (backlog autopilot), priority, labels, dependencies, planInputs, " +
+      "model, effort, workflowId, enabled (backlog autopilot), priority, labels, callSign (a short spoken name; null clears it; a resident's task takes none), " +
+      "dependencies, planInputs, " +
       "planInputChange ({from, to}, each an exact repoKey, planId, revision and files), and previewOnly. " +
-      "With the Change pinned plan revision preview enabled, planInputChange replaces only that pin and its " +
+      "planInputChange replaces only that pin and its " +
       "superseded originating prerequisites, preserving unrelated dependencies. Do not combine it with " +
       "planInputs or dependencies. previewOnly validates without saving; inspect before and after, then " +
       "repeat with previewOnly false to save. Never choose a newer revision automatically. Supports " +
@@ -1053,7 +1153,7 @@ server.registerTool(
         .optional()
         .describe(
           "What the human needs to answer without your context: what is being decided, why it " +
-            "came up, what you found, and the tradeoffs. Shown beneath the question.",
+            "came up, what you found, and the tradeoffs. Shown beneath the question. Write context as markdown.",
         ),
       options: z
         .array(
@@ -1113,7 +1213,8 @@ server.registerTool(
         snoozable: true, asyncCapable: true, ...(meanwhile?.trim() ? { meanwhile } : {}),
       });
       if (created.wait === "message") return textResult(created.receipt);
-      const review = await waitForResolution(created.id, extra);
+      const review = await waitForResolution(created.id, extra, true);
+      if (review.converted) return textResult(review.converted.receipt);
       const result = reviewToolResult(review);
       return textResult(result.text, result.isError);
     } catch (err) {
@@ -1127,7 +1228,7 @@ server.registerTool(
   "list_open_questions",
   {
     title: "List your open questions",
-    description: "List your own outstanding request_input questions, including snoozed questions and questions waiting in a call, and your filed request_plan_decisions forms. Each entry names its kind. Requires async-input. Use for housekeeping, never to poll for answers: answers arrive as messages.",
+    description: "List your own outstanding request_input questions, including snoozed questions and questions waiting in a call, and your filed request_plan_decisions forms. Each entry names its kind. Use for housekeeping, never to poll for answers: answers arrive as messages.",
     inputSchema: {},
   },
   async () => {
@@ -1144,7 +1245,7 @@ server.registerTool(
   "withdraw_question",
   {
     title: "Withdraw your question",
-    description: "Withdraw one of your own open message-mode questions, or a filed request_plan_decisions form, that you no longer need, with a reason - for example because the operator told you the plan's scope changed. Requires async-input. Cannot withdraw another session's ask or one whose tool call waits for an answer. No answer message is sent.",
+    description: "Withdraw one of your own open message-mode questions, or a filed request_plan_decisions form, that you no longer need, with a reason - for example because the operator told you the plan's scope changed. Cannot withdraw another session's ask or one whose tool call waits for an answer. No answer message is sent.",
     inputSchema: { id: z.string().min(1), reason: z.string().trim().min(1).max(2000) },
   },
   async ({ id, reason }) => {
@@ -1157,7 +1258,61 @@ server.registerTool(
   },
 );
 
-// An agent's report for the operator to read (`inbox` flag). Non-blocking, like
+/**
+ * The when-to-report paragraph for `post_report`, read once as this child starts: the operator's
+ * guidance from Settings > Reports, or the default when the daemon does not answer in time or
+ * answers anything unexpected. Read once, so a session keeps the
+ * guidance it started with and an edit reaches the sessions started after it.
+ */
+async function readPostReportGuidance(): Promise<string> {
+  try {
+    const res = await http("/mcp/reports/guidance", "GET", undefined, false, AbortSignal.timeout(1_500));
+    if (!res.ok) return REPORT_GUIDANCE;
+    const body = (await res.json()) as { guidance?: unknown };
+    const guidance = typeof body.guidance === "string" ? body.guidance.slice(0, REPORT_GUIDANCE_LIMIT) : null;
+    return postReportGuidance(guidance);
+  } catch {
+    return REPORT_GUIDANCE;
+  }
+}
+const POST_REPORT_GUIDANCE = await readPostReportGuidance();
+
+server.registerTool(
+  "spoken_reply",
+  {
+    title: "Identify the final reply to a delivered operator message",
+    description: "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one.",
+    inputSchema: SpokenReplyInputSchema.shape,
+  },
+  async (input, call) => {
+    const deadline = AbortSignal.timeout(16_000);
+    const signal = AbortSignal.any([call.signal, deadline]);
+    let res = await http("/mcp/spoken-reply", "POST", input, true, signal);
+    for (let wait = 100; res.status === 425; wait = Math.min(wait * 2, 1000)) {
+      await res.body?.cancel();
+      await delay(wait, undefined, { signal });
+      res = await http("/mcp/spoken-reply", "POST", input, true, signal);
+    }
+    const body = await res.json();
+    if (!res.ok) return textResult(body?.error ?? "Request unavailable.", true);
+    const decision = SpokenReplyOutcomeSchema.safeParse(body);
+    if (!decision.success) return textResult("Unrecognized spoken reply instruction.", true);
+    switch (decision.data.instruction) {
+      case "work-started": return textResult("Continue the task and report its final reply as usual.");
+      case "ordinary": return textResult("Write your full final answer as usual.");
+      case "exact-prose": {
+        const renewal = { requestId: input.requestId, kind: input.kind, final: true, afterAdditionalInput: true };
+        return textResult("Write your full final answer as usual, using the exact prose you proposed. " +
+          "If another input arrives before you write this final, first call spoken_reply for the original request with " +
+          JSON.stringify(renewal) + " and follow its returned instruction.");
+      }
+      case "append-receipt":
+        return textResult(`After the complete written answer, add a blank line and this final line: ${finalReceiptLine(decision.data.receipt)}`);
+    }
+  },
+);
+
+// An agent's report for the operator to read. Non-blocking, like
 // `respond_to_file_comments`: the daemon stores it and the receipt is the whole result, so the
 // agent carries on. It is not a question and never waits on anyone.
 server.registerTool(
@@ -1166,7 +1321,7 @@ server.registerTool(
     title: "Post a report for the operator to read",
     description:
       "Post a report to your human operator's Mission Control inbox, where it waits to be read. " +
-      REPORT_GUIDANCE + " " +
+      POST_REPORT_GUIDANCE + " " +
       "Returns at once with the report's id; do not wait for a reply. To correct or update a report " +
       "you posted earlier, pass its id as `replaces`: the new report takes the earlier one's place " +
       "in the inbox. Reports posted without `replaces` stack.",
@@ -1176,7 +1331,7 @@ server.registerTool(
       body: z.string().trim().min(1).max(REPORT_LIMITS.body)
         .describe("Markdown: what you found or did, and what the operator should do with it"),
       file: z.string().trim().min(1).max(REPORT_LIMITS.path).optional()
-        .describe("A checkout-relative .html or .md document to attach. Mission Control keeps a copy."),
+        .describe("A checkout-relative .html or .md document to attach. Mission Control keeps a copy, with the files it links to in its own directory."),
       url: z.string().trim().url().max(REPORT_LIMITS.url)
         .refine((v) => /^https?:\/\//i.test(v), { message: "must be an http(s) URL" })
         .optional()
@@ -1189,12 +1344,7 @@ server.registerTool(
     try {
       const res = await http("/mcp/reports", "POST", { env: ENV, sessionId: SESSION_ID, cwd: process.cwd(), ...input },
         false, AbortSignal.timeout(30_000));
-      const body = (await res.json().catch(() => ({}))) as { receipt?: string; error?: string; feature?: string };
-      if (res.status === 404 && body.feature) {
-        return textResult("Not posted: agent reports are turned off in Mission Control (Settings > Feature flags > " +
-          "Reports and inbox upgrades). Nothing was shown to the operator. Say what you would have reported in " +
-          "your reply instead.", true);
-      }
+      const body = (await res.json().catch(() => ({}))) as { receipt?: string; error?: string };
       if (!res.ok || !body.receipt) {
         return textResult(`Not posted (${res.status}): ${body.error ?? "Mission Control refused the report"}`, true);
       }
@@ -1223,11 +1373,17 @@ server.registerTool(
   {
     title: "Report a Mission Control product issue",
     description:
-      "Prepare a public GitHub issue about Mission Control only after the user explicitly " +
-      "asked you to report it. Mission Control shows the exact public content in the dashboard " +
-      "and BLOCKS until the human selects Submit public issue or dismisses it. Optional screenshot " +
+      "Prepare a public GitHub issue draft when the user explicitly requests a Mission Control report. " +
+      "For the built-in Bug Fix Inspector, the operator's launch is a standing request to prepare drafts " +
+      "for confirmed defects on the first and scheduled passes of that run. Each draft still requires separate " +
+      "human approval: Mission Control shows the exact public content in the dashboard and BLOCKS until " +
+      "the human selects Submit public issue or dismisses it. Optional screenshot " +
       "upload ids must come from Mission Control and require GitHub CLI 2.99.0 or newer.",
-    inputSchema: ProductIssueDraftSchema.shape,
+    inputSchema: {
+      ...ProductIssueDraftSchema.shape,
+      expectedTarget: z.string().min(1).max(140).optional()
+        .describe("GitHub owner/repository already checked for duplicates. A mismatch stops the report before approval."),
+    },
   },
   async (draft, extra) => {
     try {
@@ -1383,14 +1539,7 @@ server.registerTool(
     try {
       // The session's signed credential names the caller; the daemon refuses a body naming another.
       const res = await http("/mcp/awaiting", "POST", { env: ENV, sessionId: SESSION_ID, ...input }, true);
-      const body = (await res.json().catch(() => ({}))) as { created?: boolean; error?: string; feature?: string };
-      if (res.status === 404 && body.feature) {
-        return textResult(
-          "Not recorded: declaring a wait is turned off in Mission Control (Settings > Feature flags). " +
-            "End your turn as you would have; you will still be woken by your background process.",
-          true,
-        );
-      }
+      const body = (await res.json().catch(() => ({}))) as { created?: boolean; error?: string };
       if (!res.ok) {
         return textResult(`Mission Control refused this wait (${res.status}): ${body.error ?? "unknown refusal"}`, true);
       }

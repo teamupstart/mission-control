@@ -2,6 +2,7 @@ import { mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { displayItemsHiding } from "../fixtures/display-items.ts";
 import type { WorktreeInventory } from "../../src/shared/worktrees.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
@@ -29,7 +30,6 @@ async function shoot(page: Page, target: Locator, name: string): Promise<void> {
   mkdirSync(EVIDENCE, { recursive: true });
   await page.mouse.move(0, 0);
   await target.screenshot({ path: `${EVIDENCE}${name}.png`, animations: "disabled" });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/task-claim-stop/${name}.png`);
 }
 
@@ -120,7 +120,11 @@ test("the task card shows Installing dependencies with Stop, and Stop lets the d
   const warnings = dashboard.getByRole("group", { name: "Dependency install warnings" });
   await expect(warnings).toContainText("Dependency install failed in demo-repo: step 1 of 1 was stopped.");
   await warnings.getByText(/^Dependency install failed/).click();
-  await expect(warnings.getByLabel("Dependency install output tail")).toContainText("resolving fixture packages");
+  // A scroll box a keyboard can reach, so it is a named region rather than a bare tab stop.
+  const tail = warnings.getByRole("region", { name: "Dependency install output tail" });
+  await expect(tail).toContainText("resolving fixture packages");
+  await tail.focus();
+  await expect(tail).toBeFocused();
   await expect(warnings.getByLabel(/^Failed command: /)).toContainText(`${process.execPath} -e`);
   await shoot(dashboard, warnings, "02-session-claim-warning");
 
@@ -130,7 +134,7 @@ test("the task card shows Installing dependencies with Stop, and Stop lets the d
   const hidden = await fetch(`${daemon.baseURL}/api/ui/config`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ hiddenDisplayItems: ["detailPath", "detailBranch"] }),
+    body: JSON.stringify({ hiddenDisplayItems: displayItemsHiding("detailPath", "detailBranch") }),
   });
   expect(hidden.ok).toBe(true);
   await dashboard.reload();

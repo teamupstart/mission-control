@@ -34,7 +34,7 @@ export {
   runTelemetryOperation,
   telemetryCollectionEnabled,
 } from "./controls.ts";
-export { observeDaemonStart, runTelemetryProbe } from "./diagnostics.ts";
+export { observeDaemonStart, observeLoopStall, runTelemetryProbe } from "./diagnostics.ts";
 export type { DaemonLaunchMode } from "./diagnostics.ts";
 export { telemetryHealth, telemetryHealthResponse, telemetrySettingsSummary } from "./health.ts";
 export { admitBrowserTelemetry, resetIngressRateLimitForTesting } from "./ingress.ts";

@@ -1,3 +1,4 @@
+import { VoiceIndicator } from "./VoiceIndicators.tsx";
 import type { Ref, RefObject } from "react";
 
 import { FleetPauseControl } from "./FleetPauseControl.tsx";
@@ -63,7 +64,7 @@ export interface TopbarProps {
    */
   snoozed?: number;
   /**
-   * Agent reports waiting to be read (`inbox` flag). Counted apart from `inbox`, because a
+   * Agent reports waiting to be read. Counted apart from `inbox`, because a
    * report asks to be read rather than answered, and opening the same inbox, whose Reports
    * section lists them. Optional so a caller without the feature draws no segment.
    */
@@ -87,7 +88,7 @@ export interface TopbarProps {
    */
   lostTasks?: number;
   onOpenLostTasks?: () => void;
-  launcherFocusError?: string | null;
+  fleetActionError?: string | null;
   fleetCost: FleetCost | null;
   costView: "usd" | "plan";
   onOpenCostSettings: () => void;
@@ -181,7 +182,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
             placeholder={`Filter (${formatChord(bindings.filter)})`}
             aria-label={page === "library"
               ? "Filter Library cards"
-              : "Filter sessions by title, status, agent, or PR number"}
+              : "Filter sessions and resident cards"}
             value={filter}
             onChange={(e) => onFilterChange(e.target.value)}
             onKeyDown={(e) => {
@@ -224,9 +225,9 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
         lostTasks={props.lostTasks ?? 0}
         onOpenLostTasks={props.onOpenLostTasks ?? (() => {})}
       />
-      {props.launcherFocusError && (
+      {props.fleetActionError && (
         <span className="launch-flash is-error" role="status">
-          {props.launcherFocusError}
+          {props.fleetActionError}
         </span>
       )}
       {/* A READOUT, so it sits with the pulse rather than inside the action cluster
@@ -564,6 +565,7 @@ function FleetPulse({
         />
       )}
       {lostTasks > 0 && <LostTasksControl count={lostTasks} onOpenSitrep={onOpenLostTasks} />}
+          <VoiceIndicator id="topbar" />
     </div>
   );
 }

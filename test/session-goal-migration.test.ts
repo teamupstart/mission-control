@@ -1,11 +1,11 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-goal-migration-"));
+const home = tempDir("mission-goal-migration-");
 process.env.MISSION_HOME = home;
 
 const raw = new DatabaseSync(join(home, "harness.db"));
@@ -42,6 +42,9 @@ test("an existing goal table gains the durable intent columns", () => {
     "prompt_revision",
     "resolved_prompt_revision",
     "pending_prompts",
+    "context_policy",
+    "recent_prompts",
+    "context_pending",
   ]) {
     assert.ok(names.has(name), `missing migrated column ${name}`);
   }
@@ -57,6 +60,11 @@ test("a legacy model goal remains a resolved initial objective after migration",
   assert.equal(goal.promptRevision, 1);
   assert.equal(goal.resolvedPromptRevision, 1);
   assert.deepEqual(goal.pendingPrompts, []);
+  // No verdict on this row recorded a goal-context policy, so it reads as policy 0.
+  assert.equal(goal.contextPolicy, undefined);
+  // Nor any recent-instruction provenance: an older build kept none.
+  assert.equal(goal.recentPrompts, undefined);
+  assert.equal(goal.contextPending, undefined);
 });
 
 test("a legacy unresolved revision gap becomes a fail-closed queue barrier", () => {

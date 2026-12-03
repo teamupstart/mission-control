@@ -189,12 +189,10 @@ test("fake host table: every other ModHost member records exactly what it was gi
   const daemon = createFakeDaemon();
   const fake = createFakeModHost({ daemon, env: { A: "1" }, initialState: { chatSince: 3 } });
   const h = fake.host;
-  const band = { text: "b", tone: "error" as const, button: { label: "open inbox", hotkey: "1" } };
+  const band = { glyph: "✗", role: "blocked" as const, spans: [{ text: "b", role: "plain" as const }], text: "✗ b", button: { label: "1 Open", hotkey: "1" } };
   const actions: [string, () => unknown, () => unknown][] = [
     ["notice", () => h.notice("n"), () => fake.notices],
     ["toast", () => h.toast("t"), () => fake.toasts],
-    ["status set", () => h.status("s"), () => fake.statuses],
-    ["status cleared", () => h.status(undefined), () => fake.statuses],
     ["band", () => h.band(band), () => fake.bands],
     ["band cleared", () => h.band(undefined), () => fake.bands],
     ["fillPrompt", () => h.fillPrompt("/mission-dispatch "), () => fake.prompts],
@@ -208,11 +206,11 @@ test("fake host table: every other ModHost member records exactly what it was gi
     seen.push(structuredClone(read()));
   }
   assert.deepEqual(seen, [
-    ["n"], ["t"], ["s"], ["s", undefined], [band], [band, undefined], ["/mission-dispatch "],
+    ["n"], ["t"], [band], [band, undefined], ["/mission-dispatch "],
     [{ source: "prompt-nudge", text: "m" }], ["http://x/"], 1,
   ]);
   assert.deepEqual(fake.calls.map((c) => c.type), [
-    "notice", "toast", "status", "status", "band", "band", "fillPrompt", "modelWrite", "link", "paneClose",
+    "notice", "toast", "band", "band", "fillPrompt", "modelWrite", "link", "paneClose",
   ]);
 
   // env, fetch with a daemon (GET and POST) and fetch without one.

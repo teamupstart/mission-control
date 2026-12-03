@@ -1,4 +1,4 @@
-// Agent reports (`inbox` preview flag): what an agent posts with `post_report` so the operator
+// Agent reports: what an agent posts with `post_report` so the operator
 // can read it, said once for the daemon, the MCP child and the dashboard.
 //
 // Browser-safe: no `node:` import may reach this module.
@@ -7,6 +7,7 @@
 // holds a completion, never counts toward the open-question limit, and Foreman never reads it.
 // It lives in its own table (`reports`) and outlives the session that posted it.
 
+import { spokenNameLabel, type SpokenNameIdentity } from "./voice-names.ts";
 import { canMessage, type Messageable } from "./pane.ts";
 import { isShippingTaskKind } from "./task.ts";
 import type { ResidentRunSummary } from "./residents.ts";
@@ -26,19 +27,46 @@ export const REPORT_LIMITS = {
   path: 1024,
   /** The attached document, copied into the state home when the report is posted. */
   documentBytes: 2 * 1024 * 1024,
+  /**
+   * The files an HTML or Markdown document links to inside its own directory, stored with it so
+   * Publish as scout can archive them beside the page. A file past either bound is not stored,
+   * and the published page lists it as missing.
+   */
+  companionFiles: 128,
+  companionBytes: 16 * 1024 * 1024,
+  /**
+   * How many linked paths posting looks up in the checkout, in sorted order. Each lookup walks
+   * the path, so a page of thousands of links to files that do not exist would otherwise stall
+   * the post without storing anything. A link past this bound is not stored either.
+   */
+  companionLookups: 512,
 } as const;
 
 /** How a report left to read. Null while it is unread. */
 export const REPORT_READ_BY = ["mark-read", "reply", "follow-up", "mark-all"] as const;
 export type ReportReadBy = (typeof REPORT_READ_BY)[number];
 
+/** The operator's Mark read action, also available for a sole unread report without a drawn card. */
+export function markReportRead<T>(id: string, post: (path: string) => T): T {
+  return post(`/api/reports/${encodeURIComponent(id)}/read`);
+}
+
 /** What kind of document a report may attach. */
 export const REPORT_DOCUMENT_KINDS = ["html", "markdown"] as const;
 export type ReportDocumentKind = (typeof REPORT_DOCUMENT_KINDS)[number];
 
-/** How a report was announced once its session settled or kept working. Written by a later phase. */
+/**
+ * How a report was announced: `back` when its session stopped within the grace period after
+ * posting, `working` when the grace period ended with it still going. Stamped once by the daemon.
+ */
 export const REPORT_ANNOUNCEMENTS = ["back", "working"] as const;
 export type ReportAnnouncement = (typeof REPORT_ANNOUNCEMENTS)[number];
+
+/**
+ * How long after a post the daemon waits to see the session stop before announcing the report as
+ * still working. A post always happens mid-turn, so "back" can trail the post by up to this.
+ */
+export const REPORT_ANNOUNCE_GRACE_MS = 20_000;
 
 /**
  * Who posted a report, as it was known at post time, so the report can be named after its
@@ -46,9 +74,27 @@ export type ReportAnnouncement = (typeof REPORT_ANNOUNCEMENTS)[number];
  * is one author, and `session:<sessionId>` for anything else.
  */
 export interface ReportAuthor {
+  /** The raw voice-on and voice-off names at post time. Older rows have just name. */
+  labels?: { spoken: string; fallback: string };
+  /** Present when the spoken label is a reference name. True while that label is active. */
+  referenceNameActive?: boolean;
   key: string;
   name: string;
   residentProfileId: string | null;
+}
+
+export function reportAuthorName(author: ReportAuthor, voice: boolean): string {
+  return author.labels ? (voice ? author.labels.spoken : author.labels.fallback) : author.name;
+}
+
+export function reportAuthorIdentity(author: ReportAuthor, voice?: boolean): SpokenNameIdentity {
+  const name = voice === undefined ? author.name : reportAuthorName(author, voice);
+  const reference = author.referenceNameActive !== undefined && (voice ?? author.referenceNameActive);
+  return reference ? { name, isReferenceName: true } : { name };
+}
+
+export function reportAuthorLabel(author: ReportAuthor, voice?: boolean): string {
+  return spokenNameLabel(reportAuthorIdentity(author, voice));
 }
 
 export interface ReportItem {
@@ -82,6 +128,14 @@ export interface ReportItem {
   followUpTaskId: string | null;
   announcedAs: ReportAnnouncement | null;
   announcedAt: number | null;
+  /**
+   * When a return digest counted this report, or null. The digest already told the operator about
+   * it, so it raises no notification in any window afterwards: not when a stamp still pending
+   * lands, and not when a window that missed its stamp reconnects, reloads, or outlives a daemon
+   * restart. Held by the daemon in memory until a dashboard claims the digest, and stored from
+   * then on: a restart before the claim loses the digest, so it loses the mark too.
+   */
+  countedInDigestAt: number | null;
   /** The scout archive key it was published under (a later phase writes it). */
   publishedArchiveKey: string | null;
 }
@@ -133,14 +187,68 @@ export function reportUpdatedNote(version: number): string | null {
 }
 
 /**
- * When to post a report: the paragraph the tool's description carries. Progress belongs on
- * `report_status`, and anything urgent or anything the operator must decide is a question.
+ * When to post a report, as shipped: the part of the tool's description the operator may edit in
+ * Settings > Reports (`reports.guidance`), and what Reset to default puts back.
  */
-export const REPORT_GUIDANCE =
+export const DEFAULT_REPORT_GUIDANCE =
   "Post a report when your operator asked you for one, or when you have finished something they " +
   "must read in order to act: a diagnosis, the result of an investigation, a summary of work to " +
-  "review. Do not post progress here; use report_status for that. Anything urgent, or anything " +
+  "review.";
+
+/**
+ * The fixed half of the when-to-report paragraph, which no edit replaces: progress belongs on
+ * `report_status`, and anything urgent or anything the operator must decide is a question.
+ */
+export const REPORT_GUIDANCE_RULES =
+  "Do not post progress here; use report_status for that. Anything urgent, or anything " +
   "that needs the operator's decision, is a question: use request_input instead.";
+
+/**
+ * The most report ids one `POST /api/reports/read-all` carries. Mark all read sends the ids the
+ * Reports section lists in batches of this size, so a section of any length is cleared while
+ * each request stays bounded.
+ */
+export const REPORT_READ_ALL_BATCH = 1000;
+
+/** The longest report guidance the operator may save. */
+export const REPORT_GUIDANCE_LIMIT = 2000;
+
+/**
+ * The guidance in force: the operator's own text, or the default while none is saved. Blank
+ * text counts as none, so a cleared box never leaves the tool with nothing to say.
+ */
+export function effectiveReportGuidance(stored: string | null | undefined): string {
+  const text = stored?.trim();
+  return text ? text : DEFAULT_REPORT_GUIDANCE;
+}
+
+/** The when-to-report paragraph `post_report`'s description carries, for a stored guidance. */
+export function postReportGuidance(stored: string | null | undefined): string {
+  return `${effectiveReportGuidance(stored)} ${REPORT_GUIDANCE_RULES}`;
+}
+
+/** The paragraph with the default guidance: what the tool says when the daemon does not answer. */
+export const REPORT_GUIDANCE = postReportGuidance(null);
+
+/**
+ * One muted author (`report_mutes`). A muted agent can still post; from the moment of the mute
+ * its reports raise no notification, are left out of the inbox list, the to read figure and the
+ * Away digest, and stay in its conversation. A mute never marks a report read, so unmuting brings
+ * back every report still waiting.
+ */
+export interface ReportMute {
+  /** The author key the reports carry: `resident:<profileId>` or `session:<sessionId>`. */
+  authorKey: string;
+  /** The author's display name when it was muted, so Settings can name it after it is gone. */
+  authorName: string;
+  isReferenceName?: true;
+  mutedAt: number;
+}
+
+/** The muted author keys, for the fold, the notifier and the Away watcher to test against. */
+export function mutedAuthorKeys(mutes: readonly Pick<ReportMute, "authorKey">[] | undefined): ReadonlySet<string> {
+  return new Set((mutes ?? []).map((mute) => mute.authorKey));
+}
 
 /** The tool result: the report's id, and that nothing waits on a reply. */
 export function reportReceipt(report: Pick<ReportItem, "id" | "version">): string {
@@ -153,11 +261,6 @@ export function reportReceipt(report: Pick<ReportItem, "id" | "version">): strin
 }
 
 // ---- replying to a report, and following one up (Phase 3) ----
-//
-// The text builders below are a fixed contract: the voice plan calls `reportReplyText`,
-// `unseenReportsNote`, `POST_REPORT_LINE` and `resolveMarkReadTarget` with these signatures.
-// Nothing here appends anything to a typed message; only voice appends the note and the line,
-// and only to spoken ones.
 
 /** How long ago a report was posted, as the reply names it: "just now", "12 minutes ago". */
 export function reportAgeText(createdAt: number, now: number): string {
@@ -207,9 +310,6 @@ export function unseenReportsNote(
     ? `Your operator has not read your report ${listed} yet.`
     : `Your operator has not read ${unseen.length} of your reports yet: ${listed}.`;
 }
-
-/** The line voice adds to a spoken instruction. */
-export const POST_REPORT_LINE = "When you have finished this, post a report.";
 
 /**
  * Which report "{name}, mark read" means: the report open on screen when it is that author's,

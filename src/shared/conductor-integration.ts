@@ -1,10 +1,12 @@
 import {
-  SETUP_DEPENDENCY_IDS,
+  ACTIVE_SETUP_DEPENDENCY_IDS,
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
-  type SetupDependencyId,
+  setupFamilyFlagOn,
+  type ActiveSetupDependencyId,
   type SetupFamilyId,
 } from "./setup-catalog.ts";
+import type { FeatureFlagId } from "./feature-flags.ts";
 
 // The one switch for the ai-conductor pipeline integration.
 //
@@ -37,7 +39,7 @@ export const CONDUCTOR_UNAVAILABLE_DETAIL =
   "The ai-conductor pipeline integration is temporarily unavailable while it is rebuilt.";
 
 /** Setup dependencies that belong to the ai-conductor integration. */
-const CONDUCTOR_SETUP_DEPENDENCIES: ReadonlySet<SetupDependencyId> = new Set(["ai-conductor"]);
+const CONDUCTOR_SETUP_DEPENDENCIES: ReadonlySet<ActiveSetupDependencyId> = new Set(["ai-conductor"]);
 
 /**
  * Whether Setup reports this dependency.
@@ -46,7 +48,7 @@ const CONDUCTOR_SETUP_DEPENDENCIES: ReadonlySet<SetupDependencyId> = new Set(["a
  * count toward a family's readiness. Its id stays in the append-only catalog.
  */
 export function setupDependencyAvailable(
-  id: SetupDependencyId,
+  id: ActiveSetupDependencyId,
   enabled: boolean = CONDUCTOR_INTEGRATION_ENABLED,
 ): boolean {
   return enabled || !CONDUCTOR_SETUP_DEPENDENCIES.has(id);
@@ -55,8 +57,8 @@ export function setupDependencyAvailable(
 /** The dependency ids Setup probes and lists, in catalog order. */
 export function availableSetupDependencyIds(
   enabled: boolean = CONDUCTOR_INTEGRATION_ENABLED,
-): SetupDependencyId[] {
-  return SETUP_DEPENDENCY_IDS.filter((id) => setupDependencyAvailable(id, enabled));
+): ActiveSetupDependencyId[] {
+  return ACTIVE_SETUP_DEPENDENCY_IDS.filter((id) => setupDependencyAvailable(id, enabled));
 }
 
 /**
@@ -70,17 +72,28 @@ export function availableSetupDependencyIds(
 export function setupFamilyAvailable(
   family: SetupFamilyId,
   enabled: boolean = CONDUCTOR_INTEGRATION_ENABLED,
+  /** The resolved flags, for a family that follows one (Voice). See `setupFamilyFlagOn`. */
+  flagOn?: (flag: FeatureFlagId) => boolean,
 ): boolean {
-  const members = SETUP_DEPENDENCY_IDS.filter((id) => SETUP_DEPENDENCY_INFO[id].family === family);
+  if (!setupFamilyFlagOn(family, flagOn)) return false;
+  const members = ACTIVE_SETUP_DEPENDENCY_IDS.filter((id) => SETUP_DEPENDENCY_INFO[id].family === family);
   return members.length === 0 || members.some((id) => setupDependencyAvailable(id, enabled));
 }
 
-/** The Setup families the rail draws, in catalog order. */
+/**
+ * The Setup families the rail draws, in catalog order.
+ *
+ * A row keeps its family drawn, so a family is never withheld while it has something to show -
+ * except a family behind a preview flag that is off. Its rows may still be in a snapshot read
+ * while the flag was on, and the live flag outranks them until the next read replaces them.
+ */
 export function visibleSetupFamilyIds(
   rows: readonly { family: SetupFamilyId }[] = [],
   enabled: boolean = CONDUCTOR_INTEGRATION_ENABLED,
+  flagOn?: (flag: FeatureFlagId) => boolean,
 ): SetupFamilyId[] {
   return SETUP_FAMILY_IDS.filter(
-    (family) => setupFamilyAvailable(family, enabled) || rows.some((row) => row.family === family),
+    (family) => setupFamilyFlagOn(family, flagOn)
+      && (setupFamilyAvailable(family, enabled, flagOn) || rows.some((row) => row.family === family)),
   );
 }

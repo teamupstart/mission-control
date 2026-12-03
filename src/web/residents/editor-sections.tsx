@@ -1,5 +1,4 @@
-import { useContext, useEffect, useState } from "react";
-import type { FeatureFlagId } from "@shared/feature-flags.ts";
+import { useContext, useEffect, useMemo, useState } from "react";
 import {
   RESIDENT_WEEKDAYS,
   RESIDENT_WORKDAYS,
@@ -12,15 +11,14 @@ import {
 import { ResidentDrawerInertNote } from "../components/ResidentPlacementPanel.tsx";
 import { residentModelSpendAvailable } from "@shared/resident-spend.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
-import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import { resolveFeatureFlag, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import {
   RESIDENT_AGENTS,
   RESIDENT_LIMITS,
   RESIDENT_MARKER_COLORS,
   RESIDENT_MARKER_LABEL_MAX,
   defaultResidentMarkerLabel,
+  newResidentMcpSettings,
   residentMarkerColor,
   residentMcpRefKey,
   type ResidentAgent,
@@ -36,7 +34,13 @@ import { AttachedRepoChips } from "../components/AttachedRepoChips.tsx";
 import { RepoCombobox } from "../components/RepoCombobox.tsx";
 import { fetchRepos } from "../lib/api.ts";
 import { ModelCatalogNotice, ModelCatalogOptions, useHarnessModelCatalogs } from "../model-catalog.tsx";
-import { FeatureFlagsContext } from "../useFeatureFlag.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { SpokenNameField } from "../components/SpokenNameField.tsx";
+import { rosterWithout, VoiceRosterContext } from "../lib/voice-roster.ts";
+import { VOICE_FLAG } from "@shared/voice.ts";
+import { residentSpokenNameKey } from "@shared/voice-names.ts";
+import { SPEAKER_VOICE_IDS, speakerVoiceName, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { useSpeaker } from "../components/SpeakerToggle.tsx";
 import { residentAccentStyle } from "./marker.ts";
 import { McpAllSourcesConfirm } from "./McpAllSourcesConfirm.tsx";
 import { residentMcpRefTarget, residentMcpSelectable, useResidentMcpCatalog } from "./mcp-catalog.ts";
@@ -53,12 +57,16 @@ export interface ResidentEditorSectionProps {
   draft: ResidentProfileRevision;
   update: <K extends ResidentProfileSectionId>(id: K, value: ResidentProfileRevision[K]) => void;
   changeHarness: (agent: ResidentAgent, nativeSources: ResidentMcpNativeSources) => void;
+  /** The MCP section still uses the defaults of a fresh, unseeded draft. */
+  useMcpDefault?: boolean;
   personas: readonly PersonaView[];
   disabled: boolean;
   /** Resolved by the editor using the same default ladder as launch. */
   spendUnavailable?: string | null;
   /** Open the Library's blank Persona editor. Absent where the editor cannot navigate. */
   onCreatePersona?: () => void;
+  /** The profile being edited, or null for a new one: its own roster entry is not a clash. */
+  profileId?: string | null;
 }
 
 /**
@@ -80,13 +88,52 @@ export interface ResidentEditorSection {
   /** One line under the heading saying what the section decides. */
   blurb: string;
   Body: (props: ResidentEditorSectionProps) => React.JSX.Element;
-  /** A preview section: drawn only while this feature flag is on. Its stored settings stay either way. */
-  featureFlag?: FeatureFlagId;
 }
 
-function IdentitySection({ draft, update, disabled }: ResidentEditorSectionProps): React.JSX.Element {
+/**
+ * The resident's speaker voice and its mute (`voice-spoken-replies`). The voice is part of the
+ * revision, so it applies from the next launch; the mute is a live preference applied at once.
+ */
+function ResidentSpeakerFields({ draft, update, disabled, profileId }: Pick<ResidentEditorSectionProps, "draft" | "update" | "disabled"> & { profileId: string | null }): React.JSX.Element {
+  const { speaker, setMuted, busy, error } = useSpeaker(profileId ? { resident: profileId } : null);
+  const chosen = draft.identity.voice;
+  const assigned = speaker && !chosen ? speaker.voiceId : null;
+  return <>
+    <label className="field resident-speaker-voice">
+      <span className="field-label">Speaker voice</span>
+      <Tooltip label="The Mission Control voice this resident announces inbox items in. Takes effect at its next launch.">
+        <select className="field-input" value={chosen ?? ""} disabled={disabled}
+          onChange={(event) => update("identity", { ...draft.identity, voice: event.target.value })}>
+          {!chosen && <option value="">{assigned ? `Assigned: ${speakerVoiceName(assigned)}` : "Chosen at random once"}</option>}
+          {SPEAKER_VOICE_IDS.map((id) => <option key={id} value={id}>{speakerVoiceName(id)}</option>)}
+        </select>
+      </Tooltip>
+      <span className="field-hint">A running resident keeps the voice it launched with.{speaker?.unavailable ? ` Silent for now: ${speaker.unavailable}` : ""}</span>
+    </label>
+    {profileId && <label className="field resident-speaker-mute">
+      <span className="field-label">Spoken announcements</span>
+      <Tooltip label={speaker?.muted ? "Let this resident announce inbox items aloud again" : "Silence this resident's announcements now. Its inbox items still arrive."}>
+        <span className="resident-speaker-mute-row">
+          <input type="checkbox" checked={speaker?.muted ?? false} disabled={!speaker || busy}
+            onChange={(event) => void setMuted(event.target.checked)} aria-label="Mute this resident's announcements" />
+          <span>Mute, applied now to every launch</span>
+        </span>
+      </Tooltip>
+      {error && <span className="settings-error" role="alert">{error}</span>}
+    </label>}
+  </>;
+}
+
+function IdentitySection({ draft, update, disabled, profileId = null }: ResidentEditorSectionProps): React.JSX.Element {
+  const voiceNames = useFeatureFlag(VOICE_FLAG);
+  const announcements = useFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG);
+  const voiceRoster = useContext(VoiceRosterContext);
+  const roster = useMemo(
+    () => rosterWithout(voiceRoster, profileId ? residentSpokenNameKey(profileId) : null),
+    [voiceRoster, profileId],
+  );
   return (
-    <div className="resident-fields">
+    <div className={voiceNames ? "resident-fields resident-spoken-identity" : "resident-fields"}>
       <label className="field">
         <span className="field-label">Name</span>
         <input
@@ -98,7 +145,24 @@ function IdentitySection({ draft, update, disabled }: ResidentEditorSectionProps
           onChange={(event) => update("identity", { ...draft.identity, name: event.target.value })}
         />
       </label>
-      <label className="field">
+      {/* Behind the voice preview. A saved reference name stays on the profile either way. */}
+      {voiceNames && (
+        <SpokenNameField
+          className="resident-reference-name"
+          referenceName
+          label="Reference name"
+          example="cut the release"
+          value={draft.identity.referenceName ?? ""}
+          disabled={disabled}
+          roster={roster}
+          placeholder={`Said instead of ${draft.identity.name.trim() || "the name"}`}
+          // Saved blank when cleared, never dropped: a save that omits the key would keep the
+          // previous revision's reference name.
+          onChange={(value) => update("identity", { ...draft.identity, referenceName: value })}
+        />
+      )}
+      {voiceNames && announcements && <ResidentSpeakerFields draft={draft} update={update} disabled={disabled} profileId={profileId} />}
+      <label className="field resident-description">
         <span className="field-label">
           Description <span className="field-hint">optional</span>
         </span>
@@ -173,23 +237,17 @@ function InstructionsSection({ draft, update, disabled }: ResidentEditorSectionP
   );
 }
 
-function residentNativeMcpSources(agent: ResidentAgent, flags: FeatureFlagsConfig) {
-  const capability = capabilitiesFor(agent).mcpSelection?.allNativeSources ?? null;
-  return capability?.previewFlag && !resolveFeatureFlag(capability.previewFlag, flags) ? null : capability;
-}
-
-function ExecutionSection({ draft, update, changeHarness, disabled, spendUnavailable }: ResidentEditorSectionProps): React.JSX.Element {
+function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disabled, spendUnavailable }: ResidentEditorSectionProps): React.JSX.Element {
   const { agent, model, effort } = draft.execution;
   const { resolve: resolveModels } = useHarnessModelCatalogs();
   const levels = capabilitiesFor(agent).effort?.levels ?? [];
-  const flags = useContext(FeatureFlagsContext);
   const [pendingHarness, setPendingHarness] = useState<ResidentAgent | null>(null);
   const pendingSources = pendingHarness && capabilitiesFor(pendingHarness).mcpSelection?.allNativeSources;
-  const pendingAvailable = pendingHarness && residentNativeMcpSources(pendingHarness, flags);
-  const pendingFlag = FEATURE_FLAGS.find((flag) => flag.id === pendingSources?.previewFlag);
   const chooseHarness = (next: ResidentAgent): void => {
     if (next === agent) return;
-    if (draft.mcp.nativeSources === "all" && residentNativeMcpSources(next, flags)) {
+    if (useMcpDefault) {
+      changeHarness(next, newResidentMcpSettings(next).nativeSources);
+    } else if (draft.mcp.nativeSources === "all" && capabilitiesFor(next).mcpSelection?.allNativeSources) {
       setPendingHarness(next);
     } else {
       changeHarness(next, "pinned");
@@ -256,11 +314,9 @@ function ExecutionSection({ draft, update, changeHarness, disabled, spendUnavail
           harness={AGENT_IDENTITY[pendingHarness].label}
           sources={pendingSources.sources}
           changingHarness
-          unavailableReason={pendingAvailable ? undefined
-            : `The ${pendingFlag?.label ?? "native MCP"} preview is off. Enable it in Settings > Feature flags to continue.`}
           onClose={() => setPendingHarness(null)}
           onConfirm={() => {
-            if (disabled || !pendingAvailable) return;
+            if (disabled) return;
             changeHarness(pendingHarness, "all");
             setPendingHarness(null);
           }}
@@ -411,6 +467,9 @@ function BoardSection({ draft, update, disabled }: ResidentEditorSectionProps): 
 function AuthoritySection({ draft, update, disabled }: ResidentEditorSectionProps): React.JSX.Element {
   return (
     <div className="resident-fields">
+      {draft.authority.inspectOtherSessions && (
+        <p className="field-hint">A desktop Launch click grants read-only inspection of other sessions and workflows.</p>
+      )}
       <label className="alert-row resident-authority">
         <Tooltip label="Let this resident's run read and steer your other live sessions, when you launch it with a click in the desktop app">
           <input
@@ -440,11 +499,7 @@ function McpSection({ draft, update, disabled }: ResidentEditorSectionProps): Re
   const label = AGENT_IDENTITY[agent].label;
   const mcp = draft.mcp;
   const selectable = residentMcpSelectable(catalog, agent);
-  // A saved native profile still shows the choice when its preview is off, so it can be undone.
-  const capability = capabilitiesFor(agent).mcpSelection?.allNativeSources ?? null;
-  const flags = useContext(FeatureFlagsContext);
-  const allSources = residentNativeMcpSources(agent, flags);
-  const previewOff = capability?.previewFlag && !allSources;
+  const allSources = capabilitiesFor(agent).mcpSelection?.allNativeSources;
   const claudeConnectors = allSources?.mechanism === "lift-strict-mcp-config";
   const importsAll = mcp.nativeSources === "all";
   const chosen = new Set(mcp.selected.map(residentMcpRefKey));
@@ -541,9 +596,7 @@ function McpSection({ draft, update, disabled }: ResidentEditorSectionProps): Re
           </p>
         ) : (
           <p role="alert" className="field-hint resident-problem resident-mcp-unavailable">
-            {previewOff
-              ? "Enable Codex resident native MCP in Settings > Feature flags, or choose Pinned at launch."
-              : `${label} cannot start a resident on all of its native MCP sources. Choose Pinned at launch to save this profile.`}
+            {label} cannot start a resident on all of its native MCP sources. Choose Pinned at launch to save this profile.
           </p>
         )
       ) : (
@@ -566,11 +619,9 @@ function McpSection({ draft, update, disabled }: ResidentEditorSectionProps): Re
             Mission Control's own server is always attached. A running resident keeps the set it
             launched with.
           </p>
-          {capability?.mechanism === "codex-native-home" && (
+          {allSources?.mechanism === "codex-native-home" && (
             <p className="field-hint">
-              {previewOff
-                ? "Enable Codex resident native MCP in Settings > Feature flags to use Codex's saved MCP logins."
-                : "Choose All native sources to use Codex's saved MCP logins."}
+              Choose All native sources to use Codex's saved MCP logins.
             </p>
           )}
         </>
@@ -952,7 +1003,6 @@ export const RESIDENT_EDITOR_SECTIONS: readonly ResidentEditorSection[] = [
     title: "Active hours",
     blurb: "The days and hours the loop may wake this resident. Outside them it stays running but sleeps.",
     Body: ActiveHoursSection,
-    featureFlag: "resident-active-hours",
   },
   {
     id: "mcp",

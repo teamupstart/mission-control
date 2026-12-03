@@ -13,7 +13,7 @@
 import { isActiveTask } from "./task-status.ts";
 import type { Session } from "./types.ts";
 import { hasBlocker, isAwaiting, reportBucket } from "./session.ts";
-import { workflowRunParkedOnSession, workflowRunResumesItself } from "./workflow.ts";
+import { workflowRunIsOpen, workflowRunParkedOnSession, workflowRunResumesItself } from "./workflow.ts";
 import type { WorkflowExternalSourceKind, WorkflowRunSummary } from "./workflow.ts";
 import { unpushedClause } from "./unpushed.ts";
 import type { UnpushedCommits } from "./unpushed.ts";
@@ -56,6 +56,19 @@ export type StallKind =
   | "unfinished-work"
   | "workflow-parked";
 
+/**
+ * The stall kinds that fire only on an IDLE session: the two rules that read "went quiet with
+ * something still expected". These leave the inbox for Idle's Stalled section, because the session is already drawn in Idle and its card is where the
+ * context and the fix belong. The other two stay inbox rows: a silent-working session is in
+ * Working, and an escalation is a decision handed to a person, whatever column it sits in.
+ */
+export const IDLE_STALL_KINDS: readonly StallKind[] = ["unfinished-work", "workflow-parked"];
+
+/** Whether a stall is one Idle's Stalled section draws (`IDLE_STALL_KINDS`). */
+export function isIdleStall(stall: Pick<Stall, "kind">): boolean {
+  return IDLE_STALL_KINDS.includes(stall.kind);
+}
+
 export interface StallThresholds {
   /** Instrumented + working, but no hook event for this long. */
   workingMs: number;
@@ -82,6 +95,8 @@ export interface Stall {
   kind: StallKind;
   /** How long it has been stuck, ms. */
   forMs: number;
+  /** Start of the episode measured by the daemon, in epoch ms. Older daemons omit it. */
+  since?: number;
   /** One line naming the stall, for the alert body and the digest. */
   reason: string;
   /**
@@ -154,10 +169,23 @@ export type StallFacts =
     text: string | null;
   };
 
-/** Terminal task states - work that is over, however it ended. */
-function taskOpen(s: Session): boolean {
+/** Open work that needs completion, rather than a resident's standing role. */
+export function hasOpenStallTask(s: Session): boolean {
+  // A resident keeps its task running between iterations. That alone is not a stall;
+  // explicit queue work and parked workflows still count in workOutstanding.
+  if (s.task?.kind === "resident") return false;
   const st = s.task?.status;
   return st !== undefined && (st === "backlog" || isActiveTask(st));
+}
+
+/** Any open run exempts its session from stalls while the next move belongs to the workflow.
+ * A run parked on the session is waiting for the session to act. */
+export function workflowOwnsNextMove(
+  sessionId: string,
+  runs: readonly WorkflowRunSummary[] | undefined,
+): boolean {
+  return runs?.some((run) => run.sessionId === sessionId
+    && workflowRunIsOpen(run.status) && !workflowRunParkedOnSession(run.status)) ?? false;
 }
 
 /**
@@ -167,9 +195,7 @@ function taskOpen(s: Session): boolean {
  * change. A run is not a property of a session - it outlives one, a session can have several,
  * and `orphanBinding` nulls the link when the session goes - so denormalising it onto the
  * shared `Session` type would put a fleet-wide collection behind every session that crosses
- * the SSE wire. The daemon already holds both halves at the one call site that matters:
- * `registry.snapshot()` returns `workflowRunSummaries` beside `sessions`, and the away
- * watcher reads them together.
+ * the SSE wire. The away watcher reads the run summaries alongside the sessions.
  *
  * The first match wins rather than the newest. A session with two parked runs is stuck for
  * one reason, and naming either of them gets a person to the same place.
@@ -214,12 +240,12 @@ type Outstanding =
 function workOutstanding(s: Session, runs: readonly WorkflowRunSummary[]): Outstanding | null {
   const parked = parkedRunFor(s, runs);
   if (parked) return { kind: "workflow-parked", run: parked };
-  if (taskOpen(s)) return { kind: "unfinished-work" };
-  return queueOpen(s) > 0 ? { kind: "unfinished-work" } : null;
+  if (hasOpenStallTask(s)) return { kind: "unfinished-work" };
+  return openStallQueueCount(s) > 0 ? { kind: "unfinished-work" } : null;
 }
 
 /** Open queue items that still count as outstanding: none once the queue has drained. */
-function queueOpen(s: Session): number {
+export function openStallQueueCount(s: Session): number {
   const q = s.queue;
   return q && q.openCount > 0 && !q.drained ? q.openCount : 0;
 }
@@ -246,8 +272,8 @@ function factsFor(
     case "unfinished-work":
       return {
         kind,
-        task: taskOpen(s) && s.task ? { id: s.task.id, title: s.task.title } : null,
-        queueOpen: queueOpen(s),
+        task: hasOpenStallTask(s) && s.task ? { id: s.task.id, title: s.task.title } : null,
+        queueOpen: openStallQueueCount(s),
       };
     case "workflow-parked": {
       const observed = unpushed.get(run!.id);
@@ -281,9 +307,20 @@ export function stallFingerprint(facts: StallFacts, since: number): string {
   return JSON.stringify({ ...facts, since });
 }
 
+/** Mixed-version peers may omit the fingerprint. Use the session's episode start and the
+ * reported work identity so a changing elapsed minute never creates a new dismissal key. */
+export function legacyStallFingerprint(stall: Stall, session?: Session): string {
+  const since = stall.kind === "escalated" ? session?.note?.updatedAt : session?.lastActivity ?? session?.firstSeen;
+  return JSON.stringify([
+    stall.kind, since, stall.workflowRunId, stall.facts,
+    stall.kind === "unfinished-work" ? session?.task?.id : null,
+    stall.kind === "unfinished-work" ? session?.queue?.openCount : null,
+  ]);
+}
+
 /** A stall with its facts and fingerprint attached. */
 function withFacts(stall: Stall, facts: StallFacts, since: number): Stall {
-  return { ...stall, facts, fingerprint: stallFingerprint(facts, since) };
+  return { ...stall, facts, since, fingerprint: stallFingerprint(facts, since) };
 }
 
 /**
@@ -362,6 +399,7 @@ export function detectStall(
   // Paused on purpose: silence is the point, and a stalled-session alert would only report
   // the operator's own decision back to them.
   if (s.pause) return null;
+  if (workflowOwnsNextMove(s.id, runs)) return null;
 
   // 1. Foreman escalated a decision to you and it is still sitting there. The most
   //    certain of the three: something explicitly asked for a human and got no reply.
@@ -450,9 +488,18 @@ export function detectStalls(
   now: number,
   th: StallThresholds = DEFAULT_STALL_THRESHOLDS,
 ): Stall[] {
+  const runsBySession = new Map<string, WorkflowRunSummary[]>();
+  for (const run of runs) {
+    if (run.sessionId === null) continue;
+    const bound = runsBySession.get(run.sessionId);
+    if (bound) bound.push(run);
+    else runsBySession.set(run.sessionId, [run]);
+  }
+
+  const noRuns: readonly WorkflowRunSummary[] = [];
   const out: Stall[] = [];
   for (const s of sessions) {
-    const stall = detectStall(s, sessions, runs, unpushed, now, th);
+    const stall = detectStall(s, sessions, runsBySession.get(s.id) ?? noRuns, unpushed, now, th);
     if (stall) out.push(stall);
   }
   return out;

@@ -1,12 +1,11 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import type { WorkflowContextSnapshot } from "../src/shared/workflow.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-workflow-export-"));
+const home = tempDir("mission-workflow-export-");
 process.env.MISSION_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -167,6 +166,7 @@ test("version and run exports are versioned, complete, and preserve immutable sn
   );
 
   const retained = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 6,
     completedRunsBefore: -1,
     maxCompletedRuns: 100,

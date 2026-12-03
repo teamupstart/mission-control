@@ -311,6 +311,49 @@ export const DAEMON_STARTED_EVENT = defineEvent({
 });
 
 /**
+ * The daemon's event loop stopped for at least the watchdog threshold, then came back.
+ *
+ * Captured once per stall, after it ends, by the main thread the stall blocked. It carries how
+ * long, the loop-delay percentiles around it, and whether a stack was captured - never the
+ * stack, the report path or a function name. Those stay on the machine: in the local report, and
+ * the path and, for a captured stall, the top frame also on the daemon.log recovery line. Each stall is
+ * already at least the threshold long, so the count per installation is bounded by wall time.
+ */
+export const DAEMON_LOOP_STALL_EVENT = defineEvent({
+  name: "mission.daemon.loop_stall",
+  version: 1,
+  group: "daemon_lifecycle",
+  priority: "diagnostic",
+  question: "How often, and for how long, does the daemon's event loop stop answering?",
+  owner: "src/server/telemetry/diagnostics.ts",
+  audience: AUDIENCE_ALL,
+  facts: z
+    .object({
+      /** Awake time the main thread spent without yielding. */
+      duration_ms: z.number().int().min(0),
+      /**
+       * Loop-delay percentiles over the watchdog's current summary window, or the larger of the
+       * current and previous windows' values for a stall that started before the last reset.
+       */
+      p99_delay_ms: z.number().int().min(0),
+      max_delay_ms: z.number().int().min(0),
+      /** Whether a JavaScript stack reached the local report. */
+      capture: z.enum(["captured", "rate_limited", "failed", "unavailable"]),
+    })
+    .strict(),
+  refKeys: [],
+  ingress: null,
+  span: {
+    name: "mission.daemon.loop_stall",
+    kind: "internal",
+    durationFactKey: "duration_ms",
+    attributes: ["duration_ms", "p99_delay_ms", "max_delay_ms", "capture"],
+    refAttributes: [],
+    errorWhen: null,
+  },
+});
+
+/**
  * An operator asked whether the configured endpoint actually works.
  *
  * Deliberately captured through the ordinary path rather than measured out of band: the point
@@ -1063,6 +1106,7 @@ export const TELEMETRY_EVENTS: Record<string, TelemetryEventDefinition> = Object
   [
     ...SOURCE_EVENTS,
     DAEMON_STARTED_EVENT,
+    DAEMON_LOOP_STALL_EVENT,
     TELEMETRY_PROBE_EVENT,
     TELEMETRY_CONTROL_EVENT,
     TELEMETRY_SETTINGS_OPENED_EVENT,

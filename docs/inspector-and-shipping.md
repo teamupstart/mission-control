@@ -8,6 +8,10 @@ completed after verified PR publication; versions 18 and 19 include the final In
 A published workflow keeps its own completion policy. Installing that gate does not enable
 Inspector globally or grant posting permission.
 
+Saving Inspector settings refreshes session summaries and wakes active workflow gates
+against the adopted PR ledger. Each gate keeps its pinned workflow version. A settings
+change supplies no fresh GitHub observation to a gate waiting for a push or a repair grant.
+
 The GitHub Inspector reviews the pull requests **Mission Control opened** - and only those -
 against the reviewed repo's [`INSPECTOR.md`](#inspectormd), leaves inline review comments for what it finds,
 answers replies in its own threads, re-reviews on every push, and resolves its own
@@ -64,6 +68,45 @@ Fresh installations start with the GitHub Inspector **enabled** in **Live** mode
 **Settings → GitHub Inspector** panel shows the grant count and lets you switch the reviewer off
 or select Dry run. Saved settings carry forward on upgrade. Existing installations that never
 saved Inspector settings keep the prior defaults: off and Dry run.
+
+### Recover an exhausted review allowance (preview)
+
+Inspector stops starting new full reviews after **100 completed reviews per pull request**.
+Enable **Inspector review recovery** in **Settings → Feature flags** to grant an exhausted PR
+**1–10 more completed reviews**, once in that PR's lifetime. Enable all leaves this preview off.
+The existing review count and finding history carry forward. Reply limits, finding adjudication,
+and workflow repair allowances are independent.
+
+Use the [local daemon API](configuration.md) from the operator's machine. Read the allowance
+using the adopted PR's exact `owner/repo#number` key. The response reports the completed count,
+limit, remaining reviews, last observed head and PR state, and any prior grant receipt.
+
+```sh
+curl --get --data-urlencode 'pr=owner/repo#123' \
+  http://127.0.0.1:7317/api/inspector/review-allowance
+```
+
+Submit the exact key and observed head, a new UUID, an integer allowance, and a reason. Use
+the daemon's configured port if it differs from the example. The endpoint uses the local
+operator boundary and refuses agent credentials. Keep the request body so you can retry it
+unchanged if the response is lost.
+
+```sh
+curl --request POST --header 'Content-Type: application/json' \
+  --data '{"prKey":"owner/repo#123","expectedHeadSha":"1111111111111111111111111111111111111111","requestId":"6c42ecdd-c4dc-491b-9c15-e6a39ed9ccc2","additionalReviews":2,"reason":"Review the completed repair"}' \
+  http://127.0.0.1:7317/api/inspector/review-allowance
+```
+
+The daemon checks that the adopted PR is open on GitHub, its current head matches the request,
+and Inspector has Live consent for its repository. A changed head requires a fresh observation
+before granting. A successful response includes the durable receipt with the operator attribution
+and grant time. Repeating the same request returns that receipt with `idempotent: true`. Reusing
+its UUID for different details or requesting a second grant for the PR returns a conflict.
+
+The next eligible sweep reviews the head it observes then. New pushes can use the remaining
+allowance, and disabling the preview or withdrawing Live consent pauses those extra reviews.
+The grant itself records no review result. Inspector still evaluates head, base, and findings
+through its normal review path, and workflow and Shipping gates still apply.
 
 ### Only our pull requests
 
@@ -191,6 +234,17 @@ A repo with neither is reviewed against a built-in default brief instead - gener
 judgement, with the same insistence on a low noise floor - so the GitHub Inspector still works on a
 repo nobody has configured. It's read fresh each round, so editing it changes the next review.
 
+Every round sends the whole diff, so the review prompt tells a round after the first which
+round it is and raises its bar. A later round checks the repair: it raises a new finding only
+for a blocker or major on a path people ordinarily hit, or for a fix that broke something, and
+it leaves out narrower variants of an issue already fixed and cases that need unlikely timing,
+malformed input or a local machine failure unless the consequence cannot be undone. The first
+round is asked for every finding that clears the brief's bar at once, because one it holds
+back returns on a later push. The bar itself is "How far to dig", in this repository's brief
+and in the built-in default: judge likelihood against the kind of system the code belongs to,
+and raise an unlikely case only when its consequence cannot be undone. Neither names a
+product or a language.
+
 The repo's `CLAUDE.md` / `AGENTS.md` are loaded alongside it, so the GitHub Inspector judges a PR
 against the contract the repo actually asserts. Both names are consulted, at the repo root
 and in any directory the PR touched, but a document is loaded **once**: repos commonly ship
@@ -243,6 +297,22 @@ tier at roughly $2 a round - and nothing in the app recorded it or could show it
 A model is a **cost** choice here, not a latency one. The same 10KB PR measured 225s on
 Opus and 272s on Sonnet: the cheaper model read more files to reach the same verdict. See
 `MISSION_INSPECTOR_TIMEOUT_MS` for the ceiling those numbers set.
+
+A full review runs at `xhigh` reasoning effort unless you choose otherwise, wherever the
+provider offers that level for the resolved model. It is the one thorough read a pull request
+gets: the first round is asked for every finding that clears the bar, and later rounds only
+check the repair. Follow-up replies keep the provider's default. The
+[Reasoning effort setting](models.md#reasoning-effort-for-background-work) overrides both. The
+timings above were measured at default effort, so a review now takes longer than they show,
+and the review timeout is 1200 seconds to allow for it.
+
+Inspector answers waiting follow-ups in order before reviewing the PR. A failed reply ends
+work on that PR for the sweep, so Inspector can observe and process the next PR. Unanswered
+questions stay pending, and the retry wait starts when the failure occurs. Inspector keeps
+observing the PR during backoff, including checking whether a new head can end the wait.
+Waiting questions and pending thread resolutions share one queue. Work carried over from the
+previous sweep runs before newly discovered work. A failed operation moves behind the other
+queued work.
 
 ### Whether a finding reached GitHub
 
@@ -408,6 +478,39 @@ which also shows its fingerprint and timestamps. The modal reads
 stays open. It has no Resolve: that stays on the row, and closes every finding on the pull
 request at once.
 
+## Local Inspector (preview)
+
+**Review in the workflow before the pull request opens** runs the Inspector's review when a
+workflow reaches a [Local Inspector Command](workflows.md#local-inspector-command-preview).
+Inspector must be on. Both Dry run and Live support local review. Findings go to the author's
+session, and enabled reviews require a verified read-only workload on the submitted checkout.
+Tune the blocking severity, timeout and allowance in **Library > Commands > Local Inspector**.
+
+With Local review on, a workflow that runs the Local Inspector last before its Pull Request
+action (No-Mistakes Review version 23) skips the GitHub review round only for a pushed head that
+matches a passed Local Inspector attempt. A skipped or failed attempt and a head whose content or
+base differs still get the GitHub review:
+
+| Setting | Before the pull request | After the pull request |
+| --- | --- | --- |
+| Local review off | Nothing | Every pushed head is reviewed on GitHub. Live posts, Dry run records |
+| Local review on, Dry run | Local Inspector rounds | Heads matching a local pass: nothing. Other heads: reviewed, never posted |
+| Local review on, Live | Local Inspector rounds | Heads matching a local pass: nothing. Other heads: reviewed and posted as before |
+
+A head matches when its Git tree and base branch equal what a passed (not skipped) Local
+Inspector attempt read. For a matched head the worker keeps observing the pull request (state,
+checks, CodeRabbit follow-up, stack lifecycle and the merge check) but starts no review,
+answers no thread and posts nothing. It records the head with review posture `local` under a
+Live Inspector, and with the current posture (`dry-run` or `not-allowlisted`) otherwise. The
+session chip shows a check mark and says the head was reviewed locally. Existing Inspector
+threads on the pull request are left as they are. See
+[Local review replaces the GitHub round](workflows.md#local-review-replaces-the-github-round)
+for the fallbacks.
+
+Shipping accepts a matched head recorded `local` as merge provenance, in a repository holding the
+**merge grant** as anywhere else. See
+[It needs the GitHub Inspector, fully on](#it-needs-the-github-inspector-fully-on) for the rules.
+
 ## Shipping (YOLO mode)
 
 **Settings → Shipping** is where you decide what lands without you. **YOLO mode** merges
@@ -465,8 +568,8 @@ Every one of these, on the same read of the pull request:
 
 | Gate | Why |
 |---|---|
-| The GitHub Inspector reviewed **this** push, against **this** base | a review of the previous head is not a review of what would land, and the same head against another base is a different diff |
-| The GitHub Inspector **published** that review | on, **live**, and the repo on *its* allowlist - see below |
+| The GitHub Inspector reviewed **this** push, against **this** base | a review of the previous head is not a review of what would land, and the same head against another base is a different diff. A head the worker recorded from a [local match](#local-inspector-preview) counts, with no GitHub round |
+| The GitHub Inspector **published** that review (`review-unpublished`), or a Local Inspector review still matches it (`local-review-missing`) | on, **live**, and the repo on *its* allowlist - see below. A `local` head also needs Local review on and the workflow manager to report the match for this exact head on the same sweep |
 | The pull request targets the repository's **default branch** (`base-not-default`) | YOLO mode lands work on the default branch and nowhere else, whoever chose the base. A base or default branch GitHub did not report fails closed. Stacked pull requests answer this through the next two gates instead |
 | A [stacked pull request](#stacked-pull-requests) targets the **default branch** (`stacked-base`) | merging a child into its parent's branch would fold it into the parent's pull request and skip its own review. Only a pull request with stack lineage is evaluated |
 | A stacked pull request has been **released** for its current head (`stack-hold`) | a base change alone proves nothing: GitHub retargets a child by itself when the parent's branch is deleted. Only a pull request with stack lineage is evaluated |
@@ -508,13 +611,15 @@ never published is not a review anything may act on:
 | on, but **dry run** | it reviews and publishes nothing - no merge |
 | on and live, repo **not on the GitHub Inspector's allowlist** | same: it reviews, publishes nothing - no merge |
 | on, live, repo on **both** allowlists | the gates above decide |
+| on, live, **Local review** on, repo on both allowlists | a head recorded `local` stands in for the published review - see below |
 
 The middle two are worth stating plainly because they are not obvious: dry run still
 *reviews*, and it advances the reviewed head exactly as a live round does. Only the
 publishing stops. So "the GitHub Inspector reviewed this push" is true in dry run, and it is not
 sufficient - **dry run means dry for the merge too**. While YOLO mode is armed, Shipping's
 **Prerequisites** card names whichever of the three is in the way and links to the control
-that fixes it; each reason also appears per pull request in the *Merge queue*. The session detail
+that fixes it, and with Local review on its Dry run line says locally reviewed pull requests wait
+too; each reason also appears per pull request in the *Merge queue*. The session detail
 says so only while something is genuinely unmet - a checklist of green ticks is one nobody
 reads on the day a tick turns red.
 
@@ -522,6 +627,30 @@ Switching from dry run to live does not promote the review that already ran. The
 head records the GitHub Inspector posture that produced it; once live, the GitHub Inspector reviews that
 same head again, and only the new live result can authorize a later merge. Rows created by
 an older build have no recorded posture and fail closed through the same re-review path.
+
+**A matching Local Inspector review is the one other review a merge may rest on.** With
+[Local review](#local-inspector-preview) on, the worker records a head whose Git tree and base a
+passed Local Inspector attempt read as `local`, and records it only while the GitHub Inspector is
+Live. The merge predicate accepts that record only while all of these hold, read on every sweep:
+
+- the GitHub Inspector's current posture is **live**. This is the first gate above and it is
+  unchanged, so while the GitHub Inspector is off, in **Dry run**, or the repository is not on
+  its list, nothing merges, a matching local pass included;
+- Local review is still on;
+- the recorded head is the observed head, against the same base;
+- the workflow manager still reports the match for that exact head.
+
+The block reason says which condition failed. With the GitHub Inspector off, in Dry run, or the
+repository off its list, the first gate refuses as `inspector-off`, `inspector-dry-run` or
+`inspector-not-allowlisted`. A recorded head that is not this push, or was recorded against
+another base, is `not-reviewed`. `local-review-missing` applies only to a head recorded `local` on
+this push and base whose backing is gone - Local review switched off, or the manager no longer
+reporting the match - and holds it until the worker's GitHub review of the head replaces the local
+record. A push that changes the tree no longer matches, so it needs a GitHub review like any other
+head. A later commit with the same tree and base still matches: the worker
+records it as `local` on its next sweep, and until then the predicate holds it as `not-reviewed`
+because the recorded head is another commit. CI, the soak, threads, requested changes, the
+default-branch rule, the stack release and the merge grant all still apply.
 
 The two allowlists stay separate: letting the GitHub Inspector comment on a repo is a smaller
 grant than letting it merge there, so a repo has to be on both. Shipping's list does not
@@ -927,8 +1056,9 @@ holds any pull request.
 
 **Chat tasks are exempt from merge-driven completion.** A merged pull request stays recorded
 on the session and in its repository PR history, and still satisfies matching dependencies.
-The chat stays running with the same conversation and checkout, even while idle and regardless
-of the Shipping close-session setting. Use **Complete & close** when the conversation is over.
+The chat stays running with the same conversation and checkout when a pull request merges or
+closes without merging, even while idle and regardless of the Shipping close-session setting.
+Use **Complete & close** when the conversation is over.
 If its agent disappears, normal failure and worktree retention rules apply; a later merge does
 not upgrade a failed or cancelled chat to done.
 
@@ -1001,17 +1131,19 @@ had already been written off:
 Only a **merged** pull request does this. One that was closed without merging changes
 nothing, and neither does one still open. A stacked pull request also has to have merged into
 the repository's default branch: one merged into its parent's branch is
-[not a merge here](#a-merge-into-the-parents-branch). An upgrade records the merged outcome, releases
-dependents, and starts final completion cleanup for task-owned worktrees. Required archives
-are saved before those worktrees are reset and returned.
+[not a merge here](#a-merge-into-the-parents-branch). An upgrade records the merged outcome
+and releases dependents.
 
-Final completion of a task with owned worktrees closes its agent and resets and returns those
-worktrees, including residual local changes, regardless of the Shipping setting. An agent that
-is still working, awaiting input or review, or carrying queued work is not completed from an
-intermediate merge. Its episode must first finish idle with an empty queue.
+Final completion of a task with owned worktrees closes its agent and leaves those worktrees
+under background retention, regardless of the Shipping setting. The grace period begins
+once the daemon confirms the last tracked user has left. When retention cleanup can proceed,
+the daemon saves required archives before it resets or removes the worktrees.
 
-**Settings > Shipping > Close assigned sessions after their pull requests merge** controls
-agents without task-owned worktrees:
+An agent that is still working, awaiting input or review, or carrying queued work is not
+completed from an intermediate merge. Its episode must first finish idle with an empty queue.
+
+**Settings > Shipping > Auto-complete tasks** controls whether to close an assigned agent
+without task-owned worktrees when its merged task completes.
 
 | Setting | Assigned-session behavior |
 |---|---|
@@ -1019,15 +1151,14 @@ agents without task-owned worktrees:
 | **on** | Close the idle completed agent to free fleet capacity |
 
 Provider or archive failures preserve the unreturned resource records. See
-[task worktree retention](worktrees-and-checks.md#task-worktree-retention) for safe Kill returns,
-manual reconciliation, quarantine, and the unchanged 30-day fallback.
+[task worktree retention](worktrees-and-checks.md#task-worktree-retention) for the grace period,
+automatic return requirements, and manual reconciliation.
 
-## Automatic PR branch updates (preview)
+## Automatic PR branch updates
 
-Enable **Automatic PR branch updates** in Settings > Feature flags. The daemon's PR
-poller then updates an open, non-draft PR only when GitHub reports `BEHIND` and its checks
-and required reviews are ready. This works with Inspector and automatic shipping disabled,
-including PRs you intend to merge by hand. Enabling it never grants merge permission.
+The daemon's PR poller updates an open, non-draft PR only when GitHub reports `BEHIND` and its
+checks and required reviews are ready. This works with Inspector and automatic shipping
+disabled, including PRs you intend to merge by hand. It never grants merge permission.
 
 The PR link shows **Updating branch** until GitHub reports a new head, then **Waiting for
 checks** or **Waiting for review** as that commit is evaluated. A refusal shows GitHub's
@@ -1037,8 +1168,7 @@ messages; that action asks the agent to resolve and push, explicitly without mer
 Each PR/head/target-commit pair is attempted at most once, including across daemon restarts
 and lost responses. A changed head or target commit is read again before
 another attempt. GitHub's expected-head guard protects the write. The update happens on
-GitHub, without editing the agent's local worktree. Disabling the preview stops new attempts
-and hides its status; an update GitHub already accepted may still finish. The poller follows
+GitHub, without editing the agent's local worktree. The poller follows
 PRs associated with live sessions and their attached repositories.
 
 ## Reading CI warnings

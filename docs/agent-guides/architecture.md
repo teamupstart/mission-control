@@ -178,12 +178,10 @@ An SDK shutdown suspends its session. `taskLiveness` reads persisted rows during
 
 Only one non-terminal task may be bound to a session. Enforce this anywhere the pointer is assigned.
 
-When an agent disappears, settle the task and retain its resources unless final completion or an accepted safe-Kill return authorizes cleanup. Unrequested disappearance alone never authorizes immediate teardown; retained failed and cancelled work follows the 30-day activity policy.
-
-New final completions persist a `task_worktree_returns` obligation in the same transaction as
-the done status and optional session closure. Startup resumes only those explicit obligations;
-historical done tasks are never backfilled and keep the existing retention policy. The obligation
-survives partial return and is cleared when the last checkout returns or the task attempt changes.
+When an agent disappears, settle the task and retain its worktrees. Final completion commits
+the done status and any session closure together. The closure sweep still stops the session.
+Retention adopts pending `task_worktree_returns` obligations atomically on the first successful
+owner-free observation. An accepted Kill enters retention through normal session eviction.
 
 `TaskManager.stop()` detaches its registry subscriptions and stops retry scheduling, then drains
 in-flight scout completions, the closure sweep, and the shared cleanup queue before the allocator
@@ -212,29 +210,30 @@ on the owning row, never current configuration. Native release remains condition
 occupancy-gated, and clearing a task's worktree facts is atomic with recording the successful
 release. Historical rows that name Treehouse retain their provider-specific cleanup path.
 
-Final task completion records done and any session-closure obligation atomically, then uses the
-existing closure sweep and repository cleanup queue to stop, archive, reset and return owned
-worktrees. Initial prompted workflow handoff remains separate. Accepted Kill records a best-effort
-conditional return intent before the session binding disappears; only observed removal, stopped
-runtime, clean and published Git state in every attached tree, exact ownership, and empty known
-occupancy authorize return. Unknown or unsafe Kill checks keep the existing retention policy.
-Reset and Cancel keep their existing semantics. Automatic provider return rechecks policy at the
-destructive boundary, under the native slot lock where applicable; partial returns clear only
-successfully released resource facts.
+The retention ledger records verified owner absence, the aggregate Git-visible activity
+of the primary and attached worktrees, and the deadline for the exact resource generation.
+A return to tracked use revokes both the clock and an outstanding claim synchronously.
+The daemon uses the unfiltered Registry inventory, including lingering exits and hidden cwd
+discoveries, along with durable task, SDK, transfer and check lease records. Path reservations
+exclude daemon launches and cleanup on overlapping physical checkout paths. Discovery must
+have completed before absence can start a clock.
 
-A terminal task that still holds a worktree also carries a durable activity clock. The daemon
-observes the aggregate Git-visible state of its primary and every attached checkout - HEAD, the
-whole index, tracked worktree changes, and non-ignored untracked files - and records the
-fingerprint plus a configurable deadline in `task_worktree_retention`. See the
-[configuration reference](../configuration.md#task-worktree-retention) for the default.
-The daemon reads `worktrees.taskRetentionDays` on each observation. The ledger stores the applied
-window so shortening grants a single six-hour grace period; lengthening preserves existing grace. The clock has one boundary per
-task: the newest change in any of its trees protects the whole set. `tasks.updated_at` is not an
-activity signal and must never be used as one. The observation service reclaims nothing; it is
-structurally incapable of it. The retention cleanup worker consumes the ledger through
-`TaskManager.reclaimForRetention()` and the shared cleanup queue. An unreadable tree records a bounded
-reason and moves no deadline, and a set of resources nothing has successfully observed yet has no
-row at all - a first observation is what starts a window, never a pre-existing timestamp.
+The observer issues claims through `TaskManager`'s shared repository cleanup queue. The
+manager revalidates ownership, the claim, occupancy, Git registration, changed files and
+publication before calling the provider, and at the destructive boundary under the native
+slot lock where applicable. Git fallback removes without force and keeps local branches.
+Archives must settle before teardown. Explicit cleanup and check-lease release retain their
+existing ownership paths. See the [retention policy](../worktrees-and-checks.md#task-worktree-retention)
+and [configuration reference](../configuration.md#task-worktree-retention).
+
+A terminal task that holds only native pool leases may be claimed before its deadline (`RetentionClaimInput.early`, after a verified departure and a
+read-only proof that every slot is clean and published), and past its deadline
+`reclaimForRetention` archives each slot's uncommitted and untracked files before the provider
+resets it. Both go through the one reclaim core, so the retention module still imports no
+teardown path. A refused early attempt releases its claim without backoff and leaves the
+deadline alone. `TaskWorktreeRetentionObserver.nudge` runs a targeted pass when a task ends or
+a session leaves and never overlaps a full pass. See
+[Pool slots of finished tasks](../worktrees-and-checks.md#pool-slots-of-finished-tasks).
 
 Manual development sessions acquire and return native leases through the daemon's loopback API.
 The client does not create an independent inventory, and shell exit does not imply return.
@@ -260,6 +259,17 @@ After provisioning, dispatch branches once:
 
 - Terminal: home, discovery wait, readiness wait, and intent delivery.
 - SDK: no terminal home, no discovery wait, no terminal readiness wait, and the initial prompt is turn one.
+
+The terminal discovery wait binds only the worker the launch's own spawn started, never the
+first agent in the checkout. A cancelled launch and its replacement can share a worktree while
+the old worker waits to be retired, so `Registry.waitForLaunchedSessionAtCwd` accepts a session
+only through the identity the spawn returned: its terminal resource, or the launch wrapper
+(`launchProcess`, else the one recorded in `launchStateHome`) the agent descends from. The real
+spawner returns `launchStateHome` on every backend, because the wrapper always runs from it. A
+spawn that returns no identity at all fails the dispatch before discovery and leaves its
+terminal standing: when a worker appeared is not evidence of whose it is, since a cancelled
+launch's agent can be discovered late. Prompt acceptance is read from the delivered session
+alone, for the same reason.
 
 An invalid stored runtime falls back to terminal and reports what was dropped. If SDK was requested but no supervisor exists, fail instead of silently changing runtime.
 
@@ -382,9 +392,11 @@ which each table's owner imports, so the shared claim space never depends on imp
 either table, and an unbound row of the same words in the other table is a rival that contests
 both, exactly as two controllers do. Outbox rows the daemon writes about a review
 (`review-continuation:` ids) start with a marker line owned by
-`src/shared/review-message-envelope.ts`: a message-mode answer always, and a call-mode late answer
-or a snooze instruction only while `async-input` is enabled when the row is queued
-(`queueReviewPendingTurn`); with the flag off those two are written unmarked, exactly as before.
+`src/shared/review-message-envelope.ts`: a message-mode answer, a call-mode late answer and a
+snooze instruction alike (`queueReviewPendingTurn`), whenever the review id is review-shaped.
+`formatReviewEnvelope` writes no marker for an id that is not review-shaped, such as a synthetic
+or hand-built id, so that row is plain text, and it folds onto the conversation's queued answer row by plain
+concatenation, leaving the folded row unmarked. A marked answer never folds into an unmarked row.
 At delivery, `pending-turns.ts` reserves a `session_review_deliveries` row through
 `review-deliveries.ts` for such a row instead of noting another send, and only for a row with
 that id prefix, so an operator message that starts with the marker is noted like any other send.
@@ -637,7 +649,15 @@ The GitHub Inspector stays in the daemon so it is present in packaged Electron b
 
 The GitHub Inspector comment marker `mission-inspector:v1` is append-only because it already exists on GitHub. Parse a future version alongside it rather than replacing it.
 
-The GitHub Inspector's poll is also the only place a PR's remote state is READ. Its tick writes what it saw - `observed_head_sha`, `observed_state`, `head_ref_name` - onto the adoption ledger beside `head_sha`, which records only what the last completed review was about. That split matters: "has the branch reached the pull request yet" is a question the review head cannot answer, and it is the question a `pull_request` session action must answer before downstream stages read fresh evidence. Anything else that needs a PR's remote state reads those columns; adding a second poller would double the API cost of every open PR to answer a question this one already answers.
+The GitHub Inspector owns recurring PR observation. Its tick writes `observed_head_sha`,
+`observed_state` and `head_ref_name` onto the adoption ledger beside `head_sha`, which records
+the last completed review. The `pull_request` session action uses the observed columns to check
+whether the branch reached the PR before downstream stages read fresh evidence.
+
+The review allowance recovery preview does a narrow, read-only GitHub ref check when an
+operator requests a grant. The transaction records the receipt and releases any backoff
+earned by the cap. The regular sweep still owns PR observations and completed reviews. Before
+applying a recovered review, it confirms GitHub still reports the head and base it reviewed.
 
 
 ### CodeRabbit observation and delivery
@@ -651,3 +671,13 @@ attached-PR observations through Registry/SSE; it is not an Inspector finding or
 Foreman's existing PR pass requests a bound CodeRabbit injection. The existing `/inject` route
 rebuilds ownership and consent, assembles the text, claims current root generations atomically,
 and rechecks under the existing terminal/SDK write lock. No other process writes SQLite.
+
+## Workflow repository reviews
+
+`workflowRequiresRepositoryCapture` examines the pinned graph. A read-enabled Persona selects
+the artifact sealing path in `WorkflowManager`. The manager checks reserved evidence and external
+artifact expectations before promoting the candidate. It activates the ready claim before the
+engine schedules a reviewer. The supervisor binds the resolved execution and model call to the
+active submission claim. The isolated SDK process reads a private view through the repository
+MCP and returns its verdict with opaque evidence references. The daemon records sequenced audit
+metadata and validates each reference against the same call. [Repository review workloads](../repository-review-workloads.md)

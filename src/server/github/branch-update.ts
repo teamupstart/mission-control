@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { ghBin } from "../config.ts";
 import { openDb } from "../db.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
 import { run } from "../util/exec.ts";
 import { parsePrUrl, refusalReason } from "../inspector/github.ts";
 import { CHECK_CONTEXTS, rollUpChecks } from "./check-rollup.ts";
@@ -62,11 +61,9 @@ type Attempt = { head_sha: string; base_sha: string; status: string; reason: str
 export interface BranchUpdateDeps {
   read: typeof readBranchSnapshot;
   update: (url: string, cwd: string, head: string) => Promise<PrBranchUpdate | null>;
-  enabled: () => boolean;
 }
 const defaults: BranchUpdateDeps = {
   read: readBranchSnapshot,
-  enabled: () => featureEnabled("automatic-pr-branch-update"),
   async update(url, cwd, head) {
     const pr = parsePrUrl(url)!;
     const result = await run(ghBin(), ["api", "--method", "PUT",
@@ -85,10 +82,10 @@ export async function reconcileBranchUpdate(
   url: string, cwd: string, publish: (update: PrBranchUpdate | null) => void,
   stillOwned: () => boolean, deps: BranchUpdateDeps = defaults,
 ): Promise<void> {
-  if (!deps.enabled() || !stillOwned()) { publish(null); return; }
+  if (!stillOwned()) { publish(null); return; }
   const pr = await deps.read(url, cwd);
   if (!pr) return; // unknown does not erase a refusal or make an old check green
-  if (!stillOwned() || !deps.enabled()) return;
+  if (!stillOwned()) return;
   if (pr.state !== "OPEN") { publish(null); return; }
   const db = openDb();
   const args = [url, pr.headRefOid, pr.baseRefOid];
@@ -117,7 +114,7 @@ export async function reconcileBranchUpdate(
   } else publish(null);
   if (!branchUpdateEligible(pr)) return;
   const fresh = await deps.read(url, cwd);
-  if (!fresh || !sameRevision(pr, fresh) || !branchUpdateEligible(fresh) || !deps.enabled() || !stillOwned()) return;
+  if (!fresh || !sameRevision(pr, fresh) || !branchUpdateEligible(fresh) || !stillOwned()) return;
   const claim = db.prepare(`INSERT OR IGNORE INTO pr_branch_update_attempts
     (pr_url, head_sha, base_sha, status, reason, attempted_at) VALUES (?, ?, ?, 'updating', NULL, ?)`)
     .run(...args, Date.now());
@@ -130,7 +127,7 @@ export async function reconcileBranchUpdate(
     db.prepare(`UPDATE pr_branch_update_attempts SET status = ?, reason = ?
       WHERE pr_url = ? AND head_sha = ? AND base_sha = ?`)
       .run(failure.status, failure.reason, ...args);
-    if (stillOwned() && deps.enabled()) publish(failure);
+    if (stillOwned()) publish(failure);
   }
 }
 

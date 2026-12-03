@@ -4,15 +4,16 @@
 // both real callers are driven through `WorkflowManager` at the end.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import type { PendingTurn, ServerEvent, Session, Task } from "../src/shared/types.ts";
 import type { TaskShaping } from "../src/shared/shaping.ts";
+import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-shaping-after-work-"));
+const home = tempDir("mission-shaping-after-work-");
 process.env.HARNESS_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -23,7 +24,7 @@ const { mkTask } = await import("./helpers/session-fixture.ts");
 
 function record(sessionId: string, skills: Array<[string, string, string?]> = [["retro", "after-work"], ["lint-fix", "during"]]): TaskShaping {
   return {
-    state: "ok", at: 1, durationMs: 5, entries: 0, bytes: 400, truncated: false, sessionId,
+    state: "ok", at: 1, durationMs: 5, entries: 0, bytes: 400, truncated: false, sessionId, deliveryId: `d-${sessionId}`,
     shapers: [{
       id: "router", label: "Router", stage: "route", origin: "registered", sha256: null, outcome: "ok", reason: null,
       durationMs: 1, entries: 0, bytes: 0, truncated: false, redacted: false, version: null,
@@ -47,8 +48,16 @@ class FakeRegistry extends EventEmitter {
     return () => this.off("delivered", fn);
   }
   launch(taskId: string, sessionId: string, shaping: TaskShaping | null = record(sessionId), agent: Session["agent"] = "claude") {
-    const task = { ...(this.tasks.get(taskId) ?? baseTask(taskId)), sessionId, ...(shaping ? { shaping } : {}) } as Task;
-    if (!shaping) delete (task as { shaping?: unknown }).shaping;
+    // Bound under the delivery the record describes, as a launch's commit binds it.
+    const task = {
+      ...(this.tasks.get(taskId) ?? baseTask(taskId)),
+      sessionId,
+      ...(shaping ? { shaping, shapingDelivery: shaping.deliveryId } : {}),
+    } as Task;
+    if (!shaping) {
+      delete (task as { shaping?: unknown }).shaping;
+      delete (task as { shapingDelivery?: unknown }).shapingDelivery;
+    }
     this.tasks.set(taskId, task);
     db.upsertTask(task);
     this.sessions.set(sessionId, { id: sessionId, agent, task: { id: taskId } } as unknown as Session);
@@ -75,6 +84,7 @@ function setup(options: {
   scheduled?: Array<{ fn: () => void; ms: number; cancelled: boolean }>;
   /** Sessions a durable signal says are owed a prompt, as the workflow manager reports them. */
   owed?: () => Array<{ sessionId: string; submittedAt: number }>;
+  start?: boolean;
 } = {}) {
   const registry = new FakeRegistry();
   const queued: Queued[] = [];
@@ -109,7 +119,7 @@ function setup(options: {
       ? { ok: false, message: options.refused[id]! }
       : { ok: true, command: `/${id}` },
   });
-  prompts.start();
+  if (options.start !== false) prompts.start();
   return { registry, queued, prompts };
 }
 
@@ -664,7 +674,7 @@ test("a held prompt is released after a restart when Foreman's wrap-up is answer
 
 test("an answered held prompt found while task shaping is off is released when the flag is turned on again", () => {
   const flag = { on: true, listeners: new Set<() => void>() };
-  const toggle = (on: boolean) => { flag.on = on; for (const listener of [...flag.listeners]) listener(); };
+  const toggle = (on: boolean) => { flag.on = on; for (const listener of Array.from(flag.listeners)) listener(); };
   const before = setup({ flag });
   const taskId = nextTask();
   before.registry.launch(taskId, "s-flag");
@@ -882,36 +892,78 @@ test("retiring a delivered after-work turn settles its row in the same transacti
   assert.equal(row?.deliveredAt, 60);
 });
 
-test("a first prompt a restart lost is written at start for a running submission, once, and never for a later launch", () => {
-  // The submission was activated, its prompt failed before writing a row, and the daemon stopped.
+test("restart recovers live and restored workflow handoffs once despite large detached terminal history", async () => {
+  const { Registry } = await import("../src/server/registry.ts");
+  const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+  const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+  const d = db.openDb();
+  const store = new WorkflowStore(d);
+  const patch = { diff: "+ a realistic patch line\n".repeat(7_000) };
+  function submit(
+    id: string,
+    sessionId: string | null,
+    at: number,
+    { terminal = false, status = "running" } = {},
+  ): void {
+    const binding = store.insertBinding({
+      id, workflowVersionId: "v", noteKey: id, sessionId: sessionId ?? id,
+      sessionAgent: "claude", sessionName: id, sessionCwd: "/repo", sessionRepoRoot: "/repo",
+      triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 2, now: 1,
+    });
+    store.createInitialSubmission(
+      { id, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: id, now: at },
+      { id, triggerSource: "manual", triggerKey: id, context: patch, evidence: patch, now: at },
+    );
+    if (sessionId === null) {
+      d.prepare("UPDATE workflow_bindings SET session_id = NULL, state = 'orphaned' WHERE id = ?").run(id);
+    }
+    if (terminal) store.setRunState(id, "completed", "complete", null, at + 1);
+    else store.setRunState(id, "running", "activating", null, at + 1);
+    d.prepare("UPDATE workflow_submissions SET status = ?, updated_at = ? WHERE id = ?").run(status, at + 100, id);
+  }
+  for (let i = 0; i < 24; i++) submit(`history-${i}`, null, i + 1, { terminal: true });
+  submit("empty-session-id", "", 40);
+  submit("lost-new", "s-lost", 20);
+  submit("lost-old", "s-lost", 5);
+  submit("later", "s-later", 5);
+  submit("later-capture", "s-later", 30, { status: "capturing" });
+  submit("done", "s-done", 20);
+  // Finishing the run can leave its last submission running with a session still bound.
+  submit("restored", "s-restored", 20, { terminal: true });
+  // Fail deterministically if even a bound row's evidence or context is parsed.
+  d.exec("UPDATE workflow_submissions SET evidence_json = '{', context_json = '{' WHERE id = 'restored'");
+
+  // The submissions were activated, but the daemon stopped before recording two prompts.
   const first = setup();
-  const lost = nextTask();
-  first.registry.launch(lost, "s-lost");
-  const later = nextTask();
-  first.registry.launch(later, "s-later");
-  const done = nextTask();
-  first.registry.launch(done, "s-done");
+  function launch(sessionId: string, at: number): string {
+    const id = nextTask();
+    const shaping = { ...record(sessionId), at };
+    first.registry.launch(id, sessionId, shaping);
+    db.commitTaskShaping(id, shaping, "", at);
+    return id;
+  }
+  const lost = launch("s-lost", 10);
+  const later = launch("s-later", 10);
+  const done = launch("s-done", 1);
+  const restoredTask = launch("s-restored", 20);
+  const restoredSession = first.registry.sessions.get("s-restored")!;
+  first.registry.sessions.delete("s-restored");
   assert.equal(first.prompts.prompt("s-done").kind, "queued", "one already prompted before the restart");
   first.prompts.stop();
 
-  const recordAt = (taskId: string) => first.registry.getTask(taskId)!.shaping!.at;
-  const owed = [
-    { sessionId: "s-lost", submittedAt: recordAt(lost) + 10 },
-    // The task was launched again into this session after the submission it is running.
-    { sessionId: "s-later", submittedAt: recordAt(later) - 1 },
-    { sessionId: "s-done", submittedAt: recordAt(done) + 10 },
-    // A session still being restored at start is prompted when it is registered.
-    { sessionId: "s-restored", submittedAt: Number.MAX_SAFE_INTEGER },
-  ];
-  const after = setup({ owed: () => owed });
-  after.prompts.stop();
-  after.registry.tasks = first.registry.tasks;
+  db.closeDb();
+  const workflows = new WorkflowManager(new Registry(), new WorkflowStore());
+  const owed = () => workflows.afterWorkOwedSessions();
+  assert.deepEqual(owed().toSorted((a, b) => a.sessionId.localeCompare(b.sessionId)), [
+    { sessionId: "s-done", submittedAt: 20 },
+    { sessionId: "s-later", submittedAt: 5 },
+    { sessionId: "s-lost", submittedAt: 20 },
+    { sessionId: "s-restored", submittedAt: 20 },
+  ]);
+
+  const after = setup({ owed, start: false });
+  for (const id of [lost, later, done, restoredTask]) after.registry.tasks.set(id, db.getTask(id)!);
   after.registry.sessions = new Map(first.registry.sessions);
-  const restoredTask = nextTask();
-  const restored = new Map(after.registry.sessions);
-  after.registry.launch(restoredTask, "s-restored");
-  const restoredSession = after.registry.sessions.get("s-restored")!;
-  after.registry.sessions = restored;
   after.prompts.start();
 
   assert.equal(db.getTaskSkillPrompt(lost, "s-lost")?.state, "queued", "the lost prompt is written at start");
@@ -921,7 +973,10 @@ test("a first prompt a restart lost is written at start for a running submission
   after.registry.emit("event", { type: "session_upsert", session: restoredSession });
   assert.equal(db.getTaskSkillPrompt(restoredTask, "s-restored")?.state, "queued");
   after.registry.emit("event", { type: "session_upsert", session: restoredSession });
-  assert.equal(after.queued.length, 2, "prompted once when it arrives, not on every update");
+  assert.deepEqual(after.queued.map((q) => q.sessionId), ["s-lost", "s-restored"]);
+  after.prompts.stop();
+  after.prompts.start();
+  assert.equal(after.queued.length, 2, "the recorded handoffs are not queued again on restart");
   after.prompts.stop();
 });
 

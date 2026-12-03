@@ -17,19 +17,23 @@ import { Tooltip } from "./Tooltip.tsx";
  * What task shaping added to THIS session's turn one, and whether anything was degraded.
  *
  * Every surface here reads one record: `session.task.shaping`, the task's latest launch that
- * reached a worker. It is drawn only while it names the session being drawn - the same rule
- * `currentShaping` applies to every task read - so a redispatch whose record could not be
- * committed shows nothing rather than the previous launch's context or `degraded`.
+ * reached a worker. It is drawn only while it names the session being drawn and carries the
+ * delivery id of the task's binding - the same rule `currentShaping` applies to every task read -
+ * so a redispatch, or a handover back to the same session, whose record could not be committed
+ * shows nothing rather than the previous delivery's context or `degraded`.
  */
 
 /**
- * The record this session received, or null when it received none or the record names another
- * session. It does not read the `task-shaping` flag; every caller here applies that gate itself.
+ * The record this session received, or null when it received none or the record describes another
+ * session or an earlier delivery to this one. It does not read the `task-shaping` flag; every caller here applies that gate itself.
  */
 export function sessionShaping(session: Pick<Session, "id" | "task">): TaskShaping | null {
   const record = session.task?.shaping;
   if (!record) return null;
-  return currentShaping({ shaping: record, sessionId: session.id });
+  // The card carries the task's binding beside the record (`TaskSummary.shapingDelivery`), and the
+  // session being drawn is the one the task is bound to, so the whole rule runs here as it does on
+  // a task: a record from another session, or from an earlier delivery to this one, shows nothing.
+  return currentShaping({ shaping: record, sessionId: session.id, shapingDelivery: session.task?.shapingDelivery ?? null });
 }
 
 function entriesLabel(entries: number): string {
@@ -196,8 +200,8 @@ export function ShapingViewer({
                   // Which definition ran: the manifest's bytes for a folder shaper, the stored entry for a registered one.
                   <span className="task-context-definition">
                     Definition{" "}
-                    <Tooltip label={`sha256 ${shaper.sha256}`}>
-                      <code tabIndex={0}>sha256 {shaper.sha256.slice(0, 12)}</code>
+                    <Tooltip label={`sha256 ${shaper.sha256}`} focusable>
+                      <code>sha256 {shaper.sha256.slice(0, 12)}</code>
                     </Tooltip>
                   </span>
                 )}
@@ -221,7 +225,7 @@ export function ShapingViewer({
           ) : delivered.kind === "text" ? (
             <section className="task-context-delivered" aria-label="Delivered in turn one">
               <span className="task-context-delivered-head">Delivered in turn one</span>
-              <pre className="task-context-delivered-text" tabIndex={0}>{delivered.text}</pre>
+              <pre className="task-context-delivered-text" role="region" aria-label="Delivered text" tabIndex={0}>{delivered.text}</pre>
             </section>
           ) : delivered.kind === "unavailable" ? (
             <p className="task-context-empty" role="note">
@@ -340,8 +344,8 @@ export function ShapingTileFlag({ session }: { session: Pick<Session, "id" | "ta
   const record = enabled ? sessionShaping(session) : null;
   if (record?.state !== "degraded") return null;
   return (
-    <Tooltip label={`Context degraded. ${shapingDegradedReason(record)}`}>
-      <span className="tile-flag tf-shaping" tabIndex={0}>context degraded</span>
+    <Tooltip label={`Context degraded. ${shapingDegradedReason(record)}`} focusable>
+      <span className="tile-flag tf-shaping">context degraded</span>
     </Tooltip>
   );
 }

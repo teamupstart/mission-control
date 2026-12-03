@@ -1,6 +1,10 @@
-import { useState } from "react";
+import { spokenNameLabel } from "@shared/voice-names.ts";
+import { InboxVoiceFoot } from "./InboxVoiceFoot.tsx";
+import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
+import { VoiceRosterContext } from "../lib/voice-roster.ts";
+import { useContext, useState } from "react";
 import { reportUpdatedNote, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
-import type { ReportPublishState } from "../lib/sessionReports.ts";
+import { useReportAuthorIdentity, type ReportPublishState } from "../lib/sessionReports.ts";
 import { relativeTime } from "../lib/format.ts";
 import { InboxActionButton } from "./AgentName.tsx";
 import { useReportDraft } from "../lib/reportDrafts.ts";
@@ -8,7 +12,7 @@ import { PlanView } from "./PlanView.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
- * One agent report in the inbox (`inbox` flag).
+ * One agent report in the inbox.
  *
  * Collapsed to its title, its author's name and its age, so a section of several reads as a
  * list of headings. Opening it shows the body, the link, the answer the report's agent can take
@@ -28,6 +32,11 @@ import { Tooltip } from "./Tooltip.tsx";
  * that has ended; or a line saying no follow-up can be
  * started when the report stored no repository. A completed session is never resumed.
  *
+ * Mute is `mute`, drawn as "Mute <name>'s reports" while the author is not muted. A muted
+ * author's reports leave the inbox, so the one place this card is drawn for one is the "Opened
+ * from a notification" band; there it draws no Mute and says the author is muted and that Unmute
+ * is in Settings > Reports.
+ *
  * Which report is open is the dashboard's (`openReportId` in App), never this card's: a voice
  * command binds to the report that is open on screen, so there is one answer to "which one".
  * Opening a report does NOT mark it read; Mark read, a reply, or a dispatched follow-up does.
@@ -44,6 +53,8 @@ export function ReportCard({
   onMarkRead,
   onReply,
   onFollowUp,
+  muted = false,
+  onMute,
   onOpenDocument,
   onPublish,
   publishState = IDLE_PUBLISH,
@@ -61,6 +72,10 @@ export function ReportCard({
   onReply: (text: string) => Promise<string | null>;
   /** Start, or retry, the follow-up task. Resolves to why it failed, or null. */
   onFollowUp: (text: string) => Promise<string | null>;
+  /** Whether the report's author is muted. A muted author's card offers no Mute. */
+  muted?: boolean;
+  /** Mute the report's author. Absent draws no Mute control. */
+  onMute?: () => void;
   /** Open the attached document's stored copy in the reader. */
   onOpenDocument: () => void;
   /** Publish the attached document as a scout archive. Its outcome comes back in `publishState`. */
@@ -77,15 +92,18 @@ export function ReportCard({
   /** Injectable so a render test can own the clock. */
   now?: number;
 }): React.JSX.Element {
-  const name = report.author.name;
+  const author = useReportAuthorIdentity(report.author);
+  const name = spokenNameLabel(author);
+  const voice = !!useContext(VoiceAnswersContext);
+  const speaker = useContext(VoiceRosterContext).find(r => r.key === report.author.key || r.taskId && r.taskId === report.taskId || r.sessionId === report.sessionId);
   const updated = reportUpdatedNote(report.version);
   const bodyId = `report-body-${report.id}`;
   return (
-    <article className={`agent-report-card${open ? " is-open" : ""}`} aria-label={`Report: ${report.title}`}>
+    <article data-voice-kind={voice && open ? "report" : undefined} data-voice-id={report.id} data-voice-session={report.sessionId} data-voice-key={speaker?.key} className={`agent-report-card${open ? " is-open" : ""}`} aria-label={`Report: ${report.title}`}>
       <div className="agent-report-head">
         <InboxActionButton
           action="toggle"
-          name={name}
+          name={author}
           label={report.title}
           className="agent-report-toggle"
           tooltip={open ? "Hide this report" : "Show this report. Opening it does not mark it read"}
@@ -120,18 +138,41 @@ export function ReportCard({
           )}
           <ReportAnswer report={report} target={target} onReply={onReply} onFollowUp={onFollowUp} />
           <div className="agent-report-actions">
-            <InboxActionButton
-              action="mark-read"
-              name={name}
-              className="btn btn-ghost"
-              tooltip="Mark this report read. It leaves the inbox and the to read figure, and stays in its session"
-              cardOpen
-              onClick={onMarkRead}
-            />
+            {/* A report opened from its notification may already be read; there is nothing to mark. */}
+            {report.readAt === null ? (
+              <InboxActionButton
+                action="mark-read"
+                name={author}
+                className="btn btn-ghost"
+                tooltip="Mark this report read. It leaves the inbox and the to read figure, and stays in its session"
+                cardOpen
+                onClick={onMarkRead}
+              />
+            ) : (
+              <span className="dim">Read</span>
+            )}
+            {!muted && onMute && (
+              <InboxActionButton
+                action="mute"
+                name={author}
+                label={`Mute ${name}'s reports`}
+                className="btn btn-ghost"
+                tooltip={`Stop notifying you about ${name}'s reports and stop listing them in the inbox. Nothing is marked read, and they stay in its conversation. Unmute in Settings > Reports`}
+                cardOpen
+                onClick={onMute}
+              />
+            )}
           </div>
+          {muted && (
+            <p className="inbox-line dim agent-report-muted">
+              {name}'s reports are muted, so they raise no notification and are not listed in the
+              inbox. Unmute in Settings &gt; Reports.
+            </p>
+          )}
         </div>
       )}
       {error && <p className="inbox-line inbox-error" role="alert">{error}</p>}
+      {voice && open && <InboxVoiceFoot name={speaker} />}
     </article>
   );
 }
@@ -152,7 +193,8 @@ function ReportAnswer({
   onReply: (text: string) => Promise<string | null>;
   onFollowUp: (text: string) => Promise<string | null>;
 }): React.JSX.Element {
-  const name = report.author.name;
+  const author = useReportAuthorIdentity(report.author);
+  const name = spokenNameLabel(author);
   // Held by chain outside React state (`lib/reportDrafts.ts`): a replacement report keeps the
   // words, and a keystroke re-renders this card alone.
   const [draft, onDraft] = useReportDraft(report.rootId);
@@ -162,7 +204,7 @@ function ReportAnswer({
   const run = (send: (text: string) => Promise<string | null>, text: string) => {
     setBusy(true);
     setFailure(null);
-    void send(text).then((error) => {
+    return send(text).then((error) => {
       setBusy(false);
       setFailure(error);
     });
@@ -177,7 +219,7 @@ function ReportAnswer({
         <div className="agent-report-actions">
           <InboxActionButton
             action="follow-up"
-            name={name}
+            name={author}
             label="Retry"
             className="btn btn-primary"
             tooltip="Dispatch the follow-up task this report already started. It is never filed twice; if that task was deleted, you are asked for instructions for a new one"
@@ -242,21 +284,25 @@ function ReportAnswer({
             {live ? (
               <InboxActionButton
                 action="reply"
-                name={name}
+                name={author}
                 className="btn btn-primary"
                 tooltip="Send this reply to the agent as your message. It marks the report read"
                 disabled={busy || !draft.trim()}
                 cardOpen
+                onDictate={text => run(onReply, text)}
+                dictateDisabled={busy}
                 onClick={() => run(onReply, draft)}
               />
             ) : (
               <InboxActionButton
                 action="follow-up"
-                name={name}
+                name={author}
                 className="btn btn-primary"
                 tooltip="Dispatch a new task in this report's repository with your words and the report as context. It marks the report read once the task is dispatched"
                 disabled={busy || !draft.trim()}
                 cardOpen
+                onDictate={text => run(onFollowUp, text)}
+                dictateDisabled={busy}
                 onClick={() => run(onFollowUp, draft)}
               />
             )}
@@ -285,7 +331,7 @@ function ReportDocumentControls({
   publishState: ReportPublishState;
   onOpenArchive: () => void;
 }): React.JSX.Element {
-  const name = report.author.name;
+  const author = useReportAuthorIdentity(report.author);
   const { busy, refusal } = publishState;
   const published = report.publishedArchiveKey !== null;
   return (
@@ -294,7 +340,7 @@ function ReportDocumentControls({
       <div className="agent-report-actions">
         <InboxActionButton
           action="open-report"
-          name={name}
+          name={author}
           className="btn"
           tooltip="Read the attached document from the copy stored when this report was posted. It does not mark the report read"
           cardOpen
@@ -305,7 +351,7 @@ function ReportDocumentControls({
             <span className="agent-report-published" role="status">Published</span>
             <InboxActionButton
               action="open-archive"
-              name={name}
+              name={author}
               className="btn btn-ghost"
               tooltip="Open this report's archive on the Scouts page"
               onClick={onOpenArchive}
@@ -314,7 +360,7 @@ function ReportDocumentControls({
         ) : (
           <InboxActionButton
             action="publish-scout"
-            name={name}
+            name={author}
             className="btn btn-ghost"
             tooltip="Save the attached document to the scout archive. Nothing is archived until you press this, and it does not mark the report read"
             disabled={busy}

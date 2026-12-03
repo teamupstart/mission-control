@@ -1,11 +1,10 @@
-import { after, afterEach, test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { PlanDecision, ReviewItem, ReviewStatus, ServerEvent } from "../src/shared/types.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Filed plan decisions, Phase 2, at the daemon: `request_plan_decisions` with `revises`. Which
 // forms are valid targets (an open filed plan form of the same session, or one its own agent
@@ -16,12 +15,11 @@ import { mkMuxHandle } from "./helpers/session-fixture.ts";
 // "Revising a filed plan"; docs/plans/filed-plan-decisions/phase-2-revised-forms.md is the route
 // the implementation took, for context.
 
-const home = mkdtempSync(join(tmpdir(), "mission-filed-plan-revision-"));
+const home = tempDir("mission-filed-plan-revision-");
 process.env.MISSION_HOME = home;
 
 const { openDb, insertReview, loadReview, reviewRevisedBy } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { withdrawnByItsAgent } = await import("../src/shared/async-input.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager, RevisionRefusal } = await import("../src/server/reviews.ts");
@@ -32,12 +30,6 @@ const { buildApp } = await import("../src/server/routes.ts");
 after(() => rmSync(home, { recursive: true, force: true }));
 openDb();
 const TOKEN = ensureToken();
-function flags(enabled: boolean): void {
-  for (const id of ["async-input", "filed-plan-decisions"]) {
-    assert.equal(applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
-  }
-}
-afterEach(() => flags(false));
 
 let seq = 0;
 function mkDiscovered(over: Partial<DiscoveredSession> = {}): DiscoveredSession {
@@ -74,7 +66,7 @@ type Fleet = ReturnType<typeof fleet>;
 const headers = { host: "127.0.0.1:7317", "content-type": "application/json", "x-harness-token": TOKEN };
 type Created = { id: string; sessionId: string; wait: "call" | "message"; receipt?: string };
 
-/** File a plan the way the MCP tool does: capable, so it is filed when both flags are on. */
+/** File a plan the way the MCP tool does: capable, so it is filed. */
 function postPlan(app: Fleet["app"], cwd: string | null, extra: Record<string, unknown> = {}) {
   const title = (extra.title as string | undefined) ?? `Plan ${++seq}`;
   return app.request("/mcp/reviews", {
@@ -127,7 +119,6 @@ function seedFiled(sessionId: string, status: ReviewStatus, over: Partial<Review
 }
 
 test("a form its agent withdrew with withdraw_question is linked and numbered 2, and the link is stored on the new row", async () => {
-  flags(true);
   const { registry, app } = fleet();
   const d = mkDiscovered(); registry.applyDiscovery([d]);
   const first = await file(app, d.cwd, { title: "Linter plan" });
@@ -143,7 +134,6 @@ test("a form its agent withdrew with withdraw_question is linked and numbered 2,
 });
 
 test("revising an open form withdraws it in the same step through the one writer, so the inbox never holds both", async () => {
-  flags(true);
   const { registry, reviews, app } = fleet();
   const d = mkDiscovered(); registry.applyDiscovery([d]);
   const first = await file(app, d.cwd, { title: "Rollout plan" });
@@ -180,7 +170,6 @@ test("revising an open form withdraws it in the same step through the one writer
 });
 
 test("a withdrawal by withdraw_question and one by revises settle the same way, differing only in the reason", async () => {
-  flags(true);
   const { registry, app } = fleet();
   const d = mkDiscovered(); registry.applyDiscovery([d]);
   const byTool = await file(app, d.cwd);
@@ -204,7 +193,6 @@ test("a withdrawal by withdraw_question and one by revises settle the same way, 
 });
 
 test("a failed insert leaves the earlier form open and files nothing", async () => {
-  flags(true);
   const { registry, app } = fleet();
   const d = mkDiscovered(); registry.applyDiscovery([d]);
   const first = await file(app, d.cwd);
@@ -225,7 +213,6 @@ test("a failed insert leaves the earlier form open and files nothing", async () 
 });
 
 test("a withdrawal that fails after the insert rolls the revision back: nothing on disk, the earlier form open, nothing published", async () => {
-  flags(true);
   const { registry, app } = fleet();
   const d = mkDiscovered(); registry.applyDiscovery([d]);
   const first = await file(app, d.cwd);
@@ -252,7 +239,6 @@ test("a withdrawal that fails after the insert rolls the revision back: nothing 
 });
 
 test("an ask identical to an open form but carrying revises is validated and replaces its target, rather than re-attaching", async () => {
-  flags(true);
   const { registry, app } = fleet();
   const d = mkDiscovered(); registry.applyDiscovery([d]);
   const ask = { title: "Same words", body: "# Same words\n\nThe plan.", decisions: decisions("Same words?") };
@@ -280,7 +266,6 @@ test("an ask identical to an open form but carrying revises is validated and rep
 });
 
 test("a revision that keeps the title and rewords the body settles its target withdrawn, never superseded", async () => {
-  flags(true);
   const { registry, app } = fleet();
   const d = mkDiscovered(); registry.applyDiscovery([d]);
   const first = await file(app, d.cwd, { title: "Rollout plan", body: "# Rollout plan\n\nShip the linter in one step." });
@@ -295,7 +280,6 @@ test("a revision that keeps the title and rewords the body settles its target wi
 });
 
 test("a chain reaches revision 3, each form is revised once, and an identical re-ask re-attaches", async () => {
-  flags(true);
   const { registry, app } = fleet();
   const d = mkDiscovered(); registry.applyDiscovery([d]);
   const one = await file(app, d.cwd, { title: "Chain plan" });
@@ -320,7 +304,6 @@ test("a chain reaches revision 3, each form is revised once, and an identical re
 });
 
 test("a target withdrawn before a daemon restart still validates", async () => {
-  flags(true);
   const before = fleet();
   const d = mkDiscovered(); before.registry.applyDiscovery([d]);
   const first = await file(before.app, d.cwd, { title: "Restart plan" });
@@ -339,7 +322,6 @@ test("a target withdrawn before a daemon restart still validates", async () => {
 });
 
 test("every target that is not this session's open or agent-withdrawn filed plan form is refused with its reason and nothing is written", async () => {
-  flags(true);
   const { registry, reviews, app } = fleet();
   const d = mkDiscovered(); const other = mkDiscovered();
   registry.applyDiscovery([d, other]);
@@ -379,7 +361,7 @@ test("every target that is not this session's open or agent-withdrawn filed plan
   await refused(app, d.cwd, dismissed.id, /the operator dismissed/);
 
   const merged = await file(app, d.cwd);
-  assert.ok(reviews.closeQuestionsForMerge(d.syntheticId, true).some((r) => r.id === merged.id));
+  assert.ok(reviews.closeQuestionsForMerge(d.syntheticId).some((r) => r.id === merged.id));
   await refused(app, d.cwd, merged.id, /was closed when the task's pull request merged/);
 
   const superseded = seedFiled(d.syntheticId, "superseded");
@@ -426,7 +408,6 @@ test("the stored link is a foreign key: a revision naming no review is rejected 
 });
 
 test("a blank or whitespace-only revises is refused by the wire schema and files nothing", async () => {
-  flags(true);
   const { registry, app } = fleet();
   const d = mkDiscovered(); registry.applyDiscovery([d]);
   const open = await file(app, d.cwd);
@@ -442,7 +423,6 @@ test("a blank or whitespace-only revises is refused by the wire schema and files
 });
 
 test("only the agent's own withdrawal makes a settled form a valid target; every other way a filed form closes does not", async () => {
-  flags(true);
   const { registry, reviews, app } = fleet();
   const d = mkDiscovered(); registry.applyDiscovery([d]);
   const settledBy = new Map<string, ReviewItem>();
@@ -457,10 +437,10 @@ test("only the agent's own withdrawal makes a settled form a valid target; every
   const foreman = await file(app, d.cwd);
   reviews.resolve(foreman.id, "answer", "→ eslint", "foreman", [{ decisionId: "q", selected: ["o1"], other: null }]);
   note("foreman answer", foreman.id);
-  const merged = await file(app, d.cwd); reviews.closeQuestionsForMerge(d.syntheticId, true); note("merge closure", merged.id);
+  const merged = await file(app, d.cwd); reviews.closeQuestionsForMerge(d.syntheticId); note("merge closure", merged.id);
   const transfer = await file(app, d.cwd); reviews.settleRuntimeTransfer(d.syntheticId); note("runtime-transfer settle", transfer.id);
   const evicted = await file(app, d.cwd); registry.emit("event", { type: "session_remove", id: d.syntheticId }); note("eviction", evicted.id);
-  const flagOff = await file(app, d.cwd); flags(false); note("flags switched off", flagOff.id);
+  const stillOpen = await file(app, d.cwd); note("still open", stillOpen.id);
 
   const verdicts = Object.fromEntries([...settledBy].map(([label, review]) => [label, `${review.status}:${withdrawnByItsAgent(review)}`]));
   assert.deepEqual(verdicts, {
@@ -472,12 +452,11 @@ test("only the agent's own withdrawal makes a settled form a valid target; every
     "merge closure": "orphaned:false",
     "runtime-transfer settle": "orphaned:false",
     "eviction": "orphaned:false",
-    "flags switched off": "pending:false",
+    "still open": "pending:false",
   });
-  // A switch of the flags changes no stored mode: the form is still an open filed form and so
-  // still a valid target, and the new form waits however this ask is decided now.
-  const after = await file(app, d.cwd, { revises: flagOff.id });
-  assert.equal(after.wait, "call", "with the flags off the new ask blocks, as Phase 1 says");
-  assert.deepEqual(registry.getReview(after.id)?.revision, { number: 2, previousId: flagOff.id });
-  assert.equal(registry.getReview(flagOff.id)?.status, "withdrawn");
+  // An open filed form is a valid target, and its revision is filed in its place.
+  const after = await file(app, d.cwd, { revises: stillOpen.id });
+  assert.equal(after.wait, "message");
+  assert.deepEqual(registry.getReview(after.id)?.revision, { number: 2, previousId: stillOpen.id });
+  assert.equal(registry.getReview(stillOpen.id)?.status, "withdrawn");
 });

@@ -1,12 +1,19 @@
 import type { Context, Hono } from "hono";
-import { INBOX_FLAG } from "@shared/inbox.ts";
-import { McpPostReportSchema, ReportFollowUpSchema, ReportPublishSchema, ReportReplySchema } from "@shared/protocol.ts";
+import {
+  McpPostReportSchema,
+  ReportFollowUpSchema,
+  ReportGuidanceUpdateSchema,
+  ReportMuteBodySchema,
+  ReportPublishSchema,
+  ReportReadAllSchema,
+  ReportReplySchema,
+} from "@shared/protocol.ts";
 import { reportReceipt } from "@shared/reports.ts";
 import { OPERATION_ACTOR_HEADER } from "@shared/telemetry-ingress.ts";
 import { SCOUT_SUBMISSION_CREDENTIAL_HEADER } from "@shared/harness-runtime.mjs";
 import { checkToken } from "./auth.ts";
-import { requireFeature } from "./feature-flags/index.ts";
 import { parseBody } from "./http-body.ts";
+import { readReportGuidance, writeReportGuidance } from "./report-guidance.ts";
 import type { Registry } from "./registry.ts";
 import { ReportDocumentError, readStoredReportDocument, reportDocumentMediaType } from "./report-document.ts";
 import {
@@ -26,7 +33,7 @@ function operatorRefusal(c: Context): string | null {
   const actor = c.req.header(OPERATION_ACTOR_HEADER);
   if (c.req.header("x-harness-token") || c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER)
     || actor === "agent" || actor === "foreman") {
-    return "Only the operator can open, mark read, reply to, follow up or publish a report";
+    return "Only the operator can open, mark read, reply to, follow up, publish or mute reports, or change their guidance";
   }
   return null;
 }
@@ -41,8 +48,7 @@ function bodyRefusal(c: Context, refused: { error: string; issues?: readonly { m
 }
 
 /**
- * Agent reports' routes, all behind the `inbox` flag. A refusal while the flag is off is a 404
- * carrying `feature`, which the MCP tool turns into a message saying where to turn it on.
+ * Agent reports' routes.
  *
  * `reports` is optional so an app built without the manager answers 503 rather than building a
  * second owner of the table here.
@@ -60,7 +66,6 @@ export function registerReportRoutes(
     publisher?: ReportPublisherPort;
   } = {},
 ): void {
-  const gate = requireFeature(INBOX_FLAG);
   const unavailable = (c: Context) => c.json({ error: "Reports are unavailable in this build" }, 503);
   const refused = (c: Context, error: unknown) => {
     if (error instanceof ReportRefusal) return c.json({ error: error.message }, error.status);
@@ -69,7 +74,7 @@ export function registerReportRoutes(
 
   // The posting session's own report: bound to the caller the way `/mcp/reviews` is, never to a
   // body-named target.
-  app.post("/mcp/reports", gate, async (c) => {
+  app.post("/mcp/reports", async (c) => {
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     if (!reports) return unavailable(c);
     const parsed = await parseBody(c, McpPostReportSchema);
@@ -85,8 +90,62 @@ export function registerReportRoutes(
     }
   });
 
+  // The guidance in force, for the MCP child to put in `post_report`'s description when it starts.
+  // The machine token, like the tool's own post. A child that gets no answer uses the default.
+  app.get("/mcp/reports/guidance", (c) => {
+    if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
+    return c.json({ guidance: readReportGuidance().effective });
+  });
+
+  // Settings > Reports' guidance. Reading changes nothing; saving is the operator's. Null, or
+  // blank text, resets to the default. Registered before `/api/reports/:id`, which would
+  // otherwise read `guidance` and `mutes` as report ids.
+  app.get("/api/reports/guidance", (c) => c.json(readReportGuidance()));
+  app.put("/api/reports/guidance", async (c) => {
+    const refusal = operatorRefusal(c);
+    if (refusal) return c.json({ error: refusal }, 403);
+    const parsed = await parseBody(c, ReportGuidanceUpdateSchema, { strict: true });
+    if (!parsed.ok) return bodyRefusal(c, parsed);
+    return c.json(writeReportGuidance(parsed.data.guidance));
+  });
+
+  // Muted authors. A mute hides an author's reports from the inbox list, the to read figure, its
+  // notifications and the Away digest, from now on; it never refuses a post and never marks
+  // anything read. The list itself rides the snapshot and `report_mutes`.
+  app.get("/api/reports/mutes", (c) => {
+    if (!reports) return unavailable(c);
+    return c.json({ mutes: reports.listMutes() });
+  });
+  app.post("/api/reports/mutes", async (c) => {
+    const refusal = operatorRefusal(c);
+    if (refusal) return c.json({ error: refusal }, 403);
+    if (!reports) return unavailable(c);
+    const parsed = await parseBody(c, ReportMuteBodySchema, { strict: true });
+    if (!parsed.ok) return bodyRefusal(c, parsed);
+    const mute = reports.mute(parsed.data.authorKey);
+    return mute ? c.json({ mute, mutes: reports.listMutes() }) : c.json({ error: "no report from that author" }, 404);
+  });
+  app.delete("/api/reports/mutes/:authorKey", (c) => {
+    const refusal = operatorRefusal(c);
+    if (refusal) return c.json({ error: refusal }, 403);
+    if (!reports) return unavailable(c);
+    const removed = reports.unmute(c.req.param("authorKey"));
+    return removed ? c.json({ mutes: reports.listMutes() }) : c.json({ error: "that author is not muted" }, 404);
+  });
+
+  // Mark all read: exactly the ids the Reports section listed when it was pressed, each through
+  // `markRead` as `mark-all`. A report that arrived after the click is not among them, so it stays.
+  app.post("/api/reports/read-all", async (c) => {
+    const refusal = operatorRefusal(c);
+    if (refusal) return c.json({ error: refusal }, 403);
+    if (!reports) return unavailable(c);
+    const parsed = await parseBody(c, ReportReadAllSchema, { strict: true });
+    if (!parsed.ok) return bodyRefusal(c, parsed);
+    return c.json({ reports: reports.markAllRead(parsed.data.ids) });
+  });
+
   // Recorded the first time the operator opens a report, never shown as a count.
-  app.post("/api/reports/:id/opened", gate, (c) => {
+  app.post("/api/reports/:id/opened", (c) => {
     const refusal = operatorRefusal(c);
     if (refusal) return c.json({ error: refusal }, 403);
     if (!reports) return unavailable(c);
@@ -95,7 +154,7 @@ export function registerReportRoutes(
   });
 
   // Mark read. Idempotent: a report already read keeps when and how it was first read.
-  app.post("/api/reports/:id/read", gate, (c) => {
+  app.post("/api/reports/:id/read", (c) => {
     const refusal = operatorRefusal(c);
     if (refusal) return c.json({ error: refusal }, 403);
     if (!reports) return unavailable(c);
@@ -105,7 +164,7 @@ export function registerReportRoutes(
 
   // Reply. Delivered as the operator's own message, so it is echoed and captured exactly as a
   // typed message is, and it marks the report read only once the outbox accepted it.
-  app.post("/api/reports/:id/reply", gate, async (c) => {
+  app.post("/api/reports/:id/reply", async (c) => {
     const refusal = operatorRefusal(c);
     if (refusal) return c.json({ error: refusal }, 403);
     if (!reports || !answers.submit) return unavailable(c);
@@ -122,7 +181,7 @@ export function registerReportRoutes(
 
   // Start a follow-up task, for a report whose agent is gone. Never resumes the old session. A
   // failed dispatch answers with the task it created, and calling again dispatches that task.
-  app.post("/api/reports/:id/follow-up", gate, async (c) => {
+  app.post("/api/reports/:id/follow-up", async (c) => {
     const refusal = operatorRefusal(c);
     if (refusal) return c.json({ error: refusal }, 403);
     if (!reports || !answers.followUpTasks) return unavailable(c);
@@ -147,13 +206,25 @@ export function registerReportRoutes(
     return c.json({ error: outcome.error, report: outcome.report, taskId: outcome.taskId }, outcome.status);
   });
 
+  // One report, read or not, and the latest of its chain when it was replaced: what a report
+  // notification opens when the dashboard no longer holds the report (already read, or replaced
+  // by one it never saw). It hands back any report on any session, whole, so like opening one
+  // it is the operator's alone.
+  app.get("/api/reports/:id", (c) => {
+    const refusal = operatorRefusal(c);
+    if (refusal) return c.json({ error: refusal }, 403);
+    if (!reports) return unavailable(c);
+    const resolved = reports.resolve(c.req.param("id"));
+    return resolved ? c.json(resolved) : c.json({ error: "no such report" }, 404);
+  });
+
   // The attached document, from the copy stored when the report was posted, so it opens after
   // its worktree is gone. Served as the archive artifact route serves a report page: always an
   // attachment, with a sandbox policy and `nosniff`, because it is content an agent wrote and must
   // never run on the daemon's origin. The reader fetches the text and draws it in a sandboxed
   // frame (HTML) or through the dashboard's Markdown renderer. Reading changes nothing: it neither
   // records an open nor marks the report read.
-  app.get("/api/reports/:id/document", gate, async (c) => {
+  app.get("/api/reports/:id/document", async (c) => {
     if (!reports) return unavailable(c);
     const report = reports.get(c.req.param("id"));
     if (!report) return c.json({ error: "no such report" }, 404);
@@ -176,7 +247,7 @@ export function registerReportRoutes(
   // Publish as scout. The operator's press is the only way a report reaches the archive. The
   // request names the report in its path and carries nothing else; the daemon builds the page
   // from the stored document. Publishing marks nothing read.
-  app.post("/api/reports/:id/publish", gate, async (c) => {
+  app.post("/api/reports/:id/publish", async (c) => {
     const refusal = operatorRefusal(c);
     if (refusal) return c.json({ error: refusal }, 403);
     if (!reports || !answers.publisher) return unavailable(c);
@@ -189,7 +260,7 @@ export function registerReportRoutes(
 
   // A session's whole history: every version, read or not. Answered for a session that has
   // already been evicted, because the session is a report's permanent home.
-  app.get("/api/sessions/:id/reports", gate, (c) => {
+  app.get("/api/sessions/:id/reports", (c) => {
     if (!reports) return unavailable(c);
     return c.json({ reports: reports.listForSession(c.req.param("id")) });
   });

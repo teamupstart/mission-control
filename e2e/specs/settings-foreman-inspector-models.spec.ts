@@ -48,7 +48,6 @@ async function shoot(page: Page, name: string, into?: string): Promise<void> {
   // `Tooltip` portals a bubble over whatever is being photographed once anything is hovered.
   await page.mouse.move(0, 0);
   await page.screenshot({ path: `${EVIDENCE}${name}.png`, animations: "disabled" });
-  // oxlint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/settings-foreman-inspector-models/${name}.png`);
 }
 
@@ -138,7 +137,7 @@ test("two Foreman roles run on different providers, and only those roles move", 
   const status = await (await fetch(`${daemon.baseURL}/api/foreman/status`)).json();
   expect(status.roleRunners.review.id).toBe("codex");
   expect(status.roleRunners.triage.id).toBe("claude");
-  expect(status.models.review.id).toBe("gpt-6-sol");
+  expect(status.models.review.id).toBe("gpt-6.2-sol");
   expect(status.models.triage.id).toBe("claude-haiku-4-5");
   await shoot(dashboard, "02-roles-split-across-providers", "models/foreman");
 });
@@ -199,7 +198,7 @@ test("a Foreman role's own provider change resets only that role's stranded mode
   // that an id was dropped.
   await expect(
     dashboard.getByRole("combobox", { name: "Foreman Review model" }).getByRole("option").first(),
-  ).toHaveText(/Default - gpt-6-sol/);
+  ).toHaveText(/Default - gpt-6.2-sol/);
   // The neighbour is untouched. A blanket clear and a targeted reset differ only here.
   await expect(dashboard.getByRole("combobox", { name: "Foreman Verify model" })).toHaveValue(
     "claude-sonnet-5",
@@ -232,7 +231,7 @@ test("the Inspector's review row is here, and its Inherit follows the app-wide d
     status.runner.id,
     "an unset Inspector provider ignored the app-wide default",
   ).toBe("codex");
-  expect(status.model.id).toBe("gpt-6-sol");
+  expect(status.model.id).toBe("gpt-6.2-sol");
   await shoot(dashboard, "05-inspector-inherits-app-wide", "models/inspector");
 });
 
@@ -388,7 +387,7 @@ test("an Inspector pair no writer could reach is refused, and the row says what 
   ).toBeVisible();
 
   const status = await (await fetch(`${daemon.baseURL}/api/inspector/status`)).json();
-  expect(status.model.id, "a deep call gets a deep substitute").toBe("gpt-6-sol");
+  expect(status.model.id, "a deep call gets a deep substitute").toBe("gpt-6.2-sol");
   expect(status.model.unsupported).toBe("claude-opus-5");
   await shoot(dashboard, "11-inspector-dropped-model", "models/inspector");
 });

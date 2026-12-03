@@ -1,14 +1,16 @@
+import { operatorInputGuidance } from "../src/server/ask-channel-prompt.ts";
+import { injectionFingerprint } from "../src/server/injections.ts";
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn as spawnChild, spawnSync, type ChildProcess } from "node:child_process";
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { Session, Task } from "../src/shared/types.ts";
-import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
+import { mkMuxHandle, mkTask, openedResource } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // Task shaping at dispatch, end to end through the real `Dispatcher` on every harness and
 // runtime: where the section lands in turn one, that nothing changes with the flag off or no
@@ -20,11 +22,16 @@ import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 // `standing-instructions-delivery.test.ts`. Provisioning, composition, budgeting and the
 // record are real, and the shapers in the budget cases are real `command` processes.
 
-const home = mkdtempSync(join(tmpdir(), "mission-dispatch-shaping-"));
+const home = tempDir("mission-dispatch-shaping-");
 process.env.HARNESS_HOME = home;
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_CODEX_BIN = "/bin/echo";
+process.env.MISSION_CODEX_HOOK = join(home, "codex-hook.mjs");
+writeFileSync(process.env.MISSION_CODEX_HOOK, "// Launch fixture.\n");
 process.env.MISSION_PI_BIN = "/bin/echo";
+// Run from inside a Mission Control worker, the suite inherits that worker's own work unit,
+// and a launch "without" one would then still export it to the budget being measured.
+delete process.env.WORK_UNIT_ID;
 process.env.MISSION_MCP_SERVER = join(home, "server.mjs");
 writeFileSync(process.env.MISSION_MCP_SERVER, "// not executed by this test\n");
 
@@ -48,7 +55,6 @@ const { sessionTraceContext } = await import("../src/server/telemetry/index.ts")
 const { shapeTask } = await import("../src/server/shaping/engine.ts");
 const { MEMORY_INDEX_PATH } = await import("../src/shared/memory.ts");
 const { loadLaunchWorkUnits } = await import("../src/server/db.ts");
-const { WORK_UNIT_ID_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { WORK_UNIT_ENV_VAR } = await import("../src/shared/work-unit.ts");
 const { startGuidanceHttp } = await import("./fixtures/fake-guidance-mcp.mjs");
 
@@ -151,6 +157,8 @@ interface DispatchOptions {
   shapeTask?: ShapeTask;
   argMax?: () => Promise<number | null>;
   failSpawn?: boolean;
+  operatorRequest?: boolean;
+  seededPrompt?: string;
   workflowName?: (workflowId: string) => string | null;
   /** Turn repository task skills on (the `headless-mode` flag's seam). */
   headlessMode?: boolean;
@@ -175,8 +183,10 @@ async function terminalDispatch(options: DispatchOptions): Promise<Run> {
   let stateHome = "";
   let extraEnv: Record<string, string> = {};
   const dispatcher = new Dispatcher(registry, async () => {}, {
+    piExtensionInstalled: () => true,
     resolveRuntime: () => "terminal",
     missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    readCodexTerminalConfig: async () => ({ config: { mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, layers: [] }),
     verifyMissionMcpTools: async () => ({ ok: true }),
     ...(options.shapeTask ? { shapeTask: options.shapeTask } : {}),
     ...(options.argMax ? { argMax: options.argMax } : {}),
@@ -199,7 +209,7 @@ async function terminalDispatch(options: DispatchOptions): Promise<Run> {
         agent: options.agent, event: "SessionStart", sessionId: nativeId, cwd, transcriptPath: null,
         env: { tmuxPane: (discovered.terminals[0] as { paneId: string }).paneId },
       });
-      return { homeName: `home-${options.taskId}-${seq}`, homeBackend: "tmux", terminalResourceId: null };
+      return { homeName: `home-${options.taskId}-${seq}`, homeBackend: "tmux", terminalResourceId: openedResource(discovered) };
     },
     inject: async (session, text) => {
       pasted = text;
@@ -210,19 +220,20 @@ async function terminalDispatch(options: DispatchOptions): Promise<Run> {
       return { ok: true, pasted: true, submitVerified: true };
     },
   });
-  await dispatcher.dispatch(options.taskId);
+  await dispatcher.dispatch(options.taskId, { operatorRequest: options.operatorRequest });
   const task = registry.getTask(options.taskId)!;
   const prompt = pasted ?? String(argv[argv.length - 1] ?? "");
   return { registry, argv, stateHome, extraEnv, prompt, sessionId, task };
 }
 
-function fakeSupervisor(registry: InstanceType<typeof Registry>) {
+function fakeSupervisor(registry: InstanceType<typeof Registry>, seededPrompt?: string) {
   const starts: Parameters<SdkSupervisor["start"]>[0][] = [];
   const supervisor = {
     starts,
-    async start(input: Parameters<SdkSupervisor["start"]>[0]): Promise<Session> {
+    async start(input: Parameters<SdkSupervisor["start"]>[0]) {
       starts.push(input);
-      return registry.registerSdkSession({ id: input.sessionId ?? `sdk:${++seq}`, agent: input.agent, name: input.name, cwd: input.cwd });
+      const session = registry.registerSdkSession({ id: input.sessionId ?? `sdk:${++seq}`, agent: input.agent, name: input.name, cwd: input.cwd });
+      return { ...session, acceptedPromptFingerprint: injectionFingerprint(seededPrompt ?? input.prompt) };
     },
     async stop(): Promise<void> {},
     taskLiveness: () => null,
@@ -237,7 +248,7 @@ async function sdkDispatch(options: DispatchOptions) {
   registry.upsertTask(existing
     ? { ...existing, status: "dispatching", sessionId: null, worktreePath: null, branch: null }
     : mkTask({ id: options.taskId, status: "dispatching", repoRoot: options.repo, title: "Shaping", intent: options.intent, agent: options.agent }));
-  const supervisor = fakeSupervisor(registry);
+  const supervisor = fakeSupervisor(registry, options.seededPrompt);
   await new Dispatcher(registry, async () => {}, {
     supervisor,
     missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
@@ -245,7 +256,7 @@ async function sdkDispatch(options: DispatchOptions) {
     piExtensionInstalled: () => true,
     ...(options.shapeTask ? { shapeTask: options.shapeTask } : {}),
     inject: async () => { throw new Error("an embedded dispatch must never type at a pane"); },
-  }).dispatch(options.taskId);
+  }).dispatch(options.taskId, { operatorRequest: options.operatorRequest });
   const task = registry.getTask(options.taskId)!;
   return { registry, start: supervisor.starts[0], task };
 }
@@ -269,12 +280,13 @@ test("with the flag off, and with no shaper, turn one and argv are byte-identica
     const off = await terminalDispatch({ agent, repo, taskId: `off-${agent}`, intent, shapeTask: probe.shapeTask });
     assertRunning(off.task);
     assert.equal(probe.calls.length, 0, `${agent}: nothing is called with the flag off`);
-    assert.equal(off.prompt, await unshapedExpectation(off.task, intent), `${agent}: turn one is what it was`);
+    const guidance = agent === "codex" ? `\n\n${operatorInputGuidance()}` : "";
+    assert.equal(off.prompt, (await unshapedExpectation(off.task, intent)) + guidance);
     setFlag(true);
     // The real engine with no shaper configured: no section, no record.
     const none = await terminalDispatch({ agent, repo, taskId: `none-${agent}`, intent });
     assertRunning(none.task);
-    assert.equal(none.prompt, await unshapedExpectation(none.task, intent));
+    assert.equal(none.prompt, (await unshapedExpectation(none.task, intent)) + guidance);
     // Normalized for what every launch mints afresh: Pi's session id, the disposable state
     // home and the per-worktree credential path.
     const argvOf = (run: Run) => run.argv.map((arg) => (arg === run.argv[run.argv.indexOf("--session-id") + 1] ? "<id>" : arg)
@@ -359,13 +371,70 @@ test("the section follows the kind contract in both turn-one variants", async ()
   assert.equal(fallback.indexOf(SECTION), fallback.length - SECTION.length);
 });
 
+test("operator dispatch confirms only the fingerprint reported by the seeding driver", async t => {
+  flags.applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
+  t.after(() => flags.applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false }));
+  const seededPrompt = "The prompt the driver acknowledged";
+  const { task } = await sdkDispatch({ agent: "codex", repo: seedRepo("seeded-dispatch"),
+    taskId: "seeded-dispatch", intent: "Inspect the build", operatorRequest: true, seededPrompt });
+  assertRunning(task);
+  const row = openDb().prepare("SELECT request_fingerprints FROM operator_request_deliveries WHERE session_id = ?").get(task.sessionId!);
+  assert.deepEqual(JSON.parse(String(row?.request_fingerprints)), [injectionFingerprint(seededPrompt)]);
+});
+
+test("an accepted operator SDK dispatch acquires identity on the first native binding", async () => {
+  const { registry, task } = await sdkDispatch({ agent: "claude", repo: seedRepo("late-dispatch"),
+    taskId: "late-sdk-dispatch", intent: "Inspect the build", operatorRequest: true });
+  assertRunning(task);
+  const session = task.sessionId!;
+  const row = () => openDb().prepare("SELECT caller_identity FROM operator_request_deliveries WHERE session_id = ?").get(session);
+  assert.equal(row()?.caller_identity, null);
+  registry.applyDriverEvent(session, { kind: "bound", agentSessionId: "first-native", pid: null, transcriptPath: null, modelId: null });
+  const first = registry.operatorReplyIdentity(session);
+  assert.ok(first);
+  assert.equal(row()?.caller_identity, first);
+  registry.applyDriverEvent(session, { kind: "bound", agentSessionId: "replacement-native", pid: null, transcriptPath: null, modelId: null, cleared: true });
+  assert.equal(row()?.caller_identity, first);
+});
+
+test("an operator terminal dispatch binds its reserved request after pane acceptance or Pi argv launch", async t => {
+  const { parseRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+  flags.applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
+  t.after(() => flags.applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false }));
+  const repo = seedRepo("dispatch-requests");
+  const run = (agent: DispatchOptions["agent"], operatorRequest: boolean, failSpawn = false) => terminalDispatch({
+    agent, repo, taskId: `operator-${agent}-${operatorRequest}-${failSpawn}`, intent: "Fix CI", operatorRequest, failSpawn,
+  });
+  for (const agent of ["claude", "codex", "pi"] as const) {
+    const launched = await run(agent, true);
+    assertRunning(launched.task);
+    const id = parseRequestLine(launched.prompt)?.requestId;
+    assert.ok(id);
+    const row = openDb().prepare(`SELECT request_id, session_id, answer_policy, request_fingerprints FROM operator_request_deliveries
+      WHERE request_id = (SELECT operator_dispatch_request_id FROM tasks WHERE id = ?)`).get(launched.task.id);
+    assert.equal(row?.request_id, id);
+    assert.equal(row.session_id, launched.sessionId);
+    assert.equal(row.answer_policy, null);
+    assert.deepEqual(JSON.parse(String(row.request_fingerprints)), [injectionFingerprint(launched.prompt)]);
+  }
+  const refused = await run("claude", true, true);
+  const reserved = openDb().prepare("SELECT operator_dispatch_request_id AS id FROM tasks WHERE id = ?").get(refused.task.id);
+  assert.ok(reserved?.id);
+  assert.equal(openDb().prepare("SELECT 1 FROM operator_request_deliveries WHERE request_id = ?").get(reserved.id), undefined);
+  const automated = await run("claude", false);
+  assertRunning(automated.task);
+  assert.equal(parseRequestLine(automated.prompt), null);
+});
+
 test("Claude, Codex and Pi each receive their own turn one followed by the section, on the terminal and SDK runtimes", async () => {
   const repo = seedRepo("identical-text");
   const intent = "THE-OPERATOR-REQUEST";
   for (const agent of ["claude", "codex", "pi"] as const) {
     const terminal = await terminalDispatch({ agent, repo, taskId: `text-${agent}-terminal`, intent, shapeTask: standIn(SECTION).shapeTask });
     assertRunning(terminal.task);
-    assert.equal(terminal.prompt, `${await unshapedExpectation(terminal.task, intent)}\n\n${SECTION}`, `${agent} · terminal`);
+    const baseline = (await unshapedExpectation(terminal.task, intent)) +
+      (agent === "codex" ? `\n\n${operatorInputGuidance()}` : "");
+    assert.equal(terminal.prompt, `${baseline}\n\n${SECTION}`, `${agent} · terminal`);
     const sdk = await sdkDispatch({ agent, repo, taskId: `text-${agent}-sdk`, intent, shapeTask: standIn(SECTION).shapeTask });
     assertRunning(sdk.task);
     assert.equal(sdk.start!.prompt, `${await unshapedExpectation(sdk.task, intent)}\n\n${SECTION}`, `${agent} · sdk`);
@@ -423,7 +492,7 @@ test("a shaping step that never settles is cut off at its deadline and the task 
   });
   assertRunning(run.task);
   assert.ok(Date.now() - started < 8000, "the backstop, not the stand-in, ended the step");
-  assert.equal(run.prompt, await unshapedExpectation(run.task, intent));
+  assert.equal(run.prompt, `${await unshapedExpectation(run.task, intent)}\n\n${operatorInputGuidance()}`);
   const record = currentShaping(run.task);
   assert.equal(record?.state, "degraded");
   assert.equal(record?.shapers[0]?.outcome, "timed_out");
@@ -527,6 +596,85 @@ test("a launch whose commit fails keeps a record naming the previous session, wh
     registry.shapingCommitter = null;
   }
 });
+
+for (const arm of ["terminal", "sdk"] as const) {
+  const launch = (options: DispatchOptions) => arm === "terminal" ? terminalDispatch(options) : sdkDispatch(options);
+
+  test(`${arm}: a launch whose commit fails binds under its own delivery id on disk, so a restart shows no earlier record`, async () => {
+    const repo = seedRepo(`commit-fails-durable-${arm}`);
+    const taskId = `cfd-${arm}`;
+    const registry = new Registry();
+    const first = await launch({ agent: "claude", repo, taskId, intent: "do it", registry, shapeTask: standIn(SECTION).shapeTask });
+    assertRunning(first.task);
+    const earlier = currentShaping(first.task)!;
+    registry.shapingCommitter = () => { throw new Error("disk full"); };
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      const second = await launch({ agent: "claude", repo, taskId, intent: "do it", registry, shapeTask: standIn(SECTION).shapeTask });
+      assertRunning(second.task);
+    } finally {
+      console.warn = warn;
+      registry.shapingCommitter = null;
+    }
+    const stored = getDurableTask(taskId)!;
+    assert.equal(stored.status, "running");
+    assert.equal(stored.sessionId, registry.getTask(taskId)?.sessionId, "the binding is on disk");
+    assert.deepEqual(stored.shaping, earlier, "the earlier launch's record is still there");
+    assert.ok(stored.shapingDelivery, "and the binding carries a delivery id");
+    assert.notEqual(stored.shapingDelivery, earlier.deliveryId, "that is this launch's, not the earlier record's");
+    assert.equal(stored.shapingDelivery, registry.getTask(taskId)?.shapingDelivery, "memory and disk agree");
+    // Bound to the earlier session again by hand: the delivery id alone still rejects the record.
+    assert.equal(currentShaping({ ...stored, sessionId: earlier.sessionId! }), null);
+    assert.equal(currentShaping(new Registry().getTask(taskId)!), null, "a restart shows nothing");
+  });
+
+  test(`${arm}: a launch no shaper applied to clears the record and persists its own delivery id with its binding`, async () => {
+    const repo = seedRepo(`unshaped-delivery-${arm}`);
+    const taskId = `ud-${arm}`;
+    const registry = new Registry();
+    const first = await launch({ agent: "claude", repo, taskId, intent: "do it", registry, shapeTask: standIn(SECTION).shapeTask });
+    const earlier = currentShaping(first.task)!;
+    const second = await launch({ agent: "claude", repo, taskId, intent: "do it", registry, shapeTask: standIn("").shapeTask });
+    assertRunning(second.task);
+    const stored = getDurableTask(taskId)!;
+    assert.equal(stored.shaping, undefined, "the earlier record is cleared");
+    assert.ok(stored.shapingDelivery);
+    assert.notEqual(stored.shapingDelivery, earlier.deliveryId, "a new id, not a cleared one");
+    assert.equal(stored.shapingDelivery, registry.getTask(taskId)?.shapingDelivery);
+  });
+
+  test(`${arm}: a launch stopped at its binding write leaves neither its record nor the binding`, async () => {
+    const repo = seedRepo(`torn-launch-${arm}`);
+    const taskId = `tl-${arm}`;
+    const registry = new Registry();
+    const first = await launch({ agent: "claude", repo, taskId, intent: "do it", registry, shapeTask: standIn(SECTION).shapeTask });
+    const earlier = currentShaping(first.task)!;
+    const d = openDb();
+    d.exec(`CREATE TRIGGER stop_at_launch_binding_${arm} BEFORE UPDATE OF status ON tasks WHEN NEW.id = '${taskId}' AND NEW.status = 'running'
+            BEGIN SELECT RAISE(ABORT, 'process stopped'); END;`);
+    const warn = console.warn;
+    const error = console.error;
+    console.warn = () => {};
+    console.error = () => {};
+    try {
+      const second = await launch({ agent: "claude", repo, taskId, intent: "do it", registry, shapeTask: standIn(SECTION, { state: "degraded" }).shapeTask });
+      assert.notEqual(second.task.status, "running");
+    } finally {
+      d.exec(`DROP TRIGGER stop_at_launch_binding_${arm}`);
+      console.warn = warn;
+      console.error = error;
+    }
+    const stored = getDurableTask(taskId)!;
+    assert.notEqual(stored.status, "running", "the binding was not written");
+    assert.deepEqual(stored.shaping, earlier, "and neither was this launch's record");
+    // The live registry did not move ahead of the row either.
+    const live = registry.getTask(taskId)!;
+    assert.equal(live.shapingDelivery, stored.shapingDelivery, "live and durable carry the same delivery id");
+    assert.deepEqual(live.shaping, stored.shaping);
+    assert.equal(currentShaping(new Registry().getTask(taskId)!), null, "a restart shows nothing for it");
+  });
+}
 
 // ---- the trace context ----
 
@@ -709,8 +857,15 @@ test("Pi's launch argument: the budget counts the WORK_UNIT_ID the launch export
   // Fill the environment to leave the terminal reserve plus about 24 KiB, as above, measured from
   // a launch that carries the work unit, so a 64 KiB section has to be cut.
   setFlag(false);
-  setWorkUnitPreview(true);
-  t.after(() => setWorkUnitPreview(false));
+  // The daemon inherited a work unit of its own, as one started from an agent's shell does. The
+  // launch wrapper unsets it, so the budget must not charge either launch for it: set here on
+  // purpose, longer than a real id, so the test reads the same inside an agent session and on CI.
+  const inherited = process.env[WORK_UNIT_ENV_VAR];
+  process.env[WORK_UNIT_ENV_VAR] = `wu_INHERITED_BY_THE_DAEMON_${"x".repeat(40)}`;
+  t.after(() => {
+    if (inherited === undefined) delete process.env[WORK_UNIT_ENV_VAR];
+    else process.env[WORK_UNIT_ENV_VAR] = inherited;
+  });
   const probeRegistry = new Registry();
   seedTask(probeRegistry, "pi-wu-probe", repo, "pi", WU_A);
   const baseline = await terminalDispatch({ agent: "pi", repo, taskId: "pi-wu-probe", intent: "short request", registry: probeRegistry });
@@ -739,16 +894,15 @@ test("Pi's launch argument: the budget counts the WORK_UNIT_ID the launch export
   try {
     // The same launch twice under the same environment, its ids the same length, once with the
     // work unit and once without: the only difference the budget may see is that one variable.
-    const launch = async (taskId: string, preview: boolean) => {
-      setWorkUnitPreview(preview);
+    const launch = async (taskId: string, workUnitId: string | null) => {
       const registry = new Registry();
-      seedTask(registry, taskId, repo, "pi", WU_A);
+      seedTask(registry, taskId, repo, "pi", workUnitId);
       const run = await terminalDispatch({ agent: "pi", repo, taskId, intent: "short request", registry, argMax: async () => argMax, shapeTask: large });
       assertRunning(run.task);
       return run;
     };
-    const withUnit = await launch("pi-wu-on", true);
-    const without = await launch("pi-wu-no", false);
+    const withUnit = await launch("pi-wu-on", WU_A);
+    const without = await launch("pi-wu-no", null);
     assert.equal(withUnit.extraEnv[WORK_UNIT_ENV_VAR], WU_A, "the launch exports the work unit");
     assert.equal(without.extraEnv[WORK_UNIT_ENV_VAR], undefined);
     const roomOf = (run: Run) => {
@@ -825,7 +979,9 @@ test("Pi's launch argument: when ARG_MAX cannot be measured near the limit, the 
   }
 });
 
-test("Pi's launch argument: a terminal whose own environment leaves too little room launches the original prompt, recorded as degraded", async () => {
+test("Pi's launch argument: a terminal whose own environment leaves too little room launches the original prompt, recorded as degraded", async t => {
+  flags.applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
+  t.after(() => flags.applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false }));
   registerLargeShaper();
   const repo = seedRepo("pi-pane-env");
   const dir = join(home, "pi-pane-env");
@@ -878,10 +1034,13 @@ test("Pi's launch argument: a terminal whose own environment leaves too little r
         registry.applyDiscovery([discovered]);
         registry.applyHook({ agent: "pi", event: "SessionStart", sessionId: `native-pi-pane-env-${seq}`, cwd, transcriptPath: null,
           env: { tmuxPane: (discovered.terminals[0] as { paneId: string }).paneId } });
-        return { homeName: `home-pi-pane-env-${seq}`, homeBackend: "tmux", terminalResourceId: null, launchStateHome: stateHome! };
+        // The wrapper has already exited, so the launch is identified by the pane it opened.
+        const opened = discovered.terminals[0] as { session: string };
+        return { homeName: `home-pi-pane-env-${seq}`, homeBackend: "tmux", terminalResourceId: `multiplexer:tmux:${opened.session}`,
+          launchStateHome: stateHome! };
       },
       inject: async () => { throw new Error("Pi's turn one travels in its launch argument"); },
-    }).dispatch("pi-pane-env");
+    }).dispatch("pi-pane-env", { operatorRequest: true });
     const task = registry.getTask("pi-pane-env")!;
     assertRunning(task);
     // The failure this guards against, through the same launch: the shaped exec is refused in
@@ -890,7 +1049,13 @@ test("Pi's launch argument: a terminal whose own environment leaves too little r
     assert.throws(() => execFileSync(launched[0]!, launched.slice(1), { env: pane, stdio: "ignore" }),
       (error: NodeJS.ErrnoException) => error.code === "E2BIG");
     // What ran instead: the original turn one, in the same conversation.
-    assert.equal(readFileSync(out, "utf8"), await unshapedExpectation(task, "short request"));
+    const accepted = readFileSync(out, "utf8");
+    const { parseRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+    const marked = parseRequestLine(accepted);
+    assert.ok(marked);
+    assert.equal(marked.words, await unshapedExpectation(task, "short request"));
+    const row = openDb().prepare("SELECT request_fingerprints FROM operator_request_deliveries WHERE request_id = ?").get(marked.requestId);
+    assert.deepEqual(JSON.parse(String(row?.request_fingerprints)), [injectionFingerprint(accepted)]);
     assert.equal(existsSync(`${launchHome}.turn-one`), false, "the dispatcher consumed the wrapper's answer");
     // And the record says so, rather than claiming context that never arrived.
     const record = currentShaping(task);
@@ -935,7 +1100,7 @@ test("a Pi outcome file that cannot be removed never fails a launched dispatch",
         registry.applyDiscovery([discovered]);
         registry.applyHook({ agent: "pi", event: "SessionStart", sessionId: `native-pi-outcome-${seq}`, cwd, transcriptPath: null,
           env: { tmuxPane: (discovered.terminals[0] as { paneId: string }).paneId } });
-        return { homeName: `home-pi-outcome-${seq}`, homeBackend: "tmux", terminalResourceId: null };
+        return { homeName: `home-pi-outcome-${seq}`, homeBackend: "tmux", terminalResourceId: openedResource(discovered) };
       },
       inject: async () => { throw new Error("Pi's turn one travels in its launch argument"); },
     }).dispatch("pi-outcome-cleanup");
@@ -1020,7 +1185,7 @@ function heldSupervisor(registry: InstanceType<typeof Registry>) {
   const atStart = new Promise<void>((resolve) => { reached = resolve; });
   const supervisor = {
     starts,
-    async start(input: Parameters<SdkSupervisor["start"]>[0]): Promise<Session> {
+    async start(input: Parameters<SdkSupervisor["start"]>[0]) {
       starts.push(input);
       reached();
       await released;
@@ -1201,12 +1366,15 @@ test("a terminal launch replaced while its prompt was being delivered retires it
     spawn: async (_label, _short, cwd) => {
       const n = homes.length;
       const nativeId = `native-replaced-terminal-${n}`;
-      const discovered = mkDiscovered({ agent: "claude", cwd, syntheticId: `sid-replaced-terminal-${n}-${++seq}` });
+      const muxSession = `launch-${n}-${++seq}`;
+      // The pane its spawn opened, so discovery can tell this launch's worker from the other's.
+      const discovered = mkDiscovered({ agent: "claude", cwd, syntheticId: `sid-replaced-terminal-${n}-${seq}`,
+        terminals: [mkMuxHandle({ session: muxSession, paneId: `%${400 + n}` })] });
       registry.applyDiscovery([discovered]);
       registry.applyHook({ agent: "claude", event: "SessionStart", sessionId: nativeId, cwd, transcriptPath: null,
         env: { tmuxPane: (discovered.terminals[0] as { paneId: string }).paneId } });
       homes.push(`home-replaced-terminal-${n}`);
-      return { homeName: homes[n]!, homeBackend: "tmux", terminalResourceId: `multiplexer:tmux:launch-${n}-${seq}` };
+      return { homeName: homes[n]!, homeBackend: "tmux", terminalResourceId: `multiplexer:tmux:${muxSession}` };
     },
     inject: async (session, text) => {
       const n = sessions.push(session.id) - 1;
@@ -1281,7 +1449,7 @@ test("a terminal launch replaced while it waited for readiness never writes its 
       homes.push(`home-replaced-ready-${n}`);
       // The first agent proves it can read only when the test says so.
       if (n === 0) { readyHooks.push(hook); firstSpawned(); } else hook();
-      return { homeName: homes[n]!, homeBackend: "tmux", terminalResourceId: null };
+      return { homeName: homes[n]!, homeBackend: "tmux", terminalResourceId: openedResource(discovered) };
     },
     inject: async (session, text) => {
       registry.applyHook({ agent: "claude", event: "UserPromptSubmit", sessionId: session.agentSessionId ?? session.id, cwd: session.cwd,
@@ -1302,15 +1470,15 @@ test("a terminal launch replaced while it waited for readiness never writes its 
   // The first agent becomes ready while its replacement has no terminal yet.
   readyHooks[0]!();
   await original;
-  // Its spawn reported no launch identity, so nothing was closed: never a terminal by its name.
-  assert.deepEqual(killed, [], "a home with no launch identity is left standing, not closed by name");
+  // It retired its own home, by the identity its spawn returned, and only that one.
+  assert.deepEqual(killed, [homes[0]], "the replaced attempt closed its own home, and only that");
   assert.equal(registry.getTask(taskId)?.terminalResourceId ?? null, null, "and wrote no terminal onto the replacement");
   assert.equal(registry.getTask(taskId)?.homeName ?? null, null);
   releaseSecondShaping();
   await replacement;
   assertRunning(registry.getTask(taskId)!);
   assert.equal(registry.getTask(taskId)?.homeName, homes[1]);
-  assert.deepEqual(killed, []);
+  assert.deepEqual(killed, [homes[0]]);
 });
 
 test("a section the final check drops counts nothing as delivered, and keeps each shaper's outcome", async () => {
@@ -1584,28 +1752,20 @@ test("Codex and Pi name a routed skill in their own grammar in turn one", async 
 // spawn is handed (or the supervisor's start input), and the launch record the registry installs.
 
 const WU_A = "wu_01JD00000000000000000000AA";
-const WU_B = "wu_01JD00000000000000000000BB";
 const WU_C = "wu_01JD00000000000000000000CC";
-
-function setWorkUnitPreview(enabled: boolean): void {
-  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: WORK_UNIT_ID_FLAG_ID, enabled }).ok, true);
-}
 
 /** A task of work unit `workUnitId`, which the dispatch helpers then launch as it is. */
 function seedTask(registry: InstanceType<typeof Registry>, id: string, repo: string, agent: "claude" | "codex" | "pi", workUnitId: string | null): void {
   registry.upsertTask(mkTask({ id, status: "dispatching", repoRoot: repo, title: "Shaping", intent: "do it", agent, workUnitId }));
 }
 
-test("a new agent's shapers carry its launch's one work unit decision, and none with the preview off or no id", async (t) => {
-  t.after(() => setWorkUnitPreview(false));
+test("a new agent's shapers carry its launch's one work unit decision, and none with no id", async () => {
   const repo = seedRepo("work-unit-new-agent");
   const cases = [
-    { name: "on", preview: true, workUnitId: WU_A, expected: WU_A },
-    { name: "off", preview: false, workUnitId: WU_B, expected: null },
-    { name: "no-id", preview: true, workUnitId: null, expected: null },
+    { name: "on", workUnitId: WU_A, expected: WU_A },
+    { name: "no-id", workUnitId: null, expected: null },
   ] as const;
   for (const c of cases) {
-    setWorkUnitPreview(c.preview);
     // A pane launch.
     const terminalRegistry = new Registry();
     seedTask(terminalRegistry, `wu-term-${c.name}`, repo, "claude", c.workUnitId);
@@ -1642,7 +1802,6 @@ test("a dispatch through the real engine gives each MCP get_guidance call the WO
   // neither may reach a call. Only the launch's decision does.
   process.env[WORK_UNIT_ENV_VAR] = "wu_01JD000000000000000DAEMON";
   t.after(async () => {
-    setWorkUnitPreview(false);
     if (daemonOwn === undefined) delete process.env[WORK_UNIT_ENV_VAR];
     else process.env[WORK_UNIT_ENV_VAR] = daemonOwn;
     await remote.close();
@@ -1661,10 +1820,9 @@ test("a dispatch through the real engine gives each MCP get_guidance call the WO
   }, "wu-local");
   const repo = seedRepo("work-unit-mcp-end-to-end");
 
-  for (const [name, preview, expected] of [["on", true, WU_A], ["off", false, null]] as const) {
-    setWorkUnitPreview(preview);
+  for (const [name, expected] of [["on", WU_A], ["no-id", null]] as const) {
     const registry = new Registry();
-    seedTask(registry, `wu-mcp-${name}`, repo, "claude", WU_A);
+    seedTask(registry, `wu-mcp-${name}`, repo, "claude", expected);
     const seen = remote.requests.length;
     // No stand-in: the real engine and the real `mcp` transport, to two real servers.
     const run = await terminalDispatch({ agent: "claude", repo, taskId: `wu-mcp-${name}`, intent: "do it", registry, beneathWrapper: true });
@@ -1696,30 +1854,8 @@ test("a dispatch through the real engine gives each MCP get_guidance call the WO
   }
 });
 
-test("a preview switch while shapers run changes neither half: the shaper and the agent hold the same value", async (t) => {
-  t.after(() => setWorkUnitPreview(false));
-  const repo = seedRepo("work-unit-switch-in-flight");
-  for (const [name, before, expected] of [["on-to-off", true, WU_A], ["off-to-on", false, null]] as const) {
-    setWorkUnitPreview(before);
-    const registry = new Registry();
-    seedTask(registry, `wu-switch-${name}`, repo, "claude", WU_A);
-    // The switch lands after the dispatch decided and before the agent starts.
-    const inner = standIn(SECTION);
-    const switching: ShapeTask = async (input) => { setWorkUnitPreview(!before); return inner.shapeTask(input); };
-    const run = await terminalDispatch({
-      agent: "claude", repo, taskId: `wu-switch-${name}`, intent: "do it", registry, shapeTask: switching, beneathWrapper: true,
-    });
-    assertRunning(run.task);
-    assert.equal(inner.calls[0]!.workUnitId, expected, `${name}: the shaper got the decision made before the switch`);
-    assert.equal(run.extraEnv[WORK_UNIT_ENV_VAR] ?? null, expected, `${name}: the agent got that same value`);
-    assert.equal(run.registry.getSession(run.sessionId)?.launchWorkUnitId ?? null, expected, `${name}: and so did its record`);
-  }
-});
-
-test("shaping that succeeds before the launch fails keeps the task's id, writes no record, and a retry decides again", async (t) => {
-  t.after(() => setWorkUnitPreview(false));
+test("shaping that succeeds before the launch fails keeps the task's id, writes no record, and a retry decides again", async () => {
   const repo = seedRepo("work-unit-launch-fails");
-  setWorkUnitPreview(true);
   const registry = new Registry();
   seedTask(registry, "wu-fails", repo, "claude", WU_C);
   const failed = standIn(SECTION);
@@ -1730,14 +1866,13 @@ test("shaping that succeeds before the launch fails keeps the task's id, writes 
   assert.equal(failed.calls[0]!.workUnitId, WU_C, "the call made for this task's work stays tagged with the task's id");
   assert.equal(loadLaunchWorkUnits().some((row) => row.workUnitId === WU_C), false, "no launch record was written");
   assert.equal(registry.snapshot().sessions.some((session) => session.launchWorkUnitId === WU_C), false);
-  // The retry is a new launch, so it decides again: the preview is off now, and nothing carries the id.
-  setWorkUnitPreview(false);
+  // The retry is a new launch, so it decides again from the task, and only its success writes the record.
   const retried = standIn(SECTION);
   const second = await terminalDispatch({
     agent: "claude", repo, taskId: "wu-fails", intent: "do it", registry, shapeTask: retried.shapeTask, beneathWrapper: true,
   });
   assertRunning(second.task);
-  assert.equal(retried.calls[0]!.workUnitId, null);
-  assert.equal(second.extraEnv[WORK_UNIT_ENV_VAR], undefined);
-  assert.equal(second.registry.getSession(second.sessionId)?.launchWorkUnitId ?? null, null);
+  assert.equal(retried.calls[0]!.workUnitId, WU_C);
+  assert.equal(second.extraEnv[WORK_UNIT_ENV_VAR], WU_C);
+  assert.equal(second.registry.getSession(second.sessionId)?.launchWorkUnitId, WU_C);
 });

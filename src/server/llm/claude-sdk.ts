@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { claudeInitVersion } from "../harness/claude/envelope.ts";
 import { grantRefusal, type LlmRunOptions } from "@shared/llm.ts";
 import { defaultClaudeSdkOneShotDeps } from "../harness/claude/sdk-deps.ts";
 import type {
@@ -6,23 +7,22 @@ import type {
   ClaudeSdkOneShotDeps,
   ClaudeSdkUserMessage,
 } from "../harness/claude/sdk-types.ts";
-import { CLAUDE_DEFAULT_TIMEOUT_MS, HEADLESS_CWD } from "../claude-cli.ts";
+import { CLAUDE_AI_CONNECTORS_ENV, CLAUDE_DEFAULT_TIMEOUT_MS, HEADLESS_CWD } from "../claude-cli.ts";
 import { CLAUDE_SANDBOX, claudeGrantSettings } from "./claude-grant.ts";
 import { claudeImageUserMessage } from "./claude-input.ts";
 import { validateLlmImages } from "./images.ts";
 import { claudeProviderFailure, ProviderFailure } from "./provider-failure.ts";
 import { cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
+import { setAwakeTimeout } from "../host-suspend.ts";
 
-// One fresh SDK query for one app-owned model call. This is deliberately separate from
-// `harness/claude/sdk.ts`: that adapter owns a long-lived, human-reachable conversation,
-// while this one owns the opposite contract, one prompt with no context before it and no
-// follow-up after it.
+// One SDK query per app-owned call. Human sessions are owned by harness/claude/sdk.ts.
 
 export interface ClaudeSdkOneShotResult {
   /** Model text, or the JSON encoding of provider-validated structured output. */
   text: string;
   /** The result frame retained for the shared Claude spend projection. */
   envelope: Record<string, unknown>;
+  cliVersion?: string;
 }
 
 interface LiveRun {
@@ -133,6 +133,7 @@ export async function runClaudeSdkOneShot(
   // prompt untouched.
   const images = validateLlmImages(opts.images);
 
+  opts.signal?.throwIfAborted();
   const controller = new AbortController();
   let cancelError: Error | null = null;
   let rejectCancelled: (error: Error) => void = () => {};
@@ -148,14 +149,16 @@ export async function runClaudeSdkOneShot(
       rejectCancelled(error);
     },
   };
+  const onAbort = (): void => run.cancel(new Error("Claude Agent SDK run aborted"));
+  opts.signal?.addEventListener("abort", onAbort, { once: true });
   live.add(run);
   hookExitOnce();
 
   const timeoutMs = opts.timeoutMs ?? CLAUDE_DEFAULT_TIMEOUT_MS;
-  const timer = setTimeout(() => {
+  // Awake time, not wall time (see `host-suspend.ts`).
+  const timer = setAwakeTimeout(() => {
     run.cancel(new Error("Claude Agent SDK one-shot timed out"));
   }, timeoutMs);
-  timer.unref?.();
 
   let stderr = "";
   let subprocessEnv: NodeJS.ProcessEnv | undefined;
@@ -185,16 +188,12 @@ export async function runClaudeSdkOneShot(
     // filesystem settings without disabling this payload. The subprocess-boundary test
     // pins that composition so an SDK change cannot silently detach the rules.
     //
-    // The OPTIONS THAT ARE NOT HERE are load-bearing, and this comment is the only thing
-    // saying so. There is no `resume`, no `sessionId`, no `forkSession`: without one of
-    // those, every `query()` mints a new session with an empty context. That is what makes
-    // each run start clean, and it is a correctness property, not a default worth tidying
-    // away.
+    // Every initial query starts with an empty context. The sole continuation is
+    // an oversized citation correction scoped to the frozen review's prior turn.
     //
     // It matters because these reviewers inspect MANY unrelated sessions and submissions.
     // Anything that let one invocation see another's context would grow context across
-    // them and let one review influence the next. A fresh `query()` per call is therefore
-    // part of the result's correctness, not an optimization choice.
+    // them and let one review influence the next. Every review starts its own session.
     //
     // `persistSession: false` is deliberately NOT passed. It would stop these runs writing
     // a transcript at all, which sounds tidy but deletes the only record of what a
@@ -215,6 +214,7 @@ export async function runClaudeSdkOneShot(
         ? prompt
         : oneUserMessage(claudeImageUserMessage(prompt, images)),
       options: {
+        ...(opts.reviewConversation?.resume ? { resume: opts.reviewConversation.resume } : {}),
         tools: grant ? [...grant.tools] : [],
         ...(grant ? { settings: claudeGrantSettings(grant) } : {}),
         settingSources: [],
@@ -266,13 +266,21 @@ export async function runClaudeSdkOneShot(
         // one. Strip every inherited pane identity and add the independent marker that
         // lets a current hook decline the event entirely. Both layers matter because the
         // installed hook may come from an older checkout.
-        env: { ...subprocessEnv, MISSION_HEADLESS: "1" },
+        //
+        // claude.ai connectors are off for the same reason built-in tools are, and also
+        // because their schemas alone can exceed a small model's context (see
+        // `CLAUDE_AI_CONNECTORS_ENV`). A grant holds only built-in tools, so no run here needs
+        // a connector.
+        env: { ...subprocessEnv, MISSION_HEADLESS: "1", [CLAUDE_AI_CONNECTORS_ENV]: "false" },
         abortController: controller,
         stderr: (data) => {
           stderr = (stderr + data).slice(-4_096);
         },
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.effort ? { effort: opts.effort } : {}),
+        ...(opts.thinking === "off" ? { thinking: { type: "disabled" as const } } : {}),
+        // A string replaces Claude Code's own system prompt for this one-shot.
+        ...(opts.systemPrompt !== undefined ? { systemPrompt: opts.systemPrompt } : {}),
         ...(opts.maxBudgetUsd !== undefined ? { maxBudgetUsd: opts.maxBudgetUsd } : {}),
         ...(opts.schema
           ? { outputFormat: { type: "json_schema" as const, schema: opts.schema } }
@@ -280,7 +288,9 @@ export async function runClaudeSdkOneShot(
       },
     });
 
+    let cliVersion: string | undefined;
     for await (const frame of query) {
+      cliVersion ??= claudeInitVersion(frame);
       if (frame.type !== "result") continue;
       if (frame.subtype !== "success" || frame.is_error === true) {
         throw resultFailure(frame);
@@ -288,6 +298,7 @@ export async function runClaudeSdkOneShot(
       return {
         text: resultText(frame, opts.schema !== undefined),
         envelope: frame,
+        cliVersion,
       };
     }
     throw new Error("Claude Agent SDK stream ended without a result");
@@ -299,7 +310,8 @@ export async function runClaudeSdkOneShot(
     if (cancelError) throw cancelError;
     throw diagnostic(error, stderr);
   } finally {
-    clearTimeout(timer);
+    timer.clear();
+    opts.signal?.removeEventListener("abort", onAbort);
     live.delete(run);
     cleanupAgentSubprocessEnv(subprocessEnv);
   }

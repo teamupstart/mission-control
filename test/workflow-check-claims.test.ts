@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { WorktreeClaimSchema, type WorktreeClaim } from "../src/shared/protocol.ts";
@@ -45,8 +46,12 @@ import {
   type ClaimStepResult,
 } from "../src/server/worktrees/claim.ts";
 import { WorktreeManager, type WorktreeManagerDeps } from "../src/server/worktrees/manager.ts";
+import { inspectPooledCheckInputs } from "../src/server/worktrees/check-inputs.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
+import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
+import { stallCheckWalk, stalledCheckWalkUrl } from "./helpers/stalled-check-walk.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 
 // Check attempts and the pool's dependency claim: a check lease runs the claim, the cold
@@ -120,6 +125,7 @@ function worktrees(
   claim: WorktreeClaim | null,
   runClaimStep: WorktreeManagerDeps["runClaimStep"],
   enabled = true,
+  extra: Partial<WorktreeManagerDeps> = {},
 ): WorktreeManager {
   return new WorktreeManager(db, {
     occupancy: emptyOccupancy,
@@ -127,6 +133,7 @@ function worktrees(
     claimEnvironment: async (names) =>
       buildClaimEnvironment({ names, daemonEnv: process.env, daemonToken: "daemon-token", loginShell: {} }),
     runClaimStep,
+    ...extra,
   });
 }
 
@@ -1142,6 +1149,84 @@ test("a failed contamination scan blocks the check lease and preserves the slot"
   }
 });
 
+test("reused check slots keep Go that installed Node packages ship, and quarantine Go edited or added beside it", async () => {
+  ensureNativeStateLockAddon();
+  const { clone, origin } = repository("mission-check-node-go-");
+  writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
+  writeFileSync(join(origin, "main.go"), "package main\nfunc main() {}\n");
+  gitIn(origin, "add", "-A");
+  gitIn(origin, "commit", "-qm", "Node package Go fixture");
+  gitIn(clone, "fetch", "-q", "origin");
+  gitIn(clone, "reset", "-q", "--hard", "origin/main");
+  const sha = gitIn(clone, "rev-parse", "HEAD");
+  // The installed files a clean slot held when two reviews quarantined it (issue #1837), with
+  // stand-in tarball bytes pinned the way the built-in list pins the real ones.
+  const packages = [
+    { name: "aws-cdk", version: "2.1149.0", files: [
+      "lib/init-templates/app/go/%name%.template.go", "lib/init-templates/sample-app/go/%name%_test.template.go"] },
+    { name: "flatted", version: "3.4.4", files: ["golang/pkg/flatted/flatted.go"] },
+  ];
+  const bytesOf = (inner: string) => `package shipped // ${inner}\n`;
+  const shippedDependencyGo = packages.map(({ name, version, files }) => ({ name, version,
+    files: Object.fromEntries(files.map((inner) => [inner, createHash("sha256").update(bytesOf(inner)).digest("hex")])) }));
+  const shipped = packages.flatMap(({ name, files }) => files.map((inner) => ({ relative: `node_modules/${name}/${inner}`, inner })));
+  const fake = steps(() => ok);
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, { shippedDependencyGo });
+  const first = await manager.acquire({ repositoryPath: clone, baseSha: sha,
+    owner: { kind: "task", key: "prior-task" } });
+  assert.equal(first.outcome, "acquired");
+  if (first.outcome !== "acquired") return;
+  const path = first.lease.path;
+  for (const { name, version } of packages) {
+    mkdirSync(join(path, "node_modules", name), { recursive: true });
+    writeFileSync(join(path, "node_modules", name, "package.json"), JSON.stringify({ name, version }));
+  }
+  for (const { relative, inner } of shipped) {
+    mkdirSync(join(path, relative, ".."), { recursive: true });
+    writeFileSync(join(path, relative), bytesOf(inner));
+  }
+  assert.equal((await manager.release(first.lease)).outcome, "released");
+  assert.equal(gitIn(path, "status", "--porcelain"), "");
+
+  const leases = checkLeases(manager);
+  const runtime = new CheckRuntime(leases, { leaseStore: leaseRows, timeoutMs: 30_000 });
+  const command = [process.execPath, "-e", "console.log(process.cwd())"];
+  const request = { slot: "lint" as const, repoRoot: clone, headSha: sha, workingSubpath: "", command };
+  // Repeated attempts reuse the same healthy slot instead of quarantining one each time.
+  for (let round = 0; round < 2; round++) {
+    const result = await runtime.executorFor(attempt())(request);
+    assert.equal(result.kind, "exited", JSON.stringify(result));
+    if (result.kind !== "exited") return;
+    assert.equal(result.exitCode, 0);
+    assert.equal(realpathSync(result.output.trim()), realpathSync(path), "the check ran in the reused slot");
+    assert.notEqual(db.prepare("SELECT state FROM worktree_slots WHERE path = ?").get(path)?.state, "quarantined");
+  }
+  assert.equal(manager.store.slots().filter((slot) => slot.state === "quarantined").length, 0);
+  for (const { relative, inner } of shipped) assert.equal(readFileSync(join(path, relative), "utf8"), bytesOf(inner));
+
+  // A task overwrites a dependency's own shipped source and leaves a diagnostic beside it.
+  // node_modules is ignored, so Git stays clean; neither file is what the package ships.
+  const edited = "node_modules/flatted/golang/pkg/flatted/flatted.go";
+  const stray = "node_modules/flatted/golang/pkg/flatted/diagnostic.go";
+  writeFileSync(join(path, edited), "package flatted\n// leftover edit\n");
+  writeFileSync(join(path, stray), "package broken\n");
+  assert.equal(gitIn(path, "status", "--porcelain"), "");
+  const contaminated = await runtime.executorFor(attempt())(request);
+  assert.equal(contaminated.kind, "infrastructure", JSON.stringify(contaminated));
+  if (contaminated.kind !== "infrastructure") return;
+  assert.equal(contaminated.started, false);
+  assert.match(contaminated.reason, /2 ignored Go source file\(s\)/);
+  assert.ok(contaminated.reason.includes(JSON.stringify(edited)), contaminated.reason);
+  assert.ok(contaminated.reason.includes(JSON.stringify(stray)), contaminated.reason);
+  assert.match(contaminated.reason, /2 more shipped by installed Node packages were not counted/);
+  assert.equal(db.prepare("SELECT state FROM worktree_slots WHERE path = ?").get(path)?.state, "quarantined");
+  assert.equal(readFileSync(join(path, edited), "utf8"), "package flatted\n// leftover edit\n");
+  assert.equal(readFileSync(join(path, stray), "utf8"), "package broken\n");
+  for (const { relative, inner } of shipped.filter((file) => file.relative !== edited)) {
+    assert.equal(readFileSync(join(path, relative), "utf8"), bytesOf(inner));
+  }
+});
+
 test("reused check slots reject ignored Go source before claims or commands and preserve it", async () => {
   const { clone, origin } = repository("mission-check-contamination-");
   writeFileSync(join(origin, ".gitignore"), "deps/\n.local/\n.pipeline/\n");
@@ -1200,4 +1285,350 @@ test("reused check slots reject ignored Go source before claims or commands and 
     assert.equal(fresh.output.trim(), '["main.go"]');
   }
   for (const relative of residue) assert.equal(readFileSync(join(path, relative), "utf8"), bytes);
+});
+
+test("duplicate check contamination quarantines only the first slot within the breaker window", async () => {
+  const { clone, sha } = repository("mission-check-contamination-duplicate-");
+  const fake = steps(() => ok);
+  let now = Date.now();
+  const windowStart = now;
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null, claim: LOCK_CLAIM }),
+    now: () => now,
+  });
+  const held = [];
+  for (const key of ["prior-one", "prior-two"]) {
+    const result = await manager.acquire({ repositoryPath: clone, baseSha: sha, owner: { kind: "task", key } });
+    assert.equal(result.outcome, "acquired");
+    held.push(result.lease);
+    const deps = join(result.lease.path, "deps");
+    mkdirSync(deps);
+    writeFileSync(join(deps, "scratch.go"), `package ${key}\n`);
+  }
+  for (const lease of held) assert.equal((await manager.release(lease)).outcome, "released");
+
+  const runtime = new CheckRuntime(checkLeases(manager), {
+    leaseStore: leaseRows, timeoutMs: 30_000, platform: () => ({ supported: true, note: "" }),
+  });
+  const request = { slot: "lint" as const, repoRoot: clone, headSha: sha, workingSubpath: "",
+    command: [process.execPath, "-e", "process.exit(0)"] };
+  const first = await runtime.executorFor(attempt())(request);
+  assert.equal(first.kind, "infrastructure");
+  const quarantined = manager.store.slots().find((slot) => slot.state === "quarantined");
+  assert.ok(quarantined);
+  assert.equal(quarantined.quarantinedAt, windowStart);
+
+  now += 1_000;
+  const retry = await runtime.executorFor(attempt())(request);
+  assert.equal(retry.kind, "infrastructure");
+  assert.equal(retry.started, false);
+  assert.ok(retry.reason.includes(`slot ${quarantined.ordinal}`));
+  assert.ok(retry.reason.includes(quarantined.path));
+  assert.match(retry.reason, /Inspect and preserve/);
+  assert.match(retry.reason, /use Recover/);
+  assert.match(retry.reason, /1 ignored Go source file\(s\): "deps\/scratch\.go"/);
+  const slots = manager.store.slots();
+  assert.equal(slots.filter((slot) => slot.state === "quarantined").length, 1);
+  assert.equal(slots.filter((slot) => slot.state === "available").length, 1);
+  assert.ok(slots.every((slot) => slot.activeLeaseId === null));
+  for (const [index, lease] of held.entries()) {
+    assert.equal(readFileSync(join(lease.path, "deps/scratch.go"), "utf8"),
+      `package prior-${index === 0 ? "one" : "two"}\n`);
+  }
+  assert.equal(fake.ran.length, 0);
+  assert.equal(leaseRows.listLive().length, 0);
+
+  // Occupy the second slot briefly so a task can take the first immediately after recovery.
+  const reserve = (key: string) => manager.acquire({ repositoryPath: clone, baseSha: sha, owner: { kind: "task", key } });
+  const secondHeld = await reserve("hold-second");
+  assert.equal(secondHeld.outcome, "acquired");
+  unlinkSync(join(quarantined.path, "deps/scratch.go"));
+  await manager.recoverQuarantineForOperator(quarantined.id, quarantined.version);
+  const firstHeld = await reserve("hold-recovered-first");
+  assert.equal(firstHeld.outcome, "acquired");
+  assert.equal(firstHeld.lease.slotId, quarantined.id);
+  assert.equal((await manager.release(secondHeld.lease)).outcome, "released");
+
+  now = windowStart + 5 * 60_000 - 1;
+  const afterRecovery = await runtime.executorFor(attempt())(request);
+  assert.equal(afterRecovery.kind, "infrastructure");
+  assert.equal(afterRecovery.started, false);
+  assert.ok(afterRecovery.reason.includes(`slot ${quarantined.ordinal}`));
+  assert.ok(afterRecovery.reason.includes(secondHeld.lease.path));
+  assert.match(afterRecovery.reason, /earlier quarantine has cleared/);
+  assert.match(afterRecovery.reason, /clear the residue.*"deps\/scratch\.go"/);
+  assert.doesNotMatch(afterRecovery.reason, /use Recover/);
+  assert.equal(manager.store.slot(secondHeld.lease.slotId)?.state, "available");
+
+  now = windowStart + 5 * 60_000;
+  const expired = await runtime.executorFor(attempt())(request);
+  assert.equal(expired.kind, "infrastructure");
+  assert.match(expired.reason, /Slot quarantined/);
+  assert.equal(manager.store.slot(secondHeld.lease.slotId)?.state, "quarantined");
+  assert.equal((await manager.release(firstHeld.lease)).outcome, "released");
+});
+
+async function releaseGoFixtures(
+  manager: WorktreeManager,
+  repo: Pick<ReturnType<typeof repository>, "clone" | "sha">,
+  pathSets: readonly (readonly string[])[],
+) {
+  const leases = [];
+  for (const [index, paths] of pathSets.entries()) {
+    const result = await manager.acquire({
+      repositoryPath: repo.clone, baseSha: repo.sha, owner: { kind: "task", key: `prior-${index}` },
+    });
+    assert.equal(result.outcome, "acquired");
+    leases.push(result.lease);
+    for (const path of paths) {
+      const file = join(result.lease.path, path);
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, `package residue\n// slot ${index}\n`);
+    }
+  }
+  for (const lease of leases) assert.equal((await manager.release(lease)).outcome, "released");
+  return leases;
+}
+
+test("simultaneous matching findings quarantine only one slot in a pool", { timeout: 10_000 }, async () => {
+  const repo = repository("mission-check-contamination-concurrent-");
+  const fake = steps(() => ok);
+  const bothInspected = deferred();
+  const finish = deferred();
+  const inspected = new Set<string>();
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null, claim: LOCK_CLAIM }),
+    inspectCheckInputs: async (path, shipped) => {
+      const finding = await inspectPooledCheckInputs(path, shipped);
+      inspected.add(path);
+      if (inspected.size === 2) bothInspected.resolve();
+      await finish.promise;
+      return finding;
+    },
+  });
+  const file = "deps/residue.go";
+  const previous = await releaseGoFixtures(manager, repo, [[file], [file]]);
+  const runtime = new CheckRuntime(checkLeases(manager), {
+    leaseStore: leaseRows, timeoutMs: 30_000, platform: () => ({ supported: true, note: "" }),
+  });
+  const request = { slot: "lint" as const, repoRoot: repo.clone, headSha: repo.sha, workingSubpath: "",
+    command: [process.execPath, "-e", "process.exit(0)"] };
+  const checks = previous.map(() => runtime.executorFor(attempt())(request));
+  try {
+    await Promise.race([bothInspected.promise, ...checks.map(async (check) => {
+      await check;
+      assert.fail("a check finished before both inspections returned a finding");
+    })]);
+    assert.deepEqual(inspected, new Set(previous.map((lease) => lease.path)));
+    assert.ok(manager.store.slots().every((slot) => slot.state === "provisioning" && slot.activeLeaseId));
+  } finally {
+    finish.resolve();
+  }
+  const results = await Promise.all(checks);
+  const slots = manager.store.slots();
+  const quarantined = slots.filter((slot) => slot.state === "quarantined");
+  assert.equal(quarantined.length, 1);
+  assert.equal(quarantined[0]?.quarantineCategory, "state");
+  assert.equal(slots.filter((slot) => slot.state === "available").length, 1);
+  assert.ok(slots.every((slot) => slot.activeLeaseId === null));
+  const reasons = results.map((result) => {
+    assert.equal(result.kind, "infrastructure");
+    assert.equal(result.started, false);
+    return result.reason;
+  });
+  const duplicates = reasons.filter((reason) => reason.includes("matches the finding"));
+  assert.equal(duplicates.length, 1);
+  assert.ok(duplicates[0]?.includes(`slot ${quarantined[0]!.ordinal} (${quarantined[0]!.path})`));
+  for (const [index, lease] of previous.entries()) {
+    assert.equal(readFileSync(join(lease.path, file), "utf8"), `package residue\n// slot ${index}\n`);
+  }
+  assert.equal(fake.ran.length, 0);
+  assert.equal(leaseRows.listLive().length, 0);
+});
+
+test("the contamination breaker matches the full path set within one pool", async () => {
+  const firstRepo = repository("mission-check-path-set-first-");
+  const secondRepo = repository("mission-check-path-set-second-");
+  const fake = steps(() => ok);
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 3, setupArgv: null, claim: LOCK_CLAIM }),
+  });
+  const sample = Array.from({ length: 8 }, (_, index) => `deps/0${index}.go`);
+  const firstSet = [...sample, "deps/hidden-a.go"];
+  const differentSet = [...sample, "deps/hidden-b.go"];
+  const [first, different, duplicate] = await releaseGoFixtures(manager, firstRepo,
+    [firstSet, differentSet, firstSet.toReversed()]);
+  const [otherPool] = await releaseGoFixtures(manager, secondRepo, [firstSet]);
+  assert.ok(first && different && duplicate && otherPool);
+
+  const check = (repo: typeof firstRepo, key: string) => manager.acquire({
+    repositoryPath: repo.clone, baseSha: repo.sha, owner: { kind: "check", key }, runClaim: true,
+  });
+  for (const [repo, lease, key] of [
+    [firstRepo, first, "first-match"],
+    [secondRepo, otherPool, "other-pool"],
+    [firstRepo, different, "same-sample-different-set"],
+  ] as const) {
+    const rejected = await check(repo, key);
+    assert.equal(rejected.outcome, "outcomeUnknown");
+    assert.match(rejected.reason, /9 ignored Go source file\(s\)/);
+    assert.doesNotMatch(rejected.reason, /hidden-[ab]\.go/);
+    assert.equal(manager.store.slot(lease.slotId)?.state, "quarantined");
+  }
+
+  const matched = await check(firstRepo, "same-set");
+  assert.equal(matched.outcome, "outcomeUnknown");
+  assert.ok(matched.reason.includes(first.path));
+  assert.match(matched.reason, /matches the finding/);
+  const retained = manager.store.slot(duplicate.slotId);
+  assert.equal(retained?.state, "available");
+  assert.equal(retained?.activeLeaseId, null);
+  assert.match(readFileSync(join(duplicate.path, "deps/hidden-a.go"), "utf8"), /slot 2/);
+  assert.equal(fake.ran.length, 0);
+});
+
+test("a failed duplicate cancellation reports the unconfirmed reservation without quarantining it", async (t) => {
+  const repo = repository("mission-check-contamination-cancel-");
+  const fake = steps(() => ok);
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null, claim: LOCK_CLAIM }),
+  });
+  const file = "deps/residue.go";
+  const [first, second] = await releaseGoFixtures(manager, repo, [[file], [file]]);
+  assert.ok(first && second);
+  const check = (key: string) => manager.acquire({
+    repositoryPath: repo.clone, baseSha: repo.sha, owner: { kind: "check", key }, runClaim: true,
+  });
+  const quarantined = await check("first");
+  assert.equal(quarantined.outcome, "outcomeUnknown");
+  assert.equal(manager.store.slot(first.slotId)?.state, "quarantined");
+
+  const cancel = t.mock.method(manager.store, "cancelReservation", () => null);
+  const failed = await check("cancel-refused");
+  assert.equal(failed.outcome, "outcomeUnknown");
+  assert.match(failed.reason, /matches the finding.*reservation could not be confirmed cancelled/);
+  const pending = manager.store.slot(second.slotId);
+  assert.equal(pending?.state, "provisioning");
+  assert.equal(pending.quarantineCategory, null);
+  assert.ok(pending.activeLeaseId);
+  assert.equal(leaseRows.listLive().length, 0);
+  assert.equal(fake.ran.length, 0);
+  assert.match(readFileSync(join(second.path, file), "utf8"), /slot 1/);
+
+  cancel.mock.restore();
+  assert.ok(manager.store.cancelReservation(pending.id, pending.version, pending.activeLeaseId, Date.now()));
+});
+
+test("a check waiting behind a stalled nested walk returns its untouched slot to available", { timeout: 15_000 }, async () => {
+  ensureNativeStateLockAddon();
+  const { clone, sha } = repository("mission-check-contamination-capacity-");
+  const fake = steps(() => ok);
+  const stalls: ReturnType<typeof stallCheckWalk>[] = [];
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null, claim: LOCK_CLAIM }),
+    inspectCheckInputs: (path, shipped, options) => inspectPooledCheckInputs(path, shipped, {
+      ...options,
+      timeoutMs: 500,
+      workerUrl: stalledCheckWalkUrl,
+    }),
+  });
+  const held = [];
+  for (const key of ["prior-one", "prior-two"]) {
+    const result = await manager.acquire({ repositoryPath: clone, baseSha: sha, owner: { kind: "task", key } });
+    assert.equal(result.outcome, "acquired");
+    held.push(result.lease);
+    const nested = join(result.lease.path, "deps/Checkout");
+    mkdirSync(nested, { recursive: true });
+    gitIn(nested, "init", "-q");
+    writeFileSync(join(nested, "cache.txt"), key);
+    stalls.push(stallCheckWalk(nested));
+  }
+  for (const lease of held) assert.equal((await manager.release(lease)).outcome, "released");
+
+  const runtime = new CheckRuntime(checkLeases(manager), {
+    leaseStore: leaseRows, timeoutMs: 30_000, platform: () => ({ supported: true, note: "" }),
+  });
+  const request = { slot: "lint" as const, repoRoot: clone, headSha: sha, workingSubpath: "",
+    command: [process.execPath, "-e", "process.exit(0)"] };
+  try {
+    const first = await runtime.executorFor(attempt())(request);
+    assert.equal(stalls.filter((stall) => stall.started()).length, 1);
+    assert.equal(first.kind, "infrastructure");
+    assert.match(first.reason, /walk exceeded its time limit/);
+
+    const waiting = await runtime.executorFor(attempt())(request);
+    assert.equal(waiting.kind, "infrastructure");
+    assert.equal(waiting.started, false);
+    assert.match(waiting.reason, /timed out waiting for nested repository scan capacity/);
+    assert.equal(stalls.filter((stall) => stall.started()).length, 1, "the waiting reservation did not start walking");
+    const slots = manager.store.slots();
+    const quarantined = slots.filter((slot) => slot.state === "quarantined");
+    const available = slots.filter((slot) => slot.state === "available");
+    assert.equal(quarantined.length, 1);
+    assert.equal(quarantined[0]?.quarantineCategory, "observation");
+    assert.equal(available.length, 1);
+    assert.ok(slots.every((slot) => slot.activeLeaseId === null));
+    assert.equal(fake.ran.length, 0);
+    assert.equal(leaseRows.listLive().length, 0);
+    assert.ok(readFileSync(join(available[0]!.path, "deps/Checkout/cache.txt"), "utf8").startsWith("prior-"));
+  } finally {
+    await Promise.all(stalls.map((stall) => stall.release()));
+  }
+});
+
+test("an unconfirmed contamination quarantine reports the failed transition and returns the reservation", async (t) => {
+  const { clone, sha } = repository("mission-check-contamination-quarantine-write-");
+  const fake = steps(() => ok);
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep);
+  const acquire = (kind: "task" | "check", key: string) =>
+    manager.acquire({ repositoryPath: clone, baseSha: sha, owner: { kind, key } });
+  const prior = await acquire("task", "prior");
+  assert.equal(prior.outcome, "acquired");
+  const residue = join(prior.lease.path, "deps/residue.go");
+  mkdirSync(join(prior.lease.path, "deps"));
+  writeFileSync(residue, "package residue\n");
+  assert.equal((await manager.release(prior.lease)).outcome, "released");
+
+  const quarantine = t.mock.method(manager.store, "quarantine", () => null);
+  const failed = await acquire("check", "failed-write");
+  assert.equal(failed.outcome, "outcomeUnknown");
+  assert.match(failed.reason, /"deps\/residue\.go".*quarantine could not be confirmed/);
+  assert.doesNotMatch(failed.reason, /Slot quarantined/);
+  const available = manager.store.slot(prior.lease.slotId);
+  assert.equal(available?.state, "available");
+  assert.equal(available?.activeLeaseId, null);
+  assert.equal(readFileSync(residue, "utf8"), "package residue\n");
+
+  quarantine.mock.restore();
+  const retry = await acquire("check", "confirmed-write");
+  assert.equal(retry.outcome, "outcomeUnknown");
+  assert.match(retry.reason, /Slot quarantined/);
+  assert.equal(manager.store.slot(prior.lease.slotId)?.state, "quarantined");
+});
+
+test("a refused observation quarantine returns the unused reservation and preserves checkout files", async (t) => {
+  const repo = repository("mission-check-observation-quarantine-write-");
+  const fake = steps(() => ok);
+  const reason = "Pool contamination inspection could not complete: nested repository walk exceeded its entry limit";
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
+    inspectCheckInputs: async () => ({ ok: false, category: "observation", reason }),
+  });
+  const file = "deps/residue.go";
+  const [prior] = await releaseGoFixtures(manager, repo, [[file]]);
+  assert.ok(prior);
+  const quarantine = t.mock.method(manager.store, "quarantine", () => null);
+  const result = await manager.acquire({
+    repositoryPath: repo.clone, baseSha: repo.sha, owner: { kind: "check", key: "observation-write" }, runClaim: true,
+  });
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.ok(result.reason.includes(reason));
+  assert.match(result.reason, /quarantine could not be confirmed/);
+  assert.equal(quarantine.mock.callCount(), 1);
+  assert.equal(quarantine.mock.calls[0]?.arguments[1], "observation");
+  const available = manager.store.slot(prior.slotId);
+  assert.equal(available?.state, "available");
+  assert.equal(available?.activeLeaseId, null);
+  assert.equal(readFileSync(join(prior.path, file), "utf8"), "package residue\n// slot 0\n");
+  assert.equal(fake.ran.length, 0);
+  assert.equal(leaseRows.listLive().length, 0);
 });

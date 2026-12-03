@@ -1,3 +1,4 @@
+import { useReportAuthorIdentity } from "../lib/sessionReports.ts";
 import { useState } from "react";
 import { reportEntryStatus, reportToRead, type ReportItem } from "@shared/reports.ts";
 import { InboxActionButton } from "./AgentName.tsx";
@@ -6,7 +7,7 @@ import { PlanView } from "./PlanView.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
- * An agent report in its session's conversation, where it was posted (`inbox` flag). The session
+ * An agent report in its session's conversation, where it was posted. The session
  * is a report's permanent home: every version of every report has an entry here, read or not,
  * replaced or not, and the entry outlives the report's place in the inbox.
  *
@@ -36,7 +37,7 @@ export function ReportEntryCard({
   onOpenDocument: () => void;
 }): React.JSX.Element {
   const [error, setError] = useState<string | null>(null);
-  const name = report.author.name;
+  const name = useReportAuthorIdentity(report.author);
   const waiting = reportToRead(report);
   const bodyId = `report-entry-body-${report.id}`;
   const status = reportEntryStatus(report);

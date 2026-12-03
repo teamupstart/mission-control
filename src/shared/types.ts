@@ -1,5 +1,5 @@
 import type { FeatureFlagsConfig } from "./feature-flags.ts";
-import type { ShapingConfigView } from "./shaping.ts";
+import type { ShapingConfigView, ShapingSignInView } from "./shaping.ts";
 import type { ManagedPlanPolicy, TaskPlanInput, PlanIdentity } from "./managed-plans.ts";
 // Shared contract between the daemon (src/server), the MCP bridge (src/mcp),
 // and the web UI (src/web). Keep this the single source of truth for anything
@@ -191,6 +191,10 @@ export type PendingTurnState = (typeof PENDING_TURN_STATES)[number];
  * handoff may have crossed its runtime boundary but its outcome cannot be proven.
  */
 export interface PendingTurn {
+  /** Explicit composer override, independent of commands in the editable text. */
+  answerChoice?: boolean;
+  answerCommand?: boolean;
+  spokenWords?: string;
   id: string;
   /** Stable conversation key (`agentSessionId ?? session.id`), never a transient pane id. */
   noteKey: string;
@@ -223,6 +227,8 @@ export interface PendingTurn {
  * until the conversation log shows it. Held in daemon memory only, never persisted.
  */
 export interface SteeredTurn {
+  /** Operator-authored display text when transport metadata was appended. */
+  operatorWords?: string;
   /** The retired outbox row's id, so the browser keeps the same row across the handoff. */
   id: string;
   text: string;
@@ -673,7 +679,30 @@ export interface SessionControlRequestView {
   requestedAt: number;
 }
 
+export const MANAGED_END_DISPOSITIONS = ["Completed", "Ended without shipping"] as const;
+export type ManagedEndDisposition = (typeof MANAGED_END_DISPOSITIONS)[number];
+
+export function managedEndDisposition(episode: Pick<ManagedEpisodeView, "disposition" | "deliveryOutcome">): ManagedEndDisposition {
+  return episode.disposition ?? (episode.deliveryOutcome ? "Completed" : "Ended without shipping");
+}
+
+export interface ManagedEpisodeView {
+  id: string;
+  sessionId: string;
+  name: string;
+  taskId: string | null;
+  refusal: string | null;
+  disposition: ManagedEndDisposition | null;
+  state: "live" | "recoverable" | "ending" | "ended";
+  holdReason: string | null;
+  receiptPending: boolean;
+  deliveryOutcome: string | null;
+  observedPrState: PrState | "observed" | null;
+  checkouts: string[];
+}
+
 export interface Session {
+  managedEpisode?: ManagedEpisodeView;
   /**
    * Stable identity and Registry map key for the life of this entry. Discovery mints
    * `proc:<tty>:<pid>:<startMs>` for terminal sessions; the SDK supervisor mints
@@ -718,8 +747,8 @@ export interface Session {
   /**
    * The work unit this session's agent was started with: the `WORK_UNIT_ID` in its
    * environment, from the launch record (`session_launch_work_units`). Null or absent when the
-   * agent was started with none - a discovered session, a resident run, a launch with the
-   * `work-unit-id` preview off, or a session that was running before the record existed.
+   * agent was started with none - a discovered session, a resident run, a launch made before
+   * every task launch carried one, or a session that was running before the record existed.
    *
    * RESOLVED by the registry from the record, never from the flag or the task: an agent's
    * environment is fixed when it starts, so this changes only when a launch of this session
@@ -729,8 +758,13 @@ export interface Session {
    * task has the same one. Optional so an older snapshot parses.
    */
   launchWorkUnitId?: string | null;
+  /** Configured names confirmed unavailable when this process started. */
+  missingEnvironment?: string[];
+  /** Configured names unresolved because the login-shell read failed at launch. */
+  unreadEnvironment?: string[];
   /** Explicit controller grant for this live work episode; absent means off. */
   sessionControlEnabled?: boolean;
+  sessionInspectionOnly?: boolean;
   /**
    * This session's own pending ask to be granted `sessionControlEnabled`, raised through the
    * `request_session_control` MCP tool, or null/absent when it has none. RESOLVED by the
@@ -1488,6 +1522,38 @@ export interface SessionGoal {
    * never denormalized onto session cards.
    */
   pendingPrompts: GoalPromptRevision[];
+  /** Acceptance time for the latest prompt, retained if an unclear verdict is replayed. */
+  latestPromptAcceptedAt?: number;
+  /**
+   * Recently accepted instructions, resolved or not: each one's revision, a digest of its text
+   * and its capture time. Bounded by age and count. It outlives the pending queue so the
+   * classifier can tell an instruction's own transcript turn from an identical one typed just
+   * before or after it. Server-side only; holds no instruction text.
+   */
+  recentPrompts?: GoalRecentPrompt[];
+  /**
+   * `recentPrompts` is complete only for instructions captured after this time: every entry it
+   * dropped, by age or count, and anything before a row first kept it, was captured at or before
+   * it. Absent on a Goal whose history is complete from its first instruction.
+   */
+  recentPromptsSince?: number;
+  /**
+   * The goal-context policy (`GOAL_CONTEXT_POLICY`) under which the refiner judged
+   * `relationship`. Absent on a verdict written before the classifier was shown the reply an
+   * instruction answers, and cleared when a new instruction is captured. Server-side only.
+   */
+  contextPolicy?: number;
+  /**
+   * Set on an `unclear` verdict judged while the reply its instruction answers was missing for
+   * a reason that can clear: the turn not yet written, out of view, or its ownership not yet
+   * provable. The refiner offers that verdict once more as soon as the reply can be quoted whole.
+   * Cleared by any later verdict or captured instruction. Server-side only.
+   */
+  contextPending?: true;
+  /** Accepted standalone release timestamp. Queue instructions started later still apply. */
+  handoffReleasedAt?: number;
+  /** When the actual deliverable last changed, excluding handoff restrictions. */
+  deliverableUpdatedAt?: number;
   updatedAt: number;
 }
 
@@ -1498,8 +1564,18 @@ export interface SessionIntentGuard {
   episodeKey: string;
 }
 
+/** One accepted instruction's provenance, kept after its revision resolves. */
+export interface GoalRecentPrompt {
+  revision: number;
+  /** `promptDigest` of the instruction's normalized text. */
+  digest: string;
+  acceptedAt: number;
+}
+
 export interface GoalPromptRevision {
   revision: number;
+  /** Accepted operator time. Older captured revisions may lack this provenance. */
+  acceptedAt?: number;
   /** Null only for a legacy unresolved revision whose text was already lost before migration. */
   prompt: string | null;
 }
@@ -1620,6 +1696,8 @@ export interface WorkItem {
   createdAt: number;
   updatedAt: number;
   sentAt: number | null;
+  /** First accepted delivery. Later retries do not renew the item's handoff authority. */
+  firstDeliveredAt?: number;
   /** Runtime captured for this delivery attempt; absent on rows predating this field. */
   deliveryRuntime?: SessionRuntime | null;
   completedAt: number | null;
@@ -2632,6 +2710,15 @@ export interface Task {
    */
   personaId: string | null;
   /**
+   * The call sign: a short name the operator can say to address this task's session by voice
+   * (`@shared/voice-names.ts`), or null for none. Absent on a row read before the column existed,
+   * which means the same. A spoken name, not a launch setting: nothing is provisioned from it, so
+   * it may change while the agent runs (`isAnnotationOnlyUpdate`). It is also the first rank of
+   * `agentDisplayName`. A resident's task takes none (`taskKindTakesCallSign`): a resident is
+   * addressed by its profile's names.
+   */
+  callSign?: string | null;
+  /**
    * Published Workflow identity armed for this task's completion, or null for none.
    *
    * This is durable dispatch intent rather than a binding id: the binding cannot exist until
@@ -2843,9 +2930,21 @@ export interface Task {
    * What task shaping added to the latest launch of this task that reached a worker, naming
    * the session it was delivered to. Absent or null when no shaper applied to that launch, the
    * `task-shaping` flag was off, or the task has never launched. Read it only through
-   * `currentShaping`, which shows it while it names the task's current session.
+   * `currentShaping`, which shows it while it names the task's current session and carries
+   * `shapingDelivery`.
    */
   shaping?: TaskShaping | null;
+  /**
+   * The turn-one delivery the task's binding was last written with: a fresh id per launch or
+   * handover, written in the same transaction as the record it stamps (`TaskShaping.deliveryId`)
+   * and the row naming the receiving session. A delivery that recorded nothing binds under its
+   * own id. So does one whose commit failed, through a fallback write of the binding alone, so an
+   * earlier record stops counting even when it names the same session. If that write fails too,
+   * the task keeps its previous id, live and durable alike. Absent on a task no delivery has bound since this existed, and from task
+   * reads except beside a record they show. Owned by the registry like `shaping`: a writer never
+   * sets it.
+   */
+  shapingDelivery?: string;
   /**
    * Set while this task's dispatch or handover is shaping context, never persisted: the pending
    * tile reads "Shaping context", and `shapingView` reports `shaping`. A projection like
@@ -2895,6 +2994,8 @@ export interface BacklogPlan {
 
 /** Compact task view denormalized onto a Session card. */
 export interface TaskSummary {
+  /** True when this task names this session as its owner. A cwd match is only a display hint. */
+  boundToSession?: boolean;
   workspaceKind?: Task["workspaceKind"];
   planPolicy?: ManagedPlanPolicy | null;
   planInputs?: TaskPlanInput[];
@@ -2969,6 +3070,18 @@ export interface TaskSummary {
    * still compare its `sessionId` with the session they draw.
    */
   shaping?: TaskShaping;
+  /**
+   * `Task.shapingDelivery`, the delivery id the task's binding was written with, carried beside
+   * `shaping` and only with it. The card's readers hand it to `currentShaping` with the record,
+   * so the chip applies the whole rule to the task's own binding rather than trusting the card.
+   */
+  shapingDelivery?: string;
+  /**
+   * `Task.callSign`, carried to the session card while the task has one. Absent otherwise, so
+   * every other card's payload is what it was before call signs existed. The display-name
+   * resolver reads it as its first rank.
+   */
+  callSign?: string;
 }
 
 /** One repository of a multi-repo task, and the pull request it has produced so far. */
@@ -3093,7 +3206,7 @@ export interface ReviewSnooze {
   remindedAt: number | null;
   /**
    * False when no snooze of this question has told its agent anything yet: a message-mode
-   * question (`async-input`) snoozed only on "Keep doing what it said", which sends nothing and
+   * question snoozed only on "Keep doing what it said", which sends nothing and
    * leaves `mode` unrecorded (it reads as `judgment`). Its next snooze may still choose what the
    * agent does meanwhile. Absent once a mode was recorded, which is every other snooze, and on a
    * row from an older daemon; absent reads as told.
@@ -3239,12 +3352,13 @@ export interface ReviewItem {
   /**
    * How the agent waits for this review's answer. `"message"`: the tool returned at once with a
    * receipt and the answer reaches the agent later as a message in its conversation - a
-   * `request_input` question (the `async-input` preview flag), which its agent works past, or a
-   * `request_plan_decisions` form (`filed-plan-decisions` as well), which is still a gate its
-   * agent stops on (`isFiledGate`). Absent: the agent waits inside its tool call, which is every
-   * other review and every ask made with the flags off. Persisted (`reviews.wait_mode`).
+   * `request_input` question, which its agent works past, or a `request_plan_decisions` form,
+   * which is still a gate its agent stops on (`isFiledGate`). Absent: the agent waits inside its
+   * tool call, which is every other review and every ask from a child that cannot take a receipt. Persisted (`reviews.wait_mode`).
    */
   waitMode?: "message";
+  /** A pending voice-filed ask replays its receipt to a convertible wait poll. */
+  filedByVoiceAt?: number;
   /**
    * The agent's own line on what it does while a message-mode question is open: the assumption
    * it proceeds on, or what it holds back. At most 300 characters. Persisted
@@ -3396,6 +3510,11 @@ export interface InspectorPr {
   reviewComplete?: boolean | null;
   /** Exact head whose final clean review was confirmed on GitHub. */
   cleanReviewHeadSha?: string | null;
+  /**
+   * The head the worker matched to a passed Local Inspector review, recorded in any posture.
+   * No GitHub review ran for it. Null for a head reviewed on GitHub and for older rows.
+   */
+  localReviewHeadSha?: string | null;
   /** Completed review rounds. Also the runaway guard. */
   round: number;
   lastReviewedAt: number | null;
@@ -3642,6 +3761,8 @@ export interface InspectorSummary {
   reviewedHeadSha?: string | null;
   observedHeadSha?: string | null;
   cleanReviewHeadSha?: string | null;
+  /** The head matched to a passed Local Inspector review; see `InspectorPr`. */
+  localReviewHeadSha?: string | null;
 }
 
 /**
@@ -3752,7 +3873,8 @@ export interface LlmStatus {
   claudeTransport: ClaudeTransport;
   /** The same, for Codex. `exec` spawns the CLI; `sdk` drives it through the typed SDK. */
   codexTransport: CodexTransport;
-  models: Record<LlmJobId, ResolvedLlmJobModel>;
+  /** Every live job (`liveLlmJobIds`): a job behind a preview flag that is off is absent. */
+  models: Partial<Record<LlmJobId, ResolvedLlmJobModel>>;
   /**
    * Which provider each background job resolved to, and which layer chose it.
    *
@@ -3762,7 +3884,7 @@ export interface LlmStatus {
    * another process. This is the per-job axis, and a job with no override simply repeats
    * the app-wide value.
    */
-  jobRunners: Record<LlmJobId, ResolvedLlmRunner>;
+  jobRunners: Partial<Record<LlmJobId, ResolvedLlmRunner>>;
   /** Every provider this build has, in declaration order. */
   runners: LlmProviderView[];
 }
@@ -3852,11 +3974,12 @@ export interface SettingsStatus {
 // ---- Keep Awake (transient idle-sleep inhibition) ----
 
 /**
- * The daemon's observed Keep Awake state - never a saved preference. There is nothing
- * durable behind this on purpose: the mode applies only to the current daemon run, so a
- * quit, crash, or restart returns the next snapshot to `off` and nothing reacquires the
- * assertion. The one writer is the daemon's `KeepAwakeManager`; the browser's one source
- * is the snapshot plus `keep_awake_status` below.
+ * The daemon's observed Keep Awake state - never the saved choice. The assertion belongs to
+ * one daemon process, so this is `off` in every new daemon's first snapshot and becomes `on`
+ * only once that daemon has acquired its own; the operator's choice lives apart from it, in
+ * `app_config.keepAwake`, and is what the daemon re-applies after a restart or upgrade. The
+ * one writer is the daemon's `KeepAwakeManager`; the browser's one source is the snapshot
+ * plus `keep_awake_status` below.
  *
  * `state` reports what was OBSERVED of the OS assertion, not what was requested: `on` is
  * reachable only after the provider confirms the assertion, and a provider failure lands
@@ -3903,11 +4026,16 @@ export type ServerEvent =
       reviews: ReviewItem[];
       /**
        * Agent reports waiting to be read: unread, and the latest of each chain
-       * (`@shared/reports.ts`). Present only while the `inbox` flag is on. Bounded by what the
+       * (`@shared/reports.ts`). Bounded by what the
        * operator has not read yet: a report leaves it when it is read or replaced, and a
        * session's whole history is read per session from `GET /api/sessions/:id/reports`.
        */
       reports?: import("./reports.ts").ReportItem[];
+      /**
+       * Authors whose reports are muted (`report_mutes`). `reports` still carries a muted author's reports: the dashboard's fold leaves them
+       * out, so unmuting brings them back without a fetch.
+       */
+      reportMutes?: import("./reports.ts").ReportMute[];
       tasks: Task[];
       personas: PersonaView[];
       /**
@@ -4031,6 +4159,32 @@ export type ServerEvent =
        */
       shaping?: ShapingConfigView;
       /**
+       * Shaper sign-in's list at connect time. Present only while `task-shaping` and
+       * `shaper-sign-in` are both on; absent reads as an empty list. It never holds a token, a
+       * code, the OAuth `state` parameter (its own `state` is the connection's status), a verifier or
+       * an authorization URL. One entry per connection the known
+       * shapers name or the store holds, so it is bounded by the shapers and the store.
+       */
+      shapingSignIns?: ShapingSignInView[];
+      /**
+       * The voice state at connect time (contract B of the voice plan). Present only while the
+       * `voice` flag is on; absent reads as off. A handful of scalars, a capability map of at most
+       * seven entries, the speech model's state, and the roster of who can be addressed (contract C).
+       */
+      voice?: import("./voice.ts").VoiceState;
+      /** Current indicator selection on connect or reconnect, only while voice is enabled. */
+      voiceConfirmation?: import("./voice.ts").VoiceConfirmationPlacement;
+      voiceIndicators?: string[];
+      voiceIndicatorVersion?: import("./voice.ts").VoiceRevision;
+      /** Cards still awaiting delivery or a pick when this window connects. */
+      windowId?: string;
+      voiceAnswers?: import("./voice-answers.ts").VoiceAnswer[];
+      voiceCards?: import("./voice-routing.ts").VoiceCard[];
+      /** When this SSE connection reached the daemon, paired with the browser request start. */
+      voiceStreamStartedAt?: number;
+      /** Daemon wall time at transmission, used to translate cancel windows into local time. */
+      voiceServerTime?: number;
+      /**
        * The settings status tuple at connect time, so the rail dots and gear are right
        * from the first render rather than blank until the next config write happens to
        * change something. Composed fresh on every snapshot (see `Registry.snapshot`).
@@ -4064,7 +4218,7 @@ export type ServerEvent =
     }
   | { type: "session_transfers"; page: import("./session-transfer.ts").SessionTransferPage; changed?: import("./session-transfer.ts").SessionTransferSummary }
   | { type: "session_upsert"; session: Session }
-  | { type: "session_remove"; id: string }
+  | { type: "session_remove"; id: string; reason?: "runtime_departed" | "retired" }
   | { type: "restoring_session_upsert"; session: RestoringSession }
   | { type: "restoring_session_remove"; id: string }
   | { type: "review_upsert"; review: ReviewItem }
@@ -4074,7 +4228,12 @@ export type ServerEvent =
    * session and is never deleted, so a read or replaced one is upserted with its new state.
    */
   | { type: "report_upsert"; report: import("./reports.ts").ReportItem }
-  | { type: "task_upsert"; task: Task }
+  /**
+   * The whole list of muted report authors, after a mute or an unmute. Sent whole
+   * because it is small and a window that applies it twice ends in the same state.
+   */
+  | { type: "report_mutes"; mutes: import("./reports.ts").ReportMute[] }
+  | { type: "task_upsert"; task: Task; source?: "automatic_cleanup_summary" }
   | { type: "task_remove"; id: string }
   | { type: "persona_upsert"; persona: PersonaView }
   | { type: "persona_remove"; id: PersonaId }
@@ -4200,6 +4359,47 @@ export type ServerEvent =
    */
   | { type: "shaping_config"; config: ShapingConfigView | null }
   /**
+   * Shaper sign-in's list (`ShapingSignInView[]`), sent only while `task-shaping` and
+   * `shaper-sign-in` are both on: on every change to the list, and on a flag change only when it
+   * differs from the last list sent, the empty list counting as already sent. So when either
+   * turns off it sends an empty list, which clears it in every window, unless the last list sent
+   * was already empty and every window holds one. It never holds a token, a
+   * code, the OAuth `state` parameter (its own `state` is each connection's status), a verifier
+   * or an authorization URL, so a pending sign-in in it has no link.
+   */
+  | { type: "shaping_sign_ins"; signIns: ShapingSignInView[] }
+  /**
+   * The voice state moved: a flag or the voice config changed, a listener's hello arrived or
+   * lapsed, or a shell report arrived or lapsed. Carries the whole state, so every follower - each
+   * dashboard and the desktop shell - converges without a fetch. Sent only while the `voice` flag
+   * is on, plus one frame with the mode `off` when it is switched off, which is how a follower
+   * that reads no feature flag (the shell) learns voice is off. Emitted only when it changed.
+   */
+  | import("./voice-answers.ts").VoiceInboxEvent
+  | { type: "voice_answer"; reviewId: string; answer: import("./voice-answers.ts").VoiceAnswer | null; voiceServerTime?: number; voiceStreamStartedAt?: number }
+  | { type: "voice_open_question"; windowId: string; reviewId: string; sessionId: string }
+  | { type: "voice_dictation"; windowId: string; target: string; text: string; capture: string; interim: boolean }
+  | { type: "voice_dictation_probe"; windowId: string; sequence: number }
+  | { type: "voice_confirm_focus"; windowId: string; sequence: number }
+  | { type: "voice_card_remove"; id: string }
+  | { type: "voice_card"; card: import("./voice-routing.ts").VoiceCard; voiceServerTime?: number; voiceStreamStartedAt?: number }
+  | { type: "voice_state"; state: import("./voice.ts").VoiceState }
+  /** Bounded invalidation for the shared dashboard skin, with no config values on the stream. */
+  | { type: "ui_skin_changed" }
+  | { type: "settings_config_changed"; domain: import("./session-settings-metadata.ts").SettingsRefreshDomain }
+  | { type: "session_settings_access_changed" }
+  | { type: "voice_indicators"; confirmation?: import("./voice.ts").VoiceConfirmationPlacement; indicators: string[]; voiceIndicatorVersion?: import("./voice.ts").VoiceRevision }
+  /**
+   * Who can be addressed changed: a resident profile or run, a task's call sign, or a session
+   * started or stopped (contract C of the voice plan). Carries the whole roster, which replaces
+   * `VoiceState.roster`; a change to the roster alone sends this and no `voice_state` frame. Sent
+   * only while the `voice` flag is on, and only when the roster changed. Bounded by the live
+   * resident profiles (at most 200) and the launched tasks with a call sign that are running,
+   * hibernated, or recently stopped and still kept by the roster's retention rules
+   * (`computeVoiceRoster`; docs/voice.md, "Who can be addressed").
+   */
+  | { type: "voice_roster"; roster: import("./voice-names.ts").SpokenName[] }
+  /**
    * The per-harness dispatch defaults (model, effort, runtime) were rewritten. An
    * invalidation signal: whoever cares re-reads `GET /api/harnesses/config`.
    *
@@ -4310,6 +4510,16 @@ export interface ToolCall {
 
 /** One normalized turn from a Claude/Codex transcript, for the session detail. */
 export interface TranscriptMessage {
+  /** Receipt echoed by a native, top-level, completed written assistant record. */
+  writtenReplyReceipt?: string;
+  /** Dashboard disclosure, matched to the signed delivery and this exact native record. */
+  verifiedReplyReceipt?: string;
+  /** This native user record received the confirmed delivery bearing this request id. */
+  verifiedRequestId?: string;
+  /** Receipt-shaped text on older Codex prose; its turn completion must independently confirm it. */
+  writtenReplyReceiptCandidate?: string;
+  /** Client-supplied user message identity when the runtime stores it separately from its native id. */
+  clientMessageId?: string;
   /** Stable id (the record uuid) - used to de-dupe across init/append. */
   id: string;
   role: "user" | "assistant";
@@ -4392,7 +4602,7 @@ export interface TranscriptAdvisor {
  * log rather than drawn as platform instructions or invented prose.
  *
  * `review-message` is a message the daemon wrote into the outbox about a review
- * (`async-input`): one or more answers, or a snoozed question's "carry on" instruction. It is
+ *: one or more answers, or a snoozed question's "carry on" instruction. It is
  * set on every turn bound to a delivery the daemon recorded, and only on such a turn, whatever
  * has since become of the reviews it names. `reviewIds` come from that record, in delivery
  * order, never from the turn's text. The dashboard draws each as the answer card (or the snoozed
@@ -4403,6 +4613,7 @@ export interface TranscriptAdvisor {
  */
 export type TranscriptPresentation =
   | { kind: "launch" | "resident"; displayText: string | null }
+  | { kind: "spoken"; displayText: string; received: string }
   | { kind: "review-message"; envelope: "answer" | "remind-later"; reviewIds: string[] };
 
 /**
@@ -4440,10 +4651,16 @@ export interface TurnOriginSession {
  * A session that is actively working writes turns constantly, which made "you lost your
  * place" the normal outcome of a dropped connection rather than a rare one.
  */
-export type TranscriptStreamMsg =
+type NativeTranscriptFrame =
   | {
       type: "init";
       messages: TranscriptMessage[];
+      /** The latest confirmed text-only spoken handoff included in this reading. */
+      spokenReceipt?: string | null;
+      /** Identifies the native file and its bytes through pos for a spoken conversation. */
+      spokenCursor?: string;
+      /** Previously read bytes may have acquired a spoken disclosure. Refresh held pages too. */
+      refreshSpoken?: true;
       /** Byte offset of the first turn in `messages` - the back-paging anchor. */
       start: number;
       /** True when `start` is the top of the file, so nothing older exists. */
@@ -4462,8 +4679,15 @@ export type TranscriptStreamMsg =
       type: "resume";
       messages: TranscriptMessage[];
       pos: number;
+      spokenCursor?: string;
     }
-  | { type: "append"; messages: TranscriptMessage[]; pos: number }
+  | { type: "append"; messages: TranscriptMessage[]; pos: number; spokenCursor?: string };
+
+export type TranscriptStreamMsg =
+  | (NativeTranscriptFrame & {
+      /** Native turns are readable while the dashboard retries their spoken attribution. */
+      spokenDeferred?: true;
+    })
   | { type: "unavailable"; reason: string };
 
 // ---- session diff (changes vs the source branch) ----

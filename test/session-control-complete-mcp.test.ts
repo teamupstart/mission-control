@@ -1,22 +1,21 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { mkTask } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // A session holding Control other sessions completes another session through the real
 // `control_session` MCP tool: stdio MCP child -> authenticated HTTP with the caller's signed
 // session credential -> delegated route -> the dashboard's task completion and Kill routes ->
 // the real TaskManager. Only the agent driver is a stub, and it records the stop it was asked for.
 
-const home = mkdtempSync(join(tmpdir(), "mission-control-complete-mcp-"));
+const home = tempDir("mission-control-complete-mcp-");
 process.env.MISSION_HOME = home;
 // Session credentials live in a directory keyed by the daemon's port, so the in-process daemon
 // and the MCP child must agree on one before either resolves it.
@@ -56,6 +55,7 @@ async function fixture(t: TestContext) {
       stops.push(id);
       const task = registry.listTasks().find((candidate) => candidate.sessionId === id);
       stopsWithTask.push({ id, taskStatus: task?.status ?? null });
+      t.diagnostic(`driver: stop requested for ${id}; its task ${task?.id ?? "(none)"} was ${task?.status ?? "absent"} at that moment`);
       return true;
     },
   } as unknown as import("../src/server/sdk/supervisor.ts").SdkSupervisor;
@@ -95,10 +95,23 @@ async function fixture(t: TestContext) {
       method: "PUT", headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ enabled, requestId }),
     });
     assert.equal(res.status, 200, await res.text());
+    t.diagnostic(`operator: Control other sessions turned ${enabled ? "on" : "off"} for ${caller.id}`);
   };
+  /** The target's task as the real TaskManager holds it, for the trace. */
+  const taskState = () => {
+    const task = registry.listTasks().find((candidate) => candidate.sessionId === target.id);
+    return task ? `${task.id} status=${task.status} outcome=${JSON.stringify(task.outcome ?? null)}` : "(none)";
+  };
+  // A readable trace of each call across the MCP boundary and the state on either side of it,
+  // printed with the run so the flow is inspectable without a debugger.
   const control = async (command: Record<string, unknown>) => {
-    const result = await client.callTool({ name: "control_session", arguments: { sessionId: target.id, command } });
+    const args = { sessionId: target.id, command };
+    t.diagnostic(`before: target task ${taskState()}; stops so far ${JSON.stringify(stops)}`);
+    t.diagnostic(`mcp request: control_session ${JSON.stringify(args)} (caller ${caller.id}, grant ${registry.sessionControlEnabled(caller.id) ? "on" : "off"})`);
+    const result = await client.callTool({ name: "control_session", arguments: args });
     const text = (result.content as Array<{ type: string; text: string }>).map((item) => item.text).join("\n");
+    t.diagnostic(`mcp response: isError=${Boolean(result.isError)} ${text}`);
+    t.diagnostic(`after: target task ${taskState()}; stops so far ${JSON.stringify(stops)}`);
     return { isError: Boolean(result.isError), text };
   };
   return { registry, caller, target, stops, stopsWithTask, grant, control };

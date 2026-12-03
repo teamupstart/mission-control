@@ -92,6 +92,8 @@ export const OVERLAY_IDS = {
   // A resident profile's confirmation before it imports all native MCP sources. Opened over the
   // Residents editor, so the fleet's `k` and `r` must not reach a session behind it.
   residentMcpAllSources: "resident-mcp-all-sources",
+  // A resident profile's durable state files, read over the Residents editor.
+  residentState: "resident-state",
   // Settings > GitHub Inspector's read-only findings for one pull request.
   inspectorFindings: "inspector-findings",
   prChecks: "pr-checks",
@@ -439,6 +441,9 @@ export function Overlay({
   return (
     <div
       className="modal-backdrop"
+      // The backdrop click is a pointer convenience: Escape and the panel's own controls
+      // are the keyboard path to the same dismissal.
+      role="presentation"
       data-overlay-top={isTop ? "true" : undefined}
       // Only a complete press AND release on the backdrop dismisses. A drag that crosses
       // the panel boundary in either direction - most often selecting text inside the panel

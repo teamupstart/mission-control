@@ -3,13 +3,9 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ResidentProfileRevisionSchema, type ResidentLoopStatus } from "../src/shared/residents.ts";
-import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
-import type { FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
 import { ResidentLoopStatusLine } from "../src/web/residents/ResidentLoopControls.tsx";
 import { RESIDENT_EDITOR_SECTIONS, residentScheduleToggled, residentWeekSpans } from "../src/web/residents/editor-sections.tsx";
 
-const on: FeatureFlagsConfig = { enableAll: false, overrides: { "resident-active-hours": true } };
-const off: FeatureFlagsConfig = { enableAll: false, overrides: {} };
 const HOUR = 3_600_000;
 const hhmm = (at: number) => new Date(at).toISOString().slice(11, 16);
 /** Every day, a UTC window from `from` to `to` hours away from now (an overnight window wraps). */
@@ -21,44 +17,41 @@ function windowFromNow(from: number, to: number) {
   });
 }
 
-function statusLine(flags: FeatureFlagsConfig, nextWakeAt: number, settings = windowFromNow(3, 4)) {
+function statusLine(nextWakeAt: number, settings = windowFromNow(3, 4)) {
   const loop: ResidentLoopStatus & { settings: typeof settings } = {
     loopState: "waiting", iteration: 3, lastSeq: 3, nextWakeAt, consumedGeneration: 2, pauseReason: null, wakeReason: null, runRequestedAt: null, settings,
   };
-  return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: flags }, createElement(ResidentLoopStatusLine, { loop })));
+  return renderToStaticMarkup(createElement(ResidentLoopStatusLine, { loop }));
 }
 
 test("a waiting resident outside its active hours reads as asleep with the time its wake goes out", () => {
   // The window opens three hours from now, so now and a wake due in an hour are both outside it.
   const due = Date.now() + HOUR;
-  const html = statusLine(on, due);
+  const html = statusLine(due);
   assert.match(html, /asleep · iteration 3 · wakes /);
   assert.doesNotMatch(html, /next in/);
-  assert.match(statusLine(off, due), /waiting · iteration 3 · next in/, "the preview off: the ordinary countdown");
 });
 
 test("outside its window a resident whose next wake already falls inside the next window still reads as asleep", () => {
   // Friday 18:00 with a wake due Monday 10:00: the wake is not held, but the resident sleeps now.
   // The window opens in three hours; the wake is due half an hour after it opens.
-  const html = statusLine(on, Date.now() + 3.5 * HOUR, windowFromNow(3, 4));
+  const html = statusLine(Date.now() + 3.5 * HOUR, windowFromNow(3, 4));
   assert.match(html, /asleep · iteration 3 · wakes /, "asleep now, with the time the wake goes out");
   assert.doesNotMatch(html, /waiting|next in/);
-  assert.match(statusLine(off, Date.now() + 3.5 * HOUR, windowFromNow(3, 4)), /waiting · iteration 3 · next in/, "the preview off: the ordinary countdown");
 });
 
 test("inside its window a resident whose next wake is held reads as waiting, with the held wake's time", () => {
   // Awake now (the window closes in an hour), but the wake due in two hours falls after it closes.
-  const html = statusLine(on, Date.now() + 2 * HOUR, windowFromNow(-1, 1));
+  const html = statusLine(Date.now() + 2 * HOUR, windowFromNow(-1, 1));
   assert.match(html, /waiting · iteration 3 · wakes /, "still awake: not asleep before the window closes");
   assert.doesNotMatch(html, /asleep|next in/);
   // A wake due inside the open window is the ordinary countdown.
-  assert.match(statusLine(on, Date.now() + 30 * 60_000, windowFromNow(-1, 1)), /waiting · iteration 3 · next in 30m/);
+  assert.match(statusLine(Date.now() + 30 * 60_000, windowFromNow(-1, 1)), /waiting · iteration 3 · next in 30m/);
 });
 
-test("the Active hours section is a preview section with day toggles, times and a week strip", () => {
+test("the Active hours section has day toggles, times and a week strip", () => {
   const section = RESIDENT_EDITOR_SECTIONS.find((entry) => entry.id === "schedule");
   assert.ok(section);
-  assert.equal(section.featureFlag, "resident-active-hours");
   const workday = ResidentProfileRevisionSchema.parse({ identity: { name: "Day" }, persona: { personaId: "p" }, schedule: { enabled: true } });
   const html = renderToStaticMarkup(createElement(section.Body, { draft: workday, update: () => {}, changeHarness: () => {}, personas: [], disabled: false }));
   assert.match(html, /Sleep outside active hours/);
@@ -98,16 +91,9 @@ test("turning active hours on names the browser's zone, and a stored null zone n
   assert.match(html, /aria-label="Weekly active hours: Mon–Fri, 09:00–17:00 \(the Mission Control daemon&#x27;s time zone\)"/);
 });
 
-test("a hidden preview section stays drawn while it holds the error that blocks saving", async () => {
-  const { residentDraftProblem, residentDraftProblemSections, residentEditorSectionVisible } = await import("../src/web/residents/ResidentProfileEditor.tsx");
-  const section = RESIDENT_EDITOR_SECTIONS.find((entry) => entry.id === "schedule")!;
+test("a schedule with no days blocks saving", async () => {
+  const { residentDraftProblem } = await import("../src/web/residents/ResidentProfileEditor.tsx");
   const valid = ResidentProfileRevisionSchema.parse({ identity: { name: "Day" }, persona: { personaId: "p" } });
   const noDays = { ...valid, schedule: { ...valid.schedule, enabled: true, days: [] } };
   assert.match(residentDraftProblem(noDays)!, /choose at least one day/);
-  assert.equal(residentEditorSectionVisible(section, off, residentDraftProblemSections(valid)), false, "flag off and nothing wrong: hidden");
-  assert.equal(residentEditorSectionVisible(section, off, residentDraftProblemSections(noDays)), true,
-    "flag off but the schedule blocks saving: still drawn, so the author can repair it");
-  assert.equal(residentEditorSectionVisible(section, on, residentDraftProblemSections(valid)), true);
-  const identity = RESIDENT_EDITOR_SECTIONS.find((entry) => entry.id === "identity")!;
-  assert.equal(residentEditorSectionVisible(identity, off, new Set()), true, "a section with no flag is always drawn");
 });

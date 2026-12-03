@@ -36,6 +36,7 @@
  * Module state rather than a registry field because a managed resume reaches it from
  * `launchPreparedResume`, which has no registry.
  */
+import { recordManagedLaunch } from "./managed-episodes.ts";
 import { existsSync } from "node:fs";
 
 export interface TerminalLaunchWorkUnit {
@@ -51,6 +52,8 @@ export interface TerminalLaunchWorkUnit {
    * conversation, whose key nobody has yet.
    */
   readonly conversationKey: string | null;
+  readonly missingEnvironment?: string[];
+  readonly unreadEnvironment?: string[];
   readonly expectedAt: number;
 }
 
@@ -96,9 +99,15 @@ export function expectTerminalLaunchWorkUnit(
   launchHome: string,
   workUnitId: string | null,
   conversationKey: string | null = null,
+  missingEnvironment?: string[],
+  unreadEnvironment?: string[],
+  extraDirs: readonly string[] = [],
 ): TerminalLaunchWorkUnit {
   sweep();
-  const decision: TerminalLaunchWorkUnit = { launchHome, workUnitId, conversationKey, expectedAt: Date.now() };
+  const decision: TerminalLaunchWorkUnit = {
+    launchHome, workUnitId, conversationKey, missingEnvironment, unreadEnvironment, expectedAt: Date.now(),
+  };
+  recordManagedLaunch(launchHome, extraDirs);
   pending.push(decision);
   noteSize();
   return decision;

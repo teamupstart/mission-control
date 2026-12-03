@@ -42,11 +42,45 @@ items that source itself swept. Nothing about writing relaxes a rule that govern
 the same credential the sweep uses does the write, no new token or host is introduced, and
 every egress guard the read path applies applies here unchanged.
 
+## Voice routing
+
+With the `voice` preview on, a spoken sentence that names alone cannot settle goes to one model
+step ([Voice addressing](voice.md#the-model-step)). Each model asked receives the spoken sentence
+as text. To resolve an unclear name, it receives the candidate names and compares their sound.
+Task titles and resident descriptions stay out of the request. To distinguish a split from a
+mention, it receives the first and later names and the location of the later name in the
+sentence when available. For a spoken answer to a card, it receives the card question, the
+offered option labels and any option details. Session transcripts and files stay out of these
+requests. Audio stays with the listener.
+
+- **A decision model** (OpenAI Decisions or Jev) receives it over HTTPS when one is in use. **A
+  key in the environment is enough**: with **Settings → Voice → Decision model** on Automatic,
+  `OPENAI_API_KEY` or `TYPESAFE_API_KEY` in the daemon's environment switches it on with no other
+  step, which is how an organization enables it with one variable. Settings names the provider in
+  use and says what is sent to it, so a key picked up from the environment is not hidden. Choose
+  **Off** there to stop it; nothing is sent to either provider while it is Off, whatever keys
+  exist. A provider chosen by name is only ever sent its own key. The daemon rejects HTTP
+  redirects from the provider or its configured gateway. A gateway must use HTTPS unless its
+  address is loopback, where plain HTTP is allowed for a local stand-in. Gateway URLs may include
+  a path prefix. Query strings and fragments are rejected.
+- **The `voice-routing` job** runs on the provider the agents use, through the CLI already logged
+  in on this machine, the same way every background job does, with tools disabled.
+
+### Saved voice decision keys
+
+The daemon stores keys saved in Voice settings in `<state home>/voice/decision-key.json`.
+The file has mode `0600` and its directory has mode `0700`. The keys stay outside SQLite
+and are excluded from both database and settings backups. The daemon never logs a key or
+returns it in a response, including when it rejects a key. It discards provider error bodies.
+Removing a saved key deletes that provider's entry from the file. If the existing file cannot
+be read or parsed, saving and removing keys both fail and preserve its contents.
+
 ## Public product issue reporting
 
-Product reports are public GitHub issues, not private support messages. The agent tool is defined
-for use only after the user explicitly requests a report, shows the daemon-derived public content in an
-`input` review, and calls the mutation route only after a human selects **Submit public issue**.
+Product reports are public GitHub issues. The user can request a draft directly or launch the
+built-in Bug Fix Inspector to request drafts for confirmed defects throughout that run, including
+scheduled passes. The tool shows each daemon-derived draft in an `input` review and calls the
+mutation route only after a human selects **Submit public issue** for that draft.
 Dismissed, orphaned, moved-to-chat, free-form, malformed, and non-human review answers publish
 nothing.
 
@@ -78,10 +112,10 @@ claim prevent double-clicks and replays from creating duplicate issues.
 has no private utility-process channel, so preflight reports that the report must be opened in the
 desktop app. It never falls back to an HTTP value that another local process could reproduce.
 
-The agent path is separate and token-guarded, and requires an active session. After an explicit
-user request, `report_product_issue` previews through MCP and waits for a human-submitted `input`
+The agent path is separate and token-guarded, and requires an active session. `report_product_issue` previews through MCP and waits for a human-submitted `input`
 review before it publishes. There is no MCP path that publishes without that review. The preview
-does not mint a dashboard grant.
+does not mint a dashboard grant. An agent that has searched a repository for duplicates can pass
+`expectedTarget`. A mismatch with the daemon's preview stops the report before the approval request.
 
 Screenshots use daemon-issued upload locators, never caller-supplied filesystem paths. The daemon
 resolves every locator again immediately before publication, refuses symlinks and paths outside
@@ -189,13 +223,12 @@ to that daemon. Stop the standalone daemon and reopen the app to use the menu.
 
 ### Session control requests
 
-Behind the `session-control-requests` preview flag, `request_session_control` lets a session ask
-for its own grant. Asking and accepting are separate authorities:
+`request_session_control` lets a session ask for its own grant. Asking and accepting are separate authorities:
 
 - **The ask.** `POST /mcp/session-control/requests` requires the machine token and the signed
   Registry session credential, so the asker is always the verified caller and never a body id.
   It records one pending ask per session, bound to the same identity the grant binds, and draws
-  it on that session. It grants nothing, and a long-poll route answers only the session that
+  it in the attention inbox. It grants nothing, and a long-poll route answers only the session that
   asked.
 - **Why it is not a review.** A review settles through `POST /api/reviews/:id/resolve`, which any
   loopback caller can reach with a body-asserted `by: "human"`, and which Foreman and a session
@@ -211,8 +244,7 @@ for its own grant. Asking and accepting are separate authorities:
 - **The decline.** Declining only removes an ask, so like a revoke it needs no click, but it
   still refuses tool, agent-credential and agent-actor callers.
 
-An ask expires when its conversation changes, its session ends, the daemon restarts or the
-flag turns off. The limit stated below applies to it unchanged.
+An ask expires when its conversation changes, its session ends or the daemon restarts. The limit stated below applies to it unchanged.
 
 ### Resident launch grants
 
@@ -220,6 +252,12 @@ A resident profile's **Control other sessions** setting is off by default and gr
 its own. It lets the operator's **Launch** or **Restart on new profile** click in the desktop
 app give a resident run the grant above. Restart authorizes the replacement launch, never
 copies the old run's grant.
+
+Bug Fix Inspector uses the same trusted launch click with a read-only scope pinned to its profile
+revision. The Registry binds that scope to the same identity and restores it on the same terms.
+It permits cross-session reads of sessions, transcripts, workflow runs and command output.
+Delegated session actions and workflow mutations require a separate full control grant.
+The session control menu shows **Read-only** and **Off** revokes the grant.
 
 - **The click.** Inside the click, before the launch request is sent, the dashboard arms a
   single-use authorization bound to that launch's request id, the profile id and the profile
@@ -258,8 +296,8 @@ from the standalone browser, the Residents dock and the Console band say so afte
 the session's menu stays the only way to grant control afterwards.
 
 Workflow MCP tools use the same live signed caller identity. Self workflow reads and actions
-are available without the grant; cross-session access requires **Control other sessions** on
-the caller. The daemon checks binding session and conversation identity, filters ownership
+are available without a grant. Cross-session reads accept either read-only inspection or
+**Control other sessions**. Cross-session actions require **Control other sessions**. The daemon checks binding session and conversation identity, filters ownership
 before list pagination, and checks both ends of reattachment plus delivery packet destinations.
 Unknown or historical targets require delegation. The shared machine token alone grants no
 workflow MCP access. Existing manager checks still enforce submission/run matching, replay keys,
@@ -291,12 +329,14 @@ delegated sessions from approving a change, not arbitrary shell code running as 
 
 An agent posts a [report](sessions.md#agent-reports) on its own MCP channel, bound to its own
 session; it never names another session. Taking a report out of **to read** is the operator's:
-`POST /api/reports/:id/opened`, `POST /api/reports/:id/read`, `POST /api/reports/:id/reply` and
-`POST /api/reports/:id/follow-up` refuse the machine token, a signed agent credential, and a
-request attributed to an agent or to Foreman. That is the same single-user local trust boundary
-that review answers rely on. It keeps Mission Control's own agents, Foreman and delegated sessions
-from marking a report read, from sending a message in the operator's name, and from filing and
-dispatching a follow-up task; it does not verify that a header-less loopback
+`POST /api/reports/:id/opened`, `POST /api/reports/:id/read`, `POST /api/reports/:id/reply`,
+`POST /api/reports/:id/follow-up`, `POST /api/reports/read-all`, `PUT /api/reports/guidance`,
+`POST /api/reports/mutes` and `DELETE /api/reports/mutes/:authorKey` refuse the machine token, a
+signed agent credential, and a request attributed to an agent or to Foreman. That is the same
+single-user local trust boundary that review answers rely on. It keeps Mission Control's own
+agents, Foreman and delegated sessions from marking a report read, from sending a message in the
+operator's name, from filing and dispatching a follow-up task, and from muting an agent or
+rewriting the guidance every later session is given; it does not verify that a header-less loopback
 request came from the dashboard, so shell code running as the operator can still call these
 routes. An attached document is accepted only from inside the posting session's checkout, using
 the same containment rules as the Files viewer.
@@ -379,8 +419,8 @@ editor says arguments are stored and backed up as written.
 
 **All native sources puts native servers and connectors outside that boundary.** A Claude Code
 profile on [all native sources](residents.md#all-native-sources) launches without
-`strictMcpConfig` and without `disableClaudeAiConnectors`, which the operator confirms in the
-editor and Dispatch's summary states as `MCP: all native sources (not pinned)`. Mission Control's
+`strictMcpConfig` and includes claude.ai connectors unless the profile disables them.
+Dispatch shows this mode as `MCP: all native sources (not pinned)`. Mission Control's
 own server and the profile's selected custom servers keep the boundary: the custom servers are
 still snapshotted and still reach their own processes only through the scoped launcher, as above.
 Everything else - Claude Code's user, local, project and plugin servers and the account's
@@ -390,7 +430,18 @@ an autonomous, looping run. Mission Control holds no copy of those definitions, 
 which of their values reach the agent, and does not refuse a start when one of them fails or
 needs a login.
 
-For Codex, the same opt-in launches app-server on the normal Codex home, so Codex loads native
+The all-native default also applies to scripts and agents calling `POST /api/residents/profiles`.
+For a new Claude Code or Codex profile, omitting `settings.mcp` or sending `"mcp": {}` selects
+all native sources without an interactive confirmation. At launch the looping resident can use
+Claude Code's configured servers and account connectors or Codex's configured servers with their
+saved OAuth permissions. To fix the server set at launch, send `"mcp": {"nativeSources": "pinned"}`.
+A revision request that omits the mode keeps the mode from its expected revision.
+
+In the editor, a fresh draft follows the selected harness's default until its MCP settings are
+edited. Switching from pinned to all native sources asks for confirmation. Changing the harness
+also asks when a saved profile, a duplicate, or a draft with edited MCP settings uses all native sources.
+
+For Codex, native mode launches app-server on the normal Codex home, so Codex loads native
 MCP definitions and presents any OAuth logins it holds. Mission Control's server and custom
 servers are added through session flags. Before starting a thread, Mission Control refuses a
 custom name collision in the active layers or an external field that would alter its own
@@ -726,3 +777,75 @@ can hold at most two of Node's shared file-I/O threads and never keeps another r
 The gatherer also holds at most one open file at a time, daemon-wide, released only once its
 close finishes, so a stalled close cannot make descriptors pile up.
 [The guide](task-shaping.md#the-built-in-gatherer) states every rule.
+
+### Where a shaper sign-in is kept
+
+**A preview.** Shaper sign-in runs only while the `task-shaping` and `shaper-sign-in` flags
+are on. A sign-in is made in **Settings > Task shaping**
+([Signing in from Settings](task-shaping.md#signing-in-from-settings)) or through the daemon's
+API ([Signing in over the API](task-shaping.md#signing-in-over-the-api)). A shaper that
+carries the sign-in marker asks the sign-in service for its access token on every call, from
+memory, and sends it only to its server's origin.
+
+**In short.** The shaper's row in Settings says where its sign-in is kept: "Kept in the macOS
+Keychain" or "Kept in memory". What is kept is the access token and the refresh token, with
+when the token expires and which client obtained it. They are never written to a file
+Mission Control owns, to its database, to a settings backup or snapshot, to the browser or to
+a log. The daemon reads them, and so can another program running as you that the Keychain
+lets in, as below. **Sign out** in Settings removes them and revokes them at the server. The
+rest of this section is the detail.
+
+A remote shaper that needs an OAuth sign-in has its tokens kept by the daemon, one record
+per connection. A connection is one server URL, scope and authorization server. The record holds
+the access token, the refresh token, when the access token expires, the scope granted, the
+client that obtained the tokens, and the connection itself. Mission Control never writes a
+record to its own files, to `app_config`, to its own backups or settings snapshots, or to the
+browser, never logs one, and never puts one in an error message. Saving it starts no command,
+so a token never appears in a process argument list. The one place it is written is the
+Keychain below, and a keychain is itself a file in your home folder: a backup of the whole
+Mac, such as Time Machine, normally includes it, still encrypted.
+
+- **On macOS** each record is one generic password item in your default keychain, which is
+  your login Keychain unless you have made another keychain the default, with the service name **`Mission Control shaper sign-in`** and a label that adds the server's host.
+  Its account is a 16-character tag of the daemon's state directory, a `/`, and the
+  connection's id, so a daemon run from a checkout and the desktop app, which use different
+  state directories, never read each other's sign-ins. The item is never marked for iCloud
+  Keychain sync. The daemon reaches the Keychain through its own native addon, which calls
+  the Security framework directly, off the daemon's event loop.
+- **Elsewhere**, and on macOS when `MISSION_SHAPER_SIGN_IN_STORE` is `memory` or the
+  Keychain addon does not load, records are kept in the daemon's memory and are gone when it
+  stops. [Shaper sign-in storage](configuration.md#shaper-sign-in-storage) has the switch.
+
+**What the Keychain protects against, and what it does not.** The item is encrypted at rest
+with the keychain that holds it and is unreadable while that keychain is locked. It is not a boundary against
+a program that runs as you: such a program can ask the Keychain for the item as the daemon
+does. macOS ties the item to the program that created it, so when a different program asks
+to read it, such as the desktop app reading an item the daemon wrote from a checkout, or
+after an update replaces the program, macOS asks you whether to allow it. **Always Allow**
+lets that program read the item from then on without asking; **Allow** asks again next time.
+
+**What the browser sees.** The dashboard opens the authorization URL, which carries the client
+id, the OAuth `state` parameter and the PKCE challenge, and the browser follows the
+authorization server's redirect to the daemon's callback, which carries the code. The browser
+never sees a token or the PKCE verifier, and without the verifier a code or a `state` it saw
+cannot be used. The dashboard keeps the authorization URL in the page's memory only, never in
+browser storage, and a reload drops it.
+
+**Removing a sign-in.** **Sign out** on the shaper's row in **Settings > Task shaping**, or on
+its entry under **Sign-ins no shaper uses**, removes the record from the Keychain or from
+memory and revokes the tokens at the authorization server. Switching `shaper-sign-in` off
+removes nothing: held sign-ins stay where they are and are not refreshed, so they may lapse.
+
+**Removing a sign-in by hand.** Open **Keychain Access**, choose your default keychain
+(**login**, unless you changed it), search for `Mission Control shaper sign-in`, and delete the item whose label names the
+server. A daemon that is running may still hold that sign-in in memory, so quit it first, or
+restart it afterwards, for the removal to take effect.
+
+## Workflow reviewer repository access
+
+A read-enabled Persona queries a sealed private view over local stdio. Its dedicated Claude or
+Codex adapter verifies the tool inventory before review. Known secret-bearing files are denied.
+The worker can inspect eligible committed, staged, unstaged and nonignored untracked content.
+New captures keep HEAD and the comparison base and omit historical file payloads. The daemon retains the query outcome, sizes and approved citation ranges.
+File bodies and provider-selected excerpts are excluded from the audit.
+[Repository review workloads](repository-review-workloads.md)

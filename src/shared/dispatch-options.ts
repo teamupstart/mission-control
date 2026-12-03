@@ -132,6 +132,19 @@ export interface DispatchQuestionFacts {
   planStorage: "repository" | "local";
 }
 
+/**
+ * The two names the first screen (7.4, 7.5) and the start-up banner (7.21) use, so the dialog,
+ * the banner and every later dialog call the same action by the same word. "Dispatch" is the one
+ * word for handing work to a background worker; neither name says "launch".
+ */
+export const START_DISPATCH_LABEL = "Dispatch a Mission Control task";
+export const START_CHAT_LABEL = "Just chat";
+/** The Start page's header chip and question (7.5). */
+export const START_HEADER = "Mission Control";
+export const START_QUESTION = "What do you want to do?";
+/** Check-in lives on the launcher's kind page, inside Dispatch, and opens the Needs you pane. */
+export const CHECK_IN_LABEL = "Check in on my tasks";
+
 /** The kinds the kind page offers: every home kind except chat, which `create_task` cannot file. */
 export const HOME_DISPATCH_OFFERED_KINDS: readonly TaskKind[] = HOME_DISPATCH_KIND_ORDER.filter((kind) => kind !== "chat");
 
@@ -163,7 +176,8 @@ function pagesFor(
  * The dialog pages for a dispatch (7.5), in the order they are asked: Start, Kind, After work,
  * Repo. A question with more than four options is several consecutive pages with the same id.
  *
- * Start is only for the launcher (`first-message`). Kind is absent once a kind is known.
+ * Start is only for the launcher (`first-message`), and so is the check-in row ending Kind.
+ * Kind is absent once a kind is known.
  * After work needs the kind, so it is built only when `kind` is given, and is absent for a kind
  * with no diff and when only None would be offered. Repo is absent inside a repository or when
  * the workspace has none.
@@ -172,18 +186,20 @@ export function buildDispatchQuestions(facts: DispatchQuestionFacts): DispatchQu
   const questions: DispatchQuestion[] = [];
 
   if (facts.entry === "first-message") {
-    questions.push(...pagesFor("start", "Start", "What do you want to do?", [
-      { value: "dispatch", label: "Dispatch a task" },
-      { value: "check-in", label: "Check in on my tasks" },
-      { value: "work-here", label: "Work in this session" },
+    questions.push(...pagesFor("start", START_HEADER, START_QUESTION, [
+      { value: "dispatch", label: START_DISPATCH_LABEL, description: "Hand work to a background worker. This chat stays open." },
+      { value: "chat", label: START_CHAT_LABEL, description: "Keep working in this session." },
     ]));
   }
 
   if (!facts.kind) {
-    questions.push(...pagesFor("kind", "Kind", "What kind of task?", kindsInOrder(facts.brief).map((kind) => ({
+    const kinds: DispatchOption[] = kindsInOrder(facts.brief).map((kind) => ({
       value: kind,
       label: `${TASK_KIND_INFO[kind].label}: ${TASK_KIND_INFO[kind].blurb}`,
-    }))));
+    }));
+    // Check-in is reachable inside Dispatch, after the kinds, instead of competing on the first screen.
+    if (facts.entry === "first-message") kinds.push({ value: "check-in", label: CHECK_IN_LABEL });
+    questions.push(...pagesFor("kind", "Kind", "What kind of task?", kinds));
   }
 
   if (facts.kind && asksAfterWork(facts.kind)) {
@@ -236,6 +252,17 @@ function afterWorkOptions(facts: DispatchQuestionFacts): DispatchOption[] {
 export function briefText(input: { words: string; context?: string | null }): string {
   const context = input.context?.trim() ?? "";
   return context ? `${input.words}\n\n## Context Claude added\n${context}` : input.words;
+}
+
+/**
+ * What a shaper receives from a home-session brief (7.20, D62): the person's own words as
+ * `task`, and Claude's added context as its own field. They are never joined, unlike
+ * `briefText`, which is what the worker reads. A shaper that must show the person's words
+ * back unchanged would otherwise print Claude's paraphrase as if the person had written it.
+ */
+export function shaperInputFor(input: { words: string; context?: string | null }): { task: string; context: string | null } {
+  const context = input.context?.trim() ?? "";
+  return { task: input.words, context: context === "" ? null : context };
 }
 
 /** The Form 3 message of a draft summary (7.6). The words and the context are never merged. */

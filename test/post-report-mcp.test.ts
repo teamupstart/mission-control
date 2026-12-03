@@ -1,24 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { REPORT_GUIDANCE, REPORT_LIMITS } from "../src/shared/reports.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // The MCP child's half of `post_report`: one request to `/mcp/reports` carrying the caller's own
-// identity, the daemon's receipt handed back verbatim, nothing long-polled, and a flag-off refusal
-// turned into a sentence that says where the switch is. The description says when to report.
+// identity, the daemon's receipt handed back verbatim, nothing long-polled, and a refusal passed on
+// as written. The description says when to report.
 //
 // Drives the real MCP server over stdio against a stub daemon that records every request.
 
-const home = mkdtempSync(join(tmpdir(), "post-report-mcp-"));
+const home = tempDir("post-report-mcp-");
 type Seen = { method: string; path: string; body: Record<string, unknown> };
 const seen: Seen[] = [];
-let mode: "ok" | "flag-off" | "refused" | "unreachable" = "ok";
+let mode: "ok" | "refused" | "unreachable" = "ok";
 const RECEIPT = "Report r-7 posted to your operator's inbox. Do not wait for a reply: stub.";
 const daemon = createServer((req: IncomingMessage, res) => {
   let raw = "";
@@ -31,7 +30,6 @@ const daemon = createServer((req: IncomingMessage, res) => {
     if (req.method === "POST" && path === "/mcp/reports") {
       // The daemon accepted the connection and then dropped it with no response at all.
       if (mode === "unreachable") return req.socket.destroy();
-      if (mode === "flag-off") return reply(404, { error: "This feature is disabled.", feature: "inbox" });
       if (mode === "refused") return reply(409, { error: 'r-3 is not one of your reports waiting to be read. Your reports waiting to be read: r-2 "Alpha".' });
       return reply(200, { report: { id: "r-7" }, receipt: RECEIPT });
     }
@@ -83,11 +81,7 @@ test("post_report sends one request as its own session and returns the receipt a
   assert.equal(typeof sent.cwd, "string");
 });
 
-test("with the flag off the tool says where to turn it on; a refusal is passed on as written", async () => {
-  mode = "flag-off";
-  const off = await post({ title: "t", body: "b" });
-  assert.equal(off.isError, true);
-  assert.match(off.text, /^Not posted: agent reports are turned off in Mission Control \(Settings > Feature flags > Reports and inbox upgrades\)/);
+test("a refusal is passed on as written", async () => {
   mode = "refused";
   const refused = await post({ title: "t", body: "b", replaces: "r-3" });
   assert.equal(refused.isError, true);

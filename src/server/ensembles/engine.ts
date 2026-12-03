@@ -67,11 +67,7 @@ export interface EnsembleReviewDeps {
   /** Resolve runner+model at attempt time from the explicit pins / guidance overrides / app ladder. */
   resolveExecution: (guidance: EnsembleEvaluatorGuidance, pins: ReviewExecutionPins) => ReviewExecution;
   /** The bound, tool-less provider call. Tests inject a fake instead of a real model. */
-  runModel: (
-    runnerId: LlmRunnerId,
-    prompt: string,
-    opts: { modelId: string; timeoutMs: number; schema?: Record<string, unknown> },
-  ) => Promise<string>;
+  runModel: ReviewRuntime["runModel"];
   /** Whether this runner enforces the supplied JSON Schema at the provider boundary. */
   guaranteesSchema: (runnerId: LlmRunnerId) => boolean;
   /** Per-attempt wall-clock budget; defaults to the Persona ceiling. */
@@ -3631,7 +3627,7 @@ export class EnsembleEngine {
    * materialize it as a normal Task. Best-effort, because a terminal run cannot be held open on a
    * cleanup hiccup.
    */
-  private async settleMemberTask(member: EnsembleMember, now: number): Promise<void> {
+  private async settleMemberTask(member: EnsembleMember, _now: number): Promise<void> {
     if (!member.taskId) return;
     const taskStatus = this.tasks.status(member.taskId);
     if (taskStatus === null || !LIVE_TASK_STATUSES.includes(taskStatus)) return;

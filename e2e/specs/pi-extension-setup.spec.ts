@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readlinkSync, chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test, expect } from "../fixtures/test.ts";
 import { openSetupFamily } from "../fixtures/setup-panel.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { testTempRoot } from "../../test/temp-root.mjs";
 
 test.use({ viewport: { width: 1440, height: 1100 }, daemonEnv: { MISSION_POLL_MS: "300", MISSION_PI_EXTENSION: resolve("dist/pi-integration/extension.js") } });
 test.describe.configure({ timeout: 120_000 });
@@ -134,7 +134,7 @@ test("Setup reports inaccessible extension entries and baked MCP bundles without
   await expect(warning).toHaveCount(0);
 });
 
-test("a healthy installed extension admits a Pi plan dispatch through the real daemon guard", async ({ daemon, dashboard }) => {
+test("a dispatched Pi plan asks through the inbox and receives the submitted answer", async ({ daemon, dashboard }) => {
   const put = async (path: string, body: unknown) => {
     const response = await fetch(`${daemon.baseURL}${path}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     expect(response.ok, await response.text()).toBe(true);
@@ -150,7 +150,8 @@ await import(${JSON.stringify(pathToFileURL(resolve("e2e/fixtures/fake-pi-plan.m
 `, { mode: 0o755 });
   renameSync(`${binary}.next`, binary);
   const agentDir = join(daemon.home, "pi-agent"); mkdirSync(agentDir, { recursive: true });
-  symlinkSync(join(daemon.home, "pi-extensions"), join(agentDir, "extensions"));
+  writeFileSync(join(agentDir, "APPEND_SYSTEM.md"), "PI-NATIVE-APPEND-SURVIVES-DISPATCH");
+  // The fixture agent directory cannot discover Setup's MISSION_HOME extension link.
   await put("/api/harnesses/config", { sessionRuntime: { pi: "terminal" }, terminalBackend: { pi: "tmux" } });
   const installed = await fetch(`${daemon.baseURL}/api/setup/install`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "pi-integration" }) });
   expect(installed.ok, await installed.text()).toBe(true);
@@ -186,7 +187,31 @@ await import(${JSON.stringify(pathToFileURL(resolve("e2e/fixtures/fake-pi-plan.m
   const evidence = artifactsDir("pi-extension-setup"); mkdirSync(evidence, { recursive: true });
   await dashboard.mouse.move(0, 0);
   await dashboard.screenshot({ path: join(evidence, "pi-plan-dispatched.png") });
-  console.log("Real Pi plan dispatch: running task bound to a terminal session; Pi auto-discovered the installed extension; loopback provider received request_plan_decisions, create_task and request_input. Zero external model calls.");
+  const form = dashboard.getByRole("dialog", { name: "Attention inbox" });
+  const toAnswer = dashboard.locator("button.pulse-seg", { hasText: "to answer" });
+  await expect(async () => {
+    if (!(await form.isVisible())) await toAnswer.click({ timeout: 3000 });
+    await expect(form).toBeVisible({ timeout: 3000 });
+  }).toPass({ timeout: 30_000 });
+  await expect(form).toContainText("Which color should the Pi plan use?");
+  await form.getByRole("radio", { name: /Green/ }).check();
+  await expectContentClearsBorder(form);
+  await dashboard.mouse.move(0, 0);
+  await form.screenshot({ path: join(evidence, "pi-inbox-question.png") });
+  await form.getByRole("button", { name: "Submit" }).click();
+  await expect(form.getByText("Which color should the Pi plan use?")).toHaveCount(0);
+  // The question is filed: the tool call returned its receipt at once, and the submitted answer
+  // reaches Pi later as a message in its conversation, which the next model request carries.
+  type PlanMessage = { role: string; content: unknown };
+  await expect.poll(() => {
+    const payload = JSON.parse(readFileSync(join(daemon.home, "pi-plan-payload.json"), "utf8")) as { messages: PlanMessage[] };
+    expect(payload.messages.find((message) => message.role === "system")?.content)
+      .toContain("PI-NATIVE-APPEND-SURVIVES-DISPATCH");
+    expect(JSON.stringify(payload.messages.findLast((message) => message.role === "tool")?.content ?? ""))
+      .toContain("Filed, not answered");
+    return JSON.stringify(payload.messages.findLast((message) => message.role === "user")?.content ?? "");
+  }, { timeout: 30_000 }).toMatch(/Mission Control answer to question [\s\S]*Green/);
+  console.log("Dispatched Pi loaded the verified extension from outside its agent directory, filed the question, and received Green as a message after the inbox submission. Zero external model calls.");
   } catch (error) {
     console.log(await tasksNow()); console.log(daemon.readLog());
     const task = (await tasksNow()).find(task => task.agent === "pi" && task.kind === "plan");
@@ -200,7 +225,7 @@ await import(${JSON.stringify(pathToFileURL(resolve("e2e/fixtures/fake-pi-plan.m
 
 
 test.describe("first-install preflight failure", () => {
-  const candidateDir = join(tmpdir(), `mission-pi-preflight-${process.pid}`);
+  const candidateDir = join(testTempRoot(), `mission-pi-preflight-${process.pid}`);
   const candidate = join(candidateDir, "extension.js");
   test.use({ daemonEnv: { MISSION_PI_EXTENSION: candidate } });
   test.beforeAll(() => {

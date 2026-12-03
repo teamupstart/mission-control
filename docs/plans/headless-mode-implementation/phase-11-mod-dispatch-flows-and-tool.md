@@ -2,7 +2,7 @@
 
 Source: `plan.md` (section 0), `phased-plan.md`. Common rules: `phased-plan.md` section 4. Spec v21 (sha256 `1fd49cff22923784a63151d622d0bcc3b83729f912dce2b6530d059821f661c3`). Branch from `main`; start only after P8 has merged, then `git rebase --onto origin/main <old base>`.
 
-**1. Outcome.** From Claude Code the person can dispatch a task: `/mission-dispatch` (fast path, or a described task, then a confirm), or mid-conversation through the `start_dispatch` tool. `/mission-dispatch inbox`, `check` and `pane` open the Mission Control pane (on Needs you, on Tasks, or as it was). A dismissed dialog counts as Cancel. The launcher on session start is offered only if S10 or S11 passed and was recorded.
+**1. Outcome.** From Claude Code the person can dispatch a task: `/mission-dispatch` (fast path, or a described task, then a confirm), or mid-conversation through the `start_dispatch` tool. `/mission-dispatch inbox`, `check` and `pane` open the Mission Control pane (on Needs you, on Tasks, or as it was). A dismissed dialog counts as Cancel: `/mission-dispatch` says so in one line, while in the launcher every dismissal before a task exists (Start through Confirm) is silent, the same as Just chat (the first screen's two choices are `Dispatch a Mission Control task` and `Just chat`; check-in is the last row of the kinds list). The launcher on session start is offered only if S10 or S11 passed and was recorded.
 
 **2. Entry.** P5 merged and P8 merged, both required (P5 supplies the options and drafts routes this phase calls; P5 is in review as #1582 and is not on `main` until it merges, and P8 itself waits for it). Gate: S10 or S11, for the launcher part only; without a recorded answer the launcher stays off and the rest merges. S8, S12 and S15 are soft. P7 is deferred, so the confirm summary has no Codex line.
 
@@ -15,3 +15,7 @@ Source: `plan.md` (section 0), `phased-plan.md`. Common rules: `phased-plan.md` 
 **6. Exit.** Dispatch works against the fakes: a task exists on the fake daemon after the confirm; the launcher follows the recorded answer; the pane arguments do not error with P8's placeholder in place.
 
 **7. Handoff.** P14's loop proof starts a task through these flows.
+
+**Launcher failure.** A launcher flow that throws is reported through `reportLauncherFailure`; the line it draws and the outcomes that stay silent are specified in `plan.md` section 0.9.
+
+**Going back (follow-up).** The flow is a step machine, not a straight line of questions: it holds the steps and the answers so far. Every dialog after the first carries the mod's `Back` as its last option, which returns to the previous dialog with the answers kept; Esc stays "leave the flow" and never overlaps it. `Change something` at Confirm is "go back to Kind" on the same machine, with no second implementation. The daemon's options are never reordered or reworded, and Back never creates or starts a task. Spec text proposed against 7.5 and 7.11 of the headless mode spec; the pull request links the proposal.

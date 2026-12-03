@@ -10,14 +10,12 @@ import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: with the `inbox` preview flag on, one rule names an agent on the inbox row
- * header, the review modal header and the question card, so the three agree; with it off each
- * prints the session name, exactly as before. A resident is named by its profile name, in its
- * board colour.
+ * What is at stake: one rule names an agent on the inbox row header, the review modal header and
+ * the question card, so they agree; inside the inbox the card leaves the name to its row header
+ * rather than repeating it. A resident is named by its profile name, in its board colour.
  *
  * Real daemon, real routes, real SSE and the real built dashboard. Questions are filed on the
- * channel the MCP `request_input` tool uses, the agents are the suite's fakes, and the flag is
- * switched through its own route while the page stays open.
+ * channel the MCP `request_input` tool uses, and the agents are the suite's fakes.
  */
 
 const EVIDENCE = artifactsDir("inbox");
@@ -29,7 +27,6 @@ async function capture(target: Locator, name: string, page: Page): Promise<void>
   await page.mouse.move(0, 0);
   await expect(page.locator(".tooltip")).toHaveCount(0, { timeout: 3000 }).catch(() => undefined);
   await target.screenshot({ path: join(EVIDENCE, `${name}.png`) });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/inbox/${name}.png`);
 }
 
@@ -43,12 +40,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
-}
-
-async function setInbox(daemon: DaemonHandle, enabled: boolean): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id: "inbox", enabled }, "PUT");
-  expect(config.overrides.inbox).toBe(enabled);
 }
 
 const LINTER = "Which linter should this repo use?";
@@ -104,7 +95,7 @@ const rowHeader = (inbox: Locator) => inbox.locator("section.inbox-reviews .inbo
 const cardName = (scope: Locator) => scope.locator("section.review .review-head .review-agent");
 const modalHeader = (modal: Locator) => modal.locator(".modal-head strong");
 
-test("with the inbox flag on, the inbox row, the review modal and the question card all name the agent by its task title; off, by its session name", async ({ dashboard: page, daemon }) => {
+test("the inbox row, the review modal and its question card all name the agent by its task title, not its session name", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   const title = "Add a linter to CI";
   const task = await api<Task>(daemon, "/api/tasks", {
@@ -125,40 +116,23 @@ test("with the inbox flag on, the inbox row, the review modal and the question c
   await ask(daemon, session.cwd!);
   await expect(page.locator("button.pulse-seg", { hasText: "to answer" }).locator(".pulse-n")).toHaveText("1");
 
-  // Off: the session name, as before, and no name line on the card.
-  let inbox = await openInbox(page);
-  await expect(rowHeader(inbox)).toHaveText(session.name);
-  await expect(cardName(inbox)).toHaveCount(0);
-  await capture(inbox, "01-inbox-flag-off", page);
-  await closeOverlay(page, inbox);
-  let modal = await openReview(page);
-  await expect(modalHeader(modal)).toHaveText(session.name);
-  await expect(cardName(modal)).toHaveCount(0);
-  await closeOverlay(page, modal);
-
-  // On, with the page left open: every surface reads the task title.
-  await setInbox(daemon, true);
-  inbox = await openInbox(page);
+  // Every surface reads the task title.
+  const inbox = await openInbox(page);
   await expect(rowHeader(inbox)).toHaveText(title);
-  await expect(cardName(inbox)).toHaveText(title);
-  await expect(cardName(inbox)).not.toHaveClass(/agent-name-resident/);
+  // The row header names the agent, so the card under it does not repeat the name.
+  await expect(cardName(inbox)).toHaveCount(0);
+  await expect(rowHeader(inbox)).not.toHaveClass(/agent-name-resident/);
   // The row's Dismiss is named after the row it removes, by the same name.
   await expect(inbox.getByRole("button", { name: `Dismiss ${title} from the inbox` })).toBeVisible();
   // No control appears for the spoken-hint seam until voice turns hints on.
   await expect(inbox.locator(".spoken-hint")).toHaveCount(0);
-  await capture(inbox, "02-inbox-flag-on-task-title", page);
+  await capture(inbox, "02-inbox-task-title", page);
   await closeOverlay(page, inbox);
-  modal = await openReview(page);
+  const modal = await openReview(page);
   await expect(modalHeader(modal)).toHaveText(title);
   await expect(cardName(modal)).toHaveText(title);
-  await capture(modal, "03-modal-flag-on-task-title", page);
+  await capture(modal, "03-modal-task-title", page);
   await closeOverlay(page, modal);
-
-  // Off again: back to the session name without a reload.
-  await setInbox(daemon, false);
-  inbox = await openInbox(page);
-  await expect(rowHeader(inbox)).toHaveText(session.name);
-  await expect(cardName(inbox)).toHaveCount(0);
 });
 
 type ToastWindow = Window & { toasts: Array<{ title: string; body?: string }> };
@@ -185,7 +159,7 @@ async function captureAlerts(page: Page, daemon: DaemonHandle): Promise<void> {
 
 const toasts = (page: Page) => page.evaluate(() => (window as ToastWindow).toasts.map((t) => t.title));
 
-test("with the inbox flag on, an alert's title names the agent the way its inbox row does", async ({ dashboard: page, daemon }) => {
+test("an alert's title names the agent the way its inbox row does", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await captureAlerts(page, daemon);
   const title = "Add a linter to CI";
@@ -207,26 +181,12 @@ test("with the inbox flag on, an alert's title names the agent the way its inbox
   await expect(page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: "lint-worker" }))
     .toBeVisible();
 
-  // Off: the alert reads the task title, as it always has, while the inbox row reads the session
-  // name. The two surfaces name one agent two ways.
+  // The question's alert and its inbox row name the agent the same way: by the task title, never
+  // the session name.
   await ask(daemon, session.cwd!);
   await expect.poll(() => toasts(page)).toEqual([`${title} needs your answer`]);
-  let inbox = await openInbox(page);
-  await expect(rowHeader(inbox)).toHaveText("lint-worker");
-  await closeOverlay(page, inbox);
-
-  // On: a new question's alert and the inbox row name the agent the same way. A different
-  // question, because the daemon folds a repeat of an open one into it rather than filing anew.
-  // The page must hold the flag before the second question lands, or its alert is named under the
-  // old rule; the inbox row switching to the task title is the page saying it does.
-  await setInbox(daemon, true);
-  inbox = await openInbox(page);
-  await expect(rowHeader(inbox)).toHaveText(title);
-  await closeOverlay(page, inbox);
-  await ask(daemon, session.cwd!, "Should CI fail on lint warnings?");
-  await expect.poll(async () => (await toasts(page)).length).toBe(2);
-  const [alert] = (await toasts(page)).slice(1);
-  inbox = await openInbox(page);
+  const [alert] = await toasts(page);
+  const inbox = await openInbox(page);
   await expect(rowHeader(inbox)).toHaveText(title);
   expect(alert).toBe(`${title} needs your answer`);
   expect(alert!.startsWith(`${await rowHeader(inbox).textContent()} `)).toBe(true);
@@ -249,7 +209,6 @@ test("with the inbox flag on, an alert's title names the agent the way its inbox
     });
     mkdirSync(EVIDENCE, { recursive: true });
     await page.screenshot({ path: join(EVIDENCE, "05-alert-title-matches-inbox.png") });
-    // eslint-disable-next-line no-console
     console.log("CAPTURED e2e/.artifacts/inbox/05-alert-title-matches-inbox.png");
   }
 });
@@ -281,7 +240,7 @@ function waitingResidents(daemon: DaemonHandle): number {
   ).get() as { n: number }).n);
 }
 
-test("with the inbox flag on, a resident's question is named by its profile name in its board colour", async ({ dashboard: page, daemon }) => {
+test("a resident's question is named by its profile name in its board colour", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   const personas = await api<Array<{ id: string; name: string }>>(daemon, "/api/personas");
   const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
@@ -298,43 +257,25 @@ test("with the inbox flag on, a resident's question is named by its profile name
   const resident = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task)!;
   await ask(daemon, resident.cwd!);
 
-  await setInbox(daemon, true);
   const inbox = await openInbox(page);
   const header = rowHeader(inbox);
   await expect(header).toHaveText(RESIDENT);
   await expect(header).toHaveClass(/agent-name-resident/);
-  await expect(cardName(inbox)).toHaveText(RESIDENT);
-  await expect(cardName(inbox)).toHaveClass(/agent-name-resident/);
-  // Drawn in the board colour the profile chose, as the skin resolves it.
+  await expect(cardName(inbox)).toHaveCount(0);
+  // Drawn in the board colour the profile chose, as the skin resolves it. A colour the skin does
+  // not define is not read as it: there the probe inherits the parent's colour, which is exactly
+  // the false match the helper's parent-colour guard refuses.
   expect(await inBoardColour(header, "violet")).toBe(true);
-  expect(await inBoardColour(cardName(inbox), "violet")).toBe(true);
+  expect(await inBoardColour(header, "no-such-colour")).toBe(false);
   await capture(inbox, "04-inbox-resident-board-colour", page);
   await closeOverlay(page, inbox);
 
   // The review modal names the resident the same way, in the same colour.
-  let modal = await openReview(page);
+  const modal = await openReview(page);
   await expect(modalHeader(modal)).toHaveText(RESIDENT);
   await expect(modalHeader(modal)).toHaveClass(/agent-name-resident/);
   expect(await inBoardColour(modalHeader(modal), "violet")).toBe(true);
   await expect(cardName(modal)).toHaveText(RESIDENT);
   await capture(modal, "06-modal-resident-board-colour", page);
   await closeOverlay(page, modal);
-
-  await setInbox(daemon, false);
-  const off = await openInbox(page);
-  await expect(rowHeader(off)).toHaveText(resident.name);
-  await expect(rowHeader(off)).not.toHaveClass(/agent-name-resident/);
-  // An uncoloured name is not read as the board colour, including against a colour the skin does
-  // not define: there the probe and the name both inherit the parent's colour, which is exactly the
-  // false match the helper's parent-colour guard refuses.
-  expect(await inBoardColour(rowHeader(off), "violet")).toBe(false);
-  expect(await inBoardColour(rowHeader(off), "no-such-colour")).toBe(false);
-  await expect(cardName(off)).toHaveCount(0);
-  await closeOverlay(page, off);
-
-  // Off, the modal header is the session name again, uncoloured, and the card has no name line.
-  modal = await openReview(page);
-  await expect(modalHeader(modal)).toHaveText(resident.name);
-  await expect(modalHeader(modal)).not.toHaveClass(/agent-name-resident/);
-  await expect(cardName(modal)).toHaveCount(0);
 });

@@ -1,10 +1,14 @@
+export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
+export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
+export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
+export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
 import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 
 // The shipped registry also exports these ids; the private builds that substitute it keep the export.
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
-export const PINNED_PLAN_CHANGE_FLAG_ID = "pinned-plan-change" as const;
-export const WORK_UNIT_ID_FLAG_ID = "work-unit-id" as const;
-export const SESSION_AWAITING_FLAG_ID = "session-awaiting" as const;
+export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
+export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
 export const FEATURE_FLAGS = [
   { id: "preview-navigation", label: "Preview navigation", description: "Try a new way to move between sessions while keeping your existing workspace, preferences and running tasks exactly where you left them.", stage: "preview", keywords: ["wayfinding"] },

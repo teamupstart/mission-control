@@ -3,11 +3,13 @@ import { runJobStructured } from "../llm/jobs.ts";
 import { createLimiter, parseModelJson } from "../llm/structured.ts";
 import { unref } from "../util/timers.ts";
 import { EvaluationDebounce } from "../util/debounce.ts";
-import { GOAL_UNSUPPORTED, goalLine } from "@shared/goal.ts";
+import { GOAL_OPERATOR_HANDOFF_ONLY, GOAL_UNSUPPORTED, goalLine, hasOperatorHandoffHold } from "@shared/goal.ts";
 import type { Registry } from "../registry.ts";
 import type { Session, SessionGoal } from "@shared/types.ts";
-import { buildGoalPrompt, GoalSchema } from "./prompt.ts";
-import { readGoalWindow } from "./source.ts";
+import type { TranscriptWindow } from "../harness/types.ts";
+import { answeredReply, buildGoalPrompt, GOAL_CONTEXT_POLICY, GoalSchema, promptProvenance } from "./prompt.ts";
+import { goalTranscriptSize, readGoalWindow } from "./source.ts";
+import { contextualHandoffRestriction, explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./handoff-restrictions.ts";
 import { clampPrompt } from "../util/prompt-text.ts";
 
 // Tier 2: reconcile each human prompt with the durable session objective, in captured
@@ -94,6 +96,7 @@ export function startGoalRefiner(registry: Registry): () => void {
    * holding every orphan the table ever accumulated.
    */
   let lastPrune = 0;
+  let spokenPrune: AbortController | undefined;
   const limit = createLimiter(GOAL_CONCURRENCY);
   const debounce = new EvaluationDebounce(GOAL_REFRESH_MS);
   /**
@@ -129,15 +132,25 @@ export function startGoalRefiner(registry: Registry): () => void {
    * which is the cheap, correct side of that trade.
    */
   const transportAttempts = new Map<string, { key: string; attempts: number }>();
+  /**
+   * Legacy `unclear` verdicts already found to need no reconsideration, keyed like `failedFor`
+   * plus the transcript size that answer was read from. Spares the window read on every poll
+   * while the transcript is unchanged; one that grows is read again, so a reply still being
+   * written when first inspected is found once it lands. A restart reads each one once more,
+   * the same cheap side of the trade `failedFor` takes. No model call is ever made on this path.
+   */
+  const contextChecked = new Map<string, string>();
 
   const tick = (): void => {
     if (stopped) return;
     try {
       const live = registry.liveSessions();
       for (const s of live) {
-        const pending = dueForRefine(registry, s, failedFor);
-        if (!pending) continue;
+        // Before the due check, which may read the transcript: a session already classifying
+        // has nothing to gain from it until that call settles.
         if (refining.has(s.id)) continue;
+        const pending = dueForRefine(registry, s, failedFor, contextChecked);
+        if (!pending) continue;
         // Claimed only once everything else says go, because a claim consumes the window
         // whether or not any work follows it.
         if (!debounce.claim(s.id)) continue;
@@ -155,6 +168,7 @@ export function startGoalRefiner(registry: Registry): () => void {
       const liveIds = new Set(live.map((x) => x.id));
       for (const id of failedFor.keys()) if (!liveIds.has(id)) failedFor.delete(id);
       for (const id of transportAttempts.keys()) if (!liveIds.has(id)) transportAttempts.delete(id);
+      for (const id of contextChecked.keys()) if (!liveIds.has(id)) contextChecked.delete(id);
       const now = Date.now();
       // `sessionsObserved` before the window, not inside it: this tick runs before the poller's
       // first sweep has returned, and claiming the hour on a sweep the registry is going to
@@ -186,6 +200,12 @@ export function startGoalRefiner(registry: Registry): () => void {
         } catch (err) {
           console.error("[goal] review-message delivery prune failed:", err instanceof Error ? err.message : String(err));
         }
+        if (!spokenPrune) {
+          spokenPrune = new AbortController();
+          void registry.pruneExpiredSpokenTurns(now, now - GOAL_PRUNE_AGE_MS, spokenPrune.signal).then(count => {
+            if (count > 0) console.log(`[voice] pruned ${count} expired spoken reservation(s)`);
+          }).catch(err => console.error("[voice] spoken reservation prune failed:", err)).finally(() => { spokenPrune = undefined; });
+        }
         // And the launch standing-instruction snapshots, which accumulate identically -
         // one row per session that ever received one, up to 8,000 characters each. Same
         // tick, same window, same live-key safety property.
@@ -211,6 +231,7 @@ export function startGoalRefiner(registry: Registry): () => void {
   void tick();
   return () => {
     stopped = true;
+    spokenPrune?.abort();
     if (timer) clearTimeout(timer);
   };
 }
@@ -218,6 +239,19 @@ export function startGoalRefiner(registry: Registry): () => void {
 interface PendingRefinement {
   goal: SessionGoal;
   prompt: SessionGoal["pendingPrompts"][number];
+  /**
+   * The revision is already resolved `unclear` under an older goal-context policy, and is
+   * offered once more because the model can now see what that verdict could not. Nothing is
+   * written until a verdict returns, so a restart mid-call simply offers it again.
+   */
+  reconsider?: true;
+  /**
+   * For a reconsideration, the window whose answered reply passed the check. The prompt is built
+   * from this window, not from a later read, so the verdict it stamps is always one that saw the
+   * reply: a transcript that changes or vanishes meanwhile cannot leave a policy stamp on a
+   * verdict judged without it.
+   */
+  window?: TranscriptWindow;
 }
 
 function failureKey(pending: PendingRefinement): string {
@@ -311,18 +345,76 @@ function amendmentPreservationFailure(
     : null;
 }
 
+/**
+ * The latest instruction's resolved `unclear` verdict, offered once more when it was judged
+ * without the reply it answers and that reply can now be quoted whole: either the verdict
+ * predates the reply section and the reply was clipped from what the classifier was shown, or
+ * it was judged under the current policy while the reply was missing for a reason that can clear
+ * (`contextPending`). Null for anything else.
+ *
+ * This is the supported recovery for a session parked by that clipping - a finished
+ * implementation idle because "go forward with your recommendation" reached the model without
+ * the recommendation. A reply still too long to quote whole is not offered. It re-asks the same
+ * question about the same human revision, with its text, capture time and objective version
+ * unchanged; it opens no revision and writes nothing
+ * until a verdict returns. Every gate after it is the ordinary one: the verdict is the model's
+ * reading of the HUMAN instruction, a genuinely ambiguous approval comes back `unclear` again,
+ * and the stamped policy means no verdict is ever re-rolled. A short reply the old classifier
+ * already saw whole is left exactly as judged.
+ */
+function clippedVerdictDue(
+  s: Session,
+  goal: SessionGoal,
+  failedFor: Map<string, string>,
+  contextChecked: Map<string, string>,
+): PendingRefinement | null {
+  if (
+    goal.relationship !== "unclear" ||
+    goal.pendingPrompts.length > 0 ||
+    goal.resolvedPromptRevision !== goal.promptRevision ||
+    goal.promptRevision < 2 ||
+    !goal.prompt ||
+    ((goal.contextPolicy ?? 0) >= GOAL_CONTEXT_POLICY && !goal.contextPending)
+  ) return null;
+  const pending: PendingRefinement = {
+    goal,
+    prompt: {
+      revision: goal.promptRevision,
+      prompt: goal.prompt,
+      ...(goal.latestPromptAcceptedAt === undefined ? {} : { acceptedAt: goal.latestPromptAcceptedAt }),
+    },
+    reconsider: true,
+  };
+  const key = `${failureKey(pending)}:${goal.objectiveVersion}:${goalTranscriptSize(s) ?? "none"}`;
+  if (failedFor.get(s.id) === failureKey(pending) || contextChecked.get(s.id) === key) return null;
+  // A reply too long to quote whole is still not shown, so asking again could change nothing.
+  const window = readGoalWindow(s);
+  const reply = answeredReply(window, goal.prompt, goal.latestPromptAcceptedAt,
+    promptProvenance(goal, pending.prompt));
+  // A pending verdict saw no reply at all, so any reply now quotable is new; an older verdict
+  // saw each turn's first 400 characters, so only a clipped reply is.
+  if (!window || reply?.text == null || (!goal.contextPending && !reply.clipped)) {
+    contextChecked.set(s.id, key);
+    return null;
+  }
+  return { ...pending, window };
+}
+
 /** The oldest unresolved prompt, or null when there is nothing safe to reconcile. */
 function dueForRefine(
   registry: Registry,
   s: Session,
   failedFor: Map<string, string>,
+  contextChecked: Map<string, string>,
 ): PendingRefinement | null {
   if (GOAL_UNSUPPORTED[s.agent]) return null;
   const goal = registry.getGoal(s.id);
   if (!goal?.prompt) return null;
   // The revision pair gates completion; the persisted prompt list preserves the content and
   // order behind that gap. The objective's display source cannot represent either fact.
-  if (goal.resolvedPromptRevision >= goal.promptRevision) return null;
+  if (goal.resolvedPromptRevision >= goal.promptRevision) {
+    return clippedVerdictDue(s, goal, failedFor, contextChecked);
+  }
   const prompt = goal.pendingPrompts[0] ?? {
     // A defensive fail-closed barrier for an in-memory fixture or corrupt row that claims an
     // unresolved gap without its durable prompt queue.
@@ -360,6 +452,14 @@ async function refine(
         }
         return;
       }
+      const window = pending.window ?? readGoalWindow(s);
+      const provenance = promptProvenance(goal, prompt);
+      // Whether this classification will see no reply for a reason that can clear later: the
+      // transcript unreadable, the instruction or its reply not yet in view, or its own turn
+      // not yet provable. Too long, repeated and no-reply cases are final and never rechecked.
+      const answered = prompt.revision === 1 ? undefined : answeredReply(window, prompt.prompt, prompt.acceptedAt, provenance);
+      const replyMayArrive = answered === null ||
+        (answered?.text === null && (answered.unavailable === "outside the window" || answered.unavailable === "unverifiable"));
       const r = await runJobStructured<typeof GoalSchema>(
         "goal",
         buildGoalPrompt({
@@ -367,7 +467,9 @@ async function refine(
           currentObjective: goal.objective,
           initial: prompt.revision === 1,
           prompt: prompt.prompt,
-          window: readGoalWindow(s),
+          window,
+          ...(prompt.acceptedAt === undefined ? {} : { promptAcceptedAt: prompt.acceptedAt }),
+          promptProvenance: provenance,
         }),
         (raw) => parseModelJson(raw, GoalSchema),
         "Goal",
@@ -460,7 +562,22 @@ async function refine(
       // without moving `promptRevision` or `objectiveVersion`, so the resolved revision is the
       // fact that says this verdict arrived too late to apply.
       const current = registry.getGoal(s.id);
-      if (
+      if (pending.reconsider) {
+        // The same parked verdict, still parked: any new instruction, acceptance or verdict
+        // since the offer makes this answer late, exactly as for a queued revision.
+        if (
+          !current ||
+          current.pendingPrompts.length > 0 ||
+          current.promptRevision !== prompt.revision ||
+          current.resolvedPromptRevision !== prompt.revision ||
+          current.relationship !== "unclear" ||
+          current.prompt !== prompt.prompt ||
+          current.objectiveVersion !== goal.objectiveVersion ||
+          ((current.contextPolicy ?? 0) >= GOAL_CONTEXT_POLICY && !current.contextPending)
+        ) return;
+        // Names the session and revision, never instruction text (see the amendment log).
+        console.log(`[goal] ${s.id}: reconsidered revision ${prompt.revision}, judged unclear before its answered reply was visible`);
+      } else if (
         current?.pendingPrompts[0]?.revision !== prompt.revision ||
         current.pendingPrompts[0].prompt !== prompt.prompt ||
         current.objectiveVersion !== goal.objectiveVersion ||
@@ -506,21 +623,63 @@ async function refine(
         );
       }
 
-      // A steering or unclear classification is not authorised to shrink the completion
-      // contract. Amend and replace are the only relationships that may change it.
-      const mayChangeObjective =
-        relationship === "amend" || relationship === "replace" || relationship === "initial";
-      const objective = !mayChangeObjective
+      const humanRestriction = explicitHandoffRestriction(prompt.prompt);
+      const priorRestriction = explicitHandoffRestriction(currentObjective);
+      const hadHold = hasOperatorHandoffHold(currentObjective) || Boolean(priorRestriction);
+      // A standalone release lets the operator confirm the reconciled objective. A
+      // combined turn may revise the deliverable, but any model rewrite is insufficient
+      // authority to release its hold before that objective can be reviewed.
+      const requestsRelease = !initial && !humanRestriction
+        && isStandaloneHandoffRelease(prompt.prompt);
+      // A standalone release carries authority to remove the hold from the existing
+      // contract. Disregard a model-proposed deliverable or card title on that turn.
+      const mayChangeObjective = !requestsRelease && (
+        relationship === "amend" || relationship === "replace" || relationship === "initial"
+      );
+      let objective = !mayChangeObjective
         ? currentObjective ?? current.prompt
         : relationship === "amend"
           ? amended
           : r.value.objective;
-      const text = mayChangeObjective ? r.value.goal : current.text;
+      let text = mayChangeObjective ? r.value.goal : current.text;
+      const released = requestsRelease && currentObjective ? withoutHandoffRestrictions(currentObjective) : null;
+      let handoffContractChanged = false;
+      if (released !== null) {
+        handoffContractChanged = released !== objective;
+        objective = released;
+        if (!released) text = null;
+        relationship = handoffContractChanged ? "replace" : "steer";
+        rationale = "The operator explicitly released the completion handoff.";
+      }
+      const preserveHold = hadHold && released === null;
+      const contextualRestriction = !requestsRelease && !hadHold && hasOperatorHandoffHold(r.value.objective)
+        ? contextualHandoffRestriction(prompt.prompt)
+        : undefined;
+      const restriction = humanRestriction
+        ?? explicitHandoffRestriction(objective)
+        ?? (preserveHold ? priorRestriction : contextualRestriction);
+      if ((restriction || preserveHold) && objective && !hasOperatorHandoffHold(objective)) {
+        // The accepted human turn can reserve handoff even when the model misses the
+        // restriction or calls the turn steering. Keep any accepted implementation
+        // objective and record the safety restriction in the same intent revision.
+        const storedRestriction = restriction && restriction.length > 480
+          ? contextualHandoffRestriction(restriction)
+          : restriction;
+        const restrictionLine = storedRestriction && !objective.includes(storedRestriction) ? `\n${storedRestriction}` : "";
+        // The accepted objective is already bounded. Account for the small separate
+        // annotation without clamping away any of the accepted requirements.
+        objective = `${objective}${restrictionLine}\n${GOAL_OPERATOR_HANDOFF_ONLY}`;
+        handoffContractChanged = true;
+        if (relationship === "steer") {
+          relationship = "amend";
+          rationale = "The operator explicitly reserved the completion handoff.";
+        }
+      }
       const objectiveChanged = objective !== current.objective;
       const objectiveVersion =
         relationship === "initial"
           ? Math.max(1, current.objectiveVersion)
-          : relationship === "amend" || relationship === "replace"
+          : mayChangeObjective || handoffContractChanged
             ? current.objectiveVersion + (objectiveChanged ? 1 : 0)
             : current.objectiveVersion;
 
@@ -530,12 +689,18 @@ async function refine(
         source: "model",
         // While a newer instruction waits, the UI keeps showing that latest captured focus.
         // Resolving an older transition must not make the drawer appear to move backwards.
-        focus: current.pendingPrompts.length === 1 ? r.value.focus : current.focus,
+        // A reconsidered verdict has nothing queued behind it, so it is the latest focus too.
+        focus: current.pendingPrompts.length <= 1
+          ? requestsRelease ? goalLine(prompt.prompt) : r.value.focus
+          : current.focus,
         relationship,
         rationale,
         objectiveVersion,
         resolvedPromptRevision: prompt.revision,
         pendingPrompts: current.pendingPrompts.slice(1),
+        contextPolicy: GOAL_CONTEXT_POLICY,
+        // Only a final `unclear` pauses wrap-up, so only it waits for its reply to arrive.
+        contextPending: relationship === "unclear" && current.pendingPrompts.length <= 1 && replyMayArrive ? true : null,
       }, prompt.prompt);
       failedFor.delete(s.id);
       transportAttempts.delete(s.id);

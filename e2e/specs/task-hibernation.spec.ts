@@ -47,15 +47,6 @@ async function taskById(daemon: DaemonHandle, id: string): Promise<WireTask | un
   return tasks.find((task) => task.id === id);
 }
 
-async function setHibernationFlag(daemon: DaemonHandle, enabled: boolean): Promise<void> {
-  const response = await fetch(`${daemon.baseURL}/api/feature-flags`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "task-hibernation", enabled }),
-  });
-  expect(response.ok, "the daemon accepted the flag choice").toBe(true);
-}
-
 async function putUi(daemon: DaemonHandle, body: Record<string, unknown>): Promise<void> {
   const response = await fetch(`${daemon.baseURL}/api/ui/config`, {
     method: "PUT",
@@ -114,7 +105,6 @@ async function shoot(page: Page, target: Locator | Page, name: string): Promise<
   await page.mouse.move(0, 0);
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await target.screenshot({ path: join(EVIDENCE, `${name}.png`) });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/task-hibernation/${name}.png`);
 }
 
@@ -124,7 +114,6 @@ function boardCard(page: Page, name: string): Locator {
 
 test("Hibernate parks a task in the Backlog across a restart, and Retry reopens the same conversation after a failed Resume", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
-  await setHibernationFlag(daemon, true);
   const session = await dispatchIdle(page, daemon, "Hibernate ledger");
   await putUi(daemon, { layout: "board" });
   await page.reload();
@@ -260,7 +249,6 @@ test("Hibernate parks a task in the Backlog across a restart, and Retry reopens 
 
 test("Hibernate is unavailable, and says why, while a workflow run is open on the session", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
-  await setHibernationFlag(daemon, true);
   const session = await dispatchIdle(page, daemon, "Hibernate held");
   await putUi(daemon, { layout: "board" });
   // The daemon's own snapshot, plus a run in progress for this session, delivered the way the
@@ -306,7 +294,6 @@ test("Hibernate is unavailable, and says why, while a workflow run is open on th
 
 test("a hibernated task's age keeps counting past its first hour", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
-  await setHibernationFlag(daemon, true);
   const session = await dispatchIdle(page, daemon, "Hibernate clock");
   await putUi(daemon, { layout: "board" });
   // The page's clock, so hours can pass in a moment. It keeps running at normal speed until
@@ -326,29 +313,4 @@ test("a hibernated task's age keeps counting past its first hour", async ({ dash
   await expect(row).toContainText("Hibernated 2h ago");
   await page.clock.fastForward("03:00:00");
   await expect(row).toContainText("Hibernated 5h ago");
-});
-
-test("the Hibernate tasks flag appears in Settings, and switching it on reaches another window without a reload", async ({ dashboard: page, context, daemon }) => {
-  const session = await dispatchIdle(page, daemon, "Hibernate flag ledger");
-  await putUi(daemon, { layout: "board" });
-  const peer = await context.newPage();
-  await peer.goto(`${daemon.baseURL}/#/fleet`);
-  await expect(peer.locator("main.board")).toBeVisible();
-  const card = boardCard(peer, session.name);
-  await card.getByRole("button", { name: "Pause controls: Running" }).click();
-  const menu = peer.getByRole("menu", { name: "Pause" });
-  await expect(menu.getByRole("menuitem", { name: /^Pause now/ })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: /^Hibernate/ }), "off by default").toHaveCount(0);
-  await peer.keyboard.press("Escape");
-
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: "Hibernate tasks: off" });
-  await expect(flag).toBeVisible();
-  await flag.click();
-  await expect(page.getByRole("button", { name: "Hibernate tasks: on" })).toBeVisible();
-  await shoot(page, page.locator('[data-anchor="feature-flags/task-hibernation"]'), "settings-flag");
-
-  // The other window learns it over the event stream, with no reload.
-  await card.getByRole("button", { name: "Pause controls: Running" }).click();
-  await expect(peer.getByRole("menu", { name: "Pause" }).getByRole("menuitem", { name: /^Hibernate/ })).toBeVisible();
 });

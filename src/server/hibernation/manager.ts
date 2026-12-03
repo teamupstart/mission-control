@@ -1,8 +1,9 @@
+import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
+import { taskRepoRefs } from "@shared/task-repos.ts";
 import {
   HIBERNATE_OPEN_RUN_REFUSAL,
   hibernateRefusal,
   hibernationPermissionMode,
-  TASK_HIBERNATION_FLAG,
   type TaskHibernation,
   type TaskHibernationLaunch,
 } from "@shared/hibernation.ts";
@@ -14,7 +15,6 @@ import { kill } from "../actions.ts";
 import { sessionLabel, spawnManagedResume } from "../dispatcher.ts";
 import { listProcesses } from "../discovery/processes.ts";
 import { inTransaction } from "../db.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
 import { prepareTerminalResume, type PreparedResume, type ResumeSource } from "../harness/resume.ts";
 import { resolveDispatchTerminalBackend } from "../harnesses.ts";
 import type { PauseRelease } from "../pause/release.ts";
@@ -186,16 +186,13 @@ export class HibernationManager {
   }
 
   async hibernate(sessionId: string): Promise<HibernationResult> {
-    if (!featureEnabled(TASK_HIBERNATION_FLAG)) {
-      return { ok: false, status: 404, error: "Hibernate is a preview feature that is switched off" };
-    }
     const session = this.registry.getSession(sessionId);
     if (!session) return { ok: false, status: 404, error: "no such session" };
     const refusal = hibernateRefusal(session);
     if (refusal) return { ok: false, status: 409, error: refusal };
     // A snoozed question is in neither session count, so the shared check cannot see it.
     // Hibernating would evict the session and orphan the question, so its answer would never
-    // reach the resumed conversation. Same scope as the completion hold (`async-input`).
+    // reach the resumed conversation. Same scope as the completion hold.
     if (this.registry.completionHeldByQuestion(session)) {
       return { ok: false, status: 409, error: "It has a question waiting for you. Answer it first." };
     }
@@ -295,6 +292,10 @@ export class HibernationManager {
       return { ok: false, status: 409, error: "This task is not hibernated." };
     }
     if (this.busy.has(taskId)) return { ok: false, status: 409, error: "It is already resuming." };
+    const paths = taskRepoRefs(task).flatMap((ref) => ref.worktreePath ? [ref.worktreePath] : []);
+    if (task.hibernation.checkout) paths.push(task.hibernation.checkout.path);
+    using worktreeUse = reserveWorktreeUse(paths);
+    if (!worktreeUse) return { ok: false, status: 409, error: "Automatic cleanup currently owns this checkout." };
     this.busy.add(taskId);
     try {
       const record = task.hibernation;
@@ -303,7 +304,7 @@ export class HibernationManager {
       // live when its agent has not exited yet, or when Mission Control stopped between
       // recording the hibernation and stopping a terminal agent, which then outlives it and is
       // rediscovered under the same id on the next start.
-      const live = () => this.registry.snapshot().sessions.filter((s) => s.state !== "exited");
+      const live = () => this.registry.sessionList().filter((s) => s.state !== "exited");
       // An Agent SDK driver of this task's own, left running by an earlier Resume that could not
       // stop it again: it is put back to sleep first, and nothing launches until that is
       // confirmed - not even a second look at the conversation.
@@ -721,7 +722,7 @@ export class HibernationManager {
    * process is gone holds nothing: it is that agent, not yet rediscovered. Anything else does.
    */
   private async conversationHolder(record: TaskHibernation, strandedEnded: boolean): Promise<Session | undefined> {
-    const holders = this.registry.snapshot().sessions
+    const holders = this.registry.sessionList()
       .filter((s) => s.state !== "exited" && s.agentSessionId === record.agentSessionId);
     for (const holder of holders) {
       if (strandedEnded && holder.runtime === "terminal" && (await this.terminal.exited(holder))) continue;
@@ -756,7 +757,7 @@ export class HibernationManager {
    * is bound: two processes on one conversation would interleave its file.
    */
   private rivalFor(resumed: Session, record: TaskHibernation): Session | undefined {
-    return this.registry.snapshot().sessions.find((s) =>
+    return this.registry.sessionList().find((s) =>
       s.id !== resumed.id && s.state !== "exited" && s.agentSessionId === record.agentSessionId);
   }
 
@@ -825,7 +826,7 @@ export class HibernationManager {
   } {
     // Only a session that was not already there: another agent working in the same checkout is
     // not the one this resume started.
-    const before = new Set(this.registry.snapshot().sessions.filter((s) => s.cwd === cwd).map((s) => s.id));
+    const before = new Set(this.registry.sessionList().filter((s) => s.cwd === cwd).map((s) => s.id));
     const matches = (s: Session) =>
       !before.has(s.id) && s.runtime === "terminal" && s.agent === agent && s.cwd === cwd &&
       s.state !== "exited" && s.agentSessionId === conversation;
@@ -862,7 +863,7 @@ export class HibernationManager {
           try {
             do {
               again = false;
-              for (const candidate of [...candidates.values()]) {
+              for (const candidate of Array.from(candidates.values())) {
                 if (finished) return;
                 const ours = await prove(candidate).catch(() => false);
                 if (ours && !finished) {

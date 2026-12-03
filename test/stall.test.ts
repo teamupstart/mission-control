@@ -17,6 +17,7 @@ import type {
   TaskSummary,
 } from "../src/shared/types.ts";
 import type { WorkflowRunSummary } from "../src/shared/workflow.ts";
+import { WORKFLOW_RUN_STATUSES, workflowRunIsOpen, workflowRunParkedOnSession } from "../src/shared/workflow.ts";
 
 function mkSession(over: Partial<Session> = {}): Session {
   return {
@@ -230,6 +231,22 @@ test("idle past the threshold with a RUNNING task is stuck", () => {
   assert.match(stall!.reason, /idle 20m with work unfinished/);
 });
 
+test("a resident's standing task is not unfinished work between turns", () => {
+  const s = mkSession({ state: "idle", lastActivity: 0, task: mkTask({ kind: "resident" }) });
+  assert.equal(one(s, TH.unfinishedMs), null);
+  assert.equal(one(s, 999 * MIN), null);
+});
+
+test("resident tasks do not hide explicit outstanding work or active-turn stalls", () => {
+  const resident = mkSession({ state: "idle", lastActivity: 0, task: mkTask({ kind: "resident" }) });
+  const queued = one({ ...resident, queue: mkQueue({ openCount: 1 }) }, TH.unfinishedMs);
+  assert.equal(queued?.kind, "unfinished-work");
+  assert.deepEqual(queued?.facts, { kind: "unfinished-work", task: null, queueOpen: 1 });
+  assert.equal(one(resident, TH.unfinishedMs, TH, [mkRun()])?.kind, "workflow-parked");
+  assert.equal(one({ ...resident, state: "working" }, TH.workingMs)?.kind, "silent-working");
+  assert.equal(one({ ...resident, note: mkNote() }, TH.escalationMs)?.kind, "escalated");
+});
+
 test("idle past the threshold with an un-drained queue is stuck", () => {
   const s = mkSession({
     state: "idle",
@@ -434,6 +451,35 @@ test("waiting_for_pr and waiting_for_inspector wait on machinery, not on the ses
   }
 });
 
+test("a workflow that owns the next move keeps open work from becoming a session stall", () => {
+  const s = mkSession({
+    state: "idle",
+    lastActivity: 0,
+    task: mkTask({ status: "running" }),
+    queue: mkQueue({ openCount: 1, drained: false }),
+  });
+  const now = TH.unfinishedMs;
+  for (const status of WORKFLOW_RUN_STATUSES) {
+    const expected = workflowRunParkedOnSession(status) ? "workflow-parked"
+      : workflowRunIsOpen(status) ? null : "unfinished-work";
+    assert.equal(one(s, now, TH, [mkRun({ status })])?.kind ?? null, expected, status);
+  }
+  const active = mkRun({ id: "sibling", status: "running" });
+  assert.equal(one(s, now, TH, [mkRun(), active]), null);
+  assert.equal(one(s, now, TH, [{ ...active, sessionId: "other" }])?.kind, "unfinished-work");
+});
+
+test("a workflow that owns the next move suppresses silence and escalation stalls", () => {
+  const run = mkRun({ status: "running" });
+  const working = mkSession({ state: "working", lastActivity: 0 });
+  const escalated = mkSession({ note: mkNote({ disposition: "escalated", updatedAt: 0 }) });
+  const now = Math.max(TH.workingMs, TH.escalationMs);
+  assert.equal(one(working, now)?.kind, "silent-working");
+  assert.equal(one(escalated, now)?.kind, "escalated");
+  assert.equal(one(working, now, TH, [run]), null);
+  assert.equal(one(escalated, now, TH, [run]), null);
+});
+
 test("a parked run is reported ahead of an open task - it is the more specific cause", () => {
   const s = mkSession({
     state: "idle",
@@ -526,6 +572,37 @@ test("detectStalls matches each parked run to the session it is bound to", () =>
     stalls.map((x) => [x.sessionId, x.workflowRunId]),
     [["a", "run-a"], ["b", "run-b"]],
   );
+});
+
+test("the indexed fleet pass matches the individual rules using the full run list", () => {
+  const sessions = [
+    mkSession({ id: "working" }),
+    mkSession({ id: "unfinished", state: "idle", task: mkTask({ status: "running" }) }),
+    mkSession({ id: "parked", state: "idle" }),
+    mkSession({ id: "owned", state: "idle", note: mkNote() }),
+    mkSession({ id: "escalated", note: mkNote() }),
+    mkSession({ id: "quiet", state: "idle" }),
+  ];
+  const runs = [
+    mkRun({ id: "orphan", sessionId: null }),
+    mkRun({ id: "parked-first", sessionId: "parked", status: "waiting_for_new_head" }),
+    mkRun({ id: "owned-parked", sessionId: "owned" }),
+    mkRun({ id: "parked-second", sessionId: "parked" }),
+    mkRun({ id: "owned-active", sessionId: "owned", status: "running" }),
+  ];
+  const unpushed: UnpushedByRun = new Map([
+    ["parked-first", { state: "ahead", commits: 2, branch: "fix", upstream: "origin/fix" }],
+  ]);
+  const at = 30 * MIN;
+  const expected = sessions.flatMap((session) => {
+    const stall = detectStall(session, sessions, runs, unpushed, at);
+    return stall ? [stall] : [];
+  });
+  assert.deepEqual(expected.map(({ kind }) => kind), [
+    "silent-working", "unfinished-work", "workflow-parked", "escalated",
+  ]);
+  assert.equal(expected.find(({ kind }) => kind === "workflow-parked")?.workflowRunId, "parked-first");
+  assert.deepEqual(detectStalls(sessions, runs, unpushed, at), expected);
 });
 
 test("an empty run list is the pre-workflow behaviour exactly", () => {
@@ -636,6 +713,7 @@ test("a session that moved and then stalled again is a new episode, with the sam
   // Idle again on the same open task after a turn of work.
   const idle = (spokeAt: number) =>
     one(mkSession({ state: "idle", lastActivity: spokeAt, task: mkTask({ id: "t1" }) }), spokeAt + 30 * MIN)!;
+  assert.equal(idle(60 * MIN).since, 60 * MIN);
   assert.notEqual(idle(0).fingerprint, idle(60 * MIN).fingerprint);
   // Foreman escalates the same text again: a new note, a new row.
   const escalated = (at: number) =>

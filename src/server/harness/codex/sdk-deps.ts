@@ -1,4 +1,7 @@
-import { spawn } from "node:child_process";
+import { constants as bufferConstants } from "node:buffer";
+import type { NamedAgentEnvironment } from "../../executables/named-variable.ts";
+import { spawnSdkChild } from "../../sdk/spawn-child.ts";
+import type { SdkChildOwner } from "../types.ts";
 import { StringDecoder } from "node:string_decoder";
 import { locateExecutable } from "../../executables/locator.ts";
 import { sdkSubprocessEnv } from "../claude/sdk-deps.ts";
@@ -47,12 +50,9 @@ export function spawnAppServer(
   args: readonly string[],
   cwd: string,
   env: Record<string, string | undefined>,
+  owner?: SdkChildOwner,
 ): AppServerTransport {
-  const child = spawn(executable, ["app-server", ...args], {
-    cwd,
-    env,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const child = spawnSdkChild(executable, ["app-server", ...args], {cwd, env}, owner);
   const failure: { error: Error | null } = { error: null };
   const fail = (err: Error): void => {
     failure.error ??= err;
@@ -60,20 +60,53 @@ export function spawnAppServer(
   };
   child.on("error", fail);
   child.stdin?.on("error", fail);
-  const frames = readFrames(child, failure);
+  const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
+  let launching = !!owner;
+  let diagnostic = "";
+  async function* frames() {
+    let pipeError: unknown;
+    try {
+      for await (const frame of readFrames(child, failure)) {
+        launching = false;
+        diagnostic = "";
+        yield frame;
+      }
+    } catch (error) {
+      // The initialize write can lose its pipe before the launcher's exit status arrives.
+      if (!launching || (error as NodeJS.ErrnoException).code !== "EPIPE") throw error;
+      pipeError = error;
+    }
+    if (!launching) return;
+    // A gated spawn can start the shell successfully and fail at exec. EOF can
+    // precede its exit status. Bound this startup check if a live server lost stdout.
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([closed, new Promise<void>(resolve => { timer = setTimeout(resolve, 500); })]);
+    } finally { clearTimeout(timer); }
+    if (child.exitCode !== null && child.exitCode !== 0) {
+      // Only surface the classification and configured path. Vendor stderr can
+      // contain private session details and shell error formats vary by platform.
+      const missing = child.exitCode === 127 || /no such file|not found|bad interpreter/i.test(diagnostic);
+      throw new Error(`Could not start Codex executable ${executable}: ${missing ? "executable or interpreter not found" : "execution refused"} (exit ${child.exitCode})`);
+    }
+    if (pipeError) throw pipeError;
+  }
   // Read and discard: the server logs to stderr, and a pipe nobody drains fills its buffer
   // and blocks the process that is writing to it. Kept out of the daemon's own log because
   // it is per-turn tracing, not a fault report - a fault arrives as an `error` notification.
-  child.stderr?.resume();
+  child.stderr?.on("data", (chunk: Buffer) => {
+    if (launching && diagnostic.length < 2048) diagnostic += chunk.subarray(0, 2048 - diagnostic.length).toString();
+  });
   return {
     pid: child.pid ?? null,
+    runtimeClosed: closed,
     send(frame) {
       if (!child.stdin || child.stdin.destroyed) {
         throw new Error("this session's app-server has closed its input");
       }
       child.stdin.write(`${JSON.stringify(frame)}\n`);
     },
-    frames,
+    frames: frames(),
     async close() {
       if (child.exitCode !== null || child.signalCode !== null) return;
       // Closing stdin is the graceful stop: the server finishes what it is writing and
@@ -94,27 +127,63 @@ export function spawnAppServer(
 }
 
 /**
+ * The longest single frame `readFrames` will assemble, in UTF-16 code units: the longest
+ * string V8 can build at all. A frame past it cannot be held, so it is refused by name
+ * instead of surfacing as the engine's bare `RangeError: Invalid string length`.
+ */
+const MAX_FRAME_CHARS = bufferConstants.MAX_STRING_LENGTH;
+
+/**
  * The server's stdout as parsed frames: JSONL, one object per line.
  *
  * Hand-rolled rather than `readline` because the stream is not text this daemon owns: a
  * line is whatever arrives between `\n`s, and a chunk boundary can fall anywhere. An
  * unparseable line is SKIPPED rather than thrown - the server interleaves nothing on
- * stdout today, but a future banner there must not take a session down.
+ * stdout today, but a future banner there must not take a session down. Text after the
+ * last `\n` is a frame that has not finished arriving, never a frame.
+ *
+ * COST. A frame can be enormous: `thread/resume` answers with the thread's whole history
+ * in one line, tens or hundreds of megabytes for a long-lived session. The unfinished
+ * line is therefore kept as the pieces that arrived, and only the NEW chunk is searched
+ * for a newline. Appending each chunk to one string and searching all of it again made
+ * the work grow with the square of the frame: measured, a 100 MB frame cost about 8
+ * seconds of the daemon's main thread and a 200 MB one about 38, and every dashboard
+ * request and every other session queued behind that while a restart restored sessions.
+ *
+ * `maxFrameChars` is a parameter only so a test can reach the ceiling without allocating it.
  */
-export async function* readFrames(child: {
-  stdout: NodeJS.ReadableStream | null;
-}, failure: { error: Error | null }): AsyncGenerator<unknown> {
+export async function* readFrames(
+  child: { stdout: NodeJS.ReadableStream | null },
+  failure: { error: Error | null },
+  maxFrameChars: number = MAX_FRAME_CHARS,
+): AsyncGenerator<unknown> {
   if (failure.error) throw failure.error;
   const stdout = child.stdout;
   if (!stdout) return;
   const decoder = new StringDecoder("utf8");
-  let buf = "";
+  const pieces: string[] = [];
+  let held = 0;
+  const hold = (piece: string): void => {
+    held += piece.length;
+    if (held > maxFrameChars) {
+      throw new Error(
+        `the Codex app-server sent one message longer than ${Math.round(maxFrameChars / (1024 * 1024))} MiB, ` +
+          "which is more than this daemon can hold as a single string. Resuming a thread answers with " +
+          "the thread's whole history in one message, so a session whose history has grown this large " +
+          "cannot be restored through that call.",
+      );
+    }
+    pieces.push(piece);
+  };
   for await (const chunk of stdout) {
-    buf += decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    let text = decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     let nl: number;
-    while ((nl = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
+    while ((nl = text.indexOf("\n")) >= 0) {
+      hold(text.slice(0, nl));
+      text = text.slice(nl + 1);
+      const line = (pieces.length === 1 ? pieces[0]! : pieces.join("")).trim();
+      pieces.length = 0;
+      held = 0;
       if (!line) continue;
       try {
         yield JSON.parse(line) as unknown;
@@ -122,8 +191,8 @@ export async function* readFrames(child: {
         // Not a frame. See above.
       }
     }
+    if (text) hold(text);
   }
-  buf += decoder.end();
   if (failure.error) throw failure.error;
 }
 
@@ -142,8 +211,10 @@ export interface CodexSdkDeps {
     cwd: string,
     stateHome?: string,
     options?: {
+      childOwner?: SdkChildOwner;
       residentStateDir?: string;
       codexHome?: string;
+      namedEnvironment?: NamedAgentEnvironment;
       traceContext?: AgentTraceContext | null;
       /** This session's work unit, or null. One server per session, so it is session-scoped. */
       workUnitId?: string | null;
@@ -163,8 +234,9 @@ export function codexAppServerEnv(
   stateHome?: string,
   traceContext?: AgentTraceContext | null,
   workUnitId?: string | null,
+  namedEnvironment?: NamedAgentEnvironment,
 ): Record<string, string | undefined> {
-  return withWorkUnit(withAgentTraceContext(sdkSubprocessEnv(base, cwd, stateHome), traceContext), workUnitId);
+  return withWorkUnit(withAgentTraceContext(sdkSubprocessEnv(base, cwd, stateHome, namedEnvironment), traceContext), workUnitId);
 }
 
 export const defaultCodexSdkDeps: CodexSdkDeps = {
@@ -174,9 +246,9 @@ export const defaultCodexSdkDeps: CodexSdkDeps = {
     // machine-installed hooks firing inside them would all key to that one card. Shared
     // with Claude's driver rather than restated, because it is a fact about the DAEMON's
     // environment, not about either harness.
-    const env = codexAppServerEnv(process.env, cwd, stateHome, options?.traceContext, options?.workUnitId);
+    const env = codexAppServerEnv(process.env, cwd, stateHome, options?.traceContext, options?.workUnitId, options?.namedEnvironment);
     if (options?.residentStateDir) env.RESIDENT_STATE_DIR = options.residentStateDir;
     if (options?.codexHome) env.CODEX_HOME = options.codexHome;
-    return spawnAppServer(await codexExecutable(), args, cwd, env);
+    return spawnAppServer(await codexExecutable(), args, cwd, env, options?.childOwner);
   },
 };

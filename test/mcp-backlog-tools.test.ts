@@ -3,8 +3,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, test, type TestContext } from "node:test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
@@ -15,10 +14,11 @@ import { LOCAL_PLAN_VALIDATION_WORKFLOW_ID, NO_MISTAKES_REVIEW_WORKFLOW_ID, PLAN
 import { McpTaskConfigurationSchema, type McpTaskSnapshot } from "../src/shared/protocol.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import type { TaskArchiveGate } from "../src/server/tasks.ts";
+import { tempDir } from "./temp-root.mjs";
 
 ensureNativeStateLockAddon();
 
-const home = mkdtempSync(join(tmpdir(), "mission-mcp-backlog-"));
+const home = tempDir("mission-mcp-backlog-");
 const repos = join(home, "repos");
 process.env.MISSION_HOME = home;
 process.env.MISSION_WORKSPACE_DIRS = repos;
@@ -62,6 +62,9 @@ async function fixture(t: TestContext, oldDaemon = false, archives?: TaskArchive
     port: 0,
     fetch: (req) => {
       const path = new URL(req.url).pathname;
+      // The MCP child reads the report guidance once as it starts (`post_report`'s description); these
+      // tests count the tool requests, so that startup read is answered and not recorded.
+      if (path === "/mcp/reports/guidance") return app.fetch(req);
       paths.push(path);
       if (oldDaemon && (path === "/mcp/v3/tasks" || path.endsWith("/update") || path.endsWith("/dispatch") || path === "/mcp/tasks/delete" || path === "/mcp/tasks/cancel")) {
         return new Response("Not Found", { status: 404 });
@@ -106,8 +109,10 @@ async function fixture(t: TestContext, oldDaemon = false, archives?: TaskArchive
     return (await call("create_task", { title: "Backlog work", intent: "Deliver the requested change", repository: repoA, ...over }))!;
   }
   function disconnectHttp() {
-    // Keep the port reserved but terminate connections before any HTTP response can exist.
+    // Keep the port reserved but terminate connections before any HTTP response can exist. The
+    // child's startup read may have left a keep-alive socket open, so that one is dropped too.
     server.on("connection", (socket) => socket.destroy());
+    (server as unknown as { closeAllConnections(): void }).closeAllConnections();
   }
   return { client, call, create, registry, tasks, app, paths, reviews, disconnectHttp };
 }
@@ -275,8 +280,7 @@ test("MCP configuration and exact local plan inputs coexist without changing eit
   assert.deepEqual(read.planInputs, planInputs);
   assert.deepEqual(read.dependencies, stored.dependencies);
 
-  await t.test("update_task previews and atomically replaces exact pins and prerequisites", async (t) => {
-    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  await t.test("update_task previews and atomically replaces exact pins and prerequisites", async () => {
     const subject = await f.create({ workflowId: null, planInputs, planPrerequisites: [identity],
       dependencies: [{ type: "task", taskId: code.id }] });
     const second = await savePlan(planAuthority(f.registry, f.registry.getSession("sdk:backlog-test")!, "repo-01"), {
@@ -287,9 +291,6 @@ test("MCP configuration and exact local plan inputs coexist without changing eit
     const to = { ...identity, revision: second.manifest.revision, files: ["phase.md"] };
     const before = getTask(subject.id)!;
     const planInputChange = { from: planInputs[0], to, expectedUpdatedAt: before.updatedAt };
-    await f.call("update_task", { taskId: subject.id, planInputChange, previewOnly: true }, /preview is disabled/);
-    applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: true });
-    t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: false }));
     for (const conflicting of [{ planInputs: [to] }, { dependencies: [] }]) {
       await f.call("update_task", { taskId: subject.id, planInputChange, ...conflicting },
         /Use planInputChange separately from planInputs and dependencies/);
@@ -310,13 +311,11 @@ test("MCP configuration and exact local plan inputs coexist without changing eit
     await f.call("update_task", { taskId: subject.id, planInputChange }, /Task changed|Pinned input changed/);
     const deps = before.dependencies.map(edge => edge.type === "task" ? { type: "task", taskId: edge.taskId }
       : { type: "plan", ...identity });
-    applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: false });
     await f.call("update_task", { taskId: subject.id, planInputs, dependencies: deps });
-    assert.deepEqual(getTask(subject.id)!.planInputs, planInputs, "raw MCP atomic updates remain available with the preview disabled");
+    assert.deepEqual(getTask(subject.id)!.planInputs, planInputs, "raw MCP atomic updates remain available");
     const restored = getTask(subject.id)!;
     await f.call("update_task", { taskId: subject.id, planInputs: [to] }, /must also be an exact Markdown input/);
-    await f.call("update_task", { taskId: subject.id, planInputChange: { from: planInputs[0], to } }, /preview is disabled/);
-    assert.deepEqual(getTask(subject.id), restored, "validation and the new action gate still refuse without writing");
+    assert.deepEqual(getTask(subject.id), restored, "validation still refuses without writing");
     const dashboard = await f.app.request("/api/tasks/" + subject.id + "/update", {
       method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
       body: JSON.stringify({ planInputs: [to], dependencies: [
@@ -324,7 +323,7 @@ test("MCP configuration and exact local plan inputs coexist without changing eit
       ] }),
     });
     assert.equal(dashboard.status, 200, await dashboard.clone().text());
-    assert.deepEqual(getTask(subject.id)!.planInputs, [to], "dashboard atomic updates also remain available with the preview disabled");
+    assert.deepEqual(getTask(subject.id)!.planInputs, [to], "dashboard atomic updates also remain available");
     assert.deepEqual(getTask(subject.id)!.dependencies[0], before.dependencies[0]);
   });
 
@@ -390,10 +389,11 @@ test("MCP advertises and persists every backlog configuration field without laun
   const created = await f.create({
     kind: "bugfix", agent: "codex", model: "gpt-6-sol", effort: "high",
     workflowId: NO_MISTAKES_REVIEW_WORKFLOW_ID, enabled: false,
-    priority: "high", labels: [" api ", "api", "mcp"],
+    priority: "high", labels: [" api ", "api", "mcp"], callSign: "  Atlas ",
     additionalRepositories: ["secondary"], dependsOnTaskIds: [prerequisite.id],
   });
   const stored = getTask(created.id)!;
+  assert.equal(created.callSign, "Atlas", "the call sign is trimmed and saved");
   assert.equal(created.agent, "codex");
   assert.equal(created.model, "gpt-6-sol");
   assert.equal(created.effort, "high");
@@ -899,9 +899,6 @@ test("concurrent backlog-only edits refuse a stale update and preserve the newer
 
 test("update_task preview uses the preparation base after an in-flight title settles", async (t) => {
   const f = await fixture(t);
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: true });
-  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "pinned-plan-change", enabled: false }));
   const task = await f.create({ workflowId: null });
   const titling = (f.tasks as unknown as { titling: Map<string, Promise<void>> }).titling;
   let finishTitle!: () => void;
@@ -1213,7 +1210,7 @@ test("read tools include durable attached-repository PRs without live session fe
 test("the MCP tools carry the work unit: a plan's phase task shares it, and list_tasks filters by it", async (t) => {
   const f = await fixture(t);
   const createTool = (await f.client.listTools()).tools.find((tool) => tool.name === "create_task")!;
-  assert.deepEqual((createTool.inputSchema.properties?.workUnit as { enum?: string[] }).enum, ["inherit", "new"]);
+  assert.deepEqual((createTool.inputSchema.properties?.workUnit as { enum?: string[] })?.enum, ["inherit", "new"]);
   const listTool = (await f.client.listTools()).tools.find((tool) => tool.name === "list_tasks")!;
   assert.ok(listTool.inputSchema.properties?.workUnitId);
 

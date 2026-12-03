@@ -1,19 +1,17 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync, rmSync } from "node:fs";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { ReportAwaitingBody, ReportBlockerBody } from "../src/shared/protocol.ts";
 import type { Session } from "../src/shared/types.ts";
-import { SESSION_AWAITING_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { mkMuxHandle, mkSession, mkTask } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // A session idle on purpose while a background process finishes (issue #1596). The record is
 // keyed by the note key like a blocker, but it ends on the session's own next turn, on exit,
 // with its task, or on a clear, and its hold lifts by itself at the deadline it declared.
 
-const home = mkdtempSync(join(tmpdir(), "mission-session-awaiting-"));
+const home = tempDir("mission-session-awaiting-");
 process.env.MISSION_HOME = home;
 
 const {
@@ -26,7 +24,6 @@ const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
 const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
 const { sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
@@ -1133,7 +1130,7 @@ test("a wait whose bookkeeping cannot be written never stops a session or a ques
   assert.equal(registry.clearAwaiting(d.syntheticId, "operator"), true);
 });
 
-test("a wait clear that fails as a side effect never stops a task write, the preview switching off, or a hook", (t) => {
+test("a wait clear that fails as a side effect never stops a task write or a hook", (t) => {
   const errors = t.mock.method(console, "error", () => {});
   const registry = new Registry();
   t.after(wireNudges(registry));
@@ -1142,18 +1139,6 @@ test("a wait clear that fails as a side effect never stops a task write, the pre
   const failFor = (sessionId: string) => openDb().exec(`CREATE TEMP TRIGGER awaiting_audit_down BEFORE INSERT ON session_events
     WHEN NEW.kind = 'session_awaiting_cleared' AND NEW.session_id = '${sessionId}' BEGIN SELECT RAISE(ABORT, 'audit down'); END`);
   const restore = () => openDb().exec("DROP TRIGGER IF EXISTS awaiting_audit_down");
-
-  // The preview switched off: the first wait's clear fails, the second's still ends.
-  // Every wait standing in the shared database ends but the one whose clear fails.
-  const standing = loadSessionAwaitings().length;
-  failFor(first.syntheticId);
-  try {
-    assert.equal(registry.clearAllAwaitings("flag"), standing - 1, "one failed clear stopped the rest");
-  } finally {
-    restore();
-  }
-  assert.ok(registry.getAwaiting(first.syntheticId), "the failed clear dropped its wait anyway");
-  assert.equal(registry.getAwaiting(second.syntheticId), null);
 
   // A task reaching a terminal status: its write completes though its wait's clear fails.
   const task = mkTask({ id: `task-guarded-${++seq}`, sessionId: first.syntheticId, status: "running", worktreePath: first.cwd });
@@ -1500,35 +1485,6 @@ test("a missed turn is judged from the transcript even after report_status marke
   assert.equal(clearedEvents(d.syntheticId).at(-1)?.actor, "wake");
 });
 
-test("a declaration whose request body is read after the preview switched off is refused", async () => {
-  const registry = new Registry();
-  const app = mkApp(registry);
-  const sdk = registry.registerSdkSession({ id: `sdk:awaiting-${++seq}`, agent: "claude", name: "embedded", cwd: "/repo", agentSessionId: `agent-aw-flag-${seq}` });
-  applyFeatureFlagIntent({ kind: "flag", id: SESSION_AWAITING_FLAG_ID, enabled: true });
-  try {
-    const payload = new TextEncoder().encode(JSON.stringify({ env: {}, sessionId: sdk.id, ...wire() }));
-    // The preview is switched off while the body is still arriving, after the route's gate ran.
-    const stream = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        applyFeatureFlagIntent({ kind: "flag", id: SESSION_AWAITING_FLAG_ID, enabled: false });
-        controller.enqueue(payload);
-        controller.close();
-      },
-    });
-    const res = await app.request("/mcp/awaiting", {
-      method: "POST",
-      headers: { host: "127.0.0.1", "content-type": "application/json", "x-harness-token": ensureToken() },
-      body: stream,
-      duplex: "half",
-    } as RequestInit);
-    assert.equal(res.status, 404, "a declaration landed after the preview was switched off");
-    assert.equal((await res.json()).feature, SESSION_AWAITING_FLAG_ID);
-    assert.equal(registry.getAwaiting(sdk.id), null);
-  } finally {
-    applyFeatureFlagIntent({ kind: "flag", id: SESSION_AWAITING_FLAG_ID, enabled: false });
-  }
-});
-
 test("a restart reloads the wait, and drops it once its session has been gone past the grace", () => {
   const d = mkDiscovered({ agentSessionId: `agent-restart-${seq + 1}` } as Partial<DiscoveredSession>);
   const first = new Registry();
@@ -1749,7 +1705,7 @@ function mkApp(registry: RegistryT) {
   });
 }
 
-test("the MCP routes bind to the caller and follow the preview; the session clears its own standing wait and the dashboard clears as the operator", async (t) => {
+test("the MCP routes bind to the caller; the session clears its own standing wait and the dashboard clears as the operator", async (t) => {
   const registry = new Registry();
   t.after(maintainScoutSessionCredentials(registry));
   const app = mkApp(registry);
@@ -1777,117 +1733,95 @@ test("the MCP routes bind to the caller and follow the preview; the session clea
     body: JSON.stringify(body),
   });
 
-  // Off by default: the declaration route is gone and says which feature gates it.
-  applyFeatureFlagIntent({ kind: "flag", id: SESSION_AWAITING_FLAG_ID, enabled: false });
-  const off = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire() });
-  assert.equal(off.status, 404);
-  assert.equal((await off.json()).feature, SESSION_AWAITING_FLAG_ID);
+  // `expectedBy` is required, must be an ISO 8601 date-time with a zone, and is bounded: in the
+  // future and no more than 240 minutes out.
+  const { expectedBy: _required, ...missing } = wire();
+  assert.equal((await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...missing })).status, 400, "expectedBy is required");
+  assert.equal((await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire("in twenty minutes") })).status, 400);
+  // Inside the allowed window, so the missing zone is the only thing wrong with it.
+  const zoneless = new Date(Date.now() + 20 * MIN).toISOString().slice(0, 19);
+  const noZone = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(zoneless) });
+  assert.equal(noZone.status, 400, "a date-time with no zone");
+  const noZoneError = JSON.stringify(await noZone.json());
+  assert.match(noZoneError, /expectedBy/);
+  assert.match(noZoneError, /datetime|date-time|ISO/i, "the refusal did not name the date-time format");
+  assert.doesNotMatch(noZoneError, /in the future|at most 240 minutes/, "the refusal came from the deadline bounds, not the zone rule");
+  const past = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(Date.now() - MIN) });
+  assert.equal(past.status, 400);
+  assert.match((await past.json()).error, /in the future/);
+  const beyond = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(Date.now() + 241 * MIN) });
+  assert.equal(beyond.status, 400, "past the ceiling");
+  assert.match((await beyond.json()).error, /at most 240 minutes/);
+  assert.equal(registry.getAwaiting(sdk.id), null, "a refused declaration was stored");
+  assert.equal((await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(), referenceUrl: "ftp://nope" })).status, 400);
+  assert.equal((await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(), wakeSource: "hope" })).status, 400);
+  // Just inside the ceiling is accepted over the wire too (the exact limits are pinned above,
+  // where the clock is injected).
+  const edge = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(Date.now() + 240 * MIN - 5_000) });
+  assert.equal(edge.status, 200);
+  assert.equal(registry.clearAwaiting(sdk.id, "operator"), true);
+  const set = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire() });
+  assert.equal(set.status, 200);
+  const created = (await set.json()) as { created: boolean; awaiting: { id: string } };
+  assert.equal(created.created, true);
+  assert.equal(registry.getAwaiting(sdk.id)?.what, WHAT);
+
+  // The session ends its own standing wait: cleared, gone from SQLite, and attributed to it.
+  const ownKey = noteKeyFor(registry.getSession(sdk.id)!);
+  const own = await mcp("/mcp/awaiting/clear", { env: {}, sessionId: sdk.id, resolution: "build cancelled" });
+  assert.equal(own.status, 200);
+  assert.deepEqual(await own.json(), { sessionId: sdk.id, cleared: true });
   assert.equal(registry.getAwaiting(sdk.id), null);
+  assert.ok(!loadSessionAwaitings().some((row) => row.noteKey === ownKey), "the session's clear left the wait stored");
+  const ownEvent = clearedEvents(sdk.id).at(-1)!;
+  assert.equal(ownEvent.actor, "session");
+  assert.equal(ownEvent.resolution, "build cancelled");
+  assert.equal(typeof ownEvent.durationMs, "number");
+  const redeclared = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire() });
+  assert.equal(redeclared.status, 200);
+  created.awaiting = ((await redeclared.json()) as { awaiting: { id: string } }).awaiting;
 
-  applyFeatureFlagIntent({ kind: "flag", id: SESSION_AWAITING_FLAG_ID, enabled: true });
-  try {
-    // `expectedBy` is required, must be an ISO 8601 date-time with a zone, and is bounded: in the
-    // future and no more than 240 minutes out.
-    const { expectedBy: _required, ...missing } = wire();
-    assert.equal((await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...missing })).status, 400, "expectedBy is required");
-    assert.equal((await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire("in twenty minutes") })).status, 400);
-    // Inside the allowed window, so the missing zone is the only thing wrong with it.
-    const zoneless = new Date(Date.now() + 20 * MIN).toISOString().slice(0, 19);
-    const noZone = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(zoneless) });
-    assert.equal(noZone.status, 400, "a date-time with no zone");
-    const noZoneError = JSON.stringify(await noZone.json());
-    assert.match(noZoneError, /expectedBy/);
-    assert.match(noZoneError, /datetime|date-time|ISO/i, "the refusal did not name the date-time format");
-    assert.doesNotMatch(noZoneError, /in the future|at most 240 minutes/, "the refusal came from the deadline bounds, not the zone rule");
-    const past = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(Date.now() - MIN) });
-    assert.equal(past.status, 400);
-    assert.match((await past.json()).error, /in the future/);
-    const beyond = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(Date.now() + 241 * MIN) });
-    assert.equal(beyond.status, 400, "past the ceiling");
-    assert.match((await beyond.json()).error, /at most 240 minutes/);
-    assert.equal(registry.getAwaiting(sdk.id), null, "a refused declaration was stored");
-    assert.equal((await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(), referenceUrl: "ftp://nope" })).status, 400);
-    assert.equal((await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(), wakeSource: "hope" })).status, 400);
-    // Just inside the ceiling is accepted over the wire too (the exact limits are pinned above,
-    // where the clock is injected).
-    const edge = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(Date.now() + 240 * MIN - 5_000) });
-    assert.equal(edge.status, 200);
-    assert.equal(registry.clearAwaiting(sdk.id, "operator"), true);
-    const set = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire() });
-    assert.equal(set.status, 200);
-    const created = (await set.json()) as { created: boolean; awaiting: { id: string } };
-    assert.equal(created.created, true);
-    assert.equal(registry.getAwaiting(sdk.id)?.what, WHAT);
+  // A Clear sent from a view of the previous declaration is refused once the session has
+  // declared again, even though it is the same continuing wait: the sender never saw the new
+  // reason or deadline it would be ending.
+  const viewed = created.awaiting.id;
+  const moved = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(Date.now() + 45 * MIN) });
+  assert.equal(moved.status, 200);
+  const redeclaredAgain = ((await moved.json()) as { created: boolean; awaiting: { id: string } });
+  assert.equal(redeclaredAgain.created, false);
+  assert.notEqual(redeclaredAgain.awaiting.id, viewed);
+  const staleView = await api(`/api/sessions/${sdk.id}/awaiting/clear`, { awaitingId: viewed });
+  assert.equal(staleView.status, 409, "a Clear from an earlier view ended the re-declared wait");
+  assert.ok(registry.getAwaiting(sdk.id), "the refused Clear removed the wait");
+  created.awaiting = redeclaredAgain.awaiting;
 
-    // The session ends its own standing wait: cleared, gone from SQLite, and attributed to it.
-    const ownKey = noteKeyFor(registry.getSession(sdk.id)!);
-    const own = await mcp("/mcp/awaiting/clear", { env: {}, sessionId: sdk.id, resolution: "build cancelled" });
-    assert.equal(own.status, 200);
-    assert.deepEqual(await own.json(), { sessionId: sdk.id, cleared: true });
-    assert.equal(registry.getAwaiting(sdk.id), null);
-    assert.ok(!loadSessionAwaitings().some((row) => row.noteKey === ownKey), "the session's clear left the wait stored");
-    const ownEvent = clearedEvents(sdk.id).at(-1)!;
-    assert.equal(ownEvent.actor, "session");
-    assert.equal(ownEvent.resolution, "build cancelled");
-    assert.equal(typeof ownEvent.durationMs, "number");
-    const redeclared = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire() });
-    assert.equal(redeclared.status, 200);
-    created.awaiting = ((await redeclared.json()) as { awaiting: { id: string } }).awaiting;
+  // A Clear that names no wait at all is refused too: it could end one declared after the
+  // caller looked, so the dashboard and every controller must say which wait they saw.
+  const unnamed = await api(`/api/sessions/${sdk.id}/awaiting/clear`, { resolution: "CI was cancelled" });
+  assert.equal(unnamed.status, 400, "a Clear naming no wait ended the standing one");
+  assert.ok(registry.getAwaiting(sdk.id), "the refused unnamed Clear removed the wait");
 
-    // A Clear sent from a view of the previous declaration is refused once the session has
-    // declared again, even though it is the same continuing wait: the sender never saw the new
-    // reason or deadline it would be ending.
-    const viewed = created.awaiting.id;
-    const moved = await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire(Date.now() + 45 * MIN) });
-    assert.equal(moved.status, 200);
-    const redeclaredAgain = ((await moved.json()) as { created: boolean; awaiting: { id: string } });
-    assert.equal(redeclaredAgain.created, false);
-    assert.notEqual(redeclaredAgain.awaiting.id, viewed);
-    const staleView = await api(`/api/sessions/${sdk.id}/awaiting/clear`, { awaitingId: viewed });
-    assert.equal(staleView.status, 409, "a Clear from an earlier view ended the re-declared wait");
-    assert.ok(registry.getAwaiting(sdk.id), "the refused Clear removed the wait");
-    created.awaiting = redeclaredAgain.awaiting;
-
-    // A Clear that names no wait at all is refused too: it could end one declared after the
-    // caller looked, so the dashboard and every controller must say which wait they saw.
-    const unnamed = await api(`/api/sessions/${sdk.id}/awaiting/clear`, { resolution: "CI was cancelled" });
-    assert.equal(unnamed.status, 400, "a Clear naming no wait ended the standing one");
-    assert.ok(registry.getAwaiting(sdk.id), "the refused unnamed Clear removed the wait");
-
-    // A Clear aimed at a wait the caller never saw is refused; the current one clears.
-    assert.equal((await api(`/api/sessions/${sdk.id}/awaiting/clear`, { awaitingId: "some-other-wait" })).status, 409);
-    const cleared = await api(`/api/sessions/${sdk.id}/awaiting/clear`, { awaitingId: created.awaiting.id });
-    assert.deepEqual(await cleared.json(), { ok: true, cleared: true });
-    assert.equal(registry.getAwaiting(sdk.id), null);
-    assert.equal(clearedEvents(sdk.id).at(-1)?.actor, "operator");
-    const again = await mcp("/mcp/awaiting/clear", { env: {}, sessionId: sdk.id, resolution: "cancelled" });
-    assert.deepEqual(await again.json(), { sessionId: sdk.id, cleared: false });
-    // Bound to the caller's signed credential: without one nothing is declared, and a body that
-    // names another session is refused rather than acted on for either session.
-    assert.equal((await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire() }, "")).status, 403);
-    assert.equal(registry.getAwaiting(sdk.id), null, "a declaration without the caller's credential landed");
-    assert.equal((await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire() }, otherCredential)).status, 403);
-    assert.equal(registry.getAwaiting(sdk.id), null, "another session's credential declared a wait on this one");
-    assert.equal(registry.getAwaiting(other.id), null, "a mismatched declaration was retargeted to its caller");
-    assert.equal(registry.reportAwaiting(sdk.id, body()).ok, true);
-    assert.equal((await mcp("/mcp/awaiting/clear", { env: {}, sessionId: sdk.id }, otherCredential)).status, 403);
-    assert.ok(registry.getAwaiting(sdk.id), "another session cleared this session's wait");
-    assert.equal((await mcp("/mcp/awaiting/clear", { env: {}, sessionId: sdk.id }, "")).status, 403);
-    assert.ok(registry.getAwaiting(sdk.id));
-    assert.equal(registry.clearAwaiting(sdk.id, "operator"), true);
-
-    // Switching the preview off ends every standing wait.
-    assert.equal(registry.reportAwaiting(sdk.id, body()).ok, true);
-    // Every wait standing in the shared database, not only this test's: a wait an earlier test
-    // left behind is ended too, which is what switching the preview off promises.
-    const standing = loadSessionAwaitings().length;
-    assert.ok(standing >= 1);
-    assert.equal(registry.clearAllAwaitings("flag"), standing);
-    assert.equal(registry.getAwaiting(sdk.id), null);
-    assert.equal(clearedEvents(sdk.id).at(-1)?.actor, "flag");
-  } finally {
-    applyFeatureFlagIntent({ kind: "flag", id: SESSION_AWAITING_FLAG_ID, enabled: false });
-  }
+  // A Clear aimed at a wait the caller never saw is refused; the current one clears.
+  assert.equal((await api(`/api/sessions/${sdk.id}/awaiting/clear`, { awaitingId: "some-other-wait" })).status, 409);
+  const cleared = await api(`/api/sessions/${sdk.id}/awaiting/clear`, { awaitingId: created.awaiting.id });
+  assert.deepEqual(await cleared.json(), { ok: true, cleared: true });
+  assert.equal(registry.getAwaiting(sdk.id), null);
+  assert.equal(clearedEvents(sdk.id).at(-1)?.actor, "operator");
+  const again = await mcp("/mcp/awaiting/clear", { env: {}, sessionId: sdk.id, resolution: "cancelled" });
+  assert.deepEqual(await again.json(), { sessionId: sdk.id, cleared: false });
+  // Bound to the caller's signed credential: without one nothing is declared, and a body that
+  // names another session is refused rather than acted on for either session.
+  assert.equal((await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire() }, "")).status, 403);
+  assert.equal(registry.getAwaiting(sdk.id), null, "a declaration without the caller's credential landed");
+  assert.equal((await mcp("/mcp/awaiting", { env: {}, sessionId: sdk.id, ...wire() }, otherCredential)).status, 403);
+  assert.equal(registry.getAwaiting(sdk.id), null, "another session's credential declared a wait on this one");
+  assert.equal(registry.getAwaiting(other.id), null, "a mismatched declaration was retargeted to its caller");
+  assert.equal(registry.reportAwaiting(sdk.id, body()).ok, true);
+  assert.equal((await mcp("/mcp/awaiting/clear", { env: {}, sessionId: sdk.id }, otherCredential)).status, 403);
+  assert.ok(registry.getAwaiting(sdk.id), "another session cleared this session's wait");
+  assert.equal((await mcp("/mcp/awaiting/clear", { env: {}, sessionId: sdk.id }, "")).status, 403);
+  assert.ok(registry.getAwaiting(sdk.id));
+  assert.equal(registry.clearAwaiting(sdk.id, "operator"), true);
 });
 
 test("read_sessions summarizes a wait with whether it is overdue, and control_session clears through the dashboard route", async () => {

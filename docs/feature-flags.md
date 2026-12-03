@@ -9,6 +9,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
 [Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) as previews.
+[Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) is on by default.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
 Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`; their features
 are always on.
@@ -175,6 +176,16 @@ restoring one without it leaves current choices alone. Its surface is `settings`
 Do not skip the default-on release: it gives operators a way to disable a problem before the
 feature becomes permanent. Removing a flag makes the feature unconditional by deleting its
 gates, not by resolving an unknown id as on.
+
+### Workflow history retention starts at default-on
+
+The operator approved an exception to the preview stage for `workflow-history-retention`.
+Existing installations enable age-based cleanup on upgrade. A valid saved history duration
+still applies, and installations with no saved duration use 30 days. The first sweep can
+delete eligible history that the legacy newest-runs floor protected and cancel stale blocked
+runs that are eligible for cleanup. Operators can select the legacy policy by turning off
+**Workflow history retention** under **Settings > Feature flags > Advanced**.
+See [workflow retention safeguards](workflows.md#retention-history-exports-and-workflow-health).
 
 ### Recorded exception: 23 previews retired without a default-on release
 

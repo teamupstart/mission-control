@@ -233,6 +233,11 @@ export interface WorkflowEngineOptions {
    * every persona node in every build.
    */
   unresolvedCheckLease?: (submissionId: string, nodeId: string) => boolean;
+  /**
+   * What a person must do before that unresolved lease can settle, if anything. A cleanup
+   * block normally clears itself; when it cannot, this is what the run says instead.
+   */
+  checkCleanupAttention?: (submissionId: string, nodeId: string) => string | null;
   /** Read per attempt, so a Settings edit lands on the next check or judge. */
   workflowPolicy?: () => WorkflowPolicy;
   /**
@@ -508,6 +513,7 @@ export class WorkflowEngine {
   private readonly checkLimit: CheckScheduler;
   private readonly checkDeps: NonNullable<WorkflowEngineOptions["checkDeps"]>;
   private readonly unresolvedCheckLease: NonNullable<WorkflowEngineOptions["unresolvedCheckLease"]>;
+  private readonly checkCleanupAttention: NonNullable<WorkflowEngineOptions["checkCleanupAttention"]>;
   private readonly workflowPolicy: () => WorkflowPolicy;
   private readonly workflowCommand: (slot: WorkflowCheckSlot) => WorkflowCommandView | null;
   private readonly stackDiffBase: NonNullable<WorkflowEngineOptions["stackDiffBase"]>;
@@ -551,6 +557,7 @@ export class WorkflowEngine {
       ?? createCheckScheduler(options.checkConcurrency ?? DEFAULT_CHECK_CONCURRENCY);
     this.checkDeps = options.checkDeps ?? (() => ({}));
     this.unresolvedCheckLease = options.unresolvedCheckLease ?? (() => false);
+    this.checkCleanupAttention = options.checkCleanupAttention ?? (() => null);
     this.workflowPolicy = options.workflowPolicy ?? getWorkflowPolicy;
     this.repositoryReview = new RepositoryReview(store, options.repositoryExecutor, this.workflowPolicy);
     this.workflowCommand = options.workflowCommand
@@ -2507,8 +2514,21 @@ export class WorkflowEngine {
     if (!gate) return;
     const submission = this.store.latestSubmission(run.id);
     if (!submission || submission.status !== "failed") return;
-    // The whole gate. Until the tree is accounted for, the block is still telling the truth.
-    if (this.unresolvedCheckLease(submission.id, gate.nodeId)) return;
+    // The whole gate. Until the tree is accounted for, the block is still telling the truth -
+    // unless the cleanup is waiting on a person, which the block then says in so many words.
+    if (this.unresolvedCheckLease(submission.id, gate.nodeId)) {
+      const attention = this.checkCleanupAttention(submission.id, gate.nodeId);
+      if (attention !== gate.attention) {
+        this.store.setRunState(run.id, "blocked", CHECK_CLEANUP_UNRESOLVED_PHASE, {
+          nodeId: gate.nodeId,
+          attempts: gate.attempts,
+          error: gate.error,
+          ...(attention === null ? {} : { attention }),
+        }, this.now());
+        this.onRunChanged(run.id);
+      }
+      return;
+    }
     const failed = this.store.latestAttemptForNode(submission.id, gate.nodeId);
     if (!failed || failed.state !== "error") return;
     const now = this.now();

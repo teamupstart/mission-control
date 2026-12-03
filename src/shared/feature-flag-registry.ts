@@ -28,6 +28,8 @@ export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
 export const LIVE_DURATION_FLAG_ID = "live-duration" as const;
 
+export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: LIVE_DURATION_FLAG_ID,
@@ -37,6 +39,16 @@ export const FEATURE_FLAGS = [
     optIn: true,
     sessionSetting: "Only the operator can configure automatic daemon shutdown.",
     keywords: ["duration", "deadline", "drain", "shutdown"],
+  },
+  {
+    id: WORKFLOW_HISTORY_RETENTION_FLAG,
+    label: "Workflow history retention",
+    description: "Expire finished history by age and automatically cancel stale blocked runs.",
+    // The operator explicitly approved automatic migration on upgrade, including for existing
+    // installations. A valid saved duration takes precedence over the 30-day default.
+    stage: "default-on",
+    sessionSetting: "Enabling this policy authorizes unattended cancellation and deletion of workflow history.",
+    keywords: ["history", "workflow", "retention", "cleanup", "blocked"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,

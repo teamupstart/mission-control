@@ -1404,7 +1404,7 @@ test("evidence pruning retains an older waiting repository reader and releases t
   store.setSubmissionState(settled, "completed");
   store.setRunState(runId, "completed", "complete", null, 6);
   assert.ok(store.hasActiveRepositoryClaim(older) && store.hasActiveRepositoryClaim(settled));
-  const pruned = store.runRetention({ rawEvidenceBefore: 7, completedRunsBefore: 0, maxCompletedRuns: 100, now: 8 });
+  const pruned = store.runRetention({ mode: "legacy", rawEvidenceBefore: 7, completedRunsBefore: 0, maxCompletedRuns: 100, now: 8 });
   assert.ok(pruned.compactedRunIds.includes(runId));
   assert.equal(store.getRun(runId)?.evidencePrunedAt, 8);
   assert.equal(store.transact(db => db.prepare("SELECT state FROM workflow_node_attempts WHERE id='prune-reader'").get()?.state), "waiting");

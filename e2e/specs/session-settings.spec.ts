@@ -411,6 +411,7 @@ test("typed Harnesses defaults and Display preferences update an open dashboard"
 });
 
 test("saving Workflow retention from a stale panel preserves a session's judge preference", async ({ dashboard: page, daemon }) => {
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-history-retention", enabled: false }, "PUT");
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
     SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
   ));
@@ -474,6 +475,7 @@ test("an individual flag intent updates open dashboards and a human edit reads b
 });
 
 test("a stale retention confirmation is refused and the operator can confirm again", async ({ dashboard: page, daemon }) => {
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-history-retention", enabled: false }, "PUT");
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
     SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
   ));

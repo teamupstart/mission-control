@@ -158,6 +158,36 @@ test("an existing lease table gains the provider column and backfills it truthfu
   assert.equal(row?.holderToken, checkHolderToken("legacy-att"));
 });
 
+test("an existing lease table gains a nullable tree identity, null on every earlier row", () => {
+  const columns = db.prepare("PRAGMA table_info(workflow_check_leases)").all() as unknown as Array<{
+    name: string;
+    notnull: number;
+    dflt_value: unknown;
+  }>;
+  const identity = columns.find((c) => c.name === "tree_identity");
+  assert.ok(identity, "the pre-migration table did not gain the column");
+  // NULL is the truth about an earlier row: no build before this one recorded an identity, and
+  // the Git repair treats such a row the way it always did rather than guessing one.
+  assert.equal(identity.notnull, 0);
+  assert.equal(identity.dflt_value, null);
+  assert.equal(store.get("legacy-att")?.treeIdentity, null);
+  // The registration name recorded beside it, and the request for a person, are just as new.
+  for (const name of ["tree_registration", "tree_registration_identity", "attention"]) {
+    const column = columns.find((c) => c.name === name);
+    assert.ok(column, `the pre-migration table did not gain ${name}`);
+    assert.equal(column.notnull, 0);
+  }
+  assert.equal(store.get("legacy-att")?.treeRegistration, null);
+  assert.equal(store.get("legacy-att")?.treeRegistrationIdentity, null);
+  // The guard is NOT NULL DEFAULT 0, which is the truth about every earlier row.
+  const guarded = columns.find((c) => c.name === "guarded");
+  assert.ok(guarded, "the pre-migration table did not gain guarded");
+  assert.equal(guarded.notnull, 1);
+  assert.equal(guarded.dflt_value, "0");
+  assert.equal(store.get("legacy-att")?.guarded, false);
+  assert.equal(store.get("legacy-att")?.attention, null);
+});
+
 test("the migration leaves the live-scoped partial index in place", () => {
   // The index and the column are independent, and the column arriving must not have cost the
   // scoping. Unscoped, the second check ever handed a given pool slot fails its INSERT

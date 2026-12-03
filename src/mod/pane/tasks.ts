@@ -69,10 +69,10 @@ export const renderTasksTab: TabRenderer = (_host, props) => {
         if (item.shaping) b.text([span(`  Shaping (${plain(item.shaping.state)}): ${clip(plain(item.shaping.summary), cols - 20)}`, "meta")]);
         if (role === "ready") for (const line of wrap(resultOf(item), cols - 2)) b.text([span(`  ${line}`)]);
       }
-      moreLine(b, items.length - list.length);
     };
     section("RUNNING", "running", rows.filter((i) => i.state === "running"));
     section("READY", "ready", rows.filter((i) => i.state === "ready"));
+    moreLine(b, rows.length - perGroup);
   });
   if (queued + shelved > 0) {
     const q = STATE_GLYPH.queued;

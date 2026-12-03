@@ -1,11 +1,22 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 
 test.use({ daemonEnv: { OPENAI_API_KEY: "fixture", ANTHROPIC_API_KEY: "fixture" } });
+
+async function expectDigestRemoved(daemon: DaemonHandle, digest: string) {
+  await expect.poll(() => ({
+    directoryExists: existsSync(join(daemon.home, "workflow-repositories", "digests", digest)),
+    charges: withDaemonDb(daemon, db => db.prepare(`SELECT
+      (SELECT count(*) FROM workflow_repository_artifacts WHERE digest=?) +
+      (SELECT count(*) FROM workflow_repository_digest_removals WHERE digest=?) AS charges`)
+      .get(digest, digest)?.charges),
+  }), { timeout: 30_000 }).toEqual({ directoryExists: false, charges: 0 });
+}
 
 async function captureState(page: Page, state: string, target = page.getByRole("region", { name: "Repository queries" })) {
   if (!process.env.MC_E2E_EVIDENCE) return;
@@ -264,7 +275,7 @@ for (const { title, provider, marker } of scenarios) {
       expect(child).toMatchObject({ parentSubmissionId: parent.id, continuationNodeId: "action" });
       await expect.poll(async () => (await detail()).repositoryReview.snapshot)
         .toMatchObject({ digest: reviewedDigest, state: "released" });
-      expect(existsSync(join(daemon.home, "workflow-repositories", "digests", reviewedDigest))).toBe(false);
+      await expectDigestRemoved(daemon, reviewedDigest);
       await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
       const history = dashboard.getByRole("region", { name: "Repository queries" });
       await expect(history.getByText(/Latest submission snapshot/)).toContainText(reviewedDigest.slice(0, 12) + " · released");
@@ -283,13 +294,7 @@ for (const { title, provider, marker } of scenarios) {
       await expect.poll(async () => (await detail()).repositoryReview.snapshot?.state).toBe("released");
       const latest = (await detail()).repositoryReview.snapshot.digest as string;
       expect(latest).not.toBe(first);
-      await expect.poll(() => ({
-        directoryExists: existsSync(join(daemon.home, "workflow-repositories", "digests", latest)),
-        charges: withDaemonDb(daemon, db => db.prepare(`SELECT
-          (SELECT count(*) FROM workflow_repository_artifacts WHERE digest=?) +
-          (SELECT count(*) FROM workflow_repository_digest_removals WHERE digest=?) AS charges`)
-          .get(latest, latest)?.charges),
-      }), { timeout: 30_000 }).toEqual({ directoryExists: false, charges: 0 });
+      await expectDigestRemoved(daemon, latest);
       await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
       const history = dashboard.getByRole("region", { name: "Repository queries" });
       await expect(history.getByText(/Latest submission snapshot/)).toContainText(latest.slice(0, 12));

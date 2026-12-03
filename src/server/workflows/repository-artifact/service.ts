@@ -363,12 +363,25 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       await directory.sync();
     } finally { await directory.close(); }
   }
+  private async publicationEntry(dest: string, retirement: DigestRemoval | null) {
+    const stat = () => lstatSync(dest, { bigint: true, throwIfNoEntry: false });
+    const entry = stat();
+    if (!retirement) return entry;
+    const reserved = (dir: typeof entry) => dir && String(dir.dev) === retirement.device && String(dir.ino) === retirement.inode;
+    // A journaled move can still need to restore an entry at the published name.
+    // Otherwise only the reserved inode must leave before verification or installation.
+    if (retirement.transit_guard === null && !reserved(entry)) return entry;
+    await this.detachReservedDirectory(retirement);
+    const remaining = stat();
+    if (reserved(remaining)) unavailable();
+    return remaining;
+  }
+
   private async preparePublication(pending: string, digest: string, recordIntent = false) {
     const retirement = this.ownership.currentRemoval(digest);
-    if (retirement) await this.detachReservedDirectory(retirement);
     const src = join(pending, "artifact");
     const dest = join(this.namespace("digests"), digestSchema.parse(digest));
-    const existing = lstatSync(dest, { bigint: true, throwIfNoEntry: false });
+    const existing = await this.publicationEntry(dest, retirement);
     let identity = existing ?? lstatSync(src, { bigint: true });
     let suspect: { bytes: number; verifiedManifest: boolean } | undefined;
     const rollback = lstatSync(join(pending, "previous"), { bigint: true, throwIfNoEntry: false });
@@ -526,10 +539,10 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       }
     };
     const retiring = this.ownership.currentRemoval(digest);
-    if (retiring) await this.detachReservedDirectory(retiring);
+    const namespace = this.namespace("digests", false);
+    const dest = namespace && join(namespace, digest);
+    if (retiring && dest) await this.publicationEntry(dest, retiring);
     if ((!retiring || retiring.quarantined) && this.ownership.hasArtifact(digest)) {
-      const namespace = this.namespace("digests", false);
-      const dest = namespace && join(namespace, digest);
       // An earlier writer could record an intent before discovering foreign entries.
       // The untouched candidate and absence of a displaced directory prove no swap began.
       if (dest && lstatSync(dest, { throwIfNoEntry: false }) && existsSync(join(pending, "artifact")) &&

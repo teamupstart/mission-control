@@ -3694,6 +3694,7 @@ test("a Code Quality Judge repair must pass before the verified pull request act
 for (const [downstream, outcome] of [
   [false, "reseals its end-only child with the recorded review"],
   ["nonreader", "runs its downstream non-reader without recapturing the upstream snapshot"],
+  ["disabled", "skips its disabled downstream Inspector and reaches End without a capture or claim"],
   [true, "captures a fresh snapshot for its downstream reader"],
 ] as const) {
   test(`interrupted Pull Request continuation after snapshot cleanup ${outcome}`, async t => {
@@ -3713,7 +3714,7 @@ for (const [downstream, outcome] of [
       applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: preview });
       rmSync(source.repo, { recursive: true, force: true });
     });
-    const h = await harness(`reviewed-pr-${downstream}`, { pullRequest: true, inspectedCheckout: source, downstream });
+    const h = await harness(`reviewed-pr-${downstream}`, { pullRequest: true, inspectedCheckout: source, downstream: downstream === "disabled" || downstream });
     try {
       const runId = await runToAction(h);
       const attempt = waitingAttempt(h, runId)!;
@@ -3732,6 +3733,8 @@ for (const [downstream, outcome] of [
       const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
       const service = WorkflowRepositoryArtifactService.forRoot(h.store);
       await waitFor(() => !service.artifacts().some(row => row.digest === h.reviewedDigests[0]), "parent digest remains charged");
+      const prepare = t.mock.method(service, "prepare");
+      if (downstream === "disabled") setInspectorConfig({ localReview: false });
       const parentSnapshot = h.store.runDetail(runId)?.repositoryReview?.snapshot;
       assert.equal(parentSnapshot?.digest, h.reviewedDigests[0]);
       const git = (...args: string[]) => execFileSync("git", ["-C", source.repo, ...args], { encoding: "utf8" }).trim();
@@ -3777,13 +3780,22 @@ for (const [downstream, outcome] of [
         assert.equal(h.store.runDetail(runId)?.repositoryReview?.snapshot?.digest, h.reviewedDigests[1]);
       } else {
         assert.equal(h.reviewedDigests.length, 1);
+        if (downstream === "disabled") {
+          assert.equal(WorkflowContextSnapshotSchema.parse(h.store.getSubmission(child.id)?.context).evidence.localInspectorEnabled, false);
+          const outcome = WorkflowCheckOutcomeSchema.parse(h.store.latestAttemptForNode(child.id, "downstream")?.output);
+          assert.equal(outcome.localInspector?.status, "skipped");
+          assert.equal(prepare.mock.callCount(), 0);
+          assert.equal(service.activeSnapshot(child.id), null);
+        }
         if (downstream === "nonreader") assert.equal(h.store.latestAttemptForNode(child.id, "downstream")?.state, "completed");
         assert.deepEqual(h.store.runDetail(runId)?.repositoryReview?.snapshot, { ...parentSnapshot, state: "released" });
-        const result = h.store.localReviewState(runId, h.store.getWorkflowVersionById(h.versionId)!);
-        assert.equal(result.kind, "passed");
-        assert.equal(result.match.treeOid, source.tree);
-        assert.equal(result.match.baseRef, review.baseRef);
-        assert.equal(result.match.submissionId, parent.id);
+        if (downstream !== "disabled") {
+          const result = h.store.localReviewState(runId, h.store.getWorkflowVersionById(h.versionId)!);
+          assert.equal(result.kind, "passed");
+          assert.equal(result.match.treeOid, source.tree);
+          assert.equal(result.match.baseRef, review.baseRef);
+          assert.equal(result.match.submissionId, parent.id);
+        }
       }
     } finally { await h.stop(); }
   });

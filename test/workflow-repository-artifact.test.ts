@@ -2836,6 +2836,80 @@ test("displacement before first inspection preserves the published charge throug
 });
 
 for (const occupant of ["vacant", "verified copy"] as const) {
+  test(`a stale removal ticket permits fresh capture (${occupant}) and remains charged across restart`, async t => {
+    const f = fixture(t);
+    f.write("tracked", "fresh readable snapshot");
+    const first = await f.service.promote(await f.prepare(), f.submission());
+    const charge = f.service.status().bytes;
+    const source = join(f.root, "digests", first.digest);
+    const displaced = join(f.root, "displaced-snapshot");
+    renameSync(source, displaced);
+    await f.service.release(first.submissionId);
+    await f.service.reconcile();
+    const reservation = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?");
+    const prior = reservation.get(first.digest)!;
+    assert.equal(prior.cleanup_error, "deletion_failed");
+    assert.equal(prior.superseded, 0);
+    assert.equal(prior.inode, String(lstatSync(displaced, { bigint: true }).ino));
+    assert.equal(prior.byte_count, charge);
+    if (occupant === "verified copy") {
+      cpSync(displaced, source, { recursive: true });
+      const unexpected = join(source, "unowned");
+      writeFileSync(unexpected, "unrelated evidence");
+      const refused = await f.prepare();
+      const incoming = f.submission();
+      await assert.rejects(f.service.promote(refused, incoming), { code: "artifact_unavailable" });
+      await f.service.discard(refused);
+      assert.equal(f.service.activeSnapshot(incoming), null);
+      assert.equal(readFileSync(unexpected, "utf8"), "unrelated evidence");
+      assert.equal(reservation.get(first.digest)!.superseded, 0);
+      rmSync(unexpected);
+    }
+    const candidate = await f.prepare();
+    // A vacancy stays publishable even when the private detach store cannot sync.
+    // The verified-copy case exercises the real inode mismatch with ordinary I/O.
+    const fault = occupant === "vacant" ? t.mock.method(DetachedDigestDirectory, "withDurableInitialSlots", async () => {
+      throw Object.assign(new Error("detach storage unavailable"), { code: "EIO" });
+    }) : null;
+    const replacement = await f.service.promote(candidate, f.submission());
+    fault?.mock.restore();
+    assert.equal(replacement.digest, first.digest);
+    assert.ok(f.activate(replacement));
+    const request = f.request(replacement);
+    const lease = await f.service.materialize(request, signal);
+    const reader = createRepositoryReader({
+      view: lease.descriptor, objectDirectory: lease.objectDirectory, gitBinary: "git",
+      workloadId: request.workloadId, attemptId: request.attemptId, signal, budgets: {}, audit: async () => {},
+    });
+    assert.equal((await reader.query("read", { path: "tracked" })).items[0]?.text, "fresh readable snapshot");
+    await lease.release();
+    assert.equal(f.service.status().bytes, 2 * charge);
+    execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import assert from "node:assert/strict";
+      import { WorkflowStore } from "./src/server/workflows/store.ts";
+      import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+      const [root, submission, bytes] = process.argv.slice(1);
+      const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root);
+      await service.reconcile();
+      const snapshot = service.activeSnapshot(submission);
+      assert.ok(snapshot);
+      await service.verify(snapshot, AbortSignal.timeout(10_000));
+      assert.equal(service.status().bytes, Number(bytes) * 2);
+    `, f.root, replacement.submissionId, String(charge)]);
+    const retained = reservation.get(first.digest)!;
+    assert.equal(retained.id, prior.id);
+    assert.equal(retained.inode, prior.inode);
+    assert.equal(retained.byte_count, charge);
+    assert.equal(retained.superseded, 1);
+    await f.service.release(replacement.submissionId);
+    await f.service.reconcile();
+    assert.equal(existsSync(source), false);
+    assert.equal(f.service.status().bytes, charge);
+    assert.equal(lstatSync(displaced, { bigint: true }).ino.toString(), prior.inode);
+  });
+}
+
+for (const occupant of ["vacant", "verified copy"] as const) {
   test(`same-digest republication with a surviving shared claim keeps the displaced generation charged (${occupant})`, async t => {
     const f = fixture(t);
     const base = f.service.status().bytes;

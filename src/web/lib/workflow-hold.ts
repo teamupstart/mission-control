@@ -31,6 +31,9 @@ function workflowRunHold(run: WorkflowRunSummary, blocker?: Pick<SessionBlocker,
     runId = run.id): WorkflowHold => ({ actor, reason, inProgress, runId });
   if (run.status === "blocked") return describe("Operator", blockedPhaseClause(run.phase));
   if (run.status === "waiting_for_session") {
+    if (run.phase === "reattached_resubmit_required") {
+      return describe("Operator", "The run has been reattached. Start a fresh round from the run.");
+    }
     const activity = run.resumption ? workflowResumptionWithheldActivity(run.resumption.reason) : null;
     const reason = run.resumption
       ? workflowResumptionWithheldSentence(run.resumption.reason, run.resumption.round ?? run.round) : null;
@@ -54,7 +57,7 @@ function workflowRunHold(run: WorkflowRunSummary, blocker?: Pick<SessionBlocker,
       return activity && reason ? describe(activity.actor, reason, activity.inProgress)
         : describe("Operator", "The workflow is waiting for an unrecognized resumption condition. Open the run for details.");
     }
-    if (["unchanged_repository", "unchanged_evidence", "reattached_resubmit_required"].includes(run.phase)) {
+    if (["unchanged_repository", "unchanged_evidence"].includes(run.phase)) {
       return describe("Operator", `${blockedPhaseClause(run.phase)}; review the run before continuing.`);
     }
     return describe("Session", "Repairing review feedback; the workflow resumes after the session settles.", true);
@@ -68,7 +71,7 @@ function workflowRunHold(run: WorkflowRunSummary, blocker?: Pick<SessionBlocker,
       run.actionWait ? actionWaitSentence(run.actionWait) : "Session action in progress.",
       !run.actionWait || !sessionActionWaitsOnOperator(run.actionWait));
   }
-  if (run.status === "waiting_for_new_head" && run.deliveryMode === "preview" && run.previewInspectorFeedbackPrepared) {
+  if (run.status === "waiting_for_new_head" && run.deliveryMode === "preview" && run.previewFeedbackPrepared) {
     return describe("Operator", "Inspector feedback is ready in preview. Send it to the session from the run.");
   }
   if (run.gateWaitReason && (run.status === "waiting_for_pr"
@@ -84,7 +87,11 @@ function workflowRunHold(run: WorkflowRunSummary, blocker?: Pick<SessionBlocker,
     case "waiting_for_pr": return describe("Operator", "A pull request is needed to continue review.");
     case "waiting_for_inspector": return describe("GitHub Inspector", "Review of the pushed head is in progress.", true);
     case "waiting_for_new_head": return describe("Session", "Waiting for a repaired head to be pushed.", true);
-    case "waiting_for_evidence_readiness": return describe("Workflow", "Evidence preflight in progress with the session.", true);
+    case "waiting_for_evidence_readiness":
+      if (run.deliveryMode === "preview" && run.previewFeedbackPrepared) {
+        return describe("Operator", "Evidence readiness feedback is ready in preview. Send it to the session from the run.");
+      }
+      return describe("Workflow", "Evidence preflight in progress with the session.", true);
   }
   return null;
 }

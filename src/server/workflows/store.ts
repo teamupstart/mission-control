@@ -469,11 +469,12 @@ const WORKFLOW_RUN_SUMMARY_SELECT = `
             WHERE wd.run_id = r.id AND wd.submission_id = ls.id AND wd.state = 'prepared'
             ORDER BY wd.created_at, wd.id LIMIT 1
          ) END AS prepared_note_key,
-         CASE WHEN r.status = 'waiting_for_new_head' AND b.delivery_mode = 'preview' THEN (
+         CASE WHEN r.status IN ('waiting_for_new_head', 'waiting_for_evidence_readiness') AND b.delivery_mode = 'preview' THEN (
            SELECT wd.state FROM workflow_deliveries wd
-            WHERE wd.run_id = r.id AND wd.submission_id = ls.id AND wd.kind = 'inspector_feedback'
+            WHERE wd.run_id = r.id AND wd.submission_id = ls.id AND wd.kind =
+              CASE r.status WHEN 'waiting_for_new_head' THEN 'inspector_feedback' ELSE 'evidence_readiness' END
             ORDER BY wd.created_at DESC, wd.id DESC LIMIT 1
-         ) END AS preview_inspector_delivery,
+         ) END AS preview_feedback_delivery,
          COALESCE(ls.segment, 0) AS latest_segment,
          CASE WHEN EXISTS (
            SELECT 1 FROM workflow_submissions s
@@ -6127,7 +6128,7 @@ export class WorkflowStore {
           ? { repoRoot: row.run_repo_root }
           : {}),
         deliveryHold,
-        ...(row.preview_inspector_delivery === "prepared" ? { previewInspectorFeedbackPrepared: true } : {}),
+        ...(row.preview_feedback_delivery === "prepared" ? { previewFeedbackPrepared: true } : {}),
         gateWaitReason: gateState?.waitReason ?? null,
         resumption: this.runResumptionState(row.withheld_payload, {
           deliveryMode: readDeliveryMode(row.binding_delivery_mode),

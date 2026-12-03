@@ -1208,8 +1208,8 @@ available:
   asks the operator to deliver it;
   delivered actions say **In progress** while awaiting pickup or working, and **Action needed · Operator**
   when they need an operator answer or intervention. Healthy automatic reviews say **In progress**.
-  A changed reviewed tree asks the operator for a fresh review. Preview Inspector feedback
-  asks the operator to send the packet while it is prepared.
+  A changed reviewed tree asks the operator for a fresh review. Reattached runs ask for a fresh round.
+  Preview Inspector and evidence readiness feedback ask the operator to send the prepared packet.
   Multiple repository runs each get their own entry. These are live workflow projections, not
   session blockers: they disappear when the hold ends and never clear an independent blocker
   or prevent automatic resumption.

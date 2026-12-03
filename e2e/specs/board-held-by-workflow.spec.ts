@@ -720,12 +720,19 @@ test("Fleet renders distinct Inspector, sibling and automated waits from live su
   await expect(holds).toContainText("has not adopted");
   await expect(holds).toContainText("Action needed · Operator");
   await update({ ...summary, status: "waiting_for_new_head", phase: "inspector_findings",
-    gateWaitReason: "findings", deliveryMode: "preview", previewInspectorFeedbackPrepared: true });
+    gateWaitReason: "findings", deliveryMode: "preview", previewFeedbackPrepared: true });
   await expect(holds).toContainText("Inspector feedback is ready in preview");
   await expect(holds).toContainText("Action needed · Operator");
   await update({ ...summary, status: "waiting_for_session", phase: "inspector_reviewed_tree_changed",
     gateWaitReason: "reviewed_tree_changed", resumptionPolicy: "auto", deliveryMode: "live" });
   await expect(holds).toContainText("Review the pushed head to continue");
+  await expect(holds).toContainText("Action needed · Operator");
+  await update({ ...summary, status: "waiting_for_evidence_readiness", deliveryMode: "preview", previewFeedbackPrepared: true });
+  await expect(holds).toContainText("Evidence readiness feedback is ready in preview");
+  await expect(holds).toContainText("Action needed · Operator");
+  await update({ ...summary, status: "waiting_for_session", phase: "reattached_resubmit_required",
+    deliveryMode: "live", resumption: { reason: "repository_unchanged", round: 1, resumesItself: true } });
+  await expect(holds).toContainText("Start a fresh round");
   await expect(holds).toContainText("Action needed · Operator");
   await update({ ...summary, status: "waiting_for_pr", phase: "inspector_unadopted_pr", gateWaitReason: "unadopted_pr" });
   const sibling = { ...summary, id: "sibling-wait", repoRoot: "/repos/backend",

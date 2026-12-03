@@ -1204,6 +1204,19 @@ test("a sibling evidence-readiness hold is visible until a new submission releas
   assert.equal(f.store.runDetail(primary.run.id)?.deliveryHold, null);
 });
 
+test("Fleet marks prepared evidence readiness feedback only in Preview", async () => {
+  const { f, runs } = await twoLiveRuns();
+  const [target] = runs;
+  assert.ok(target);
+  f.store.setRunState(target.run.id, "waiting_for_evidence_readiness", "evidence_readiness");
+  db.prepare("UPDATE workflow_deliveries SET kind = 'evidence_readiness', state = 'prepared' WHERE id = ?").run(target.delivery.id);
+  assert.equal(f.store.runSummary(target.run.id)?.previewFeedbackPrepared, undefined);
+  f.store.updateBinding(target.binding.id, { deliveryMode: "preview" });
+  assert.equal(f.store.runSummary(target.run.id)?.previewFeedbackPrepared, true);
+  db.prepare("UPDATE workflow_deliveries SET state = 'delivered' WHERE id = ?").run(target.delivery.id);
+  assert.equal(f.store.runSummary(target.run.id)?.previewFeedbackPrepared, undefined);
+});
+
 test("malformed sibling ownership is contained in summaries and blocks delivery arbitration", async () => {
   const { f, runs } = await twoLiveRuns();
   const [waiting, owner] = runs;

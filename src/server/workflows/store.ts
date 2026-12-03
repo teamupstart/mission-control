@@ -12869,7 +12869,7 @@ export class WorkflowStore {
     const llmCallCount = Number(llmCallCountRow.count);
     let repositoryReview: WorkflowRunDetail["repositoryReview"];
     if (version && workflowRequiresRepositoryCapture(version.graph, submissions.some(s => workflowCapturedLocalInspector(s.evidence)))) {
-      const snapshot = this.db.prepare(`SELECT c.digest, a.state,
+      const readSnapshot = this.db.prepare(`SELECT c.digest, a.state,
         json_extract(a.metadata_json,'$.retainedCommitCount') AS retained,
         json_array_length(a.metadata_json,'$.frontier') AS frontier
         FROM workflow_repository_snapshot_claims c JOIN workflow_repository_artifacts a ON a.digest=c.digest
@@ -12878,7 +12878,19 @@ export class WorkflowStore {
           json_extract(repository_snapshot_summary_json,'$.retained'), json_extract(repository_snapshot_summary_json,'$.frontier')
           FROM workflow_submissions WHERE id=:submission AND repository_snapshot_summary_json IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM workflow_repository_snapshot_claims WHERE submission_id=:submission)
-        `).get({ submission: submissions.at(-1)?.id ?? "" });
+        `);
+      let owner = submissions.at(-1);
+      let snapshot = owner && readSnapshot.get({ submission: owner.id });
+      // A continuation that performs no repository reads inherits the review history
+      // of its parent. A new round or a child needing its own capture starts fresh.
+      const byId = new Map(submissions.map(submission => [submission.id, submission]));
+      while (!snapshot && owner?.refinementReason === "session_action" && owner.parentSubmissionId
+        && !workflowRequiresRepositoryCapture(version.graph, workflowCapturedLocalInspector(owner.evidence), owner)) {
+        const parent = byId.get(owner.parentSubmissionId);
+        if (!parent || parent.round !== owner.round || parent.segment >= owner.segment) break;
+        owner = parent;
+        snapshot = readSnapshot.get({ submission: owner.id });
+      }
       const count = this.db.prepare(`SELECT COUNT(*) AS n, sum(json_extract(q.audit_json,'$.bytes')) AS bytes,
         sum(json_extract(q.audit_json,'$.truncated')) AS truncated,
         sum(json_extract(q.audit_json,'$.status')='denied') AS denied,

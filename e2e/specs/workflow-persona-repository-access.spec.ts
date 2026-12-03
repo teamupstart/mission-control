@@ -124,6 +124,7 @@ test("duplicating a read-enabled Persona requires a fresh grant on the copy", as
 const scenarios = [
   { title: "claude reviews the submitted dirty checkout and cites exact MCP ranges", provider: "claude", marker: "Inspect submitted.txt." },
   { title: "codex reviews the submitted dirty checkout and cites exact MCP ranges", provider: "codex", marker: "Inspect submitted.txt." },
+  { title: "query history shows the reviewed parent after an end-only continuation releases the snapshot", provider: "claude", marker: "E2E_END_ONLY_QUERY_HISTORY" },
   { title: "query history labels file ranges with each round's submitted snapshot", provider: "claude", marker: "E2E_QUERY_SNAPSHOTS" },
   { title: "a fresh daemon confirms local provider and lease cleanup before retrying", provider: "claude", marker: "E2E_LOCAL_CLEANUP_RESTART" },
   { title: "a fresh daemon holds a mismatched lease until local ownership is verified", provider: "codex", marker: "E2E_LOCAL_CLEANUP_RESTART_MISMATCH" },
@@ -181,23 +182,33 @@ for (const { title, provider, marker } of scenarios) {
     const persona = await post("/api/personas", {
       name: "Repository reviewer", guidanceMarkdown: guidance, ...(marker === "E2E_PASS_VERDICT" ? {} : { repositoryAccess: "read" }), runner: "claude",
     });
+    let action: { id: string } | undefined;
+    if (marker === "E2E_END_ONLY_QUERY_HISTORY") {
+      expect((await dashboard.request.put(daemon.baseURL + "/api/workflows/config", {
+        data: { liveEnabled: true, repoAllowlist: [daemon.repo] },
+      })).ok()).toBe(true);
+      action = await post("/api/session-actions", { name: "Finish review", promptMarkdown: "Confirm the review is complete.",
+        completion: { kind: "session_turn" } });
+    }
     const { workflow } = await post("/api/workflows", {
       name: "Repository review", draft: {
         nodes: [
           { id: "session", kind: "session", position: { x: 0, y: 0 } },
           { id: "review", kind: "persona", personaId: persona.id, position: { x: 200, y: 0 },
             executionOverride: { runner: provider, model: provider === "claude" ? "claude-sonnet-4-6" : "gpt-5.6-sol" } },
+          ...(action ? [{ id: "action", kind: "session_action", sessionActionId: action.id, position: { x: 320, y: 0 } }] : []),
           { id: "end", kind: "end", outcome: "Complete", position: { x: 400, y: 0 } },
         ],
         edges: [
           { id: "submitted", source: "session", sourcePort: "submitted", target: "review", targetPort: "activate" },
-          { id: "pass", source: "review", sourcePort: "pass", target: "end", targetPort: "terminal" },
+          { id: "pass", source: "review", sourcePort: "pass", target: action ? "action" : "end", targetPort: action ? "activate" : "terminal" },
+          ...(action ? [{ id: "complete", source: "action", sourcePort: "complete", target: "end", targetPort: "terminal" }] : []),
           { id: "fail", source: "review", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
         ],
       },
     });
     const { version } = await post(`/api/workflows/${workflow.id}/publish`, { expectedDraftRevision: 1 });
-    const binding = await post("/api/workflow-bindings", { workflowVersionId: version.id, sessionId: session!.id, deliveryMode: "preview" });
+    const binding = await post("/api/workflow-bindings", { workflowVersionId: version.id, sessionId: session!.id, deliveryMode: action ? "live" : "preview" });
     const { run } = await post(`/api/workflow-bindings/${binding.id}/submit`, { requestId: "review-checkout" });
     const detail = async () => (await dashboard.request.get(daemon.baseURL + "/api/workflow-runs/" + run.id)).json();
     // HTTP 202 reserves a submission. The captured event marks the sealed checkout.
@@ -245,7 +256,22 @@ for (const { title, provider, marker } of scenarios) {
       expect(existsSync(String(owner.home_path))).toBe(false);
       return;
     }
+    const reviewedDigest = action ? (await detail()).repositoryReview.snapshot.digest as string : undefined;
     writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+    if (reviewedDigest) {
+      await expect.poll(async () => (await detail()).run.status, { timeout: 80_000 }).toBe("completed");
+      const [parent, child] = (await detail()).submissions;
+      expect(child).toMatchObject({ parentSubmissionId: parent.id, continuationNodeId: "action" });
+      await expect.poll(async () => (await detail()).repositoryReview.snapshot)
+        .toMatchObject({ digest: reviewedDigest, state: "released" });
+      expect(existsSync(join(daemon.home, "workflow-repositories", "digests", reviewedDigest))).toBe(false);
+      await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
+      const history = dashboard.getByRole("region", { name: "Repository queries" });
+      await expect(history.getByText(/Latest submission snapshot/)).toContainText(reviewedDigest.slice(0, 12) + " · released");
+      await expect(history.locator("summary").filter({ hasText: reviewedDigest.slice(0, 12) }).first()).toBeVisible();
+      await captureState(dashboard, "continuation-released-snapshot", history);
+      return;
+    }
     if (marker === "E2E_QUERY_SNAPSHOTS") {
       await expect.poll(async () => (await detail()).run.status).toBe("waiting_for_session");
       await expect.poll(() => withDaemonDb(daemon, db => db.prepare(

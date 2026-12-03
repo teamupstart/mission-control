@@ -190,7 +190,7 @@ interface HarnessOptions {
   readPublishedCheckout?: WorkflowManagerOptions["readPublishedCheckout"];
   resolveCommit?: WorkflowManagerOptions["resolveCommit"];
   /** A reviewer AFTER the last action, so downstream activation is observable. */
-  downstream?: boolean;
+  downstream?: boolean | "nonreader";
   /** Exercise the published fresh-evidence preflight on every evaluator-bound submission. */
   evidenceReadinessPolicy?: "off" | "criterion_mapped_v1";
   verdict?: () => "pass" | "fail";
@@ -466,7 +466,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
       position: { x: 300 + index * 150, y: 0 },
     })),
     ...(options.downstream
-      ? [{ id: "downstream", ...(options.inspectedCheckout ? { kind: "check", slot: "inspector" } : { kind: "persona", personaId: downstreamId }), position: { x: 700, y: 0 } }]
+      ? [{ id: "downstream", ...(options.inspectedCheckout && options.downstream !== "nonreader" ? { kind: "check", slot: "inspector" } : { kind: "persona", personaId: downstreamId }), position: { x: 700, y: 0 } }]
       : []),
     { id: "end", kind: "end", outcome: "Approved", position: { x: 900, y: 0 } },
   ];
@@ -3691,8 +3691,12 @@ test("a Code Quality Judge repair must pass before the verified pull request act
   }
 });
 
-for (const downstream of [false, true]) {
-  test(`interrupted Pull Request continuation after snapshot cleanup ${downstream ? "captures a fresh snapshot for its downstream reader" : "reseals its end-only child with the recorded review"}`, async t => {
+for (const [downstream, outcome] of [
+  [false, "reseals its end-only child with the recorded review"],
+  ["nonreader", "runs its downstream non-reader without recapturing the upstream snapshot"],
+  [true, "captures a fresh snapshot for its downstream reader"],
+] as const) {
+  test(`interrupted Pull Request continuation after snapshot cleanup ${outcome}`, async t => {
     const { execFileSync } = await import("node:child_process");
     const { featureEnabled, applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
     const { getInspectorConfig, setInspectorConfig } = await import("../src/server/inspector/config.ts");
@@ -3725,6 +3729,11 @@ for (const downstream of [false, true]) {
       assert.equal(review.baseRef, "refs/remotes/origin/main");
       assert.equal(review.mergeBase, source.base);
 
+      const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
+      const service = WorkflowRepositoryArtifactService.forRoot(h.store);
+      await waitFor(() => !service.artifacts().some(row => row.digest === h.reviewedDigests[0]), "parent digest remains charged");
+      const parentSnapshot = h.store.runDetail(runId)?.repositoryReview?.snapshot;
+      assert.equal(parentSnapshot?.digest, h.reviewedDigests[0]);
       const git = (...args: string[]) => execFileSync("git", ["-C", source.repo, ...args], { encoding: "utf8" }).trim();
       // Publication can produce a new commit with the same reviewed tree.
       git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
@@ -3732,8 +3741,8 @@ for (const downstream of [false, true]) {
       h.head.sha = git("rev-parse", "HEAD");
       h.runActionTurn();
       h.adoptPr({ atHead: h.head.sha });
-      // Stop at the durable capture / action receipt boundary. On restart only an
-      // end-only segment may seal this captured context without an active claim.
+      // Stop at the durable capture / action receipt boundary. On restart a
+      // segment without readers may seal this captured context without an active claim.
       const seal = t.mock.method(h.store, "completeSessionActionContinuation", () => null);
       await h.manager.sweepSessionActions(SETTLED());
       await waitFor(() => seal.mock.callCount() > 0, "the PR proof never reached the receipt transaction");
@@ -3743,8 +3752,8 @@ for (const downstream of [false, true]) {
       assert.equal(child.parentSubmissionId, parent.id);
       assert.equal(h.store.hasActiveRepositoryClaim(child.id), false);
       assert.equal(h.store.listReceipts(child.id).length, 0);
-      assert.equal(child.status, downstream ? "capturing" : "running");
-      if (downstream) {
+      assert.equal(child.status, downstream === true ? "capturing" : "running");
+      if (downstream === true) {
         // Move the submitted tree after the interrupted capture. A reused snapshot
         // would return the parent's publication tree to the downstream Inspector.
         writeFileSync(join(source.repo, "continuation.txt"), "fresh capture\n");
@@ -3756,19 +3765,20 @@ for (const downstream of [false, true]) {
       assert.equal(h.store.getAttempt(attempt.id)?.state, "completed");
       assert.equal(h.store.listReceipts(child.id).filter(r => r.edgeId === "e-act").length, 1);
       const resealed = h.store.listEvents(runId).some(e => e.kind === "session_action_continuation_resealed");
-      assert.equal(resealed, !downstream);
-      if (downstream) {
+      assert.equal(resealed, downstream !== true);
+      if (downstream === true) {
         assert.equal(h.reviewedDigests.length, 2);
         assert.notEqual(h.reviewedDigests[0], h.reviewedDigests[1]);
         const fresh = WorkflowCheckOutcomeSchema.parse(h.store.latestAttemptForNode(child.id, "downstream")?.output).localInspector;
         assert.equal(fresh?.status, "passed");
         assert.notEqual(h.contentTree.oid, source.tree);
         assert.equal(fresh.publicationTree, h.contentTree.oid);
-        const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
-        const service = WorkflowRepositoryArtifactService.forRoot(h.store);
         await waitFor(() => !service.artifacts().some(row => row.digest === h.reviewedDigests[1]), "child digest survived its review");
+        assert.equal(h.store.runDetail(runId)?.repositoryReview?.snapshot?.digest, h.reviewedDigests[1]);
       } else {
         assert.equal(h.reviewedDigests.length, 1);
+        if (downstream === "nonreader") assert.equal(h.store.latestAttemptForNode(child.id, "downstream")?.state, "completed");
+        assert.deepEqual(h.store.runDetail(runId)?.repositoryReview?.snapshot, { ...parentSnapshot, state: "released" });
         const result = h.store.localReviewState(runId, h.store.getWorkflowVersionById(h.versionId)!);
         assert.equal(result.kind, "passed");
         assert.equal(result.match.treeOid, source.tree);

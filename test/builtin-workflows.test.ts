@@ -90,6 +90,29 @@ test("No-Mistakes Review terminates its Pull Request action directly at End", ()
   }), false);
 });
 
+test("an action continuation ignores Persona readers upstream and beyond the next action", () => {
+  const { graph } = BUILTIN_WORKFLOWS[0]!.versions.at(-1)!;
+  const action = graph.nodes.find(node => node.kind === "session_action")!;
+  const persona = graph.nodes.find(node => node.kind === "persona")!;
+  const upstream = { ...persona, id: "upstream", persona: { ...persona.persona, repositoryAccess: "read" as const } };
+  const next = { ...action, id: "next" };
+  const reviewer = { ...persona, id: "review", persona: { ...persona.persona, repositoryAccess: "none" as const } };
+  const route: PublishedWorkflowGraph = {
+    nodes: [upstream, action, reviewer, next, { ...upstream, id: "reader" }],
+    edges: [
+      { id: "up", source: upstream.id, sourcePort: "pass", target: action.id, targetPort: "activate" },
+      { id: "child", source: action.id, sourcePort: "complete", target: reviewer.id, targetPort: "activate" },
+      { id: "advance", source: reviewer.id, sourcePort: "pass", target: next.id, targetPort: "activate" },
+      { id: "read", source: next.id, sourcePort: "complete", target: "reader", targetPort: "activate" },
+    ],
+  };
+  const needsCapture = (continuationNodeId: string) =>
+    workflowRequiresRepositoryCapture(route, false, { refinementReason: "session_action", continuationNodeId });
+  assert.ok(workflowRequiresRepositoryCapture(route, false));
+  assert.equal(needsCapture(action.id), false);
+  assert.equal(needsCapture(next.id), true);
+});
+
 test("the shipped graph validates clean against the real built-in Persona catalog", () => {
   assert.ok(BUILTIN_WORKFLOWS.length > 0);
   for (const builtin of BUILTIN_WORKFLOWS) {

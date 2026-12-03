@@ -1826,8 +1826,8 @@ test("overflow reported after dated key-up cancels the message reserved during t
   assert.deepEqual(queued("Will"), []);
 });
 
-async function setupDirectCountdown(t: TestContext) {
-  await setupOnsetCountdown(t, "4.3", true);
+async function setupDirectCountdown(t: TestContext, captureSeconds?: 300) {
+  await setupOnsetCountdown(t, "4.3", true, captureSeconds);
   const config = await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
     body: JSON.stringify({ listeningMode: "push-to-talk" }) });
   assert.equal(config.status, 200);
@@ -1934,6 +1934,51 @@ test("direct countdown reconciles a stalled spoken Cancel before sending, even w
   assert.deepEqual(await acknowledge(await check(), false), { accepted: true });
   assert.equal(cards.at(-1)?.state, "cancelled");
 });
+
+for (const ageUs of [330_000_000, 330_000_001]) {
+  test(`a delayed direct onset aged ${ageUs} µs ${ageUs === 330_000_000 ? "reserves the pending countdown" : "allows normal delivery"}`, async t => {
+    const { submit, localHold } = await setupDirectCountdown(t, 300);
+    const firstPress = voiceStateStore.hostNowUs();
+    t.mock.timers.tick(100);
+    assert.deepEqual(await submit(firstPress, "Will check the build", voiceStateStore.hostNowUs()), { accepted: true });
+    const id = cards.at(-1)!.id;
+    const pendingCards = () => registry.snapshot().voiceCards?.map(card => [card.id, card.state]) ?? [];
+    assert.deepEqual(pendingCards(), [[id, "pending"]]);
+
+    // Record a short second hold during the countdown. Its delayed onset is still authorized by that release.
+    t.mock.timers.tick(10);
+    const press = voiceStateStore.hostNowUs();
+    const { configuredHotkey, pushToTalkSession } = voiceStateStore.state();
+    const shell = { registeredHotkey: configuredHotkey, capabilities: { hotkey: { available: true } }, pushToTalkSession };
+    await post("/voice/shell-report", { ...shell, pushToTalk: true, pushToTalkPressedAtHostUs: press, reportedAtHostUs: press }, token);
+    t.mock.timers.tick(10);
+    const arrivalMs = Date.now() + 330_000;
+    t.mock.timers.tick(10);
+    const release = voiceStateStore.hostNowUs();
+    await post("/voice/shell-report", { ...shell, pushToTalk: false, pushToTalkReleasedAtHostUs: release, reportedAtHostUs: release }, token);
+    const revision = `${localHold.grant}:${press}`;
+    assert.ok(voiceStateStore.releasedCapture(revision));
+
+    // Let the overdue timer request reconciliation at receipt time, before the buffered onset arrives.
+    t.mock.timers.setTime(arrivalMs);
+    t.mock.timers.tick(0);
+    const directive = await app.request("/voice/listener/directive", { headers: { "x-harness-token": token, "x-voice-listener-id": listenerId } });
+    const check = directive.headers.get("x-voice-onset-check");
+    assert.ok(check);
+    const speechStartUs = voiceStateStore.hostNowUs() - ageUs;
+    assert.ok(press <= speechStartUs && speechStartUs < release);
+    const report = (phase: string) => post("/voice/listener/speech?revision=" + revision, { phase, speechStartUs }, token);
+    assert.deepEqual(await (await report("start")).json(), { accepted: true });
+    assert.deepEqual(await (await post("/voice/listener/onset-check", { id: check, reported: true }, token)).json(), { accepted: true });
+    if (ageUs === 330_000_000) {
+      assert.deepEqual(pendingCards(), [[id, "pending"]]);
+      assert.deepEqual(queued("Will"), []);
+      assert.deepEqual(await (await report("finish")).json(), { accepted: true });
+    }
+    assert.deepEqual(pendingCards(), []);
+    assert.deepEqual(queued("Will"), ["check the build"]);
+  });
+}
 
 test("a hold that outlasts the decode budget keeps its reserved countdown until its transcript arrives after key-up", async t => {
   await setupOnsetCountdown(t);

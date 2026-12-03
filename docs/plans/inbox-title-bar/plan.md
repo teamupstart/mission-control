@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 9. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 9 correct gaps that
+Status: revision 10. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 10 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -29,6 +29,10 @@ reviews found, without changing any decision:
 - An Answer control opens Inbox on its own question, chosen by review id, not on the session's
   first one. Both request types, from a session and from a resident, are verified to land in
   Inbox and to be answered there one at a time (sections 5 and Tests).
+- One selection rule per kind of open: a session-targeted open falls back to the session's
+  first question row, then the top, never to an open report; a notification or an untargeted
+  open keeps today's report-first order. The `i` key's typing and overlay stand-downs are
+  verified in the browser (sections 5, 8 and Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -386,10 +390,21 @@ The store already unifies residents and sessions. What changes is where answerin
 - **Which row opens.** The Inbox list already draws one row per question, not one per session:
   `inboxSplitEntries` expands a session's questions into rows keyed `review:<reviewId>`,
   numbered "1 of 2" and so on (`src/web/lib/inbox-split.ts:123-138`). The card flag and the
-  drawer ask row stand for the session, so they open its first pending row. The conversation's
+  drawer ask row stand for the session, so they open its first question row. The conversation's
   Answer belongs to one question, so it passes that review's id, and the row keyed
-  `review:<reviewId>` is selected. Only when that row is no longer listed (it was answered
-  meanwhile) does the Inbox fall back to the session's first row, then the top.
+  `review:<reviewId>` is selected.
+- **The fallback, by kind of open.** Under the flag there are two orders, and every open uses
+  exactly one:
+  - **Session-targeted** (`i` in a conversation, the card flag, the drawer ask row, the
+    conversation's Answer): the row keyed `review:<reviewId>` when an Answer passed one and it
+    is still listed, then the session's first question row, then the top row. A report open on
+    screen never takes the selection, so an Answer whose question was answered meanwhile, on a
+    session with nothing else pending, lands on the top row, as the round 1 decision for `i`
+    states.
+  - **Report-driven or untargeted** (a notification, the mark, `i` with no conversation open,
+    `e`, and every open with the flag off): today's order, unchanged. A notification's pinned
+    report, then the report already open on screen, then the top. `e` keeps today's order
+    in full, including its focused session's first question before the open report.
 - **Kept as is.** The ensemble dossier keeps its inline `ReviewCard`. Answering it resolves
   the same `reviews` row, so the Inbox row leaves through the existing event.
 - **Retirement.** `ReviewModal` is deleted when the flag reaches default-on. Until then it
@@ -467,8 +482,10 @@ The daemon records both rules, so they hold across windows and restarts:
   - It toggles: with Inbox closed it opens; with Inbox topmost it closes. Like every bare key
     it is suppressed while typing (`isTypingTarget`), while another overlay is open (the
     overlay stand-down), and in the composer.
-  - With a conversation open, it focuses that session's first pending row, else the top row.
-    That is `e`'s rule, reusing `reviewChordTarget`.
+  - With a conversation open, it targets that session as `e` does, reusing
+    `reviewChordTarget`, and opens with section 5's session-targeted order: the session's
+    first question row, else the top row. With no conversation open, it opens as the mark does,
+    with the untargeted order.
   - `e` is unchanged.
 - **Focus on open.** Focus moves to the selected list row, so `j`, `k` and the arrow keys
   work at once. A deep-linked item is selected and scrolled into view.
@@ -631,6 +648,9 @@ flowchart LR
   - Report dismissal by root id, across `replaces`.
   - The `attention_snoozes` migration on an existing database.
   - The keybinding round-trip for `i`.
+  - `initialSplitKey`'s two orders: a session-targeted open whose review id is no longer
+    listed, on a session with nothing else pending and with a report open, selects the top
+    row, not the report; the same entries opened untargeted select the open report's row.
   - Tooltip coverage for the mark.
 - **E2E (`e2e/specs/`, new `inbox-rules.spec.ts`, `inbox-title-bar.spec.ts` and
   `inbox-daemon-figures.spec.ts`):**
@@ -638,6 +658,9 @@ flowchart LR
     blocking and still-working split.
   - The Needs you header's ask dots match that split.
   - Clicking it opens Inbox. `i` opens it, closes it, and returns focus to the opener.
+  - `i` stands down while typing: in the conversation composer and in an Inbox answer field,
+    it types the letter and Inbox neither opens nor closes. With another dialog topmost, `i`
+    leaves that dialog open with focus where it was, and Inbox does not open.
   - `i` in a conversation selects that session's row.
   - The card flag, drawer ask row and conversation Answer open Inbox on the item.
   - Routing: a session and a resident each file a `request_input` question and a

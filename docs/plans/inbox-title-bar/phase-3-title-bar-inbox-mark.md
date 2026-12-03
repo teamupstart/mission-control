@@ -134,20 +134,34 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
    - Add `inbox` to `ACTIONS`, with default `i`, the label "Open Inbox", and the flag as its
      gate. Add the chord to `test/keybindings.test.ts`'s producible events list.
    - In the window handler, `inbox` toggles. When the inbox overlay is topmost it closes;
-     otherwise it opens with the target `reviewChordTarget` would choose in a conversation,
-     else the top.
+     otherwise, in a conversation, it opens on the session `reviewChordTarget` would choose,
+     as a session-targeted open (step 6). With no conversation open, it opens untargeted, as
+     the mark does.
    - It sits behind the same overlay and typing stand-downs as `review`. `e` is unchanged.
 6. **The `focusItem` deep link.**
    - Extend the inbox state to `{ focusSessionId, focusItemId? }`, where `focusItemId` is a
      review id.
-   - Give `initialSplitKey` a `focusReviewId` argument. The rule, in order:
-     1. a notification's pinned report, as today (a notification never passes a review id);
-     2. the row keyed `review:<focusReviewId>`, when it is listed;
-     3. the focused session's first question row, as today;
-     4. the open report's row, then the top, as today.
+   - Give `initialSplitKey` an options argument, `{ focusReviewId?, sessionTargeted? }`, and
+     two orders. Every open uses exactly one.
+     - **Session-targeted** (`sessionTargeted: true`), set under the flag by `i` in a
+       conversation, the card flag, the drawer ask row and the conversation's Answer:
+       1. the row keyed `review:<focusReviewId>`, when one is passed and it is listed;
+       2. the focused session's first question row;
+       3. the top row.
 
-     Step 2 is an exact key match on the row `inboxSplitEntries` already builds per review, so
-     a session holding several pending asks opens on the one asked for, never on its first.
+       The open report's row is never chosen, and there is no pinned report, because only a
+       notification pins one. So an Answer whose question was answered meanwhile, on a session
+       with nothing else pending, opens on the top row even while a report is open, as source
+       plan section 5 states.
+     - **Report-driven or untargeted** (`sessionTargeted` unset), used by a notification, the
+       mark, `i` with no conversation open, `e`, and every open with the flag off: today's
+       order, unchanged. A notification's pinned report, then the focused session's first
+       question when one is passed (only `e` passes one), then the open report's row, then
+       the top.
+
+     Step 1 of the session-targeted order is an exact key match on the row `inboxSplitEntries`
+     already builds per review, so a session holding several pending asks opens on the one
+     asked for, never on its first.
    - `AttentionInbox`'s `initialQuestionId` takes the same review id first, so the stacked view
      focuses the same question.
    - On open, the selected row is scrolled into view and focused, and the pane shows that
@@ -195,10 +209,13 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   - The `need you` tooltip names each cause (category off, snoozed, dismissed) and never a
     report.
   - `need you` equals `boardColumnCounts` with frozen and drawer-resident fixtures.
-  - `initialSplitKey` in `test/inbox-split.test.ts`: for a session holding a question and a
-    plan form, a `focusReviewId` naming the form selects `review:<formId>`, not the question.
-    An unlisted `focusReviewId` falls back to the session's first question, and a pinned
-    report still wins.
+  - `initialSplitKey` in `test/inbox-split.test.ts`, session-targeted: for a session holding a
+    question and a plan form, a `focusReviewId` naming the form selects `review:<formId>`, not
+    the question. An unlisted `focusReviewId` falls back to the session's first question. With
+    the session holding nothing else and a report open, an unlisted `focusReviewId` selects the
+    top row, not the open report's row.
+  - `initialSplitKey`, report-driven or untargeted: a pinned report wins, and with no pinned
+    report the open report's row is selected before the top, exactly as today.
 - **E2E, new `e2e/specs/inbox-title-bar.spec.ts`.** Enable the flag through Settings → Feature
   flags, then check:
   - The mark shows the expected amber and neutral figures, and its accessible name gives the
@@ -207,6 +224,13 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
     count to the daemon's `inbox.asks`.
   - The Needs you dots match.
   - A click opens Inbox. `i` opens it and closes it, with focus back on the opener.
+  - **`i` stands down while typing.** Focus the conversation composer and type `i`: the
+    composer holds the letter, and no Inbox dialog opens. Open Inbox, focus a question's reply
+    field and type `i`: the field holds the letter, and Inbox stays open on the same row.
+  - **`i` stands down under another overlay.** Open **Dispatch an agent** and fill it as
+    `overlay-escape-ownership.spec.ts` does, so its **Dispatch now** button is enabled, then
+    focus that button without pressing it. Press `i`: the dialog stays open and topmost, focus
+    is still on that button, nothing is dispatched, and no Inbox dialog opens.
   - `i` in a conversation selects that session's row.
   - The card flag, the drawer ask row and the conversation Answer each open Inbox on the item.
   - **Both request types from both origins.** A task session files a `request_input` question

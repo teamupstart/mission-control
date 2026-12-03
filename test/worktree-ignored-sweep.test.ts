@@ -1419,7 +1419,8 @@ test("a retargeted workspace link keeps the incoming package and sweeps the reti
   put(path, ".local/new/index.js", "new workspace");
   rmSync(join(origin, link));
   symlinkSync("../.local/new", join(origin, link));
-  gitIn(origin, "commit", "-qam", "retarget workspace");
+  put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8").replace(".local/\n", ".local/new/\n"));
+  gitIn(origin, "commit", "-qam", "retarget workspace and stop ignoring its retired install");
   gitIn(path, "fetch", "-q", "origin");
   assert.equal(readFileSync(join(path, link, "index.js"), "utf8"), "old workspace");
   const check = await acquire("check", gitIn(origin, "rev-parse", "HEAD"));
@@ -1431,6 +1432,33 @@ test("a retargeted workspace link keeps the incoming package and sweeps the reti
   assert.equal(readFileSync(join(evidence, batch!, ".local/old/index.js"), "utf8"), "old workspace");
   assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
 });
+
+for (const kind of ["installed", "tracked"]) {
+  test("a " + kind + " workspace link keeps tracked sources and sweeps unrelated workspace output", async () => {
+    const { path, origin, lease, manager } = await fixture();
+    const workspace = "apps/ui";
+    const root = kind === "tracked" ? origin : path;
+    mkdirSync(join(root, "node_modules"));
+    symlinkSync("../apps/ui", join(root, "node_modules/ui"));
+    if (kind === "tracked") {
+      gitIn(origin, "add", "-f", "node_modules/ui");
+      gitIn(origin, "commit", "-qm", "link tracked workspace");
+    }
+    put(path, workspace + "/node_modules/pkg/index.js", "installed dependency");
+    put(path, workspace + "/dist/diagnostic", "ignored output");
+    put(path, workspace + "/scratch", "ordinary output");
+
+    assert.deepEqual(await manager.release(lease), { outcome: "released" });
+    assert.equal(readFileSync(join(path, "node_modules/ui/package.json"), "utf8"), "apps/ui/package.json");
+    assert.equal(readFileSync(join(path, "node_modules/ui/node_modules/pkg/index.js"), "utf8"), "installed dependency");
+    assert.equal(existsSync(join(path, workspace, "scratch")), false);
+    assert.equal(existsSync(join(path, workspace, "dist")), false);
+    const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+    const [batch] = readdirSync(evidence);
+    assert.equal(readFileSync(join(evidence, batch!, workspace, "dist/diagnostic"), "utf8"), "ignored output");
+    assert.equal(manager.store.slot(lease.slotId)?.state, "available");
+  });
+}
 
 test("an escaping tracked package link quarantines even with an empty ignored listing", async () => {
   const { origin, path, lease, manager } = await fixture();

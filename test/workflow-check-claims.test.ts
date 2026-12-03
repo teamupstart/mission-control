@@ -1828,6 +1828,11 @@ for (const scenario of ["report-only", "incomplete"] as const) {
     assert.equal(slot?.state, scenario === "report-only" ? "available" : "quarantined");
     assert.equal(slot.quarantineCategory, scenario === "report-only" ? null : "observation");
     assert.equal(slot.activeLeaseId, null);
+    if (scenario === "report-only") {
+      assert.equal(slot.currentHeadSha, target);
+      await manager.reconcile();
+      assert.equal(manager.store.slot(slotId)?.state, "available");
+    }
     assert.deepEqual(leaseRows.listLive(), []);
   });
 }

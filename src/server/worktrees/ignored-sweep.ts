@@ -59,7 +59,22 @@ async function dependencyTree(path: string, sha: string, git: typeof isolatedGit
     targets.set(oid, result.stdout);
     return result.stdout;
   }
-  return { roots, trackedLinks, directories, files, committedTarget };
+  const sourceDirectories = new Map<string, boolean>();
+  async function isSourceDirectory(entry: string) {
+    if (!directories.has(entry)) return false;
+    const cached = sourceDirectories.get(entry);
+    if (cached !== undefined) return cached;
+    // An ignored install can itself contain a tracked link. Test the directory's
+    // ignore rule independently of its index entries to distinguish it from source.
+    const result = await git(["check-ignore", "--no-index", "-q", "--", entry + "/"], path);
+    if (result.stderr || result.overflowed || result.outcomeUnknown || (result.code !== 0 && result.code !== 1)) {
+      throw new Error(`Incomplete Git ignore check for dependency directory: ${entry}`);
+    }
+    const source = result.code === 1;
+    sourceDirectories.set(entry, source);
+    return source;
+  }
+  return { roots, trackedLinks, directories, files, committedTarget, isSourceDirectory };
 }
 
 const evidenceName = ".ignored-evidence";
@@ -96,6 +111,7 @@ interface SweepRequest {
   sha: string;
   preservePaths: readonly string[];
   reportOnly: boolean;
+  beforeReset: boolean;
   beforeMove: () => Promise<string | null>;
   log: (manifest: string) => void;
 }
@@ -155,8 +171,8 @@ async function verifyBatchLink(path: string, entry: string, batch: MoveBatch) {
   }
 }
 
-function sweepInventory(path: string, { roots, trackedLinks, directories, files, committedTarget }: Awaited<ReturnType<typeof dependencyTree>>,
-  preservePaths: readonly string[], device: number, budget: () => void) {
+function sweepInventory(path: string, { roots, trackedLinks, directories, files, committedTarget, isSourceDirectory }: Awaited<ReturnType<typeof dependencyTree>>,
+  preservePaths: readonly string[], device: number, budget: () => void, beforeReset = false) {
   const ancestors = new Set<string>();
   for (const root of roots) {
     for (let dir = dirname(root); dir !== "."; dir = dirname(dir)) ancestors.add(dir);
@@ -290,6 +306,9 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     return dir;
   }
   async function retainDependency(entry: string) {
+    // Reset installs the tracked link from the incoming tree. Its outgoing target
+    // can be retired debris even while the outgoing link still resolves.
+    if (beforeReset && trackedLinks.has(entry)) return;
     const absolute = join(path, entry);
     const lookup = realpath(absolute);
     const physical = await (trackedLinks.has(entry) ? lookup.catch(missingPath) : lookup);
@@ -307,6 +326,9 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     seen.set(entry, await lstat(absolute));
     const backing = await traceLink(entry, "installed");
     if (backing === "." || join(path, backing) !== physical) throw new Error(`Cannot confirm dependency link target: ${entry}`);
+    // Git supplies tracked workspace sources. Their untracked children still
+    // need independent classification, including any nested dependency roots.
+    if (files.has(backing) || await isSourceDirectory(backing)) return;
     linkedRoots.add(backing);
     retainedEntries.add(backing);
   }
@@ -324,7 +346,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       budget();
       const backing = await traceLink(link, "target");
       if (backing === ".") throw new Error(`Cannot confirm dependency link target: ${link}`);
-      if (files.has(backing)) return; // Reset supplies this tracked file.
+      if (files.has(backing) || await isSourceDirectory(backing)) return;
       const { declaredRoot, conventionalRoot } = matchRoots(link.split("/"));
       if (!directories.has(backing)) {
         const item = await lstat(join(path, backing)).catch(missingPath);
@@ -483,7 +505,7 @@ export async function sweepIgnored(request: SweepRequest, {
     const untracked = await listUntracked(path, false, git);
     if (!ignored.length && !untracked.length && !dependencies.trackedLinks.size) return { ok: true } as const;
     const budget = createBudget();
-    const { selectedPaths: moves, seen, inventory, inspectMoveTree } = sweepInventory(path, dependencies, preservePaths, slotStat.dev, budget);
+    const { selectedPaths: moves, seen, inventory, inspectMoveTree } = sweepInventory(path, dependencies, preservePaths, slotStat.dev, budget, request.beforeReset);
     await inventory({ ignored, ordinary: untracked }, "ignored");
     if (!moves.size) return { ok: true } as const;
     const candidateCount = moves.size;

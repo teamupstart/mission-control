@@ -521,19 +521,19 @@ export class WorktreeStore {
   }
 
   /**
-   * Undo a reservation of an available slot before anything touched it: the lease was never
-   * granted, so the slot goes back exactly as it was screened, with its release history. Only
+   * Undo an unused reservation, retaining release history. A successful acquisition reset
+   * supplies the new HEAD when the subsequent sweep defers the check. Only
    * the reservation still provisioning at its own version, under its own lease, with no
    * dependency claim begun, can be undone.
    */
-  cancelReservation(slotId: string, version: number, leaseId: string, now: number): WorktreeSlotRow | null {
+  cancelReservation(slotId: string, version: number, leaseId: string, now: number, resetHead?: string): WorktreeSlotRow | null {
     const changed = this.db.prepare(
       `UPDATE worktree_slots SET state = 'available', version = version + 1,
          active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL,
-         leased_at = NULL, updated_at = ?
+         current_head_sha = COALESCE(?, current_head_sha), leased_at = NULL, updated_at = ?
        WHERE id = ? AND state = 'provisioning' AND version = ? AND active_lease_id = ?
          AND COALESCE(deps_state, '') NOT IN (${WORKTREE_DEPS_WRITE_AHEAD_STATES.map(() => "?").join(", ")})`,
-    ).run(now, slotId, version, leaseId, ...WORKTREE_DEPS_WRITE_AHEAD_STATES);
+    ).run(resetHead ?? null, now, slotId, version, leaseId, ...WORKTREE_DEPS_WRITE_AHEAD_STATES);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 

@@ -705,9 +705,9 @@ export class WorktreeManager {
   }
 
   private sweepSlot(slot: WorktreeSlotRow, pool: WorktreePoolRow, sha: string, policy: SweepPolicy,
-    attribution: { lease: string | null; owner: string | null; kind: string | null }, beforeMove: () => Promise<string | null>) {
+    attribution: { lease: string | null; owner: string | null; kind: string | null }, phase: "beforeReset" | "afterReset", beforeMove: () => Promise<string | null>) {
     return sweepIgnored({ path: slot.path, pool: pool.poolPath, commonDirectory: pool.gitCommonDirectory, sha, preservePaths: policy.preservePaths,
-      reportOnly: policy.mode === "report-only", beforeMove,
+      beforeReset: phase === "beforeReset", reportOnly: policy.mode === "report-only", beforeMove,
       log: (manifest) => this.logSlot(slot, "ignored_sweep", JSON.stringify(attribution), manifest),
     }, this.deps.sweepObservation);
   }
@@ -715,7 +715,7 @@ export class WorktreeManager {
   private async sweepReturnSlot(slot: WorktreeSlotRow, pool: WorktreePoolRow, sha: string,
     policy: SweepPolicy, reference: WorktreeOwnerReference, phase: "beforeReset" | "afterReset", beforeMove: () => Promise<string | null>) {
     const attribution = { lease: reference.leaseId, owner: reference.owner.key, kind: reference.owner.kind };
-    const result = await this.sweepSlot(slot, pool, sha, policy, attribution, beforeMove);
+    const result = await this.sweepSlot(slot, pool, sha, policy, attribution, phase, beforeMove);
     if (result.ok) {
       // Reset can replace an ignored file or install ignore rules that let clean delete it.
       if ("wouldSweep" in result && result.wouldSweep && phase === "beforeReset") {
@@ -735,24 +735,24 @@ export class WorktreeManager {
   }
 
   private checkInputRefusal(reservation: WorktreeSlotRow, leaseId: string,
-    inputs: Awaited<ReturnType<typeof sweepIgnored | typeof inspectPooledCheckInputs>>): string | null {
+    inputs: Awaited<ReturnType<typeof sweepIgnored | typeof inspectPooledCheckInputs>>, resetHead?: string): string | null {
     if (!inputs.ok) {
       if (inputs.category === "state") {
         const decision = this.quarantineContamination(reservation, inputs);
         if (decision.status === "quarantined") return decision.reason;
         const reason = decision.status === "duplicate"
           ? decision.reason + " Check command did not run. " + decision.remediation : decision.reason;
-        return this.cancelUnusedReservation(reservation, leaseId, reason);
+        return this.cancelUnusedReservation(reservation, leaseId, reason, resetHead);
       }
       if (inputs.category === "capacity") {
-        return this.cancelUnusedReservation(reservation, leaseId, inputs.reason);
+        return this.cancelUnusedReservation(reservation, leaseId, inputs.reason, resetHead);
       }
       return this.quarantine(reservation, "observation", inputs.reason)
         ? inputs.reason
-        : this.cancelUnusedReservation(reservation, leaseId, inputs.reason + " The slot's quarantine could not be confirmed.");
+        : this.cancelUnusedReservation(reservation, leaseId, inputs.reason + " The slot's quarantine could not be confirmed.", resetHead);
     }
     if ("wouldSweep" in inputs && inputs.wouldSweep) {
-      return this.cancelUnusedReservation(reservation, leaseId, "Report-only sweep found ignored residue. Check deferred.");
+      return this.cancelUnusedReservation(reservation, leaseId, "Report-only sweep found ignored residue. Check deferred.", resetHead);
     }
     return null;
   }
@@ -789,9 +789,9 @@ export class WorktreeManager {
     } as const;
   }
 
-  private cancelUnusedReservation(slot: WorktreeSlotRow, leaseId: string, reason: string): string {
+  private cancelUnusedReservation(slot: WorktreeSlotRow, leaseId: string, reason: string, resetHead?: string): string {
     try {
-      if (this.store.cancelReservation(slot.id, slot.version, leaseId, this.deps.now())) {
+      if (this.store.cancelReservation(slot.id, slot.version, leaseId, this.deps.now(), resetHead)) {
         this.logSlot(slot, "reservation_cancelled", reason);
         this.publish();
         return reason;
@@ -1226,7 +1226,7 @@ export class WorktreeManager {
           if (input.owner.kind === "check") {
             const inspectInputs = this.deps.inspectCheckInputs ?? inspectPooledCheckInputs;
             const inputs = preview
-              ? await this.sweepSlot(reservation, pool, input.baseSha, preview, attribution, () => this.occupancyBlocker(reservation.path))
+              ? await this.sweepSlot(reservation, pool, input.baseSha, preview, attribution, "beforeReset", () => this.occupancyBlocker(reservation.path))
               : await inspectInputs(reservation.path, this.deps.shippedDependencyGo, { poolId: reservation.poolId });
             const refusal = this.checkInputRefusal(reservation, leaseId, inputs);
             if (refusal) return { outcome: "outcomeUnknown", reason: refusal };
@@ -1250,9 +1250,9 @@ export class WorktreeManager {
         // Reset installs the target's .gitignore files. Its clean leaves newly
         // ignored residue in place, so inventory it before claims or check commands run.
         if (preview) {
-          const inputs = await this.sweepSlot(reservation, pool, input.baseSha, preview, attribution,
+          const inputs = await this.sweepSlot(reservation, pool, input.baseSha, preview, attribution, "afterReset",
             () => this.occupancyBlocker(reservation.path));
-          const refusal = this.checkInputRefusal(reservation, leaseId, inputs);
+          const refusal = this.checkInputRefusal(reservation, leaseId, inputs, input.baseSha);
           if (refusal) return { outcome: "outcomeUnknown", reason: refusal };
         }
 

@@ -44,6 +44,7 @@ import {
   NativeWorktreeGit,
   type GitResult,
   type WorktreeGit,
+  type SelectiveReset,
   type PreparedWorktreeRemoval,
   type WorktreeRegistration,
 } from "./git.ts";
@@ -721,21 +722,22 @@ export class WorktreeManager {
     return this.deps.git.inspect(slot.path, policy?.preservePaths, proof ? { expected: proof } : undefined);
   }
 
-  private selectiveReset(slot: WorktreeSlotRow, policy?: SweepPolicy, omittedPaths?: readonly string[]) {
+  private selectiveReset(slot: WorktreeSlotRow, policy?: SweepPolicy, omittedPaths?: readonly string[],
+    preserveBeforeClean?: SelectiveReset["preserveBeforeClean"]) {
     if (!policy) {
       if (slot.depsFingerprint && (slot.depsRequireSelectiveReset || slot.returnedInstallProof)) {
         this.store.invalidateClaim(slot.id, slot.version);
       }
       return undefined;
     }
-    return { preservePaths: policy.preservePaths, omittedPaths, installedProof: slot.depsInstalledRoots,
+    return { preservePaths: policy.preservePaths, omittedPaths, preserveBeforeClean, installedProof: slot.depsInstalledRoots,
       invalidateClaim: () => { if (slot.depsFingerprint) this.store.invalidateClaim(slot.id, slot.version); } };
   }
 
   private sweepSlot(slot: WorktreeSlotRow, pool: WorktreePoolRow, sha: string, policy: SweepPolicy,
-    attribution: { lease: string | null; owner: string | null; kind: string | null }, phase: "beforeReset" | "afterReset", beforeMove: () => Promise<string | null>) {
+    attribution: { lease: string | null; owner: string | null; kind: string | null }, phase: "beforeReset" | "afterReset", beforeMove: () => Promise<string | null>, formerlyIgnored?: string[]) {
     return sweepIgnored({ path: slot.path, pool: pool.poolPath, commonDirectory: pool.gitCommonDirectory, sha, preservePaths: policy.preservePaths,
-      beforeReset: phase === "beforeReset", reportOnly: policy.mode === "report-only", installedProof: slot.depsInstalledRoots,
+      beforeReset: phase === "beforeReset", formerlyIgnored, reportOnly: policy.mode === "report-only", installedProof: slot.depsInstalledRoots,
       beforeMove: async (installChanged) => {
         const blocker = await beforeMove();
         if (!blocker && installChanged && slot.depsFingerprint) this.store.invalidateClaim(slot.id, slot.version);
@@ -749,7 +751,15 @@ export class WorktreeManager {
     policy: SweepPolicy, reference: WorktreeOwnerReference, phase: "beforeReset" | "afterReset", beforeMove: () => Promise<string | null>) {
     const attribution = { lease: reference.leaseId, owner: reference.owner.key, kind: reference.owner.kind };
     const result = await this.sweepSlot(slot, pool, sha, policy, attribution, phase, beforeMove);
+    return this.returnSweepRefusal(slot, result, phase);
+  }
+
+  private returnSweepRefusal(slot: WorktreeSlotRow, result: Awaited<ReturnType<typeof sweepIgnored>>,
+    phase: "beforeReset" | "beforeClean" | "afterReset") {
     if (result.ok) {
+      if ("wouldSweep" in result && phase === "beforeClean") {
+        return { outcome: "refused", reason: "Report-only sweep found previously ignored residue. Return deferred before cleanup." } as const;
+      }
       // Reset can replace an ignored file or install ignore rules that let clean delete it.
       if ("wouldSweep" in result && result.wouldSweep && phase === "beforeReset") {
         return { outcome: "refused", reason: "Report-only sweep found ignored residue. Return deferred before reset." } as const;
@@ -1269,13 +1279,19 @@ export class WorktreeManager {
           }
         }
 
-        const mutation = created
+        const mutation: Awaited<ReturnType<WorktreeGit["reset"]>> = created
           // Git can enumerate another add's registration before its commondir is written.
           // Serialize only creation, separately from the short pool reservation lock.
           ? await this.withLock(`git-add:${identity.gitCommonDirectory}`, () =>
               this.deps.git.add(identity, reservation.path, input.baseSha))
-          : await this.deps.git.reset(reservation.path, input.baseSha, this.selectiveReset(reservation, sweepPolicy));
+          : await this.deps.git.reset(reservation.path, input.baseSha, this.selectiveReset(reservation, sweepPolicy, undefined,
+              preview ? entries => this.sweepSlot(reservation, pool, input.baseSha, preview, attribution, "afterReset",
+                () => this.occupancyBlocker(reservation.path), entries) : undefined));
         if (!mutation.ok) {
+          if (mutation.kind === "sweepRefused") {
+            const reason = this.checkInputRefusal(reservation, leaseId, mutation.sweep, input.baseSha);
+            return { outcome: "outcomeUnknown", reason: reason ?? mutation.reason };
+          }
           this.quarantineGitFailure(reservation, mutation, created ? "worktree creation failed" : "worktree reset failed");
           return { outcome: "outcomeUnknown", reason: mutation.reason };
         }
@@ -1845,13 +1861,18 @@ export class WorktreeManager {
     if (!returning) return { outcome: "outcomeUnknown", reason: "return intent could not be persisted" };
     let reset: Awaited<ReturnType<WorktreeGit["reset"]>>;
     try {
-      reset = await this.deps.git.reset(slot.path, target.value, this.selectiveReset(returning, sweepPolicy, expected?.omittedPaths));
+      reset = await this.deps.git.reset(slot.path, target.value, this.selectiveReset(returning, sweepPolicy, expected?.omittedPaths,
+        sweepPolicy ? entries => this.sweepSlot(returning, pool, target.value, sweepPolicy,
+          { lease: reference.leaseId, owner: reference.owner.key, kind: reference.owner.kind }, "afterReset", recheck, entries) : undefined));
     } catch (error) {
       const reason = bounded(String(error));
       this.quarantine(returning, "transition", "return reset failed", reason);
       return { outcome: "outcomeUnknown", reason };
     }
     if (!reset.ok) {
+      if (reset.kind === "sweepRefused") {
+        return this.returnSweepRefusal(returning, reset.sweep, "beforeClean") ?? { outcome: "outcomeUnknown", reason: reset.reason };
+      }
       this.quarantineGitFailure(returning, reset, "return reset failed");
       return { outcome: "outcomeUnknown", reason: reset.reason };
     }

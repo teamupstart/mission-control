@@ -29,6 +29,42 @@ function listUntracked(path: string, ignored: boolean, git: typeof isolatedGit, 
   return records(path, ["ls-files", "--others", ...(ignored ? ["--ignored"] : []), "--exclude-standard", ...(collapse ? ["--directory"] : []), "-z"], git);
 }
 
+/** Remember ignored paths before checkout installs the destination's ignore rules. */
+export function outgoingIgnoredPaths(path: string) {
+  return listUntracked(path, true, isolatedGit);
+}
+
+/** Either Git listing can collapse a parent that the other lists by child. */
+export async function overlappingEntries(path: string, previous: readonly string[], current: readonly string[]) {
+  const budget = createSweepBudget();
+  const normalized = (names: readonly string[]) => new Set(names.map(name => name.replace(/\/$/, "")));
+  const before = normalized(previous);
+  const after = normalized(current);
+  const overlap = new Set<string>();
+  const collect = (entries: Set<string>, roots: Set<string>) => {
+    for (const entry of entries) {
+      for (let parent = entry; parent !== "."; parent = dirname(parent)) {
+        budget();
+        if (roots.has(parent)) { overlap.add(entry); break; }
+      }
+    }
+  };
+  collect(before, after);
+  collect(after, before);
+  const present: string[] = [];
+  for (const entry of overlap) {
+    // A former child of a now-collapsed directory may already have been moved.
+    budget();
+    if (after.has(entry)) { present.push(entry); continue; }
+    const parent = dirname(join(path, entry));
+    const physical = await realpath(parent).catch(missingPath);
+    if (physical === null) continue;
+    if (physical !== parent) throw new UnsafeEntry(entry, `Indirect parent of ${entry}`);
+    if (await lstat(join(path, entry)).catch(missingPath)) present.push(entry);
+  }
+  return present;
+}
+
 async function dependencyTree(path: string, sha: string, git: typeof isolatedGit) {
   const roots = new Set<string>();
   const trackedLinks = new Map<string, string>();
@@ -177,6 +213,7 @@ interface SweepRequest {
   preservePaths: readonly string[];
   reportOnly: boolean;
   beforeReset: boolean;
+  formerlyIgnored?: readonly string[];
   beforeMove: (displacesInstall: boolean) => Promise<string | null>;
   installedProof: string | null;
   log: (manifest: string) => void;
@@ -882,7 +919,14 @@ export async function sweepIgnored(request: SweepRequest, {
     const outgoingTree = request.beforeReset ? () => outgoing ??= dependencyTree(path, "HEAD", git) : undefined;
     const scan = sweepInventory(path, dependencies, preservePaths, slotStat.dev, budget, outgoingTree);
     const { selectedPaths: moves, seen, inventory, inspectMoveTree } = scan;
-    const displacesInstall = await inventory({ ignored, ordinary: untracked }, "ignored");
+    const candidates = async (ignored: string[], ordinary: string[]) => {
+      const former = request.formerlyIgnored;
+      if (!former) return { ignored, ordinary };
+      // This pass runs inside selective reset. Current ignored entries still
+      // inform dependency discovery, but only former ignored output faces clean.
+      return { ignored: await overlappingEntries(path, former, ordinary), ordinary: [...ignored, ...ordinary] };
+    };
+    const displacesInstall = await inventory(await candidates(ignored, untracked), "ignored");
     if (!moves.size) return { ok: true } as const;
     const candidateCount = moves.size;
     const sample: { path: string; bytes: number }[] = [];
@@ -942,7 +986,7 @@ export async function sweepIgnored(request: SweepRequest, {
       }
       moves.clear();
       seen.clear();
-      await inventory({ ignored: await listUntracked(path, true, git), ordinary: await listUntracked(path, false, git) }, "ignored", true, recheck);
+      await inventory(await candidates(await listUntracked(path, true, git), await listUntracked(path, false, git)), "ignored", true, recheck);
       if (moves.size) throw new Error("Ignored residue remained after sweep");
       complete = true;
     } finally {

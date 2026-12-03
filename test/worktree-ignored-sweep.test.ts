@@ -1768,6 +1768,69 @@ test("a retargeted workspace link keeps the incoming package and sweeps the reti
   assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
 });
 
+for (const phase of ["lease return", "check acquisition", "report-only return"]) {
+  test(`${phase} preserves linked workspace output when reset stops ignoring the workspace`, async t => {
+    const { origin, path, lease, manager, acquire } = await fixture();
+    const originalRules = readFileSync(join(origin, ".gitignore"), "utf8");
+    put(origin, ".gitignore", originalRules + "apps/ui/\n");
+    gitIn(origin, "commit", "-qam", "ignore generated workspace output");
+    assert.deepEqual(await manager.release(lease), { outcome: "released" });
+    const outgoing = gitIn(origin, "rev-parse", "HEAD");
+    const task = phase === "check acquisition" ? null : await acquire("task", outgoing);
+    if (task) assert.equal(task.outcome, "acquired", JSON.stringify(task));
+    mkdirSync(join(path, "node_modules"));
+    symlinkSync("../apps/ui", join(path, "node_modules/ui"));
+    put(path, "apps/ui/build.log", "preserve this build log");
+    put(path, "apps/ui/node_modules/installed", "preserve this installation");
+    if (task) put(path, "scratch.txt", "ordinary output");
+    const inode = statSync(join(path, "apps/ui/build.log")).ino;
+    put(origin, ".gitignore", originalRules);
+    gitIn(origin, "commit", "-qam", "stop ignoring the workspace");
+
+    const target = gitIn(origin, "rev-parse", "HEAD");
+    const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+    if (phase === "report-only return") {
+      const previous = process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+      process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
+      t.after(() => {
+        if (previous === undefined) delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+        else process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = previous;
+      });
+    }
+    if (task?.outcome === "acquired") {
+      const result = await manager.release(task.lease);
+      if (phase === "report-only return") {
+        assert.equal(result.outcome, "refused", JSON.stringify(result));
+        assert.match(result.reason, /deferred before cleanup/i);
+        assert.equal(gitIn(path, "rev-parse", "HEAD"), target);
+        assert.equal(readFileSync(join(path, "apps/ui/build.log"), "utf8"), "preserve this build log");
+        assert.equal(statSync(join(path, "apps/ui/build.log")).ino, inode);
+        assert.equal(readFileSync(join(path, "scratch.txt"), "utf8"), "ordinary output");
+        assert.equal(manager.store.slot(lease.slotId)?.activeLeaseId, task.lease.leaseId);
+        assert.equal(existsSync(evidence), false);
+        return;
+      }
+      assert.deepEqual(result, { outcome: "released" });
+    } else {
+      gitIn(path, "fetch", "-q", "origin");
+      const check = await acquire("check", target);
+      assert.equal(check.outcome, "acquired", JSON.stringify(check));
+      assert.equal(check.lease.slotId, lease.slotId);
+      assert.equal(existsSync(join(path, "apps/ui/build.log")), false);
+      assert.equal(statSync(join(evidence, readdirSync(evidence)[0]!, "apps/ui/build.log")).ino, inode);
+      assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+    }
+    assert.equal(gitIn(path, "rev-parse", "HEAD"), target);
+    assert.equal(readFileSync(join(path, "node_modules/ui/node_modules/installed"), "utf8"), "preserve this installation");
+    assert.equal(existsSync(join(path, "apps/ui/build.log")), false);
+    assert.equal(existsSync(join(path, "scratch.txt")), false);
+    const [batch] = readdirSync(evidence);
+    assert.equal(readFileSync(join(evidence, batch!, "apps/ui/build.log"), "utf8"), "preserve this build log");
+    assert.equal(statSync(join(evidence, batch!, "apps/ui/build.log")).ino, inode);
+    assert.equal(manager.store.slot(lease.slotId)?.state, "available");
+  });
+}
+
 for (const kind of ["installed", "tracked"]) {
   test("a " + kind + " workspace link keeps tracked sources and sweeps unrelated workspace output", async () => {
     const { path, origin, lease, manager } = await fixture();

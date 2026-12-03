@@ -722,11 +722,13 @@ export class WorktreeManager {
     return this.deps.git.inspect(slot.path, policy?.preservePaths, proof ? { expected: proof } : undefined);
   }
 
-  private selectiveReset(slot: WorktreeSlotRow, policy?: SweepPolicy, omittedPaths?: readonly string[],
+  private resetOptions(slot: WorktreeSlotRow, targetSha: string, policy?: SweepPolicy, omittedPaths?: readonly string[],
     preserveBeforeClean?: SelectiveReset["preserveBeforeClean"]) {
     if (!policy) {
       if (slot.depsFingerprint && (slot.depsRequireSelectiveReset || slot.returnedInstallProof)) {
         this.store.invalidateClaim(slot.id, slot.version);
+      } else if (slot.depsInstalledRoots !== null && slot.depsFingerprint && slot.currentHeadSha !== targetSha) {
+        return { invalidateLegacyClaim: () => this.store.invalidateClaim(slot.id, slot.version) };
       }
       return undefined;
     }
@@ -1284,7 +1286,7 @@ export class WorktreeManager {
           // Serialize only creation, separately from the short pool reservation lock.
           ? await this.withLock(`git-add:${identity.gitCommonDirectory}`, () =>
               this.deps.git.add(identity, reservation.path, input.baseSha))
-          : await this.deps.git.reset(reservation.path, input.baseSha, this.selectiveReset(reservation, sweepPolicy, undefined,
+          : await this.deps.git.reset(reservation.path, input.baseSha, this.resetOptions(reservation, input.baseSha, sweepPolicy, undefined,
               preview ? entries => this.sweepSlot(reservation, pool, input.baseSha, preview, attribution, "afterReset",
                 () => this.occupancyBlocker(reservation.path), entries) : undefined));
         if (!mutation.ok) {
@@ -1489,7 +1491,11 @@ export class WorktreeManager {
     });
     if (!outcome.ok && this.claims.stopping) return { kind: "shutdown" };
     if (!outcome.ok) return settleFailed(outcome.warning);
-    const installedRoots = fingerprint && preservePaths ? await installedRootFingerprint(reservation.path, sha, preservePaths) : null;
+    // An empty proof cannot authorize a preview skip. It still identifies an
+    // install created under the preview if the next reset uses legacy cleanup.
+    const installedRoots = fingerprint && preservePaths
+      ? await installedRootFingerprint(reservation.path, sha, preservePaths) ?? ""
+      : null;
     const settled = this.store.finishClaim(
       reservation.id,
       reservation.version,
@@ -1861,7 +1867,7 @@ export class WorktreeManager {
     if (!returning) return { outcome: "outcomeUnknown", reason: "return intent could not be persisted" };
     let reset: Awaited<ReturnType<WorktreeGit["reset"]>>;
     try {
-      reset = await this.deps.git.reset(slot.path, target.value, this.selectiveReset(returning, sweepPolicy, expected?.omittedPaths,
+      reset = await this.deps.git.reset(slot.path, target.value, this.resetOptions(returning, target.value, sweepPolicy, expected?.omittedPaths,
         sweepPolicy ? entries => this.sweepSlot(returning, pool, target.value, sweepPolicy,
           { lease: reference.leaseId, owner: reference.owner.key, kind: reference.owner.kind }, "afterReset", recheck, entries) : undefined));
     } catch (error) {

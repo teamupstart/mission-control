@@ -85,11 +85,13 @@ export interface SelectiveReset {
   invalidateClaim?: () => void;
 }
 
+type ResetOptions = SelectiveReset | { invalidateLegacyClaim: () => void };
+
 export interface WorktreeGit {
   list(identity: WorktreeRepositoryIdentity): Promise<GitResult<WorktreeRegistration[]>>;
   inspect(path: string, preservePaths?: readonly string[], returnedInstall?: ReturnedInstall): Promise<GitResult<WorktreeInspection>>;
   add(identity: WorktreeRepositoryIdentity, path: string, commit: string): Promise<GitResult<void>>;
-  reset(path: string, commit: string, selective?: SelectiveReset): Promise<ResetResult>;
+  reset(path: string, commit: string, options?: ResetOptions): Promise<ResetResult>;
   observedDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   fetchDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   mergedInto(path: string, targetSha: string, commitSha?: string): Promise<GitResult<boolean>>;
@@ -487,7 +489,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     return { ok: true, value: undefined };
   }
 
-  async reset(path: string, commit: string, selective?: SelectiveReset): Promise<ResetResult> {
+  async reset(path: string, commit: string, options?: ResetOptions): Promise<ResetResult> {
     try {
       const [stat, physical] = await Promise.all([lstat(path), realpath(path)]);
       if (!stat.isDirectory() || stat.isSymbolicLink() || physical !== resolve(path)) {
@@ -519,10 +521,15 @@ export class NativeWorktreeGit implements WorktreeGit {
     // move the failure one line later. The branch REF is left exactly where it was: the
     // commits under it are somebody's finished work, and dropping the name here would be a
     // deletion nothing asked for and nothing recorded.
+    const selective = options && "preservePaths" in options ? options : undefined;
+    const legacy = options && "invalidateLegacyClaim" in options ? options : undefined;
     let outgoingIgnored: string[] = [];
-    if (selective?.preserveBeforeClean) {
+    if (legacy || selective?.preserveBeforeClean) {
       try { outgoingIgnored = await outgoingIgnoredPaths(path); }
-      catch (error) { return inventoryFailure(String(error)); }
+      catch (error) {
+        if (!legacy) return inventoryFailure(String(error));
+        legacy.invalidateLegacyClaim();
+      }
     }
     const omittedPaths = selective?.omittedPaths;
     if (omittedPaths?.length) {
@@ -546,6 +553,16 @@ export class NativeWorktreeGit implements WorktreeGit {
       };
     }
     try {
+      if (legacy && outgoingIgnored.length) {
+        // Forced checkout has installed the target ignore rules. Retire the warm
+        // claim before legacy clean can remove any previously ignored install.
+        let atRisk = true;
+        try {
+          const { ordinary } = await untrackedDependencyInventory(path, commit, undefined);
+          atRisk = ordinary.length > 0 && (await overlappingEntries(path, outgoingIgnored, ordinary)).length > 0;
+        } catch { /* A partial inventory cannot establish a warm cache hit. */ }
+        if (atRisk) legacy.invalidateLegacyClaim();
+      }
       // The shared helper is the one owner of reset --hard plus clean -fd and exact HEAD.
       // Deliberately NOT taught to detach: `restoreSnapshotIntoWorktree` puts an ensemble
       // artifact back into a live session's checkout, which is not pool lifecycle policy

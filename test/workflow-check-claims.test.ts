@@ -2179,6 +2179,55 @@ for (const extraOutput of [false, true]) {
   });
 }
 
+for (const { keepIgnored, extraOutput } of [
+  { keepIgnored: false, extraOutput: false }, { keepIgnored: true, extraOutput: false },
+  { keepIgnored: false, extraOutput: true }, { keepIgnored: true, extraOutput: true },
+]) {
+  test(`legacy reset after disabling preview checks the warm install (ignored: ${keepIgnored}, extra output: ${extraOutput})`, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+    const { origin, clone } = repository("mission-preview-off-rules-");
+    writeFileSync(join(origin, ".gitignore"), "deps/\nbuild.log\n");
+    gitIn(origin, "commit", "-qam", "ignore optional install log");
+    gitIn(clone, "fetch", "origin");
+    const sha = gitIn(origin, "rev-parse", "HEAD");
+    const claim = steps(({ cwd }) => {
+      const root = gitIn(cwd, "rev-parse", "HEAD") === sha ? "deps" : "replacement";
+      mkdirSync(join(cwd, root), { recursive: true });
+      writeFileSync(join(cwd, root, "installed"), "installed by claim");
+      if (extraOutput) writeFileSync(join(cwd, "build.log"), "installer output");
+      return ok;
+    });
+    const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+      resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps"] }),
+    });
+    const acquire = (baseSha: string) => manager.acquire({ repositoryPath: clone, baseSha, runClaim: true, owner: { kind: "check", key: "build" } });
+    const first = await acquire(sha);
+    assert.equal(first.outcome, "acquired", JSON.stringify(first));
+    if (extraOutput) applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+    const { path, slotId } = first.lease;
+    const returned = manager.store.slot(slotId)!;
+    assert.equal(Boolean(returned.depsInstalledRoots), !extraOutput);
+    assert.equal(returned.depsRequireSelectiveReset, false);
+    assert.equal(returned.returnedInstallProof, null);
+    if (!extraOutput) applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    writeFileSync(join(origin, ".gitignore"), (keepIgnored ? "deps/\n" : "") + "replacement/\nbuild.log\n");
+    gitIn(origin, "commit", "-qam", "update install ignore rules without changing the lockfile");
+    gitIn(clone, "fetch", "origin");
+    gitIn(path, "fetch", "origin");
+    const next = await acquire(gitIn(origin, "rev-parse", "HEAD"));
+    assert.equal(next.outcome, "acquired", JSON.stringify(next));
+    assert.equal(next.lease.slotId, slotId);
+    assert.equal(claim.ran.length, keepIgnored ? 1 : 2);
+    assert.equal(existsSync(join(path, "deps/installed")), keepIgnored);
+    assert.equal(readFileSync(join(path, keepIgnored ? "deps" : "replacement", "installed"), "utf8"), "installed by claim");
+    assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+  });
+}
+
 test("disabling the sweep invalidates a claim before legacy return cleans its ordinary install", async t => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");

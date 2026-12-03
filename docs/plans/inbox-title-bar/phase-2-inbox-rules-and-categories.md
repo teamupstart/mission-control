@@ -27,7 +27,7 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
 - Register the flag.
 - Add the `inbox.categories` setting and its Settings category.
 - Seed the Reports category from `alerts.reportsInInbox`.
-- Add the `attention_snoozes` table and its routes.
+- Add the `attention_snoozes` table, its routes and its expiry sweep.
 - Add Stuck Remind me later and rule-scoped Dismiss.
 - Add report Dismiss.
 - Make mutes notification-only under the flag.
@@ -56,6 +56,13 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
   `src/server/routes.ts:10043`. `attention_dismissals_changed` is emitted at
   `src/server/registry.ts:1947`. The client is `src/web/useAttentionDismissals.ts`.
 - Question snooze presets are `REVIEW_SNOOZE_DELAYS` in `src/shared/review-snooze.ts:18`.
+- Snoozed questions come back through a daemon sweep, not a timer.
+  `ReviewManager.startSnoozeClock` runs `sweepSnoozed` once at startup and then every
+  `SNOOZE_SWEEP_MS` (15 s), and each woken question emits `review_upsert`
+  (`src/server/reviews.ts:59-64`, `:736-759`, started at `src/server/index.ts:1084`). It
+  sweeps because a timer measures process time, so a laptop that slept would hold a reminder.
+  `request-input-remind-later.spec.ts` verifies a return through Answer now, which takes the
+  same wake path.
 - Stuck rows use `stallDismissalKey` (key `stuck:<sessionId>`, occurrence of kind plus
   fingerprint), which is now in `@shared/inbox`. Stuck actions are in `src/shared/inbox.ts`
   (`:110-120`) and the Stuck row UI in `InboxSplitView`.
@@ -104,6 +111,10 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
      once, so nothing is lost.
    - Every write emits `attention_dismissals_changed`.
    - Snooze rows for evicted sessions are pruned on `session_remove`.
+   - **Expiry.** Extend the same snooze clock: each sweep also deletes the `attention_snoozes`
+     rows whose `until` has passed and, when it deleted any, emits
+     `attention_dismissals_changed` once. **Show now** clears its snooze through the same
+     clear-and-broadcast function.
 7. **Stuck snooze in the fold.**
    - Add `AttentionInput.snoozes?: ReadonlyMap<string, { rule: string; until: number }>`.
    - A Stuck row is hidden while `now < until` and its stall's rule kind equals the snoozed
@@ -111,6 +122,10 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
    - `inboxFigures` reports `snoozed` as snoozed questions plus active Stuck snoozes.
    - The Snoozed tab lists active Stuck snoozes with their return time and **Show now**.
    - The client hook is `useAttentionSnoozes`, refetching on `attention_dismissals_changed`.
+     That refetch is the browser's expiry trigger. The sweep's broadcast removes the snooze
+     from the map, so a persisting stall leaves Snoozed and its row and action count return
+     within one sweep, with no other event and no browser timer. The `now < until` check
+     stays as a guard.
 8. **Stuck Dismiss, scoped to the rule.**
    - Under the flag, a Stuck row's **Dismiss** writes its own attention dismissal, item id
      `stuck:<sessionId>:rule:<kind>`, occurrence `forever`. Add the key helper beside
@@ -147,6 +162,11 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
   - The `attention_snoozes` migration runs on an existing fixture database.
   - Snooze routes: HTTP tests with `requireFeature` on and off.
   - The fold hides a snoozed Stuck row until `until`, and shows it on a different rule.
+  - With an injected `now`, as `test/review-snooze.test.ts` does for questions, the sweep
+    deletes only expired snooze rows, emits `attention_dismissals_changed` once when it deleted
+    any and not otherwise, and runs at startup.
+  - With a persisting stall, the fold over the snoozes refetched after that sweep shows the
+    Stuck row again, and `asks` rises by one.
   - A `stuck:<sessionId>:rule:<kind>` dismissal hides any fingerprint of that kind, and
     legacy kind-plus-fingerprint dismissals still match.
   - Dismissing rule A, then rule B, on one session leaves both rows stored, and a stall of
@@ -158,10 +178,15 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
     `mcp-settings`.
 - **E2E, new `e2e/specs/inbox-rules.spec.ts`.** Enable the flag through Settings → Feature
   flags, then:
-  - turn the **Pipelines** category off and see the pipeline row and the `to answer` count
-    drop;
+  - turn the **Pipelines** category off and see the pipeline row leave the list, and the
+    inbox's **To answer** tab count and the title-bar `to answer` count each drop by one.
+    Phase 3 moves the title-bar assertion to the mark's badge; the tab assertion survives both
+    phases;
   - snooze a Stuck row and see it on Snoozed;
-  - use **Show now** to bring it back;
+  - use **Show now** to bring it back: with the stall persisting and no other event, the row
+    leaves Snoozed and returns to the list, and the **To answer** tab count and the title-bar
+    `to answer` count each rise by one. Show now takes the sweep's clear-and-broadcast path,
+    as `request-input-remind-later.spec.ts` uses Answer now for the question sweep;
   - dismiss a Stuck row and see it stay gone after the same rule re-fires;
   - dismiss a second rule on the same session and see the first rule still stay gone when it
     re-fires;
@@ -185,7 +210,10 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
 - the `attention_snoozes` table and `GET` route;
 - `AttentionInput.snoozes`;
 - the `stuck:<sessionId>:rule:<kind>` and `report:<rootId>` dismissal keys;
-- the semantics of the `snoozed` count.
+- the semantics of the `snoozed` count;
+- the sweep's `attention_dismissals_changed` broadcast when a Stuck snooze expires;
+- `e2e/specs/inbox-rules.spec.ts`, whose title-bar count assertions Phase 3 migrates to the
+  mark.
 
 They must not change these. Phase 4 reads snoozes and categories from daemon state directly,
 not over HTTP.
@@ -195,6 +223,8 @@ not over HTTP.
 - **Checked against Phase 1.** `categories` semantics are unchanged. `snoozes` is a new
   optional input, as Phase 1 anticipated.
 - **Phase 3 reconciliation.** The `snoozed` figure feeds the mark's tooltip, so it is owned
-  here.
+  here. Phase 3 migrates `inbox-rules.spec.ts`'s title-bar assertions when it removes the
+  `to answer` segment.
 - **Phase 4 reconciliation.** The daemon must see the same categories and snoozes. Both are
-  daemon-owned state (UI config and SQLite), so no new transport is needed.
+  daemon-owned state (UI config and SQLite), so no new transport is needed. Snooze expiry
+  reaches the daemon figures as this phase's sweep broadcast.

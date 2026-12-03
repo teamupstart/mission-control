@@ -1,15 +1,19 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 4. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 and 4 correct gaps that
+Status: revision 5. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 5 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
   filtered Board header (sections 4 and Tests).
 - A permanent Stuck dismissal is stored per session **and** rule, so dismissing a second rule
   cannot overwrite the first (section 6).
-- The daemon recounts when a snooze expires, so the tray and dock show a returning row even
-  when nothing else changes and no dashboard window is open (section 9).
+- A snooze's expiry is an event. The daemon's existing snooze sweep also clears expired Stuck
+  snoozes and broadcasts, so the Inbox list, the badge, the tray and the dock all show a
+  returning row with no other change and no dashboard window open (sections 6 and 9).
+- The amber badge is checked against the Needs you sessions that hold a counted action, so a
+  snoozed or dismissed item is never described as a category exclusion, and a report never
+  counts as an action (section 4).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -302,15 +306,26 @@ This settles the four divergences:
 - (c) Frozen sessions count as working.
 - (d) A lane is not its column.
 
-**Invariant.** Today `attention-pill-invariant.test.ts` asserts `total >= need you`.
+**Invariant.** Today `attention-pill-invariant.test.ts` asserts `total >= need you`. Under the
+flag there is one rule, stated in counted amber actions. A counted action is a row the amber
+badge counts (section 3), so never a report, a snoozed item, a dismissed item or a row in a
+category that is off.
 
-- **With every category on**, that still holds. Pipeline-commission sessions now hold a
-  counted row, and the backstop catches every other Needs you session. The test keeps the
-  assertion for the default configuration and adds the pipeline-commission case.
-- **With a category off**, a Needs you session whose only row is in that category adds 1 to
-  `need you` and 0 to the badge. The test asserts the general form: **badge >= the number of
-  Needs you sessions holding a row in an enabled category**. The `need you` tooltip names the
-  gap, for example "1 is waiting on a pipeline, which your Inbox categories leave out".
+- **The rule.** `asks >=` the number of Needs you sessions holding at least one counted
+  action. It holds in every configuration, and the test asserts it across categories on and
+  off, snoozed and dismissed items, and unread reports.
+- **A stronger guarantee, stated separately.** With every category on, and no snoozed or
+  dismissed item on a Needs you session, every Needs you session holds a counted action:
+  pipeline-commission sessions hold a pipeline row, and the `session_blocked` backstop claims
+  every other amber session that no row claims. Reports never claim a session. So in that
+  configuration `asks >= need you`, and the test keeps today's assertion there and adds the
+  pipeline-commission case.
+- **The gap, named by its cause.** A Needs you session can hold no counted action for three
+  reasons: its only row is in a category that is off, its only item is snoozed, or its only
+  item was dismissed. Such a session adds 1 to `need you` and 0 to the badge. The `need you`
+  tooltip counts each cause in its own words, for example "1 is waiting on a pipeline, which
+  your Inbox categories leave out" or "1 has only a snoozed item". A report is never named as a
+  cause, because it is never an action and never places a session in Needs you.
 
 ### 5. Every ask routes into Inbox
 
@@ -358,6 +373,17 @@ The daemon records both rules, so they hold across windows and restarts:
   the row at once. A snooze change broadcasts the existing
   `attention_dismissals_changed` event, which windows already refetch on, so every window
   agrees.
+- **Expiry.** No timer and no browser clock is added. The daemon already brings snoozed
+  questions back with a sweep, `ReviewManager.startSnoozeClock`, which runs once at startup
+  and then every `SNOOZE_SWEEP_MS` (15 s) and emits `review_upsert` for each question it wakes
+  (`src/server/reviews.ts:59-64`, `:736-759`). It sweeps rather than timing each snooze because
+  a timer measures process time, and a laptop that slept would hold the reminder. The same
+  sweep also deletes the `attention_snoozes` rows whose `until` has passed and, when it
+  deleted any, broadcasts `attention_dismissals_changed`. Every window refetches its snoozes
+  on that event, so a persisting stall leaves Snoozed and its row and action count return
+  within one sweep, with no other event. **Show now** clears a snooze through the same
+  function, so it takes the same path. The daemon figures (section 9) invalidate on the same
+  event.
 
 ### 7. Reports: listed by default, with a Dismiss that sticks
 
@@ -438,12 +464,11 @@ no dashboard window open.
   `working`.
 - It recomputes on the events that change those inputs, coalesced to one computation per
   tick.
-- It also recomputes when a snooze expires, because no event marks that moment. The daemon
-  keeps one timer armed for the earliest future return time across active Stuck snoozes
-  (`attention_snoozes.until`) and snoozed questions (`reviews.snoozed_until`), and re-arms it
-  after every recomputation. When it fires it invalidates the counts, so a row that returns
-  from a snooze raises the tray and dock figure even when nothing else changes and no
-  dashboard window is open.
+- A snooze's expiry reaches it as an event, with no timer of its own. The question sweep
+  emits `review_upsert` when it wakes a question, and the same sweep emits
+  `attention_dismissals_changed` when it clears an expired Stuck snooze (section 6). Both are
+  in the invalidation list, so a row that returns from a snooze raises the tray and dock
+  figure even when nothing else changes and no dashboard window is open.
 - `MissionReport.counts` gains `inbox: { asks, blocking, stillWorking, unreadReports }`. That
   extends the existing `/api/report/counts` route and the `REPORT_COUNTS_EVENT` stream.
 - `DAEMON_PROTOCOL_CAPABILITIES` gains a capability, so the tray can tell an older daemon from
@@ -499,15 +524,19 @@ flowchart LR
   - The shared-module move: the existing fold and column tests pass unchanged against
     `@shared/inbox`, and the module imports neither `node:` nor React.
   - The daemon assembler and the browser fold produce identical figures for one fixture.
-  - Under a fake clock, a Stuck snooze or a question snooze that expires with no other event
-    makes the daemon recompute, and its `inbox.asks` rises.
+  - With an injected `now`, the snooze sweep deletes only expired Stuck snoozes and
+    broadcasts `attention_dismissals_changed` once. With the stall persisting and no other
+    event, the browser fold over the refetched snoozes shows the row again and its badge
+    rises by one, and the daemon's `inbox.asks` rises by one too.
   - `tray-counts` accepts counts with and without `inbox`, and the tray falls back without the
     capability.
   - The settings inventory tests: `test/session-settings-inventory.test.ts`,
     `test/typed-settings-owners.test.ts` and `test/mcp-settings.test.ts`.
   - `boardColumnCounts` against `fleetColumns` for every placement, including frozen
     sessions, drawer residents and filters.
-  - The reworded invariant.
+  - The invariant: `asks >=` the Needs you sessions holding a counted action, in every
+    configuration, and `asks >= need you` with every category on and nothing snoozed or
+    dismissed.
   - Stuck snooze returns (time passes, or a different rule fires) and the rule-scoped dismiss,
     including two rules dismissed in turn on one session, both of which stay hidden.
   - Report dismissal by root id, across `replaces`.
@@ -524,7 +553,9 @@ flowchart LR
   - With no Board filter and no drawer residents, the bubbles equal the column headers. With
     a Board search that hides a Needs you session, `need you` keeps the whole-fleet count, the
     header pill drops, and the tooltip adds "(the Board is filtered)".
-  - Stuck snooze and dismiss behave as above.
+  - Stuck snooze and dismiss behave as above. **Show now**, which takes the sweep's
+    clear-and-broadcast path, moves a persisting stall off Snoozed and raises the badge by one
+    with no other event.
   - Report Dismiss survives a `replaces`.
   - Turning a category off in Settings removes its rows and lowers the badge.
   - `/api/report/counts` reports the same `inbox.asks` as the mark.

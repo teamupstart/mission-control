@@ -93,6 +93,11 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
   `forever`, one row per session and rule.
 - **`attention_snoozes`** (Phase 2): the table, `GET`, `POST` and `DELETE
   /api/attention/snoozes`, and the `attention_dismissals_changed` broadcast.
+- **Snooze expiry** (Phase 2): the daemon's snooze sweep (`ReviewManager.startSnoozeClock`)
+  also clears expired Stuck snoozes and broadcasts `attention_dismissals_changed`. The browser
+  refetches on it, and Phase 4 invalidates on it.
+- **`e2e/specs/inbox-rules.spec.ts`** (Phase 2): its title-bar count assertions read
+  `to answer`. Phase 3 moves them to the mark's badge; its **To answer** tab assertions stay.
 - **The `inbox-title-bar` flag** (Phase 2): `INBOX_TITLE_BAR_FLAG_ID`, a preview with `optIn: true`.
 - **`MissionReport.counts.inbox`** and the `inbox-figures` daemon capability (Phase 4). Only
   Electron main consumes them. The dashboard never reads them.
@@ -102,8 +107,8 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
 | Source-plan requirement | Phase |
 | --- | --- |
 | Fold, column functions and figures in shared code (D2); `inboxFigures`; `boardColumnCounts` | 1 |
-| Feature flag; Inbox categories setting and Settings category, with pipelines counting by default (D1); Reports category replacing `reportsInInbox`; Stuck Remind me later and rule-scoped Dismiss; report Dismiss by root; mutes silence only notifications | 2 |
-| Orbit ring mark, badges, tooltip and accessible name; `to answer`, `snoozed` and `to read` replaced; `need you` and `working` from columns; Needs you ask dots; reworded invariant and its tooltip; `i` key and focus; entry points open Inbox on the item; dossier card kept | 3 |
+| Feature flag; Inbox categories setting and Settings category, with pipelines counting by default (D1); Reports category replacing `reportsInInbox`; Stuck Remind me later, its expiry sweep and rule-scoped Dismiss; report Dismiss by root; mutes silence only notifications | 2 |
+| Orbit ring mark, badges, tooltip and accessible name; `to answer`, `snoozed` and `to read` replaced; `need you` and `working` from columns; Needs you ask dots; the counted-action invariant and its tooltip; migrating `inbox-rules.spec.ts` to the mark; `i` key and focus; entry points open Inbox on the item; dossier card kept | 3 |
 | Daemon-computed figures (D2); tray title, tooltip and dock badge; capability fallback | 4 |
 | ReviewModal deletion and old-segment removal | Deferred to the flag's default-on promotion, outside this phase set, as the source plan states |
 

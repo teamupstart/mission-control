@@ -88,6 +88,11 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
    after the `tb-tools` group, and never compact it. Drop the `to answer`, `snoozed` and
    `to read` `PulseStat`s and the `inbox unavailable` segment, whose state moves into the mark.
    With the flag off, nothing changes.
+
+   Because the `to answer` segment goes, update Phase 2's `e2e/specs/inbox-rules.spec.ts` in
+   this phase. Its title-bar `to answer` assertions (Pipelines off, Show now) read the mark's
+   amber badge instead, through its accessible name. Its **To answer** tab assertions stay, so
+   the Pipelines category coverage survives.
 3. **Figures.**
    - In `App.tsx`, compute `inboxFigures(attention, …)` once.
    - Compute `boardColumnCounts` over the placed fleet without the search filter, with drawer
@@ -95,8 +100,11 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
    - Under the flag, `need you` is the Needs you column's own count and `working` is the
      Working column's count, frozen sessions included.
    - The `need you` tooltip says what is counted. It adds "(the Board is filtered)" when a
-     search is active. When a Needs you session has no row in an enabled category, it names
-     the gap, for example "1 is waiting on a pipeline, which your Inbox categories leave out".
+     search is active. When a Needs you session holds no counted amber action, it names the
+     cause from the fold's inputs: a row in a category that is off ("1 is waiting on a
+     pipeline, which your Inbox categories leave out"), only a snoozed item ("1 has only a
+     snoozed item") or only a dismissed item ("1 has only a dismissed item"). A report is never
+     named, because it is never an action.
 4. **Needs you ask dots.**
    - In `BoardView.tsx`'s Needs you header, beside the pill, draw one 6 px dot per ask held by
      the column's sessions, from the per-session split `inboxFigures` returns: amber for
@@ -126,11 +134,13 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
 8. **Focus on close.** Rely on `Overlay`'s focus return to the mark or to the element focused
    when `i` was pressed. A click that navigates away from inside Inbox (a checkout link,
    **Opens elsewhere ↗**) moves focus to the destination.
-9. **Invariant.** Update `attention-pill-invariant.test.ts`:
-   - with every category on, `asks >= need you` (column count), with a pipeline-commission
-     case added;
-   - in general, `asks >=` the number of Needs you sessions holding a row in an enabled
-     category.
+9. **Invariant.** Update `attention-pill-invariant.test.ts` to source-plan section 4's one
+   rule:
+   - in every configuration, `asks >=` the number of Needs you sessions (column count)
+     holding at least one counted amber action, with fixtures for a category off, a snoozed
+     item, a dismissed item and an unread report;
+   - with every category on and nothing snoozed or dismissed on a Needs you session,
+     `asks >= need you`, with a pipeline-commission case added.
 10. **Docs.**
     - `docs/attention-and-alerts.md`: the Inbox mark, figures and routing.
     - `docs/ui.md`: the `i` key and the title bar under the flag.
@@ -150,7 +160,9 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   - The dots limited to 8 plus `+n`.
   - The keybinding round-trip.
   - Tooltip coverage.
-  - The reworded invariant.
+  - The invariant, in both forms above.
+  - The `need you` tooltip names each cause (category off, snoozed, dismissed) and never a
+    report.
   - `need you` equals `boardColumnCounts` with frozen and drawer-resident fixtures.
 - **E2E, new `e2e/specs/inbox-title-bar.spec.ts`.** Enable the flag through Settings → Feature
   flags, then check:
@@ -167,8 +179,9 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
     filtered)".
   - With the flag off, `to answer` is present and no mark is drawn.
 
-  Re-run `topbar-one-row.spec.ts`, `attention-pills-agree.spec.ts`, `inbox-split.spec.ts` and
-  `review-shortcut.spec.ts`. Use no `data-testid`, and select by role and name.
+  Re-run `topbar-one-row.spec.ts`, `attention-pills-agree.spec.ts`, `inbox-split.spec.ts`,
+  `review-shortcut.spec.ts` and the migrated `inbox-rules.spec.ts`. Use no `data-testid`, and
+  select by role and name.
 - **Gates:** `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm test`,
   `npm run build`, `npm run smoke` and `npm run test:e2e`.
 
@@ -195,7 +208,8 @@ Phase 4 does not consume anything from this phase.
 - **Checked against Phase 1.** It uses `boardColumnCounts` with the shared `orderInputs`
   object, and the per-session split from `inboxFigures`.
 - **Checked against Phase 2.** It reads categories and snoozes only through the fold. It adds
-  no setting and no route.
+  no setting and no route. It migrates `inbox-rules.spec.ts`'s title-bar assertions to the
+  mark, because it removes the segment they read.
 - **Checked against Phase 4.** There are no shared files beyond read-only `@shared/inbox`, so
   either merge order is safe. The e2e step comparing the mark with the daemon's
   `/api/report/counts` `inbox.asks` belongs to Phase 4, which is the phase that introduces

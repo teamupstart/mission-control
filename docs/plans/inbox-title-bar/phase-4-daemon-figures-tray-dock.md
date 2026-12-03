@@ -76,16 +76,13 @@ dismissal keys and the flag.
    - report events;
    - `attention_dismissals_changed`;
    - UI config changes;
-   - the flag's change;
-   - **snooze expiry.** No event marks the moment a snooze ends, so a persisting stall whose
-     Stuck snooze expires would otherwise leave the tray and dock on the old figure. The
-     daemon arms one timer, `unref(setTimeout(...))` as the registry does elsewhere
-     (`src/server/registry.ts:5814`), for the earliest future return time across active
-     Stuck snoozes (`attention_snoozes.until`) and snoozed questions
-     (`reviews.snoozed_until`, `src/server/db.ts:5229`). When it fires it invalidates the
-     counts. It is re-armed after every recomputation, so a snooze that is added, replaced or
-     shown early moves it, and with no snooze active no timer is armed. It runs in the
-     daemon, so the figure updates with no dashboard window open.
+   - the flag's change.
+
+   Snooze expiry needs no trigger of its own. The daemon's snooze sweep emits `review_upsert`
+   when it wakes a question (`src/server/reviews.ts:736-759`) and
+   `attention_dismissals_changed` when it clears an expired Stuck snooze (Phase 2, step 6), and
+   both are in the list above. So a row that returns from a snooze raises the figure with no
+   other change and no dashboard window open.
 
    Recompute at most once per tick: memoize until the next invalidation.
 4. **Capability.** Add `inbox-figures` to `DAEMON_PROTOCOL_CAPABILITIES`.
@@ -119,10 +116,10 @@ dismissal keys and the flag.
     builds its input.
   - `reportCountsNow()` omits `inbox` with the flag off.
   - Invalidation fires on a review event.
-  - Under a fake clock, with a persisting stall and nothing else changing, the expiry of its
-    Stuck snooze fires the invalidation and `inbox.asks` rises by one. The same holds for a
-    snoozed question. The timer re-arms for the next return time, and none is armed with no
-    snooze active.
+  - With an injected `now`, a persisting stall and nothing else changing, a sweep that clears
+    its expired Stuck snooze fires the invalidation through `attention_dismissals_changed`, and
+    `inbox.asks` rises by one. The same holds for a snoozed question woken by `sweepSnoozed`
+    through `review_upsert`.
   - `tray-counts` parses counts with and without `inbox`.
   - The tray title logic, through the existing tray unit seam if present; otherwise extract
     the pure title and tooltip function and test it.
@@ -158,6 +155,7 @@ Do not add a second daemon-side fold.
 - **Checked against Phase 1.** It uses the shared `orderInputs` object and passes the same
   shape `App.tsx` passes.
 - **Checked against Phase 2.** It reads categories from UI config and snoozes and dismissals
-  from SQLite through their existing readers. No new route.
+  from SQLite through their existing readers. No new route. Snooze expiry reaches it through
+  the broadcast of Phase 2's sweep.
 - **Checked against Phase 3.** There are no shared writable files. The e2e equality step
   adapts to whichever of `to answer` or the mark is on screen, so the merge order is free.

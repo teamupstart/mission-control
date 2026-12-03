@@ -168,8 +168,14 @@ test("npm run build:mod's script writes an installable folder marketplace that c
     }
 
     const market = read(".claude-plugin/marketplace.json") as { plugins: { name: string; source: string }[] };
-    assert.deepEqual(market.plugins.map((p) => [p.name, p.source]), [["mission-control", "./mission-control"]]);
+    assert.deepEqual(market.plugins.map((p) => [p.name, p.source]), [["mission-control", "./mission-control"], ["mission-controller", "./mission-controller"]]);
     assert.ok(existsSync(join(out, market.plugins[0]!.source, ".claude-plugin", "plugin.json")));
+    // v2 ships beside v1 in the same marketplace, versioned and checked as v1 is.
+    const v2 = read("mission-controller/.claude-plugin/plugin.json") as { name: string; version: string; modApi: number };
+    assert.equal(v2.name, "mission-controller");
+    assert.equal(v2.version, read("mission-control/.claude-plugin/plugin.json").version);
+    assert.equal(v2.modApi, 1);
+    assert.equal((read("mission-controller/hooks/mod-calls.json") as { checked: boolean }).checked, true);
   } finally {
     rmSync(out, { recursive: true, force: true });
   }

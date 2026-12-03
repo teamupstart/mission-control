@@ -591,13 +591,18 @@ function smokeModCalls() {
  * engine would refuse shows up here rather than on a person's machine.
  */
 async function smokeModBuild() {
+  // Both mods ship in the one marketplace; each must be in the shape setup installs.
+  for (const name of ["mission-control", "mission-controller"]) await smokeModPlugin(name);
+}
+
+async function smokeModPlugin(name) {
   const modRoot = resolve("dist/mod");
-  const pluginDir = join(modRoot, "mission-control");
+  const pluginDir = join(modRoot, name);
   const readJson = async (path) => JSON.parse(await readFile(path, "utf8"));
   try {
     const pkg = await readJson(resolve("package.json"));
     const plugin = await readJson(join(pluginDir, ".claude-plugin", "plugin.json"));
-    if (plugin.name !== "mission-control") throw new Error(`plugin.json names ${plugin.name}`);
+    if (plugin.name !== name) throw new Error(`plugin.json names ${plugin.name}, not ${name}`);
     if (plugin.version !== pkg.version) throw new Error(`plugin.json version ${plugin.version} is not the app's ${pkg.version}`);
     if (!Number.isInteger(plugin.modApi)) throw new Error("plugin.json has no integer modApi");
     if (!existsSync(join(pluginDir, plugin.types))) throw new Error(`plugin.json names types ${plugin.types}, which does not exist`);
@@ -605,23 +610,23 @@ async function smokeModBuild() {
     if (!Array.isArray(hooks.modules) || hooks.modules.length !== 1) throw new Error("hooks.json must name exactly one module");
     if (!existsSync(join(pluginDir, "hooks", hooks.modules[0]))) throw new Error(`hooks.json names ${hooks.modules[0]}, which does not exist`);
     const market = await readJson(join(modRoot, ".claude-plugin", "marketplace.json"));
-    const entry = market.plugins?.find((p) => p.name === "mission-control");
+    const entry = market.plugins?.find((p) => p.name === name);
     if (!entry || typeof entry.source !== "string" || !entry.source.startsWith("./")) {
-      throw new Error("marketplace.json must list mission-control with a relative source");
+      throw new Error(`marketplace.json must list ${name} with a relative source`);
     }
     if (!existsSync(join(modRoot, entry.source, ".claude-plugin", "plugin.json"))) throw new Error(`marketplace source ${entry.source} does not reach the plugin`);
   } catch (error) {
-    fail(`the built mod is not in the expected shape: ${error instanceof Error ? error.message : String(error)}`);
+    fail(`the built mod ${name} is not in the expected shape: ${error instanceof Error ? error.message : String(error)}`);
     return;
   }
-  console.log("[smoke] the mod and its folder marketplace are in the expected shape");
+  console.log(`[smoke] the mod ${name} and its folder marketplace are in the expected shape`);
   if (spawnSync("claude", ["--version"], { stdio: "ignore" }).status !== 0) {
     console.log("[smoke] claude is not installed; skipping claude plugin validate");
     return;
   }
   const validated = spawnSync("claude", ["plugin", "validate", pluginDir], { encoding: "utf8" });
-  if (validated.status !== 0) fail(`claude plugin validate rejected the built mod:\n${validated.stdout}${validated.stderr}`);
-  else console.log("[smoke] claude plugin validate accepts the built mod");
+  if (validated.status !== 0) fail(`claude plugin validate rejected the built mod ${name}:\n${validated.stdout}${validated.stderr}`);
+  else console.log(`[smoke] claude plugin validate accepts the built mod ${name}`);
 }
 
 /**

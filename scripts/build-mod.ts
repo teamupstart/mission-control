@@ -1,5 +1,6 @@
-// Builds the Claude Code mod into `dist/mod/mission-control/` and writes the folder marketplace
-// beside it (spec 7.10, 7.10a). Run through `npm run build:mod`, which `npm run build` includes.
+// Builds both Claude Code mods into `dist/mod/` (v1 here as `mission-control/`, v2 as
+// `mission-controller/` through scripts/build-modv2.ts) and writes the folder marketplace listing
+// both beside them (spec 7.10, 7.10a). Run through `npm run build:mod`, which `npm run build` includes.
 //
 //   dist/mod/.claude-plugin/marketplace.json      lists the plugin with a relative `source`
 //   dist/mod/mission-control/.claude-plugin/plugin.json
@@ -20,6 +21,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath } from "node:url";
 import { MOD_API, MOD_NAME } from "../src/mod/constants.ts";
 import { findDisallowedModCalls } from "./mod-calls.mjs";
+import { MOD_PLUGIN_NAMES } from "../src/shared/mod-plugins.ts";
+import { buildModV2 } from "./build-modv2.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** The real path of `path`, resolving symlinks in its nearest existing ancestor. */
@@ -64,6 +67,7 @@ function resolveOutRoot(): string {
 const outRoot = resolveOutRoot();
 const pluginDir = join(outRoot, MOD_NAME);
 const DESCRIPTION = "Mission Control inside Claude Code: dispatch, the Mission Control pane and attention.";
+const V2_DESCRIPTION = "Mission Control wherever your terminal is: the banner, the inbox pane and the launcher.";
 
 const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { version: string };
 
@@ -122,11 +126,17 @@ await writeFile(
     {
       name: MOD_NAME,
       owner: { name: "Mission Control" },
-      plugins: [{ name: MOD_NAME, source: `./${MOD_NAME}`, description: DESCRIPTION, version: pkg.version }],
+      // Both mods, one marketplace: `mctl setup` installs one of them and uninstalls the other.
+      plugins: [
+        { name: MOD_NAME, source: `./${MOD_NAME}`, description: DESCRIPTION, version: pkg.version },
+        { name: MOD_PLUGIN_NAMES.v2, source: `./${MOD_PLUGIN_NAMES.v2}`, description: V2_DESCRIPTION, version: pkg.version },
+      ],
     },
     null,
     2,
   )}\n`,
 );
+
+await buildModV2(join(outRoot, MOD_PLUGIN_NAMES.v2));
 
 console.log(`[build:mod] wrote ${pluginDir} (version ${pkg.version}, modApi ${MOD_API})`);

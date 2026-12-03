@@ -4,7 +4,7 @@ import { readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import test, { before } from "node:test";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
-import { VOICE_SPEECH_DEFAULT_NEURAL } from "../src/shared/voice-speech.ts";
+import { VOICE_SPEECH_DEFAULT_NEURAL, VOICE_SPEECH_PREPARE_LIMIT_MS } from "../src/shared/voice-speech.ts";
 import { SPEAKER_VOICE_IDS } from "../src/shared/voice-announcements.ts";
 import { VoiceSpeechManager, type AnnouncementJob } from "../src/server/voice/speech.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -14,7 +14,7 @@ before(() => ensureNativeStateLockAddon());
 
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
-function harness(t: test.TestContext, options: { failFirst?: number; hold?: () => boolean } = {}) {
+function harness(t: test.TestContext, options: { failFirst?: number; hold?: () => boolean; runTimers?: boolean } = {}) {
   const home = tempDir("speech-announcements-");
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const { instance, proof } = fixtureVoiceSupervisor();
@@ -29,7 +29,7 @@ function harness(t: test.TestContext, options: { failFirst?: number; hold?: () =
     handedOff(key: string) { return this.handed.includes(key); } };
   const manager = new VoiceSpeechManager({
     directory: join(home, "voice"), now: Date.now, changed() {},
-    setTimer: () => 0, clearTimer() {}, claims, holdAnnouncements: options.hold,
+    ...(!options.runTimers && { setTimer: () => 0, clearTimer() {} }), claims, holdAnnouncements: options.hold,
     target: (purpose, voice) => purpose === "announcement"
       ? voice && ready.has(voice.id) ? { instance, voice } : null
       : { instance, voice: { engine: "neural", id: VOICE_SPEECH_DEFAULT_NEURAL } },
@@ -133,7 +133,28 @@ test("a policy change during synthesis rebuilds the words once, and a refused ha
   assert.equal(manager.speak(instance), null);
 });
 
-test("turning off Direct answers before handoff delivers one generic work completion on the same final key ahead of a waiting inbox notice", async t => {
+test("a work start with a pending native handoff fails at its original preparation deadline", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const { manager, instance, finishSynthesis, claims } = harness(t, { runTimers: true });
+  const checkHandoff = t.mock.fn(() => "pending" as const);
+  const start = manager.open("announcement", "", null, job("start:session:finch:fix-ci", "supertonic-3/F1", { checkHandoff }));
+  assert.ok(start);
+  await finishSynthesis();
+  assert.equal(checkHandoff.mock.callCount(), 1);
+
+  t.mock.timers.tick(VOICE_SPEECH_PREPARE_LIMIT_MS - 1);
+  assert.ok(checkHandoff.mock.callCount() > 1, "the native handoff was retried");
+  assert.equal(start.state, "preparing");
+  assert.equal(manager.speak(instance), null);
+  assert.equal(manager.audio(start.id, instance), undefined);
+  t.mock.timers.tick(1);
+  assert.equal(start.state, "failed");
+  assert.deepEqual(claims.handed, []);
+  assert.equal(manager.speak(instance), null);
+  assert.equal(manager.audio(start.id, instance), undefined);
+});
+
+async function deliveredWork(t: test.TestContext, requestId: string) {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
   const { voiceStateStore } = await import("../src/server/voice/state.ts");
@@ -142,7 +163,8 @@ test("turning off Direct answers before handoff delivers one generic work comple
   const { bindWrittenReply, stageWrittenReply } = await import("../src/server/voice/direct-answer-records.ts");
   const { admitWrittenAnswer, admitWorkStart } = await import("../src/server/voice/direct-answer-playback.ts");
   const { toMessage } = await import("../src/server/harness/claude/transcript.ts");
-  const { manager, instance, synthesized, finishSynthesis, claims } = harness(t);
+  const playback = harness(t);
+  const { manager } = playback;
   for (const id of ["voice", "voice-spoken-replies"] as const) {
     applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
     t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
@@ -156,23 +178,32 @@ test("turning off Direct answers before handoff delivers one generic work comple
   const sessionId = "sdk:queued-final";
   registry.registerSdkSession({ id: sessionId, name: "Finch", cwd: "/test", agent: "claude", agentSessionId: "queued-final" });
   const identity = registry.operatorReplyIdentity(sessionId)!;
-  const requestId = "fix-ci";
   createPendingTurn({ noteKey: sessionId, id: requestId, text: "Fix CI", now: 1, operatorTarget: { sessionId, answerPolicy: "explicit" } });
   const turn = claimNextPendingTurn(sessionId, 2)!;
   retireDeliveredPendingTurnKey(requestId, turn.revision, Date.now(), null, sessionId, identity);
-  assert.equal(admitWorkStart(registry, sessionId, identity, requestId), true);
+  const answer = "A signing key is missing.";
+  function queueVerifiedFinal() {
+    const receipt = stageWrittenReply(sessionId, identity, { requestId, kind: "work", final: true, takeaway: answer })?.receipt;
+    assert.ok(receipt);
+    const message = toMessage({ type: "assistant", uuid: requestId + "-final", message: { role: "assistant", stop_reason: "end_turn",
+      content: answer + "\n\n[mission-control:final receipt=" + receipt + "]" } })!;
+    assert.equal(bindWrittenReply(identity, message), requestId);
+    admitWrittenAnswer(registry, sessionId, requestId, "receipt");
+  }
+  return { ...playback, answer, finalKey: `final:session:${sessionId}:${requestId}`, queueVerifiedFinal, setVoiceConfig,
+    startWork: () => admitWorkStart(registry, sessionId, identity, requestId) };
+}
+
+test("turning off Direct answers before handoff delivers one generic work completion on the same final key ahead of a waiting inbox notice", async t => {
+  const { manager, instance, synthesized, finishSynthesis, claims, startWork, answer, finalKey, queueVerifiedFinal, setVoiceConfig } =
+    await deliveredWork(t, "fix-ci");
+  assert.equal(startWork(), true);
   const start = manager.live;
   assert.ok(start);
   assert.equal(start.text, "I’m on it.");
   const inbox = manager.open("announcement", "", null, job("question:waiting", "supertonic-3/F2"));
   assert.ok(inbox);
-  const answer = "A signing key is missing.";
-  const receipt = stageWrittenReply(sessionId, identity, { requestId, kind: "work", final: true, takeaway: answer })?.receipt;
-  assert.ok(receipt);
-  const message = toMessage({ type: "assistant", uuid: "verified-final", message: { role: "assistant", stop_reason: "end_turn",
-    content: answer + "\n\n[mission-control:final receipt=" + receipt + "]" } })!;
-  assert.equal(bindWrittenReply(identity, message), requestId);
-  admitWrittenAnswer(registry, sessionId, requestId, "receipt");
+  queueVerifiedFinal();
   const final = manager.live;
   assert.ok(final);
   assert.equal(start.state, "stopped");
@@ -190,12 +221,32 @@ test("turning off Direct answers before handoff delivers one generic work comple
   assert.deepEqual(synthesized.map(entry => entry.text), ["I’m on it.", answer, "My reply is ready."]);
   assert.equal(final.text, "My reply is ready.");
   assert.equal(manager.speak(instance)?.id, final.id);
-  const finalKey = `final:session:${sessionId}:${requestId}`;
   assert.deepEqual(claims.handed, [finalKey]);
   manager.event(final.id, instance, "ended");
   await finishSynthesis();
   assert.equal(manager.speak(instance)?.id, inbox.id);
   assert.deepEqual(claims.handed, [finalKey, "question:waiting"]);
+});
+
+test("re-enabling completion cannot restore the fallback for a queued direct answer", async t => {
+  const { manager, instance, finishSynthesis, claims, queueVerifiedFinal, setVoiceConfig, answer, finalKey } =
+    await deliveredWork(t, "retired-completion");
+  queueVerifiedFinal();
+  const final = manager.live;
+  assert.ok(final && claims.admitted.has(finalKey));
+  setVoiceConfig({ spokenReplies: { completionAcknowledgment: false } });
+  manager.revalidate();
+  assert.equal(manager.live, final);
+  assert.equal(final.state, "preparing");
+  assert.equal(final.text, answer);
+
+  setVoiceConfig({ spokenReplies: { completionAcknowledgment: true, directAnswers: false } });
+  manager.revalidate();
+  await finishSynthesis();
+  assert.equal(final.state, "stopped");
+  assert.deepEqual(claims.handed, []);
+  assert.equal(manager.speak(instance), null);
+  assert.equal(manager.audio(final.id, instance), undefined);
 });
 
 test("revalidation drops waiting lines and stops a handed-off line whose words policy no longer allows", async t => {

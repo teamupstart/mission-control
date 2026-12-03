@@ -130,6 +130,7 @@ test("delivered deliveries still count after retention has compacted their paylo
   assert.equal(store.workflowStatusCounts().deliveredDeliveries, 1);
 
   const result = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 1_000,
     // Far enough in the past that nothing is deletable: this is the COMPACTION stage's
     // effect being measured, not a row quietly disappearing.
@@ -160,6 +161,7 @@ test("delivered deliveries leave the count when retention deletes their run fami
   assert.equal(store.workflowStatusCounts().deliveredDeliveries, 1);
 
   const result = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 0,
     completedRunsBefore: 150,
     maxCompletedRuns: 1,

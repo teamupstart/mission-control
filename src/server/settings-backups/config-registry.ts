@@ -16,6 +16,7 @@ import { getHarnessesConfig } from "../harnesses.ts";
 import { getInspectorConfig } from "../inspector/config.ts";
 import { standingInstructionsConfig } from "../instructions/config.ts";
 import { getUiConfig } from "../ui-config.ts";
+import { getWorkflowPolicyForBackup } from "../workflows/config.ts";
 
 export interface SettingsConfigBackupEntry {
   domain: SettingsBackupDomainId;
@@ -34,6 +35,7 @@ export function logicalConfigValue(entry: AppConfigEntry): unknown {
     case "foreman": return getForemanConfig();
     case "inspector": return getInspectorConfig();
     case "ui": return getUiConfig(false);
+    case "workflows": return getWorkflowPolicyForBackup();
     case "standing": return standingInstructionsConfig();
     case "generic": {
       const stored = getAppConfig(entry);

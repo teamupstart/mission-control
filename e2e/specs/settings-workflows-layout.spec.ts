@@ -2,7 +2,9 @@ import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 
 /**
  * The Workflows settings panel reads as two columns, with its live readings above the fold.
@@ -75,8 +77,12 @@ async function rect(target: Locator, what: string): Promise<{
 }
 
 test("Settings Workflows draws policy beside its readings, with the strip above the fold", async ({
-  dashboard,
+  dashboard, daemon,
 }) => {
+  expect((await fetch(`${daemon.baseURL}/api/feature-flags`, {
+    method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "workflow-history-retention", enabled: false }),
+  })).ok).toBe(true);
   await dashboard.goto(`${dashboard.url().split("#")[0]}#/settings/workflows`);
   await expect(dashboard.getByRole("tab", { name: /Workflows/ })).toHaveAttribute(
     "aria-selected",
@@ -306,4 +312,416 @@ test("Settings Workflows draws policy beside its readings, with the strip above 
   ).toBe(2);
 
   await shoot(dashboard, "workflows-collapsed-viewport");
+});
+
+test("history retention dropdown saves the selected period", async ({ dashboard, daemon }) => {
+  await dashboard.goto(`${daemon.baseURL}/#/settings/workflows`);
+  const card = dashboard.locator('[data-anchor="workflows/retention"]');
+  const history = card.getByRole("combobox", { name: "Keep workflow history for" });
+  await expect(history).toHaveValue("30");
+  await shoot(dashboard, "history-default");
+  await history.selectOption("90");
+  const saved = dashboard.waitForResponse(res => res.url().endsWith("/api/workflows/config")
+    && res.request().method() === "PATCH");
+  await card.getByRole("button", { name: "Apply" }).click();
+  expect((await saved).ok()).toBe(true);
+  await dashboard.reload();
+  await expect(history).toHaveValue("90");
+  await shoot(card, "history-period");
+});
+
+test("shortening history requires confirmation and a refused save preserves the draft for retry", async ({ dashboard, daemon }) => {
+  const configUrl = `${daemon.baseURL}/api/workflows/config`;
+  const headers = { "content-type": "application/json" };
+  expect((await fetch(`${daemon.baseURL}/api/feature-flags`, {
+    method: "PUT", headers,
+    body: JSON.stringify({ kind: "flag", id: "workflow-history-retention", enabled: true }),
+  })).ok).toBe(true);
+  expect((await fetch(configUrl, {
+    method: "PATCH", headers, body: JSON.stringify({ retention: { completedRunDays: 90 } }),
+  })).ok).toBe(true);
+  const storedDays = async () => (await (await fetch(configUrl)).json()).retention.completedRunDays;
+  await dashboard.goto(`${daemon.baseURL}/#/settings/workflows`);
+  const card = dashboard.locator('[data-anchor="workflows/retention"]');
+  const history = card.getByRole("combobox", { name: "Keep workflow history for" });
+  const apply = card.getByRole("button", { name: "Apply" });
+  const dialog = dashboard.getByRole("dialog", { name: "Shorten Workflow retention" });
+  const confirm = dialog.getByRole("button", { name: "Shorten retention" });
+  await expect(history).toHaveValue("90");
+  await history.selectOption("30");
+  await apply.click();
+  await expectContentClearsBorder(dialog);
+  await expect(dialog).toContainText("Blocked runs without recent activity may be cancelled sooner.");
+  expect(await storedDays()).toBe(90);
+  await shoot(dialog, "shorter-history-confirmation");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(await storedDays()).toBe(90);
+
+  // Send a stale confirmation once. The real daemon must refuse to apply it.
+  await dashboard.route(configUrl, async route => {
+    if (route.request().method() !== "PATCH") return route.continue();
+    const body = route.request().postDataJSON();
+    body.retentionConfirmation.current.completedRunDays = 180;
+    await route.continue({ postData: JSON.stringify(body) });
+  });
+  await apply.click();
+  await confirm.click();
+  await expect(dashboard.getByRole("alert")).toContainText("Workflow retention would shorten");
+  expect(await storedDays()).toBe(90);
+  await expect(history).toHaveValue("30");
+  await shoot(dashboard.locator("section.wf-settings"), "shorter-history-refused");
+  await dashboard.unroute(configUrl);
+  await apply.click();
+  expect(await storedDays()).toBe(90);
+  await confirm.click();
+  await expect.poll(storedDays).toBe(30);
+  await dashboard.reload();
+  await expect(history).toHaveValue("30");
+});
+
+test("a custom history period saves 365 and 3650 days across reload and rejects invalid day counts", async ({ dashboard, daemon }) => {
+  const configUrl = `${daemon.baseURL}/api/workflows/config`;
+  await dashboard.goto(`${daemon.baseURL}/#/settings/workflows`);
+  const card = dashboard.locator('[data-anchor="workflows/retention"]');
+  const history = card.getByRole("combobox", { name: "Keep workflow history for" });
+  const custom = card.getByRole("spinbutton", { name: "Custom history days" });
+  const apply = card.getByRole("button", { name: "Apply" });
+
+  await expect(history).toHaveValue("30");
+  await history.selectOption({ label: "Custom…" });
+  await custom.fill("29");
+  await apply.click();
+  await expect(dashboard.getByRole("alert")).toContainText("between 30 and 3650");
+  expect((await (await fetch(configUrl)).json()).retention.completedRunDays).toBe(30);
+
+  await custom.fill("365");
+  await shoot(card, "custom-year-entry");
+  const saved = dashboard.waitForResponse(res => res.url() === configUrl && res.request().method() === "PATCH");
+  await apply.click();
+  const response = await saved;
+  expect(response.ok()).toBe(true);
+  expect(response.request().postDataJSON().retention).toEqual({ completedRunDays: 365 });
+  await expect(history).toHaveValue("365");
+  await dashboard.reload();
+  await expect(history.locator("option:checked")).toHaveText("365 days");
+  await expect(custom).toBeHidden();
+  await shoot(card, "custom-year-saved");
+
+  await history.selectOption({ label: "Custom…" });
+  await custom.fill("3650");
+  await apply.click();
+  await expect(history).toHaveValue("3650");
+  await dashboard.reload();
+  await expect(history.locator("option:checked")).toHaveText("3650 days");
+  await shoot(card, "custom-maximum-saved");
+
+  await history.selectOption({ label: "Custom…" });
+  const alert = dashboard.getByRole("alert");
+  for (const invalid of ["3651", "365.5"]) {
+    await custom.fill(invalid);
+    await expect(alert).toBeHidden();
+    await apply.click();
+    await expect(alert).toContainText("must be a whole number between 30 and 3650");
+    expect((await (await fetch(configUrl)).json()).retention.completedRunDays).toBe(3650);
+  }
+});
+
+for (const damage of ["null retention", "invalid newest-run limit"] as const) {
+  test(`the default panel repairs ${damage} and resumes cleanup`, async ({ dashboard, daemon }) => {
+    const configUrl = `${daemon.baseURL}/api/workflows/config`;
+    const status = async () => (await fetch(`${daemon.baseURL}/api/workflows/status`)).json();
+    const damaged = damage === "null retention" ? null : { rawEvidenceDays: 60, completedRunDays: 365, maxCompletedRuns: -1 };
+    await daemon.shutdown();
+    withDaemonDb(daemon, db => db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('workflows', ?)")
+      .run(JSON.stringify({ retention: damaged })));
+    await daemon.restart();
+    await expect.poll(async () => (await status()).lastRetentionError).toBe("retention_config_invalid");
+    await dashboard.goto(`${daemon.baseURL}/#/settings/workflows`);
+    const card = dashboard.locator('[data-anchor="workflows/retention"]');
+    const warning = card.getByRole("alert");
+    const count = card.getByRole("spinbutton", { name: "Newest completed runs kept" });
+    await expect(warning).toContainText("Cleanup is paused");
+    await expect(count).toHaveValue("1000");
+    const history = card.getByRole("combobox", { name: "Keep workflow history for" });
+    await expect(history).toHaveValue(damaged ? "365" : "30");
+    await history.selectOption("90");
+    await count.fill("1200");
+    if (!damaged) {
+      await warning.click();
+      await shoot(card, "retention-repair");
+    }
+    const saved = dashboard.waitForResponse(res => res.url() === configUrl && res.request().method() === "PATCH");
+    await card.getByRole("button", { name: "Apply" }).click();
+    if (damaged) {
+      const dialog = dashboard.getByRole("dialog", { name: "Shorten Workflow retention" });
+      await expectContentClearsBorder(dialog);
+      expect((await (await fetch(configUrl)).json()).retention.completedRunDays).toBe(365);
+      await dialog.getByRole("button", { name: "Shorten retention" }).click();
+    }
+    const response = await saved;
+    expect(response.ok()).toBe(true);
+    const limits = { rawEvidenceDays: damaged?.rawEvidenceDays ?? 30, completedRunDays: 90, maxCompletedRuns: 1200 };
+    expect(response.request().postDataJSON().retention).toEqual(limits);
+    await expect(warning).toBeHidden();
+    await expect(count).toBeHidden();
+    await daemon.shutdown();
+    await daemon.restart();
+    await expect.poll(status).toMatchObject({ lastRetentionAt: expect.any(Number), lastRetentionError: null });
+    expect((await (await fetch(configUrl)).json()).retention).toEqual(limits);
+  });
+}
+
+test("a stale repair cannot overwrite a shorter history period confirmed in another dashboard", async ({ dashboard, daemon }) => {
+  const configUrl = `${daemon.baseURL}/api/workflows/config`;
+  withDaemonDb(daemon, db => db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('workflows', ?)")
+    .run(JSON.stringify({ retention: { rawEvidenceDays: 60, completedRunDays: 365, maxCompletedRuns: -1 } })));
+  const stale = await (await fetch(configUrl)).json();
+  await dashboard.route(configUrl, route => route.request().method() === "GET"
+    ? route.fulfill({ json: stale }) : route.continue());
+  const peer = await dashboard.context().newPage();
+  const url = `${daemon.baseURL}/#/settings/workflows`;
+  await Promise.all([dashboard.goto(url), peer.goto(url)]);
+  const card = dashboard.locator('[data-anchor="workflows/retention"]');
+  const history = { name: "Keep workflow history for" };
+  await expect(card.getByRole("combobox", history)).toHaveValue("365");
+  await card.getByRole("spinbutton", { name: "Newest completed runs kept" }).fill("1500");
+  await peer.getByRole("combobox", history).selectOption("90");
+  await peer.getByRole("button", { name: "Apply", exact: true }).click();
+  const dialog = peer.getByRole("dialog", { name: "Shorten Workflow retention" });
+  await expectContentClearsBorder(dialog);
+  await dialog.getByRole("button", { name: "Shorten retention" }).click();
+  await expect(peer.getByRole("spinbutton", { name: "Newest completed runs kept" })).toBeHidden();
+
+  const attempted = dashboard.waitForResponse(res => res.url() === configUrl && res.request().method() === "PATCH");
+  await card.getByRole("button", { name: "Apply" }).click();
+  expect((await attempted).status()).toBe(409);
+  await expect(dashboard.getByText("Retention settings changed. Reload Workflow settings before repairing them.")).toBeVisible();
+  expect((await (await fetch(configUrl)).json()).retention).toEqual({
+    rawEvidenceDays: 60, completedRunDays: 90, maxCompletedRuns: 1000,
+  });
+  await dashboard.unroute(configUrl);
+  await dashboard.reload();
+  await expect(card.getByRole("combobox", history)).toHaveValue("90");
+  await shoot(card, "history-after-concurrent-repair");
+});
+
+test("an evidence-only edit preserves a saved 75-day history period", async ({ dashboard, daemon }) => {
+  const configUrl = `${daemon.baseURL}/api/workflows/config`;
+  const headers = { "content-type": "application/json" };
+  expect((await fetch(`${daemon.baseURL}/api/feature-flags`, {
+    method: "PUT", headers,
+    body: JSON.stringify({ kind: "flag", id: "workflow-history-retention", enabled: true }),
+  })).ok).toBe(true);
+  expect((await fetch(configUrl, {
+    method: "PATCH", headers, body: JSON.stringify({ retention: { completedRunDays: 75 } }),
+  })).ok).toBe(true);
+  await dashboard.goto(`${daemon.baseURL}/#/settings/workflows`);
+  const card = dashboard.locator('[data-anchor="workflows/retention"]');
+  const history = card.getByRole("combobox", { name: "Keep workflow history for" });
+  await expect(history).toHaveValue("75");
+  await expect(history.locator("option:checked")).toHaveText("75 days");
+  await card.getByRole("spinbutton", { name: "Raw evidence days" }).fill("45");
+  const saved = dashboard.waitForResponse(res => res.url() === configUrl && res.request().method() === "PATCH");
+  await card.getByRole("button", { name: "Apply" }).click();
+  expect((await saved).ok()).toBe(true);
+  const config = await fetch(configUrl);
+  expect(config.ok).toBe(true);
+  expect((await config.json()).retention).toMatchObject({ rawEvidenceDays: 45, completedRunDays: 75 });
+  await dashboard.reload();
+  await expect(history).toHaveValue("75");
+  await expect(card.getByRole("spinbutton", { name: "Raw evidence days" })).toHaveValue("45");
+  await shoot(card, "custom-history-after-evidence-edit");
+});
+
+test("a retention draft survives a failed config refresh and can be saved after recovery", async ({ dashboard, daemon }) => {
+  const url = `${daemon.baseURL}/api/workflows/config`;
+  await dashboard.goto(`${daemon.baseURL}/#/settings/workflows`);
+  const card = dashboard.locator('[data-anchor="workflows/retention"]');
+  const history = card.getByRole("combobox", { name: "Keep workflow history for" });
+  await history.selectOption("custom");
+  const days = card.getByRole("spinbutton", { name: "Custom history days" });
+  await days.fill("365");
+  await dashboard.route(url, route => route.fulfill({ status: 503, json: { error: "temporarily unavailable" } }));
+  const apply = card.getByRole("button", { name: "Apply", exact: true });
+  await expect(apply).toBeDisabled({ timeout: 12_000 });
+  await dashboard.unroute(url);
+  await expect(apply).toBeEnabled({ timeout: 12_000 });
+  await expect(days).toHaveValue("365");
+  await apply.click();
+  await expect(history).toHaveValue("365");
+  expect((await (await fetch(url)).json()).retention.completedRunDays).toBe(365);
+});
+
+test("a custom history draft stays selected after a peer changes the saved period", async ({ dashboard, daemon }) => {
+  const configUrl = `${daemon.baseURL}/api/workflows/config`;
+  expect((await fetch(configUrl, {
+    method: "PATCH", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ retention: { completedRunDays: 75 } }),
+  })).ok).toBe(true);
+  const peer = await dashboard.context().newPage();
+  const url = `${daemon.baseURL}/#/settings/workflows`;
+  await Promise.all([dashboard.goto(url), peer.goto(url)]);
+  const label = { name: "Keep workflow history for" };
+  const history = dashboard.getByRole("combobox", label);
+  await expect(history).toHaveValue("75");
+  await history.selectOption("60");
+  await history.selectOption("75");
+  await peer.getByRole("combobox", label).selectOption("90");
+  await peer.getByRole("spinbutton", { name: "Raw evidence days" }).fill("45");
+  await peer.getByRole("button", { name: "Apply", exact: true }).click();
+
+  // The other field witnesses that the poll reached the form with the peer's new limits.
+  await expect(dashboard.getByRole("spinbutton", { name: "Raw evidence days" })).toHaveValue("45");
+  await expect(history.locator("option:checked")).toHaveText("75 days");
+  await shoot(dashboard.locator('[data-anchor="workflows/retention"]'), "custom-draft-after-poll");
+  await dashboard.getByRole("button", { name: "Apply", exact: true }).click();
+  const dialog = dashboard.getByRole("dialog", { name: "Shorten Workflow retention" });
+  await expectContentClearsBorder(dialog);
+  const saved = dashboard.waitForResponse(res => res.url() === configUrl && res.request().method() === "PATCH");
+  await dialog.getByRole("button", { name: "Shorten retention" }).click();
+  const response = await saved;
+  expect(response.ok()).toBe(true);
+  expect(response.request().postDataJSON().retention).toEqual({ completedRunDays: 75 });
+  expect((await response.json()).retention).toMatchObject({ completedRunDays: 75, rawEvidenceDays: 45 });
+  await dashboard.reload();
+  await expect(history).toHaveValue("75");
+});
+
+test("an evidence-only save from a stale dashboard preserves a peer's shorter history", async ({ dashboard, daemon }) => {
+  const configUrl = `${daemon.baseURL}/api/workflows/config`;
+  expect((await fetch(configUrl, {
+    method: "PATCH", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ retention: { completedRunDays: 90, maxCompletedRuns: 1200 } }),
+  })).ok).toBe(true);
+  const staleConfig = await (await fetch(configUrl)).json();
+  // Keep this window's reads at the last poll. Writes still reach the daemon.
+  await dashboard.route(configUrl, route => route.request().method() === "GET"
+    ? route.fulfill({ json: staleConfig }) : route.continue());
+  const settingsUrl = `${daemon.baseURL}/#/settings/workflows`;
+  const peer = await dashboard.context().newPage();
+  await Promise.all([dashboard.goto(settingsUrl), peer.goto(settingsUrl)]);
+  const history = { name: "Keep workflow history for" };
+  await expect(dashboard.getByRole("combobox", history)).toHaveValue("90");
+  await dashboard.getByRole("spinbutton", { name: "Raw evidence days" }).fill("45");
+
+  await peer.getByRole("combobox", history).selectOption("30");
+  await peer.getByRole("button", { name: "Apply", exact: true }).click();
+  const confirmation = peer.getByRole("dialog", { name: "Shorten Workflow retention" });
+  await expectContentClearsBorder(confirmation);
+  const peerSave = peer.waitForResponse(res => res.url() === configUrl && res.request().method() === "PATCH");
+  await confirmation.getByRole("button", { name: "Shorten retention" }).click();
+  const confirmed = await peerSave;
+  expect(confirmed.ok()).toBe(true);
+  expect(confirmed.request().postDataJSON()).toMatchObject({
+    retentionConfirmation: {
+      mode: "age-only", current: staleConfig.retention, proposed: { ...staleConfig.retention, completedRunDays: 30 },
+    },
+  });
+  expect(confirmed.request().postDataJSON().retention).toEqual({ completedRunDays: 30 });
+  await expect(dashboard.getByRole("combobox", history)).toHaveValue("90");
+  const draftSave = dashboard.waitForResponse(res => res.url() === configUrl && res.request().method() === "PATCH");
+  await dashboard.getByRole("button", { name: "Apply", exact: true }).click();
+  const saved = await draftSave;
+  expect(saved.ok()).toBe(true);
+  expect(saved.request().postDataJSON()).toEqual({ retention: { rawEvidenceDays: 45 } });
+  expect((await (await fetch(configUrl)).json()).retention).toEqual({
+    completedRunDays: 30, rawEvidenceDays: 45, maxCompletedRuns: 1200,
+  });
+  await dashboard.unroute(configUrl);
+  await dashboard.reload();
+  await expect(dashboard.getByRole("combobox", history)).toHaveValue("30");
+  await expect(dashboard.getByRole("spinbutton", { name: "Raw evidence days" })).toHaveValue("45");
+  await shoot(dashboard.locator('[data-anchor="workflows/retention"]'), "concurrent-retention-edits");
+});
+
+test("the retention form uses the mode of its config response while a newer policy is active", async ({ dashboard, daemon }) => {
+  const headers = { "content-type": "application/json" };
+  const configUrl = `${daemon.baseURL}/api/workflows/config`;
+  const setMode = (enabled: boolean) => fetch(`${daemon.baseURL}/api/feature-flags`, {
+    method: "PUT", headers, body: JSON.stringify({ kind: "flag", id: "workflow-history-retention", enabled }),
+  });
+  expect((await setMode(false)).ok).toBe(true);
+  const saved = await fetch(configUrl, { method: "PATCH", headers, body: JSON.stringify({ retention: { completedRunDays: 365 } }) });
+  expect(saved.ok).toBe(true);
+  const legacy = await saved.json();
+  expect(legacy.retentionMode).toBe("legacy");
+  expect((await setMode(true)).ok).toBe(true);
+  await dashboard.route(configUrl, route => route.request().method() === "GET"
+    ? route.fulfill({ json: legacy }) : route.continue());
+  await dashboard.goto(`${daemon.baseURL}/#/settings/workflows`);
+  const card = dashboard.locator('[data-anchor="workflows/retention"]');
+  const days = card.getByRole("spinbutton", { name: "Completed run days" });
+  await expect(days).toHaveValue("365");
+  await days.fill("45");
+  await card.getByRole("button", { name: "Apply" }).click();
+  const dialog = dashboard.getByRole("dialog", { name: "Shorten Workflow retention" });
+  await expectContentClearsBorder(dialog);
+  await expect(dialog).toContainText("never age-pruned");
+  const saving = dashboard.waitForResponse(res => res.url() === configUrl && res.request().method() === "PATCH");
+  await dialog.getByRole("button", { name: "Shorten retention" }).click();
+  const response = await saving;
+  expect(response.request().postDataJSON().retentionConfirmation.mode).toBe("legacy");
+  expect(response.status()).toBe(409);
+  await dashboard.unroute(configUrl);
+  const history = card.getByRole("combobox", { name: "Keep workflow history for" });
+  await expect(history).toHaveValue("365", { timeout: 12_000 });
+  await shoot(card, "policy-mode-from-config");
+});
+
+test("switching retention policy discards the legacy draft and requires a new shortening confirmation", async ({ dashboard, daemon }) => {
+  const headers = { "content-type": "application/json" };
+  const configUrl = `${daemon.baseURL}/api/workflows/config`;
+  const switchPolicy = async (enabled: boolean) => {
+    const response = await fetch(`${daemon.baseURL}/api/feature-flags`, {
+      method: "PUT", headers,
+      body: JSON.stringify({ kind: "flag", id: "workflow-history-retention", enabled }),
+    });
+    expect(response.ok).toBe(true);
+  };
+  await switchPolicy(false);
+  const read = await (await fetch(configUrl)).json();
+  expect(read.retention.completedRunDays).toBe(180);
+  const write = await fetch(configUrl, {
+    method: "PUT", headers, body: JSON.stringify({ skipPassedJudges: false }),
+  });
+  expect(write.ok).toBe(true);
+  const current = (await write.json()).retention;
+  expect(current).toEqual(read.retention);
+  await switchPolicy(true);
+  expect((await (await fetch(configUrl)).json()).retention.completedRunDays).toBe(30);
+
+  // An explicitly chosen 180 days does survive the same policy switch.
+  await switchPolicy(false);
+  const chosen = await fetch(configUrl, {
+    method: "PUT", headers, body: JSON.stringify({ retention: { completedRunDays: 180 } }),
+  });
+  expect(chosen.ok).toBe(true);
+
+  await dashboard.goto(`${daemon.baseURL}/#/settings/workflows`);
+  const card = dashboard.locator('[data-anchor="workflows/retention"]');
+  const apply = card.getByRole("button", { name: "Apply" });
+  const dialog = dashboard.getByRole("dialog", { name: "Shorten Workflow retention" });
+  await card.getByRole("spinbutton", { name: "Completed run days" }).fill("75");
+  await apply.click();
+  await expectContentClearsBorder(dialog);
+  await expect(dialog).toContainText("never age-pruned");
+  await switchPolicy(true);
+  await expect(dialog).toBeHidden();
+  const history = card.getByRole("combobox", { name: "Keep workflow history for" });
+  await expect(history).toHaveValue("180");
+  // Even a client that confirmed before receiving the flag event cannot use the old consent.
+  const proposed = { ...current, completedRunDays: 75 };
+  const stale = await fetch(configUrl, {
+    method: "PATCH", headers, body: JSON.stringify({
+      retention: proposed, retentionConfirmation: { mode: "legacy", current, proposed },
+    }),
+  });
+  expect(stale.status).toBe(409);
+  expect((await (await fetch(configUrl)).json()).retention).toEqual(current);
+  await history.selectOption("90");
+  await apply.click();
+  await expect(dialog).toContainText("Blocked runs without recent activity may be cancelled sooner.");
+  await shoot(dialog, "policy-change-confirmation");
+  await dialog.getByRole("button", { name: "Shorten retention" }).click();
+  await expect.poll(async () => (await (await fetch(configUrl)).json()).retention.completedRunDays).toBe(90);
 });

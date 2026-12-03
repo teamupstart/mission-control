@@ -53,6 +53,30 @@ test("a fresh database gains its whole schema without committing once per table"
   );
 });
 
+test("schema 87 migrates expired review ownership independently of PR adoption", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`
+      DROP TABLE workflow_expired_review_owners;
+      ALTER TABLE inspector_prs ADD COLUMN expired_review_run_id TEXT;
+      ALTER TABLE inspector_prs ADD COLUMN expired_review_started_at INTEGER;
+      PRAGMA user_version = 87;
+      INSERT INTO inspector_prs (key, url, owner, repo, number, source, state, local_review_head_sha, adopted_at, updated_at)
+        VALUES ('o/r#1', 'https://github.com/o/r/pull/1', 'o', 'r', 1, 'hook', 'open', 'reviewed-head', 1, 1);
+      UPDATE inspector_prs SET expired_review_run_id='old-review', expired_review_started_at=123;
+    `);
+    upgradeDatabaseToCurrentSchema(d);
+    const pr = d.prepare("SELECT * FROM inspector_prs WHERE key = 'o/r#1'").get();
+    assert.equal(pr?.local_review_head_sha, "reviewed-head");
+    const marker = d.prepare("SELECT run_id, started_at FROM workflow_expired_review_owners WHERE pr_key='o/r#1'").get();
+    assert.equal(marker?.run_id, "old-review");
+    assert.equal(marker?.started_at, 123);
+  } finally {
+    d.close();
+  }
+});
+
 test("a CREATE that fails leaves no part of the schema behind and reports SQLite's error", () => {
   const { d } = freshDatabase();
   // Near the end of the schema, after a hundred other tables: `CREATE TABLE IF NOT EXISTS`

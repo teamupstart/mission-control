@@ -97,6 +97,7 @@ test("seeding is idempotent, and the run appears once in the summaries the fleet
 
 test("retention compaction thirty days later accepts the fabricated snapshots", () => {
   const result = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: NOW + 31 * 24 * 60 * 60 * 1000,
     completedRunsBefore: 0,
     maxCompletedRuns: 1000,
@@ -113,6 +114,7 @@ test("after retention deletes the run, reseeding reuses the surviving orphaned b
   // no demo run at all, which is exactly the state this test forces.
   const later = NOW + 31 * 24 * 60 * 60 * 1000;
   const wiped = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 0,
     completedRunsBefore: later,
     maxCompletedRuns: 0,

@@ -137,6 +137,8 @@ import { INSPECTOR_LIMITS, INSPECTOR_MAX_EXTRA_REVIEWS, INSPECTOR_POSTURES } fro
 import {
   DEFAULT_WORKFLOW_BINDING_DEFAULTS,
   DEFAULT_WORKFLOW_POLICY,
+  DEFAULT_WORKFLOW_CONFIG,
+  WORKFLOW_RETENTION_MODES,
   DEFAULT_WORKFLOW_RESUMPTION_POLICY,
   DEFAULT_WORKFLOW_EVIDENCE_READINESS_POLICY,
   CONTEXT_EVIDENCE_REF_KINDS,
@@ -8096,8 +8098,7 @@ export type UpdateWorkflowCommand = z.infer<typeof UpdateWorkflowCommandSchema>;
  * the kind's built-in, `null` is an explicit None, and a string names a workflow identity.
  * `pipeline` has no key: Conductor owns what runs after its work.
  *
- * Not `.strict()`: the tolerant read below falls back to the COMPLETE default on any parse
- * failure, so a key a newer build added would otherwise cost the operator their allowlist.
+ * Allow unknown keys so a kind added by a newer build does not invalidate the repository grants.
  */
 const KindWorkflowDefaultsSchema = z.object(
   Object.fromEntries(
@@ -8143,12 +8144,17 @@ const WorkflowRetentionLimitsSchema = z.strictObject({
   maxCompletedRuns: WorkflowPolicySchema.shape.retention.unwrap().shape.maxCompletedRuns.unwrap(),
 });
 export const WorkflowSettingsPatchSchema = WorkflowPolicyPatchSchema.safeExtend({
+  retentionRepairFrom: z.strictObject({
+    mode: z.enum(WORKFLOW_RETENTION_MODES),
+    limits: WorkflowRetentionLimitsSchema,
+  }).optional(),
   retentionConfirmation: z.strictObject({
+    mode: z.enum(WORKFLOW_RETENTION_MODES).optional(),
     current: WorkflowRetentionLimitsSchema,
     proposed: WorkflowRetentionLimitsSchema,
   }).optional(),
-}).refine(patch => !patch.retentionConfirmation || patch.retention !== undefined, {
-  message: "Retention confirmation requires proposed limits",
+}).refine(patch => (!patch.retentionConfirmation && !patch.retentionRepairFrom) || patch.retention !== undefined, {
+  message: "Retention confirmation or repair requires proposed limits",
 });
 export type WorkflowSettingsPatch = z.output<typeof WorkflowSettingsPatchSchema>;
 
@@ -8206,7 +8212,7 @@ function aliasLegacyDefaultWorkflowId(body: unknown): unknown {
  * schema is what lets the existing Settings form keep saving through one request while the
  * durable owner changes underneath it.
  */
-export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, WorkflowPolicySchema.extend({
+const workflowConfigBody = WorkflowPolicySchema.extend({
   checkCommands: z
     .array(WorkflowCheckCommandSchema)
     .max(WORKFLOW_LIMITS.checkCommands)
@@ -8226,6 +8232,23 @@ export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, W
       { message: "Each repository may configure a slot only once" },
     )
     .default([]),
+});
+
+export function workflowRetentionSchema(defaultHistoryDays: number) {
+  const fields = WorkflowPolicySchema.shape.retention.unwrap();
+  return fields.extend({
+    completedRunDays: fields.shape.completedRunDays.unwrap().default(defaultHistoryDays),
+  }).prefault({});
+}
+
+// Keep omissions observable until the compatibility route resolves the stored overrides.
+export const WorkflowConfigWriteSchema = z.preprocess(aliasLegacyDefaultWorkflowId, workflowConfigBody.extend({
+  retention: WorkflowPolicyPatchSchema.shape.retention.unwrap().strip().optional(),
+}));
+
+export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, workflowConfigBody.extend({
+  retentionMode: z.enum(WORKFLOW_RETENTION_MODES).default(DEFAULT_WORKFLOW_CONFIG.retentionMode),
+  retentionNeedsRepair: z.boolean().optional(),
 }));
 
 /**
@@ -8233,12 +8256,12 @@ export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, W
  * throw.
  *
  * `.default()` already covers an UPGRADE - a blob written before a field existed simply
- * lacks it - so this outer `.catch()` is only for a blob that is present and unreadable: a
+ * lacks it - so the fallback is only for a blob that is present and unreadable: a
  * downgrade from a newer build, or a hand-edited row. `getWorkflowPolicy` is on the path of
- * every workflow read, every binding gate and the retention sweep, so a throw there takes
+ * workflow reads and binding gates, so a throw there takes
  * all of them down over a preference.
  *
- * It falls back to the COMPLETE default rather than field by field, and that is what makes it
+ * It falls back to defaults for authorization as a unit, and that is what makes it
  * safe. The falling-back field is `repoAllowlist`, not the consent booleans: the default
  * allowlist is EMPTY, and `repoAllowlisted(cwd, root, [])` is false for every path, so an
  * unreadable config authorises nothing in any repository whatever `liveEnabled` reads as.
@@ -8247,15 +8270,43 @@ export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, W
  * the boolean would already be wrong; the pair is the gate and only the pair. A field-by-field
  * fallback would be the dangerous one - it could keep a parsed allowlist beside a defaulted
  * consent flag and grant exactly what neither half was written to allow. An operator whose
- * config cannot be read sees the panel showing defaults, which is a state they can fix.
+ * config cannot be read sees authorization defaults. Independently valid retention limits remain visible.
  *
  * Commands are deliberately NOT in this fallback any more. An unreadable policy blob no
  * longer takes an operator's configured commands with it: those live in their own table with
  * their own revisions, and a preference this build cannot parse says nothing about them.
  */
-export const StoredWorkflowPolicySchema = z
-  .preprocess(migrateLegacyDefaultWorkflowId, WorkflowPolicySchema)
-  .catch(DEFAULT_WORKFLOW_POLICY);
+function readStoredPolicyWith<Retention>(retentionSchema: z.ZodType<Retention>) {
+  const preferences = WorkflowPolicySchema.omit({ retention: true });
+  const readPreferences = z.preprocess(migrateLegacyDefaultWorkflowId, preferences).catch(() => preferences.parse({}));
+  const container = z.object({ retention: z.unknown().optional() });
+  return z.unknown().transform(input => {
+    const stored = container.safeParse(input);
+    return {
+      ...readPreferences.parse(input),
+      retention: retentionSchema.parse(stored.success ? stored.data.retention : null),
+    };
+  });
+}
+
+// The settings form displays defaults for damaged fields and keeps their valid siblings.
+export function storedWorkflowPolicySchema<Retention>(retentionSchema: z.ZodType<Retention>) {
+  const fields = WorkflowRetentionLimitsSchema.shape;
+  return readStoredPolicyWith(z.object({
+    rawEvidenceDays: fields.rawEvidenceDays.optional().catch(undefined),
+    completedRunDays: fields.completedRunDays.optional().catch(undefined),
+    maxCompletedRuns: fields.maxCompletedRuns.optional().catch(undefined),
+  }).catch({}).transform(limits => retentionSchema.parse(limits)));
+}
+
+// A backup must preserve the distinction between absent (use the active policy default)
+// and unreadable (pause the sweep). Store null for damage, including a damaged container.
+const backupLimits = WorkflowPolicySchema.shape.retention.unwrap().shape;
+export const StoredWorkflowPolicySchema = readStoredPolicyWith(z.object({
+  rawEvidenceDays: backupLimits.rawEvidenceDays.nullable().catch(null),
+  completedRunDays: backupLimits.completedRunDays.unwrap().optional().nullable().catch(null),
+  maxCompletedRuns: backupLimits.maxCompletedRuns.nullable().catch(null),
+}).prefault({}).nullable().catch(null));
 
 export const CodeRabbitComparisonSchema = z.object({
   interpreterVersion: z.literal(1), yaml: CodeRabbitConfigSnapshotSchema,

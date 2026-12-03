@@ -1035,7 +1035,7 @@ async function clearInterruptedRemoval(
       if (scanned.admins.length > 1) {
         // Named, so a person can tell which ones this check did not make - and asked about now,
         // in place of whatever an earlier pass asked, since that step may already be done.
-        const names = scanned.admins.map((found) => join(adminRoot, found.name)).join(", ");
+        const names = scanned.admins.map((found) => join(adminRoot, found.name)).sort().join(", ");
         const remnantStep = tree !== null && treeIdentity === null && !unprovenEmpty
           ? ` ${path} was leased before Mission Control recorded check tree identities and cannot be proven to be`
             + ` this check's tree, so it was left intact too: if it is the check's leftover, delete ${path};`
@@ -1359,10 +1359,14 @@ function trackedFileStat(tree: number, path: string): BigIntStats | null {
  * What a person is asked to do about a locked registration. The unlock command comes last,
  * with nothing after it, so the text from it to the end is exactly what to paste.
  */
+/**
+ * The command goes last, on a line of its own, so the line a person copies is the command and
+ * nothing else: no sentence punctuation can end up glued to the quoted path.
+ */
 function lockRequest(repoRoot: string, path: string, registration: string, before: string): string {
   return `${before}Its Git worktree registration ${registration} is locked, so it was left in place. The next`
-    + " reclamation pass settles the lease once it is unlocked by running:"
-    + ` git -C ${shellQuote(repoRoot)} worktree unlock ${shellQuote(path)}`;
+    + " reclamation pass settles the lease once it is unlocked with this command:\n"
+    + `git -C ${shellQuote(repoRoot)} worktree unlock ${shellQuote(path)}`;
 }
 
 /** The registration an intact tree's `.git` names, if that registration is locked; else null. */

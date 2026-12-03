@@ -363,6 +363,30 @@ test("a run blocked on check cleanup restarts from the header with an unchanged 
   }
 });
 
+test("a cleanup request's unlock command reads as a line of its own, with nothing after it", async ({ dashboard, daemon }) => {
+  const runId = await seedFailedRun(dashboard, daemon);
+  const command = "git -C '/state/repo' worktree unlock '/state/check-worktrees/attempt-1'";
+  const attention = "Its Git worktree registration /state/repo/.git/worktrees/attempt-1 is locked, so it was left"
+    + " in place. The next reclamation pass settles the lease once it is unlocked with this command:\n"
+    + command;
+  withDaemonDb(daemon, (db) => db.prepare(
+    `UPDATE workflow_runs SET status = 'blocked', current_phase = 'check_cleanup_unresolved',
+            gate_state_json = ? WHERE id = ?`,
+  ).run(JSON.stringify({
+    nodeId: "reviewer",
+    attempts: 1,
+    error: "the worktree could not be handed back, and the lease is kept: the registration is locked",
+    attention,
+  }), runId));
+  await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+
+  const request = dashboard.getByRole("main").getByText("Worktree cleanup needs you.", { exact: false });
+  await expect(request).toBeVisible();
+  // What a person selects and copies: the rendered last line, exactly the command.
+  const lines = (await request.innerText()).split("\n");
+  expect(lines.at(-1)?.trim()).toBe(command);
+});
+
 test("a check cleanup that needs a person says so and names what to do", async ({ dashboard, daemon }) => {
   const runId = await seedFailedRun(dashboard, daemon);
   const leftover = "/state/check-worktrees/attempt-1";
@@ -384,7 +408,7 @@ test("a check cleanup that needs a person says so and names what to do", async (
   await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
 
   const main = dashboard.getByRole("main");
-  await expect(main.getByText(`Worktree cleanup needs you. ${attention}`, { exact: false })).toBeVisible();
+  await expect(main.getByText(`Worktree cleanup needs you.`, { exact: false })).toContainText(attention);
   await expect(main).toContainText(`delete ${leftover}; otherwise move it out of ${leftover}`);
   // It no longer claims the block clears itself.
   await expect(main.getByText("Mission Control retries worktree cleanup automatically.")).toHaveCount(0);

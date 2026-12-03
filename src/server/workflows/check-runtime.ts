@@ -557,9 +557,10 @@ export class CheckRuntime {
           + "handed back, so what the command was standing in cannot be established",
       };
     }
+    // The reason last and unwrapped: a request for a person can end in a command to copy.
     return {
       ok: false,
-      reason: `the worktree could not be handed back (${released.reason}), and the lease is kept`,
+      reason: `the worktree could not be handed back, and the lease is kept: ${released.reason}`,
     };
   }
 }

@@ -2621,7 +2621,7 @@ make that still names the path is left intact, and the run asks a person to move
 locked registration stays locked, including the registration of an intact pre-upgrade tree,
 which is not handed to Git while locked. The run names it, alongside any other step still
 outstanding, and ends with the `git worktree unlock` command that lifts the lock. The paths are
-quoted and nothing follows the command, so it can be pasted as shown. Searching for a registration by identity never opens unrelated registrations,
+quoted and the command sits on its own last line, in the run header too, so the line can be pasted as shown. Searching for a registration by identity never opens unrelated registrations,
 so one this user cannot read does not hold up a hand-back. A registration whose whole check worktree directory is gone is still removed. An unrelated, malformed registration elsewhere in the repository
 cannot hold it up, on the first pass or on a retry after an interrupted one. It
 deletes the contents of the tree and of that one registration through the directories it opened

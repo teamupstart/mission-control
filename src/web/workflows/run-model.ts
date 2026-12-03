@@ -2561,8 +2561,9 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
       if (cleanup?.attention) {
         // The one cleanup that cannot clear itself: the reclamation pass refused to delete a
         // directory it could not prove was the check's, and says what a person has to do.
-        return yoursPosture(`Worktree cleanup needs you. ${cleanup.attention}`
-          + " The check can retry in this round once cleanup is confirmed.");
+        // The request last: it can end in a command on its own line, copied as it reads.
+        return yoursPosture("Worktree cleanup needs you. The check can retry in this round once cleanup is"
+          + ` confirmed. ${cleanup.attention}`);
       }
       if (cleanup) {
         return autoPosture("Mission Control retries worktree cleanup automatically."

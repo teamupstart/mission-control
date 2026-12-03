@@ -1771,7 +1771,7 @@ test("a locked pre-upgrade registration names the unlock step, and following eac
 
   await pass();
   const both = leaseRows.get(ref.attemptId)?.attention ?? "";
-  assert.match(both, /is locked, so it was left in place\. .* unlocked by running: git -C '.*' worktree unlock '.*'$/, both);
+  assert.match(both, /is locked, so it was left in place\. .* unlocked with this command:\ngit -C '.*' worktree unlock '.*'$/, both);
   assert.ok(both.includes(`delete ${path}; otherwise move it out of ${path}`), both);
   assert.ok(existsSync(join(path, "file.txt")));
 
@@ -1784,8 +1784,11 @@ test("a locked pre-upgrade registration names the unlock step, and following eac
   assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returning");
   assert.equal(adminDirs(repo).length, 1, "a locked registration was removed");
 
-  // Step two, exactly as written: unlock it. The lease settles.
-  execFileSync("git", ["-C", repo, "worktree", "unlock", path]);
+  // Step two, exactly as written: the request's last line, pasted into a shell as it reads.
+  const command = lockOnly.split("\n").at(-1) ?? "";
+  assert.match(command, /^git -C '.*' worktree unlock '.*'$/, lockOnly);
+  execFileSync("/bin/sh", ["-c", command]);
+  assert.equal(existsSync(join(repo, ".git", "worktrees", adminDirs(repo)[0]!, "locked")), false, "the pasted command left it locked");
   await pass();
   assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
   assert.deepEqual(adminDirs(repo), []);
@@ -1884,7 +1887,7 @@ test("the unlock command a person is shown works when pasted, even with a quote 
 
   const refused = await new GitCheckTreeProvider().handBack(ref);
   // Everything after "running: " to the end of the message is the command, with nothing after it.
-  const command = /unlocked by running: (git -C .*)$/.exec(refused.stderr)?.[1];
+  const command = /unlocked with this command:\n(git -C .*)$/.exec(refused.stderr)?.[1];
   assert.ok(command, refused.stderr);
   // Pasted into a shell exactly as shown.
   execFileSync("/bin/sh", ["-c", command]);
@@ -1968,7 +1971,7 @@ test("a locked intact pre-upgrade tree is not handed to git, and the copied unlo
   await pass();
   assert.deepEqual(removals, [], "a locked tree was handed to git, which refuses it on every pass");
   const shown = leaseRows.get(ref.attemptId)?.attention ?? "";
-  const command = /unlocked by running: (git -C .*)$/.exec(shown)?.[1];
+  const command = /unlocked with this command:\n(git -C .*)$/.exec(shown)?.[1];
   assert.ok(command, shown);
   assert.ok(existsSync(join(path, "file.txt")));
 
@@ -1997,7 +2000,12 @@ test("once its remnant is moved, a doubly-registered pre-upgrade path names the 
   renameSync(path, `${path}-kept`);
   await pass();
   const now = leaseRows.get(ref.attemptId)?.attention ?? "";
-  assert.match(now, /2 Git worktree registrations name .*-dup, .*\. None was removed\. Move the ones this check did not make out of /);
+  // Sorted, so the request reads the same whatever order the filesystem lists them in.
+  assert.ok(
+    now.includes(`: ${join(repo, ".git", "worktrees", admin!)}, ${join(repo, ".git", "worktrees", `${admin}-dup`)}. None was removed.`),
+    now,
+  );
+  assert.match(now, /^2 Git worktree registrations name .*\. Move the ones this check did not make out of /);
   assert.doesNotMatch(now, /delete .*; otherwise move it out of/, "the request repeats a step already taken");
   assert.deepEqual(adminDirs(repo), [admin, `${admin}-dup`]);
 
@@ -2027,7 +2035,7 @@ test("a registration locked while it is being removed keeps its gitdir and asks 
   const released = await leases.releaseForAttempt(ref.attemptId);
   assert.ok(locked, "the lock never arrived");
   assert.equal(released.outcome, "retry");
-  assert.match(released.outcome === "retry" ? released.reason : "", /is locked, so it was left in place\. .* unlocked by running: git -C /);
+  assert.match(released.outcome === "retry" ? released.reason : "", /is locked, so it was left in place\. .* unlocked with this command:\ngit -C /);
   assert.doesNotMatch(released.outcome === "retry" ? released.reason : "", /was replaced/);
   assert.ok(existsSync(join(registration, "gitdir")), "gitdir went while a lock stood beside it");
   assert.ok(existsSync(join(registration, "locked")));
@@ -2144,7 +2152,7 @@ test("a locked registration is refused and keeps its files", async () => {
 
   const refused = await new GitCheckTreeProvider().handBack(ref);
   assert.equal(refused.code, 1);
-  assert.match(refused.stderr, /is locked, so it was left in place\. .* unlocked by running: git -C '.*' worktree unlock '.*'$/);
+  assert.match(refused.stderr, /is locked, so it was left in place\. .* unlocked with this command:\ngit -C '.*' worktree unlock '.*'$/);
   assert.ok(existsSync(join(path, "src", "left.txt")));
   assert.equal(adminDirs(repo).length, 1);
 });

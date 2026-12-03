@@ -12,7 +12,18 @@ import type { InboxNode } from "./inbox-view.ts";
  */
 
 type Element = (props: Record<string, unknown>) => unknown;
-export type InboxElements = PaneElements & { Link?: Element; Markdown?: Element };
+/** `Client` is absent on a surface without surface modules: the working glyph is then drawn still. */
+export type InboxElements = PaneElements & { Link?: Element; Markdown?: Element; Client?: Element };
+
+/**
+ * A glyph that turns while an agent works, where the surface can run a module, else the still glyph
+ * in its role. The engine reads `module` off this source as a literal, relative to the bundled hooks
+ * module, as the banner's breathing dot is.
+ */
+function workingGlyph(ui: InboxElements, key: string, still: PaneSpan): unknown {
+  if (ui.Client) return ui.Client({ key, module: "./working-glyph.js", props: {} });
+  return ui.Text({ key, ...textStyle(still.role), children: still.text });
+}
 
 /** A line of spans as one Text, each span its own nested Text in its role's style. */
 function line(ui: InboxElements, key: string, spans: readonly PaneSpan[], wrap: "wrap" | "truncate-end" = "truncate-end"): unknown {
@@ -26,15 +37,20 @@ function line(ui: InboxElements, key: string, spans: readonly PaneSpan[], wrap: 
  * under its lines, inside the border, so they read as the card's own.
  */
 function drawCard(ui: InboxElements, card: InboxCard, press: (() => void) | null, controls: readonly PaneNode[]): unknown {
-  const heading = press
+  // A working card's glyph turns beside its heading: a Button holds only text, so it sits outside it.
+  const [glyph, ...rest] = card.heading;
+  const turning = card.working && glyph ? glyph : null;
+  const spans = turning ? rest : card.heading;
+  const title = press
     ? ui.Button({
         key: card.key,
         label: card.label,
         plain: true,
         onPress: press,
-        children: card.heading.map((part, i) => ui.Text({ key: `${card.key}:h${i}`, ...textStyle(part.role), children: part.text })),
+        children: spans.map((part, i) => ui.Text({ key: `${card.key}:h${i}`, ...textStyle(part.role), children: part.text })),
       })
-    : line(ui, `${card.key}:heading`, card.heading);
+    : line(ui, `${card.key}:heading`, spans);
+  const heading = turning ? ui.Box({ key: `${card.key}:row`, flexDirection: "row", children: [workingGlyph(ui, `${card.key}:working`, turning), title] }) : title;
   return ui.Box({
     key: `card:${card.key}`,
     flexDirection: "column",
@@ -107,6 +123,16 @@ function drawBlock(ui: InboxElements, block: TranscriptBlock, agent: string): un
   }
 }
 
+/**
+ * What a followed agent is doing now, at the conversation's live edge: one truncated line, its glyph
+ * turning while a turn is under way.
+ */
+function drawActivity(ui: InboxElements, spans: readonly PaneSpan[], working: boolean): unknown {
+  const [glyph, ...rest] = spans;
+  if (!working || !glyph) return ui.Box({ key: "activity", marginTop: 1, children: [line(ui, "activity:line", spans)] });
+  return ui.Box({ key: "activity", flexDirection: "row", marginTop: 1, children: [workingGlyph(ui, "activity:working", glyph), line(ui, "activity:line", rest)] });
+}
+
 /** The composer in a prompt box like Claude Code's own: a rounded border in the theme's prompt colour. */
 function drawComposer(ui: InboxElements, input: PaneInput): unknown {
   return ui.Box({
@@ -161,6 +187,10 @@ export function drawInbox(ui: InboxElements, nodes: readonly InboxNode[]): unkno
       case "block":
         flush();
         out.push(drawBlock(ui, node.block, node.agent));
+        break;
+      case "activity":
+        flush();
+        out.push(drawActivity(ui, node.spans, node.working));
         break;
       case "composer":
         flush();

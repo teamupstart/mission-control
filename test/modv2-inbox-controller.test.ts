@@ -144,6 +144,20 @@ test("Following reads the whole conversation once, then only what is new, withou
   assert.deepEqual(ctl.snapshot().chat?.messages.map((m) => m.id), ["1", "2"]);
 });
 
+test("Each chat read carries the live state, elapsed time and subagents, never the cost, and the next read replaces them", async () => {
+  const subagents = [{ type: "Explore", state: "running" as const, elapsedMs: 1_000, description: null }];
+  const replies = [transcript([], 100, { elapsedMs: 60_000, subagents, costUsd: 3 }), transcript([], 100, { state: "done", elapsedMs: 90_000 })];
+  const { ctl, fire } = harness({ transcript: async () => replies.shift() ?? transcript([], 100) });
+  ctl.setShown(true);
+  ctl.follow({ taskId: "a", title: "Fix auth" });
+  assert.equal(ctl.snapshot().chat?.live, null, "nothing live before the first read answers");
+  await settle();
+  assert.deepEqual(ctl.snapshot().chat?.live, { state: "running", elapsedMs: 60_000, subagents });
+  await fire(); // the list's next poll
+  await fire(); // the chat's next read
+  assert.deepEqual(ctl.snapshot().chat?.live, { state: "done", elapsedMs: 90_000, subagents: [] });
+});
+
 test("A conversation whose session ended stays readable and stops polling", async () => {
   const { ctl, live } = harness({ transcript: async () => ({ kind: "error", status: 409 }) });
   ctl.setShown(true);

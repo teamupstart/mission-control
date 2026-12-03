@@ -137,6 +137,20 @@ test("A resident's status names its state in a word, then why it is paused or wh
   assert.ok(spansText(long).length <= 30, "a long pause reason is cut to the line");
 });
 
+test("A resident at work is unmistakable: the working glyph, set to turn, and its state in the running colour", () => {
+  const card = residentCard(resident({ runId: "r1", name: "Librarian", loopState: "working", model: "Haiku 4.5" }), 60, 0);
+  assert.deepEqual(read(card), ["✻ Librarian", "running · Haiku 4.5"]);
+  assert.equal(card.working, true);
+  assert.deepEqual(card.heading[0], { text: "✻", role: "running" });
+  assert.deepEqual(card.lines[0]?.[0], { text: "running", role: "running" });
+  const detail = residentCard(resident({ runId: "r1", name: "Librarian", loopState: "working" }), 60, 0, "detail");
+  assert.equal(detail.working, true, "its detail view's header turns too");
+  assert.deepEqual(detail.lines[0]?.[0], { text: "Running", role: "running" });
+  for (const loopState of ["waiting", "compacting", "paused", "ended"] as const) {
+    assert.equal(residentCard(resident({ runId: "r1", loopState }), 60, 0).working, undefined, `${loopState} does not turn`);
+  }
+});
+
 test("A resident's detail card leads with its status and says its state once", () => {
   const card = residentCard(resident({ runId: "r1", name: "Librarian", loopState: "waiting", model: "Haiku 4.5", contextPercent: 41.6, nextWakeAt: 90_000 }), 60, 0, "detail");
   assert.deepEqual(read(card), ["◌ Librarian", "Waiting · next run in 1m", "Haiku 4.5 · ctx 42%"]);

@@ -26,6 +26,11 @@ export interface InboxCard {
   lines: PaneSpan[][];
   /** A card that waits on the person draws its border in the warning colour. */
   attention: boolean;
+  /**
+   * The heading's first span is the working glyph of an agent at work: the drawing turns it where
+   * the surface can run a module (`working-glyph.ts`) and keeps the still glyph where it cannot.
+   */
+  working?: true;
   follow: { taskId: string; title: string };
 }
 
@@ -231,12 +236,19 @@ export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, n
 }
 
 /**
+ * The glyph of an agent at work right now: Claude Code's own working mark, still. `working-glyph.ts`
+ * turns it where the surface can run a module; this is its rest frame and every other surface's.
+ */
+export const WORKING_GLYPH = "✻";
+
+/**
  * A resident's loop state as a glyph and a word, for its card and its status line. The glyph carries
- * the meaning on a monochrome terminal. "Running" is a turn in progress (`working`) only: a resident
+ * the meaning on a monochrome terminal. "Running" is a turn in progress (`working`) only, and draws
+ * the working glyph, so a resident at work never reads like one that is merely alive: a resident
  * between turns is "Waiting" for its next run, and one folding its context is "Compacting".
  */
 export const RESIDENT_GLYPH: Readonly<Record<HomeDispatchResident["loopState"], { glyph: string; role: PaneRole; word: string }>> = {
-  working: { glyph: "●", role: "running", word: "Running" },
+  working: { glyph: WORKING_GLYPH, role: "running", word: "Running" },
   waiting: { glyph: "◌", role: "meta", word: "Waiting" },
   compacting: { glyph: "↻", role: "running", word: "Compacting" },
   paused: { glyph: "‖", role: "waiting", word: "Paused" },
@@ -278,27 +290,32 @@ export function residentStatus(run: HomeDispatchResident, now: number, columns: 
 }
 
 /**
- * A resident: its loop state, model and context used, then when it runs next. Its detail view
+ * A resident: its loop state, model and context used, then when it runs next. The state leads in its
+ * own role, so `running` is drawn in the running colour beside the working glyph. Its detail view
  * (`"detail"`) leads with the status line instead, so the state is read first and said once.
  */
 export function residentCard(run: HomeDispatchResident, paneColumns: number, now: number, view: "list" | "detail" = "list"): InboxCard {
   const columns = cardColumns(paneColumns);
-  const { glyph, role } = RESIDENT_GLYPH[run.loopState];
+  const { glyph, role, word } = RESIDENT_GLYPH[run.loopState];
   const facts = dotted([
-    view === "list" ? run.loopState : null,
     run.model ? plain(run.model) : null,
     typeof run.contextPercent === "number" ? `ctx ${Math.round(run.contextPercent)}%` : null,
     elsewhere(run),
   ]);
-  const factsLine = facts ? [[span(clip(facts, columns), "meta")]] : [];
+  const state = word.toLowerCase();
+  const listLine = [span(state, role), ...(facts ? [span(fit(` · ${facts}`, columns - state.length), "meta")] : [])];
   const next = residentNext(run, now);
-  const lines = view === "detail" ? [residentStatus(run, now, columns), ...factsLine] : [...factsLine, ...(next ? [[next]] : [])];
+  const lines =
+    view === "detail"
+      ? [residentStatus(run, now, columns), ...(facts ? [[span(clip(facts, columns), "meta")]] : [])]
+      : [listLine, ...(next ? [[next]] : [])];
   return {
     key: `resident:${run.runId}`,
     label: plain(run.name),
     heading: heading(span(glyph, role), run.name, columns),
     lines,
     attention: false,
+    ...(run.loopState === "working" ? { working: true as const } : {}),
     follow: { taskId: run.taskId, title: run.name },
   };
 }

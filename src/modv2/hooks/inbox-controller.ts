@@ -274,6 +274,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     // `next` is read before the transcript, so a turn written during the read comes again: de-duplicated above.
     current.next = reply.value.next;
     current.canMessage = reply.value.canMessage;
+    current.live = { state: reply.value.state, elapsedMs: reply.value.elapsedMs, subagents: reply.value.subagents };
     current.error = null;
     if (fresh.length > 0) current.messages = [...current.messages, ...fresh].slice(-MESSAGE_CAP);
     deps.redraw();
@@ -327,6 +328,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
         messages: [],
         canMessage: null,
         ended: false,
+        live: null,
         error: null,
         sending: false,
         draft: drafts.get(target.taskId) ?? "",

@@ -278,6 +278,70 @@ test("a resident's detail view shows its status and next run, and pauses it thro
   await ui.unmount();
 });
 
+test("a followed session shows what it is doing at its live edge, and the line moves with the next transcript read", async ($, on) => {
+  const asked: string[] = [];
+  const opened: unknown[] = [];
+  let reads = 0;
+  const working = {
+    ...TRANSCRIPT,
+    messages: [TRANSCRIPT.messages[0], { id: "m2", role: "assistant", text: "", tools: [{ name: "Bash", input: '{"command":"npm test"}' }], ts: 2 }],
+    elapsedMs: 720_000,
+    costUsd: 4.2,
+    subagents: [{ type: "Explore", state: "running", elapsedMs: 1_000, description: null }],
+  };
+  const idle = { ...working, messages: [...working.messages, { id: "m3", role: "assistant", text: "All green.", tools: [], ts: 3 }], subagents: [] };
+  const clock = world(on, asked, opened, (e) => {
+    if (e.url.includes("/dispatch/tasks/fix/transcript")) return reads++ === 0 ? working : idle;
+    return answer(e.url);
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+
+  const ui = await $.ui.mount(pane("terminal"));
+  await ui.press({ key: "session:fix" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Working · Bash npm test · 12m · 1 subagent/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /\$4/ })).toBeUndefined();
+  expect(await ui.find({ type: "Input" })).toBeDefined();
+
+  // The next chat read reports the turn over: the line says so.
+  await clock.advance(1_500);
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Idle, waiting for a message · 12m/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Working ·/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("a running resident is unmistakable on its card and its detail view, which shows what it is doing", async ($, on) => {
+  const asked: string[] = [];
+  const opened: unknown[] = [];
+  const clock = world(on, asked, opened, (e) => {
+    if (e.url.includes("/dispatch/residents")) return { residents: RESIDENTS.residents.map((run) => ({ ...run, loopState: "working" })) };
+    if (e.url.includes("/dispatch/tasks/res/transcript")) return TRANSCRIPT;
+    return answer(e.url);
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+
+  for (const surface of ["terminal", "desktop"] as const) {
+    const ui = await $.ui.mount(pane(surface));
+    await ui.press({ key: "tab:residents" });
+    expect(await ui.find({ type: "Text", text: /^running/ })).toBeDefined();
+    await ui.press({ key: "resident:run-1" });
+    await clock.settle();
+    expect(await ui.find({ type: "Text", text: /^Running/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /Working · Bash npm test/ })).toBeDefined();
+    expect(await ui.find({ key: "act:run-1:run-now" })).toBeUndefined();
+    await ui.press({ key: "nav:back" });
+    await clock.settle();
+    await ui.unmount();
+  }
+});
+
 test("the inbox stays shut until it is asked for", async ($, on) => {
   const opened: unknown[] = [];
   const clock = world(on, [], opened);

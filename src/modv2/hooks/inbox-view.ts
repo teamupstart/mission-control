@@ -17,6 +17,7 @@ import {
   type InboxTab,
   type ResidentAction,
 } from "./inbox-model.ts";
+import { activityLine, activityTurns, followedActivity, type ChatLive } from "./inbox-activity.ts";
 import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
 import { SETUP_COMMAND } from "./version.ts";
 
@@ -29,13 +30,15 @@ import { SETUP_COMMAND } from "./version.ts";
  * v1's pane nodes, plus what the inbox adds: a link that opens the dashboard, a card (pressable in
  * the list, a plain header while following), one block of a followed conversation with the name of
  * the agent that wrote it, and the composer in its prompt box. A Needs you card that the pane can
- * answer or decide carries its controls, drawn inside its border.
+ * answer or decide carries its controls, drawn inside its border. `activity` is what a followed
+ * agent is doing now, its first span the glyph, which turns while `working` is set.
  */
 export type InboxNode =
   | PaneNode
   | { kind: "link"; href: string; label: string }
   | { kind: "card"; card: InboxCard; press: (() => void) | null; controls?: PaneNode[] }
   | { kind: "block"; block: TranscriptBlock; agent: string }
+  | { kind: "activity"; spans: PaneSpan[]; working: boolean }
   | { kind: "composer"; input: PaneInput };
 
 /** `outdated`: the daemon needs a newer mod than this one (`version.ts`), so nothing is read. */
@@ -50,6 +53,8 @@ export interface ChatSnapshot {
   canMessage: boolean | null;
   /** The session is gone: the conversation stays readable and nothing can be sent. */
   ended: boolean;
+  /** The last read's live state, elapsed time and subagents; null until the first read answers. */
+  live: ChatLive | null;
   error: string | null;
   sending: boolean;
   draft: string;
@@ -367,6 +372,10 @@ function followNodes(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: numbe
   if (chat.canMessage === null && blocks.length === 0 && !chat.error) out.push(text([span("Reading the conversation…", "meta")]));
   if (chat.canMessage !== null && blocks.length === 0 && !chat.error) out.push(text([span("No messages yet.", "meta")]));
   for (const block of blocks) out.push({ kind: "block", block, agent });
+
+  // The live edge: what the agent is doing now, under its latest turn and above the composer.
+  const activity = followedActivity({ live: chat.live, ended: chat.ended, messages: chat.messages, resident, needsYou: found?.needsYou === true });
+  if (activity) out.push({ kind: "activity", spans: activityLine(activity, columns), working: activityTurns(activity) });
 
   if (chat.error) out.push(text([span(chat.error, "blocked")]));
   out.push(...noticeNodes(snapshot));

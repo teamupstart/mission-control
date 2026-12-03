@@ -12,6 +12,7 @@
 //   hooks/hooks.json            names ./register.js
 //   hooks/register.js           the bundled hooks module (`@shared` and v1's daemon link inlined)
 //   hooks/pulse-dot.js          the banner's breathing green dot, a surface module the engine loads by itself
+//   hooks/working-glyph.js      the inbox's turning glyph for an agent at work, a surface module likewise
 //   hooks/mod-calls.json        the bundle hash the source-aware mod-calls check passed
 //   types/index.d.ts            the `$.state` contract
 //
@@ -54,6 +55,7 @@ export async function buildModV2(pluginDir: string, { watch = false }: { watch?:
     entryPoints: {
       register: join(source, "hooks/register.ts"),
       "pulse-dot": join(source, "hooks/pulse-dot.ts"),
+      "working-glyph": join(source, "hooks/working-glyph.ts"),
     },
     outdir: join(pluginDir, "hooks"),
     bundle: true,

@@ -37,6 +37,36 @@ test("A card is a rounded box, amber when it waits on the person, whose heading 
   assert.ok(!walk(waiting).some((el) => el.type === "Button"), "a header card is not pressable");
 });
 
+const workingCard = (press: (() => void) | null): InboxNode => ({
+  kind: "card",
+  card: { key: "resident:r1", label: "Librarian", heading: [span("✻", "running"), span(" "), span("Librarian", "strong")], lines: [[span("running", "running")]], attention: false, working: true, follow: { taskId: "t", title: "Librarian" } },
+  press,
+});
+
+test("A working card's glyph turns beside its heading where the surface runs modules, and stays still where it cannot", () => {
+  const withClient: InboxElements = { ...UI, Client: record("Client") };
+  const turning = walk(drawInbox(withClient, [workingCard(() => undefined)]));
+  const client = turning.find((el) => el.type === "Client");
+  assert.equal(client?.props.module, "./working-glyph.js");
+  const button = turning.find((el) => el.type === "Button");
+  assert.ok(button && !walk(button.props.children).some((el) => el.props.children === "✻"), "the glyph sits outside the button, which holds only text");
+
+  const still = walk(drawInbox(UI, [workingCard(null)]));
+  assert.ok(!still.some((el) => el.type === "Client"));
+  assert.ok(still.some((el) => el.type === "Text" && el.props.children === "✻" && el.props.color === "claude"), "the still glyph keeps the running colour");
+});
+
+test("The live line turns its glyph only while the agent works", () => {
+  const withClient: InboxElements = { ...UI, Client: record("Client") };
+  const line = [span("✻", "running"), span(" "), span("Working", "running"), span(" · ", "meta"), span("12m", "meta")];
+  const working = walk(drawInbox(withClient, [{ kind: "activity", spans: line, working: true }]));
+  assert.ok(working.some((el) => el.type === "Client" && el.props.module === "./working-glyph.js"));
+  assert.ok(working.some((el) => el.type === "Text" && el.props.children === "Working" && el.props.color === "claude"));
+  const idle = walk(drawInbox(withClient, [{ kind: "activity", spans: [span("◌", "meta"), span(" "), span("Idle, waiting for a message")], working: false }]));
+  assert.ok(!idle.some((el) => el.type === "Client"));
+  assert.ok(idle.some((el) => el.type === "Text" && el.props.children === "◌" && el.props.dimColor === true));
+});
+
 test("The person's turn sits on Claude's accent rail, the agent's on a grey rail with its name, a tool call in the tool colour", () => {
   const drawn = drawInbox(UI, [
     { kind: "block", agent: "Codex", block: { kind: "prompt", id: "1", author: null, text: "fix it" } },

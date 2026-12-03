@@ -43,6 +43,8 @@ function read(nodes: readonly InboxNode[]): string[] {
         return [`${node.label} -> ${node.href}`];
       case "block":
         return [`{${node.block.kind}:${node.agent}}`];
+      case "activity":
+        return [`~ ${spansText(node.spans)}${node.working ? " (turning)" : ""}`];
     }
   });
 }
@@ -82,7 +84,7 @@ function snapshot(overrides: Partial<InboxSnapshot> = {}): InboxSnapshot {
 const listOn = (tab: InboxTab): string[] => read(inboxNodes(snapshot({ tab }), 48, actions));
 
 function chat(overrides: Partial<ChatSnapshot> & Pick<ChatSnapshot, "taskId" | "title">): ChatSnapshot {
-  return { messages: [], canMessage: true, ended: false, error: null, sending: false, draft: "", ...overrides };
+  return { messages: [], canMessage: true, ended: false, live: null, error: null, sending: false, draft: "", ...overrides };
 }
 
 test("Tabs read Running, Backlog, Needs you, Residents, each with its count, on hotkeys 1 to 4", () => {
@@ -180,6 +182,43 @@ test("An ended session keeps its conversation and drops the composer", () => {
   assert.ok(lines.includes("{reply:Claude Code}"));
   assert.ok(lines.includes("This session has ended. Its conversation stays readable here."));
   assert.ok(!lines.some((line) => line.startsWith("<")));
+});
+
+const WORKING_LIVE = { state: "running", elapsedMs: 12 * 60_000, subagents: [{ type: "Explore", state: "running" as const, elapsedMs: 1_000, description: null }] };
+
+test("A followed session's live line sits under its latest turn and just above the composer, turning while it works", () => {
+  const messages = [
+    { id: "1", role: "user" as const, text: "fix it", tools: [], ts: 1 },
+    { id: "2", role: "assistant" as const, text: "", tools: [{ name: "Bash", input: JSON.stringify({ command: "npm test" }) }], ts: 2 },
+  ];
+  const lines = read(inboxNodes(snapshot({ chat: chat({ taskId: "fix", title: "fix-auth-bug", messages, live: WORKING_LIVE }) }), 60, actions));
+  assert.deepEqual(lines.slice(-3), ["{tool:Claude Code}", "~ ✻ Working · Bash npm test · 12m · 1 subagent (Explore) (turning)", "<Message fix-auth-bug>"]);
+
+  // The next read says the turn is over: the line changes with it and stops turning.
+  const done = [...messages, { id: "3", role: "assistant" as const, text: "All green.", tools: [], ts: 3 }];
+  const idle = read(inboxNodes(snapshot({ chat: chat({ taskId: "fix", title: "fix-auth-bug", messages: done, live: { ...WORKING_LIVE, subagents: [] } }) }), 48, actions));
+  assert.equal(idle.at(-2), "~ ◌ Idle, waiting for a message · 12m");
+});
+
+test("The live line is cut to the pane's columns", () => {
+  const messages = [{ id: "2", role: "assistant" as const, text: "", tools: [{ name: "Bash", input: JSON.stringify({ command: "x".repeat(200) }) }], ts: 2 }];
+  const nodes = inboxNodes(snapshot({ chat: chat({ taskId: "fix", title: "fix-auth-bug", messages, live: WORKING_LIVE }) }), 40, actions);
+  const activity = nodes.find((node) => node.kind === "activity");
+  assert.ok(activity?.kind === "activity");
+  assert.ok(spansText(activity.spans).length <= 40, spansText(activity.spans));
+});
+
+test("No live line before the first read, and none once the session has ended", () => {
+  const activityIn = (overrides: Partial<ChatSnapshot>) =>
+    inboxNodes(snapshot({ chat: chat({ taskId: "fix", title: "fix-auth-bug", ...overrides }) }), 48, actions).some((node) => node.kind === "activity");
+  assert.equal(activityIn({ live: null }), false);
+  assert.equal(activityIn({ live: WORKING_LIVE, ended: true }), false);
+  assert.equal(activityIn({ live: WORKING_LIVE }), true);
+});
+
+test("A followed session that needs you reads as waiting on you at its live edge", () => {
+  const lines = read(inboxNodes(snapshot({ chat: chat({ taskId: "ask", title: "auth-docs", live: { ...WORKING_LIVE, subagents: [] } }) }), 48, actions));
+  assert.ok(lines.includes("~ ▲ Waiting on you · 12m"), lines.join("\n"));
 });
 
 const asks = (pendings: NonNullable<Parameters<typeof item>[0]["pending"]>[]) =>
@@ -327,11 +366,29 @@ test("A paused resident offers Run now and Resume; one at work offers only Pause
   );
   const working = residentDetail({ loopState: "working", nextWakeAt: null });
   assert.ok(read(working).includes("  Running"));
+  assert.equal(read(working)[1], "✻ Librarian", "a resident at work draws the working glyph");
   assert.deepEqual(
     actionButtons(working).map((b) => b.label),
     ["Pause"],
   );
   assert.ok(read(residentDetail({}, { now: 8 * 60_000 - 20_000 })).includes("  Waiting · next run in 20s"));
+});
+
+test("A running resident's detail view shows what it is doing at its live edge, agreeing with its status line", () => {
+  const messages = [{ id: "2", role: "assistant" as const, text: "", tools: [{ name: "Read", input: JSON.stringify({ file_path: "/repo/docs/README.md" }) }], ts: 2 }];
+  const at = (loopState: "working" | "waiting") => {
+    const sections = groupInbox(inbox([item({ taskId: "task-r1", title: "Librarian", resident: { runId: "r1", name: "Librarian" } })]), [resident({ runId: "r1", name: "Librarian", loopState })]);
+    const nodes = inboxNodes(snapshot({ sections, chat: chat({ taskId: "task-r1", title: "Librarian", messages, live: { ...WORKING_LIVE, subagents: [] } }) }), 60, actions);
+    const header = nodes.find((node) => node.kind === "card");
+    return { lines: read(nodes), working: header?.kind === "card" ? header.card.working : undefined };
+  };
+  const working = at("working");
+  assert.ok(working.lines.includes("  Running"));
+  assert.ok(working.lines.some((line) => line.startsWith("~ ✻ Working · Read ") && line.endsWith(" · 12m (turning)")), working.lines.join("\n"));
+  assert.equal(working.working, true, "the header card's glyph turns too");
+  const waiting = at("waiting");
+  assert.ok(waiting.lines.includes("~ ◌ Waiting for its next run · 12m"));
+  assert.equal(waiting.working, undefined);
 });
 
 test("While a resident's action is on its way its buttons dim", () => {

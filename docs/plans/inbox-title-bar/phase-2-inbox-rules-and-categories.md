@@ -227,11 +227,17 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
     inbox's **To answer** tab count and the title-bar `to answer` count each drop by one.
     Phase 3 moves the title-bar assertion to the mark's badge; the tab assertion survives both
     phases;
-  - park a session on a permission prompt, as `attention-inbox-dismiss.spec.ts` does, so the
-    Inbox lists it as Waiting on you, and post a report from it. Turn the **Reports** category
-    off: the report row leaves and the Inbox header's "to read" count drops, while the Waiting
-    on you row stays and the **To answer** tab count is unchanged. Turn Reports on again: the
-    report returns;
+  - make an amber session that only the Waiting on you fallback claims, then post a report
+    from it. Dispatch an SDK session and post the Notification hook only, as
+    `parkOnPermissionPrompt` in `attention-pills-agree.spec.ts` does. That sets the amber state
+    with no terminal pane, so `activePaneDialog` finds no menu and no Parked on a menu
+    (`session_dialog`) row claims it. The session has no question or control request either.
+    Before the toggle, assert that the Inbox lists it as Waiting on you (the row reads
+    "Waiting on you: Claude needs your permission to use Bash", as
+    `attention-inbox-dismiss.spec.ts` checks), that no Parked on a menu row exists for it, and
+    that its report is listed. Turn the **Reports** category off: the report row leaves and the
+    Inbox header's "to read" count drops, while the same Waiting on you row stays and the **To
+    answer** tab count is unchanged. Turn Reports on again: the report returns;
   - snooze a Stuck row and see it on Snoozed;
   - with that snooze active, turn the **Stuck** category off: the entry leaves the Snoozed tab
     and the Snoozed tab count drops by one. Turn Stuck on again: the entry returns with the

@@ -161,10 +161,11 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
        2. the focused session's first question row;
        3. the top row.
 
-       The open report's row is never chosen, and there is no pinned report, because only a
-       notification pins one. So an Answer whose question was answered meanwhile, on a session
-       with nothing else pending, opens on the top row even while a report is open, as source
-       plan section 5 states.
+       The open report's row gets no rung of its own, and there is no pinned report, because
+       only a notification pins one. So an Answer whose question was answered meanwhile, on a
+       session with nothing else pending, opens on the top row even while a report is open, as
+       source plan section 5 states. When the open report is itself the top row, for example
+       the only row listed, rung 3 selects it like any other row.
      - **Report-driven or untargeted** (`sessionTargeted` unset), used by a notification, the
        mark, `i` with no conversation open, `e`, and every open with the flag off: today's
        order, unchanged. A notification's pinned report, then the focused session's first
@@ -248,7 +249,8 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
     question and a plan form, a `focusReviewId` naming the form selects `review:<formId>`, not
     the question. An unlisted `focusReviewId` falls back to the session's first question. With
     the session holding nothing else and a report open, an unlisted `focusReviewId` selects the
-    top row, not the open report's row.
+    top row, not the open report's row. With the open report as the only listed row, the same
+    open selects that report's row through the top-row rung.
   - `initialSplitKey`, report-driven or untargeted: a pinned report wins, and with no pinned
     report the open report's row is selected before the top, exactly as today.
   - The question-heading focus helper: with the flag on it returns no id for every case

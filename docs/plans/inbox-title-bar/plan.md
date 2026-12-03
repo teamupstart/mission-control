@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 13. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 13 correct gaps that
+Status: revision 14. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 14 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -30,9 +30,9 @@ reviews found, without changing any decision:
   first one. Both request types, from a session and from a resident, are verified to land in
   Inbox and to be answered there one at a time (sections 5 and Tests).
 - One selection rule per kind of open: a session-targeted open falls back to the session's
-  first question row, then the top, never to an open report; a notification or an untargeted
-  open keeps today's report-first order. The `i` key's typing and overlay stand-downs are
-  verified in the browser (sections 5, 8 and Tests).
+  first question row, then the top, with no priority for an open report; a notification or
+  an untargeted open keeps today's report-first order. The `i` key's typing and overlay
+  stand-downs are verified in the browser (sections 5, 8 and Tests).
 - The Inbox has one layout, which stacks below about 800 px, and one selection that both
   widths show, so the fallback holds at every width. A narrow-width browser case checks the
   top-row fallback (sections 5, 8 and Tests).
@@ -42,6 +42,9 @@ reviews found, without changing any decision:
 - An Inbox with nothing to select puts focus on its list, which shows the empty message, at
   every width. Reports never claim a session, so turning the Reports category off never
   removes a Waiting on you row (sections 3a, 4, 8 and Tests).
+- An open report gets no priority in a session-targeted open, but is still selected when it
+  is the top row. The Reports browser case starts from a session that only the Waiting on you
+  fallback claims (sections 5 and Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -412,9 +415,10 @@ The store already unifies residents and sessions. What changes is where answerin
   - **Session-targeted** (`i` in a conversation, the card flag, the drawer ask row, the
     conversation's Answer): the row keyed `review:<reviewId>` when an Answer passed one and it
     is still listed, then the session's first question row, then the top row. A report open on
-    screen never takes the selection, so an Answer whose question was answered meanwhile, on a
-    session with nothing else pending, lands on the top row, as the round 1 decision for `i`
-    states.
+    screen gets no priority of its own, so an Answer whose question was answered meanwhile, on
+    a session with nothing else pending, lands on the top row, as the round 1 decision for `i`
+    states. When the open report is itself the top row, for example the only row listed, the
+    top-row rung selects it like any other row.
   - **Report-driven or untargeted** (a notification, the mark, `i` with no conversation open,
     `e`, and every open with the flag off): today's order, unchanged. A notification's pinned
     report, then the report already open on screen, then the top. `e` keeps today's order
@@ -682,6 +686,8 @@ flowchart LR
   - `initialSplitKey`'s two orders: a session-targeted open whose review id is no longer
     listed, on a session with nothing else pending and with a report open, selects the top
     row, not the report; the same entries opened untargeted select the open report's row.
+    With the open report as the only listed row, the session-targeted open selects it through
+    the top-row rung.
   - The question-heading focus: with the flag on, no heading is marked for focus on open in
     any case above; with the flag off, the focused session's first question is, as today.
   - Tooltip coverage for the mark.
@@ -719,9 +725,11 @@ flowchart LR
     the badge each rise by one. **Show now** does the same on demand.
   - Report Dismiss survives a `replaces`.
   - Turning a category off in Settings removes its rows and lowers the badge.
-  - With a session parked as Waiting on you that has also posted a report, turning Reports off
-    removes the report row and lowers the unread count, while the Waiting on you row and the
-    **To answer** tab count stay.
+  - Reports and Waiting on you: an amber session that only the Waiting on you fallback claims
+    (no question, parked menu, control request or other row of its own) posts a report. The
+    Waiting on you row is listed for it before the toggle. Turning Reports off removes the
+    report row and lowers the unread count, while that Waiting on you row and the **To
+    answer** tab count stay.
   - The mark's badge equals the **To answer** tab count.
   - `inbox-daemon-figures.spec.ts`: `/api/report/counts` `inbox.asks` equals the **To
     answer** tab count. With no dashboard window, the `/events` stream delivers a

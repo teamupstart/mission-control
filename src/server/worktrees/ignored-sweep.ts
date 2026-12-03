@@ -82,16 +82,60 @@ async function dependencyTree(path: string, sha: string, git: typeof isolatedGit
     sourceDirectories.set(entry, source);
     return source;
   }
+  // Git trees are byte-sensitive. The slot filesystem decides whether two
+  // spellings name the same entry. Fold only to find candidates, then confirm
+  // identity without following the leaf (which may itself be a symlink).
+  const fold = (entry: string) => entry.normalize("NFD").toUpperCase();
+  let spellings: Map<string, string[]> | undefined;
+  const aliases = new Map<string, string>();
+  async function trackedName(entry: string): Promise<string | undefined> {
+    if (files.has(entry) || trackedLinks.has(entry) || gitlinks.has(entry) || directories.has(entry)) return entry;
+    const known = aliases.get(entry);
+    if (known) return known;
+    if (!spellings) {
+      spellings = new Map();
+      for (const collection of [files, trackedLinks.keys(), gitlinks, directories]) {
+        for (const name of collection) {
+          const key = fold(name);
+          const group = spellings.get(key);
+          if (group) group.push(name);
+          else spellings.set(key, [name]);
+        }
+      }
+    }
+    const candidates = spellings.get(fold(entry));
+    if (!candidates) return;
+    const parent = await realpath(join(path, dirname(entry))).catch(missingPath);
+    if (!parent || !pathContains(path, parent)) return;
+    const local = await lstat(join(path, entry), { bigint: true }).catch(missingPath);
+    if (!local) return;
+    for (const candidate of candidates) {
+      if (await realpath(join(path, dirname(candidate))).catch(missingPath) !== parent) continue;
+      const item = await lstat(join(path, candidate), { bigint: true }).catch(missingPath);
+      if (!item || item.dev !== local.dev || item.ino !== local.ino) continue;
+      // Two distinctly named hard links do not overwrite one another.
+      if (!item.isDirectory() && item.nlink > 1n && basename(candidate) !== basename(entry)) {
+        const names = await readdir(parent);
+        if (names.includes(basename(candidate)) && names.includes(basename(entry))) continue;
+      }
+      aliases.set(entry, candidate);
+      return candidate;
+    }
+  }
   // A target leaf replaces any local entry at or below it. A target directory
   // can merge with a local directory, but replaces a local file or link.
-  function resetEntry(entry: string) {
+  async function resetEntry(entry: string) {
     for (let part = entry; part !== "."; part = dirname(part)) {
-      if (files.has(part) || trackedLinks.has(part) || gitlinks.has(part)) return part === entry ? "leaf" : "blocked";
+      const name = await trackedName(part);
+      if (!name) continue;
+      if (!directories.has(name)) return part === entry ? "leaf" : "blocked";
+      return part === entry ? "directory" : undefined;
     }
-    return directories.has(entry) ? "directory" : undefined;
   }
   async function suppliesSource(entry: string) {
-    return files.has(entry) || await isSourceDirectory(entry);
+    if (entry === ".") return true;
+    const name = await trackedName(entry);
+    return !!name && (files.has(name) || await isSourceDirectory(name));
   }
   return { roots, trackedLinks, directories, files, venvConfigs, committedTarget, suppliesSource, resetEntry };
 }
@@ -458,7 +502,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       // A link created by the install can outlive the tracked workspace it uses.
       // Archive it and let its other untracked hops be classified independently.
       if (!outgoing.trackedLinks.has(entry) && !outgoing.files.has(entry)) {
-        const incoming = resetEntry(backing);
+        const incoming = await resetEntry(backing);
         retiring = incoming === "blocked" || (incoming === "leaf" && (await lstat(physical)).isDirectory()) ||
           (!incoming && !supplied && await outgoing.suppliesSource(backing));
       }
@@ -493,7 +537,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     for (const hop of installedHops) linkedRoots.add(hop);
     // Tracked workspace sources keep their own cleanup policy.
     if (supplied) {
-      if (outgoingTree && files.has(backing)) plannedAliases.set(entry, { outgoing: backing, incoming: backing });
+      if (outgoingTree && await resetEntry(backing) === "leaf") plannedAliases.set(entry, { outgoing: backing, incoming: backing });
       return;
     }
     linkedRoots.add(backing);
@@ -510,7 +554,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     if (await isHostInterpreter(link, true)) return;
     if (archive) {
       // A tracked replacement can remove this installed link or its containing directory.
-      if (!trackedLinks.has(link) && resetEntry(link)) return;
+      if (!trackedLinks.has(link) && await resetEntry(link)) return;
     }
     const hops = archive ? new Set<string>() : linkedRoots;
     const backing = await traceLink(link, "target", 0, hops).catch(error => {
@@ -518,7 +562,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       throw error;
     });
     if (backing === null) return;
-    if (outgoingTree && resetEntry(backing) === "blocked") {
+    if (outgoingTree && await resetEntry(backing) === "blocked") {
       if (archive && !trackedLinks.has(link)) return;
       throw new UnsafeEntry(link, `Incoming dependency link ${link} needs ${backing} below a tracked replacement`);
     }
@@ -633,7 +677,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
   async function findResetCollisions(entry: string, collisions: Set<string>) {
     if (selectedPaths.has(entry)) return;
     budget();
-    const incoming = resetEntry(entry);
+    const incoming = await resetEntry(entry);
     if (!incoming) return;
     if (incoming === "directory") {
       const absolute = join(path, entry);
@@ -785,7 +829,7 @@ export async function retainedArchiveDependencies(path: string, sha: string, pre
     // Only omit it if the entire directory survives.
     if (entry.endsWith("/") && cleanable.some(name => name.startsWith(entry))) continue;
     let part = entry.replace(/\/$/, "");
-    if (tree.resetEntry(part)) continue;
+    if (await tree.resetEntry(part)) continue;
     while (part !== "." && !removed.has(part)) {
       part = dirname(part);
     }
@@ -798,7 +842,7 @@ export async function retainedArchiveDependencies(path: string, sha: string, pre
 export async function verifyArchiveOmissions(path: string, sha: string, omitted: readonly string[]) {
   const tree = await dependencyTree(path, sha, isolatedGit);
   for (const entry of omitted) {
-    if (tree.resetEntry(entry.replace(/\/$/, ""))) {
+    if (await tree.resetEntry(entry.replace(/\/$/, ""))) {
       throw new Error(`Reset would replace a dependency omitted from the archive: ${entry}`);
     }
   }

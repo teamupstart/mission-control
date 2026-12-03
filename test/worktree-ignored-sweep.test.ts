@@ -1591,6 +1591,41 @@ test("a broad preserve glob collapses unmatched siblings and keeps the matching 
   assert.equal(readFileSync(join(path, "cache/workspace/deps/installed"), "utf8"), "cache/workspace/deps/installed");
 });
 
+test("reset and archive retention use the slot filesystem's case comparison for install collisions", async () => {
+  const { origin, path, manager, lease, acquire } = await fixture();
+  const ignored = "node_modules/pkg/tool.js";
+  const ordinary = "apps/ui/node_modules/pkg/tool.js";
+  // A negated directory rule makes the workspace install ordinary at the
+  // outgoing HEAD. Its tracked workspace marker still qualifies it for retention.
+  put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8") + "!apps/ui/node_modules/\n");
+  gitIn(origin, "commit", "-qam", "make the workspace install ordinary");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  const next = await acquire("task", gitIn(origin, "rev-parse", "HEAD"));
+  assert.equal(next.outcome, "acquired", JSON.stringify(next));
+  assert.equal(next.lease.path, path);
+  const files = [ignored, ordinary];
+  for (const file of files) {
+    put(path, file, "installed " + file);
+    put(origin, file.replace("tool.js", "Tool.js"), "tracked " + file);
+  }
+  const insensitive = existsSync(join(path, ignored.replace("tool.js", "Tool.js")));
+  gitIn(origin, "add", "-f", ...files.map(file => file.replace("tool.js", "Tool.js")));
+  gitIn(origin, "commit", "-qm", "track the differently cased executables");
+  const work = await collectNativeLocalWork(path, () => manager.retentionReturnTarget(path));
+  assert.equal(work.kind, "files");
+  assert.deepEqual(work.files.map(file => file.path), insensitive ? [ordinary] : []);
+  assert.deepEqual(work.retainedUnder?.omittedPaths ?? [], insensitive ? [] : [ordinary]);
+  assert.deepEqual(await manager.release(next.lease, { retainedUnder: work.retainedUnder }), { outcome: "released" });
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const batches = existsSync(evidence) ? readdirSync(evidence) : [];
+  assert.equal(batches.length, insensitive ? 1 : 0);
+  for (const file of files) {
+    const saved = insensitive ? join(evidence, batches[0]!, file) : join(path, file);
+    assert.equal(readFileSync(saved, "utf8"), "installed " + file);
+    assert.equal(readFileSync(join(path, file.replace("tool.js", "Tool.js")), "utf8"), "tracked " + file);
+  }
+});
+
 test("return archives ignored dependency entries the incoming tree would overwrite", async () => {
   const { origin, path, manager, lease, acquire } = await fixture();
   const before = ["node_modules/pkg/tool", "node_modules/from-file", "node_modules/from-dir/content"];

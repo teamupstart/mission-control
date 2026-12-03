@@ -265,6 +265,7 @@ for (const { title, provider, marker } of scenarios) {
       expect(withDaemonDb(daemon, db => db.prepare("SELECT count(*) AS n FROM workflow_repository_local_owners").get()?.n)).toBe(0);
       expect(existsSync(lease)).toBe(false);
       expect(existsSync(String(owner.home_path))).toBe(false);
+      await expectDigestRemoved(daemon, result.repositoryReview.snapshot.digest);
       return;
     }
     const reviewedDigest = action ? (await detail()).repositoryReview.snapshot.digest as string : undefined;

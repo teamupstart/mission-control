@@ -672,6 +672,16 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("voice"),
   },
   {
+    id: "voice-capture-duration",
+    label: "Maximum message duration",
+    description: "Limit continuous speech captured by the macOS FluidAudio listener.",
+    category: "voice",
+    anchor: "voice/capture-duration",
+    keywords: ["duration", "limit", "minutes", "microphone", "capture"],
+    kind: "jump",
+    backup: backupDomains("voice"),
+  },
+  {
     id: "voice-end-of-speech",
     label: "End-of-speech delay",
     description: "How long the listener waits for more speech before submitting an automatic capture.",

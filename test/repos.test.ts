@@ -225,11 +225,12 @@ test("an intentionally empty configured list scans nothing", async () => {
 const SNAPSHOT = join(STATE_DIR, "repo-index-cache.json");
 
 /** Wait until the persisted scan is the one of `root` - an earlier test's write may land late. */
-async function waitForSnapshot(root: string): Promise<void> {
+async function waitForSnapshot(root: string, scannedAt?: number): Promise<void> {
   const persisted = (): boolean => {
     try {
-      const { key } = JSON.parse(readFileSync(SNAPSHOT, "utf8")) as { key?: string };
-      return JSON.stringify((JSON.parse(key ?? "{}") as { roots?: string[] }).roots) === JSON.stringify([root]);
+      const { key, at } = JSON.parse(readFileSync(SNAPSHOT, "utf8")) as { key?: string; at?: number };
+      return (scannedAt === undefined || at === scannedAt)
+        && JSON.stringify((JSON.parse(key ?? "{}") as { roots?: string[] }).roots) === JSON.stringify([root]);
     } catch {
       return false;
     }
@@ -293,10 +294,9 @@ test("a restarted daemon answers from the persisted scan before it walks again",
     makeRepo(join(root, "beta"));
     const restarted = await restartedRepos("restart");
     assert.deepEqual(await restarted.listRepos(), [join(root, "alpha")]);
-    assert.deepEqual(
-      await restarted.listRepos({ fresh: true }),
-      [join(root, "alpha"), join(root, "beta")],
-    );
+    const fresh = await restarted.listReposScan({ fresh: true });
+    assert.deepEqual(fresh.repos, [join(root, "alpha"), join(root, "beta")]);
+    await waitForSnapshot(root, fresh.scannedAt);
   } finally {
     rmSync(SNAPSHOT, { force: true });
     rmSync(root, { recursive: true, force: true });
@@ -315,6 +315,7 @@ test("a persisted scan of other roots is never served", async () => {
     setRepoIndexConfig({ directories: [{ path: after }] });
     const restarted = await restartedRepos("roots");
     assert.deepEqual(await restarted.listRepos(), [join(after, "after")]);
+    await waitForSnapshot(after);
   } finally {
     rmSync(SNAPSHOT, { force: true });
     rmSync(before, { recursive: true, force: true });

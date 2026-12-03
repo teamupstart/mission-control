@@ -57,6 +57,8 @@ export type VoiceBackend = (typeof VOICE_BACKENDS)[number];
 export const VOICE_BACKEND_CHOICES = ["auto", ...VOICE_BACKENDS] as const;
 export type VoiceBackendChoice = (typeof VOICE_BACKEND_CHOICES)[number];
 
+export const VOICE_CAPTURE_SECONDS = [60, 120, 300] as const;
+const CaptureSecondsSchema = z.literal(VOICE_CAPTURE_SECONDS);
 export const VOICE_END_OF_SPEECH_MS = [500, 800, 1000, 1500, 2000, 3000, 5000] as const;
 const EndOfSpeechMsSchema = z.literal(VOICE_END_OF_SPEECH_MS);
 
@@ -150,6 +152,7 @@ export const VoiceConfigSchema = z.object({
   transcriptCorner: TranscriptCorner.default("bottom-right"),
   /** How long a routed message waits for "cancel" before it is delivered. */
   cancelWindow: CancelWindowSchema,
+  captureSeconds: CaptureSecondsSchema.default(300),
   endOfSpeechMs: EndOfSpeechMsSchema.default(2000),
   /** The standalone word that splits one Always-on capture into separate messages. */
   separatorWord: SeparatorWordSchema.default(VOICE_SEPARATOR_DEFAULT).catch(VOICE_SEPARATOR_DEFAULT),
@@ -189,6 +192,7 @@ export const VoiceConfigPatchSchema = z.object({
   transcriptWords: TranscriptWords,
   transcriptStyle: TranscriptStyle,
   transcriptCorner: TranscriptCorner,
+  captureSeconds: CaptureSecondsSchema,
   endOfSpeechMs: EndOfSpeechMsSchema,
   separatorWord: SeparatorWordSchema,
   cancelWindow: z.object({
@@ -321,12 +325,15 @@ export function voiceCardsShowCallSigns(state: Pick<VoiceState, "mode" | "pushTo
   return state?.mode === "listening" || (state?.mode === "push-to-talk" && !!state.pushToTalkSession);
 }
 
+export const VoiceHoldLimitMsSchema = z.int32().positive();
+
 export const VoiceListenerDirectiveSchema = z.object({
-  localHold: z.object({ session: z.uuid(), grant: z.uuid() }).optional(),
+  localHold: z.object({ session: z.uuid(), grant: z.uuid(), holdLimitMs: VoiceHoldLimitMsSchema.optional() }).optional(),
   speak: SpeakDirectiveSchema.nullable().default(null),
   capture: z.boolean(),
   roster: z.array(z.string()),
   inputDevice: z.string(),
+  captureSeconds: CaptureSecondsSchema.optional(),
   endOfSpeechMs: EndOfSpeechMsSchema.optional(),
   /**
    * The Always-on separator word, present only for automatic capture. The daemon splits at it;
@@ -441,6 +448,7 @@ export interface VoiceHotkeyError {
 export interface VoiceState {
   transcript?: { style: VoiceConfig["transcriptStyle"]; corner: VoiceConfig["transcriptCorner"];
     phase: TranscriptSample["phase"]; text: string };
+  holdLimitMs?: number;
   localHoldPolicy?: { autoMuteDuringCalls: boolean };
   /** Present only in dedicated push-to-talk. The desktop echoes this generation on each edge. */
   pushToTalkSession?: string;
@@ -491,8 +499,9 @@ export const VOICE_HELLO_LAPSE_MS = 30_000;
 export const VOICE_HELLO_INTERVAL_MS = 10_000;
 /** A shell report older than this no longer counts: its capabilities are absent again. */
 export const VOICE_SHELL_REPORT_LAPSE_MS = 15_000;
-/** Bound a missing physical key-up to the native listener’s two-minute audio buffer. */
-export const VOICE_MAX_HOLD_MS = 120_000;
+/** Bound a missing physical key-up to the native listener’s five-minute capture plus key-down and release margin. */
+export const VOICE_MAX_HOLD_MS = 330_000;
+export const VOICE_LEGACY_HOLD_MS = 120_000;
 
 /** What `voiceMode` decides from. */
 export interface VoiceModeInputs {
@@ -583,6 +592,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     state.modeVersion?.revision,
     state.muted ?? false,
     state.localHoldPolicy?.autoMuteDuringCalls,
+    state.holdLimitMs,
     state.pushToTalkSession,
     state.planFormsByVoice ?? true,
     state.reasons,
@@ -675,6 +685,7 @@ export const VoiceListenerHelloSchema = z.object({
   devices: z.array(VoiceInputDeviceSchema).max(VOICE_LIMITS.devices),
   modelLoaded: z.boolean(),
   primingAvailable: z.boolean().optional(),
+  configurableCapture: z.literal(true).optional(),
   reportsSpeechOnset: z.literal(true).optional(),
   reconcilesDirectOnsets: z.literal(true).optional(),
   microphone: z.enum(VOICE_MICROPHONE_PERMISSIONS),

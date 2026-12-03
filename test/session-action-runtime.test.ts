@@ -3161,6 +3161,7 @@ const READBACK_SCENARIOS = [
   "observation time is cleared before the claim is written",
   "observation time moves before the action's reading before the claim is written",
   "delayed poll replaces the proving observation before the claim is written", "a newer poll of the same head lands before the claim is written",
+  "checkout HEAD read fails during the readback", "repository identity read fails during the readback",
 ] as const;
 for (const [index, scenario] of READBACK_SCENARIOS.entries()) {
   test(`Foreman idle handoff after a publication readback gap: ${scenario}`, async t => {
@@ -3207,9 +3208,19 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
     const heldRead = concurrent ? new Promise<void>(resolve => { releaseRead = resolve; }) : Promise.resolve();
     // Set after End: the row the action adopted now resolves to a different repository.
     let repositoryMoved = false;
+    // Armed only once Foreman evaluates, so the action itself still reads the checkout normally.
+    let localReadFails = false;
     const h: Harness = await harness(`readback-gap-${scenario.replaceAll(" ", "-")}`, {
-      readRepositoryId: async root => repositoryMoved && root === h.repository.root ? "/another-repository" : root,
-      onReadRepositoryHead: () => { headReads++; },
+      readRepositoryId: async root => {
+        if (localReadFails && scenario === "repository identity read fails during the readback" && root === h.repository.root) {
+          throw new Error("git rev-parse --git-common-dir failed");
+        }
+        return repositoryMoved && root === h.repository.root ? "/another-repository" : root;
+      },
+      onReadRepositoryHead: () => {
+        headReads++;
+        if (localReadFails && scenario === "checkout HEAD read fails during the readback") throw new Error("git rev-parse HEAD failed");
+      },
       // The head-pinned revision read would also refuse another head. Accept any head here so
       // this scenario proves the readback itself never offers a commit other than the captured one.
       ...(scenario === "reobserved head is not the captured commit" ? {
@@ -3377,6 +3388,7 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
       const race = identityRace[scenario];
       if (race) afterProbe = () => { afterProbe = undefined; race(); };
       headReads = 0;
+      localReadFails = true;
       const evaluations = concurrent ? await (async () => {
         const both = Promise.all([evaluate(), evaluate()]);
         // Both claims read the checkout and reach the readback while the first GitHub read is
@@ -3432,6 +3444,15 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
       } else if (scenario === "pull request owned by another session") {
         assert.equal(readbacks, 0, "a readback cannot transfer ownership, so none is spent");
         assert.equal(getInspectorPr(key)?.observedHeadSha, h.full("previous-push"));
+      } else if (scenario === "checkout HEAD read fails during the readback") {
+        // An unreadable checkout proves nothing, so no GitHub read is spent on it.
+        assert.ok(headReads >= 1, "the readback attempted the checkout HEAD read");
+        assert.equal(readbacks, 0);
+        assert.equal(githubReads(), 0);
+      } else if (scenario === "repository identity read fails during the readback") {
+        // GitHub answered with the right head, but the row's repository could not be identified.
+        assert.equal(readbacks, 1);
+        assert.equal(getInspectorPr(key)?.observedHeadSha, published, "the head was recorded but not accepted");
       } else if (scenario === "readback hangs") {
         assert.equal(readbacks, 1, "the readback was attempted once and abandoned at its deadline");
       } else if (scenario === "pull request closes before the claim is written") {

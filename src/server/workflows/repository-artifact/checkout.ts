@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { nativeStateLockAddonPath } from "../../state-ownership-native.ts";
 import { createHash } from "node:crypto";
-import { constants, type BigIntStats, type Stats } from "node:fs";
+import { closeSync, constants, type BigIntStats, type Stats } from "node:fs";
 import { open, realpath, lstat, readlink, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { checkoutGit, checkoutRecords, type CheckoutDirectories } from "./git.ts";
@@ -92,12 +92,23 @@ function directoryIdentity(stat: BigIntStats) {
   return [stat.dev, stat.ino, stat.birthtimeNs].join(":");
 }
 
-async function assertSameDirectory(path: string, before: BigIntStats) {
+function watchSharedDirectory(fd: number) {
+  const binding = require(nativeStateLockAddonPath()) as {
+    watchDirectoryIdentity(fd: number): number;
+    directoryWatchChanged(watch: number): boolean;
+  };
+  const watch = binding.watchDirectoryIdentity(fd);
+  return { changed: () => binding.directoryWatchChanged(watch), close: () => closeSync(watch) };
+}
+
+async function assertSameDirectory(path: string, before: BigIntStats, watch?: ReturnType<typeof watchSharedDirectory>) {
   const current = await lstat(path, { bigint: true }).catch(error => {
     if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) throw new RepositoryCaptureChanged();
     throw error;
   });
-  if (!current.isDirectory() || current.ctimeNs !== before.ctimeNs || directoryIdentity(current) !== directoryIdentity(before))
+  if (!current.isDirectory() || (watch ? watch.changed() : current.ctimeNs !== before.ctimeNs) ||
+      current.uid !== before.uid || current.gid !== before.gid || current.mode !== before.mode ||
+      directoryIdentity(current) !== directoryIdentity(before))
     throw new RepositoryCaptureChanged();
 }
 
@@ -106,23 +117,27 @@ export async function withCheckoutSample<T>(executable: string, cwd: string, sig
   limits: Partial<PathBudget> | undefined, read: (state: CheckoutState, commonFd: number) => Promise<T>) {
   const directories = await checkoutDirectories(executable, cwd, signal);
   const held = new Map<string, { handle: FileHandle; stat: BigIntStats }>();
+  const { root, admin, common } = directories;
+  let watch: ReturnType<typeof watchSharedDirectory> | undefined;
   try {
     for (const path of new Set(Object.values(directories))) {
       const handle = await openChecked(Buffer.from(path), true);
-      try { held.set(path, { handle, stat: await handle.stat({ bigint: true }) }); }
-      catch (error) { await handle.close(); throw error; }
+      try {
+        if (path === common && path !== admin && path !== root) watch = watchSharedDirectory(handle.fd);
+        held.set(path, { handle, stat: await handle.stat({ bigint: true }) });
+      } catch (error) { await handle.close(); throw error; }
     }
     try {
       await verifyOwner(executable, directories, signal);
       const identities = [...held.values()].map(entry => directoryIdentity(entry.stat));
       return await read(await sample(executable, directories, identities, signal, limits), held.get(directories.common)!.handle.fd);
     } finally {
-      // A rename can preserve every Git ID and every worktree byte. Checking the
-      // original directory's change time also catches a switch away and back
-      // during this read. Only the stable identity crosses prompt-read boundaries.
-      for (const [path, { stat }] of held) await assertSameDirectory(path, stat);
+      // Shared ref maintenance changes the common directory's ctime. Watch that
+      // inode for moves and attribute changes, including changes reversed during the read.
+      for (const [path, { stat }] of held) await assertSameDirectory(path, stat, path === common ? watch : undefined);
     }
   } finally {
+    watch?.close();
     await Promise.all([...held.values()].map(entry => entry.handle.close()));
   }
 }

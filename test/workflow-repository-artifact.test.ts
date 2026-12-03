@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { linkSync, readlinkSync,
   appendFileSync,
   chmodSync,
+  chownSync,
   closeSync,
   constants,
   cpSync,
@@ -6641,8 +6642,9 @@ test("status reports both sides of file and directory replacements without treat
   await f.service.reconcile();
 });
 
-for (const which of ["worktree", "admin", "common", "temporarily displaced admin"] as const) {
-  test(`capture rejects a byte-identical replacement of the ${which} directory`, async (t) => {
+for (const [which, restored] of [["worktree", false], ["admin", false], ["common", false],
+  ["admin", true], ["common", true]] as const) {
+  test(`capture rejects a byte-identical replacement of the ${restored ? "temporarily displaced " : ""}${which} directory`, async (t) => {
     const storage = new RepositoryArtifactStorage();
     const f = fixture(t, "sha1", storage);
     f.write("file", "submitted\n");
@@ -6652,9 +6654,8 @@ for (const which of ["worktree", "admin", "common", "temporarily displaced admin
     f.git("worktree", "add", "-q", "--detach", checkout);
     const prepare = () => f.service.prepare({ checkout, sourceBase: null }, signal);
     const before = await prepare();
-    const restored = which === "temporarily displaced admin";
     const path = { worktree: checkout, admin: f.git("-C", checkout, "rev-parse", "--absolute-git-dir"),
-      common: join(f.checkout, ".git") }[restored ? "admin" : which];
+      common: join(f.checkout, ".git") }[which];
     const saved = f.checkout + "-saved";
     const write = storage.write.bind(storage);
     let replaced = false;
@@ -6673,7 +6674,10 @@ for (const which of ["worktree", "admin", "common", "temporarily displaced admin
     await assert.rejects(prepare(), RepositoryCaptureChanged);
     hook.mock.restore();
     assert.ok(replaced);
-    await t.waitFor(() => assert.deepEqual(readdirSync(join(f.root, "pending")), [before.id]));
+    await Promise.all(f.service["removals"].values());
+    assert.deepEqual(readdirSync(join(f.root, "pending")), [before.id]);
+    const published = join(f.root, "digests");
+    assert.deepEqual(existsSync(published) ? readdirSync(published) : [], []);
     assert.equal(await f.service.stillCurrent(before, signal), restored);
     const retry = await prepare();
     assert.equal(retry.digest, before.digest);
@@ -6711,6 +6715,136 @@ test("checkout ownership accepts separate Git metadata with an explicit reciproc
   const lease = await f.service.materialize(f.request(snapshot), signal);
   assert.equal(lease.descriptor.worktree.find(entry => entry.path === "owned")?.blob,
     f.git("-C", checkout, "hash-object", "owned"));
+  await lease.release();
+  await f.service.release(snapshot.submissionId);
+  await f.service.reconcile();
+});
+
+for (const point of ["setup", "event check after manifest write"] as const) {
+  test(`shared directory watch ${point} failure surfaces the error and clears the unpublished candidate`, async t => {
+    const f = fixture(t);
+    f.git("commit", "--allow-empty", "-qm", "initial");
+    const checkout = f.checkout + "-linked";
+    f.git("worktree", "add", "-q", "--detach", checkout);
+
+    const pending = join(f.root, "pending");
+    const failure = Object.assign(new Error("Injected watch " + point + " failure"), { code: "EDIRECTORYWATCH" });
+    const addon = createRequire(import.meta.url).cache[nativeAddon]!;
+    const original = addon.exports;
+    const overrides = point === "setup" ? {
+      watchDirectoryIdentity() { throw failure; },
+    } : {
+      directoryWatchChanged(fd: number) {
+        // Earlier checks still use the kernel watch. Fail only once sealing has
+        // written a manifest and the candidate needs the post-seal cleanup path.
+        if (readdirSync(pending).some(id => existsSync(join(pending, id, "artifact", "manifest.json")))) throw failure;
+        return original.directoryWatchChanged(fd);
+      },
+    };
+    addon.exports = Object.create(original, Object.getOwnPropertyDescriptors(overrides));
+    try {
+      await assert.rejects(f.service.prepare({ checkout, sourceBase: null }, signal),
+        (error: NodeJS.ErrnoException) => error.code === "artifact_unavailable" && error.cause === failure);
+    } finally {
+      addon.exports = original;
+    }
+    await Promise.all(f.service["removals"].values());
+    assert.deepEqual(readdirSync(pending), []);
+    const published = join(f.root, "digests");
+    assert.deepEqual(existsSync(published) ? readdirSync(published) : [], []);
+  });
+}
+
+for (const attribute of ["group", "permissions"] as const) {
+  test(`capture rejects a restored shared directory ${attribute} change`, async t => {
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage);
+    const common = join(f.checkout, ".git");
+    const { gid, mode } = lstatSync(common);
+    const otherGroup = process.getgroups!().find(group => group !== gid) ?? (process.getuid!() === 0 ? gid + 1 : undefined);
+    if (attribute === "group" && otherGroup === undefined) return t.skip("No alternate group available to the fixture owner");
+    f.git("commit", "--allow-empty", "-qm", "initial");
+    const checkout = f.checkout + "-linked";
+    f.git("worktree", "add", "-q", "--detach", checkout);
+
+    const write = storage.write.bind(storage);
+    let restored = false;
+    t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
+      await write(...args);
+      if (args[1] !== join(args[0], "artifact", "manifest.json")) return;
+      if (attribute === "group") {
+        chownSync(common, -1, otherGroup!);
+        assert.equal(lstatSync(common).gid, otherGroup);
+        chownSync(common, -1, gid);
+        assert.equal(lstatSync(common).gid, gid);
+      } else {
+        chmodSync(common, mode ^ 0o020);
+        chmodSync(common, mode);
+        assert.equal(lstatSync(common).mode, mode);
+      }
+      restored = true;
+    });
+
+    await assert.rejects(f.service.prepare({ checkout, sourceBase: null }, signal), RepositoryCaptureChanged);
+    assert.ok(restored);
+    await Promise.all(f.service["removals"].values());
+    assert.deepEqual(readdirSync(join(f.root, "pending")), []);
+    const published = join(f.root, "digests");
+    assert.deepEqual(existsSync(published) ? readdirSync(published) : [], []);
+  });
+}
+
+test("shared ref packing during capture publishes the linked checkout on the first attempt", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "committed");
+  f.git("add", "file");
+  f.git("commit", "-qm", "initial");
+  const checkout = f.checkout + "-linked";
+  f.git("worktree", "add", "-qb", "review", checkout);
+  const head = f.git("-C", checkout, "rev-parse", "HEAD");
+  f.git("commit", "--allow-empty", "-qm", "main only");
+  writeFileSync(join(checkout, "file"), "submitted index");
+  f.git("-C", checkout, "add", "file");
+  writeFileSync(join(checkout, "file"), "submitted worktree");
+  const index = f.git("-C", checkout, "rev-parse", ":file");
+  const worktree = f.git("-C", checkout, "hash-object", "file");
+  const refs = f.git("show-ref");
+  const looseRef = join(f.checkout, ".git", "refs", "heads", "review");
+  assert.ok(existsSync(looseRef));
+
+  const write = storage.write.bind(storage);
+  let packs = 0;
+  t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
+    await write(...args);
+    if (args[1] === join(args[0], "artifact", "manifest.json")) {
+      f.git("pack-refs", "--all");
+      // A named child can also generate IN_ATTRIB on a Linux directory watch.
+      const packed = join(f.checkout, ".git", "packed-refs");
+      const mode = lstatSync(packed).mode;
+      chmodSync(packed, mode ^ 0o020);
+      chmodSync(packed, mode);
+      packs++;
+    }
+  });
+  let attempts = 0;
+  const stable = await captureStableWorkflowContext(async () => ++attempts, async () => false, {
+    sampleBoundary: () => f.service.sampleBoundary(checkout, signal),
+    prepare: () => f.service.prepare({ checkout, sourceBase: null }, signal),
+    stillCurrent: c => f.service.stillCurrent(c, signal),
+    discard: c => f.service.discard(c),
+  });
+  assert.ok(stable);
+  assert.equal(stable.captured, 1);
+  assert.equal(packs, 1);
+  assert.equal(existsSync(looseRef), false);
+  assert.equal(f.git("show-ref"), refs);
+  const snapshot = await f.service.promote(stable.candidate, f.submission());
+  f.activate(snapshot);
+  const lease = await f.service.materialize(f.request(snapshot), signal);
+  assert.equal(lease.descriptor.head, head);
+  assert.equal(lease.descriptor.index.find(e => e.path === "file")?.blob, index);
+  assert.equal(lease.descriptor.worktree.find(e => e.path === "file")?.blob, worktree);
   await lease.release();
   await f.service.release(snapshot.submissionId);
   await f.service.reconcile();

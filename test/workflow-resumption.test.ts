@@ -495,9 +495,11 @@ test("an expired manual request ID cannot stage evidence or open a round on a la
 
   const now = Date.now();
   assert.ok(h.manager.cancel(h.runId, "operator", now).ok);
-  assert.deepEqual(h.store.runRetention({
+  const retention = h.store.runRetention({
     mode: "age-only", completedRunsBefore: now, rawEvidenceBefore: 0, maxCompletedRuns: 1000, now,
-  }).deletedRunIds, [h.runId]);
+  });
+  // Retention sweeps every eligible run in this worker's database.
+  assert.ok(retention.deletedRunIds.includes(h.runId));
   const next = await h.manager.submit(h.bindingId, { requestId: "later-review" });
   assert.ok(next.ok);
   const runId = next.value.run.id;

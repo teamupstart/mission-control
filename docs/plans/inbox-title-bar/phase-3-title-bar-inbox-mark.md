@@ -60,6 +60,21 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   `.board-col-key` slot beside **Needs you**. The collapsed strip is in
   `session-bits.tsx:2825-2845`.
 - `Overlay` returns focus to its opener (`src/web/components/Overlay.tsx:332-356`).
+- The Inbox list already holds one row per question. `inboxSplitEntries` expands a
+  `session_reviews` item, which carries all of a session's pending reviews, into one row per
+  review, keyed `review:<reviewId>`, with a position such as "2 of 2"
+  (`src/web/lib/inbox-split.ts:123-138`). `initialSplitKey` (`:246-263`) picks the focused
+  session's first question row, and `AttentionInbox`'s `initialQuestionId`
+  (`src/web/components/AttentionInbox.tsx:196-203`) does the same for the stacked view.
+  Neither takes a review id.
+- The conversation draws each question as an `AskedQuestionCard` with its own Answer
+  (`src/web/components/TranscriptPanel.tsx:1515`). Its `onAnswer` is `() => void`, wired to
+  `view.onOpenReviews(session.id)` (`src/web/components/layouts/ConsoleDetail.tsx:1009`), so
+  today the card's own review id is dropped.
+- A resident's ask is filed on `/mcp/reviews` with the resident session's workspace, as
+  `e2e/specs/residents-needs-you.spec.ts:90-101` does for `request_input`. `postCachePlan`
+  (`e2e/fixtures/voice-cards.ts:58`) files a `plan-decisions` form the same way. Each session's
+  `pendingReviews` (`src/shared/types.ts:898`) counts its pending asks.
 - These guards are affected:
   - `test/tooltip-coverage.test.ts`;
   - `test/keybindings.test.ts`;
@@ -123,15 +138,28 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
      else the top.
    - It sits behind the same overlay and typing stand-downs as `review`. `e` is unchanged.
 6. **The `focusItem` deep link.**
-   - Extend the inbox state to `{ focusSessionId, focusItemId? }`. `InboxSplitView` selects the
-     row whose item matches `focusItemId`, else that session's first row, else the top, and
-     scrolls it into view.
-   - On open, focus goes to the selected list row.
+   - Extend the inbox state to `{ focusSessionId, focusItemId? }`, where `focusItemId` is a
+     review id.
+   - Give `initialSplitKey` a `focusReviewId` argument. The rule, in order:
+     1. a notification's pinned report, as today (a notification never passes a review id);
+     2. the row keyed `review:<focusReviewId>`, when it is listed;
+     3. the focused session's first question row, as today;
+     4. the open report's row, then the top, as today.
+
+     Step 2 is an exact key match on the row `inboxSplitEntries` already builds per review, so
+     a session holding several pending asks opens on the one asked for, never on its first.
+   - `AttentionInbox`'s `initialQuestionId` takes the same review id first, so the stacked view
+     focuses the same question.
+   - On open, the selected row is scrolled into view and focused, and the pane shows that
+     review's form.
 7. **Entry points.** Under the flag:
    - `onOpenReviews` opens the Inbox instead of `setReviewSessionId`;
    - `openResidentReview` does the same;
    - the card flag's callback does the same;
-   - a single review card's Answer passes that review id as `focusItemId`.
+   - the conversation's `AskedQuestionCard` Answer passes its own review id as `focusItemId`.
+     `onAnswer` becomes `(reviewId: string) => void`, and `TranscriptPanel` and
+     `ConsoleDetail` carry the id through to `onOpenReviews`. The card flag and the drawer ask
+     row pass only the session.
 
    With the flag off, they keep opening ReviewModal. The ensemble dossier is untouched.
 8. **Focus on close.** Rely on `Overlay`'s focus return to the mark or to the element focused
@@ -167,6 +195,10 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   - The `need you` tooltip names each cause (category off, snoozed, dismissed) and never a
     report.
   - `need you` equals `boardColumnCounts` with frozen and drawer-resident fixtures.
+  - `initialSplitKey` in `test/inbox-split.test.ts`: for a session holding a question and a
+    plan form, a `focusReviewId` naming the form selects `review:<formId>`, not the question.
+    An unlisted `focusReviewId` falls back to the session's first question, and a pinned
+    report still wins.
 - **E2E, new `e2e/specs/inbox-title-bar.spec.ts`.** Enable the flag through Settings → Feature
   flags, then check:
   - The mark shows the expected amber and neutral figures, and its accessible name gives the
@@ -177,6 +209,23 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   - A click opens Inbox. `i` opens it and closes it, with focus back on the opener.
   - `i` in a conversation selects that session's row.
   - The card flag, the drawer ask row and the conversation Answer each open Inbox on the item.
+  - **Both request types from both origins.** A task session files a `request_input` question
+    and then a `request_plan_decisions` form, and a resident does the same, each through
+    `/mcp/reviews` as the fixtures above do. So each session holds two pending asks. All four
+    are separate rows on the **To answer** tab, shown as "1 of 2" and "2 of 2" for their
+    session, and the badge is 4 higher than before they were filed. Answer each from the Inbox
+    pane: the question by typing a reply and sending it, the form by choosing an option for
+    each decision and submitting.
+    After each answer:
+    - only that row leaves, and every other row stays;
+    - the badge and the **To answer** tab count each drop by exactly one;
+    - that session's `pendingReviews` from `/api/sessions` drops by one.
+  - **Exact selection within a session.** A resident files a `request_input` question and then
+    a `request_plan_decisions` form. Open the resident's conversation and click the form
+    card's Answer, the second of its two cards. Inbox opens with the form's row selected
+    (`aria-selected="true"`, "2 of 2") and focused, and the pane shows the form's decisions,
+    not the question. Answer the form. Its row leaves, the question's row is still listed and
+    pending, the badge drops by one, and the resident's `pendingReviews` goes from 2 to 1.
   - With no Board search and no residents in the drawer, `need you` equals the Needs you
     header pill.
   - With a Board search that hides a Needs you session, `need you` keeps the whole-fleet count

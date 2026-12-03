@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 8. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 8 correct gaps that
+Status: revision 9. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 9 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -26,6 +26,9 @@ reviews found, without changing any decision:
 - The parity rule covers every Stuck row the preview sets aside, on any session, amber or
   not, and the daemon's count stream names the ensemble events that refresh it (sections 3, 9
   and Tests).
+- An Answer control opens Inbox on its own question, chosen by review id, not on the session's
+  first one. Both request types, from a session and from a resident, are verified to land in
+  Inbox and to be answered there one at a time (sections 5 and Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -379,9 +382,14 @@ The store already unifies residents and sessions. What changes is where answerin
 
 - **Entry points.** The board card's ask flag, the Residents drawer's ask row
   (`openResidentReview`) and the conversation's `AskedQuestionCard` Answer button
-  (`onOpenReviews`) call `openInbox({focusItem})` instead of opening `ReviewModal`. The
-  `focusItem` selects that review's row: the first pending one for a session, or the exact
-  review when a single card was clicked.
+  (`onOpenReviews`) call `openInbox({focusItem})` instead of opening `ReviewModal`.
+- **Which row opens.** The Inbox list already draws one row per question, not one per session:
+  `inboxSplitEntries` expands a session's questions into rows keyed `review:<reviewId>`,
+  numbered "1 of 2" and so on (`src/web/lib/inbox-split.ts:123-138`). The card flag and the
+  drawer ask row stand for the session, so they open its first pending row. The conversation's
+  Answer belongs to one question, so it passes that review's id, and the row keyed
+  `review:<reviewId>` is selected. Only when that row is no longer listed (it was answered
+  meanwhile) does the Inbox fall back to the session's first row, then the top.
 - **Kept as is.** The ensemble dossier keeps its inline `ReviewCard`. Answering it resolves
   the same `reviews` row, so the Inbox row leaves through the existing event.
 - **Retirement.** `ReviewModal` is deleted when the flag reaches default-on. Until then it
@@ -632,6 +640,12 @@ flowchart LR
   - Clicking it opens Inbox. `i` opens it, closes it, and returns focus to the opener.
   - `i` in a conversation selects that session's row.
   - The card flag, drawer ask row and conversation Answer open Inbox on the item.
+  - Routing: a session and a resident each file a `request_input` question and a
+    `request_plan_decisions` form. All four are rows on **To answer**, each is answered from the
+    Inbox pane, and each answer removes only its own row and lowers the badge by one.
+  - Exact selection: with a resident's question and plan form pending on the same session, the
+    form's own Answer opens Inbox with the form's row selected and focused. Answering it leaves
+    the question pending and lowers the badge by one.
   - With no Board filter and no drawer residents, the bubbles equal the column headers. With
     a Board search that hides a Needs you session, `need you` keeps the whole-fleet count, the
     header pill drops, and the tooltip adds "(the Board is filtered)".

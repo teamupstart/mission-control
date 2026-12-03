@@ -1142,8 +1142,8 @@ the daemon saves required archives before it resets or removes the worktrees.
 An agent that is still working, awaiting input or review, or carrying queued work is not
 completed from an intermediate merge. Its episode must first finish idle with an empty queue.
 
-**Settings > Shipping > Close assigned sessions after their pull requests merge** controls
-agents without task-owned worktrees:
+**Settings > Shipping > Auto-complete tasks** controls whether to close an assigned agent
+without task-owned worktrees when its merged task completes.
 
 | Setting | Assigned-session behavior |
 |---|---|

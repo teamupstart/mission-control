@@ -1335,12 +1335,36 @@ test("the complete action schema bounds and trims its outcome and rejects unknow
   assert.equal(parse({ action: "complete", outcome: "x".repeat(CONVERSATION_TEXT_MAX_LENGTH + 1) }).success, false);
 });
 
-test("only the signed recipient may stage a spoken reply to a delivered composer send", async t => {
+test("authenticated spoken replies reject premature, unrelated and non-work starts, wait for the matching native record at EOF before playback and bind finals to the signed recipient", async t => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const setPreview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled });
-  setPreview(true);
-  t.after(() => setPreview(false));
+  const { openDb } = await import("../src/server/db.ts");
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  for (const flag of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: false }));
+  }
+  const before = getVoiceConfig().spokenReplies;
+  t.after(() => setVoiceConfig({ spokenReplies: before }));
+  setVoiceConfig({ spokenReplies: { workStarted: true } });
+  t.mock.method(voiceStateStore, "speakerUnavailable", () => null);
+  const { VoiceSpeechManager } = await import("../src/server/voice/speech.ts");
+  const { announcementClaims } = await import("../src/server/voice/announcement-claims.ts");
+  const { fixtureVoiceSupervisor } = await import("./helpers/voice-supervisor.ts");
+  const { instance } = fixtureVoiceSupervisor("dev");
+  const speech = new VoiceSpeechManager({ directory: join(home, "binding-listener"), now: Date.now, changed() {},
+    claims: announcementClaims, target: (_purpose, voice) => voice ? { instance, voice } : null,
+    synthesizer: { warm() {}, stop() {}, async synthesize() { return { wav: new Uint8Array([1]), durationMs: 30 }; } } });
+  speech.announced.add(instance);
+  t.after(() => speech.dispose());
+  t.mock.getter(voiceStateStore, "speech", () => speech);
+  const open = t.mock.method(speech, "open");
   const f = fixture(undefined, 0);
+  const path = join(home, "binding-at-eof.jsonl");
+  writeFileSync(path, "");
+  f.registry.applyDriverEvent(f.caller.id, { kind: "bound", agentSessionId: f.caller.agentSessionId!, transcriptPath: path, modelId: null, pid: null });
+  const credentialPath = sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(f.caller.id)}`);
+  f.agentHeaders["x-mission-scout-credential"] = readFileSync(credentialPath, "utf8").trim();
   f.registry.applyDriverEvent(f.caller.id, { kind: "state", state: "idle", activity: null });
   let received: string | undefined;
   let confirm!: () => void;
@@ -1362,11 +1386,51 @@ test("only the signed recipient may stage a spoken reply to a delivered composer
   const foreign = readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(f.other.id)}`), "utf8").trim();
   assert.equal((await post({ ...f.agentHeaders, "x-mission-scout-credential": foreign })).status, 409);
   assert.equal((await post(f.agentHeaders)).status, 425, "only the matching in-flight caller may retry");
+  const start = (requestId: string, kind: "work" | "information") =>
+    f.request("/mcp/spoken-reply", { requestId, kind, final: false }, f.agentHeaders);
+  assert.equal((await start(pendingTurn.id, "work")).status, 425);
+  assert.equal((await start(pendingTurn.id, "information")).status, 409);
+  assert.equal((await start(randomUUID(), "work")).status, 409);
+  assert.equal(open.mock.callCount(), 0);
   confirm();
   await delay(0);
+  const delivery = () => openDb().prepare("SELECT work_started_at, request_record_id FROM operator_request_deliveries WHERE request_id = ?")
+    .get(pendingTurn.id);
+  assert.equal(delivery()?.work_started_at, null, "delivery confirmed without a start");
+  assert.equal((await start(pendingTurn.id, "information")).status, 409);
+  assert.equal(delivery()?.work_started_at, null);
+  assert.equal(open.mock.callCount(), 0);
+  const key = `start:session:${f.caller.id}:${pendingTurn.id}`;
+  const appendUser = (uuid: string, content: string) => appendFileSync(path,
+    JSON.stringify({ type: "user", uuid, parentUuid: null, message: { role: "user", content } }) + "\n");
+  // Check both an unchanged EOF and one reached after an unrelated input.
+  for (const unrelated of [false, true]) {
+    if (unrelated) appendUser(randomUUID(), "Fix CI");
+    assert.equal((await start(pendingTurn.id, "work")).status, 425);
+    assert.equal(delivery()?.request_record_id, null);
+    assert.equal(delivery()?.work_started_at, null);
+    assert.equal(open.mock.callCount(), 0);
+    assert.equal(announcementClaims.handedOff(key), false);
+    assert.equal(speech.speak(instance), null);
+  }
+  const nativeUser = randomUUID();
+  appendUser(nativeUser, received!);
+  assert.equal((await start(pendingTurn.id, "work")).status, 200);
+  assert.equal(delivery()?.request_record_id, nativeUser);
+  assert.equal(announcementClaims.handedOff(key), true);
+  const directive = speech.speak(instance);
+  assert.ok(directive && "kind" in directive && directive.kind === "audio");
+  assert.deepEqual(speech.audio(directive.id, instance), new Uint8Array([1]));
+  assert.equal(speech.event(directive.id, instance, "ended"), "accepted");
+  assert.equal((await start(pendingTurn.id, "work")).status, 200);
+  assert.ok(delivery()?.work_started_at);
+  assert.equal(open.mock.callCount(), 1);
+  // Another input breaks the native parent chain, so the final needs a signed receipt.
+  appendUser(randomUUID(), "One more question.");
   const staged = await post(f.agentHeaders);
   assert.equal(staged.status, 200);
   const receipt = (await staged.json()).receipt;
+  assert.ok(receipt);
   assert.equal((await (await post(f.agentHeaders)).json()).receipt, receipt);
   f.registry.applyDriverEvent(f.caller.id, { kind: "bound", agentSessionId: f.caller.agentSessionId!, transcriptPath: null, modelId: null, pid: 12001 });
   assert.equal((await post(f.agentHeaders)).status, 403, "the previous process credential cannot retry a proposal");
@@ -1374,4 +1438,66 @@ test("only the signed recipient may stage a spoken reply to a delivered composer
   const resumed = await post({ ...f.agentHeaders, "x-mission-scout-credential": renewed });
   assert.equal(resumed.status, 200);
   assert.equal((await resumed.json()).receipt, receipt, "fresh authentication keeps the same conversation receipt");
+});
+
+test("a late first authenticated work start checks the bound transcript before any listener handoff", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
+  const { anchorOperatorRequest, openDb, retireDeliveredPendingTurnKey } = await import("../src/server/db.ts");
+  const { injectionFingerprint } = await import("../src/server/injections.ts");
+  const { withRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+  for (const flag of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: false }));
+  }
+  const before = getVoiceConfig().spokenReplies;
+  t.after(() => setVoiceConfig({ spokenReplies: before }));
+  setVoiceConfig({ spokenReplies: { workStarted: true } });
+  t.mock.method(voiceStateStore, "speakerUnavailable", () => null);
+  const open = t.mock.method(voiceStateStore.speech, "open");
+  const f = fixture();
+  const path = join(home, "late-work-start.jsonl");
+  writeFileSync(path, "");
+  f.registry.applyDriverEvent(f.caller.id, { kind: "bound", agentSessionId: f.caller.agentSessionId!, transcriptPath: path, modelId: null, pid: null });
+  const caller = f.registry.getSession(f.caller.id)!;
+  const auth = { ...f.agentHeaders, "x-mission-scout-credential": readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(caller.id)}`), "utf8").trim() };
+  for (const progressRecords of [0, 80]) {
+    const requestId = randomUUID();
+    const prompt = withRequestLine("Fix CI", requestId, null);
+    createPendingTurn({ noteKey: caller.id, id: requestId, text: "Fix CI", now: 1, operatorTarget: { sessionId: caller.id } });
+    const turn = claimNextPendingTurn(caller.id, 2)!;
+    const transcript = sessionMessages(caller)!;
+    const snapshot = transcript.read.snapshot!(path)!;
+    anchorOperatorRequest(requestId, turn.revision, snapshot.fileId!, snapshot.size, injectionFingerprint(prompt));
+    retireDeliveredPendingTurnKey(requestId, turn.revision, 3, null, caller.id, f.registry.operatorReplyIdentity(caller.id)!);
+    const userId = randomUUID();
+    const append = (record: object) => appendFileSync(path, JSON.stringify(record) + "\n");
+    append({ type: "user", uuid: userId, parentUuid: null, message: { role: "user", content: prompt } });
+    const delivery = () => openDb().prepare("SELECT request_record_id, work_started_at, work_turn_ended_at FROM operator_request_deliveries WHERE request_id = ?").get(requestId)!;
+    scanWrittenReplies(f.registry, () => assert.fail("no final was staged"));
+    assert.equal(delivery().request_record_id, userId);
+    // The longer transcript needs a second bounded read to reach its terminal record.
+    let parentUuid = userId;
+    for (let i = 0; i < progressRecords; i++) {
+      const uuid = randomUUID();
+      append({ type: "assistant", uuid, parentUuid, message: { role: "assistant", content: "x".repeat(8192) } });
+      parentUuid = uuid;
+    }
+    append({ type: "assistant", uuid: randomUUID(), parentUuid, message: { role: "assistant", stop_reason: "end_turn", content: "CI passed." } });
+    assert.equal(delivery().work_turn_ended_at, null);
+    const start = () => f.request("/mcp/spoken-reply", { requestId, kind: "work", final: false }, auth);
+    if (progressRecords) {
+      assert.equal((await start()).status, 425);
+      assert.equal(delivery().work_started_at, null);
+      assert.equal(open.mock.callCount(), 0);
+    }
+    assert.equal((await start()).status, 409);
+    assert.ok(delivery().work_turn_ended_at);
+    assert.equal(delivery().work_started_at, null);
+    assert.equal((await start()).status, 409);
+    assert.equal(open.mock.callCount(), 0);
+    assert.equal(voiceStateStore.speech.speak("fixture-listener"), null);
+  }
 });

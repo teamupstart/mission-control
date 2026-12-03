@@ -119,6 +119,7 @@ follow the dashboard's feature and build gates.
 | `review-model` | 2 | Read/write | Inspector `runner`, `model` and `effort` |
 | `inspector-enabled` | 3 | Read/write or protected | `inspector.enabled` uses Inspector reconciliation when configured for private operation. Live posting requires the operator. |
 | `inspector-mode` | 3 | Protected | Inspector `mode` can authorize live GitHub posting |
+| `shipping-lifecycle` | 2 | Read/write | Shipping `closeSessionAfterMerge` defaults off |
 | `yolo` | 3 | Protected | Shipping `autoMerge` authorizes GitHub merges for allowed repos |
 | `soak` | 2 | Read/write | Shipping `soakMinutes` |
 | `merge-method` | 2 | Read/write | Shipping `method` |
@@ -143,7 +144,7 @@ follow the dashboard's feature and build gates.
 | Local Inspector | 3 | Protected | Manage `localReview` in Inspector settings while the Local Inspector preview is enabled. |
 | Foreman automation | 2 | Protected | `wrapup`, `trackReviewFeedback`, `trackCiFailures`, `keepShipTasksMoving`, `autoBacklog` and `backlogRespectOpenPrs` can enable unattended actions. |
 | Repository worktree overrides | 3 | Read/write and protected | Per-repository enabled and slot limits are writable for registered pools and existing overrides. Resetting an entire override can remove setup argv and dependency claims, which are operator-controlled. |
-| Shipping | 3 | Read/write and protected | `shipping.closeSessionAfterMerge` sets lifecycle behavior after a completed merge. CodeRabbit follow-up and merge grants require the operator. |
+| Shipping | 3 | Read/write and protected | **Auto-complete tasks** (`shipping.closeSessionAfterMerge`) controls whether to close idle assigned sessions after their merged tasks complete. CodeRabbit follow-up and merge grants require the operator. |
 | Task shaping | 3 | Protected and operational | Per-shaper code, environment references, service and timeout policy, imports, selection, enablement and dry runs determine what executes at dispatch. |
 | Voice | 3 | Read/write and protected | The built-in recognition backend and speech voice are writable, subject to the launch override and available voice catalog. Microphone arming, hotkey registration, external decision provider, key management, model installation and audition remain operator controls. |
 | Voice live transcript | 3 | Read/write and protected | Transcript style, corner and word limit are presentation preferences. Turning the transcript on or off determines whether captured speech appears on screen and remains operator-only. |

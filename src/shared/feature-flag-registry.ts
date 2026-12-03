@@ -1,5 +1,5 @@
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
+import { VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
@@ -111,6 +111,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Controls availability of workstation microphone capture.",
     keywords: ["voice", "speech", "microphone", "listen", "hands-free", "dictation", "call sign", "reference name", "mute"],
+  },
+  {
+    id: VOICE_LOCAL_HOLDS_FLAG,
+    label: "Direct push-to-talk",
+    description: "Open and close the macOS microphone directly from the desktop shortcut while Push-to-talk is armed.",
+    stage: "default-on",
+    sessionSetting: "Controls workstation microphone capture.",
+    keywords: ["voice", "shortcut", "microphone", "latency"],
   },
   {
     id: VOICE_FIRST_PREVIEW_HOLD_FLAG,

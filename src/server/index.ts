@@ -318,7 +318,7 @@ const inboxAnnouncer = new InboxAnnouncer({
 });
 const directAnswerScan = setInterval(() => {
   try {
-    scanWrittenReplies(registry, (sessionId, requestId) => admitWrittenAnswer(registry, sessionId, requestId));
+    scanWrittenReplies(registry, (sessionId, requestId, evidence) => admitWrittenAnswer(registry, sessionId, requestId, evidence));
   } catch (error) {
     console.warn("[spoken-replies] Could not check pending written finals", error instanceof Error ? error.name : "error");
   }

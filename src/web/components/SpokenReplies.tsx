@@ -88,6 +88,13 @@ function InboxAnnouncements({ config, update, voice }: {
         disabled={!config || !replies.directAnswers || replies.scope !== "addressed"} onChange={e => set({ intent: e.target.value as DirectAnswerIntent })}>
         {Object.entries(DIRECT_ANSWER_INTENT_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></Tooltip></div></div>
+  </div><div role="group" aria-label="Work acknowledgments">
+    <SwitchRow label="Work started" checked={replies.workStarted} disabled={!config}
+      description="Hear when the recipient takes your task for processing."
+      tooltip="Announce the start of work" onChange={checked => set({ workStarted: checked })} />
+    <SwitchRow label="Completion acknowledgment" checked={replies.completionAcknowledgment} disabled={!config}
+      description="Hear when the recipient writes a final reply, even if work is blocked or checks are still running."
+      tooltip="Announce the final reply to your task" onChange={checked => set({ completionAcknowledgment: checked })} />
   </div><div className="voice-inbox-announcements" role="group" aria-labelledby="inbox-announcements-title" data-anchor="voice/inbox-announcements">
     <h4 className="settings-group-label" id="inbox-announcements-title">Inbox announcements</h4>
     <p className="settings-hint" role="note">{effective} Only new items are announced: nothing already in the inbox is read out.</p>
@@ -105,7 +112,7 @@ function InboxAnnouncements({ config, update, voice }: {
       onChange={checked => set({ privateAnnouncements: checked })} />
     <p className="settings-hint">{SPOKEN_REPLIES_PRIVACY_NOTE}</p>
     {job && <div className="kb-row">
-      <span className="kb-row-desc" role="status">{job.state === "stopping" ? "Stopping the announcement…" : "Playing an inbox announcement."}</span>
+      <span className="kb-row-desc" role="status">{job.state === "stopping" ? "Stopping the announcement…" : "Playing a spoken reply or announcement."}</span>
       <Tooltip label="Stop the announcement that is playing now">
         <button type="button" className="btn btn-ghost" disabled={job.state === "stopping"} onClick={() => void api.stopVoiceSpeech(job.id).then(result => {
           setError(result.ok ? null : result.error ?? "Could not stop the announcement.");

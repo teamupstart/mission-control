@@ -220,7 +220,7 @@ for (const durationUs of [329_999_999, 330_000_000]) {
   test(`daemon-directed shell release after ${durationUs} µs enforces the negotiated deadline`, t => {
     const h = harness({ config: { listeningMode: "push-to-talk" } });
     t.after(() => h.store.reset());
-    const hello = { ...HELLO, backend: "fluidaudio" as const, version: "4.2", configurableCapture: true };
+    const hello: VoiceListenerHello = { ...HELLO, backend: "fluidaudio", version: "4.2", configurableCapture: true };
     h.store.acceptHello(listenerId, hello);
     const pressedAtUs = h.hostNowUs();
     const registration = { ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,

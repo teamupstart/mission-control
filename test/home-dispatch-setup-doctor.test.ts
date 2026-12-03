@@ -355,13 +355,36 @@ test("setup enables the preview and setup --off disables it without uninstalling
   } finally { await r.cleanup(); }
 });
 
+test("setup turns on the Claude Code launcher with v2, leaves it with --mod v1, and --off turns it off", async () => {
+  const r = await rig({ flag: false });
+  const launcherWrites = () => r.daemon.requests
+    .filter((q) => q.method === "PUT" && q.path === "/api/feature-flags" && (q.body as { id?: string }).id === "modv2-launcher")
+    .map((q) => (q.body as { enabled: boolean }).enabled);
+  try {
+    const setup = await r.run("setup");
+    assert.equal(setup.code, 0, setup.out + setup.err);
+    assert.match(setup.out, /ok {4}flag: the headless-mode preview flag is on; the Claude Code launcher is on/);
+    assert.deepEqual(launcherWrites(), [true]);
+    // Already on: a second run reads it and writes nothing.
+    assert.equal((await r.run("setup")).code, 0);
+    assert.deepEqual(launcherWrites(), [true]);
+    const v1 = await r.run("setup", "--mod", "v1");
+    assert.equal(v1.code, 0, v1.out + v1.err);
+    assert.doesNotMatch(v1.out, /launcher/);
+    assert.deepEqual(launcherWrites(), [true]);
+    const off = await r.run("setup", "--off");
+    assert.match(off.out, /the Claude Code launcher is off/);
+    assert.deepEqual(launcherWrites(), [true, false]);
+  } finally { await r.cleanup(); }
+});
+
 test("setup reports an unauthorized preview flag change", async () => {
   const r = await rig({ flag: false });
   try {
     r.env.MISSION_API_TOKEN = "wrong-token";
     const result = await r.run("setup");
     assert.equal(result.code, 1);
-    assert.match(result.out, /FAIL {2}flag: could not change the headless-mode flag: HTTP 401/);
+    assert.match(result.out, /FAIL {2}flag: could not change the preview flags \(headless-mode and the launcher\): HTTP 401/);
     assert.equal((await r.run("doctor")).code, 1);
   } finally { await r.cleanup(); }
 });

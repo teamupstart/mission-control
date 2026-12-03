@@ -366,6 +366,9 @@ function compile(pattern: string): { regex: RegExp; names: string[] } {
 
 export function createFakeDaemon(options: FakeDaemonOptions = {}): FakeDaemon {
   let flag = options.flag ?? true;
+  /** Other flags a PUT set, such as the launcher; `headless-mode` stays in `flag`. */
+  const otherFlags: Record<string, boolean> = {};
+  const flagConfig = () => ({ enableAll: false, overrides: { ...otherFlags, "headless-mode": flag } });
   let down = false;
   const token = options.token === undefined ? FAKE_TOKEN : options.token;
   const requests: FakeDaemonRequestRecord[] = [];
@@ -374,7 +377,7 @@ export function createFakeDaemon(options: FakeDaemonOptions = {}): FakeDaemon {
   const table = new Map<string, FakeRoute>(Object.entries(CANNED_ROUTES));
   table.set("GET /api/health", HEALTH);
   // The flag read, as a default entry: a fixture can override it, and it is recorded like any other route.
-  table.set("GET /api/feature-flags", () => ({ body: { config: { enableAll: false, overrides: { "headless-mode": flag } } } }));
+  table.set("GET /api/feature-flags", () => ({ body: { config: flagConfig() } }));
   for (const fixture of [...AREA_FIXTURES, options.routes ?? {}]) {
     for (const [key, route] of Object.entries(fixture)) if (route) table.set(key, route);
   }
@@ -393,9 +396,10 @@ export function createFakeDaemon(options: FakeDaemonOptions = {}): FakeDaemon {
       requests.push({ method, path, pattern: path, params: {}, query: {}, body, headers: lower, at: Date.now() });
       if (token !== null && lower["x-harness-token"] !== token) return reply(401, { error: "unauthorized" });
       const intent = body as { kind?: unknown; id?: unknown; enabled?: unknown };
-      if (intent?.kind !== "flag" || intent.id !== "headless-mode" || typeof intent.enabled !== "boolean") return reply(400, { error: "invalid" });
-      flag = intent.enabled;
-      return reply(200, { config: { enableAll: false, overrides: { "headless-mode": flag } } });
+      if (intent?.kind !== "flag" || typeof intent.id !== "string" || typeof intent.enabled !== "boolean") return reply(400, { error: "invalid" });
+      if (intent.id === "headless-mode") flag = intent.enabled;
+      else otherFlags[intent.id] = intent.enabled;
+      return reply(200, { config: flagConfig() });
     }
 
     for (const candidate of compiled()) {

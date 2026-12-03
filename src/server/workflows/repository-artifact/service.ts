@@ -556,8 +556,8 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     } finally { closeSync(allocation); }
   }
 
-  private async recoverPromotion(pending: string) {
-    const id = basename(pending);
+  private async recoverPromotion(pending: string, owner: Marker) {
+    const id = owner.id;
     let rollback = this.ownership.removalById(id);
     if (rollback) rollback = this.ownership.transferDisplacedCharge(rollback);
     if (rollback && rollback.rollback_phase !== "reserved") return rollback;
@@ -576,7 +576,6 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const reservePrevious = async (manifest?: Manifest) => {
       if (!rollback && previousStat) {
         const files = await this.inspectRemovalFiles(previous, digest, previousStat, manifest);
-        const owner = markerSchema.parse(JSON.parse(readFileSync(join(pending, "owner.json"), "utf8")));
         if (this.marked("pending", id, owner.nonce) !== pending) unavailable();
         rollback = this.ownership.reserveRollback(id, owner.nonce, digest, previousStat, files);
       }
@@ -586,10 +585,17 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const dest = namespace && join(namespace, digest);
     if (retiring && dest) await this.publicationEntry(dest, retiring);
     if ((!retiring || retiring.quarantined) && this.ownership.hasArtifact(digest)) {
+      const payload = lstatSync(join(pending, "artifact"), { throwIfNoEntry: false });
+      // A later claim can own the same digest while the first publication's sealed
+      // inode is missing. Its allocation can settle only against that exact generation.
+      const seal = !payload && !previousStat && !rollback ? owner.sealed : undefined;
+      const matchesSeal = (dir: { dev: bigint; ino: bigint } | undefined) => !seal ||
+        (seal.digest === digest && seal.device === dir?.dev.toString() && seal.inode === dir?.ino.toString());
+      const incumbent = dest ? lstatSync(dest, { bigint: true, throwIfNoEntry: false }) : undefined;
+      if (!matchesSeal(incumbent)) return this.recoverAbandonedPublication(pending, digest, null);
       // An earlier writer could record an intent before discovering foreign entries.
       // The untouched candidate and absence of a displaced directory prove no swap began.
-      if (dest && lstatSync(dest, { throwIfNoEntry: false }) && existsSync(join(pending, "artifact")) &&
-          !existsSync(join(pending, "previous")) && !await publishedFiles(dest, this.ownership.removalFileLimit(digest) ?? 0)) {
+      if (dest && incumbent && payload && !previousStat && !await publishedFiles(dest, this.ownership.removalFileLimit(digest) ?? 0)) {
         this.ownership.unavailable(digest);
         return;
       }
@@ -602,7 +608,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       // reservation accounts only for the generation authenticated before it.
       const reserved = this.ownership.removalById(id);
       const accounted = reserved?.rollback_nonce ? { dev: BigInt(reserved.device!), ino: BigInt(reserved.inode!) } : prior.rollback;
-      this.ownership.recordPublication(digest, manifest, publish(), { ...prior, rollback: accounted });
+      const published = publish();
+      if (!matchesSeal(published)) return this.recoverAbandonedPublication(pending, digest, null);
+      this.ownership.recordPublication(digest, manifest, published, { ...prior, rollback: accounted });
       this.ownership.verified(digest);
       return ready();
     }
@@ -660,9 +668,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       // Discard ends the caller's ownership. If recovery fails, maintenance
       // can replay the durable intent as soon as this operation leaves the queue.
       this.forget(candidate.id);
-      const path = this.marked("pending", candidate.id, candidate.nonce);
+      const { path, marker } = this.allocation("pending", candidate.id, candidate.nonce);
       const hasIntent = existsSync(join(path, "promotion"));
-      let ticket = hasIntent ? await this.recoverPromotion(path) : null;
+      let ticket = hasIntent ? await this.recoverPromotion(path, marker) : null;
       if (!ticket && (!hasIntent || existsSync(join(path, "artifact")))) {
         ticket = this.reserveCandidate(path, candidate);
       }
@@ -1165,7 +1173,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       // any published bytes back into the shared temporary allowance.
       for (const { path: pending, marker } of promotions) {
         try {
-          if (await this.recoverPromotion(pending)) continue;
+          if (await this.recoverPromotion(pending, marker)) continue;
           if (await this.reserveAbandonedCandidate(pending, marker)) continue;
           this.removeDirectory(pending);
           deleted++;

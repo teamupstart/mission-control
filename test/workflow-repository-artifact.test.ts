@@ -6160,6 +6160,89 @@ test("publication sync failures before and after rename roll back the claim and 
   }
 });
 
+async function interruptFirstPublication(t: TestContext, f: ReturnType<typeof fixture>) {
+  f.write("file", "same bytes for both captures");
+  const candidate = await f.prepare();
+  const pending = join(realpathSync(f.root), "pending", candidate.id);
+  const published = join(f.root, "digests", candidate.digest);
+  const restore = await interceptAllocationSync(t, () => pending, () => {
+    if (existsSync(published) && !existsSync(join(pending, "artifact"))) throw new Error("interrupted after publication rename");
+  });
+  try {
+    await assert.rejects(f.service.promote(candidate, f.submission()), { code: "artifact_unavailable" });
+  } finally { restore(); }
+  assert.equal(readFileSync(join(pending, "promotion"), "utf8"), candidate.digest);
+  assert.equal(existsSync(join(pending, "artifact")), false);
+  const { sealed } = JSON.parse(readFileSync(join(pending, "owner.json"), "utf8"));
+  assert.equal(String(lstatSync(published, { bigint: true }).ino), sealed.inode);
+  assert.ok(sealed.bytes > 0);
+  assert.deepEqual(f.service.artifacts(), []);
+  return { candidate, pending, published, sealed };
+}
+
+test("same-daemon recapture before maintenance preserves the displaced first publication's seal and charge", async t => {
+  const f = fixture(t);
+  const { candidate, pending, published, sealed } = await interruptFirstPublication(t, f);
+  const ticket = f.db.prepare("SELECT device,inode,byte_count,cleanup_error FROM workflow_repository_digest_removals WHERE id=?");
+  f.db.exec(`CREATE TEMP TRIGGER refuse_rollback BEFORE INSERT ON workflow_repository_digest_removals
+    BEGIN SELECT RAISE(ABORT, 'rollback reservation failed'); END`);
+  try {
+    await assert.rejects(f.service.discard(candidate), /rollback reservation failed/);
+  } finally { f.db.exec("DROP TRIGGER refuse_rollback"); }
+  assert.equal(ticket.get(candidate.id), undefined);
+  const displaced = join(f.root, "displaced");
+  renameSync(published, displaced);
+  const replacement = await f.service.promote(await f.prepare(), f.submission());
+  assert.equal(replacement.digest, candidate.digest);
+  assert.ok(f.activate(replacement));
+  const replacementInode = lstatSync(published, { bigint: true }).ino;
+  assert.notEqual(String(replacementInode), sealed.inode);
+  for (let i = 0; i < 2; i++) {
+    await f.service.reconcile();
+    assert.deepEqual({ ...ticket.get(candidate.id) }, {
+      device: sealed.device, inode: sealed.inode, byte_count: sealed.bytes, cleanup_error: "deletion_failed",
+    });
+    assert.equal(f.service.status().bytes, 2 * sealed.bytes);
+    assert.equal(readFileSync(join(pending, "promotion"), "utf8"), candidate.digest);
+    assert.equal(lstatSync(displaced, { bigint: true }).ino.toString(), sealed.inode);
+    assert.equal((await f.service.verify(replacement, signal)).digest, candidate.digest);
+  }
+  renameSync(displaced, join(pending, "artifact"));
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(ticket.get(candidate.id), undefined);
+  assert.equal(f.service.status().bytes, sealed.bytes);
+  assert.equal(lstatSync(published, { bigint: true }).ino, replacementInode);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+});
+
+test("discard returns while recovered first-publication unlink is paused and releases the charge exactly once", { timeout: 20_000 }, async t => {
+  const limit = 1024 ** 2, storage = new RepositoryArtifactStorage(limit, limit);
+  const f = fixture(t, "sha1", storage);
+  const { candidate, pending, published, sealed } = await interruptFirstPublication(t, f);
+  const ticket = f.db.prepare("SELECT byte_count,rollback_phase FROM workflow_repository_digest_removals WHERE id=?");
+  const io = nativePlanFiles(), stalled = deferred(), resume = deferred();
+  t.signal.addEventListener("abort", resume.resolve, { once: true });
+  const restore = interceptRemovalIO(t, { async unlinkEntryAt(parent, name, expected) {
+    if (name.startsWith(candidate.id + ".file.")) { stalled.resolve(); await resume.promise; }
+    return io.unlinkEntryAt(parent, name, expected);
+  } });
+  try {
+    const discarded = f.service.discard(candidate);
+    await stalled.promise;
+    assert.equal(await Promise.race([discarded.then(() => true), new Promise<boolean>(resolve => setImmediate(resolve, false))]), true);
+    assert.equal(existsSync(published), false);
+    assert.deepEqual({ ...ticket.get(candidate.id) }, { byte_count: sealed.bytes, rollback_phase: "ready" });
+    assert.equal(storage.allocationBytes(pending), sealed.bytes);
+    assert.throws(() => storage.checkTemporary(limit), { code: "artifact_storage_limit" });
+    assert.equal(f.service.status().bytes, sealed.bytes);
+  } finally { resume.resolve(); restore(); }
+  await t.waitFor(() => assert.equal(ticket.get(candidate.id), undefined));
+  assert.equal(existsSync(pending), false);
+  storage.checkTemporary(limit);
+  assert.equal(f.service.status().bytes, 0);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+});
+
 test("maintenance retries discard after publication recovery sync fails in the same daemon", async t => {
   const storage = new RepositoryArtifactStorage(), f = fixture(t, "sha1", storage);
   f.write("file", "unclaimed first publication");

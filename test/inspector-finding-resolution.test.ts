@@ -29,6 +29,9 @@ process.env.MISSION_INSPECTOR_POLL_MS = "25";
 process.env.FAKE_GITHUB_STATE = statePath;
 process.env.FAKE_REVIEW_COUNT_PATH = reviewCountPath;
 process.env.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
+// The executable locator ranks per-user tool shims (asdf, mise, volta, ~/.local/bin) ahead of the
+// inherited PATH, so a machine with a real `gh` there would win over the fake above. Name it.
+process.env.MISSION_GH_BIN = ghPath;
 
 // One fake for both jobs. The reply prompt ends with a line the review prompt never
 // carries, which is what tells the two apart without the test reaching into either.

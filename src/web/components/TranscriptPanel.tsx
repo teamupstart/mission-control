@@ -2360,7 +2360,7 @@ function TurnProse({
   if (hits.length > 0) return <Highlighted text={text} hits={hits} currentKey={currentKey} />;
   if (richText) {
     return (
-      <Markdown breaks onLinkClick={onOpenFile} filePaths={filePaths}>
+      <Markdown breaks copyButton onLinkClick={onOpenFile} filePaths={filePaths}>
         {text}
       </Markdown>
     );

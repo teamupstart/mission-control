@@ -457,6 +457,18 @@ const WORKFLOW_RUN_SUMMARY_SELECT = `
            SELECT MAX(s.round) FROM workflow_submissions s WHERE s.run_id = r.id
          ), 0) AS current_round,
          ls.id AS latest_submission_id,
+         CASE WHEN r.status = 'waiting_for_session' THEN (
+           SELECT e.payload_json FROM workflow_events e
+            WHERE e.run_id = r.id AND e.event_kind = 'resumption_withheld'
+              AND json_valid(e.payload_json) AND json_extract(e.payload_json, '$.submissionId') IS ls.id
+            ORDER BY e.id DESC LIMIT 1
+         ) END AS withheld_payload,
+         CASE WHEN b.state = 'active' AND b.delivery_mode = 'live'
+                    AND r.status NOT IN ('completed', 'cancelled', 'failed') THEN (
+           SELECT wd.note_key FROM workflow_deliveries wd
+            WHERE wd.run_id = r.id AND wd.submission_id = ls.id AND wd.state = 'prepared'
+            ORDER BY wd.created_at, wd.id LIMIT 1
+         ) END AS prepared_note_key,
          COALESCE(ls.segment, 0) AS latest_segment,
          CASE WHEN EXISTS (
            SELECT 1 FROM workflow_submissions s
@@ -5961,6 +5973,8 @@ export class WorkflowStore {
       typeof row.latest_submission_id === "string" ? [row.latest_submission_id] : []);
     const { attemptsBySubmission, corruptSubmissionIds } =
       this.summaryAttemptsForSubmissions(submissionIds);
+    const owners = this.deliveryOwners(rows.flatMap(row =>
+      typeof row.prepared_note_key === "string" ? [row.prepared_note_key] : []));
     return rows.flatMap((row) => {
       const submissionId = typeof row.latest_submission_id === "string"
         ? row.latest_submission_id
@@ -5969,6 +5983,9 @@ export class WorkflowStore {
       const summary = this.runSummaryFromRow(
         row,
         submissionId ? attemptsBySubmission.get(submissionId) ?? [] : [],
+        typeof row.prepared_note_key === "string"
+          ? owners.get(row.prepared_note_key)?.find(owner => owner.runId !== row.id) ?? null
+          : null,
       );
       return summary ? [summary] : [];
     });
@@ -6020,6 +6037,7 @@ export class WorkflowStore {
   private runSummaryFromRow(
     row: Record<string, unknown>,
     submissionAttempts: WorkflowNodeAttempt[],
+    deliveryHold: WorkflowRunDetail["deliveryHold"],
   ): WorkflowRunSummary | null {
     try {
       const run = parseRunMetadata(row);
@@ -6087,15 +6105,13 @@ export class WorkflowStore {
         ...(typeof row.run_repo_root === "string" && row.run_repo_root
           ? { repoRoot: row.run_repo_root }
           : {}),
-        deliveryHold: bindingState.success ? this.runDeliveryHold(run, {
-          state: bindingState.data,
-          deliveryMode: readDeliveryMode(row.binding_delivery_mode),
-        }) : null,
+        deliveryHold,
         gateWaitReason: gateState?.waitReason ?? null,
-        resumption: run.status === "waiting_for_session" ? this.runResumptionState(run, {
+        resumption: this.runResumptionState(row.withheld_payload, {
           deliveryMode: readDeliveryMode(row.binding_delivery_mode),
-        }, { resumptionPolicy: shipped?.resumptionPolicy
-          ?? readResumptionPolicy(typeof row.version_resumption_policy === "string" ? row.version_resumption_policy : null) }) : null,
+          resumptionPolicy: shipped?.resumptionPolicy ?? readResumptionPolicy(
+            typeof row.version_resumption_policy === "string" ? row.version_resumption_policy : null),
+        }),
         status: run.status,
         phase: run.currentPhase,
         recovery: bindingState.success ? projectWorkflowRecovery({
@@ -12924,37 +12940,18 @@ export class WorkflowStore {
    * on the page.
    */
   private runResumptionState(
-    run: WorkflowRunMetadata,
-    binding: Pick<WorkflowBinding, "deliveryMode">,
-    version: Pick<WorkflowVersion, "resumptionPolicy"> | null,
+    raw: unknown,
+    policy: Pick<WorkflowRunSummary, "deliveryMode" | "resumptionPolicy">,
   ): WorkflowRunDetail["resumption"] {
-    if (run.status !== "waiting_for_session") return null;
-    // A later repair can already be waiting before the observer records its next reason.
-    // Read only that submission's wait, never the last withheld event from an earlier round.
-    const currentSubmissionId = this.latestSubmissionIdentity(run.id)?.id ?? null;
-    const row = this.db.prepare(
-      `SELECT * FROM workflow_events WHERE run_id = ? AND event_kind = 'resumption_withheld'
-         AND json_extract(payload_json, '$.submissionId') IS ? ORDER BY id DESC LIMIT 1`,
-    ).get(run.id, currentSubmissionId);
-    const withheld = row ? parseWorkflowEventRow(row) : null;
-    const payload = withheld?.payload;
-    if (!withheld || !payload || typeof payload !== "object" || Array.isArray(payload)) return null;
-    const reason = payload.reason;
-    if (typeof reason !== "string") return null;
-    // Scoped to the round it was recorded against, not merely to the run being parked. A run
-    // that was withheld at round 1, resumed, and parked again at round 2 is waiting on
-    // something new; carrying the old sentence forward would explain the current silence with
-    // a reason that has already been answered - and the more rounds a run survives, the more
-    // confidently it would be wrong.
-    if ((payload.submissionId ?? null) !== currentSubmissionId) return null;
-    const round = payload.round;
+    if (typeof raw !== "string") return null;
+    const payload: unknown = JSON.parse(raw);
+    const parsed = z.object({ reason: z.string(), round: z.unknown() }).safeParse(payload);
+    if (!parsed.success) return null;
+    const { reason, round } = parsed.data;
     return {
       reason,
       round: typeof round === "number" ? round : null,
-      resumesItself: workflowRunResumesItself({
-        resumptionPolicy: version?.resumptionPolicy,
-        deliveryMode: binding.deliveryMode,
-      }),
+      resumesItself: workflowRunResumesItself(policy),
     };
   }
 
@@ -12987,48 +12984,52 @@ export class WorkflowStore {
    * behind a blocked run would turn one operator's unanswered question into a stalled fleet.
    */
   conversationDeliveryHold(delivery: WorkflowDelivery): WorkflowDelivery | null {
-    const bindings = this.activeBindingsForNote(delivery.noteKey);
-    if (bindings.length < 2) return null;
-    for (const binding of bindings) {
-      const run = this.activeRunForBinding(binding.id);
-      if (!run || run.id === delivery.runId || ["completed", "cancelled", "failed"].includes(run.status)) continue;
-      const latest = this.latestSubmissionIdentity(run.id);
-      for (const other of this.listDeliveries(run.id)) {
-        if (other.state === "sending") return other;
-        if (other.state !== "delivered") continue;
-        if (other.kind === "session_action") {
-          const attempt = other.nodeAttemptId ? this.getAttempt(other.nodeAttemptId) : null;
-          if (attempt?.state === "waiting") return other;
-          continue;
-        }
-        const preparation = workflowPreparationRecovery({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
-        if ((run.status === "waiting_for_session" || run.status === "waiting_for_evidence_readiness"
-            || (other.kind === "evidence_capture_repair" && preparation?.state === "pending"))
-            && other.submissionId === latest?.id) return other;
-      }
-    }
-    return null;
+    const owner = this.deliveryOwners([delivery.noteKey]).get(delivery.noteKey)
+      ?.find(candidate => candidate.runId !== delivery.runId);
+    return owner ? this.getDelivery(owner.deliveryId) : null;
   }
 
-  /** Current queue ownership, derived from the same predicate that guards delivery. */
-  private runDeliveryHold(run: WorkflowRunMetadata, binding: Pick<WorkflowBinding, "state" | "deliveryMode">): WorkflowRunDetail["deliveryHold"] {
-    if (binding.state !== "active" || binding.deliveryMode !== "live"
-        || ["completed", "cancelled", "failed"].includes(run.status)) return null;
-    const latest = this.latestSubmissionIdentity(run.id);
-    for (const delivery of this.listDeliveries(run.id)) {
-      if (delivery.state !== "prepared" || delivery.submissionId !== latest?.id) continue;
-      const hold = this.conversationDeliveryHold(delivery);
-      const holdingRun = hold ? this.getRun(hold.runId) : null;
-      const holdingBinding = holdingRun ? this.getBinding(holdingRun.bindingId) : null;
-      if (hold && holdingRun && holdingBinding) return {
-        runId: holdingRun.id,
-        deliveryId: hold.id,
-        repoRoot: holdingBinding.repoRoot || holdingBinding.sessionRepoRoot || holdingBinding.sessionCwd,
-        kind: hold.kind,
-        state: hold.state,
-      };
+  /** Queue arbitration and Fleet use the same ordered, payload-free ownership projection. */
+  private deliveryOwners(notes: string[]) {
+    const owners = new Map<string, NonNullable<WorkflowRunDetail["deliveryHold"]>[]>();
+    const keys = [...new Set(notes)];
+    for (let offset = 0; offset < keys.length; offset += 400) {
+      const chunk = keys.slice(offset, offset + 400);
+      const rows = this.db.prepare(`
+        SELECT ${runMetadataColumns}, b.note_key,
+               COALESCE(NULLIF(b.repo_root, ''), NULLIF(b.session_repo_root, ''), b.session_cwd) AS repo,
+               d.id AS delivery_id, d.kind, d.state
+          FROM workflow_bindings b
+          JOIN workflow_runs r ON r.id = (SELECT active.id FROM workflow_runs active
+            WHERE active.binding_id = b.id AND active.status NOT IN ('completed', 'cancelled', 'failed')
+            ORDER BY active.started_at DESC LIMIT 1)
+          JOIN workflow_deliveries d ON d.run_id = r.id
+          LEFT JOIN workflow_node_attempts a ON a.id = d.node_attempt_id
+         WHERE b.note_key IN (${chunk.map(() => "?").join(",")}) AND b.state = 'active'
+           AND EXISTS (SELECT 1 FROM workflow_bindings sibling WHERE sibling.note_key = b.note_key
+                       AND sibling.state = 'active' AND sibling.id != b.id)
+           AND (d.state = 'sending' OR (d.state = 'delivered' AND (
+             (d.kind = 'session_action' AND a.state = 'waiting') OR
+             (d.kind != 'session_action' AND d.submission_id = (SELECT latest.id FROM workflow_submissions latest
+                WHERE latest.run_id = r.id ORDER BY latest.round DESC, latest.segment DESC LIMIT 1)
+               AND (r.status IN ('waiting_for_session', 'waiting_for_evidence_readiness')
+                    OR d.kind = 'evidence_capture_repair')))))
+         ORDER BY b.repo_root, d.created_at, d.id`).all(...chunk);
+      for (const row of rows) {
+        const run = parseRunMetadata(row);
+        const kind = z.enum(WORKFLOW_DELIVERY_KINDS).parse(row.kind);
+        const state = z.enum(WORKFLOW_DELIVERY_STATES).parse(row.state);
+        if (state === "delivered" && kind === "evidence_capture_repair"
+            && run.status !== "waiting_for_session" && run.status !== "waiting_for_evidence_readiness"
+            && workflowPreparationRecovery(runLifecycleRecord(run))?.state !== "pending") continue;
+        const key = String(row.note_key);
+        const list = owners.get(key) ?? [];
+        list.push({ runId: run.id, deliveryId: String(row.delivery_id),
+          repoRoot: typeof row.repo === "string" ? row.repo : null, kind, state });
+        owners.set(key, list);
+      }
     }
-    return null;
+    return owners;
   }
 
   repositoryCitations(attempts: WorkflowNodeAttempt[]) {

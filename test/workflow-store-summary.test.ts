@@ -81,28 +81,29 @@ function seedRun(store: InstanceType<typeof WorkflowStore>, sessionName: string,
   return binding;
 }
 
-test("summary hold lookups skip inactive, Preview and terminal runs", (t) => {
+test("summary hold lookups avoid per-run reads and tolerate malformed submission context", (t) => {
   const cases = [
-    { state: "active", mode: "live", status: "running", reads: 3 },
-    { state: "active", mode: "preview", status: "running", reads: 0 },
-    ...["paused", "orphaned", "archived"].map(state => ({ state, mode: "live", status: "running", reads: 0 })),
-    ...["completed", "cancelled", "failed"].map(status => ({ state: "active", mode: "live", status, reads: 0 })),
+    { state: "active", mode: "live", status: "running" },
+    { state: "active", mode: "preview", status: "running" },
+    ...["paused", "orphaned", "archived"].map(state => ({ state, mode: "live", status: "running" })),
+    ...["completed", "cancelled", "failed"].map(status => ({ state: "active", mode: "live", status })),
   ];
-  for (const { state, mode, status, reads } of cases) {
+  for (const { state, mode, status } of cases) {
     clearWorkflowTables(db);
     seedVersion();
     const store = new WorkflowStore(db);
     seedRun(store, "Queue lookup eligibility");
     db.prepare("UPDATE workflow_bindings SET state = ?, delivery_mode = ? WHERE id = 'b'").run(state, mode);
     db.prepare("UPDATE workflow_runs SET status = ? WHERE id = 'run'").run(status);
+    db.prepare("UPDATE workflow_submissions SET context_json = 'invalid' WHERE id = 'sub'").run();
     const latest = t.mock.method(store, "latestSubmissionIdentity");
     const deliveries = t.mock.method(store, "listDeliveries");
     const summaries = [store.runSummary("run"), ...store.listRunSummaries(),
       ...store.listRunSummaryPage({ limit: 50, cursor: null }).items];
     assert.equal(summaries.length, 3);
     assert.ok(summaries.every(summary => summary?.deliveryHold === null));
-    assert.equal(latest.mock.callCount(), reads, `${state}/${mode}/${status}: latest submission reads`);
-    assert.equal(deliveries.mock.callCount(), reads, `${state}/${mode}/${status}: delivery reads`);
+    assert.equal(latest.mock.callCount(), 0, `${state}/${mode}/${status}: latest submission reads`);
+    assert.equal(deliveries.mock.callCount(), 0, `${state}/${mode}/${status}: delivery reads`);
   }
 });
 

@@ -37,6 +37,11 @@ function workflowRunHold(run: WorkflowRunSummary, blocker?: Pick<SessionBlocker,
     if (activity?.actor === "Blocker owner" && reason) {
       return { ...describe(activity.actor, reason, activity.inProgress), ...(blocker?.waitingOn ? { actorLabel: blocker.waitingOn } : {}) };
     }
+    // Session updates can reach Fleet before the observer records session_blocked.
+    if (blocker && (!run.resumption || (activity && activity.actor !== "Operator"))) {
+      return { ...describe("Blocker owner", workflowResumptionWithheldSentence("session_blocked", run.round)!),
+        ...(blocker.waitingOn ? { actorLabel: blocker.waitingOn } : {}) };
+    }
     if (!workflowRunResumesItself(run)) {
       return describe("Operator", run.deliveryMode === "preview"
         ? "Review feedback is ready in preview; start the next round."
@@ -48,11 +53,6 @@ function workflowRunHold(run: WorkflowRunSummary, blocker?: Pick<SessionBlocker,
     }
     if (["unchanged_repository", "unchanged_evidence", "reattached_resubmit_required"].includes(run.phase)) {
       return describe("Operator", `${blockedPhaseClause(run.phase)}; review the run before continuing.`);
-    }
-    // Session updates can reach Fleet before the observer records session_blocked.
-    if (blocker) {
-      return { ...describe("Blocker owner", workflowResumptionWithheldSentence("session_blocked", run.round)!),
-        ...(blocker.waitingOn ? { actorLabel: blocker.waitingOn } : {}) };
     }
     return describe("Session", "Repairing review feedback; the workflow resumes after the session settles.", true);
   }

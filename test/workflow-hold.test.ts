@@ -229,6 +229,10 @@ test("an independent blocker names its owner without assigning the action to the
       actor: "Blocker owner", actorLabel: "Platform team", inProgress: false, runId: run.id,
       reason: "The session is blocked on someone other than you, so it has not been handed another round. The next round opens once its blocker is cleared.",
     }, deliveryMode);
+    for (const resumption of [null, { ...held.resumption, reason: "repository_unchanged" }]) {
+      assert.equal(workflowHold({ ...held, resumption }, blocker)?.actorLabel, "Platform team");
+    }
+    assert.equal(workflowHold({ ...held, resumptionPolicy: "manual", resumption: null }, blocker)?.actorLabel, "Platform team");
     assert.equal(workflowHold(held)?.actor, "Blocker owner", `${deliveryMode}: missing blocker details must not blame the session`);
   }
   assert.deepEqual(blocker, { waitingOn: "Platform team" }, "display does not mutate the independent blocker");

@@ -610,7 +610,7 @@ test("workflow hold details identify the next actor without creating a session b
   });
   expect(response.status).toBe(200);
   await expect(dashboard.locator(".tile.is-blocked")).toContainText("Waiting for platform approval");
-  await expect(holds).toContainText("Action needed · Operator");
+  await expect(holds).toContainText("Waiting · Platform team");
   await api(daemon, `/api/workflow-runs/${runId}/cancel`, { requestId: "cancel-explanation" });
   await expect(holds).toHaveCount(0);
   await expect(dashboard.locator(".tile.is-blocked")).toContainText("Waiting for platform approval");

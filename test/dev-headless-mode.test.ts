@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  DEFAULT_AGENT,
   DEV_PORT,
+  LAUNCHERS,
   assertScratchHome,
   claudeCommand,
   claudeEnv,
@@ -16,10 +18,49 @@ import {
 const REPO = "/work/mission-control";
 const paths = devPaths(REPO);
 
-test("--fresh and --help are the script's; every other argument goes to Claude", () => {
-  assert.deepEqual(parseArgs([]), { fresh: false, help: false, claudeArgs: [] });
-  assert.deepEqual(parseArgs(["--fresh", "--resume", "-p", "hi"]), { fresh: true, help: false, claudeArgs: ["--resume", "-p", "hi"] });
+test("--fresh, --help and the agent flag are the script's; every other argument goes to the agent", () => {
+  assert.deepEqual(parseArgs([]), { fresh: false, help: false, agent: "claude", harnessArgs: [] });
+  assert.deepEqual(parseArgs(["--claude", "--fresh", "--resume", "-p", "hi"]), {
+    fresh: true,
+    help: false,
+    agent: "claude",
+    harnessArgs: ["--resume", "-p", "hi"],
+  });
   assert.equal(parseArgs(["-h"]).help, true);
+});
+
+test("--claude selects Claude, and no agent flag opens the default agent", () => {
+  assert.equal(DEFAULT_AGENT, "claude");
+  assert.equal(parseArgs(["--claude"]).agent, "claude");
+  assert.equal(parseArgs(["--resume", "--claude"]).agent, "claude");
+  assert.equal(parseArgs(["--claude", "--claude"]).agent, "claude");
+  assert.equal(parseArgs(["--resume"]).agent, DEFAULT_AGENT);
+});
+
+test("every agent the stack opens has a launcher, and the default is one of them", () => {
+  assert.ok(Object.hasOwn(LAUNCHERS, DEFAULT_AGENT));
+  assert.equal(LAUNCHERS.claude.label, "Claude");
+  assert.deepEqual(LAUNCHERS.claude.command({}, paths, ["--resume"]), claudeCommand({}, paths, ["--resume"]));
+});
+
+test("naming two different agents is refused before anything starts", () => {
+  const launchers = { ...LAUNCHERS, other: { label: "Other", command: () => ({ command: "other", args: [] }) } };
+  assert.equal(parseArgs(["--other"], launchers).agent, "other");
+  assert.throws(() => parseArgs(["--claude", "--other"], launchers), /choose one agent; got --claude and --other/);
+});
+
+test("an argument that only looks like an agent flag goes to the agent", () => {
+  assert.deepEqual(parseArgs(["--constructor", "--toString"]).harnessArgs, ["--constructor", "--toString"]);
+  assert.equal(parseArgs(["--constructor"]).agent, DEFAULT_AGENT);
+});
+
+test("after a second --, every argument is the agent's, even the script's own flags", () => {
+  assert.deepEqual(parseArgs(["--claude", "--", "--fresh", "--claude", "-p"]), {
+    fresh: false,
+    help: false,
+    agent: "claude",
+    harnessArgs: ["--fresh", "--claude", "-p"],
+  });
 });
 
 test("the scratch state, its logs and the v2 mod live in the checkout", () => {

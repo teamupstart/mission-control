@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // `npm run dev:headless-mode`: Mission Control without the Electron app, for working on headless
 // mode. It runs a daemon, Foreman and the v2 mod's watch build on a scratch state beside the
-// installed app, then opens Claude wired to them. Leaving Claude stops the stack.
+// installed app, then opens the selected agent (`--claude`) wired to them. Leaving the agent stops
+// the stack.
 //
 // The decisions live in the exported functions, which `test/dev-headless-mode.test.ts` covers; `main`
 // only starts processes and waits on them.
@@ -19,28 +20,65 @@ const HEALTH_TIMEOUT_MS = 90_000;
 const FOREMAN_TIMEOUT_MS = 30_000;
 const STOP_GRACE_MS = 5_000;
 
-export const USAGE = `Usage: npm run dev:headless-mode [-- [--fresh] [claude arguments...]]
+/**
+ * The agents the stack can open, keyed by the flag that selects one (`--claude`). Each entry names
+ * the agent in log lines and builds the command that opens it wired to the stack. Adding an agent
+ * is one entry here and nothing else.
+ */
+export const LAUNCHERS = {
+  claude: { label: "Claude", command: claudeCommand },
+};
+/** The agent opened when no agent flag is given, so `npm run dev:headless-mode` alone still works. */
+export const DEFAULT_AGENT = "claude";
+
+const agentFlags = () => Object.keys(LAUNCHERS).map((name) => `--${name}`).join(", ");
+
+export const USAGE = `Usage: npm run dev:headless-mode [-- [--<agent>] [--fresh] [agent arguments...] [-- agent arguments...]]
 
 Runs a Mission Control daemon on port ${DEV_PORT}, Foreman and the v2 mod's watch build, with
-their state in ${STATE_DIR_NAME}/ and their logs in ${STATE_DIR_NAME}/logs/, then opens Claude
-in the directory you ran this from. Leaving Claude stops them. The installed app is untouched.
+their state in ${STATE_DIR_NAME}/ and their logs in ${STATE_DIR_NAME}/logs/, then opens the
+selected agent in the directory you ran this from. Leaving the agent stops them. The installed
+app is untouched.
 
+  --<agent> The agent to open: ${agentFlags()}. Defaults to --${DEFAULT_AGENT}.
   --fresh   Delete ${STATE_DIR_NAME}/ first and start from an empty fleet.
   --help    Show this.
 
-Any other argument is passed to Claude, e.g. \`npm run dev:headless-mode -- --resume\`.`;
+Any other argument is passed to the agent, e.g. \`npm run dev:headless-mode -- --claude --resume\`.
+After a second --, every remaining argument is the agent's.`;
 
-/** Our flags are --fresh and --help; every other argument is Claude's. */
-export function parseArgs(argv) {
-  const claudeArgs = [];
+/** The agent a `--<name>` flag selects, or null when the flag is not an agent's. */
+function agentForFlag(arg, launchers) {
+  if (!arg.startsWith("--")) return null;
+  const name = arg.slice(2);
+  return Object.hasOwn(launchers, name) ? name : null;
+}
+
+/**
+ * Our flags are --fresh, --help and one agent flag; every other argument is the agent's, as is
+ * everything after a second --. Naming two different agents is an error, caught before anything builds.
+ */
+export function parseArgs(argv, launchers = LAUNCHERS) {
+  const harnessArgs = [];
+  const agents = new Set();
   let fresh = false;
   let help = false;
-  for (const arg of argv) {
-    if (arg === "--fresh") fresh = true;
+  for (const [index, arg] of argv.entries()) {
+    if (arg === "--") {
+      harnessArgs.push(...argv.slice(index + 1));
+      break;
+    }
+    const agent = agentForFlag(arg, launchers);
+    if (agent) agents.add(agent);
+    else if (arg === "--fresh") fresh = true;
     else if (arg === "--help" || arg === "-h") help = true;
-    else claudeArgs.push(arg);
+    else harnessArgs.push(arg);
   }
-  return { fresh, help, claudeArgs };
+  if (agents.size > 1) {
+    throw new Error(`choose one agent; got ${[...agents].map((name) => `--${name}`).join(" and ")}`);
+  }
+  const [agent = DEFAULT_AGENT] = agents;
+  return { fresh, help, agent, harnessArgs };
 }
 
 export function devPaths(repoRoot) {
@@ -181,7 +219,7 @@ async function putJson(port, token, path, body) {
 }
 
 async function main() {
-  const { fresh, help, claudeArgs } = parseArgs(process.argv.slice(2));
+  const { fresh, help, agent, harnessArgs } = parseArgs(process.argv.slice(2));
   if (help) {
     console.log(USAGE);
     return 0;
@@ -224,8 +262,8 @@ async function main() {
   say(`waiting for the daemon on port ${port}`);
   await waitForHealth(port, join(paths.logsDir, "server.log"));
   const token = readFileSync(paths.tokenFile, "utf8").trim();
-  // The same steps as a person's `mctl setup`: the flag, trust for the repository Claude opens in,
-  // the mod (checked in place, never installed) and doctor. Run where Claude will open, because the
+  // The same steps as a person's `mctl setup`: the flag, trust for the repository the agent opens in,
+  // the mod (checked in place, never installed) and doctor. Run where the agent will open, because the
   // trust step trusts the repository it runs from. A failed step is reported and the stack goes on.
   const cwd = process.env.INIT_CWD || process.cwd();
   say("running mctl setup");
@@ -243,27 +281,28 @@ async function main() {
     ? "foreman  running, autopilot on: enabled backlog tasks launch real agents"
     : `foreman  not leading yet; the banner shows "Foreman stopped" until it does (see ${join(paths.logsDir, "foreman.log")})`);
   say(`logs     ${paths.logsDir}`);
-  say(`opening Claude in ${cwd}`);
+  const launcher = LAUNCHERS[agent];
+  say(`opening ${launcher.label} in ${cwd}`);
 
-  // Claude owns the terminal now: Ctrl-C is its to handle, so it no longer stops the stack.
+  // The agent owns the terminal now: Ctrl-C is its to handle, so it no longer stops the stack.
   process.off("SIGINT", onStartupSignal);
   process.on("SIGINT", () => {});
-  const { command, args } = claudeCommand(process.env, paths, claudeArgs);
-  const claude = spawn(command, args, { cwd, env: claudeEnv(process.env, port, paths), stdio: "inherit" });
-  const forward = (signal) => () => { claude.kill(signal); };
+  const { command, args } = launcher.command(process.env, paths, harnessArgs);
+  const session = spawn(command, args, { cwd, env: claudeEnv(process.env, port, paths), stdio: "inherit" });
+  const forward = (signal) => () => { session.kill(signal); };
   process.off("SIGTERM", onStartupSignal);
   process.off("SIGHUP", onStartupSignal);
   process.on("SIGTERM", forward("SIGTERM"));
   process.on("SIGHUP", forward("SIGHUP"));
 
   const code = await new Promise((done) => {
-    claude.once("error", (error) => {
+    session.once("error", (error) => {
       console.error(`[dev:headless-mode] could not start ${command}: ${error.message}`);
       done(127);
     });
-    claude.once("exit", (exitCode, signal) => done(exitCode ?? (signal ? 1 : 0)));
+    session.once("exit", (exitCode, signal) => done(exitCode ?? (signal ? 1 : 0)));
   });
-  say("Claude closed; stopping the stack");
+  say(`${launcher.label} closed; stopping the stack`);
   await stop();
   return code;
 }

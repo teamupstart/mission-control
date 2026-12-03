@@ -10,7 +10,17 @@ export interface DevPaths {
   pluginDir: string;
 }
 
-export function parseArgs(argv: string[]): { fresh: boolean; help: boolean; claudeArgs: string[] };
+export interface Launcher {
+  label: string;
+  command(env: NodeJS.ProcessEnv, paths: DevPaths, args: string[]): { command: string; args: string[] };
+}
+
+/** The agents `LAUNCHERS` opens. Adding a launcher adds its name here. */
+export type AgentName = "claude";
+export const LAUNCHERS: Readonly<Record<AgentName, Launcher>>;
+export const DEFAULT_AGENT: AgentName;
+
+export function parseArgs(argv: string[], launchers?: Readonly<Record<string, Launcher>>): { fresh: boolean; help: boolean; agent: string; harnessArgs: string[] };
 export function devPaths(repoRoot: string): DevPaths;
 export function stackEnv(base: NodeJS.ProcessEnv, port: number, paths: DevPaths): NodeJS.ProcessEnv;
 export function setupEnv(base: NodeJS.ProcessEnv, port: number, paths: DevPaths): NodeJS.ProcessEnv;

@@ -114,7 +114,7 @@ the FluidAudio download. Leave the `voice` preview off when working without voic
 | `make setup` | Dependencies, build, and hooks without treehouse setup. |
 | `npm run dev` | Daemon and Vite dashboard in development. |
 | `npm run dev:desktop` | Daemon, dashboard, and Electron shell. |
-| `npm run dev:headless-mode` | Daemon, Foreman, and the v2 mod on scratch state beside the installed app, then Claude wired to them. See [Developing headless mode](docs/headless-mode.md#developing-headless-mode). |
+| `npm run dev:headless-mode` | Daemon, Foreman, and the v2 mod on scratch state beside the installed app, then the agent chosen by flag (`-- --claude`, the default) wired to them. See [Developing headless mode](docs/headless-mode.md#developing-headless-mode). |
 | `npm run build` | Production web, server, Electron, MCP, and hook bundles. |
 | `npm run typecheck` | TypeScript validation. |
 | `npm run lint` | Oxlint correctness errors over source, hooks, tests, scripts, e2e, and integrations, plus repository policy rules, React/hooks rules, and JSX accessibility rules. |

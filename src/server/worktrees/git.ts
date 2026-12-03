@@ -1,6 +1,6 @@
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { untrackedDependencyInventory } from "./ignored-sweep.ts";
+import { DependencyInventoryError, untrackedDependencyInventory } from "./ignored-sweep.ts";
 import { remoteDefaultRef } from "../actions.ts";
 import { resetWorktreeToCommit } from "../git/ensemble-snapshot.ts";
 import { freshRemoteDefaultSha } from "../git/remote-default.ts";
@@ -28,9 +28,16 @@ export interface WorktreeRegistration {
   prunable: boolean;
 }
 
+type InventoryFailure = { ok: false; kind: "inventoryFailure"; reason: string; outcomeUnknown: true };
+
+function inventoryFailure(reason: string): InventoryFailure {
+  return { ok: false, kind: "inventoryFailure", reason, outcomeUnknown: true };
+}
+
 export type GitResult<T> =
   | { ok: true; value: T }
-  | { ok: false; reason: string; outcomeUnknown: boolean; failedInventory?: "untrackedDependencies" };
+  | InventoryFailure
+  | { ok: false; reason: string; outcomeUnknown: boolean };
 
 export interface WorktreeInspection {
   path: string;
@@ -392,8 +399,7 @@ export class NativeWorktreeGit implements WorktreeGit {
         const inventory = await untrackedDependencyInventory(path, oid, preservePaths);
         ordinary = untracked.filter(entry => !inventory.isKept(entry));
       } catch (error) {
-        return { ok: false, failedInventory: "untrackedDependencies",
-          reason: `Could not verify untracked dependencies: ${String(error)}`, outcomeUnknown: true };
+        return inventoryFailure(`Could not verify untracked dependencies: ${String(error)}`);
       }
     }
     const status = tracked
@@ -493,6 +499,9 @@ export class NativeWorktreeGit implements WorktreeGit {
       }
       return { ok: true, value: undefined };
     } catch (error) {
+      if (error instanceof DependencyInventoryError) {
+        return inventoryFailure(error.message);
+      }
       // The shared helper deliberately exposes one error rather than subprocess health.
       // Classify the mutation conservatively: Git may have reset before a later clean or
       // verification failed, so callers must reconcile instead of double-acquiring.

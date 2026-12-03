@@ -13,6 +13,8 @@ const conventions: ReadonlyArray<[string, string[]]> = [
   ["mix.exs", ["deps", "_build"]], ["build.gradle*", [".gradle"]],
 ];
 
+export class DependencyInventoryError extends Error {}
+
 async function records(path: string, args: string[], git: typeof isolatedGit): Promise<string[]> {
   const result = await git(args, path);
   if (!answered(result) || result.stderr || result.stdout.includes("\uFFFD") ||
@@ -106,6 +108,53 @@ export function createSweepBudget() {
   };
 }
 
+interface MoveBatch {
+  path: string;
+  moved: Set<string>;
+  budget: () => void;
+}
+
+// A successful rename can make a previously valid link appear dangling. Replay its
+// components in the original checkout namespace, switching to evidence only at a
+// root this batch already moved. A missing or replaced hop anywhere else still fails.
+async function verifyBatchLink(path: string, entry: string, batch: MoveBatch) {
+  const dirs = [{ logical: ".", physical: path }];
+  let parts = entry.split("/").reverse();
+  let links = 0;
+  while (parts.length) {
+    batch.budget();
+    const part = parts.pop()!;
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (dirs.length === 1) throw new UnsafeEntry(entry, `Symlink escapes checkout: ${entry}`);
+      dirs.pop();
+      continue;
+    }
+    const parent = dirs[dirs.length - 1]!;
+    const logical = join(parent.logical, part);
+    let physical = join(parent.physical, part);
+    if (batch.moved.has(logical)) {
+      if (await lstat(physical).catch(missingPath)) throw new Error(`Moved source reappeared: ${logical}`);
+      physical = join(batch.path, logical);
+    }
+    if (await realpath(dirname(physical)) !== dirname(physical)) throw new UnsafeEntry(entry, `Changed parent of ${logical}`);
+    const item = await lstat(physical);
+    if (item.isSymbolicLink()) {
+      if (++links > 40) throw new Error(`Cannot resolve sweep link: ${entry}`);
+      let target = await readlink(physical);
+      if (isAbsolute(target)) {
+        if (target !== path && !target.startsWith(path + "/")) throw new UnsafeEntry(entry, `Symlink escapes checkout: ${entry}`);
+        dirs.length = 1;
+        target = target.slice(path.length);
+      }
+      parts = parts.concat(target.split("/").reverse());
+    } else if (parts.length) {
+      if (!item.isDirectory()) throw new Error(`Not a directory in sweep link: ${logical}`);
+      dirs.push({ logical, physical });
+    }
+  }
+}
+
 function sweepInventory(path: string, { roots, trackedLinks, directories, files, committedTarget }: Awaited<ReturnType<typeof dependencyTree>>,
   preservePaths: readonly string[], device: number, budget: () => void) {
   const ancestors = new Set<string>();
@@ -144,25 +193,45 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
   function keepDirectory(dir: string) {
     for (; dir !== "." && !linkDirectories.has(dir); dir = dirname(dir)) linkDirectories.add(dir);
   }
-  const moves = new Map<string, number>();
+  const selectedPaths = new Map<string, number>();
   const seen = new Map<string, { dev: number; ino: number; mtimeMs: number; ctimeMs: number }>();
   const children = async (entry: string) => {
     const names = await readdir(join(path, entry));
     if (names.some((name) => name.includes("\uFFFD"))) throw new Error("Directory contains an unrepresentable filename");
     return names;
   };
-  async function size(entry: string): Promise<number> {
-    budget();
+  // Record the subtree during inventory. At the rename boundary, walk it again
+  // against the recorded identities, including the destinations of existing symlinks.
+  async function inspectMoveTree(entry: string, recheck?: MoveBatch): Promise<number> {
+    (recheck?.budget ?? budget)();
     const absolute = join(path, entry);
     const stat = await lstat(absolute);
     if (stat.dev !== device) throw new UnsafeEntry(entry, `Another volume is mounted at ${entry}`);
-    seen.set(entry, stat);
-    if (stat.isSymbolicLink() && !pathContains(path, await realpath(absolute))) {
-      throw new UnsafeEntry(entry, `Symlink escapes checkout: ${entry}`);
+    if (stat.isSymbolicLink()) {
+      const target = await realpath(absolute).catch(error => {
+        if (recheck?.moved.size) return missingPath(error);
+        throw error;
+      });
+      if (target === null && recheck) await verifyBatchLink(path, entry, recheck);
+      else if (!target || !pathContains(path, target)) throw new UnsafeEntry(entry, `Symlink escapes checkout: ${entry}`);
     }
-    if (!stat.isDirectory()) return stat.size;
-    let bytes = 0;
-    for (const name of await children(entry)) bytes += await size(join(entry, name));
+    const expected = recheck ? seen.get(entry) : stat;
+    if (!expected || expected.dev !== stat.dev || expected.ino !== stat.ino) {
+      throw new Error(`Sweep source changed: ${entry}`);
+    }
+    if (!recheck) seen.set(entry, stat);
+    let bytes = stat.size;
+    if (stat.isDirectory()) {
+      bytes = 0;
+      for (const name of await children(entry)) bytes += await inspectMoveTree(join(entry, name), recheck);
+    }
+    if (recheck) {
+      const final = stat.isDirectory() ? await lstat(absolute) : stat;
+      if (final.dev !== expected.dev || final.ino !== expected.ino ||
+          final.mtimeMs !== expected.mtimeMs || final.ctimeMs !== expected.ctimeMs) {
+        throw new Error(`Sweep source changed: ${entry}`);
+      }
+    }
     return bytes;
   }
   async function verifyTargetParent(entry: string) {
@@ -326,23 +395,23 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     }
     const neededDirectory = keepLinkTargets && linkDirectories.has(entry);
     if ((declared.length || ancestors.has(entry) || neededDirectory) && (await lstat(absolute)).isDirectory()) {
-      const before = moves.size;
+      const before = selectedPaths.size;
       let retainedChild = false;
       for (const name of await children(entry)) {
         const child = join(entry, name);
         if (name.toLowerCase() === ".git") {
           // This child came from readdir inside an ignored directory. Preserve nested
           // Git metadata in one rename, subject to the usual volume and symlink checks.
-          moves.set(child, 0);
+          selectedPaths.set(child, 0);
         } else if (await classify(child, keepLinkTargets)) {
           retainedChild = true;
         }
       }
       if (retainedChild || neededDirectory) return true;
       // An unmatched deeper glob does not preserve an empty parent directory.
-      for (const child of Array.from(moves.keys()).slice(before)) moves.delete(child);
+      for (const child of Array.from(selectedPaths.keys()).slice(before)) selectedPaths.delete(child);
     }
-    moves.set(entry, 0);
+    selectedPaths.set(entry, 0);
     return false;
   }
   function outermost(listed: string[]) {
@@ -353,25 +422,25 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       return !parts.some((_, i) => i > 0 && entries.has(parts.slice(0, i).join("/")));
     });
   }
-  async function inventory(candidates: string[], otherUntracked: string[], measure: boolean) {
+  async function inventory(listings: { ignored: string[]; ordinary: string[] }, select: "ignored" | "ordinary") {
     keptRoots.clear();
     retainedEntries.clear();
     linkedRoots.clear();
     linkDirectories.clear();
     // A dependency directory can be ignored on one side of reset and ordinary
-    // untracked content on the other. Discover links from both before choosing
-    // moves, including links into the other listing's collapsed directories.
-    for (const entry of outermost(otherUntracked)) await classify(entry, false);
-    moves.clear();
-    const topLevel = outermost(candidates);
+    // untracked content on the other. Discover links from both lists before
+    // selecting paths, including links into the other list's collapsed directories.
+    for (const entry of outermost(select === "ignored" ? listings.ordinary : listings.ignored)) await classify(entry, false);
+    selectedPaths.clear();
+    const topLevel = outermost(listings[select]);
     for (const entry of topLevel) await classify(entry, false);
-    await discoverInstalledLinks(candidates.length === 0 && otherUntracked.length === 0);
-    if (!moves.size) return;
-    if (linkedRoots.size) {
-      moves.clear();
+    await discoverInstalledLinks(listings.ignored.length === 0 && listings.ordinary.length === 0);
+    if (!selectedPaths.size) return;
+    if (linkedRoots.size || linkDirectories.size) {
+      selectedPaths.clear();
       for (const entry of topLevel) await classify(entry, true);
     }
-    if (measure) for (const entry of moves.keys()) moves.set(entry, await size(entry));
+    if (select === "ignored") for (const entry of selectedPaths.keys()) selectedPaths.set(entry, await inspectMoveTree(entry));
   }
   function isKept(entry: string) {
     for (let name = entry.replace(/\/$/, ""); name !== "."; name = dirname(name)) {
@@ -379,18 +448,22 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     }
     return false;
   }
-  return { moves, seen, inventory, isKept };
+  return { selectedPaths, seen, inventory, isKept, inspectMoveTree };
 }
 
 /** Git's ordinary untracked paths under the current rules, separated from installed dependencies. */
 export async function untrackedDependencyInventory(path: string, sha: string, preservePaths: readonly string[]) {
-  const untracked = await listUntracked(path, false, isolatedGit);
-  if (!untracked.length) return { cleanable: [], isKept: () => false };
-  const ignored = await listUntracked(path, true, isolatedGit);
-  const tree = await dependencyTree(path, sha, isolatedGit);
-  const scan = sweepInventory(path, tree, preservePaths, (await lstat(path)).dev, createSweepBudget());
-  await scan.inventory(untracked, ignored, false);
-  return { cleanable: [...scan.moves.keys()], isKept: scan.isKept };
+  try {
+    const untracked = await listUntracked(path, false, isolatedGit);
+    if (!untracked.length) return { cleanable: [], isKept: () => false };
+    const ignored = await listUntracked(path, true, isolatedGit);
+    const tree = await dependencyTree(path, sha, isolatedGit);
+    const scan = sweepInventory(path, tree, preservePaths, (await lstat(path)).dev, createSweepBudget());
+    await scan.inventory({ ordinary: untracked, ignored }, "ordinary");
+    return { cleanable: [...scan.selectedPaths.keys()], isKept: scan.isKept };
+  } catch (error) {
+    throw new DependencyInventoryError(error instanceof Error ? error.message : String(error), { cause: error });
+  }
 }
 
 export async function sweepIgnored(request: SweepRequest, {
@@ -410,8 +483,8 @@ export async function sweepIgnored(request: SweepRequest, {
     const untracked = await listUntracked(path, false, git);
     if (!ignored.length && !untracked.length && !dependencies.trackedLinks.size) return { ok: true } as const;
     const budget = createBudget();
-    const { moves, seen, inventory } = sweepInventory(path, dependencies, preservePaths, slotStat.dev, budget);
-    await inventory(ignored, untracked, true);
+    const { selectedPaths: moves, seen, inventory, inspectMoveTree } = sweepInventory(path, dependencies, preservePaths, slotStat.dev, budget);
+    await inventory({ ignored, ordinary: untracked }, "ignored");
     if (!moves.size) return { ok: true } as const;
     const candidateCount = moves.size;
     const sample: { path: string; bytes: number }[] = [];
@@ -448,6 +521,7 @@ export async function sweepIgnored(request: SweepRequest, {
     let preservedCount = 0;
     let complete = false;
     try {
+      const recheck = { path: batch, moved: new Set<string>(), budget: createSweepBudget() };
       for (const entry of moves.keys()) {
         const source = join(path, entry);
         const dest = join(batch, entry);
@@ -455,21 +529,18 @@ export async function sweepIgnored(request: SweepRequest, {
         if (await realpath(dirname(source)) !== dirname(source) || await realpath(dirname(dest)) !== dirname(dest)) {
           throw new UnsafeEntry(entry, `Changed parent before moving ${entry}`);
         }
-        const current = await lstat(source);
-        const expected = seen.get(entry)!;
-        if (current.dev !== expected.dev || current.ino !== expected.ino || current.mtimeMs !== expected.mtimeMs) {
-          throw new Error(`Sweep source changed: ${entry}`);
-        }
+        await inspectMoveTree(entry, recheck);
         try {
           await rename(source, dest);
         } catch (error) {
           throw new UnsafeEntry(entry, `Could not preserve ${entry}: ${String(error)}`);
         }
+        recheck.moved.add(entry);
         preservedCount++;
       }
       moves.clear();
       seen.clear();
-      await inventory(await listUntracked(path, true, git), await listUntracked(path, false, git), true);
+      await inventory({ ignored: await listUntracked(path, true, git), ordinary: await listUntracked(path, false, git) }, "ignored");
       if (moves.size) throw new Error("Ignored residue remained after sweep");
       complete = true;
     } finally {

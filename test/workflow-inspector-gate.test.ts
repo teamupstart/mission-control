@@ -619,6 +619,7 @@ test("missing and unadopted PR hints wait without creating Inspector provenance"
   const unadopted = await seed({ withHint: true, adopted: false });
   assert.equal(unadopted.store.getRun(unadopted.ids.run)?.status, "waiting_for_pr");
   assert.equal((unadopted.store.getRun(unadopted.ids.run)?.gateState as { waitReason?: string })?.waitReason, "unadopted_pr");
+  assert.equal(unadopted.store.runSummary(unadopted.ids.run)?.gateWaitReason, "unadopted_pr", "Fleet names the missing Inspector association");
   assert.equal(
     (openDb().prepare(`SELECT COUNT(*) AS n FROM inspector_prs WHERE key = ?`).get(unadopted.key) as { n: number }).n,
     0,
@@ -2562,8 +2563,11 @@ for (const policy of ["restart_workflow", "inspector_only"] as const) {
       now: seeded.now + 1,
     });
     assert.ok(prepared);
+    assert.equal(seeded.store.runSummary(seeded.ids.run)?.previewFeedbackPrepared,
+      policy === "inspector_only" ? true : undefined);
 
     seeded.store.updateBinding(seeded.ids.binding, { deliveryMode: "live" }, seeded.now + 2);
+    assert.equal(seeded.store.runSummary(seeded.ids.run)?.previewFeedbackPrepared, undefined);
     setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
     const injected: string[] = [];
     const recovered = new WorkflowManager(seeded.registry, seeded.store, {

@@ -166,9 +166,13 @@ test("operator desktop clicks grant and revoke a controller; real MCP messages a
         action: "answer", response: "biome", selections: [{ decisionId: decision.id, selected: [biome.id] }],
       } })).isError).toBe(false);
       await expect(dashboard.getByText(`session ${controller.id} answered`, { exact: true }).first()).toBeVisible();
-      // The blocked tool call returns the controller's choice to the target agent.
-      await expect(dashboard.getByText(`request_input answered: Delegated response from session ${controller.id}: biome`, { exact: true }).first()).toBeVisible({ timeout: 15_000 });
+      // The target echoes the asynchronous answer delivered for this particular review.
+      const answerTurn = dashboard.getByRole("article").filter({ hasText: `[mission-control:answer review=${asked!.id}]` });
+      await expect(answerTurn.getByText(`Delegated response from session ${controller.id}: biome`, { exact: true })).toBeVisible({ timeout: 15_000 });
       await expect(dashboard.getByLabel("Chosen: biome").first()).toBeVisible();
+      if (process.env.MC_E2E_EVIDENCE === "1") {
+        await answerTurn.screenshot({ path: join(artifactsDir("session-control"), "delegated-review-turn.png") });
+      }
 
       // The review channel also carries a free-text answer to a review the target did not ask itself.
       const tokenHeaders = { "content-type": "application/json", "x-harness-token": (await import("node:fs")).readFileSync(join(daemon.home, "token"), "utf8").trim() };

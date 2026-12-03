@@ -727,7 +727,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     category: "voice",
     anchor: "voice/spoken-replies",
     keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M",
-      "direct answers", "answer aloud", "addressed spoken messages", "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice"],
+      "work started", "completion acknowledgment", "direct answers", "answer aloud", "addressed spoken messages", "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice"],
     kind: "jump",
     backup: backupDomains("voice"),
   },

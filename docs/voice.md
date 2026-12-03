@@ -946,6 +946,8 @@ the utterance and the word is ordinary speech.
 | Cancel window (duration or Off) | Listening | `cancelWindow { enabled, seconds }` | on, 4 seconds |
 | When unsure (Ask or Show) | Names & routing | `whenUnsure` | `show` |
 | Speak replies aloud | Spoken replies | `speech.playback` | on |
+| Work started (preview) | Spoken replies | `spokenReplies.workStarted` | off |
+| Completion acknowledgment (preview) | Spoken replies | `spokenReplies.completionAcknowledgment` | off |
 | Direct answers (preview) | Spoken replies | `spokenReplies.directAnswers` | on |
 | When to answer aloud (preview) | Spoken replies | `spokenReplies.scope` | Addressed spoken messages |
 | Addressed messages (preview) | Spoken replies | `spokenReplies.intent` | Questions only |
@@ -1188,8 +1190,23 @@ A producer opens an announcement job with
 its event key, voice, priority (`interactive` for a direct answer, served with routing questions;
 `background` for notices) and policy checks, and the speech manager alone claims the key and
 records the handoff (`src/server/voice/announcement-claims.ts`). A direct answer and a completion
-acknowledgment share one final slot per recipient and originating request. The first to claim
-that slot can play. A start acknowledgment uses a separate slot for the same recipient and request.
+acknowledgment share one final slot per recipient and originating request. An eligible direct answer takes precedence. A start acknowledgment uses a separate slot for the same recipient and request.
+With **Work started** enabled, the recipient reports taking a delivered task through
+`spoken_reply` with its request ID, kind `work` and `final: false`. Queued sends and ordinary
+questions stay quiet. For a request anchored to a native transcript, the daemon waits for
+the matching user record before accepting the start. For a steer sent to a busy session,
+the native receipt must show that the agent read that input. Its final reply still requires
+separate verification. The daemon checks the transcript again before
+handing the cue to the listener. If another input takes over the turn, the queued start stays silent. An ended turn also silences its start
+even if the written reply cannot produce a completion cue. A verified final also withdraws an unplayed start.
+**Completion acknowledgment** says “My reply is ready.” even when the final describes a blocker
+or a PR waiting for CI. Turn off Direct answers and leave Completion acknowledgment on to hear
+when a work reply arrives without speaking its contents. If you turn off Direct answers while
+a direct answer to work is queued, you hear “My reply is ready.” only if Completion acknowledgment
+was enabled when the verified final arrived and stays enabled through playback handoff.
+Turning Completion acknowledgment back on applies to future replies. Information replies can speak only as direct answers.
+Muting the source silences both cues.
+
 The manager also applies the
 spoken-line budget to every producer's rendered line before synthesis and again before handoff,
 dropping a line over it rather than cropping it. The review and report owners are each handed

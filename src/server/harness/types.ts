@@ -288,14 +288,15 @@ export interface TranscriptForwardPage<T = TranscriptMessage> {
 }
 
 /** Native records that can prove ownership of a written final. Lifecycle and parent links
- * are retained even when they have no representation in the dashboard. */
+ * are retained even when they have no representation in the dashboard. A user record with
+ * confirmsUptake proves that input was read even when it joined an already-running turn. */
 export type NativeReplyRecord = { threadId?: string; turnId?: string } & (
   | { kind: "start"; turnId: string }
   | { kind: "end"; turnId: string }
   | { kind: "abort" }
   | { kind: "complete"; turnId: string; text: string }
   | { kind: "link"; id: string; parentId: string | null }
-  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; parentId?: string | null; takenMidTurn?: boolean; final?: boolean; awaitsCompletion?: boolean }
+  | { kind: "message"; id: string; role: "user" | "assistant"; text: string; parentId?: string | null; confirmsUptake?: boolean; final?: boolean; awaitsCompletion?: boolean }
 );
 export type EmitReplyRecord = (record: NativeReplyRecord) => void;
 export type ReplyEvidencePage = Omit<TranscriptForwardPage, "messages" | "finishOversizedRecord"> & {

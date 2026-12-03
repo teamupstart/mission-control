@@ -1,5 +1,8 @@
 // Deterministic responders call the same stdio server or installed extension tool as the harness.
 // A second connection retries the proposal before either connection writes a final.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { parse } from "smol-toml";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -60,6 +63,15 @@ export async function probeFinal(prompt, connect, waitForInput) {
       const requestedCall = /If another input arrives .*?call spoken_reply .*? with (\{[^\n]+\}) and follow/u.exec(instruction);
       const finalInstruction = sawInput && requestedCall ? await bridge.call(JSON.parse(requestedCall[1])) : instruction;
       return writtenFinal(receiptLine(finalInstruction));
+    } finally { await bridge.close(); }
+  }
+  if (prompt.startsWith("Fix CI for the spoken adapter probe") && prompt.includes("kind work and final false")) {
+    const bridge = await connect();
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        assert.match(await bridge.call({ requestId: id, kind, final: false }), /^Continue the task/);
+      }
+      while (!existsSync(join(process.env.MC_E2E_RECORD_DIR, "release-work-final"))) await delay(50);
     } finally { await bridge.close(); }
   }
   let marker;

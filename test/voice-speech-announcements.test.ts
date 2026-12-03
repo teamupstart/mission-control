@@ -133,6 +133,71 @@ test("a policy change during synthesis rebuilds the words once, and a refused ha
   assert.equal(manager.speak(instance), null);
 });
 
+test("turning off Direct answers before handoff delivers one generic work completion on the same final key ahead of a waiting inbox notice", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { createPendingTurn, claimNextPendingTurn, retireDeliveredPendingTurnKey } = await import("../src/server/db.ts");
+  const { bindWrittenReply, stageWrittenReply } = await import("../src/server/voice/direct-answer-records.ts");
+  const { admitWrittenAnswer, admitWorkStart } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { toMessage } = await import("../src/server/harness/claude/transcript.ts");
+  const { manager, instance, synthesized, finishSynthesis, claims } = harness(t);
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const before = getVoiceConfig().spokenReplies;
+  t.after(() => setVoiceConfig({ spokenReplies: before }));
+  setVoiceConfig({ spokenReplies: { directAnswers: true, completionAcknowledgment: true, workStarted: true } });
+  t.mock.method(voiceStateStore, "speakerUnavailable", () => null);
+  t.mock.getter(voiceStateStore, "speech", () => manager);
+  const registry = new Registry();
+  const sessionId = "sdk:queued-final";
+  registry.registerSdkSession({ id: sessionId, name: "Finch", cwd: "/test", agent: "claude", agentSessionId: "queued-final" });
+  const identity = registry.operatorReplyIdentity(sessionId)!;
+  const requestId = "fix-ci";
+  createPendingTurn({ noteKey: sessionId, id: requestId, text: "Fix CI", now: 1, operatorTarget: { sessionId, answerPolicy: "explicit" } });
+  const turn = claimNextPendingTurn(sessionId, 2)!;
+  retireDeliveredPendingTurnKey(requestId, turn.revision, Date.now(), null, sessionId, identity);
+  assert.equal(admitWorkStart(registry, sessionId, identity, requestId), true);
+  const start = manager.live;
+  assert.ok(start);
+  assert.equal(start.text, "I’m on it.");
+  const inbox = manager.open("announcement", "", null, job("question:waiting", "supertonic-3/F2"));
+  assert.ok(inbox);
+  const answer = "A signing key is missing.";
+  const receipt = stageWrittenReply(sessionId, identity, { requestId, kind: "work", final: true, takeaway: answer })?.receipt;
+  assert.ok(receipt);
+  const message = toMessage({ type: "assistant", uuid: "verified-final", message: { role: "assistant", stop_reason: "end_turn",
+    content: answer + "\n\n[mission-control:final receipt=" + receipt + "]" } })!;
+  assert.equal(bindWrittenReply(identity, message), requestId);
+  admitWrittenAnswer(registry, sessionId, requestId, "receipt");
+  const final = manager.live;
+  assert.ok(final);
+  assert.equal(start.state, "stopped");
+  assert.notEqual(final.id, inbox.id, "the waiting inbox notice must not take the withdrawn start’s place");
+  assert.equal(final.text, answer);
+  await finishSynthesis(); // Resolve the already withdrawn start's in-flight synthesis.
+  assert.equal(manager.speak(instance), null);
+  setVoiceConfig({ spokenReplies: { directAnswers: false } });
+  manager.revalidate();
+  await finishSynthesis();
+  assert.equal(manager.speak(instance), null, "the original answer audio never reaches the listener");
+  setVoiceConfig({ spokenReplies: { directAnswers: true } });
+  manager.revalidate();
+  await finishSynthesis();
+  assert.deepEqual(synthesized.map(entry => entry.text), ["I’m on it.", answer, "My reply is ready."]);
+  assert.equal(final.text, "My reply is ready.");
+  assert.equal(manager.speak(instance)?.id, final.id);
+  const finalKey = `final:session:${sessionId}:${requestId}`;
+  assert.deepEqual(claims.handed, [finalKey]);
+  manager.event(final.id, instance, "ended");
+  await finishSynthesis();
+  assert.equal(manager.speak(instance)?.id, inbox.id);
+  assert.deepEqual(claims.handed, [finalKey, "question:waiting"]);
+});
+
 test("revalidation drops waiting lines and stops a handed-off line whose words policy no longer allows", async t => {
   const { manager, instance, finishSynthesis } = harness(t);
   let eligible = true;

@@ -49,18 +49,14 @@ function seedArchivedTask(daemon: DaemonHandle, fromId: string, title: string): 
   return id;
 }
 
-async function dispatch(page: Page, daemon: DaemonHandle, task: string): Promise<void> {
-  await page.getByRole("button", { name: "Dispatch" }).click();
-  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
-  await expect(dialog).toBeVisible();
-  await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
-  // RepoCombobox portals its list over the form. Close it before reaching fields below.
-  await page.keyboard.press("Escape");
-  await dialog.getByPlaceholder("What should this agent do?").fill(task);
-  // Explicitly no post-work Workflow: this repo is not allowlisted for Live delivery.
-  await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
-  await dialog.getByRole("button", { name: "Dispatch now" }).click();
-  await expect(dialog).toBeHidden();
+async function openReportingAgent(page: Page, daemon: DaemonHandle, title: string): Promise<BoundSession> {
+  const task = await api<{ id: string }>(daemon, "/api/tasks", {
+    repoRoot: daemon.repo, title, intent: title, agent: "claude", runtime: "sdk", workflowId: null,
+  });
+  const session = await boundSession(daemon, task.id);
+  await waitForDriverIdle(daemon, session.id);
+  await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: title, exact: true }).click();
+  return session;
 }
 
 /** The SDK driver's durable turn boundary, so the next message is not queued behind one. */
@@ -86,6 +82,7 @@ test("an agent's reply names other tasks by title, including one the dashboard n
     intent: "Create the verdict table.",
     title: LIVE_TITLE,
     backlog: true,
+    enabled: false,
     workflowId: null,
   });
   const archivedId = seedArchivedTask(daemon, live.id, ARCHIVED_TITLE);
@@ -93,12 +90,10 @@ test("an agent's reply names other tasks by title, including one the dashboard n
   expect(known.map((task) => task.id), "the dashboard's task list never hears of the seeded task")
     .not.toContain(archivedId);
 
-  await dispatch(dashboard, daemon, "answer questions about the backlog");
-  await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
+  const { id: sessionId } = await openReportingAgent(dashboard, daemon, "answer questions about the backlog");
   const card = dashboard.locator(".console-detail");
   const reply = card.getByPlaceholder(/^Reply to this session/);
   await expect(reply).toBeEnabled();
-  const [{ id: sessionId }] = await api<Array<{ id: string }>>(daemon, "/api/sessions");
   const assistant = (text: string): Locator =>
     card.locator(".turn-assistant").getByText(text, { exact: true });
   await expect(assistant("Mock reply to: answer questions about the backlog")).toBeVisible();
@@ -158,15 +153,13 @@ async function reportingSession(dashboard: Page, daemon: DaemonHandle) {
     intent: "Create the verdict table.",
     title: LIVE_TITLE,
     backlog: true,
+    enabled: false,
     workflowId: null,
   });
   const archivedId = seedArchivedTask(daemon, live.id, ARCHIVED_TITLE);
-  await dispatch(dashboard, daemon, "report on the backlog");
-  await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
+  const session = await openReportingAgent(dashboard, daemon, "report on the backlog");
   const card = dashboard.locator(".console-detail");
-  await expect(card.locator(".turn-assistant").first()).toBeVisible({ timeout: 30_000 });
-  const session = await boundSession(daemon);
-  await waitForDriverIdle(daemon, session.id);
+  await expect(card.getByPlaceholder(/^Reply to this session/)).toBeEnabled();
   return { card, session, liveId: live.id, archivedId };
 }
 
@@ -298,10 +291,10 @@ interface BoundSession {
   cwd: string | null;
 }
 
-async function boundSession(daemon: DaemonHandle): Promise<BoundSession> {
+async function boundSession(daemon: DaemonHandle, taskId: string): Promise<BoundSession> {
   let found: BoundSession | undefined;
   await expect.poll(async () => {
-    found = (await api<BoundSession[]>(daemon, "/api/sessions")).find((s) => s.agentSessionId !== null && s.cwd);
+    found = (await api<Array<BoundSession & { task?: { id: string } }>>(daemon, "/api/sessions")).find((s) => s.task?.id === taskId && s.agentSessionId !== null && s.cwd);
     return Boolean(found);
   }, { timeout: 30_000, message: "the dispatched session binds a conversation" }).toBe(true);
   return found!;

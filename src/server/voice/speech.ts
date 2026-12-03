@@ -55,14 +55,16 @@ export interface AnnouncementJob {
   priority: "interactive" | "background";
   /** The speaker's exact built-in voice. Never replaced by the global or a system voice. */
   voice: VoiceSpeechVoice;
-  /** Whether it may still be heard: enabled, unmuted, still actionable and fresh. */
-  valid(): boolean;
+  /** Whether it may still be heard. A superseded start may finish once its audio reached the listener. */
+  valid(alreadyDelivered?: boolean): boolean;
   /**
    * The line as current policy renders it (privacy, the latest title). The manager speaks it only
    * within the shared budget (`boundedSpokenLine`: two sentences, 25 words) and drops a line over
    * it without cropping, so a producer that wants a fallback renders the fallback itself.
    */
   render(): string;
+  /** A bounded producer check just before handoff. Pending keeps prepared audio private until a retry. */
+  checkHandoff?(): boolean | "pending";
   /** Told once the handoff is recorded, so the producer can freeze what was said. */
   handedOff?(): void;
 }
@@ -350,7 +352,7 @@ export class VoiceSpeechManager {
       if (!announcement || item.job.state === "stopping") continue;
       // Handed-off audio cannot be rebuilt: stop it if its words no longer match policy.
       const stale = item.hold && spokenLine(announcement) !== item.job.text;
-      if (!announcement.valid() || stale) this.stop(item.job.id);
+      if (!announcement.valid(item.delivered) || stale) this.stop(item.job.id);
     }
   }
 
@@ -386,10 +388,10 @@ export class VoiceSpeechManager {
     const target = this.deps.target(job.purpose, announcement?.voice);
     if (!target || (announcement && !announcement.valid())) return this.finish(item, announcement ? "stopped" : "failed");
     job.voice = target.voice;
+    const deadline = this.deps.now() + VOICE_SPEECH_PREPARE_LIMIT_MS;
     if (target.voice.engine === "neural") {
       this.deps.changed();
       if (!this.jobs.has(job.id)) return;
-      const deadline = this.deps.now() + VOICE_SPEECH_PREPARE_LIMIT_MS;
       const expire = () => this.finish(item, "failed");
       this.arm(item, VOICE_SPEECH_PREPARE_LIMIT_MS, expire);
       for (let attempt = 1; ; attempt++) {
@@ -420,6 +422,12 @@ export class VoiceSpeechManager {
         }
       }
     }
+    this.handOff(item, deadline);
+  }
+
+  private handOff(item: Playback, deadline: number) {
+    const { job, announcement } = item;
+    if (this.deps.now() >= deadline) return this.finish(item, "failed");
     if (announcement && this.deps.holdAnnouncements?.()) {
       // The talk key went down during synthesis. Nothing was handed off: wait for `resume`, which
       // prepares again (the synthesizer's cache makes that cheap) and rechecks every policy.
@@ -430,10 +438,17 @@ export class VoiceSpeechManager {
       return;
     }
     const current = this.deps.target(job.purpose, announcement?.voice);
-    if (!current || !this.announced.has(current.instance) || current.voice.engine !== job.voice.engine ||
+    if (!current || !this.announced.has(current.instance) || current.voice.engine !== job.voice?.engine ||
         current.voice.id !== job.voice.id) return this.finish(item, "failed");
     if (announcement) {
-      if (!announcement.valid() || spokenLine(announcement) !== job.text || !this.deps.claims?.handOff(announcement.eventKey)) {
+      if (!announcement.valid() || spokenLine(announcement) !== job.text) return this.finish(item, "stopped");
+      const ready = announcement.checkHandoff?.();
+      if (ready === "pending") {
+        // Continue at the next page without synthesizing again or extending the preparation deadline.
+        this.arm(item, Math.min(100, deadline - this.deps.now()), () => this.handOff(item, deadline));
+        return;
+      }
+      if (ready === false || !this.deps.claims?.handOff(announcement.eventKey)) {
         return this.finish(item, "stopped");
       }
       announcement.handedOff?.();

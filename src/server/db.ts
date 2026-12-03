@@ -364,7 +364,9 @@ let db: DatabaseSync | undefined;
 // 81: bind generated operator request markers to the native user records that received them.
 // 82: retain native request-to-final ancestry while scanning and stage replies with or without a receipt.
 // 83: retain the digest of a plain final proposed before a Codex turn received another input.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 83;
+// 84: consume the first authenticated work-start receipt per operator delivery.
+// 85: retain the observed end of a work turn independently of its verified written final.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 85;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4057,6 +4059,8 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     addColumn(d, "pending_turns", "operator_scan_offset", "INTEGER");
     d.exec(`CREATE INDEX IF NOT EXISTS idx_operator_reply_scan_session ON operator_request_deliveries(session_id)
       WHERE final_record_id IS NULL AND cancelled_at IS NULL`);
+    addColumn(d, "operator_request_deliveries", "work_started_at", "INTEGER");
+    addColumn(d, "operator_request_deliveries", "work_turn_ended_at", "INTEGER");
     addColumn(d, "operator_request_deliveries", "legacy_final_hash", "TEXT");
     addColumn(d, "operator_request_deliveries", "proposed_final_hash", "TEXT");
     addColumn(d, "pending_turns", "operator_initial_identity", "TEXT");

@@ -107,11 +107,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/git/worktree-activity.ts": [
     { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Git stream reader" },
   ],
-  "src/server/harness/claude/sdk-deps.ts": [
-    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Claude SDK local-spawn callback uses the harness-resolved CLI path and reports its exact child identity for transfer recovery" },
-  ],
-  "src/server/harness/codex/sdk-deps.ts": [
-    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Codex path resolved by the harness before transport creation" },
+  "src/server/sdk/spawn-child.ts": [
+    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "untracked SDK launch of the harness-resolved executable" },
+    { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed launch shell waits for durable child registration before executing the resolved SDK binary" },
   ],
   "src/server/harness/pi/model-catalog.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Pi path resolved before catalog discovery" },

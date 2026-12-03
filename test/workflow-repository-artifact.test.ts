@@ -8873,7 +8873,7 @@ test("opening a pre-upgrade supervisor database preserves its outstanding reader
   f.db.prepare("VACUUM INTO ?").run(database);
   const old = new DatabaseSync(database);
   try {
-    old.exec(`PRAGMA user_version=95;
+    old.exec(`PRAGMA user_version=96;
       ALTER TABLE workflow_repository_local_owners DROP COLUMN lease_cleanup_claimed;
       ALTER TABLE workflow_repository_local_owners DROP COLUMN lease_deleted;`);
     old.prepare("INSERT INTO workflow_repository_local_owners(workload_id, lease_id, lease_nonce) VALUES(?,?,?)")

@@ -748,6 +748,8 @@ export type ControlSpec =
  * pane-backed whatever this slot says. See `docs/plans/agent-sdk-sessions/plan.md`.
  */
 export interface SdkSpec {
+  /** The session runtime lives entirely in its owning daemon and cannot survive that process. */
+  runsInDaemon?: true;
   /** The SDK accepts a caller-supplied identifier on the native user message. */
   clientMessageIds?: true;
   /**
@@ -901,7 +903,14 @@ export interface ResidentMcpLaunch {
   privateDir: string;
 }
 
+/** Identifies every child authorized by one supervisor launch, including replacements. */
+export interface SdkChildOwner {
+  driverInstance: string;
+  record(pid: number): () => void;
+}
+
 export interface SdkLaunchOptions {
+  childOwner?: SdkChildOwner;
   /** Launch-only. Never persist or project the resolved values. */
   namedEnvironment?: NamedAgentEnvironment;
   /** Profile-owned state, shared across runs and recreated on SDK restore. */
@@ -1035,6 +1044,8 @@ export interface SdkSessionHandle {
    * Missing/null is unknown, never absence. This is not a signal or eviction target.
    */
   readonly recoveryProcessId?: number | null;
+  /** Positive termination of the owned runtime. An ended event stream alone cannot supply this proof. */
+  readonly runtimeClosed?: Promise<void>;
   /** Structured lifecycle. The supervisor pumps this until it ends. */
   events: AsyncIterable<SdkEvent>;
   /**

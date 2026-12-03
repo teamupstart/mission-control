@@ -1242,7 +1242,7 @@ export class Dispatcher {
         // the one its wrapper runs from. The agent is discovered, and announced, before this
         // function gets control back, and the registry installs the launch record when it
         // first sees the agent beneath THIS wrapper. Settled when the launch ends below.
-        expectedWorkUnit = expectTerminalLaunchWorkUnit(stateHome, workUnitId, null, named?.missing, named?.unread);
+        expectedWorkUnit = expectTerminalLaunchWorkUnit(stateHome, workUnitId, null, named?.missing, named?.unread, extraDirs);
         // The real spawner owns cleanup even if the backend cannot confirm its outcome.
         if (!this.deps.spawn) pendingAgentStateHome = null;
         home = await spawnTerminal(label, wt.path, agentBin, agentArgs, {

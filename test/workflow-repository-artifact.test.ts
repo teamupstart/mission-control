@@ -33,6 +33,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { REPOSITORY_DEFAULT_BUDGETS, REPOSITORY_OPERATION_IDS, type PersonaWorkloadRequest, REPOSITORY_HISTORY_POLICY_V1 } from "../src/shared/repository-access.ts";
 import { openDb } from "../src/server/db.ts";
+import { validateNativeSymlinkPublicationBinding } from "../src/server/symlink-publication.ts";
 import { nativePlanFiles } from "../src/server/plans/native.ts";
 import { clearWorkflowTables, WorkflowStore } from "../src/server/workflows/store.ts";
 import { WorkflowRepositoryArtifactService } from "../src/server/workflows/repository-artifact/service.ts";
@@ -6346,6 +6347,48 @@ test("maintenance retries discard after publication recovery sync fails in the s
   assert.equal(f.service.status().bytes, 0);
   await f.service.discard(candidate);
   assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+});
+
+test("ENOSPC publishing the completed manifest discards the pending allocation and preserves the previous snapshot", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "previous snapshot");
+  const previous = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(previous);
+  f.write("file", "new checkout contents");
+
+  const pending = join(realpathSync(f.root), "pending");
+  const fault = Object.assign(new Error("cannot publish manifest"), { code: "ENOSPC" });
+  const addon = createRequire(import.meta.url).cache[nativeAddon]!;
+  const original = validateNativeSymlinkPublicationBinding(addon.exports);
+  let allocation = "";
+  addon.exports = Object.create(original, {
+    renameNoReplaceAsync: { async value(source: string, destination: string) {
+      if (basename(source) !== "manifest.tmp") return original.renameNoReplaceAsync(source, destination);
+      allocation = dirname(dirname(source));
+      assert.equal(dirname(allocation), pending);
+      assert.equal(source, join(allocation, "artifact", "manifest.tmp"));
+      assert.equal(destination, join(allocation, "artifact", "manifest.json"));
+      assert.equal(existsSync(destination), false);
+      assert.ok(storage.hasCharge(allocation));
+      const staged = readFileSync(source, "utf8");
+      manifestSchema.parse(JSON.parse(staged));
+      assert.notEqual(createHash("sha256").update(staged).digest("hex"), previous.digest);
+      throw fault;
+    } },
+  });
+  try {
+    await assert.rejects(f.prepare(), { code: "ENOSPC", cause: fault, message: /Free space on the Mission Control data volume/ });
+  } finally {
+    addon.exports = original;
+  }
+  assert.equal(storage.hasCharge(allocation), false);
+  assert.deepEqual(readdirSync(pending), []);
+  assert.deepEqual(readdirSync(join(f.root, "digests")), [previous.digest]);
+  assert.deepEqual(f.service.artifacts().map(row => row.digest), [previous.digest]);
+  const active = f.service.activeSnapshot(previous.submissionId);
+  assert.ok(active);
+  assert.equal((await f.service.verify(active, signal)).digest, previous.digest);
 });
 
 test("ENOSPC during promotion leaves the previous valid snapshot as the only publication", async t => {

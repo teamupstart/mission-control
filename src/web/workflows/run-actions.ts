@@ -525,7 +525,9 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
           + ` It reuses exactly ${reusedImageCount} image${reusedImageCount === 1 ? "" : "s"};`
           + " no new image evidence can be added to this replay.",
         confirmLabel: preview ? "Preview unchanged" : "Submit unchanged",
-        confirmHint: "Starts a new round against the existing evidence snapshot",
+        confirmHint: availability.requestId
+          ? "Reviews this snapshot in the same round"
+          : "Starts a new round against the existing evidence snapshot",
       },
     };
   }
@@ -534,7 +536,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
     const _unsupported: never = primary;
     return null;
   }
-  if (availability.requestId && primary === "resubmit") {
+  if (availability.captureSubmissionId || availability.requestId) {
     return {
       id: "retry-repository-capture", kind: "resubmit", label: "Retry repository capture",
       tooltip: "Capture the checkout again using this round’s reserved evidence",

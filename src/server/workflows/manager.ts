@@ -247,7 +247,7 @@ import {
   canGrantRepairBudget,
   infrastructureRecoveryAvailable,
   inspectorRecoveryCanRecheck,
-  manualCaptureRequestId,
+  supportsRepositoryCaptureRetry,
   repositoryCaptureNeedsSpace,
 } from "./recovery.ts";
 import { TOUR_DEMO_RUN_ID, seedWorkflowsTourDemoRun } from "./tour-demo-run.ts";
@@ -2583,7 +2583,7 @@ export class WorkflowManager {
     now: number,
   ): PreparedWorkflowRun | null {
     const retrySpaceFailure = repositoryCaptureNeedsSpace(run) && binding.state === "active"
-      && manualCaptureRequestId(binding.id, submission) !== null
+      && supportsRepositoryCaptureRetry(binding.id, submission)
       && this.store.latestSubmission(run.id)?.id === submission.id;
     const resumed = this.store.resumeCapture(
       run.id,
@@ -2704,15 +2704,25 @@ export class WorkflowManager {
       return { ok: false, reason: "unsupported_mode", message: EXTERNAL_MANUAL_ROUND_REFUSAL };
     }
     const key = manualWorkflowTriggerKey(binding.id, input.requestId);
-    if (this.store.expiredSubmissionReceipt(key)) return EXPIRED_MANUAL_SUBMISSION;
-    this.stageSubmitEvidence(binding.id, input.evidence ?? [], now);
-    const existing = this.store.submissionByTrigger(key);
+    let existing: WorkflowSubmission | null;
+    if (input.captureSubmissionId !== undefined) {
+      // This operation addresses a reservation. Even a stale click must never
+      // fall through to staging uploads or allocating a fresh repair round.
+      existing = this.store.latestSubmission(run.id);
+      if (!existing || existing.id !== input.captureSubmissionId || binding.state !== "active"
+        || !supportsRepositoryCaptureRetry(binding.id, existing) || existing.status === "cancelled"
+        || (existing.status === "failed" && !repositoryCaptureNeedsSpace(run))) {
+        return { ok: false, reason: "conflict", message: "This submission is no longer eligible for repository capture retry" };
+      }
+    } else {
+      if (this.store.expiredSubmissionReceipt(key)) return EXPIRED_MANUAL_SUBMISSION;
+      existing = this.store.submissionByTrigger(key);
+    }
     if (existing) {
-      const existingRun = this.store.getRun(existing.runId) ?? run;
-      if (existingRun.id !== run.id) {
+      if (existing.runId !== run.id) {
         return { ok: false, reason: "conflict", message: "This request belongs to another workflow run" };
       }
-      const resumed = this.resumeReservedCapture(binding, existingRun, existing, now);
+      const resumed = this.resumeReservedCapture(binding, run, existing, now);
       if (resumed) {
         return this.captureAndActivate(
           resumed.binding,
@@ -2724,20 +2734,20 @@ export class WorkflowManager {
       }
       if (
         existing.status === "failed"
-        && existingRun.currentPhase === "unchanged_evidence"
+        && run.currentPhase === "unchanged_evidence"
       ) {
         if (
           input.resubmitUnchanged
           && binding.state === "active"
-          && existingRun.status === "waiting_for_session"
+          && run.status === "waiting_for_session"
         ) {
-          const version = this.store.getWorkflowVersionById(existingRun.workflowVersionId);
+          const version = this.store.getWorkflowVersionById(run.workflowVersionId);
           if (!version || (workflowRequiresRepositoryCapture(version.graph, workflowCapturedLocalInspector(existing.evidence), existing) && !this.store.hasActiveRepositoryClaim(existing.id))) {
             return { ok: false, reason: "conflict", message: "The original submitted checkout is unavailable. Submit a new capture." };
           }
           const revived = this.store.reviveFailedSubmission(
             existing.id,
-            existingRun.id,
+            run.id,
             "unchanged_evidence",
             now,
           );
@@ -2749,12 +2759,12 @@ export class WorkflowManager {
               current: this.store.getSubmission(existing.id),
             };
           }
-          this.store.appendEvent(existingRun.id, "resubmit_unchanged_confirmed", {
+          this.store.appendEvent(run.id, "resubmit_unchanged_confirmed", {
             submissionId: existing.id,
             triggerKey: existing.triggerKey,
           }, now);
           this.engine.activateSubmission(existing.id);
-          const activatedRun = this.store.getRun(existingRun.id) ?? existingRun;
+          const activatedRun = this.store.getRun(run.id) ?? run;
           this.publishRun(activatedRun.id);
           return {
             ok: true,
@@ -2769,12 +2779,12 @@ export class WorkflowManager {
           ok: false,
           reason: "unchanged_evidence",
           message: "The evidence snapshot is unchanged; confirm this same resubmission to continue",
-          current: this.presentRunResult({ run: existingRun, submission: existing }),
+          current: this.presentRunResult({ run, submission: existing }),
         };
       }
       return {
         ok: true,
-        value: { run: existingRun, submission: existing },
+        value: { run, submission: existing },
         idempotent: true,
       };
     }
@@ -2836,6 +2846,7 @@ export class WorkflowManager {
      */
     // The latest snapshot is packaging evidence, not a semantic review of this tree.
     // An explicit fresh-review request must not demand another code change first.
+    this.stageSubmitEvidence(binding.id, input.evidence ?? [], now);
     const needsFreshReview = workflowInspectorGateNeedsFreshReview(activeGate);
     const reviewUnchanged = needsFreshReview || workflowResubmitRerunsWithheldChecks(run);
     if (!input.resubmitUnchanged && !reviewUnchanged) {
@@ -2876,6 +2887,7 @@ export class WorkflowManager {
       triggerSource: "manual",
       triggerKey: key,
       evidenceGroupKey: `manual:${binding.noteKey}:${input.requestId}`,
+      allowUnchanged: input.resubmitUnchanged || reviewUnchanged,
       context: {},
       evidence: {},
       now,
@@ -2889,7 +2901,6 @@ export class WorkflowManager {
       created.run,
       created.submission,
       latest.evidenceFingerprint,
-      input.resubmitUnchanged || reviewUnchanged,
     );
   }
 
@@ -8510,7 +8521,7 @@ export class WorkflowManager {
     beforeActivate?: (captured: WorkflowSubmission) => Promise<false | (() => boolean)>,
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
     // The root's durable boundary also covers Foreman capture and interrupted retries.
-    allowUnchanged ||= this.store.submissionRequiresFreshPublishedReview(submission.id);
+    allowUnchanged ||= this.store.submissionAllowsUnchangedReview(submission.id);
     let candidate: WorkflowRepositoryArtifactCandidate | undefined;
     let releaseClaim = false;
     let digest: string | undefined;

@@ -32,6 +32,7 @@ import type {
   WorkflowCompletionPolicy,
   WorkflowContextSnapshot,
   WorkflowResumptionPolicy,
+  WorkflowUploadEvidenceLocator,
 } from "../src/shared/workflow.ts";
 import {
   manualWorkflowTriggerKey,
@@ -65,7 +66,7 @@ const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { WorkflowStore, workflowJson } = await import("../src/server/workflows/store.ts");
 const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
-const { stageAgentWorkflowEvidence } = await import("../src/server/workflows/images.ts");
+const { stageAgentWorkflowEvidence, stageUploadedWorkflowEvidenceSync } = await import("../src/server/workflows/images.ts");
 const { saveImageUpload } = await import("../src/server/uploads.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { setForemanConfig } = await import("../src/server/foreman/config.ts");
@@ -437,11 +438,24 @@ async function personaFeedbackRun(
   return { ...h, runId, bindingId, agentSessionId, paneId };
 }
 
-test("replaying a superseded failed capture leaves the latest low-space submission blocked", async t => {
-  const h = await personaFeedbackRun("superseded-capture", "v-superseded-capture", "manual");
+test("replaying a superseded failed capture leaves the latest low-space submission blocked and preserves staged and reserved evidence", async t => {
+  const checkout = realpathSync(tempDir("superseded-capture-"));
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo", checkout] });
+  t.after(() => setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] }));
+  const h = await personaFeedbackRun("superseded-capture", "v-superseded-capture", "manual", undefined, undefined, checkout);
   t.after(() => h.manager.stop());
+  const upload = (clientItemId: string): WorkflowUploadEvidenceLocator => ({
+    kind: "upload", uploadId: saveImageUpload(PNG_IMAGE, `${clientItemId}.png`).uploadId,
+    clientItemId, caption: clientItemId, repositoryScope: "repo-01",
+  });
+  const stageImage = (clientItemId: string) => stageUploadedWorkflowEvidenceSync({
+    store: h.store, noteKey: h.agentSessionId,
+    task: { repoRoot: checkout, worktreePath: checkout, baseSha: null, extraRepos: [] },
+    fallbackRoot: checkout, images: [upload(clientItemId)],
+  });
   const gate = { code: "ENOSPC", error: "Free space on the Mission Control data volume, then retry capture." };
   for (const round of [2, 3]) {
+    stageImage(`round-${round}-proof`);
     const now = Date.now();
     const { submission } = h.store.createRepairSubmission({
       id: `superseded-capture-${round}`, runId: h.runId, round, triggerSource: "manual",
@@ -458,6 +472,18 @@ test("replaying a superseded failed capture leaves the latest low-space submissi
   const replay = await h.manager.resubmit(h.runId, { requestId: "capture-2" });
   assert.ok(replay.ok && replay.idempotent);
   assert.equal(replay.value.submission.round, 2);
+  const tray = stageImage("next-round-draft");
+  assert.deepEqual(tray.images.map(image => image.clientItemId), ["next-round-draft"]);
+  const reservations = () => before.map(submission => h.store.listReservedWorkflowEvidence(submission.id));
+  const reserved = reservations();
+  assert.deepEqual(reserved.map(items => items.map(item => item.clientItemId)), [[], ["round-2-proof"], ["round-3-proof"]]);
+
+  const stale = await h.manager.resubmit(h.runId, {
+    requestId: "retry-stale", captureSubmissionId: replay.value.submission.id, evidence: [upload("stale-retry-upload")],
+  });
+  assert.ok(!stale.ok && stale.reason === "conflict");
+  assert.deepEqual(h.manager.stagedEvidence(h.bindingId), tray);
+  assert.deepEqual(reservations(), reserved);
   assert.deepEqual(h.store.latestSubmission(h.runId), current);
   assert.deepEqual(h.store.listSubmissions(h.runId), before);
   const run = h.store.getRun(h.runId)!;
@@ -467,8 +493,96 @@ test("replaying a superseded failed capture leaves the latest low-space submissi
   assert.deepEqual(h.store.listEvents(h.runId).filter(e => e.kind === "capture_resumed"), []);
 });
 
+test("explicit capture retry rejects the latest cancelled submission on an active binding", async t => {
+  const h = await personaFeedbackRun("cancelled-capture", "v-cancelled-capture", "manual");
+  t.after(() => h.manager.stop());
+  const cancelled = h.manager.cancel(h.runId, "operator");
+  assert.ok(cancelled.ok);
+  assert.equal(cancelled.value.status, "cancelled");
+  assert.equal(h.store.getBinding(h.bindingId)?.state, "active");
+  const submissions = h.store.listSubmissions(h.runId);
+  const latest = submissions.at(-1)!;
+  assert.partialDeepStrictEqual(latest, {
+    status: "cancelled", mode: "full_workflow", triggerSource: "manual",
+    triggerKey: manualWorkflowTriggerKey(h.bindingId, "round-1"),
+  });
+
+  const retry = await h.app.request(`/api/workflow-runs/${h.runId}/resubmit`, {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ requestId: "retry-cancelled", captureSubmissionId: latest.id }),
+  });
+  assert.equal(retry.status, 409);
+  assert.equal((await retry.json()).code, "workflow_conflict");
+  assert.deepEqual(h.store.getRun(h.runId), cancelled.value);
+  assert.deepEqual(h.store.listSubmissions(h.runId), submissions);
+  assert.deepEqual(h.store.listEvents(h.runId).filter(event => event.kind === "capture_resumed"), []);
+});
+
+test("explicit capture retry rejects the latest ENOSPC failure on a paused binding", async t => {
+  const h = await personaFeedbackRun("paused-capture", "v-paused-capture", "manual");
+  t.after(() => h.manager.stop());
+  const { submission } = h.store.createRepairSubmission({
+    id: "paused-capture-2", runId: h.runId, round: 2, triggerSource: "manual",
+    triggerKey: manualWorkflowTriggerKey(h.bindingId, "capture-2"), context: {}, evidence: {}, now: Date.now(),
+  });
+  h.store.setSubmissionState(submission.id, "failed");
+  const blocked = h.store.setRunState(h.runId, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" });
+  assert.equal(h.store.runSummary(h.runId)?.recovery?.resubmit?.captureSubmissionId, submission.id);
+
+  // Change only the binding so the same submission still meets the low-space retry conditions.
+  const paused = h.store.updateBinding(h.bindingId, { state: "paused" });
+  assert.equal(paused?.state, "paused");
+  const submissions = h.store.listSubmissions(h.runId);
+  assert.partialDeepStrictEqual(submissions.at(-1), { id: submission.id, mode: "full_workflow", status: "failed" });
+
+  const retry = await h.app.request(`/api/workflow-runs/${h.runId}/resubmit`, {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ requestId: "retry-paused", captureSubmissionId: submission.id }),
+  });
+  assert.equal(retry.status, 409);
+  assert.equal((await retry.json()).code, "workflow_conflict");
+  assert.deepEqual(h.store.getRun(h.runId), blocked);
+  assert.deepEqual(h.store.listSubmissions(h.runId), submissions);
+  assert.deepEqual(h.store.listEvents(h.runId).filter(event => event.kind === "capture_resumed"), []);
+});
+
+test("explicit capture retry rejects the latest inspector_only ENOSPC failure on an active binding", async t => {
+  const h = await personaFeedbackRun("inspector-only-capture", "v-inspector-only-capture", "manual");
+  t.after(() => h.manager.stop());
+  const triggerKey = manualWorkflowTriggerKey(h.bindingId, "capture-2");
+  const { submission } = h.store.createRepairSubmission({
+    id: "inspector-only-capture-2", runId: h.runId, round: 2, mode: "inspector_only",
+    triggerSource: "manual", triggerKey, context: {}, evidence: {}, now: Date.now(),
+  });
+  h.store.setSubmissionState(submission.id, "failed");
+  // Keep only the disk error in the gate state so the separate Inspector gate cannot reject this request.
+  const blocked = h.store.setRunState(h.runId, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" });
+  assert.equal(blocked.triggerSource, "manual");
+  assert.equal(h.store.getBinding(h.bindingId)?.state, "active");
+  const submissions = h.store.listSubmissions(h.runId);
+  assert.partialDeepStrictEqual(submissions.at(-1), {
+    id: submission.id, status: "failed", mode: "inspector_only", triggerSource: "manual", triggerKey,
+  });
+
+  const retry = await h.app.request(`/api/workflow-runs/${h.runId}/resubmit`, {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ requestId: "retry-inspector-only", captureSubmissionId: submission.id }),
+  });
+  assert.equal(retry.status, 409);
+  assert.equal((await retry.json()).code, "workflow_conflict");
+  assert.deepEqual(h.store.getRun(h.runId), blocked);
+  assert.deepEqual(h.store.listSubmissions(h.runId), submissions);
+  assert.deepEqual(h.store.listEvents(h.runId).filter(event => event.kind === "capture_resumed"), []);
+});
+
 test("a retained request ID replayed on another run conflicts and preserves both submissions", async t => {
-  const h = await personaFeedbackRun("cross-run-replay", "v-cross-run-replay", "manual");
+  const checkout = realpathSync(tempDir("cross-run-replay-"));
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo", checkout] });
+  t.after(() => setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] }));
+  const h = await personaFeedbackRun("cross-run-replay", "v-cross-run-replay", "manual", undefined, undefined, checkout);
   t.after(() => h.manager.stop());
   assert.ok(h.manager.cancel(h.runId, "operator").ok);
   const next = await h.manager.submit(h.bindingId, { requestId: "later-review" });
@@ -479,10 +593,18 @@ test("a retained request ID replayed on another run conflicts and preserves both
   const submissions = () => [h.runId, nextRun].map(id => h.store.listSubmissions(id).map(row => row.id));
   const before = submissions();
   assert.deepEqual(before.map(ids => ids.length), [1, 1]);
-  const replay = await h.manager.resubmit(nextRun, { requestId: "round-1" });
+  const tray = h.manager.stagedEvidence(h.bindingId);
+  const { uploadId } = saveImageUpload(PNG_IMAGE, "foreign-request.png");
+  const replay = await h.manager.resubmit(nextRun, {
+    requestId: "round-1",
+    evidence: [{ kind: "upload", uploadId, clientItemId: "foreign", caption: "Rejected upload", repositoryScope: "repo-01" }],
+  });
   assert.ok(!replay.ok);
   assert.equal(replay.reason, "conflict");
   assert.equal(replay.message, "This request belongs to another workflow run");
+  assert.deepEqual(h.manager.stagedEvidence(h.bindingId), tray);
+  const foreign = await h.manager.resubmit(nextRun, { requestId: "retry-foreign", captureSubmissionId: h.store.latestSubmission(h.runId)!.id });
+  assert.ok(!foreign.ok && foreign.reason === "conflict");
   assert.deepEqual(submissions(), before);
 });
 
@@ -1772,7 +1894,7 @@ test("a round grant after capture_error is refused with one repair round left", 
     undefined, undefined, "/repo", { maxRepairRounds: 2 });
   t.after(() => h.manager.stop());
 
-  // A session-triggered capture reaches the budget check without a manual request to replay.
+  // Round 2 uses one of the two permitted repairs.
   const now = Date.now();
   const { submission } = h.store.createRepairSubmission({
     id: "unspent-capture-2", runId: h.runId, round: 2, triggerSource: "session",
@@ -1787,6 +1909,7 @@ test("a round grant after capture_error is refused with one repair round left", 
   assert.equal(summary.maxRepairRounds, 2);
   assert.ok(summary.recovery);
   assert.equal(summary.recovery.operations.includes("grant-rounds"), false);
+  assert.equal(summary.recovery.resubmit?.captureSubmissionId, submission.id);
 
   const grant = h.manager.grantRepairRounds(h.runId, { requestId: "grant-before-limit", rounds: 1 });
   assert.equal(grant.ok, false);
@@ -1806,9 +1929,21 @@ for (const overLimit of [true, false]) {
     assert.equal(granted.value.status, "blocked");
     assert.equal(granted.value.maxRepairRounds, 2);
     const retry = { requestId: "after-freeing-space", evidence: [] };
-    assert.ok((await h.manager.resubmit(h.runId, retry)).ok);
-    assert.ok((await h.manager.resubmit(h.runId, retry)).ok);
-    assert.equal(h.store.listSubmissions(h.runId).length, 3);
+    const captureEvents = () => h.store.listEvents(h.runId).filter(event => event.kind === "submission_captured");
+    const before = captureEvents();
+    const fresh = await h.manager.resubmit(h.runId, retry);
+    assert.ok(fresh.ok);
+    assert.equal(fresh.value.submission.round, 3);
+    const captured = captureEvents();
+    assert.equal(captured.length, before.length + 1);
+    assert.partialDeepStrictEqual(captured.at(-1)?.payload, { submissionId: fresh.value.submission.id });
+    const ids = h.store.listSubmissions(h.runId).map(submission => submission.id);
+    assert.equal(ids.length, 3);
+    const replay = await h.manager.resubmit(h.runId, retry);
+    assert.ok(replay.ok && replay.idempotent);
+    assert.equal(replay.value.submission.id, fresh.value.submission.id);
+    assert.deepEqual(h.store.listSubmissions(h.runId).map(submission => submission.id), ids);
+    assert.deepEqual(captureEvents(), captured);
     await h.manager.stop();
   });
 }

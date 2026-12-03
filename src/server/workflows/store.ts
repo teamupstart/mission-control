@@ -6112,6 +6112,7 @@ export class WorkflowStore {
           round: Number(row.current_round),
           maxRepairRounds: run.maxRepairRounds,
           latest: typeof row.latest_submission_id === "string" ? {
+            id: row.latest_submission_id,
             mode: WorkflowSubmissionModeSchema.parse(row.latest_submission_mode),
             status: WorkflowSubmissionStatusSchema.parse(row.latest_submission_status),
             triggerSource: WorkflowTriggerSourceSchema.parse(row.latest_trigger_source),
@@ -7970,7 +7971,7 @@ export class WorkflowStore {
   }
 
   createRepairSubmission(
-    input: WorkflowRootSubmissionInsert,
+    input: WorkflowRootSubmissionInsert & { allowUnchanged?: boolean },
   ): { run: WorkflowRun; submission: WorkflowSubmission; idempotent: boolean } {
     return transaction(this.db, () => {
       const existing = this.submissionByTrigger(input.triggerKey);
@@ -7994,6 +7995,7 @@ export class WorkflowStore {
         triggerKey: input.triggerKey,
         round: input.round,
         ...(freshPublishedReview ? { freshPublishedReview: true } : {}),
+        ...(input.allowUnchanged ? { allowUnchanged: true } : {}),
       }, input.now);
       return {
         run: this.mustRun(input.runId),
@@ -10458,13 +10460,14 @@ export class WorkflowStore {
     return Number(row.n);
   }
 
-  /** Capture retries read the boundary frozen when the root left the reviewed-tree hold. */
-  submissionRequiresFreshPublishedReview(submissionId: string): boolean {
+  /** A capture replay uses the review decision recorded when this submission was reserved. */
+  submissionAllowsUnchangedReview(submissionId: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM workflow_events
       WHERE run_id = (SELECT run_id FROM workflow_submissions WHERE id = ?)
         AND event_kind = 'submission_created'
         AND json_extract(payload_json, '$.submissionId') = ?
-        AND json_extract(payload_json, '$.freshPublishedReview') = 1 LIMIT 1`)
+        AND (json_extract(payload_json, '$.freshPublishedReview') = 1
+          OR json_extract(payload_json, '$.allowUnchanged') = 1) LIMIT 1`)
       .get(submissionId, submissionId);
   }
 

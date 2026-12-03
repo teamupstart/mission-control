@@ -4949,7 +4949,7 @@ for (const { parentProof, childProof, changed, number, disableInspector = false,
             assert.equal(freshSubmission.round, child.round + 1,
               "an unchanged published tree still needs its outstanding full review");
             assert.equal(freshSubmission.triggerSource, "session");
-            assert.equal(h.store.submissionRequiresFreshPublishedReview(freshSubmission.id), true);
+            assert.equal(h.store.submissionAllowsUnchangedReview(freshSubmission.id), true);
             assert.equal(h.store.priorPassedJudge(runId, "upstream", freshSubmission.round), null);
             assert.equal(h.head.sha, "packaged", "automatic review must not require another push");
             return { ok: true };

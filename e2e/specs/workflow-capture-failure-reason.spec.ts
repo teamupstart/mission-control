@@ -354,12 +354,172 @@ test.describe("repository capture capacity", () => {
     return { header, detail, path, pending, submission, checkout, fault, requestId };
   }
 
-  test("other snapshot write failures retain the generic capture reason", async ({ dashboard, daemon }) => {
-    const { header, detail } = await submitWithFault(dashboard, daemon, "io");
+  test("other snapshot write failures retain the generic capture reason and reject explicit retry", async ({ dashboard, daemon }) => {
+    const { header, detail, path, submission } = await submitWithFault(dashboard, daemon, "io");
     await expect(header).toContainText("Repository artifact unavailable");
-    expect((await detail()).run.gateState).toEqual({ code: "repository_capture_unavailable", error: "Repository artifact unavailable" });
     await expect(header.getByRole("button", { name: "Retry repository capture" })).toHaveCount(0);
+    const before = await detail();
+    expect(before.run).toMatchObject({ status: "blocked", currentPhase: "capture_error" });
+    expect(before.run.gateState).toEqual({ code: "repository_capture_unavailable", error: "Repository artifact unavailable" });
+    expect(before.binding.state).toBe("active");
+    expect(before.submissions.at(-1)).toMatchObject({ id: submission.id, status: "failed", triggerSource: "manual", mode: "full_workflow" });
+
+    const retry = await dashboard.request.post(daemon.baseURL + path + "/resubmit", {
+      data: { requestId: "retry-after-eio", captureSubmissionId: submission.id },
+    });
+    expect(retry.status()).toBe(409);
+    expect(await retry.json()).toMatchObject({ code: "workflow_conflict" });
+    const after = await detail();
+    expect(after.run).toEqual(before.run);
+    expect(after.submissions).toEqual(before.submissions);
+    expect(after.events.filter(event => event.kind === "capture_resumed")).toHaveLength(0);
   });
+
+  test("retry honors Review it anyway on the last repair round after ENOSPC", async ({ dashboard, daemon }) => {
+    await api(daemon, "/api/feature-flags", { kind: "flag", id: "persona-repository-access", enabled: true }, "PUT");
+    await api(daemon, "/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
+    const sessionId = await dispatch(dashboard, daemon);
+    const session = (await api<Array<{ id: string; cwd: string }>>(daemon, "/api/sessions")).find(s => s.id === sessionId)!;
+    writeFileSync(join(session.cwd, "submitted.txt"), "submitted working line");
+    writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+    const version = await publishWorkflow(daemon, false, "read", "E2E_QUERY_SNAPSHOTS");
+    const binding = await api<{ id: string }>(daemon, "/api/workflow-bindings", {
+      workflowVersionId: version, sessionId, deliveryMode: "live", maxRepairRounds: 1,
+    });
+    const { run } = await api<Pick<WorkflowRunDetail, "run">>(daemon, `/api/workflow-bindings/${binding.id}/submit`, { requestId: "first" });
+    const path = `/api/workflow-runs/${run.id}`;
+    const detail = () => api<WorkflowRunDetail>(daemon, path);
+    await expect.poll(async () => (await detail()).run.currentPhase).toBe("persona_feedback");
+    const refused = await dashboard.request.post(daemon.baseURL + path + "/resubmit", { data: { requestId: "unchanged" } });
+    expect(await refused.json()).toMatchObject({ code: "workflow_unchanged_repository" });
+
+    const fault = join(daemon.home, "capture-space-fault");
+    writeFileSync(fault, "write");
+    await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
+    const header = dashboard.locator("header.wf-run-head");
+    await header.getByRole("button", { name: "Review it anyway" }).click();
+    const confirmation = dashboard.getByRole("dialog", { name: "Review unchanged work" });
+    await shoot(confirmation, "confirm-unchanged-review");
+    await confirmation.getByRole("button", { name: "Review it anyway" }).click();
+    await expect(header.getByRole("button", { name: "Retry repository capture" })).toBeVisible();
+    const blocked = await detail();
+    expect(blocked.run.gateState).toMatchObject({ code: "ENOSPC" });
+    expect(blocked.submissions).toHaveLength(2);
+    const reserved = blocked.submissions[1]!;
+    expect(reserved).toMatchObject({ round: 2, status: "failed" });
+
+    unlinkSync(fault);
+    await dashboard.reload();
+    await header.getByRole("button", { name: "Retry repository capture" }).click();
+    await expect.poll(async () => (await detail()).events.filter(e => e.kind === "submission_captured")).toHaveLength(2);
+    const recovered = await detail();
+    expect(recovered.submissions.map(s => s.id)).toEqual(blocked.submissions.map(s => s.id));
+    expect(recovered.run.maxRepairRounds).toBe(1);
+    expect(recovered.submissions[1]!.repositoryFingerprint).toBe(recovered.submissions[0]!.repositoryFingerprint);
+    expect(recovered.events.filter(e => e.kind === "submission_captured").at(-1)?.payload).toMatchObject({ submissionId: reserved.id });
+    expect(recovered.events.some(e => e.kind === "resubmit_refused_unchanged")).toBe(false);
+  });
+
+  for (const [recovery, title] of [
+    ["retry", "retries the same round with its reserved images"],
+    ["direct grant", "publishes one fresh snapshot after a grant"],
+    ["parked grant", "publishes one readable snapshot after a grant from parked round_limit"],
+  ] as const) {
+    test(`session capture at the repair limit ${title}`, async ({ dashboard, daemon }) => {
+      test.setTimeout(120_000);
+      await api(daemon, "/api/feature-flags", { kind: "flag", id: "persona-repository-access", enabled: true }, "PUT");
+      await api(daemon, "/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
+      const sessionId = await dispatch(dashboard, daemon);
+      const session = (await api<Array<{ id: string; cwd: string; agentSessionId?: string }>>(daemon, "/api/sessions"))
+        .find(row => row.id === sessionId)!;
+      const checkout = realpathSync(session.cwd);
+      writeFileSync(join(checkout, "submitted.txt"), "submitted working line");
+      const version = await publishWorkflow(daemon, true, "read", "E2E_QUERY_SNAPSHOTS");
+      const binding = await api<{ id: string }>(daemon, "/api/workflow-bindings", {
+        workflowVersionId: version, sessionId, deliveryMode: "live", maxRepairRounds: 1,
+      });
+      const { run } = await api<Pick<WorkflowRunDetail, "run">>(daemon, `/api/workflow-bindings/${binding.id}/submit`, { requestId: "first-round" });
+      const path = `/api/workflow-runs/${run.id}`;
+      const detail = () => api<WorkflowRunDetail>(daemon, path);
+      const captures = (result: WorkflowRunDetail) => result.events.filter(e => e.kind === "submission_captured");
+      await expect.poll(async () => captures(await detail()).length).toBe(1);
+      const initial = await detail();
+      expect(initial.repositoryReview?.snapshot?.digest).toMatch(/^[a-f0-9]{64}$/);
+      const fault = join(daemon.home, "capture-space-fault");
+      writeFileSync(fault, "promote");
+      seedEvidence(daemon, session.agentSessionId ?? sessionId, checkout, PNG);
+      writeFileSync(join(checkout, "submitted.txt"), "later checkout");
+      writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+      await expect.poll(async () => (await detail()).run.currentPhase, { timeout: 75_000 }).toBe("capture_error");
+      const blocked = await detail();
+      expect(blocked.run).toMatchObject({ status: "blocked", gateState: { code: "ENOSPC" }, maxRepairRounds: 1 });
+      expect(blocked.submissions).toHaveLength(2);
+      const failed = blocked.submissions[1]!;
+      expect(failed).toMatchObject({ triggerSource: "session", round: 2, status: "failed" });
+      expect(blocked.summary.recovery?.resubmit?.captureSubmissionId).toBe(failed.id);
+      const images = (result: WorkflowRunDetail) => result.evidenceImages?.find(row => row.submissionId === failed.id)?.images;
+      const reserved = images(blocked);
+      expect(reserved?.map(item => item.sha256).sort()).toEqual([PNG, INTACT_PNG].map(bytes => createHash("sha256").update(bytes).digest("hex")).sort());
+      expect(captures(blocked)).toEqual(captures(initial));
+      unlinkSync(fault);
+      let request: { requestId: string; captureSubmissionId?: string };
+      const grant = recovery !== "retry";
+      if (grant) {
+        request = { requestId: "fresh-after-grant" };
+        if (recovery === "parked grant") {
+          const refused = await dashboard.request.post(daemon.baseURL + path + "/resubmit", { data: request });
+          expect(refused.status()).toBe(409);
+          expect(await refused.json()).toMatchObject({ code: "workflow_round_limit" });
+          const parked = await detail();
+          expect(parked.run).toMatchObject({ status: "blocked", currentPhase: "round_limit", gateState: { parkedPhase: "capture_error" } });
+          expect(parked.submissions.map(s => s.id)).toEqual(blocked.submissions.map(s => s.id));
+          expect(captures(parked)).toEqual(captures(blocked));
+        }
+        await api(daemon, path + "/grant-rounds", { requestId: "grant-one-round", rounds: 1 });
+        await api(daemon, path + "/resubmit", request);
+      } else {
+        await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
+        const header = dashboard.locator("header.wf-run-head");
+        const retry = header.getByRole("button", { name: "Retry repository capture" });
+        await expect(retry).toBeEnabled();
+        await shoot(header, "session-ENOSPC-at-repair-limit");
+        const response = dashboard.waitForResponse(r => r.url() === daemon.baseURL + path + "/resubmit" && r.request().method() === "POST");
+        await retry.click();
+        const retried = await response;
+        expect(retried.ok()).toBe(true);
+        request = retried.request().postDataJSON();
+        expect(request).toMatchObject({ captureSubmissionId: failed.id });
+      }
+      // The fixture reviewer approves only after reading the replacement line through the snapshot.
+      await expect.poll(async () => (await detail()).run.status).toBe("completed");
+      const recovered = await detail();
+      expect(recovered.repositoryReview?.snapshot?.digest).toMatch(/^[a-f0-9]{64}$/);
+      expect(recovered.repositoryReview?.snapshot?.digest).not.toBe(initial.repositoryReview?.snapshot?.digest);
+      expect(recovered.run.maxRepairRounds).toBe(grant ? 2 : 1);
+      expect(recovered.submissions).toHaveLength(grant ? 3 : 2);
+      const latest = recovered.submissions.at(-1)!;
+      if (grant) {
+        expect(latest).toMatchObject({ triggerSource: "manual", round: 3 });
+        expect(latest.id).not.toBe(failed.id);
+        const review = recovered.attempts.find(a => a.submissionId === latest.id && a.nodeId === "reviewer");
+        expect(Object.values(recovered.repositoryReview?.citations ?? {})).toContainEqual(expect.objectContaining({
+          attemptId: review?.id, operation: "read", path: "submitted.txt", snapshotDigest: recovered.repositoryReview?.snapshot?.digest,
+        }));
+      } else {
+        expect(latest).toMatchObject({ id: failed.id, triggerSource: "session", round: failed.round });
+        expect(images(recovered)).toEqual(reserved);
+        expect(latest.evidence).toMatchObject({ images: reserved?.map(({ id, sha256 }) => expect.objectContaining({ id, sha256 })) });
+      }
+      expect(captures(recovered)).toHaveLength(2);
+      expect(captures(recovered)[1]?.payload).toMatchObject({ submissionId: latest.id });
+      const replay = await api<{ idempotent: boolean }>(daemon, path + "/resubmit", request);
+      expect(replay.idempotent).toBe(true);
+      const final = await detail();
+      expect(final.submissions.map(s => s.id)).toEqual(recovered.submissions.map(s => s.id));
+      expect(captures(final)).toEqual(captures(recovered));
+      expect(readdirSync(join(daemon.home, "workflow-repositories", "pending"))).toEqual([]);
+    });
+  }
 
   test("guard and partial ENOSPC explain the block and retry the original submission", async ({ dashboard, daemon }) => {
     const { header, detail, path, pending, submission, checkout, fault, requestId } = await submitWithFault(dashboard, daemon, "changed-image");

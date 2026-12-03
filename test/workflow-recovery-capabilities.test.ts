@@ -9,7 +9,7 @@ import { actionBlockSentence, runPosture, runRemedy, sessionActionRecheckOffered
 const context = (patch: Partial<WorkflowRecoveryContext> = {}): WorkflowRecoveryContext => ({
   status: "blocked", phase: "infrastructure_error", bindingId: "binding", bindingState: "active",
   sessionId: "session", external: false, round: 1, maxRepairRounds: 3,
-  latest: { mode: "full_workflow", status: "failed", triggerSource: "manual", triggerKey: "manual:binding:request" },
+  latest: { id: "submission", mode: "full_workflow", status: "failed", triggerSource: "manual", triggerKey: "manual:binding:request" },
   attempts: [{ state: "error" }], gate: null, completionPolicy: { kind: "none" }, bindingHasOtherRun: false,
   ...patch,
 });
@@ -91,6 +91,14 @@ test("a triage hint cannot authorize an operation missing from the allowed set",
   assert.equal(runRemedy(run as WorkflowRunSummary), null);
 });
 
+test("the final round can confirm a refused snapshot using its original request", () => {
+  const snapshot = context({ status: "waiting_for_session", phase: "unchanged_evidence", round: 2, maxRepairRounds: 1 });
+  const recovery = projectWorkflowRecovery(snapshot);
+  assert.equal(recovery.primary, "resubmit-unchanged");
+  assert.equal(recovery.resubmit?.requestId, "request");
+  assert.equal(projectWorkflowRecovery({ ...snapshot, phase: "unchanged_repository" }).primary, null);
+});
+
 test("a head-mismatch handoff retains the daemon's Inspector recheck recovery", () => {
   const d = detail(context({
     status: "waiting_for_session", phase: "inspector_head_mismatch",
@@ -137,7 +145,7 @@ test("a session action blocked by a lost session offers a round-free retry, even
   // refused as not an infrastructure failure, and only `cancel` left.
   const lost = context({
     phase: "session_action_blocked", round: 11, maxRepairRounds: 10,
-    latest: { mode: "full_workflow", status: "running", triggerSource: "manual", triggerKey: "manual:binding:request" },
+    latest: { id: "submission", mode: "full_workflow", status: "running", triggerSource: "manual", triggerKey: "manual:binding:request" },
     attempts: [{ state: "error" }], recoverableSessionAction: true,
   });
   const recovery = projectWorkflowRecovery(lost);
@@ -159,7 +167,7 @@ test("a session action blocked by a lost session offers a round-free retry, even
 test("a recoverable lost-session block does not tell the operator it will never restart", () => {
   const lost = context({
     phase: "session_action_blocked",
-    latest: { mode: "full_workflow", status: "running", triggerSource: "manual", triggerKey: "manual:binding:request" },
+    latest: { id: "submission", mode: "full_workflow", status: "running", triggerSource: "manual", triggerKey: "manual:binding:request" },
     recoverableSessionAction: true,
   });
   const recoverable = detail(lost);
@@ -181,7 +189,7 @@ test("a recoverable lost-session block does not tell the operator it will never 
 test("the action card promises a re-check only when the daemon offers one", () => {
   const lost = context({
     phase: "session_action_blocked",
-    latest: { mode: "full_workflow", status: "running", triggerSource: "manual", triggerKey: "manual:binding:request" },
+    latest: { id: "submission", mode: "full_workflow", status: "running", triggerSource: "manual", triggerKey: "manual:binding:request" },
     recoverableSessionAction: true,
   });
   const recoverable = detail(lost);

@@ -421,18 +421,21 @@ export class NativeWorktreeGit implements WorktreeGit {
     let ordinary = untracked;
     let hasUntrackedDependencies = false;
     let returnedInstallProof: string | undefined;
-    if (!tracked && untracked.length && preservePaths) {
+    if (!tracked && untracked.length && (preservePaths || (returnedInstall && "expected" in returnedInstall))) {
       try {
         const inventory = await untrackedDependencyInventory(path, oid, preservePaths, false);
-        ordinary = inventory.cleanable;
-        const cleanable = new Set(ordinary);
-        hasUntrackedDependencies = inventory.ordinary.some(entry => !cleanable.has(entry.replace(/\/$/, "")));
+        if (preservePaths) {
+          ordinary = inventory.cleanable;
+          const cleanable = new Set(ordinary);
+          hasUntrackedDependencies = inventory.ordinary.some(entry => !cleanable.has(entry.replace(/\/$/, "")));
+        }
         if (returnedInstall && inventory.ordinary.length) {
           if ("capture" in returnedInstall && !ordinary.length) {
             returnedInstallProof = await ordinaryInstallProof(path, oid, inventory.ordinary);
           } else if ("expected" in returnedInstall && ordinary.length &&
               await ordinaryInstallProof(path, oid, inventory.ordinary) === returnedInstall.expected) {
-            ordinary = [];
+            const verified = new Set(inventory.ordinary);
+            ordinary = ordinary.filter(entry => !verified.has(entry));
           }
         }
       } catch (error) {

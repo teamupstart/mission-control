@@ -2088,53 +2088,58 @@ for (const ignored of [true, false]) {
 }
 
 for (const idleChange of ["none", "added", "edited"] as const) {
-  test(`retiring an ordinary install after release protects idle work: ${idleChange}`, async t => {
-    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-    const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-    t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
-    const { origin, clone } = repository("mission-idle-install-policy-");
-    writeFileSync(join(origin, ".gitignore"), "");
-    gitIn(origin, "commit", "-qam", "leave install paths unignored");
-    gitIn(clone, "fetch", "origin");
-    const sha = gitIn(origin, "rev-parse", "HEAD");
-    let preservePaths = ["deps"];
-    const claim = steps(({ cwd }) => {
-      const root = preservePaths[0]!;
-      mkdirSync(join(cwd, root), { recursive: true });
-      writeFileSync(join(cwd, root, "installed"), root);
-      return ok;
+  for (const transition of ["change preservePaths", "disable preview"] as const) {
+    test(`retiring an ordinary install after release protects idle work: ${idleChange}, ${transition}`, async t => {
+      const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+      const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+      applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+      t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+      const { origin, clone } = repository("mission-idle-install-policy-");
+      writeFileSync(join(origin, ".gitignore"), transition === "disable preview" ? "new-install/\n" : "");
+      gitIn(origin, "commit", "-qam", "leave install paths unignored");
+      gitIn(clone, "fetch", "origin");
+      const sha = gitIn(origin, "rev-parse", "HEAD");
+      let installRoot = "deps";
+      let preservePaths = [installRoot];
+      const claim = steps(({ cwd }) => {
+        mkdirSync(join(cwd, installRoot), { recursive: true });
+        writeFileSync(join(cwd, installRoot, "installed"), installRoot);
+        return ok;
+      });
+      const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+        resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths }),
+      });
+      const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "build" } });
+      const first = await acquire();
+      assert.equal(first.outcome, "acquired", JSON.stringify(first));
+      const { path, slotId } = first.lease;
+      assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+      const installed = join(path, "deps/installed");
+      const extra = join(path, "deps/local-work");
+      assert.ok(manager.store.slot(slotId)?.returnedInstallProof);
+      installRoot = "new-install";
+      if (transition === "disable preview") applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+      else preservePaths = [installRoot];
+      if (idleChange === "added") writeFileSync(extra, "local edits");
+      if (idleChange === "edited") writeFileSync(installed, "local edits");
+      await manager.reconcile();
+      const next = await acquire();
+      if (idleChange === "none") {
+        assert.equal(next.outcome, "acquired", JSON.stringify(next));
+        assert.equal(next.lease.slotId, slotId);
+        assert.equal(existsSync(installed), false);
+        assert.equal(readFileSync(join(path, "new-install/installed"), "utf8"), "new-install");
+        assert.equal(claim.ran.length, 2);
+        assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+      } else {
+        assert.notEqual(next.outcome, "acquired");
+        assert.equal(manager.store.slot(slotId)?.state, "quarantined");
+        assert.equal(readFileSync(installed, "utf8"), idleChange === "edited" ? "local edits" : "deps");
+        if (idleChange === "added") assert.equal(readFileSync(extra, "utf8"), "local edits");
+        assert.equal(claim.ran.length, 1);
+      }
     });
-    const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
-      resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths }),
-    });
-    const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "build" } });
-    const first = await acquire();
-    assert.equal(first.outcome, "acquired", JSON.stringify(first));
-    const { path, slotId } = first.lease;
-    assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
-    const installed = join(path, "deps/installed");
-    const extra = join(path, "deps/local-work");
-    preservePaths = ["new-install"];
-    if (idleChange === "added") writeFileSync(extra, "local edits");
-    if (idleChange === "edited") writeFileSync(installed, "local edits");
-    await manager.reconcile();
-    const next = await acquire();
-    if (idleChange === "none") {
-      assert.equal(next.outcome, "acquired", JSON.stringify(next));
-      assert.equal(next.lease.slotId, slotId);
-      assert.equal(existsSync(installed), false);
-      assert.equal(readFileSync(join(path, "new-install/installed"), "utf8"), "new-install");
-      assert.equal(claim.ran.length, 2);
-      assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
-    } else {
-      assert.notEqual(next.outcome, "acquired");
-      assert.equal(manager.store.slot(slotId)?.state, "quarantined");
-      assert.equal(readFileSync(installed, "utf8"), idleChange === "edited" ? "local edits" : "deps");
-      if (idleChange === "added") assert.equal(readFileSync(extra, "utf8"), "local edits");
-      assert.equal(claim.ran.length, 1);
-    }
-  });
+  }
 }
 
 for (const extraOutput of [false, true]) {

@@ -717,7 +717,7 @@ export class WorktreeManager {
 
   private inspectIdleInstall(slot: WorktreeSlotRow, pool: WorktreePoolRow) {
     const policy = this.sweepPolicy(pool);
-    const proof = policy?.mode === "enforce" && !slot.activeLeaseId && slot.returnedInstallProof;
+    const proof = policy?.mode !== "report-only" && !slot.activeLeaseId && slot.returnedInstallProof;
     return this.deps.git.inspect(slot.path, policy?.preservePaths, proof ? { expected: proof } : undefined);
   }
 

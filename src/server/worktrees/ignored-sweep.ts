@@ -849,10 +849,11 @@ export async function verifyArchiveOmissions(path: string, sha: string, omitted:
 }
 
 /** Return individual ordinary paths for scratch inspection, or collapsed paths for selective cleanup. */
-export async function untrackedDependencyInventory(path: string, sha: string, preservePaths: readonly string[], collapse = true, installedProof?: string | null) {
+export async function untrackedDependencyInventory(path: string, sha: string, preservePaths: readonly string[] | undefined, collapse = true, installedProof?: string | null) {
   try {
     const ordinary = await listUntracked(path, false, isolatedGit, collapse);
-    if (!ordinary.length) return { ordinary, cleanable: [], displacesInstall: false };
+    // With the preview off, only the exact inventory verified at return can clear idle screening.
+    if (!preservePaths || !ordinary.length) return { ordinary, cleanable: ordinary, displacesInstall: false };
     const { cleanable, displacesInstall } = await classifyOrdinaryPaths(path, sha, preservePaths, ordinary, false, installedProof);
     return { ordinary, cleanable, displacesInstall };
   } catch (error) {

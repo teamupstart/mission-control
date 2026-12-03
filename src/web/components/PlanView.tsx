@@ -4,7 +4,7 @@ import { Markdown } from "./Markdown.tsx";
 export function PlanView({ markdown }: { markdown: string }): React.JSX.Element {
   return (
     <div className="markdown">
-      <Markdown>{markdown}</Markdown>
+      <Markdown copyButton>{markdown}</Markdown>
     </div>
   );
 }

@@ -172,7 +172,7 @@ test("the panel asks for the listing and hands it to the renderer", () => {
   );
   assert.match(panel, /const working = session\.state === "working";/);
   assert.match(panel, /working \? unlistedArtifactTurn\(messages, files\?\.pathIndex\?\.\[sessionId\] \?\? null\) : null/);
-  assert.match(panel, /<Markdown breaks onLinkClick=\{onOpenFile\} filePaths=\{filePaths\}>/);
+  assert.match(panel, /<Markdown breaks copyButton onLinkClick=\{onOpenFile\} filePaths=\{filePaths\}>/);
 });
 
 test("a transcript re-lists its checkout when a turn lands, and not on every frame", () => {

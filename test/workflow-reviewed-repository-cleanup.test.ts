@@ -299,6 +299,13 @@ test("recovery retains a failed Inspector, an older waiting reader and a downstr
   assert.equal(service.activeSnapshot(next)?.digest, newest.digest);
 });
 
+function markEvidenceReady(store: ReturnType<typeof seed>, id: string) {
+  const submission = store.getSubmission(id)!;
+  store.updateSubmissionCapture(id, { context: submission.context, evidence: submission.evidence,
+    readiness: { evaluatorVersion: "criterion_mapped_v1", status: "ready", criteria: [],
+      gapCodes: [], warningCodes: [], unavailableReason: null } });
+}
+
 async function parkAfterEvidenceDecision(t: TestContext, name: string, inspectorStatus: "passed" | "skipped",
   basis: "coverage_registration" | "substantive" = "coverage_registration") {
   const source = repository();
@@ -316,10 +323,7 @@ async function parkAfterEvidenceDecision(t: TestContext, name: string, inspector
   await capture(store, parent, source);
   store.setRunState(runId, "running", "persona_review", null);
   const original = service.activeSnapshot(parent)!;
-  const submission = store.getSubmission(parent)!;
-  store.updateSubmissionCapture(parent, { context: submission.context, evidence: submission.evidence,
-    readiness: { evaluatorVersion: "criterion_mapped_v1", status: "ready", criteria: [],
-      gapCodes: [], warningCodes: [], unavailableReason: null } });
+  markEvidenceReady(store, parent);
   const inspector = store.insertAttempt({ id: `${name}-pass`, submissionId: parent, nodeId: "inspect",
     attempt: 1, state: "running", persona: null, inputFingerprint: "frozen", now: Date.now() });
   store.finishAttemptWithReceipts(inspector.id, { verdict: { verdict: "pass" },
@@ -378,6 +382,53 @@ test("a substantive failure on ready evidence releases the snapshot and byte cha
   assert.equal(service.activeSnapshot(parent), null);
   assert.equal(existsSync(join(home, "workflow-repositories", "digests", original.digest)), false);
   assert.equal(service.status().bytes, baseline);
+});
+
+test("a late coverage verdict from a cancelled Persona cannot reopen a parked round's evidence recovery", async t => {
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const reviewers = ["substantive", "late"].map(id => ({
+    id, kind: "persona" as const, position: { x: 400, y: 0 },
+    persona: { sourcePersonaId: id, sourceRevision: 1, name: id, description: "",
+      guidanceMarkdown: "Review.", runner: null, model: null, repositoryAccess: "none" as const },
+  }));
+  const store = seed("late-audit", source.repo, {
+    nodes: [...graph.nodes.filter(n => n.id !== "inspect-again"), ...reviewers],
+    edges: [
+      { id: "repair", source: "inspect", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+      { id: "reviewed", source: "inspect", sourcePort: "pass", target: "end", targetPort: "terminal" },
+      ...reviewers.flatMap(({ id }) => [
+        { id: `start-${id}`, source: "session", sourcePort: "submitted" as const, target: id, targetPort: "activate" as const },
+        { id: `pass-${id}`, source: id, sourcePort: "pass" as const, target: "inspect", targetPort: "activate" as const },
+        { id: `return-${id}`, source: id, sourcePort: "fail" as const, target: "session", targetPort: "return_for_changes" as const },
+      ]),
+    ],
+  });
+  const id = "submission-late-audit", runId = "run-late-audit";
+  const service = WorkflowRepositoryArtifactService.forRoot(store);
+  const baseline = service.status().bytes;
+  await capture(store, id, source);
+  markEvidenceReady(store, id);
+  const manager = new WorkflowManager(new Registry(), store);
+  manager.engine.activateSubmission(id);
+  const first = store.latestAttemptForNode(id, "substantive")!;
+  const late = store.latestAttemptForNode(id, "late")!;
+  assert.ok(store.claimAttempt(first.id, "codex", null));
+  assert.ok(store.claimAttempt(late.id, "codex", null));
+  const failure = (basis: "substantive" | "coverage_registration") => ({ verdict: "fail", summary: basis,
+    requestedChanges: [{ basis, title: basis, rationale: basis, evidence: [{ kind: "goal", quote: "Review" }] }], confidence: 1 });
+  store.finishAttemptWithReceipts(first.id, { verdict: failure("substantive"), output: {},
+    receipts: [{ edgeId: "return-substantive", payload: { outcome: "fail" } }] });
+  manager.engine.activateSubmission(id);
+  assert.equal(store.getSubmission(id)?.status, "waiting_for_session");
+  assert.equal(store.getAttempt(late.id)?.state, "running");
+  await service.reconcile();
+  assert.equal(service.activeSnapshot(id), null);
+  assert.equal(service.status().bytes, baseline);
+  const verdict = failure("coverage_registration");
+  store.finishAttempt(late.id, { state: "cancelled", verdict, error: "Audit-only result after the submission stopped" });
+  assert.deepEqual(store.getAttempt(late.id)?.verdict, verdict);
+  assert.equal(store.evidenceRecoveryForSubmission(store.getRun(runId)!, store.getSubmission(id)!), null);
 });
 
 for (const mappingFailed of [true, false]) test(mappingFailed
@@ -604,6 +655,7 @@ test("a pass on one of two mutually exclusive Inspector branches reclaims the sn
     ],
   });
   await capture(store, id, source);
+  markEvidenceReady(store, id);
   const service = WorkflowRepositoryArtifactService.forRoot(store);
   const digest = service.activeSnapshot(id)!.digest;
   const tail = deferred();
@@ -646,7 +698,7 @@ test("a pass on one of two mutually exclusive Inspector branches reclaims the sn
   await until(() => store.getRun(runId)?.status === "completed");
 });
 
-test("consecutive requests for changes read distinct checkouts and release each snapshot while idle awaiting repair", async t => {
+test("consecutive Local Inspector failures with ready evidence release distinct snapshots while idle awaiting repair", async t => {
   enableLocalInspector();
   const source = repository();
   t.after(() => rmSync(source.repo, { recursive: true, force: true }));
@@ -682,11 +734,13 @@ test("consecutive requests for changes read distinct checkouts and release each 
         context: {}, evidence: {}, now: Date.now() });
     }
     await capture(store, id, source);
+    markEvidenceReady(store, id);
     const snapshot = service.activeSnapshot(id)!;
     assert.equal(service.status().bytes, baseline + snapshot.artifact.byteCount);
     const evidence = store.getSubmission(id)!.evidence;
     manager.engine.activateSubmission(id);
     await until(() => store.getRun(runId)?.status === "waiting_for_session");
+    assert.equal(store.evidenceRecoveryForSubmission(store.getRun(runId)!, store.getSubmission(id)!), null);
     assert.equal(service.activeSnapshot(id), null);
     await until(() => service.status().bytes === baseline);
     assert.equal(existsSync(join(home, "workflow-repositories", "digests", snapshot.digest)), false);
@@ -822,6 +876,31 @@ test("completion with Local Inspector disabled releases every round before reten
   await lease.release();
   await until(() => !service.artifacts().some(a => a.digest === shared.digest));
   assert.equal(existsSync(digestPath(shared.digest)), false);
+});
+
+for (const gate of [false, true]) test(`a branch reaching End cancels a queued sibling Inspector and releases its snapshot (GitHub Inspector gate: ${gate})`, async t => {
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const name = `queued-at-end-${gate}`;
+  const store = seed(name, source.repo, { nodes: graph.nodes, edges: [...graph.edges,
+    { id: "parallel-end", source: "session", sourcePort: "submitted", target: "end", targetPort: "terminal" }] });
+  if (gate) store.transact(db => db.prepare("UPDATE workflow_versions SET completion_policy_json=? WHERE id=?")
+    .run(JSON.stringify({ kind: "inspector", onFindings: "restart_workflow", missingPrAction: "wait" }), `version-${name}`));
+  const id = `submission-${name}`;
+  const service = WorkflowRepositoryArtifactService.forRoot(store);
+  const baseline = service.status().bytes;
+  await capture(store, id, source);
+  const digest = service.activeSnapshot(id)!.digest;
+  const manager = new WorkflowManager(new Registry(), store);
+  manager.engine.activateSubmission(id);
+  assert.equal(store.getSubmission(id)?.status, "completed");
+  assert.equal(store.getRun(`run-${name}`)?.status, gate ? "waiting_for_pr" : "completed");
+  const reader = store.latestAttemptForNode(id, "inspect")!;
+  assert.equal(reader.startedAt, null);
+  assert.equal(reader.state, "cancelled");
+  assert.equal(reader.error, gate ? "submission_completed" : "run_completed");
+  assert.equal(service.activeSnapshot(id), null);
+  await until(() => !existsSync(join(home, "workflow-repositories", "digests", digest)) && service.status().bytes === baseline);
 });
 
 for (const terminal of ["completed", "failed"] as const) test(`a ${terminal} run cancels the older last reader in retry_wait and reclaims its snapshot and charge`, async t => {

@@ -249,7 +249,8 @@ the checkout and its Git common directory have disappeared.
 A completed Local Inspector pass releases the run's superseded repository claims and its
 current claim once the submitted segment has no remaining repository readers or evidence
 decisions that can require the snapshot. A downstream Persona deciding on ready evidence
-can trigger same-round re-review even when it has no repository access. An Inspector
+can trigger same-round re-review even when it has no repository access. Only a completed
+Persona verdict can trigger that re-review. An Inspector
 on an unselected branch holds no claim once the recorded routing decision excludes it.
 The Pull Request action, post-PR gate and Shipping use the recorded review and tree/base
 provenance. A shipping-only action continuation needs no repository capture.
@@ -259,6 +260,8 @@ as soon as its last reader settles, even while the author is still making repair
 The next round captures the current checkout. A retry or an evidence-recovery segment
 that can resume the unfinished review keeps its frozen input. Terminal runs release unused
 claims across all rounds, including failed verdicts and reviews without Local Inspector.
+At End, queued repository readers and scheduled retries are cancelled even if the run
+continues to the GitHub Inspector gate. Readers already running keep their input until they settle.
 Verdicts, findings, evidence and publication provenance keep their own retention policies.
 
 The last claim release schedules asynchronous deletion. Other workflows sharing the digest

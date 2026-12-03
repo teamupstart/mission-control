@@ -7,7 +7,7 @@ import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repos
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
 import { previousEvidenceSubmission, submissionCoverageSelection } from "./coverage-selection.ts";
 import {
-  evaluateWorkflowEvidenceReadiness, isVerdictNode, workflowHasPendingPullRequestAction, WORKFLOW_RUN_STATUSES,
+  evaluateWorkflowEvidenceReadiness, workflowHasPendingPullRequestAction, WORKFLOW_RUN_STATUSES,
   workflowRunIsOpen, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector,
   workflowNodeReadsRepository, workflowRequiresRepositoryCapture,
 } from "@shared/workflow.ts";
@@ -9059,6 +9059,8 @@ export class WorkflowStore {
       }
     }
     if (submission.readiness?.status === "ready" && this.listAttempts(submission.id).some((attempt) => {
+      // Checks also emit Persona-shaped failures, and cancelled Personas can retain an audit verdict.
+      if (!attempt.persona || attempt.state !== "completed") return false;
       const verdict = PersonaVerdictSchema.safeParse(attempt.verdict);
       return verdict.success && verdict.data.verdict === "fail"
         && verdict.data.requestedChanges.some((change) => change.basis === undefined || change.basis === "coverage_registration");
@@ -9311,12 +9313,15 @@ export class WorkflowStore {
     const runId = run.id;
     const version = this.getWorkflowVersionById(run.workflowVersionId);
     const readers = version ? this.repositoryReaderNodes(version) : null;
-    if (!workflowRunIsOpen(run.status) && readers?.size) {
-      // The scheduler cannot dispatch a retry after End. Settle only undispatched retries.
+    if (readers?.size) {
+      // The scheduler cannot claim queued work after the run or its local submission completes.
+      const closed = !workflowRunIsOpen(run.status);
       this.db.prepare(`UPDATE workflow_node_attempts SET state='cancelled', error=?,
         retry_at=NULL, finished_at=COALESCE(finished_at,?), updated_at=?
-        WHERE state='retry_wait' AND submission_id IN (SELECT id FROM workflow_submissions WHERE run_id=?)
-          AND node_id IN (SELECT value FROM json_each(?))`).run(`run_${run.status}`, now, now, runId, JSON.stringify([...readers]));
+        WHERE state IN ('queued','retry_wait') AND submission_id IN (SELECT id FROM workflow_submissions
+          WHERE run_id=? AND (? OR (status='completed' AND round<=?)))
+          AND node_id IN (SELECT value FROM json_each(?))`).run(
+        closed ? `run_${run.status}` : "submission_completed", now, now, runId, Number(closed), throughRound, JSON.stringify([...readers]));
     }
     const retained = this.submissionsWithActiveReaders(runId, readers);
     this.db.prepare(`UPDATE workflow_repository_snapshot_claims SET state='released', released_at=?
@@ -9428,7 +9433,7 @@ export class WorkflowStore {
       const node = nodes.find(n => n.id === target);
       // A pending verdict on ready evidence may qualify for same-round re-review,
       // which inherits this input even when the node itself has no repository access.
-      const canRequestRecovery = submission.readiness?.status === "ready" && node && isVerdictNode(node);
+      const canRequestRecovery = submission.readiness?.status === "ready" && node?.kind === "persona";
       if (!completed && (readers.has(target) || canRequestRecovery)) return true;
       if (node?.kind === "session" || node?.kind === "session_action") continue;
       const port = completed ? selected.get(target) : undefined;

@@ -76,7 +76,9 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   found by its own lookup of the focused session's first review, apart from
   `initialSplitKey`. Focus otherwise follows the selection in the list only while the list
   holds focus (`InboxSplitView.tsx:153-158`), and the pane takes focus when a settled entry
-  moves the selection on (`:113-117`).
+  moves the selection on (`:113-117`). The stacking rule hides the list with `display: none`
+  while the pane fills the Inbox (`styles.css:8507-8508`), so the selected row then has no
+  layout box and cannot take focus.
 - The conversation draws each question as an `AskedQuestionCard` with its own Answer
   (`src/web/components/TranscriptPanel.tsx:1515`). Its `onAnswer` is `() => void`, wired to
   `view.onOpenReviews(session.id)` (`src/web/components/layouts/ConsoleDetail.tsx:1009`), so
@@ -174,19 +176,25 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
      asked for, never on its first.
    - **One selection at every width.** Under the flag, `AttentionInbox` computes the chosen
      key once and passes it to `InboxSplitView`, which shows it at full width and, below the
-     stacking width, as the pane that fills the Inbox. `initialQuestionId` stops its own
-     lookup and is derived from the chosen key with a helper beside `initialSplitKey`: the
-     review id of a chosen `review:<reviewId>` row, otherwise none. It therefore follows
-     every rung of both orders. It names the asked-for question when that row is listed,
-     the session's first question when the fallback chose it, and nothing when the fallback
-     chose a top row that is not a question. It can never name an ask the list did not
-     select. With the flag off, today's lookup is unchanged.
-   - **Where focus lands on open,** under the flag. At full width the selected list row
-     (`role="option"`, `aria-selected="true"`) is scrolled into view and focused, and the pane
-     shows its entry. Below the stacking width the pane fills the Inbox with the selected
-     entry and takes focus, as it already does when a settled entry moves the selection on.
-     "‹ Inbox" shows the list with the same row selected. This holds for a fallback
-     selection too. The pane's question-heading focus is used only with the flag off.
+     stacking width, as the pane that fills the Inbox. The selected question is the one the
+     chosen `review:<reviewId>` key names, at both widths, so it follows every rung of both
+     orders and can never be an ask the list did not select.
+   - **Where focus lands on open,** under the flag: one target at each width, owned by
+     `InboxSplitView`, for every selection including a fallback.
+     - **Full width:** the selected list row (`role="option"`, `aria-selected="true"`) is
+       scrolled into view and focused, and the pane shows its entry.
+     - **Below the stacking width:** the pane fills the Inbox with the selected entry and
+       takes focus, as it already does when a settled entry moves the selection on.
+       "‹ Inbox" shows the list with the same row selected.
+     - **Which one applies.** On open, `InboxSplitView` focuses the selected row when it has
+       a layout box, and the pane when the stacking rule has hidden the list. It reads the
+       layout the CSS produced, with no second width check.
+     - **No question-heading focus under the flag.** `AttentionInbox` passes no
+       `initialQuestionId` under the flag, so no `titleRef` is attached and its focus effect
+       does nothing (`AttentionInbox.tsx:196-210`, `:497`). A helper beside
+       `initialSplitKey` returns that id: none with the flag on, and today's lookup of the
+       focused session's first question with the flag off, which keeps today's heading
+       focus unchanged.
 7. **Entry points.** Under the flag:
    - `onOpenReviews` opens the Inbox instead of `setReviewSessionId`;
    - `openResidentReview` does the same;
@@ -237,9 +245,9 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
     top row, not the open report's row.
   - `initialSplitKey`, report-driven or untargeted: a pinned report wins, and with no pinned
     report the open report's row is selected before the top, exactly as today.
-  - The derived question id, for every session-targeted case above: a chosen form row gives
-    the form's review id, the session's first question row gives that review's id, and a top
-    row that is not a question gives none. It never gives an id the chosen key does not hold.
+  - The question-heading focus helper: with the flag on it returns no id for every case
+    above, so no heading takes focus on open. With the flag off it returns the focused
+    session's first question, as today.
 - **E2E, new `e2e/specs/inbox-title-bar.spec.ts`.** Enable the flag through Settings → Feature
   flags, then check:
   - The mark shows the expected amber and neutral figures, and its accessible name gives the
@@ -267,8 +275,8 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
       and focused, and that row is the task session's question, not the open report.
     - Close it and set the viewport to 700 px, as `inbox-split.spec.ts` does. Press `i`. The
       pane ("Selected item") fills the Inbox with the task session's question and holds
-      focus, and its kind label names a question, not a report. "‹ Inbox" shows the list
-      with that same first row selected.
+      focus, and its kind label names a question, not a report. No question heading holds
+      focus at either width. "‹ Inbox" shows the list with that same first row selected.
   - The card flag, the drawer ask row and the conversation Answer each open Inbox on the item.
   - **Both request types from both origins.** A task session files a `request_input` question
     and then a `request_plan_decisions` form, and a resident does the same, each through
@@ -284,9 +292,10 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   - **Exact selection within a session.** A resident files a `request_input` question and then
     a `request_plan_decisions` form. Open the resident's conversation and click the form
     card's Answer, the second of its two cards. Inbox opens with the form's row selected
-    (`aria-selected="true"`, "2 of 2") and the row focused, and the pane shows the form's decisions,
-    not the question. Answer the form. Its row leaves, the question's row is still listed and
-    pending, the badge drops by one, and the resident's `pendingReviews` goes from 2 to 1.
+    (`aria-selected="true"`, "2 of 2") and, at the spec's full width, the row focused, and the
+    pane shows the form's decisions, not the question. Answer the form. Its row leaves, the
+    question's row is still listed and pending, the badge drops by one, and the resident's
+    `pendingReviews` goes from 2 to 1.
   - With no Board search and no residents in the drawer, `need you` equals the Needs you
     header pill.
   - With a Board search that hides a Needs you session, `need you` keeps the whole-fleet count

@@ -172,6 +172,7 @@ import type {
   PipelineEngineerLifecycle,
   PipelineEngineerRunSnapshot,
 } from "./pipelines/types.ts";
+import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
 import { WorktreeManager } from "./worktrees/manager.ts";
 import { claimWarningsBlock, type WorktreeClaimWarning } from "./worktrees/claim.ts";
 import { taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
@@ -3504,8 +3505,8 @@ export async function teardownWorktree(
   /** Automatic lifecycle policy, checked before home cleanup and each destructive provider boundary. */
   beforeReturn?: (path: string) => Promise<string | null>,
   /**
-   * Automatic retention's two narrow extensions, supplied only by `reclaimForRetention` while
-   * orphaned-checkout reclaim is enabled. Every other caller keeps the rules above unchanged.
+   * Automatic retention supplies its orphaned-checkout proofs and any native return targets
+   * against which it archived local work.
    */
   extensions: TeardownExtensions = {},
 ): Promise<void> {
@@ -3576,7 +3577,7 @@ export async function teardownWorktree(
   const failures: string[] = [];
   const reclaimed: string[] = [];
   for (const tree of trees) {
-    await teardownOneWorktree(tree, legacy, manager, beforeReturn, extensions.unregistered).then(
+    await teardownOneWorktree(tree, legacy, manager, beforeReturn, extensions).then(
       () => {
         if (tree.worktreePath) reclaimed.push(tree.worktreePath);
       },
@@ -3593,6 +3594,8 @@ export async function teardownWorktree(
 
 /** See `teardownWorktree`'s `extensions`. */
 export interface TeardownExtensions {
+  /** Pin the reset plan used to exclude warm dependencies from a retention archive. */
+  retainedUnder?: ReadonlyMap<string, NativeReturnRetention>;
   /**
    * A disposable Git checkout Git no longer knows cannot be removed by `git worktree remove`.
    * Called after `beforeReturn` passes; `removed`/`absent` means the exact slot directory is
@@ -3706,15 +3709,15 @@ async function teardownOneWorktree(
   legacy: LegacyTreehouseService,
   manager?: WorktreeManager,
   beforeReturn?: (path: string) => Promise<string | null>,
-  unregistered?: TeardownExtensions["unregistered"],
+  extensions: TeardownExtensions = {},
 ): Promise<void> {
   if (!task.worktreePath) return;
   // Read once so every provider check and diagnostic names the same requested path.
   const worktreePath = task.worktreePath;
   const blocked = await beforeReturn?.(worktreePath);
   if (blocked) throw new Error(blocked);
-  if (beforeReturn && unregistered && task.provider === "git" &&
-      (await unregistered(worktreePath)) !== "registered") return;
+  if (beforeReturn && extensions.unregistered && task.provider === "git" &&
+      (await extensions.unregistered(worktreePath)) !== "registered") return;
 
   if (task.provider === "mission") {
     if (!manager) throw new Error("native worktree manager is unavailable");
@@ -3736,6 +3739,7 @@ async function teardownOneWorktree(
     }
     const released = await manager.release(lookup.lease, {
       ownerAuthorized: true,
+      retainedUnder: extensions.retainedUnder?.get(worktreePath),
       beforeReset: beforeReturn ? () => beforeReturn(worktreePath) : undefined,
     });
     if (released.outcome === "released" || released.outcome === "alreadyReleased") return;

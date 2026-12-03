@@ -29,6 +29,7 @@ export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const LIVE_DURATION_FLAG_ID = "live-duration" as const;
 
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 
 export const FEATURE_FLAGS = [
   {
@@ -57,6 +58,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Enabling this policy authorizes unattended cancellation and deletion of workflow history.",
     keywords: ["history", "workflow", "retention", "cleanup", "blocked"],
+  },
+  {
+    id: POOLED_SWEEP_FLAG_ID,
+    label: "Sweep ignored worktree files",
+    description: "Preserve dependency roots and move other ignored files into pool evidence on return and before checks.",
+    stage: "preview",
+    sessionSetting: "Moves files from pool slots unattended.",
+    keywords: ["worktrees", "pool", "sweep", "dependencies", "cleanup"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,

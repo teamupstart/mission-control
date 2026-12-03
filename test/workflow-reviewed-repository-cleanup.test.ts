@@ -14,6 +14,7 @@ process.env.MISSION_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 const { seed, capture, repository, localExecutor, enableLocalInspector, audit, clean, usage, context, graph } =
   await import("./helpers/local-inspector-accounting-fixture.ts");
+const { recoveryFromFrozenEvidence } = await import("../src/server/workflows/evidence-recovery.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
@@ -345,6 +346,10 @@ async function parkAfterEvidenceDecision(t: TestContext, name: string, inspector
   // For a recoverable verdict, also reconcile in the gap before its return to Session.
   if (basis === "coverage_registration") await service.reconcile();
   store.setSubmissionState(parent, "waiting_for_session");
+  if (basis === "coverage_registration") {
+    await service.reconcile();
+    assert.equal(service.activeSnapshot(parent)?.digest, original.digest, "the run has yet to publish its return phase");
+  }
   store.setRunState(runId, "waiting_for_session", "persona_feedback", { outcome: "fail", requestedChanges: [] });
   assert.equal(service.activeSnapshot(parent)?.digest, original.digest);
   await service.reconcile();
@@ -378,7 +383,7 @@ test("a substantive failure on ready evidence releases the snapshot and byte cha
     await parkAfterEvidenceDecision(t, "substantive-feedback", "passed", "substantive");
   assert.equal(store.getRun(runId)?.status, "waiting_for_session");
   assert.equal(store.getSubmission(parent)?.status, "waiting_for_session");
-  assert.equal(store.evidenceRecoveryForSubmission(store.getRun(runId)!, store.getSubmission(parent)!), null);
+  assert.equal(recoveryFromFrozenEvidence(store, store.getRun(runId)!, store.getSubmission(parent)!), null);
   assert.equal(service.activeSnapshot(parent), null);
   assert.equal(existsSync(join(home, "workflow-repositories", "digests", original.digest)), false);
   assert.equal(service.status().bytes, baseline);
@@ -428,15 +433,12 @@ test("a late coverage verdict from a cancelled Persona cannot reopen a parked ro
   const verdict = failure("coverage_registration");
   store.finishAttempt(late.id, { state: "cancelled", verdict, error: "Audit-only result after the submission stopped" });
   assert.deepEqual(store.getAttempt(late.id)?.verdict, verdict);
-  assert.equal(store.evidenceRecoveryForSubmission(store.getRun(runId)!, store.getSubmission(id)!), null);
+  assert.equal(recoveryFromFrozenEvidence(store, store.getRun(runId)!, store.getSubmission(id)!), null);
 });
 
-for (const mappingFailed of [true, false]) test(mappingFailed
-  ? "a parked submission with failed criterion mapping retains its readable original digest"
-  : "missing coverage without a mapping failure releases the parked round's snapshot and byte charge", async t => {
+async function captureWithMissingCoverage(t: TestContext, name: string, mappingFailed: boolean) {
   const source = repository();
   t.after(() => rmSync(source.repo, { recursive: true, force: true }));
-  const name = `parked-mapping-${mappingFailed}`;
   const store = seed(name, source.repo);
   const id = `submission-${name}`;
   const baseline = WorkflowRepositoryArtifactService.forRoot(store).status().bytes;
@@ -456,7 +458,48 @@ for (const mappingFailed of [true, false]) test(mappingFailed
       authorProofClass: null, suggestedProofClass: null, links: [], gaps: ["missing_coverage"], warnings: [],
     }], gapCodes: ["missing_coverage"], warningCodes: [], unavailableReason: null },
   });
+  return { store, source, id, baseline };
+}
+
+for (const mappingFailed of [true, false]) test(mappingFailed
+  ? "a parked submission with failed criterion mapping retains its readable original digest"
+  : "missing coverage without a mapping failure releases the parked round's snapshot and byte charge", async t => {
+  const { store, source, id, baseline } = await captureWithMissingCoverage(t, `parked-mapping-${mappingFailed}`, mappingFailed);
   await verifyParkedRecoveryInput(t, store, source.repo, id, baseline, mappingFailed ? "mapping" : null);
+});
+
+for (const parked of ["waiting_for_session", "failed"] as const) test(`reattaching a ${parked} submission with a mapping failure releases its snapshot before resubmission`, async t => {
+  const name = `reattached-mapping-${parked}`, runId = `run-${name}`;
+  const { store, source, id, baseline } = await captureWithMissingCoverage(t, name, true);
+  const service = WorkflowRepositoryArtifactService.forRoot(store);
+  const original = service.activeSnapshot(id)!;
+  const registry = new Registry();
+  registry.applyDiscovery([name, `${name}-replacement`].map((session, index) => ({
+    syntheticId: `session-${session}`, agent: "claude", name: session, nameSource: "process",
+    cwd: source.repo, gitBranch: "feature", gitRoot: source.repo, repoRoot: source.repo, pid: 42 + index,
+    tty: `tty${index}`, terminals: [], startedAt: 1,
+  })));
+  const manager = new WorkflowManager(registry, store);
+  store.setSubmissionState(id, parked);
+  if (parked === "failed") {
+    store.setRunState(runId, "blocked", "evidence_reconciliation_error", { submissionId: id, error: "Mapping failed" });
+  } else {
+    store.setRunState(runId, "waiting_for_session", "persona_feedback", { outcome: "fail", requestedChanges: [] });
+  }
+  await service.reconcile();
+  const before = manager.run(runId);
+  assert.ok(before.kind === "found");
+  assert.equal(before.detail.evidenceRecovery?.kind, "mapping");
+  assert.equal(await readClaimedFile(service, id, t.signal), "submitted");
+
+  store.orphanBinding(`binding-${name}`, "session_disappeared");
+  assert.equal(manager.reattach(`binding-${name}`, `session-${name}-replacement`).ok, true);
+  const after = manager.run(runId);
+  assert.ok(after.kind === "found");
+  assert.equal(after.detail.run.currentPhase, "reattached_resubmit_required");
+  assert.equal(after.detail.evidenceRecovery, null);
+  assert.equal(store.hasActiveRepositoryClaim(id), false);
+  await until(() => !existsSync(join(home, "workflow-repositories", "digests", original.digest)) && service.status().bytes === baseline);
 });
 
 async function verifyParkedRecoveryInput(t: TestContext, store: ReturnType<typeof seed>, checkout: string,
@@ -473,7 +516,7 @@ async function verifyParkedRecoveryInput(t: TestContext, store: ReturnType<typeo
   const parked = store.getSubmission(id)!;
   assert.equal(run.status, "waiting_for_session");
   assert.equal(parked.status, "waiting_for_session");
-  assert.equal(store.evidenceRecoveryForSubmission(run, parked)?.kind ?? null, recovery);
+  assert.equal(recoveryFromFrozenEvidence(store, run, parked)?.kind ?? null, recovery);
   if (recovery) {
     assert.equal(service.activeSnapshot(id)?.digest, original.digest);
     assert.equal(await readClaimedFile(service, id, t.signal), "submitted");
@@ -740,7 +783,7 @@ test("consecutive Local Inspector failures with ready evidence release distinct 
     const evidence = store.getSubmission(id)!.evidence;
     manager.engine.activateSubmission(id);
     await until(() => store.getRun(runId)?.status === "waiting_for_session");
-    assert.equal(store.evidenceRecoveryForSubmission(store.getRun(runId)!, store.getSubmission(id)!), null);
+    assert.equal(recoveryFromFrozenEvidence(store, store.getRun(runId)!, store.getSubmission(id)!), null);
     assert.equal(service.activeSnapshot(id), null);
     await until(() => service.status().bytes === baseline);
     assert.equal(existsSync(join(home, "workflow-repositories", "digests", snapshot.digest)), false);

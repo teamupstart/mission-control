@@ -258,7 +258,9 @@ provenance. A shipping-only action continuation needs no repository capture.
 When a review returns changes to the author, the round releases its repository claims
 as soon as its last reader settles, even while the author is still making repairs.
 The next round captures the current checkout. A retry or an evidence-recovery segment
-that can resume the unfinished review keeps its frozen input. Terminal runs release unused
+that can resume the unfinished review keeps its frozen input. Reattaching a session requires
+a fresh submission, so the parked round releases its claim once its last reader settles.
+Terminal runs release unused
 claims across all rounds, including failed verdicts and reviews without Local Inspector.
 At End, queued repository readers and scheduled retries are cancelled even if the run
 continues to the GitHub Inspector gate. Readers already running keep their input until they settle.

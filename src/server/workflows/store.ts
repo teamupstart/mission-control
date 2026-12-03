@@ -5,9 +5,9 @@ import type { ReviewComparison } from "./review-comparison.ts";
 import type { EvidenceRef } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
-import { previousEvidenceSubmission, submissionCoverageSelection } from "./coverage-selection.ts";
+import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
 import {
-  evaluateWorkflowEvidenceReadiness, workflowHasPendingPullRequestAction, WORKFLOW_RUN_STATUSES,
+  WORKFLOW_RUN_STATUSES,
   workflowRunIsOpen, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector,
   workflowNodeReadsRepository, workflowRequiresRepositoryCapture,
 } from "@shared/workflow.ts";
@@ -9024,50 +9024,6 @@ export class WorkflowStore {
     });
   }
 
-  /** Recovery eligibility from the frozen evidence. Also used while the session is offline. */
-  evidenceRecoveryForSubmission(run: WorkflowRun, submission: WorkflowSubmission): WorkflowRunDetail["evidenceRecovery"] {
-    const parsed = WorkflowContextSnapshotSchema.safeParse(submission.context);
-    if (!parsed.success) return null;
-    const version = this.getWorkflowVersionById(run.workflowVersionId);
-    if (run.criteria?.canonicalCriteria.some((criterion) => criterion.fulfilledByAction === undefined)
-        && version && workflowHasPendingPullRequestAction(version.graph, submission.continuationNodeId)) {
-      return { submissionId: submission.id, kind: "publication", label: "Classify publication criteria" };
-    }
-    if (run.currentPhase === "evidence_reconciliation_error" || submission.readiness?.gapCodes.includes("missing_coverage")) {
-      let cursor: WorkflowSubmission | null = submission;
-      for (let depth = 0; cursor && depth < 128; depth++) {
-        const context = WorkflowContextSnapshotSchema.safeParse(cursor.context);
-        if (context.success && context.data.reconciliation?.status === "complete") break;
-        if (context.success && context.data.reconciliation?.status === "failed"
-            || this.failedCriterionReconciliation(cursor.id)) {
-          return { submissionId: submission.id, kind: "mapping", label: "Retry criterion mapping" };
-        }
-        cursor = previousEvidenceSubmission(this, cursor);
-      }
-    }
-    const selection = submission.readiness?.gapCodes.includes("ambiguous_mapping")
-      ? submissionCoverageSelection(this, submission) : undefined;
-    if (selection) {
-      const readiness = evaluateWorkflowEvidenceReadiness({
-        canonicalCriteria: parsed.data.canonicalCriteria, criterionMappings: parsed.data.criterionMappings,
-        coverage: this.listSubmissionCoverage(submission.id), selection,
-        evidence: this.submissionFrozenEvidenceIdentities(submission.id),
-      });
-      if (readiness.criteria.some((row) => row.matchedClientCriterionId && !row.gaps.includes("ambiguous_mapping")
-          && submission.readiness?.criteria.find((old) => old.criterionId === row.criterionId)?.gaps.includes("ambiguous_mapping"))) {
-        return { submissionId: submission.id, kind: "selection", label: "Recover inherited coverage" };
-      }
-    }
-    if (submission.readiness?.status === "ready" && this.listAttempts(submission.id).some((attempt) => {
-      // Checks also emit Persona-shaped failures, and cancelled Personas can retain an audit verdict.
-      if (!attempt.persona || attempt.state !== "completed") return false;
-      const verdict = PersonaVerdictSchema.safeParse(attempt.verdict);
-      return verdict.success && verdict.data.verdict === "fail"
-        && verdict.data.requestedChanges.some((change) => change.basis === undefined || change.basis === "coverage_registration");
-    })) return { submissionId: submission.id, kind: "review", label: "Re-review evidence decision" };
-    return null;
-  }
-
   /** A recovery child reviews the parent's frozen checkout even if the workspace has moved. */
   inheritRepositoryClaim(submissionId: string): string {
     return transaction(this.db, () => {
@@ -9344,9 +9300,12 @@ export class WorkflowStore {
       const current = this.latestSubmissionMetadata(runId)!;
       // A new round always captures the checkout. Segments within the current
       // round, including a pending recovery child, can still inherit its input.
-      const returned = current.status === "waiting_for_session";
+      const returned = current.status === "waiting_for_session" || run.currentPhase === "reattached_resubmit_required";
       const recoverable = returned
-        && this.evidenceRecoveryForSubmission(this.mustRun(runId), this.mustSubmission(current.id));
+        // Apply the phase gate once the run parks. Its return may still be committing,
+        // or an interrupted delivery may resume Persona feedback on the same input.
+        && (run.status !== "waiting_for_session" || canOfferEvidenceRecovery(run, current))
+        && recoveryFromFrozenEvidence(this, this.mustRun(runId), this.mustSubmission(current.id));
       const finished = current.status === "completed" || (returned && !recoverable);
       const throughRound = finished ? current.round : current.round - 1;
       if (Number(claims[0]!.round) <= throughRound) {
@@ -9391,7 +9350,7 @@ export class WorkflowStore {
         if (id === latest.id && latest.status !== "completed" && latest.status !== "cancelled") {
           if (this.hasRemainingRepositoryConsumer(latest, version, this.listAttempts(id), readers)) continue;
           // The Persona verdict may already be durable while its return to Session is pending.
-          if (this.evidenceRecoveryForSubmission(this.mustRun(runId), latest)) continue;
+          if (recoveryFromFrozenEvidence(this, this.mustRun(runId), latest)) continue;
         }
         db.prepare("UPDATE workflow_repository_snapshot_claims SET state='released', released_at=? WHERE submission_id=?")
           .run(Date.now(), id);

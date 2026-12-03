@@ -1230,6 +1230,75 @@ test("Electron keeps one template tray in sync while minimized, handles both cli
   }
 });
 
+test("the desktop shell expires a held hotkey at the daemon's 330-second watchdog without recording a release", {
+  skip: process.platform !== "darwin", timeout: 30_000,
+}, async t => {
+  assertElectronGuiLaunchAllowed();
+  const root = tempDir("voice-shell-watchdog-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "token"), ensureToken());
+  // Supply timestamped key edges and a matching clock at the native addon boundary.
+  writeFileSync(join(root, "input.cjs"), `
+    exports.hostTimeUs = () => Date.now() * 1000;
+    exports.register = (_, send) => { globalThis.keyEdge = down => send(down, exports.hostTimeUs()); return true; };
+    exports.unregister = () => {};
+  `);
+  for (const addon of ["voice-hotkey.node", "state-lock.node"]) symlinkSync("input.cjs", join(root, addon));
+  const entry = buildVoiceShellFixture(root, `
+    import { app, systemPreferences } from "electron";
+    import { mock } from "node:test";
+    import { startShellVoice } from "./src/main/voice-state.ts";
+    app.whenReady().then(() => {
+      systemPreferences.getMediaAccessStatus = () => "granted";
+      const voice = startShellVoice(${JSON.stringify(join(root, "voice-listener"))}, () => {});
+      globalThis.press = () => {
+        mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+        globalThis.keyEdge(true);
+      };
+      globalThis.advance = async ms => { mock.timers.tick(ms); await voice.checkMicrophone(); };
+      app.on("before-quit", () => { mock.timers.reset(); void voice.stop(); });
+    });
+  `);
+  const state = { ...voiceStateOff(), mode: "waiting-for-key", configuredHotkey: "ctrl+k",
+    pushToTalkSession: crypto.randomUUID(), holdLimitMs: 330_000 };
+  const reports: VoiceShellReport[] = [];
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  await serveDesktopVoice(async (req, res) => {
+    if (req.url === "/events") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write('data: {"type":"snapshot"}\n\n');
+      res.write("data: " + JSON.stringify({ type: "voice_state", state }) + "\n\n");
+      return;
+    }
+    if (req.url === "/voice/shell-report") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      reports.push(JSON.parse(body));
+    }
+    res.end("{}");
+  }, desktopVoiceEndpointPath(root), lifetime.signal);
+  const shell = await launchVoiceShellFixture(root, entry);
+  try {
+    type Fixture = { press(): void; advance(ms: number): Promise<void> };
+    await t.waitFor(() => assert.equal(reports.at(-1)?.pushToTalkSession, state.pushToTalkSession));
+    await shell.evaluate(() => (globalThis as unknown as Fixture).press());
+    await t.waitFor(() => assert.equal(reports.at(-1)?.pushToTalk, true));
+    const press = reports.at(-1)!.pushToTalkPressedAtHostUs;
+    assert.ok(press);
+    for (const [ms, held] of [[120_000, true], [209_999, true], [1, false]] as const) {
+      const count = reports.length;
+      await shell.evaluate((_, ms) => (globalThis as unknown as Fixture).advance(ms), ms);
+      assert.ok(reports.length > count, "the daemon received a fresh shell report");
+      const report = reports.at(-1)!;
+      assert.equal(report.pushToTalkSession, state.pushToTalkSession);
+      assert.equal(report.pushToTalk, held);
+      assert.equal(report.pushToTalkPressedAtHostUs, held ? press : undefined);
+    }
+    assert.ok(reports.every(report => report.pushToTalkReleasedAtHostUs === undefined));
+  } finally { await shell.close(); }
+});
+
 test("Carbon shortcut opens and closes Swift capture across a stalled daemon only with direct holds enabled", {
   skip: process.platform !== "darwin" || process.arch !== "arm64", timeout: 60_000,
 }, async t => {

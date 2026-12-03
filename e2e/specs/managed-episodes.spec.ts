@@ -521,6 +521,15 @@ test.describe("guarded history resume", () => {
       expect((await stale.json()).error).toContain("session changed");
       await expect(history).toBeHidden();
       expect((await successor())?.managedEpisode).toMatchObject({id: episodeId, sessionId: adoptedId, state: "live", disposition: null});
+      const modeChange = await page.request.post(daemon.baseURL + "/hooks/PostToolUse", {
+        headers: {"x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim()},
+        data: {agent: original.agent, sessionId: nativeId, cwd: original.cwd, env: {}, toolName: "Read", permissionMode: "plan"}
+      });
+      expect(modeChange.status()).toBe(204);
+      await expect.poll(async () => (await successor())?.permissionMode).toBe("plan");
+      expect(withDaemonDb(daemon, db => db.prepare(`SELECT session_id, json_extract(source,'$.permissionMode') AS mode,
+        receipt IS NOT NULL AS pending FROM managed_episodes WHERE id=?`).get(episodeId)))
+        .toEqual({session_id: adoptedId, mode: "plan", pending: 1});
       expect(withDaemonDb(daemon, db => db.prepare("SELECT ended_at, shutdown_at FROM managed_episodes WHERE id=?").get(episodeId)))
         .toEqual({ended_at: null, shutdown_at: null});
     } finally {

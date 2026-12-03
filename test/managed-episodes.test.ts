@@ -886,6 +886,55 @@ test("history Resume uses the last live permission mode and model for the origin
   reconcileManagedReceipt(managedEpisode(id)!);
 });
 
+test("the next history Resume uses settings observed on the adopted terminal while its guard was running", async t => {
+  applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
+  const {session, id} = terminal("settings-after-adoption");
+  const original = {...session, permissionMode: "acceptEdits" as const, meta: meta({modelId: "original-model"})};
+  observeManagedEpisode(original, undefined);
+  managedDeparture(session.id);
+  const lease = createResumeLease(managedResumeRoot(), "claude:" + session.agentSessionId, new Set(), session.id);
+  assert.ok(claimEpisodeLaunch(id, lease.id));
+  assert.ok(authorizeEpisodeSubmission(id, lease.id));
+  beginResumeLaunch(lease);
+  assert.ok(claimResumeLease(lease, 123, 1000));
+  joinEpisodeLauncher(id, lease.id);
+  observeManagedEpisode({...original, permissionMode: "default"}, undefined);
+  assert.equal(managedEpisode(id)?.source.permissionMode, "acceptEdits");
+
+  const successor = {...session, id: "settings-successor", pid: session.pid + 1};
+  assert.ok(adoptManagedReceipt(successor, lease.home, {pid: 123, startMs: 1000}));
+  observeManagedEpisode({...successor, permissionMode: "plan", meta: null}, undefined);
+  assert.equal(managedEpisode(id)?.source.meta?.modelId, "original-model");
+  observeManagedEpisode({...successor, permissionMode: null, meta: meta({modelId: "successor-model"})}, undefined);
+  managedDeparture(successor.id);
+  reconcileManagedReceipt(managedEpisode(id)!);
+  closeDb();
+  const recovered = managedEpisode(id)!;
+  assert.equal(recovered.source.meta?.modelId, "successor-model");
+  assert.equal(recovered.source.permissionMode, "plan");
+  assert.equal(recovered.receipt, lease.id);
+  assert.throws(() => validateEpisodeResume(recovered), /cannot start another resume/);
+  completeResumeLease(lease, 123, 1000);
+  reconcileManagedReceipt(recovered);
+
+  const registry = new Registry();
+  const tasks = new TaskManager(registry, {}, undefined, undefined, undefined, {processSnapshot: async () => ({
+    processes: [], unknownReason: null, completedCollectorPids: [], cwdScopePids: []
+  })});
+  tasks.stopMissionSessionClosures();
+  registry.applyDiscovery([]);
+  const {resume} = await historyResumeFixture(t, id, registry, tasks);
+  const response = await resume();
+  assert.equal(response.status, 200, await response.text());
+  const next = readResumeLease(managedResumeRoot(), managedEpisode(id)!.receipt!);
+  assert.equal(next.sourceSessionId, successor.id);
+  const {argv} = JSON.parse(readFileSync(join(next.home, "launch.json"), "utf8"));
+  assert.ok(argv.includes("--permission-mode"));
+  assert.equal(argv[argv.indexOf("--permission-mode") + 1], "plan");
+  endManagedEpisode(id);
+  reconcileManagedReceipt(managedEpisode(id)!);
+});
+
 test("history Resume rejects grants rebound during preparation and retries with the attached checkout after preview rollback", async t => {
   applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
   const {session, cwd, id} = terminal("task-rebind-grants");

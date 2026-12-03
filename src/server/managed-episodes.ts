@@ -101,9 +101,13 @@ function enrollManagedEpisode(s: Session, bound: Task | undefined, capability: (
     if (previous.sessionId !== s.id || previous.source.agentSessionId !== s.agentSessionId ||
         previous.source.runtime !== s.runtime || (s.runtime === "terminal" &&
         (s.pid !== previous.source.pid || s.startedAt !== previous.source.startedAt))) return;
-    if (!previous.disposition && !previous.receipt && s.state !== "exited" &&
-        (previous.source.permissionMode !== s.permissionMode || previous.source.meta?.modelId !== s.meta?.modelId)) {
-      previous.source = {...previous.source, permissionMode: s.permissionMode, meta: {modelId: s.meta?.modelId}};
+    // Verified adoption makes the successor live before its guard releases the receipt.
+    // Discovery can report the mode and model separately, so retain each last known value.
+    const permissionMode = s.permissionMode ?? previous.source.permissionMode;
+    const modelId = s.meta?.modelId || previous.source.meta?.modelId;
+    if (!previous.disposition && (!previous.receipt || previous.state === "live") && s.state !== "exited" &&
+        (previous.source.permissionMode !== permissionMode || previous.source.meta?.modelId !== modelId)) {
+      previous.source = {...previous.source, permissionMode, meta: {modelId}};
       openDb().prepare("UPDATE managed_episodes SET source=? WHERE id=?").run(JSON.stringify(previous.source), previous.id);
     }
     if (previous.taskId === (bound?.id ?? null)) {

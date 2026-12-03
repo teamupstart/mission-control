@@ -176,11 +176,10 @@ function fixture(t: TestContext, format = "sha1", storage?: RepositoryArtifactSt
     prepare: (sourceBase: string | null = null) => service.prepare({ checkout, sourceBase }, signal),
     async discardAndWait(candidate: Awaited<ReturnType<typeof service.prepare>>) {
       await service.discard(candidate);
+      await service["removals"].get(candidate.id);
       const ticket = db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE id=?");
-      await t.waitFor(() => {
-        assert.equal(ticket.get(candidate.id), undefined);
-        assert.ok(!readdirSync(join(root, "pending")).some(name => name === candidate.id || name.startsWith(candidate.id + ".")));
-      });
+      assert.equal(ticket.get(candidate.id), undefined);
+      assert.ok(!readdirSync(join(root, "pending")).some(name => name === candidate.id || name.startsWith(candidate.id + ".")));
     },
   };
 }
@@ -3116,13 +3115,13 @@ for (const boundary of ["before rename", "with the original in the private detac
     const open = fs.open;
     const resume = deferred();
     t.signal.addEventListener("abort", resume.resolve, { once: true });
-    let awaitingFinalSync = false;
+    const finalSync = deferred();
     t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
       const handle = await open(...args);
       const sync = handle.sync.bind(handle);
       if (String(args[0]) === root) t.mock.method(handle, "sync", async () => {
         if (f.db.prepare("SELECT directory_removed FROM workflow_repository_digest_removals WHERE id=?").get(ticket.id!)?.directory_removed) {
-          awaitingFinalSync = true;
+          finalSync.resolve();
           await resume.promise;
         }
         await sync();
@@ -3132,7 +3131,7 @@ for (const boundary of ["before rename", "with the original in the private detac
     syncBuiltinESMExports();
     try {
       const recovery = f.service.reconcile();
-      await t.waitFor(() => assert.ok(awaitingFinalSync));
+      await Promise.race([finalSync.promise, recovery.then(() => assert.fail("replay finished before syncing the digest directory"))]);
       assert.equal(existsSync(source), false);
       assert.equal(f.db.prepare("SELECT detached FROM workflow_repository_digest_removals WHERE id=?").get(ticket.id!)?.detached, 1);
       assert.equal(f.service.status().bytes, baseline + bytes);

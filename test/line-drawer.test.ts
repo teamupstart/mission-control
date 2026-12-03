@@ -77,7 +77,7 @@ const run = (over: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary => {
     status: summary.status, phase: summary.phase, bindingId: summary.bindingId,
     bindingState: summary.sessionId ? "active" : "orphaned", sessionId: summary.sessionId,
     external: Boolean(summary.externalSource), round: summary.round, maxRepairRounds: summary.maxRepairRounds,
-    latest: { id: "submission", mode: "full_workflow", status: "failed", triggerSource: "manual", triggerKey: "request" },
+    latest: { id: "submission", continuationNodeAttemptId: null, mode: "full_workflow", status: "failed", triggerSource: "manual", triggerKey: "request" },
     attempts: [{ state: "error" }], completionPolicy: { kind: "none" }, bindingHasOtherRun: false,
     gate: summary.status === "waiting_for_new_head" ? {
       prKey: "owner/repo#1", prUrl: null, targetHeadSha: null, failedHeadSha: null,

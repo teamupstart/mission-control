@@ -446,6 +446,7 @@ const WORKFLOW_RUN_SUMMARY_SELECT = `
          v.completion_policy_json AS recovery_completion_policy,
          ls.mode AS latest_submission_mode, ls.status AS latest_submission_status,
          ls.trigger_source AS latest_trigger_source, ls.trigger_key AS latest_trigger_key,
+         ls.continuation_node_attempt_id AS latest_continuation_node_attempt_id,
          EXISTS (SELECT 1 FROM workflow_runs other WHERE other.binding_id = r.binding_id
            AND other.id != r.id AND other.status NOT IN ('completed', 'cancelled', 'failed'))
            AS binding_has_other_run,
@@ -6119,6 +6120,7 @@ export class WorkflowStore {
             status: WorkflowSubmissionStatusSchema.parse(row.latest_submission_status),
             triggerSource: WorkflowTriggerSourceSchema.parse(row.latest_trigger_source),
             triggerKey: String(row.latest_trigger_key),
+            continuationNodeAttemptId: typeof row.latest_continuation_node_attempt_id === "string" ? row.latest_continuation_node_attempt_id : null,
           } : null,
           credentialRepairRequired: this.blockedOnProviderAuthentication(run, latestAttempts),
           attempts,

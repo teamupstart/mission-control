@@ -88,7 +88,7 @@ export interface WorkflowRecoveryContext {
   external: boolean;
   round: number;
   maxRepairRounds: number;
-  latest: Pick<WorkflowSubmission, "id" | "mode" | "status" | "triggerSource" | "triggerKey"> | null;
+  latest: Pick<WorkflowSubmission, "id" | "mode" | "status" | "triggerSource" | "triggerKey" | "continuationNodeAttemptId"> | null;
   /** Latest attempt per node, from the latest submission only. */
   attempts: Pick<WorkflowNodeAttempt, "state">[];
   gate: WorkflowInspectorGateState | null;
@@ -116,7 +116,8 @@ export function repositoryCaptureNeedsSpace(run: Pick<WorkflowRun, "status" | "c
 
 export function supportsRepositoryCaptureRetry(bindingId: string, submission: NonNullable<WorkflowRecoveryContext["latest"]>) {
   return submission.mode === "full_workflow" && (submission.triggerSource === "session"
-    || (submission.triggerSource === "manual" && manualWorkflowTriggerRequestId(bindingId, submission.triggerKey) !== null));
+    || (submission.triggerSource === "manual" && (submission.continuationNodeAttemptId !== null
+      || manualWorkflowTriggerRequestId(bindingId, submission.triggerKey) !== null)));
 }
 
 export function canGrantRepairBudget(run: Parameters<typeof workflowRunGaveUp>[0], captureNeedsSpace: boolean) {

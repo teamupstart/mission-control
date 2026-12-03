@@ -6899,6 +6899,49 @@ for (const operation of ["prepare", "promote"] as const) {
   });
 }
 
+test("reconciliation cannot recharge a discarded candidate from a stale retired ticket listing", { timeout: 15_000 }, async t => {
+  const limit = 160_000, storage = new RepositoryArtifactStorage(limit, limit);
+  const f = fixture(t, "sha1", storage), candidate = await f.prepare();
+  const parent = realpathSync(join(f.root, "pending")), path = join(parent, candidate.id);
+  const ticket = deferred(), resume = deferred(), released = deferred();
+  const fs = (await import("node:fs/promises")).default, unlink = fs.unlink, list = fs.readdir;
+  t.mock.method(fs, "unlink", async (name: Parameters<typeof unlink>[0]) => {
+    if (String(name).startsWith(path + ".") && String(name).endsWith(".retired")) {
+      ticket.resolve();
+      await resume.promise;
+    }
+    return unlink(name);
+  });
+  const release = storage.release.bind(storage);
+  const releases = t.mock.method(storage, "release", (allocation: string) => {
+    release(allocation);
+    if (allocation === path) released.resolve();
+  });
+  await f.service.discard(candidate);
+  await ticket.promise;
+  let listed = false;
+  const stale = t.mock.method(fs, "readdir", async (...args: Parameters<typeof list>) => {
+    const entries = await list(...args);
+    if (args[0] === parent && entries.some(name => String(name).endsWith(".retired"))) {
+      listed = true;
+      resume.resolve();
+      await released.promise;
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(storage.hasCharge(path), false);
+    }
+    return entries;
+  });
+  try {
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+    assert.ok(listed);
+  } finally { resume.resolve(); stale.mock.restore(); }
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+  assert.deepEqual(readdirSync(parent), []);
+  assert.equal(storage.hasCharge(path), false);
+  storage.checkTemporary(limit);
+});
+
 test("cleanup withdraws an empty read-only payload directory before releasing its charge", async t => {
   const storage = new RepositoryArtifactStorage();
   const f = fixture(t, "sha1", storage);

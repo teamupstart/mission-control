@@ -560,16 +560,18 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         this.sealed.set(candidate, { checkout: input.checkout, dev, ino });
         return candidate;
       } catch (error) {
-        // The final checkout-boundary check can fail after the manifest is
-        // written. That payload has the same disposal contract as a returned seal.
-        if (existsSync(join(path, "artifact", "manifest.json"))) {
-          try {
-            const disposal = await this.reserveAbandonedCandidate(await this.marked("pending", marker.id, marker.nonce));
-            if (disposal) void this.drainRemoval(disposal);
-          } catch (cleanupError) {
-            workflowLog("warn", { event: "repository_pending_cleanup", error: workflowErrorCode(cleanupError) });
-          } finally { this.forget(marker.id); }
-        } else await this.abandon(marker);
+        await this.exclusive(async () => {
+          // The final checkout-boundary check can fail after the manifest is
+          // written. That payload has the same disposal contract as a returned seal.
+          if (existsSync(join(path, "artifact", "manifest.json"))) {
+            try {
+              const disposal = await this.reserveAbandonedCandidate(await this.marked("pending", marker.id, marker.nonce));
+              if (disposal) void this.drainRemoval(disposal);
+            } catch (cleanupError) {
+              workflowLog("warn", { event: "repository_pending_cleanup", error: workflowErrorCode(cleanupError) });
+            } finally { this.forget(marker.id); }
+          } else await this.abandon(marker);
+        });
         throw error;
       }
     });
@@ -965,7 +967,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   }
 
   async discard(candidate: WorkflowRepositoryArtifactCandidate) {
-    const rollback = await this.exclusive(async () => {
+    await this.exclusive(async () => {
       if (this.candidates.get(candidate.id) !== candidate) return;
       // Discard ends the caller's ownership. If recovery fails, maintenance
       // can replay the durable intent as soon as this operation leaves the queue.
@@ -976,10 +978,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       if (!ticket && (!hasIntent || existsSync(join(path, "artifact")))) {
         ticket = this.reserveCandidate(path, candidate);
       }
-      if (!ticket) await this.removeDirectory(await this.marked("pending", marker.id, marker.nonce));
-      return ticket;
+      if (ticket) void this.drainRemoval(ticket);
+      else await this.removeDirectory(await this.marked("pending", marker.id, marker.nonce));
     });
-    if (rollback) void this.drainRemoval(rollback);
   }
   promote(
     candidate: WorkflowRepositoryArtifactCandidate,
@@ -1505,11 +1506,12 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const leaseJobs = await this.exclusive(async () => {
       const jobs: Promise<boolean | "in_progress">[] = [];
       const parent = await this.namespace("leases", false);
+      const releasingAtScan = new Map(this.releasingLeases);
       if (parent) for (const name of await fs.readdir(parent)) {
         const match = leaseTicket.exec(name);
         if (!match) continue;
         const id = match[1]!;
-        const active = this.releasingLeases.get(id);
+        const active = releasingAtScan.get(id) ?? this.releasingLeases.get(id);
         if (active) { jobs.push(active.work.then(ok => ok ? "in_progress" as const : false)); continue; }
         try {
           jobs.push(this.drainReaderLease(parent, name));
@@ -1547,6 +1549,12 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       }
       for (const kind of ["pending", "leases"] as const) {
         const directory = await this.namespace(kind, false);
+        // Worker handoff and enumeration share the publication queue. A worker
+        // can settle during readdir, so remember which IDs it owned when the
+        // listing started. Its last ticket or bare directory can still be listed.
+        const workers = kind === "pending" ? this.removals : this.releasingLeases;
+        const activeAtScan = new Set(workers.keys());
+        const handledByWorker = (id: string) => activeAtScan.has(id) || workers.has(id);
         const names = directory ? await fs.readdir(directory) : [];
         if (kind === "leases") {
           const present = new Set(names.map(name => cleanupTicket.exec(name)?.[1] ?? leaseTicket.exec(name)?.[1] ?? name));
@@ -1568,6 +1576,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           removing.add(ticket[1]!);
           removing.add(cleanupBase(name) + ".removing");
           removing.add(cleanupBase(name) + ".receipt");
+          if (handledByWorker(ticket[1]!)) continue;
           const path = join(directory, ticket[1]!);
           const rollback = kind === "pending" ? this.ownership.removalById(ticket[1]!) : null;
           if (rollback?.rollback_nonce && rollback.rollback_phase !== "reserved") continue;
@@ -1581,7 +1590,6 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
             continue;
           }
           if (kind === "pending" && this.ownership.removalById(ticket[1]!)?.rollback_nonce) continue;
-          if (kind === "leases" && this.releasingLeases.has(ticket[1]!)) continue;
           const owner = kind === "leases" && this.ownership.localLease(ticket[1]!);
           if (owner && !owner.lease_cleanup_claimed && !owner.lease_deleted) {
             if (!await this.accountRetainedLease(directory, ticket[1]!, ticket)) orphans++;
@@ -1602,8 +1610,8 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           }
         }
         for (const id of names) {
-          if ((kind === "leases" && leaseTicket.test(id)) || cleanupTicket.test(id) || this.live.has(id) || removing.has(id) || (kind === "pending" && this.removals.has(id))) continue;
-          if (kind === "leases" && this.releasingLeases.has(id)) continue;
+          if (handledByWorker(id) || this.live.has(id) || removing.has(id) || cleanupTicket.test(id)
+            || (kind === "leases" && leaseTicket.test(id))) continue;
           const owner = kind === "leases" && this.ownership.localLease(id);
           if (owner && owner.lease_deleted) { orphans++; continue; }
           if (owner && owner.lease_cleanup_claimed) {

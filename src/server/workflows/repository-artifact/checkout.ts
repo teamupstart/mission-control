@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { nativeStateLockAddonPath } from "../../state-ownership-native.ts";
 import { createHash } from "node:crypto";
 import { closeSync, constants, type BigIntStats, type Stats } from "node:fs";
-import { open, realpath, lstat, readlink, type FileHandle } from "node:fs/promises";
+import { open, realpath, lstat, readlink, statfs, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { checkoutGit, checkoutRecords, type CheckoutDirectories } from "./git.ts";
 import { chargePaths, expansionBudget, expansionExceeded, type PathBudget } from "./path-budget.ts";
@@ -92,7 +92,20 @@ function directoryIdentity(stat: BigIntStats) {
   return [stat.dev, stat.ino, stat.birthtimeNs].join(":");
 }
 
-function watchSharedDirectory(fd: number) {
+// Linux inotify sees mutations issued through the local filesystem API. On
+// network and unrecognized mounts retain the ctime guard for remote writers.
+const linuxLocalFilesystemTypes = new Set([
+  0xef53,     // ext2, ext3, ext4
+  0x58465342, // XFS
+  0x9123683e, // Btrfs
+  0x01021994, // tmpfs
+  0x794c7630, // overlayfs
+  0xf2f52010, // F2FS
+  0x2fc12fc1, // ZFS
+]);
+
+async function watchSharedDirectory(fd: number) {
+  if (process.platform === "linux" && !linuxLocalFilesystemTypes.has((await statfs(`/proc/self/fd/${fd}`)).type)) return undefined;
   const binding = require(nativeStateLockAddonPath()) as {
     watchDirectoryIdentity(fd: number): number;
     directoryWatchChanged(watch: number): boolean;
@@ -101,7 +114,7 @@ function watchSharedDirectory(fd: number) {
   return { changed: () => binding.directoryWatchChanged(watch), close: () => closeSync(watch) };
 }
 
-async function assertSameDirectory(path: string, before: BigIntStats, watch?: ReturnType<typeof watchSharedDirectory>) {
+async function assertSameDirectory(path: string, before: BigIntStats, watch?: Awaited<ReturnType<typeof watchSharedDirectory>>) {
   const current = await lstat(path, { bigint: true }).catch(error => {
     if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) throw new RepositoryCaptureChanged();
     throw error;
@@ -118,12 +131,12 @@ export async function withCheckoutSample<T>(executable: string, cwd: string, sig
   const directories = await checkoutDirectories(executable, cwd, signal);
   const held = new Map<string, { handle: FileHandle; stat: BigIntStats }>();
   const { root, admin, common } = directories;
-  let watch: ReturnType<typeof watchSharedDirectory> | undefined;
+  let watch: Awaited<ReturnType<typeof watchSharedDirectory>>;
   try {
     for (const path of new Set(Object.values(directories))) {
       const handle = await openChecked(Buffer.from(path), true);
       try {
-        if (path === common && path !== admin && path !== root) watch = watchSharedDirectory(handle.fd);
+        if (path === common && path !== admin && path !== root) watch = await watchSharedDirectory(handle.fd);
         held.set(path, { handle, stat: await handle.stat({ bigint: true }) });
       } catch (error) { await handle.close(); throw error; }
     }

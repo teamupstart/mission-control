@@ -6755,12 +6755,29 @@ for (const point of ["setup", "event check after manifest write"] as const) {
   });
 }
 
-for (const attribute of ["group", "permissions"] as const) {
+for (const attribute of ["group", "permissions", "permissions on NFS"] as const) {
   test(`capture rejects a restored shared directory ${attribute} change`, async t => {
     const storage = new RepositoryArtifactStorage();
     const f = fixture(t, "sha1", storage);
     const common = join(f.checkout, ".git");
     const { gid, mode } = lstatSync(common);
+    if (attribute === "permissions on NFS") {
+      if (process.platform !== "linux") return t.skip("Linux inotify fallback");
+      // Model a second NFS client: stat sees the updated ctime while the local
+      // watch receives no events. All chmods and candidate writes are real.
+      const fs = (await import("node:fs/promises")).default;
+      const disk = await fs.statfs(common);
+      const statfs = t.mock.method(fs, "statfs", async () => ({ ...disk, type: 0x6969 }));
+      syncBuiltinESMExports();
+      const addon = createRequire(import.meta.url).cache[nativeAddon]!;
+      const original = addon.exports;
+      addon.exports = Object.create(original, { directoryWatchChanged: { value: () => false } });
+      t.after(() => {
+        addon.exports = original;
+        statfs.mock.restore();
+        syncBuiltinESMExports();
+      });
+    }
     const otherGroup = process.getgroups!().find(group => group !== gid) ?? (process.getuid!() === 0 ? gid + 1 : undefined);
     if (attribute === "group" && otherGroup === undefined) return t.skip("No alternate group available to the fixture owner");
     f.git("commit", "--allow-empty", "-qm", "initial");

@@ -38,6 +38,14 @@ dismissal keys, the flag and the snooze launch settings.
 - `reportCounts` is in `src/server/report.ts:28`. `registry.reportCountsNow()` is at
   `src/server/registry.ts:1516`, and `onReportCountsInvalidated` at `:1525-1540`, which
   listens for session, task and pipeline events.
+- The fold's ensemble decision and stuck finalization rows are built from ensemble summaries
+  (`src/web/lib/attention.ts:506`, `:701`). Every change to a summary already goes out as
+  `ensemble_upsert` or `ensemble_remove` (`registry.upsertEnsemble` and `removeEnsemble`,
+  `src/server/registry.ts:2721-2728`). `onReportCountsInvalidated` does not listen for either,
+  so today an ensemble change alone would leave the counts stream stale. Resident runs go out
+  as `resident_run_upsert` and `resident_run_remove`, which it does not hear either. A session
+  control request is a field of its session (`sessionControlRequest`,
+  `src/shared/types.ts:746-751`), so `session_upsert` already covers it.
 - `GET /api/report/counts` is at `src/server/routes.ts:4748`. The `REPORT_COUNTS_EVENT` SSE
   writer is at `src/server/sse.ts:56-90`. `DAEMON_PROTOCOL_CAPABILITIES` is in
   `src/shared/daemon-protocol.ts`.
@@ -77,7 +85,10 @@ dismissal keys, the flag and the snooze launch settings.
    stillWorking, unreadReports }`. `reportCountsNow()` includes it when
    `featureEnabled(INBOX_TITLE_BAR_FLAG_ID)` holds, and omits it otherwise.
 3. **Invalidation.** Extend `onReportCountsInvalidated` to also fire on:
-   - review events;
+   - review events (`review_upsert`, `review_remove`);
+   - ensemble events (`ensemble_upsert`, `ensemble_remove`), for ensemble decisions and stuck
+     finalizations;
+   - resident run events (`resident_run_upsert`, `resident_run_remove`);
    - session control request events;
    - stall changes;
    - report events;
@@ -133,6 +144,12 @@ dismissal keys, the flag and the snooze launch settings.
     builds its input.
   - `reportCountsNow()` omits `inbox` with the flag off.
   - Invalidation fires on a review event.
+  - Ensemble rows reach the stream. With the flag on, a counts subscriber wired as `sse.ts`
+    wires it, and a fixture with no pending ensemble item, call `registry.upsertEnsemble` with
+    a summary holding a pending decision, and send no session, task or pipeline event. The
+    invalidation fires once, and the next `REPORT_COUNTS_EVENT` carries `inbox.asks` one higher.
+    An upsert that parks a finalization raises it by one more, and `removeEnsemble` lowers it
+    by the run's items.
   - With an injected `now`, a persisting stall and nothing else changing, a sweep that clears
     its expired Stuck snooze fires the invalidation through `attention_dismissals_changed`, and
     `inbox.asks` rises by one. The same holds for a snoozed question woken by `sweepSnoozed`

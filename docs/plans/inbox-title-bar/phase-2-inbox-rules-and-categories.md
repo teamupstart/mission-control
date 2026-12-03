@@ -200,6 +200,12 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
     both values: with every category on, this is the one difference source-plan section 3's
     count contract names between the preview fold's `asks` and today's `total`. With every
     category on and nothing set aside, the two are equal.
+  - The same contract on a session that is not amber, alongside the amber fixture above: a
+    working session whose only item is a Stuck row gives `asks` 1 and a flag-off `total` of 1.
+    Snoozing the row gives `asks` 0 while the flag-off `total` stays 1, because today has no
+    Stuck snooze. Dismissing it for its rule, then changing its fingerprint within the same
+    kind, gives `asks` 0 while the flag-off `total` is 1, because today's kind-plus-fingerprint
+    check no longer matches. Clearing both gives 1 and 1 again.
   - The Stuck category and snoozes: with a Stuck snooze active, turning the Stuck category off
     removes it from the Snoozed tab's entries and count and lowers `snoozed` by one, and its
     `attention_snoozes` row is unchanged. Turning Stuck on again restores the entry and the

@@ -81,7 +81,7 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
     `blocking + stillWorking === asks`. `asks` is the `total` of the fold the caller built. Under
     the flag that is the preview fold, so `asks` follows the source plan's count contract
     (section 3): it equals today's `total` except for categories that are off and Stuck rows
-    set aside;
+    set aside by a snooze or a dismissal, on any session, amber or not;
   - `orderSessions`, `fleetColumnOf` and `stalledInOrder`;
   - `boardColumnCounts(sessions, inputs)`, returning per-column session counts;
   - `InboxCategory` and `INBOX_CATEGORIES`.
@@ -124,7 +124,7 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
 | Fold, column functions and figures in shared code (D2); `inboxFigures`; `boardColumnCounts` | 1 |
 | Feature flag; Inbox categories setting and Settings category, with pipelines counting by default (D1); Reports category replacing `reportsInInbox`; Stuck Remind me later, its expiry sweep, the snooze test seam, rule-scoped Dismiss and the attribution of hidden Stuck rows; automatic expiry verified in an open Inbox; report Dismiss by root; mutes silence only notifications | 2 |
 | Orbit ring mark, badges, tooltip and accessible name; `to answer`, `snoozed` and `to read` replaced; `need you` and `working` from columns; Needs you ask dots; the counted-action invariant and its tooltip; migrating `inbox-rules.spec.ts` to the mark; `i` key and focus; entry points open Inbox on the item; dossier card kept | 3 |
-| Daemon-computed figures (D2); tray title, tooltip and dock badge, with the desktop count handler tested against a stubbed dock; capability fallback; automatic expiry verified on the `/events` count stream with no dashboard window | 4 |
+| Daemon-computed figures (D2), recomputed on each fold input's change event, ensemble events included; tray title, tooltip and dock badge, with the desktop count handler tested against a stubbed dock; capability fallback; automatic expiry verified on the `/events` count stream with no dashboard window | 4 |
 | ReviewModal deletion and old-segment removal | Deferred to the flag's default-on promotion, outside this phase set, as the source plan states |
 
 ## Final verification

@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 7. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 7 correct gaps that
+Status: revision 8. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 8 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -22,6 +22,9 @@ reviews found, without changing any decision:
   difference from today's `total` is named and tested. Turning Stuck off also hides its
   snoozed entries from the Snoozed tab and count, keeping their reminders. The dock badge is
   verified at the desktop count handler, not only on the daemon's stream (sections 3, 3a, 9
+  and Tests).
+- The parity rule covers every Stuck row the preview sets aside, on any session, amber or
+  not, and the daemon's count stream names the ensemble events that refresh it (sections 3, 9
   and Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
@@ -247,13 +250,16 @@ and the daemon's `inbox.asks` all read this one figure. It differs from today's 
 named ways, and in no other:
 
 - A category that is off contributes nothing to any figure or tab.
-- A session whose only item is a Stuck row set aside adds 0. Today's fold redraws a dismissed
-  Stuck row on an amber session as Waiting on you and adds 1 (section 4). Snoozed Stuck rows
-  are new under the flag and add 0 as well.
+- A Stuck row set aside by a snooze or a dismissal adds 0, on any session, whatever its tone.
+  Today's `total` can count 1 for the same row:
+  - as the Stuck row itself, on any session, when today's fold does not hide it. That is every
+    snoozed Stuck row, because today has no Stuck snooze, and every Stuck row hidden by a
+    rule-scoped dismissal that today's kind-plus-fingerprint check does not match (section 6);
+  - as a Waiting on you row, when a dismissed Stuck row sits on an amber session (section 4).
 
-So with every category on and no Stuck row snoozed or dismissed on an amber session, `asks`
-equals today's `total`, pipeline rows included. With the flag off, today's `total` and its
-lapse are unchanged.
+So with every category on and no Stuck row snoozed or dismissed on any session, amber or not,
+`asks` equals today's `total`, pipeline rows included. With the flag off, today's `total` and
+its lapse are unchanged.
 
 ### 3a. Inbox categories setting
 
@@ -509,7 +515,10 @@ no dashboard window open.
 - It calls `foldAttention` and `inboxFigures`, plus `boardColumnCounts` for `need you` and
   `working`.
 - It recomputes on the events that change those inputs, coalesced to one computation per
-  tick.
+  tick. Ensemble decisions and stuck finalizations are read from ensemble summaries, whose
+  every change the registry already emits as `ensemble_upsert` or `ensemble_remove`
+  (`src/server/registry.ts:2721-2728`). The counts listener does not hear them today
+  (`:1525-1540`), so Phase 4 adds both to it.
 - A snooze's expiry reaches it as an event, with no timer of its own. The question sweep
   emits `review_upsert` when it wakes a question, and the same sweep emits
   `attention_dismissals_changed` when it clears an expired Stuck snooze (section 6). Both are
@@ -603,6 +612,12 @@ flowchart LR
     Dismissing it for its rule does the same. Expiry with the stall persisting gives `asks` 1
     again. With the flag off, the same dismissed fixture gives `total` 1, today's lapse: the
     count contract's named Stuck difference (section 3).
+  - The same contract on a session that is not amber: its only item is a Stuck row, so `asks`
+    and today's `total` are both 1. Snoozing the row, or dismissing it for its rule after its
+    fingerprint changes, gives `asks` 0 while the flag-off `total` stays 1.
+  - Daemon invalidation for ensemble rows: an `ensemble_upsert` that adds a pending decision,
+    with no session, task or pipeline event, sends a `REPORT_COUNTS_EVENT` whose `inbox.asks`
+    is one higher, and an `ensemble_remove` lowers it again.
   - Stuck snooze returns (time passes, or a different rule fires) and the rule-scoped dismiss,
     including two rules dismissed in turn on one session, both of which stay hidden.
   - Report dismissal by root id, across `replaces`.

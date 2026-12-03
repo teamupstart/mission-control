@@ -1,6 +1,7 @@
 import { onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { pollBranchUpdates } from "./github/branch-update.ts";
 import { PR_POLL_MS, ghBin } from "./config.ts";
+import { recordManagedPrObservation } from "./db.ts";
 import type { PrMatch, Registry } from "./registry.ts";
 import type { PrChecks, PrState } from "@shared/types.ts";
 import { unref } from "./util/timers.ts";
@@ -501,14 +502,18 @@ export async function pollAndReconcilePrs(
   /** Merged, but held by the stacked-merge gate: nothing records them as a merge. */
   const heldUrls = new Set<string>();
   const closedUrls = new Set<string>();
+  function observeLinkedPr(url: string, match: PrStateMatch): void {
+    if (match.state === "merged") {
+      if (match.mergedAt !== null) mergedUrls.set(url, match.mergedAt);
+    } else {
+      if (operationalUrls.has(url)) recordManagedPrObservation(url, match.state);
+      if (match.state === "closed") closedUrls.add(url);
+    }
+  }
   const dueUrls = urlState.due(linkedUrls, now);
   for (const url of linkedUrls) {
     const match = observed.get(url);
-    if (!match) continue;
-    if (match.state === "merged" && match.mergedAt !== null) {
-      mergedUrls.set(url, match.mergedAt);
-    }
-    if (match.state === "closed") closedUrls.add(url);
+    if (match) observeLinkedPr(url, match);
   }
   await forEachConcurrent(
     dueUrls.filter((url) => !observed.has(url)),
@@ -520,10 +525,7 @@ export async function pollAndReconcilePrs(
       const held = merged && await holdsMerge(url, null, null);
       if (held) heldUrls.add(url);
       urlState.record(url, held ? { state: "open", mergedAt: null } : result, now);
-      if (result !== "error" && result?.state === "closed") closedUrls.add(url);
-      if (result !== "error" && result?.state === "merged" && result.mergedAt !== null) {
-        mergedUrls.set(url, result.mergedAt);
-      }
+      if (result && result !== "error") observeLinkedPr(url, result);
     },
   );
   registry.reconcilePrs(found, skip);

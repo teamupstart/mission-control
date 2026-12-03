@@ -402,7 +402,14 @@ test("the repair refuses a remnant two registrations name, and keeps both and it
 
   const returned = await new GitCheckTreeProvider().handBack(scannedRef(ref));
   assert.equal(returned.code, 1);
-  assert.match(returned.stderr, /^operator action needed: 2 Git worktree registrations name .*-dup, .*\. None was removed\./);
+  assert.match(returned.stderr, /^operator action needed: 2 Git worktree registrations name .*\. None was removed\./);
+  // Each registration by its own path, whatever order the filesystem listed them in.
+  const named = /name [^:]+: (.*?)\. None was removed\./.exec(returned.stderr)?.[1]?.split(", ") ?? [];
+  assert.deepEqual(
+    named.map((found) => basename(found)).sort(),
+    [admin, `${admin}-dup`],
+    returned.stderr,
+  );
   assert.ok(returned.stderr.includes(`delete ${path}; otherwise move it out of ${path}`), returned.stderr);
   assert.equal(existsSync(join(path, ".git")), false, "the refused repair wrote a .git file");
   assert.ok(existsSync(join(path, "src", "left.txt")), "the refused repair removed files");

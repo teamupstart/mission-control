@@ -567,6 +567,9 @@ int RetirePayloadJournal(int work, const std::string& vault, const std::string& 
     if (fstatat(work, target.c_str(), &st, AT_SYMLINK_NOFOLLOW) < 0) return errno;
   }
   if (!S_ISDIR(st.st_mode) || PayloadKey(st) != journal) return ESTALE;
+  // An earlier attempt may have renamed the drain record and failed its sync.
+  // Persist both rename parents before unlinking any remaining deletion proof.
+  if (fsync(source.fd) < 0 || fsync(work) < 0) return errno;
   // .drained identifies this journal and attests that all collected payload
   // was deleted. Only this state can resume after the final unlink of issued.
   CleanupFd drained(openat(work, target.c_str(), kCleanupDirectory));

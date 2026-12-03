@@ -594,18 +594,21 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     try {
       const held = await directory.stat({ bigint: true });
       if (held.dev !== identity.dev || held.ino !== identity.ino || await fs.realpath(path) !== path) unavailable();
-      const limit = manifest ? manifest.objects.length + 1 : this.ownership.removalFileLimit(digest)
-        ?? (await DetachedDigestDirectory.loadRemovalManifest(digest, directory.fd, undefined, signal)).objects.length + 1;
-      const files = await nativePlanFiles().readBoundedRemovalFiles(directory.fd, limit);
-      const expected = await this.ownership.removalFileHashes(digest, files, async () =>
-        manifest ?? DetachedDigestDirectory.loadRemovalManifest(digest, directory.fd, undefined, signal));
-      const inventory = [];
-      for (const { file, hash } of expected) {
-        const bytes = await DetachedDigestDirectory.verifyFileContents(directory.fd, file.name, file, hash, { signal }) ?? unavailable();
-        inventory.push({ ...file, bytes });
-      }
-      return inventory;
+      return await this.inspectHeldRemovalFiles(directory.fd, digest, manifest, signal);
     } finally { await directory.close(); }
+  }
+  private async inspectHeldRemovalFiles(fd: number, digest: string, manifest?: Manifest, signal?: AbortSignal) {
+    const limit = manifest ? manifest.objects.length + 1 : this.ownership.removalFileLimit(digest)
+      ?? (await DetachedDigestDirectory.loadRemovalManifest(digest, fd, undefined, signal)).objects.length + 1;
+    const files = await nativePlanFiles().readBoundedRemovalFiles(fd, limit);
+    const expected = await this.ownership.removalFileHashes(digest, files, async () =>
+      manifest ?? DetachedDigestDirectory.loadRemovalManifest(digest, fd, undefined, signal));
+    const inventory = [];
+    for (const { file, hash } of expected) {
+      const bytes = await DetachedDigestDirectory.verifyFileContents(fd, file.name, file, hash, { signal }) ?? unavailable();
+      inventory.push({ ...file, bytes });
+    }
+    return inventory;
   }
   private async repairMissingFiles(src: string, dest: string, digest: string, manifest: Manifest,
     identity: { dev: bigint; ino: bigint }, survivors: RemovalFile[], signal: AbortSignal) {
@@ -758,18 +761,15 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     return { manifest, publish, prior, replay };
   }
   private async firstPublicationFiles(path: string, digest: string, identity: { dev: bigint; ino: bigint }) {
-    const entry = await fs.lstat(path, { bigint: true });
-    if (!entry.isDirectory() || entry.dev !== identity.dev || entry.ino !== identity.ino) unavailable();
     const directory = await fs.open(path, constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    let manifest: Manifest;
     try {
       const held = await directory.stat({ bigint: true });
-      if (held.dev !== identity.dev || held.ino !== identity.ino) unavailable();
-      manifest = (await verifyDirectoryAndMeasure(directory, digest, AbortSignal.timeout(600_000))).manifest;
-    } finally { await directory.close(); }
-    const files = await this.inspectRemovalFiles(path, digest, identity, manifest);
-    if (files.length !== manifest.objects.length + 1) unavailable();
-    return files;
+      if (held.dev !== identity.dev || held.ino !== identity.ino || await fs.realpath(path) !== path) unavailable();
+      const { manifest } = await verifyDirectoryAndMeasure(directory, digest, AbortSignal.timeout(600_000));
+      const files = await this.inspectHeldRemovalFiles(directory.fd, digest, manifest);
+      if (files.length !== manifest.objects.length + 1) unavailable();
+      return { directory, files };
+    } catch (error) { await directory.close(); throw error; }
   }
 
   /** A first publication can outlive the transaction that would have attached its
@@ -790,6 +790,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const allocationId = await verifyAllocation();
     const staging = await openVerifiedStaging(pending, allocationId);
     const allocation = staging.fd;
+    let verifiedSource: fs.FileHandle | undefined;
     try {
       const root = await this.namespace("digests", false);
       const payload = join(pending, "artifact");
@@ -809,8 +810,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           return null;
         }
         if (oldSource !== undefined && oldSource !== digest + "/" + identity.dev + "." + identity.ino) unavailable();
-        const files = await this.firstPublicationFiles(source, digest, identity);
-        ticket = this.ownership.reserveRollback(id, owner.nonce, digest, identity, files, "artifact");
+        const verified = await this.firstPublicationFiles(source, digest, identity);
+        verifiedSource = verified.directory;
+        ticket = this.ownership.reserveRollback(id, owner.nonce, digest, identity, verified.files, "artifact");
       }
       if (oldSource !== undefined) {
         if (oldSource !== digest + "/" + ticket.device + "." + ticket.inode) unavailable();
@@ -827,7 +829,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       let inventory = this.ownership.removalFiles(id)?.files;
       if (!inventory) {
         if (!seal) return unavailable();
-        const files = await this.firstPublicationFiles(await sourcePath() ?? unavailable(), digest, { dev: BigInt(seal.device), ino: BigInt(seal.inode) });
+        const { directory, files } = await this.firstPublicationFiles(await sourcePath() ?? unavailable(), digest,
+          { dev: BigInt(seal.device), ino: BigInt(seal.inode) });
+        verifiedSource = directory;
         if (files.reduce((sum, file) => sum + file.bytes, 0) !== seal.bytes) unavailable();
         inventory = files.map(({ name, identity }) => ({ name, identity }));
         this.ownership.recordRemovalFiles(id, inventory, true);
@@ -860,7 +864,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     } catch (error) {
       if (ticket) this.ownership.recordDeletionFailure(ticket.digest, error, ticket);
       throw error;
-    } finally { await staging.close(); }
+    } finally {
+      try { await verifiedSource?.close(); } finally { await staging.close(); }
+    }
   }
 
   private async recoverPromotion(pending: string, owner: Marker, verifyAllocation: VerifyAllocation, observedDigest?: string) {

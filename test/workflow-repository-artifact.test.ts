@@ -45,6 +45,7 @@ import type { RepositoryMaterializationRequest } from "../src/server/workflows/p
 import { createRepositoryReader } from "../src/server/workflows/persona-workload/reader.ts";
 import { captureStableWorkflowContext } from "../src/server/workflows/context.ts";
 
+import { cleanupWithSyscallFaults } from "./helpers/repository-cleanup-syscalls.ts";
 import { deferred } from "./helpers/deferred.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -7258,10 +7259,10 @@ for (const operation of ["promotion", "replay"] as const) {
     const saved = join(f.root, "saved-replacement");
     const setup = join(pending, relativeChild);
     mkdirSync(setup, { recursive: true });
-    // Observe the worker actually unlink a file through its open child descriptor.
-    // The remaining files keep that walk in flight without a production test hook.
-    for (let i = 0; i < 2048; i++) writeFileSync(join(setup, String(i)), "");
-    const probes = readdirSync(setup).filter((_, index) => index % 64 === 0).map(name => join(child, name));
+    // The fixture renames the child and installs an empty replacement from
+    // inside the leaf unlink, while the real walker still holds the child fd.
+    writeFileSync(join(setup, "swap-while-open"), "");
+    const instrumented = cleanupWithSyscallFaults();
     const original = lstatSync(setup, { bigint: true }).ino;
     let replacement: bigint | undefined;
     let interrupt = operation === "replay";
@@ -7272,19 +7273,11 @@ for (const operation of ["promotion", "replay"] as const) {
         interrupt = false;
         throw Object.assign(new Error("interrupt before nested traversal"), { code: "EIO" });
       }
-      const walk = remove(...args);
-      const deadline = performance.now() + 5000;
-      while (probes.every(name => existsSync(name))) {
-        if (performance.now() >= deadline) {
-          await walk;
-          throw new Error("no observed file deletion during payload traversal");
-        }
-        await new Promise<void>(resolve => setImmediate(resolve));
+      try { await instrumented.removeCleanupPayload(...args); }
+      finally {
+        renameSync(join(dirname(child), "held-original"), moved);
+        replacement = lstatSync(child, { bigint: true }).ino;
       }
-      renameSync(child, moved);
-      mkdirSync(child);
-      replacement = lstatSync(child, { bigint: true }).ino;
-      await walk;
     });
     const snapshot = await f.service.promote(candidate, f.submission());
     f.activate(snapshot);
@@ -7891,7 +7884,38 @@ test("rollback verifies the manifest through the held digest directory", async t
   chmodSync(manifest, 0o600);
   writeFileSync(manifest, readFileSync(join(good, "manifest.json")));
   chmodSync(manifest, 0o400);
+
+  const fs = (await import("node:fs/promises")).default;
+  const open = fs.open, handles: import("node:fs/promises").FileHandle[] = [];
+  const digestPath = realpathSync(published);
+  t.mock.method(fs, "open", async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (args[0] === digestPath) handles.push(handle);
+    return handle;
+  });
+  let verified: import("node:fs/promises").FileHandle | undefined;
+  t.mock.method(cleanup, "openPublicationFile", (fd: number, name: string) => {
+    if (name === "manifest.json") verified ??= handles.find(handle => handle.fd === fd);
+    return openFile(fd, name);
+  });
+  let inspectedThroughVerifiedHandle = false;
+  const io = nativePlanFiles();
+  interceptRemovalIO(t, { readBoundedRemovalFiles(fd, limit) {
+    if (verified?.fd === fd) inspectedThroughVerifiedHandle = true;
+    return io.readBoundedRemovalFiles(fd, limit);
+  } });
+  move.mock.restore();
+  const rollback = cleanup.moveStagedPublicationAsync;
+  const moved = t.mock.method(cleanup, "moveStagedPublicationAsync", async (...args: Parameters<typeof rollback>) => {
+    assert.ok(inspectedThroughVerifiedHandle);
+    assert.ok(verified);
+    assert.equal((await verified.stat()).ino, original);
+    await rollback(...args);
+    assert.equal((await verified.stat()).ino, lstatSync(artifact).ino);
+  });
   assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(moved.mock.callCount(), 1);
+  assert.equal(verified?.fd, -1);
   assert.equal(existsSync(published), false);
   assert.deepEqual(release.mock.calls.map(call => call.arguments), [[pending]]);
 });
@@ -9291,6 +9315,24 @@ for (const state of ["journal moved", "replacement in custody", "journal missing
     if (replacementInode !== undefined) assert.equal(lstatSync(replacement, { bigint: true }).ino, replacementInode);
   });
 }
+
+test("retry makes the journal drain durable before unlinking issuance", async t => {
+  const storage = new RepositoryArtifactStorage(), f = fixture(t, "sha1", storage);
+  const { parent, ticket, path, journal } = interruptedReceipt(f, "before-issued-unlink");
+  const fault = join(dirname(journal), ".fail-retirement-sync");
+  symlinkSync(basename(journal) + ".retiring", fault);
+  const injected = t.mock.method(cleanup, "finalizeCleanupReceipt", cleanupWithSyscallFaults().finalizeCleanupReceipt);
+  const releases = t.mock.method(storage, "release");
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.ok(lstatSync(join(journal + ".retiring", "issued")).isSymbolicLink());
+  assert.ok(existsSync(join(parent, ticket)));
+  assert.ok(storage.hasCharge(path));
+  assert.equal(releases.mock.callCount(), 0);
+  injected.mock.restore();
+  rmSync(fault);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
+});
 
 for (const phase of ["before-issued-unlink", "after-issued-unlink"] as const) {
   test(`fresh replay recognizes durable drain after the native worker exits at ${phase}`, async t => {

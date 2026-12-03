@@ -468,11 +468,10 @@ for (const mappingFailed of [true, false]) test(mappingFailed
   await verifyParkedRecoveryInput(t, store, source.repo, id, baseline, mappingFailed ? "mapping" : null);
 });
 
-for (const delivery of ["confirmed", "uncertain", "none"] as const) test(delivery === "none"
-  ? "reattaching a failed submission closes mapping recovery and releases its snapshot"
-  : `reattachment keeps recovery closed after ${delivery} feedback delivery and a fresh submission captures the checkout`, async t => {
+async function prepareReattachment(t: TestContext, name: string, delivery: "confirmed" | "uncertain" | "none",
+  confirmation?: Promise<void>) {
   const parked = delivery === "none" ? "failed" : "waiting_for_session";
-  const name = `reattached-feedback-${delivery}`, runId = `run-${name}`, id = `submission-${name}`;
+  const runId = `run-${name}`, id = `submission-${name}`;
   const { store, source, baseline } = delivery === "confirmed"
     ? await parkAfterEvidenceDecision(t, name, "passed")
     : await captureWithMissingCoverage(t, name, true);
@@ -493,6 +492,7 @@ for (const delivery of ["confirmed", "uncertain", "none"] as const) test(deliver
     inject: async (session, payload) => {
       assert.equal(session.id, `session-${name}-replacement`);
       assert.equal(payload, "Repair the submission");
+      await confirmation;
       return { ok: delivery === "confirmed", pasted: true, submitVerified: delivery === "confirmed" };
     },
   });
@@ -510,18 +510,45 @@ for (const delivery of ["confirmed", "uncertain", "none"] as const) test(deliver
   assert.equal(await readClaimedFile(service, id, t.signal), "submitted");
 
   const packetId = `feedback-${name}`;
-  if (delivery !== "none") store.prepareDelivery({ id: packetId, runId, submissionId: id, kind: "persona_feedback",
-    sessionId: `session-${name}`, noteKey: `note-${name}`, payload: "Repair the submission", payloadSha256: "a".repeat(64) });
-  store.orphanBinding(`binding-${name}`, "session_disappeared");
-  assert.equal(manager.reattach(`binding-${name}`, `session-${name}-replacement`).ok, true);
-  const after = manager.run(runId);
-  assert.ok(after.kind === "found");
-  assert.equal(after.detail.run.currentPhase, "reattached_resubmit_required");
-  assert.equal(after.detail.evidenceRecovery, null);
-  assert.equal(store.hasActiveRepositoryClaim(id), false);
-  await until(() => !existsSync(join(home, "workflow-repositories", "digests", original.digest)) && service.status().bytes === baseline);
-  if (delivery === "none") return;
+  if (delivery !== "none") {
+    store.prepareDelivery({ id: packetId, runId, submissionId: id, kind: "persona_feedback",
+      sessionId: `session-${name}`, noteKey: `note-${name}`, payload: "Repair the submission", payloadSha256: "a".repeat(64) });
+    store.orphanBinding(`binding-${name}`, "session_disappeared");
+  }
+  async function reattach() {
+    assert.equal(manager.reattach(`binding-${name}`, `session-${name}-replacement`).ok, true);
+    const after = manager.run(runId);
+    assert.ok(after.kind === "found");
+    assert.equal(after.detail.run.currentPhase, "reattached_resubmit_required");
+    assert.equal(after.detail.evidenceRecovery, null);
+    assert.equal(store.hasActiveRepositoryClaim(id), false);
+    await until(() => !existsSync(join(home, "workflow-repositories", "digests", original.digest)) && service.status().bytes === baseline);
+    return after.detail.run;
+  }
+  return { store, source, id, runId, manager, service, original, reattach, recovery, packetId };
+}
 
+test("reattaching a failed submission cancels its scheduled repository retry and reclaims the digest before resubmission", async t => {
+  const { store, id, runId, service, original, reattach } = await prepareReattachment(t, "reattached-failed-retry", "none");
+  const retryAt = Date.now() + 60_000;
+  const reader = store.insertAttempt({ id: "reattach-reader", submissionId: id, nodeId: "inspect", attempt: 1,
+    state: "retry_wait", retryAt, persona: null, inputFingerprint: "scheduled", now: Date.now() });
+  await service.reconcile();
+  assert.equal(store.getAttempt(reader.id)?.retryAt, retryAt);
+  assert.equal(store.getAttempt(reader.id)?.state, "retry_wait");
+  assert.equal(service.activeSnapshot(id)?.digest, original.digest);
+  const run = await reattach();
+  assert.equal(store.getAttempt(reader.id)?.state, "cancelled");
+  assert.equal(store.getAttempt(reader.id)?.retryAt, null);
+  assert.equal(store.getSubmission(id)?.status, "failed");
+  assert.equal(run.status, "waiting_for_session");
+  assert.equal(store.latestSubmissionIdentity(runId)?.id, id);
+});
+
+for (const delivery of ["confirmed", "uncertain"] as const) test(`reattachment keeps recovery closed after ${delivery} feedback delivery and a fresh submission captures the checkout`, async t => {
+  const name = `reattached-feedback-${delivery}`;
+  const { store, source, id, runId, manager, service, original, reattach, recovery, packetId } = await prepareReattachment(t, name, delivery);
+  const after = await reattach();
   const binding = store.getBinding(`binding-${name}`)!;
   const retried = await manager.retryDelivery(packetId, { requestId: "confirm-new-target",
     expectedSessionId: binding.sessionId!, expectedNoteKey: binding.noteKey });
@@ -536,7 +563,7 @@ for (const delivery of ["confirmed", "uncertain", "none"] as const) test(deliver
   assert.ok(delivered.kind === "found");
   assert.equal(delivered.detail.evidenceRecovery, null);
   assert.equal(delivered.detail.run.currentPhase, "reattached_resubmit_required");
-  assert.deepEqual(delivered.detail.run.gateState, after.detail.run.gateState);
+  assert.deepEqual(delivered.detail.run.gateState, after.gateState);
 
   // Older daemons could already have restored the feedback phase before restart.
   store.setRunState(runId, "waiting_for_session", "persona_feedback", { deliveryId: packetId });
@@ -558,6 +585,46 @@ for (const delivery of ["confirmed", "uncertain", "none"] as const) test(deliver
   assert.ok(snapshot);
   assert.notEqual(snapshot.digest, original.digest);
   assert.equal(await readClaimedFile(service, fresh.value.submission.id, t.signal), "replacement checkout");
+  store.cancelRun(runId, "test complete");
+  await service.reconcile();
+});
+
+test("confirming old feedback after a fresh review starts records delivery and preserves the new round and snapshot", async t => {
+  const name = "late-feedback-after-resubmission";
+  const confirmation = deferred();
+  const { store, source, id, runId, manager, service, original, reattach, packetId } =
+    await prepareReattachment(t, name, "confirmed", confirmation.promise);
+  await reattach();
+  const binding = store.getBinding(`binding-${name}`)!;
+  const pending = manager.retryDelivery(packetId, { requestId: "delayed-confirmation",
+    expectedSessionId: binding.sessionId!, expectedNoteKey: binding.noteKey });
+  t.after(async () => { confirmation.resolve(); await pending; });
+  await until(() => store.getDelivery(packetId)?.state === "sending");
+
+  writeFileSync(join(source.repo, "submitted.txt"), "fresh review\n");
+  const fresh = await manager.resubmit(runId, { requestId: "start-fresh", resubmitUnchanged: true });
+  assert.ok(fresh.ok, JSON.stringify(fresh));
+  const submission = fresh.value.submission;
+  assert.equal(submission.round, 2);
+  assert.equal(store.currentRoundReattachment(runId), null);
+  const before = store.getRun(runId)!;
+  assert.equal(before.status, "running");
+  const snapshot = service.activeSnapshot(submission.id)!;
+  assert.notEqual(snapshot.digest, original.digest);
+
+  confirmation.resolve();
+  assert.ok((await pending).ok);
+  const receipt = store.getDelivery(packetId)!;
+  assert.equal(receipt.submissionId, id);
+  assert.equal(receipt.state, "delivered");
+  assert.ok(receipt.deliveredAt);
+  const after = store.getRun(runId)!;
+  assert.equal(after.status, before.status);
+  assert.equal(after.currentPhase, before.currentPhase);
+  assert.equal(store.latestSubmissionIdentity(runId)?.id, submission.id);
+  await service.reconcile();
+  assert.equal(service.activeSnapshot(submission.id)?.digest, snapshot.digest);
+  assert.equal(await readClaimedFile(service, submission.id, t.signal), "fresh review");
   store.cancelRun(runId, "test complete");
   await service.reconcile();
 });

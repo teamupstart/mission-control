@@ -1805,3 +1805,49 @@ test("interrupted return rechecks HEAD after a sweep with no candidates", async 
   assert.equal(slot.activeLeaseId, lease.leaseId);
   assert.match(slot.quarantineReason ?? "", /exact verification/);
 });
+
+
+for (const retarget of [false, true]) {
+  test("an incoming package link through a retiring workspace " + (retarget ? "uses its replacement" : "holds the original checkout"), async () => {
+    const { origin, path, lease, manager, acquire } = await fixture();
+    put(origin, "packages/old/package.json", "old package");
+    symlinkSync("packages/old", join(origin, "package-alias"));
+    gitIn(origin, "add", ".");
+    gitIn(origin, "commit", "-qm", "track outgoing workspace");
+    const previous = gitIn(origin, "rev-parse", "HEAD");
+    assert.deepEqual(await manager.release(lease), { outcome: "released" });
+    mkdirSync(join(path, "node_modules"));
+    symlinkSync("../package-alias", join(path, "node_modules/old"));
+
+    gitIn(origin, "rm", "-r", "packages/old");
+    if (retarget) {
+      put(origin, "packages/new/package.json", "replacement package");
+      rmSync(join(origin, "package-alias"));
+      symlinkSync("packages/new", join(origin, "package-alias"));
+    }
+    mkdirSync(join(origin, "node_modules"));
+    symlinkSync("old", join(origin, "node_modules/current"));
+    gitIn(origin, "add", "-f", "node_modules/current");
+    gitIn(origin, "add", "-A");
+    gitIn(origin, "commit", "-qm", "require existing install hop");
+    gitIn(path, "fetch", "-q", "origin");
+    put(path, "dist/ordinary", "build output");
+    const result = await acquire("check", gitIn(origin, "rev-parse", "HEAD"));
+    assert.equal(readlinkSync(join(path, "node_modules/old")), "../package-alias");
+    if (retarget) {
+      assert.equal(result.outcome, "acquired", JSON.stringify(result));
+      assert.equal(result.lease.slotId, lease.slotId);
+      assert.equal(readFileSync(join(path, "node_modules/current/package.json"), "utf8"), "replacement package");
+      assert.equal(existsSync(join(path, "dist")), false);
+      assert.deepEqual(await manager.release(result.lease), { outcome: "released" });
+    } else {
+      assert.equal(result.outcome, "outcomeUnknown", JSON.stringify(result));
+      assert.match(result.reason, /incoming dependency.*retiring workspace/i);
+      assert.equal(manager.store.slot(lease.slotId)?.state, "quarantined");
+      assert.equal(gitIn(path, "rev-parse", "HEAD"), previous);
+      assert.equal(readFileSync(join(path, "node_modules/old/package.json"), "utf8"), "old package");
+      assert.equal(readFileSync(join(path, "dist/ordinary"), "utf8"), "build output");
+      assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+    }
+  });
+}

@@ -206,7 +206,8 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
   }
   const keptRoots = new Set<string>();
   const retainedEntries = new Set<string>();
-  const retiredLinks = new Set<string>();
+  const retiredLinks = new Map<string, string>();
+  const incomingInstallHops = new Map<string, string>();
   const linkedRoots = new Set<string>();
   const linkDirectories = new Set<string>();
   function keepDirectory(dir: string) {
@@ -310,6 +311,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       if (item.isSymbolicLink()) dir = await traceLink(dir, view, depth + 1);
       else if (item.isDirectory() && view !== "retiring") keepDirectory(dir);
     }
+    if (view === "target" && !oid) incomingInstallHops.set(entry, dir);
     return dir;
   }
   async function retainDependency(entry: string) {
@@ -345,7 +347,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       throw new Error(`Cannot confirm dependency link target: ${entry}`);
     }
     if (retiring) {
-      retiredLinks.add(entry);
+      retiredLinks.set(entry, backing);
       return;
     }
     // Tracked workspace sources keep their own cleanup policy.
@@ -468,6 +470,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
     keptRoots.clear();
     retainedEntries.clear();
     retiredLinks.clear();
+    incomingInstallHops.clear();
     linkedRoots.clear();
     linkDirectories.clear();
     // A dependency directory can be ignored on one side of reset and ordinary
@@ -482,7 +485,16 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, files,
       selectedPaths.clear();
       for (const entry of topLevel) await classify(entry, true);
     }
-    for (const link of retiredLinks) {
+    for (const [link, outgoing] of retiredLinks) {
+      const incoming = incomingInstallHops.get(link);
+      if (incoming !== undefined) {
+        // Reset can retarget a tracked hop later in the chain. Keep the install
+        // link leading to it, or hold before touching its only backing workspace.
+        if (incoming === outgoing) {
+          throw new UnsafeEntry(link, `Incoming dependency link ${link} still needs retiring workspace ${outgoing}`);
+        }
+        continue;
+      }
       let parent = dirname(link);
       while (parent !== "." && !selectedPaths.has(parent)) parent = dirname(parent);
       if (parent === ".") selectedPaths.set(link, 0);

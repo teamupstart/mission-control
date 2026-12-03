@@ -3,6 +3,7 @@ import { cp, lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, st
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { MOD_NAME as PLUGIN_NAME } from "../mod/constants.ts";
+import { MOD_PLUGIN_NAMES, MOD_VERSIONS } from "@shared/mod-plugins.ts";
 
 /** A state-home override must not register a pooled checkout, including through a symlink. */
 export async function refuseCheckoutDestination(path: string, home: string = homedir()): Promise<void> {
@@ -87,16 +88,20 @@ async function assertMarketplace(root: string): Promise<void> {
     throw new Error(root + " has a marketplace.json that is missing or not valid JSON; run `npm run build:mod`");
   }
   const m = manifest as { name?: unknown; plugins?: unknown } | null;
-  const listing = Array.isArray(m?.plugins) ? m.plugins.find((p) => typeof p === "object" && p !== null && (p as { name?: unknown }).name === PLUGIN_NAME) as { source?: unknown; version?: unknown } | undefined : undefined;
-  const lists = listing?.source === `./${PLUGIN_NAME}`;
-  if (typeof m !== "object" || m === null || m.name !== PLUGIN_NAME || !lists) {
-    throw new Error(root + " has a marketplace.json that is not the " + PLUGIN_NAME + " marketplace listing the " + PLUGIN_NAME + " plugin; run `npm run build:mod`");
+  const version = await readModVersion(root);
+  // Both shipped mods, each at its own folder and the build's one version: setup installs either.
+  for (const name of MOD_VERSIONS.map((v) => MOD_PLUGIN_NAMES[v])) {
+    const listing = Array.isArray(m?.plugins) ? m.plugins.find((p) => typeof p === "object" && p !== null && (p as { name?: unknown }).name === name) as { source?: unknown; version?: unknown } | undefined : undefined;
+    if (typeof m !== "object" || m === null || m.name !== PLUGIN_NAME || listing?.source !== `./${name}`) {
+      throw new Error(root + " has a marketplace.json that is not the " + PLUGIN_NAME + " marketplace listing the " + name + " plugin; run `npm run build:mod`");
+    }
+    if (listing.version !== version) throw new Error(root + " has inconsistent marketplace and plugin versions; run `npm run build:mod`");
   }
-  if (listing?.version !== await readModVersion(root)) throw new Error(root + " has inconsistent marketplace and plugin versions; run `npm run build:mod`");
 }
 
 async function assertBuild(source: string): Promise<void> {
-  for (const file of [join(".claude-plugin", "marketplace.json"), join(PLUGIN_NAME, ".claude-plugin", "plugin.json"), join(PLUGIN_NAME, "hooks", "register.js")]) {
+  const plugins = MOD_VERSIONS.map((v) => MOD_PLUGIN_NAMES[v]);
+  for (const file of [join(".claude-plugin", "marketplace.json"), ...plugins.flatMap((name) => [join(name, ".claude-plugin", "plugin.json"), join(name, "hooks", "register.js")])]) {
     try {
       if (!(await stat(join(source, file))).isFile()) throw new Error("not a file");
     } catch {

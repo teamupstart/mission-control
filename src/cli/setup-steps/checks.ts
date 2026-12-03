@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthCompatibility } from "@shared/daemon-protocol.ts";
 import { daemonBaseUrl } from "../../mod/daemon-link.ts";
 import { MOD_NAME } from "../../mod/constants.ts";
+import { DEFAULT_MOD, MOD_PLUGIN_NAMES, MOD_VERSIONS, modPluginId, type ModVersion } from "@shared/mod-plugins.ts";
 import allowedCalls from "../../mod/allowed-calls.json" with { type: "json" };
 import { findClaude, type ClaudeCli } from "../claude-cli.ts";
 import { readModVersion } from "../../server/mod-stage.ts";
@@ -27,8 +28,8 @@ function isAllowedModCall(path: string, allowed: { exact: string[]; prefixes: st
   return allowed.exact.includes(bare) || allowed.prefixes.some((prefix) => bare.startsWith(prefix));
 }
 
-/** `name@marketplace`, as `claude plugin install` takes it. */
-export const MOD_PLUGIN_ID = `${MOD_NAME}@${MOD_NAME}`;
+/** v1's `name@marketplace`. Kept for v1's own callers; setup and doctor name the selected mod with `modPluginId`. */
+export const MOD_PLUGIN_ID = modPluginId("v1");
 
 /** `path` as one shell argument: left bare when it is plainly safe, else single-quoted. */
 export function shellArg(path: string): string {
@@ -36,8 +37,8 @@ export function shellArg(path: string): string {
 }
 
 /** The two commands that install the mod by hand, printed whenever setup could not. */
-export function recoveryCommands(stateDir: string, claude: string = "claude"): [string, string] {
-  return [`${claude} plugin marketplace add ${shellArg(join(stateDir, "mod"))}`, `${claude} plugin install ${MOD_PLUGIN_ID} --scope user`];
+export function recoveryCommands(stateDir: string, claude: string = "claude", version: ModVersion = DEFAULT_MOD): [string, string] {
+  return [`${claude} plugin marketplace add ${shellArg(join(stateDir, "mod"))}`, `${claude} plugin install ${modPluginId(version)} --scope user`];
 }
 
 /** How to spell the discovered claude in a command a person pastes: bare when it came from `PATH`, else its quoted path. */
@@ -54,8 +55,27 @@ export interface InstalledMod {
   installPath: string | null;
 }
 
-/** The mod as `claude plugin list --json` shows it, `null` when absent, or an error string. */
-export async function readInstalledMod(claude: ClaudeCli, deps: SetupDeps): Promise<{ mod: InstalledMod | null } | { error: string }> {
+/** Both shipped mods as one `claude plugin list` shows them, and which of them setup and doctor judge. */
+export interface InstalledListing {
+  mods: Record<ModVersion, InstalledMod | null>;
+  /** The mod being judged: setup's choice, else the one installed at user scope (`selectedMod`). */
+  version: ModVersion;
+  /** `mods[version]`. */
+  mod: InstalledMod | null;
+}
+
+/**
+ * The mod doctor judges when setup did not name one: v1 only while v1 alone is installed at user
+ * scope (a machine that chose `--mod v1`), otherwise the default, v2.
+ */
+export function selectedMod(mods: Record<ModVersion, InstalledMod | null>, chosen?: ModVersion): ModVersion {
+  if (chosen) return chosen;
+  const atUser = (version: ModVersion) => mods[version]?.scope === "user";
+  return atUser("v1") && !atUser("v2") ? "v1" : DEFAULT_MOD;
+}
+
+/** Both mods as `claude plugin list --json` shows them, each `null` when absent, or an error string. */
+export async function readInstalledMod(claude: ClaudeCli, deps: SetupDeps, chosen: ModVersion | undefined = deps.mod): Promise<InstalledListing | { error: string }> {
   const listing = await deps.exec(claude.path, ["plugin", "list", "--json"], { timeoutMs: 30_000 });
   if (listing.code !== 0) return { error: `\`claude plugin list\` failed: ${listing.stderr.trim() || `exit ${listing.code}`}` };
   let parsed: unknown;
@@ -67,27 +87,33 @@ export async function readInstalledMod(claude: ClaudeCli, deps: SetupDeps): Prom
   // A valid JSON value that is not a list (say, an object wrapping one) is a format this check does
   // not understand, not proof that nothing is installed.
   if (!Array.isArray(parsed)) return { error: "`claude plugin list --json` printed JSON that is not a list of plugins" };
-  const rows = parsed;
-  // The same plugin may be listed at several scopes. Readiness is the user-scope entry, so it is
-  // preferred wherever it sits in the list; another scope's entry is only reported when there is none.
-  let first: InstalledMod | null = null;
-  for (const row of rows) {
-    if (typeof row !== "object" || row === null) continue;
-    const entry = row as { id?: unknown; name?: unknown; version?: unknown; scope?: unknown; enabled?: unknown; errors?: unknown; installPath?: unknown };
-    if ((entry.id ?? entry.name) !== MOD_PLUGIN_ID) continue;
-    // Readiness is never inferred from a missing field: an entry without its scope or enabled state
-    // says nothing about either, so it is reported rather than treated as installed.
-    if (typeof entry.version !== "string" || typeof entry.scope !== "string" || typeof entry.enabled !== "boolean") {
-      return { error: "`claude plugin list --json` lists " + MOD_PLUGIN_ID + " without its version, scope or enabled state" };
+  const mods: Record<ModVersion, InstalledMod | null> = { v1: null, v2: null };
+  for (const version of MOD_VERSIONS) {
+    const id = modPluginId(version);
+    // The same plugin may be listed at several scopes. Readiness is the user-scope entry, so it is
+    // preferred wherever it sits in the list; another scope's entry is only reported when there is none.
+    for (const row of parsed) {
+      if (typeof row !== "object" || row === null) continue;
+      const entry = row as { id?: unknown; name?: unknown; version?: unknown; scope?: unknown; enabled?: unknown; errors?: unknown; installPath?: unknown };
+      if ((entry.id ?? entry.name) !== id) continue;
+      // Readiness is never inferred from a missing field: an entry without its scope or enabled state
+      // says nothing about either, so it is reported rather than treated as installed.
+      if (typeof entry.version !== "string" || typeof entry.scope !== "string" || typeof entry.enabled !== "boolean") {
+        return { error: "`claude plugin list --json` lists " + id + " without its version, scope or enabled state" };
+      }
+      if (entry.errors !== undefined && (!Array.isArray(entry.errors) || !entry.errors.every((error: unknown) => typeof error === "string"))) {
+        return { error: "`claude plugin list --json` lists " + id + " with invalid load errors" };
+      }
+      const mod = { version: entry.version, scope: entry.scope, enabled: entry.enabled, errors: (entry.errors ?? []) as string[], installPath: typeof entry.installPath === "string" && entry.installPath ? entry.installPath : null };
+      if (mod.scope === "user") {
+        mods[version] = mod;
+        break;
+      }
+      mods[version] ??= mod;
     }
-    if (entry.errors !== undefined && (!Array.isArray(entry.errors) || !entry.errors.every((error: unknown) => typeof error === "string"))) {
-      return { error: "`claude plugin list --json` lists " + MOD_PLUGIN_ID + " with invalid load errors" };
-    }
-    const mod = { version: entry.version, scope: entry.scope, enabled: entry.enabled, errors: (entry.errors ?? []) as string[], installPath: typeof entry.installPath === "string" && entry.installPath ? entry.installPath : null };
-    if (mod.scope === "user") return { mod };
-    first ??= mod;
   }
-  return { mod: first };
+  const version = selectedMod(mods, chosen);
+  return { mods, version, mod: mods[version] };
 }
 
 /** Inspect the registered source before installing from the named marketplace. */
@@ -192,20 +218,22 @@ export async function checkInstalled(claude: ClaudeCli, deps: SetupDeps, listing
   // Replacing an installed build is uninstall then install (a plain install does not replace it), so
   // the by-hand fix for a stale mod starts with the uninstall that `mctl setup` itself runs.
   const bin = claudeCommand(claude);
-  const reinstall = [`${bin} plugin uninstall ${MOD_PLUGIN_ID} --scope user`, ...recoveryCommands(deps.stateDir, bin)].join(" && ");
+  const version = "error" in listed ? (deps.mod ?? DEFAULT_MOD) : listed.version;
+  const pluginId = modPluginId(version);
+  const reinstall = [`${bin} plugin uninstall ${pluginId} --scope user`, ...recoveryCommands(deps.stateDir, bin, version)].join(" && ");
   // Every outcome reports both mod checks, so a person always sees the same six lines and the
   // "X of N" summary counts the whole set; a check that cannot run says so and fails.
   const cannotCheck = (why: string): DoctorCheck => ({ name: "mod-current", status: "fail", message: "cannot be checked: " + why, fix: "Fix the mod-enabled check first." });
   if ("error" in listed) return [{ name: "mod-enabled", status: "fail", message: listed.error, fix: "Run `mctl setup`." }, cannotCheck("the installed mods could not be listed")];
   const mod = listed.mod;
-  if (!mod) return [{ name: "mod-enabled", status: "fail", message: `${MOD_PLUGIN_ID} is not installed`, fix: "Run `mctl setup`." }, cannotCheck("the mod is not installed")];
+  if (!mod) return [{ name: "mod-enabled", status: "fail", message: `${pluginId} is not installed`, fix: "Run `mctl setup`." }, cannotCheck("the mod is not installed")];
   const checks: DoctorCheck[] = [];
   if (mod.enabled && mod.scope === "user" && mod.errors.length > 0) {
-    checks.push({ name: "mod-enabled", status: "fail", message: `${MOD_PLUGIN_ID} failed to load: ${mod.errors.join("; ")}`, fix: "Run `mctl setup`." });
+    checks.push({ name: "mod-enabled", status: "fail", message: `${pluginId} failed to load: ${mod.errors.join("; ")}`, fix: "Run `mctl setup`." });
   } else if (mod.enabled && mod.scope === "user") {
-    checks.push({ name: "mod-enabled", status: "ok", message: `${MOD_PLUGIN_ID} is installed and enabled at user scope` });
+    checks.push({ name: "mod-enabled", status: "ok", message: `${pluginId} is installed and enabled at user scope` });
   } else {
-    checks.push({ name: "mod-enabled", status: "fail", message: `${MOD_PLUGIN_ID} is ${mod.enabled ? "enabled" : "disabled"} at ${mod.scope} scope, not enabled at user scope`, fix: "Run `mctl setup` (disabling the mod in /plugin lasts only until then)." });
+    checks.push({ name: "mod-enabled", status: "fail", message: `${pluginId} is ${mod.enabled ? "enabled" : "disabled"} at ${mod.scope} scope, not enabled at user scope`, fix: "Run `mctl setup` (disabling the mod in /plugin lasts only until then)." });
   }
   let staged: string;
   try {
@@ -237,10 +265,10 @@ export function calledPaths(bundle: string): string[] {
  * `mod-calls`: the staged bundle reaches only the daemon paths in `src/mod/allowed-calls.json`,
  * and `claude plugin validate` accepts the plugin.
  */
-export async function checkModCalls(claude: ClaudeCli | null, deps: SetupDeps): Promise<DoctorCheck> {
+export async function checkModCalls(claude: ClaudeCli | null, deps: SetupDeps, version: ModVersion = deps.mod ?? DEFAULT_MOD): Promise<DoctorCheck> {
   // Inside `mctl setup` the same bytes were just certified before they were published; reuse that verdict.
   if (deps.runCache?.modCalls) return deps.runCache.modCalls;
-  return checkModCallsAt(claude, deps, join(deps.stateDir, "mod", MOD_NAME));
+  return checkModCallsAt(claude, deps, join(deps.stateDir, "mod", MOD_PLUGIN_NAMES[version]));
 }
 
 /** The `mod-calls` check for the plugin folder at `pluginDir`: the staged mod, or a copy about to be published. */
@@ -324,7 +352,9 @@ export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
     checks.push({ name: "mod-enabled", status: "fail", message: "cannot be checked without claude", fix: "Fix the claude check first." });
     checks.push({ name: "mod-current", status: "fail", message: "cannot be checked without claude", fix: "Fix the claude check first." });
   }
-  checks.push(await checkModCalls(claude, deps));
+  // mod-calls judges the same mod the listing selected: setup's choice, or the one installed.
+  const listed = listing ? await listing : null;
+  checks.push(await checkModCalls(claude, deps, listed && !("error" in listed) ? listed.version : (deps.mod ?? DEFAULT_MOD)));
   checks.push(checkForemanLaunchAgent(deps));
   return checks;
 }

@@ -28,6 +28,11 @@ export interface SetupDeps {
    */
   devPluginDir?: string;
   /**
+   * The mod `mctl setup` installs (`--mod`, else `DEFAULT_MOD`); it uninstalls the other. Absent for
+   * `mctl doctor`, which judges whichever of the two is installed (`selectedMod`).
+   */
+  mod?: import("@shared/mod-plugins.ts").ModVersion;
+  /**
    * When present, what one `mctl setup` run has already established is kept here and shared by its
    * steps, so the closing doctor step does not ask the daemon or `claude` the same question again:
    * the first `/api/health` reading, the `mod-calls` verdict on the bytes that were published, and
@@ -38,7 +43,7 @@ export interface SetupDeps {
   runCache?: {
     reading?: Promise<import("./checks.ts").HealthReading>;
     modCalls?: import("./types.ts").DoctorCheck;
-    installed?: { mod: import("./checks.ts").InstalledMod | null };
+    installed?: import("./checks.ts").InstalledListing;
   };
 }
 
@@ -66,6 +71,7 @@ export function resolveDeps(partial: Partial<SetupDeps> = {}): SetupDeps {
     stateDir: partial.stateDir ?? resolveStateDir(env, home),
     modSource: partial.modSource ?? defaultModSource(env),
     ...(devPluginDir ? { devPluginDir } : {}),
+    ...(partial.mod ? { mod: partial.mod } : {}),
     ...(partial.runCache ? { runCache: partial.runCache } : {}),
     ...(partial.modsProbe ? { modsProbe: partial.modsProbe } : {}),
   };

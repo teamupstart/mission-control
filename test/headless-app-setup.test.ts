@@ -175,13 +175,16 @@ test("the command is installed but not on PATH until the login shell's PATH has 
 /** A mod build with the layout `npm run build:mod` writes. */
 function writeModBuild(root: string, version: string): void {
   const bundle = 'fetch("/api/health");';
+  const plugins = ["mission-control", "mission-controller"];
   mkdirSync(join(root, ".claude-plugin"), { recursive: true });
-  mkdirSync(join(root, "mission-control", ".claude-plugin"), { recursive: true });
-  mkdirSync(join(root, "mission-control", "hooks"), { recursive: true });
-  writeFileSync(join(root, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "mission-control", owner: { name: "Mission Control" }, plugins: [{ name: "mission-control", source: "./mission-control", version }] }));
-  writeFileSync(join(root, "mission-control", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "mission-control", version }));
-  writeFileSync(join(root, "mission-control", "hooks", "register.js"), bundle);
-  writeFileSync(join(root, "mission-control", "hooks", "mod-calls.json"), JSON.stringify({ checked: true, bundleSha256: createHash("sha256").update(bundle).digest("hex") }));
+  writeFileSync(join(root, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "mission-control", owner: { name: "Mission Control" }, plugins: plugins.map((name) => ({ name, source: "./" + name, version })) }));
+  for (const name of plugins) {
+    mkdirSync(join(root, name, ".claude-plugin"), { recursive: true });
+    mkdirSync(join(root, name, "hooks"), { recursive: true });
+    writeFileSync(join(root, name, ".claude-plugin", "plugin.json"), JSON.stringify({ name, version }));
+    writeFileSync(join(root, name, "hooks", "register.js"), bundle);
+    writeFileSync(join(root, name, "hooks", "mod-calls.json"), JSON.stringify({ checked: true, bundleSha256: createHash("sha256").update(bundle).digest("hex") }));
+  }
 }
 
 test("app-start staging is skipped with the flag off, and with it on publishes by rename without installing", async () => {
@@ -370,7 +373,7 @@ test("the setup actions install the shim, run one step and run the whole setup",
     const step = await (await post("/api/headless/setup/step", { id: "mod" })).json() as { ok: boolean; line: { id: string; message: string } };
     assert.equal(step.ok, true);
     assert.equal(step.line.id, "mod");
-    assert.match(step.line.message, /installed the mod 2\.2\.0/);
+    assert.match(step.line.message, /installed the mod mission-controller@mission-control 2\.2\.0/);
 
     const full = await (await post("/api/headless/setup/run", {})).json() as { ok: boolean; lines: { id: string; status: string }[] };
     assert.deepEqual(full.lines.map((l) => l.id), ["daemon", "flag", "trust", "mod", "agents", "codex", "doctor"]);
@@ -394,7 +397,7 @@ test("a stale installed mod is brought current by the run, with the reinstall mc
     const after = (await (await app.request("/api/headless/setup")).json() as { rows: { id: string; state: string }[] }).rows;
     assert.equal(after.find((r) => r.id === "mod-current")!.state, "missing", "installed 2.2.0, staged 2.5.0");
     const run = await (await app.request("/api/headless/setup/run", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).json() as { ok: boolean; lines: { id: string; message: string }[] };
-    assert.match(run.lines.find((l) => l.id === "mod")!.message, /replaced 2\.2\.0 with the mod 2\.5\.0/);
+    assert.match(run.lines.find((l) => l.id === "mod")!.message, /replaced 2\.2\.0 with the mod mission-controller@mission-control 2\.5\.0/);
     const final = (await (await app.request("/api/headless/setup")).json() as { rows: { id: string; state: string }[] }).rows;
     assert.equal(final.find((r) => r.id === "mod-current")!.state, "ok");
   } finally { await m.cleanup(); }
@@ -460,7 +463,7 @@ test("a mod install that fails twice through the run route reports a failed line
     assert.equal(mod.status, "failed");
     assert.match(mod.message, /install exploded/);
     assert.match(mod.message, /plugin marketplace add .*\/mod/);
-    assert.match(mod.message, /plugin install mission-control@mission-control --scope user/);
+    assert.match(mod.message, /plugin install mission-controller@mission-control --scope user/);
     // Retried once, then stopped: two install attempts, and the other steps still ran.
     assert.equal(m.claude.invocations().filter((i) => i.argv[0] === "plugin" && i.argv[1] === "install").length, 2);
     assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag", "trust", "mod", "agents", "codex", "doctor"]);

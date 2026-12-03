@@ -4,6 +4,8 @@ From a built checkout, start Mission Control and run `node dist/cli/mctl.mjs set
 
 Run `node dist/cli/mctl.mjs doctor` to check the daemon, flag, Claude, installed mod, staged version, and allowed daemon calls. Doctor reports enabled plugins with load errors as failures. It does not change settings or spend model tokens.
 
+The staged marketplace carries two mods: v2, the plugin `mission-controller`, and v1, the plugin `mission-control`. Setup installs v2 and uninstalls v1 if it is installed at user scope, so only one mod runs. Run `node dist/cli/mctl.mjs setup --mod v1` to install v1 instead, which uninstalls v2. Doctor checks whichever one is installed: v1 when it alone is installed at user scope, otherwise v2.
+
 Setup retries a failed plugin install once. If it still fails, the report includes commands to register the staged marketplace and install the plugin. A failed upgrade can leave the plugin uninstalled; run the recovery commands or retry setup. Setup refuses to stage the mod inside a Git checkout, including through a symlink. Set `MISSION_HOME` to a persistent state directory outside the checkout. Setup also refuses an existing `mission-control` marketplace that points elsewhere; remove that registration before retrying.
 
 ## Workflow trust
@@ -25,7 +27,7 @@ mctl trust revoke [path]   # remove that repository's own entry; Live delivery s
 
 `revoke` says so when a broader entry, such as a parent directory, still covers the repository. While auto-trust is on, it also warns that the next Claude Code session in the repository trusts it again; status reports auto-trust beside Live delivery. These commands use the operator's daemon token, so an agent session cannot make a grant: `mission_settings` keeps `workflows.liveEnabled` and `workflows.repoAllowlist` with the operator.
 
-Run `node dist/cli/mctl.mjs setup --off` to turn off the preview without uninstalling the plugin. To remove it, run `claude plugin uninstall mission-control@mission-control --scope user`. Service installation and the Codex setup step are not available in this build.
+Run `node dist/cli/mctl.mjs setup --off` to turn off the preview without uninstalling the plugin. To remove it, run `claude plugin uninstall mission-controller@mission-control --scope user`, or `mission-control@mission-control` for v1. Service installation and the Codex setup step are not available in this build.
 
 ## The Mission Control pane
 

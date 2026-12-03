@@ -34,7 +34,7 @@ export default async function globalSetup(config: FullConfig): Promise<() => Pro
     // holds its build directory lock throughout a five-minute recording under swift test.
     if (process.platform === "darwin" && process.env.MISSION_LONG_VOICE_MODELS) {
       const args = ["-c", "release", "--package-path", "native/voice-listener"];
-      const output = execFileSync("swift", ["test", ...args, "--filter", "testLocateDesktopCaptureBundle"],
+      const output = execFileSync("swift", ["test", ...args, "--disable-swift-testing", "--filter", "testLocateDesktopCaptureBundle"],
         { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
       const bundle = /^Desktop capture XCTest bundle: (.+)$/m.exec(output)?.[1];
       if (!bundle) throw new Error(`SwiftPM did not identify the desktop capture XCTest bundle.\n${output}`);

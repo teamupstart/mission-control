@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { build } from "esbuild";
-import { REPOSITORY_DEFAULT_BUDGETS, RepositoryResultSchema, type RepositoryResult } from "../src/shared/repository-access.ts";
+import { RepositoryResultSchema, type RepositoryResult } from "../src/shared/repository-access.ts";
 import { DEFAULT_WORKFLOW_POLICY } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -153,15 +153,17 @@ for (const mode of ["replacement", "missing-proof", "workload-abort", "expired-b
     const bundle = join(root, "repository-mcp.mjs");
     const replacementClock = join(root, "replacement-clock");
     const replacementTimer = join(root, "replacement-timer");
-    const elapsedMs = REPOSITORY_DEFAULT_BUDGETS.attemptMs - (mode === "replacement" ? 1 : 0);
+    const remainingMs = mode === "replacement" ? 1 : 0;
     // Freeze time in the MCP child, then advance to the requested admission boundary.
     // Hold the last millisecond open so real Git I/O can demonstrate admitted evidence.
     // The daemon's deadline, shutdown timer, and the initial query timer stay real.
     const clock = mode === "replacement" || mode === "expired-budget" ? `
-      import { existsSync as fixtureExists, appendFileSync as recordTimer } from "node:fs";
+      import { existsSync as fixtureExists, appendFileSync as recordTimer, readFileSync as readDescriptor } from "node:fs";
+      const { budgets } = JSON.parse(readDescriptor(process.env.REPOSITORY_MCP_DESCRIPTOR, "utf8"));
+      const elapsedMs = budgets.attemptMs - ${remainingMs};
       const fixtureStart = Date.now();
       const replacementStarted = () => fixtureExists(${JSON.stringify(replacementClock)});
-      Date.now = () => fixtureStart + (replacementStarted() ? ${elapsedMs} : 0);
+      Date.now = () => fixtureStart + (replacementStarted() ? elapsedMs : 0);
       const realTimeout = AbortSignal.timeout;
       AbortSignal.timeout = ms => {
         if (!replacementStarted()) return realTimeout(ms);
@@ -262,7 +264,7 @@ for (const mode of ["replacement", "missing-proof", "workload-abort", "expired-b
     assert.deepEqual(cancelled.handles, []);
     assert.ok(rows.every(row => row.workloadId === cancelled.workloadId && row.attemptId === first?.id));
     report(mode, { attempt: first?.state, providerCalls: h.providerCalls,
-      replacementElapsedMs: clock ? elapsedMs : undefined, audit: rows.map(row => ({
+      replacementRemainingMs: clock ? remainingMs : undefined, audit: rows.map(row => ({
       status: row.status, scope: row.cancellationScope, handles: row.handles.length,
     })) });
   });

@@ -35,9 +35,10 @@ export function untrustedBlock(
   name: string,
   body: string,
   max: number = REVIEW_LIMITS.section,
+  compactFence = false,
 ): string[] {
   const bounded = boundedSection(body, max);
-  return fencedUntrusted(name, bounded);
+  return fencedUntrusted(name, bounded, compactFence);
 }
 
 /** The same block over a JSON value. */
@@ -49,8 +50,10 @@ export function untrustedJsonBlock(
   return fencedUntrusted(name, boundedJsonSection(value, max));
 }
 
-function fencedUntrusted(name: string, body: string): string[] {
-  const longestRun = body.match(/`+/g)?.reduce((longest, run) => Math.max(longest, run.length), 0) ?? 0;
-  const fence = "`".repeat(Math.max(3, longestRun + 1));
+function fencedUntrusted(name: string, body: string, compactFence = false): string[] {
+  const fenceLength = (runs: RegExp) => body.match(runs)?.reduce((size, run) => Math.max(size, run.length + 1), 3) ?? 3;
+  const ticks = fenceLength(/`+/g);
+  const tildes = compactFence && ticks > 3 ? fenceLength(/~+/g) : ticks;
+  const fence = tildes < ticks ? "~".repeat(tildes) : "`".repeat(ticks);
   return [`${fence}${untrustedFence(name)}`, body, fence];
 }

@@ -139,10 +139,13 @@ test("a work start with a pending native handoff fails at its original preparati
   const checkHandoff = t.mock.fn(() => "pending" as const);
   const start = manager.open("announcement", "", null, job("start:session:finch:fix-ci", "supertonic-3/F1", { checkHandoff }));
   assert.ok(start);
+  const synthesisMs = 1_000;
+  t.mock.timers.tick(synthesisMs);
+  assert.equal(checkHandoff.mock.callCount(), 0);
   await finishSynthesis();
   assert.equal(checkHandoff.mock.callCount(), 1);
 
-  t.mock.timers.tick(VOICE_SPEECH_PREPARE_LIMIT_MS - 1);
+  t.mock.timers.tick(VOICE_SPEECH_PREPARE_LIMIT_MS - synthesisMs - 1);
   assert.ok(checkHandoff.mock.callCount() > 1, "the native handoff was retried");
   assert.equal(start.state, "preparing");
   assert.equal(manager.speak(instance), null);

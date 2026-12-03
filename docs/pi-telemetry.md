@@ -34,7 +34,7 @@ Only `@upstart` is routed to CodeArtifact; public npm resolution is unchanged:
     '@upstart:registry=https://code-artifacts-prod-801997600626.d.codeartifact.us-east-1.amazonaws.com/npm/npm-prod/' \
     '//code-artifacts-prod-801997600626.d.codeartifact.us-east-1.amazonaws.com/npm/npm-prod/:_authToken=${CODEARTIFACT_AUTH_TOKEN}' \
     > "$NPM_CONFIG_USERCONFIG"
-  pi install npm:@upstart/pi-router-otel@0.1.1-alpha.8
+  pi install npm:@upstart/pi-router-otel@alpha
   pi list
 )
 ```
@@ -65,7 +65,7 @@ However, the gateway fails open silently.
   installation's defaults. Restart Mission Control before checking its embedded Pi sessions
   after an install or resource change.
 - Set `PI_OTEL_DISABLED=1` in the launching environment or `otel.enabled=false` in Pi settings
-  to stop exports. To remove the package, use `pi remove npm:@upstart/pi-router-otel@0.1.1-alpha.8`.
+  to stop exports. To remove the package, use `pi remove npm:@upstart/pi-router-otel@alpha`.
 
 ## Build and runtime boundary
 

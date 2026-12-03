@@ -1,0 +1,271 @@
+import { atom, read, update } from "claude-code";
+import type { EngineInterface, RenderElement } from "claude-code";
+import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
+import { launcherMenuRows, type CheckInCounts, type LauncherMenuRow } from "@shared/launcher-menu.ts";
+import type { FlowSession } from "../../mod/flows/routes.ts";
+import type { DaemonFetcher } from "./daemon.ts";
+import { CHIP_FILING, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, type LauncherElements, type PickerField } from "./launcher-draw.ts";
+import { HIDDEN, TOOL_BUSY, chipOwnsKeys, decideKey, initialState, step, type LauncherEvent, type LauncherState, type PromptKey } from "./launcher-model.ts";
+import { NO_FACTS, fileTask, loadChipFacts, type ChipFacts } from "./launcher-routes.ts";
+import { LAUNCHER_TOOL, LAUNCHER_TOOL_DESCRIPTION, LAUNCHER_TOOL_SCHEMA, NEEDS_BRIEF, proposalFrom } from "./launcher-tool.ts";
+
+/**
+ * The launcher's wiring: the state machine in `launcher-model.ts` driven by engine events, its
+ * effects carried out against the daemon and the engine, and its trees from `launcher-draw.ts`
+ * placed in the band and the picker pane. `register.ts` calls these from its hooks.
+ *
+ * Every function handed `$` is declared at the top of the module, as the engine requires.
+ */
+
+/** Bumped on every change, so the band and the picker redraw. */
+const launcherAtom = atom({ plugin: "mission-controller", key: "launcher" } as const, 0, { shape: "launcher-1" });
+
+export const PICKER_PANE_ID = "mission-controller-task";
+/** How long a fresh start waits for the daemon before the menu gives its moment up. */
+export const MENU_WAIT_MS = 1500;
+export const LAUNCHER_TOOL_ID = `mcp__mission-controller__${LAUNCHER_TOOL}`;
+export const TOOL_UNAVAILABLE = "Mission Control is not connected in this session, so nothing was created.";
+
+export interface LauncherWiring {
+  fetcher: DaemonFetcher;
+  session: FlowSession;
+}
+
+let wiring: LauncherWiring | null = null;
+let state: LauncherState = HIDDEN;
+/** The repository the daemon resolved for this session, by its folder name. */
+let repoName: string | null = null;
+let facts: ChipFacts = NO_FACTS;
+let factsKind: string | null = null;
+let rows: LauncherMenuRow[] = launcherMenuRows({ needsYou: 0, running: 0 });
+let toolWaiter: ((line: string) => void) | null = null;
+let toolRegistered = false;
+let waitTimer: { cancel: () => void } | null = null;
+let pickerOpen = false;
+/** Each start or stop makes the work of the one before it stale. */
+let generation = 0;
+/**
+ * Check in was picked. The inbox's visibility belongs to `register.ts`, and the engine lets `$` reach
+ * only functions declared by name, so the request waits here for `register.ts` to take it.
+ */
+let inboxWanted = false;
+
+function redraw($: EngineInterface): Promise<unknown> {
+  return update($, launcherAtom, (n) => n + 1);
+}
+
+/** Whether Check in asked for the inbox since the last call; asking clears it. */
+export function takeInboxRequest(): boolean {
+  const wanted = inboxWanted;
+  inboxWanted = false;
+  return wanted;
+}
+
+/** Starts the launcher for the session bound now. `fresh` is a brand-new session, never a resume or a `/clear`. */
+export async function startLauncher($: EngineInterface, next: LauncherWiring, fresh: boolean): Promise<void> {
+  await stopLauncher($);
+  wiring = next;
+  state = initialState(fresh);
+  if (state.phase === "waiting") {
+    const mine = generation;
+    waitTimer = $.clock.after(MENU_WAIT_MS, () => {
+      if (mine === generation) void launcherEvent($, { type: "timedOut" });
+    });
+  }
+  await redraw($);
+}
+
+/** Ends the launcher's work for this session: a waiting tool call is told `cancelled`. */
+export async function stopLauncher($: EngineInterface): Promise<void> {
+  if (wiring) await launcherEvent($, { type: "ended" });
+  generation += 1;
+  waitTimer?.cancel();
+  waitTimer = null;
+  wiring = null;
+  state = HIDDEN;
+  repoName = null;
+  facts = NO_FACTS;
+  factsKind = null;
+  await syncPicker($);
+}
+
+/** Every registration answer passes here; only the first one a waiting launcher sees decides the menu. */
+export async function launcherRegistered($: EngineInterface, answer: HomeSessionRegistrationAnswer): Promise<void> {
+  if (!wiring) return;
+  repoName = answer.repoRoot ? (answer.repoRoot.split("/").filter(Boolean).at(-1) ?? null) : null;
+  if (answer.launcherMenu === true && !toolRegistered) {
+    toolRegistered = true;
+    await $.tool.register({ name: LAUNCHER_TOOL, description: LAUNCHER_TOOL_DESCRIPTION, inputSchema: LAUNCHER_TOOL_SCHEMA })
+      .catch((error: unknown) => {
+        toolRegistered = false;
+        $.ui.log(`mission-controller: could not register ${LAUNCHER_TOOL}: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" });
+      });
+  }
+  await launcherEvent($, { type: "registered", offered: answer.offerLauncher && answer.launcherMenu === true });
+}
+
+/** Whether Claude has `start_dispatch` in this session: the flag was on when the daemon answered. */
+export function launcherToolReady(): boolean {
+  return toolRegistered && wiring !== null;
+}
+
+/** Runs one event through the state machine and carries out what it asks. */
+export async function launcherEvent($: EngineInterface, event: LauncherEvent): Promise<void> {
+  const result = step(state, event);
+  state = result.state;
+  for (const effect of result.effects) {
+    switch (effect.type) {
+      case "openInbox":
+        inboxWanted = true;
+        break;
+      case "file":
+        void fileInBackground($, effect.task, effect.words);
+        break;
+      case "fillPrompt":
+        void $.prompt.fill({ text: effect.text, mode: "replace" }).catch(() => undefined);
+        break;
+      case "clearPrompt":
+        void clearPromptIf($, effect.text);
+        break;
+      case "answerTool":
+        toolWaiter?.(effect.line);
+        toolWaiter = null;
+        break;
+      case "toast":
+        $.ui.toast(effect.text);
+        break;
+    }
+  }
+  ensureFacts($);
+  await syncPicker($);
+  await redraw($);
+}
+
+async function fileInBackground($: EngineInterface, task: Parameters<typeof fileTask>[2], words: string): Promise<void> {
+  if (!wiring) return;
+  const mine = generation;
+  const filed = await fileTask(wiring.fetcher, wiring.session, task, words).catch((error: unknown) => ({
+    ok: false as const,
+    line: `Mission Control could not file the task: ${error instanceof Error ? error.message : String(error)}`,
+  }));
+  if (mine === generation) await launcherEvent($, filed.ok ? { type: "filed", line: filed.line } : { type: "refused", line: filed.line });
+}
+
+async function clearPromptIf($: EngineInterface, text: string): Promise<void> {
+  const box = await $.prompt.read().catch(() => null);
+  if (box && box.text.trim() === text.trim()) await $.prompt.fill({ text: "", mode: "replace" }).catch(() => undefined);
+}
+
+/** Loads what the chip and the picker offer for the chip's kind, once per kind. */
+function ensureFacts($: EngineInterface): void {
+  if ((state.phase !== "chip" && state.phase !== "filing") || !wiring) return;
+  const kind = state.task.kind;
+  if (factsKind === kind) return;
+  factsKind = kind;
+  facts = NO_FACTS;
+  const mine = generation;
+  void loadChipFacts(wiring.fetcher, wiring.session, kind).then(async (loaded) => {
+    if (mine !== generation || factsKind !== kind) return;
+    facts = loaded;
+    await redraw($);
+  }, () => undefined);
+}
+
+/** Opens or closes the picker pane to match the state. */
+async function syncPicker($: EngineInterface): Promise<void> {
+  const want = state.phase === "chip" && state.picker;
+  if (want && !pickerOpen) {
+    pickerOpen = true;
+    const opened = await $.ui.open({ id: PICKER_PANE_ID, title: PICKER_TITLE, focus: true, closeOnEscape: true, rows: 9 }).catch(() => ({ isPlaced: false }));
+    if (!opened.isPlaced) {
+      pickerOpen = false;
+      await launcherEvent($, { type: "cancel" });
+    }
+  } else if (!want && pickerOpen) {
+    pickerOpen = false;
+    await $.ui.close({ id: PICKER_PANE_ID }).catch(() => undefined);
+  }
+}
+
+/** The person closed the picker (Esc): back to the chip. */
+export async function launcherPickerClosed($: EngineInterface): Promise<void> {
+  if (!pickerOpen) return;
+  pickerOpen = false;
+  if (state.phase === "chip" && state.picker) await launcherEvent($, { type: "cancel" });
+}
+
+/** The band's launcher tree under the banner, or `null` when nothing is drawn. */
+export async function renderLauncherBand($: EngineInterface, ui: LauncherElements, counts: CheckInCounts): Promise<RenderElement | null> {
+  await read($, launcherAtom);
+  if (state.phase === "menu") {
+    rows = launcherMenuRows(counts);
+    const highlight = Math.min(state.highlight, rows.length - 1);
+    return drawMenu(ui, rows, highlight, (row) => void launcherEvent($, { type: "pick", row })) as RenderElement;
+  }
+  if (state.phase === "chip" || state.phase === "filing") return drawChip(ui, state, facts, repoName) as RenderElement;
+  return null;
+}
+
+/** The picker pane's tree, or `null` when the picker is not up. */
+export async function renderLauncherPicker($: EngineInterface, ui: LauncherElements): Promise<RenderElement | null> {
+  await read($, launcherAtom);
+  if (state.phase !== "chip" || !state.picker) return null;
+  const kinds = rows.flatMap((row) => (row.id === "kind" ? [{ value: row.kind, label: row.label }] : []));
+  const fields = pickerFields(state.task, facts, kinds);
+  return drawPicker(ui, fields, state.origin === "tool" ? state.task.context : undefined, (field, value) => void launcherEdit($, field, value)) as RenderElement;
+}
+
+async function launcherEdit($: EngineInterface, field: PickerField["key"], value: string): Promise<void> {
+  if (state.phase !== "chip") return;
+  switch (field) {
+    case "kind": {
+      const kind = rows.find((row) => row.id === "kind" && row.kind === value);
+      if (kind?.id === "kind") await launcherEvent($, { type: "edit", change: { kind: kind.kind } });
+      return;
+    }
+    case "repo":
+      return launcherEvent($, { type: "edit", change: { repo: value } });
+    case "afterWork":
+      return launcherEvent($, { type: "edit", change: { afterWork: value } });
+    case "when":
+      return launcherEvent($, { type: "edit", change: { when: value === "backlog" ? "backlog" : "now" } });
+  }
+}
+
+/** Whether the launcher takes a key pressed at the prompt. Answers within the engine's 50 ms. */
+export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boolean> {
+  const decision = decideKey(state, e, rows);
+  if (!decision) return false;
+  if (decision.whenPromptEmpty && (await $.prompt.read()).text !== "") return false;
+  if (decision.event) await launcherEvent($, decision.event);
+  return decision.take;
+}
+
+/**
+ * A prompt submitted while the launcher is up. A menu chip takes it as the task's description and
+ * the prompt does not enter (the answer is the line shown); otherwise it is the person chatting.
+ */
+export async function launcherSubmit($: EngineInterface, text: string): Promise<{ drop: string } | null> {
+  if (state.phase === "chip" && state.origin === "menu") {
+    await launcherEvent($, { type: "submit", words: text });
+    // Read again: the submit moved the state on.
+    const after: LauncherState = state;
+    return { drop: after.phase === "chip" && after.error ? after.error : CHIP_FILING };
+  }
+  if (state.phase === "filing") return { drop: CHIP_FILING };
+  if (state.phase === "menu" || state.phase === "waiting") await launcherEvent($, { type: "typed" });
+  return null;
+}
+
+/** Claude's `start_dispatch` call: opens the chip with the proposal and answers once the person decides. */
+export async function launcherTool($: EngineInterface, input: Record<string, unknown>): Promise<string> {
+  if (!wiring) return TOOL_UNAVAILABLE;
+  const proposal = proposalFrom(input);
+  if (!proposal) return NEEDS_BRIEF;
+  if (chipOwnsKeys(state)) return TOOL_BUSY;
+  const answer = new Promise<string>((resolve) => {
+    toolWaiter = resolve;
+  });
+  await launcherEvent($, { type: "propose", task: proposal });
+  return answer;
+}

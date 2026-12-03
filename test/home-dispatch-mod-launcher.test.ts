@@ -60,6 +60,7 @@ function world(options: { knownSession?: boolean; onError?: (error: unknown) => 
           alreadyOffered: state.offered.has(registration.sessionId),
           promptSetting: true,
           registeredHomeSession: options.worker !== true,
+          menuEnabled: false,
         });
         if (offerLauncher) state.offered.add(registration.sessionId);
         return { body: { ...CANNED_REGISTRATION, ...(options.daemonVersion ? { daemonVersion: options.daemonVersion } : {}), offerLauncher, created: options.knownSession !== true } };

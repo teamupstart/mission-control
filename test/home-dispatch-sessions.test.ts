@@ -86,6 +86,7 @@ const facts = (over: Record<string, unknown> = {}, reg: Record<string, unknown> 
   alreadyOffered: false,
   promptSetting: true,
   registeredHomeSession: true,
+  menuEnabled: false,
   ...over,
 });
 
@@ -105,6 +106,13 @@ test("the launcher is offered only when every condition of 7.4 holds", () => {
     ["not a home session", facts({ registeredHomeSession: false })],
   ];
   for (const [why, f] of refused) assert.equal(shouldOfferLauncher(f), false, why);
+});
+
+test("a client that draws the modv2 menu is offered it only with the modv2-launcher flag on", () => {
+  assert.equal(shouldOfferLauncher(facts({}, { launcherMenu: true })), false, "flag off");
+  assert.equal(shouldOfferLauncher(facts({ menuEnabled: true }, { launcherMenu: true })), true, "flag on");
+  assert.equal(shouldOfferLauncher(facts({ menuEnabled: true }, { launcherMenu: true, source: "resume" })), false, "every other condition still holds");
+  assert.equal(shouldOfferLauncher(facts({}, { launcherMenu: false })), true, "v1's dialog launcher is not gated by the flag");
 });
 
 test("registration answers the 7.2 shape, offers the launcher once, and sets no runtime", async () => {

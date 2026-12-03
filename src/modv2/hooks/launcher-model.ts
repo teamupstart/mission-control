@@ -1,0 +1,240 @@
+import type { DispatchIntent } from "@shared/home-dispatch.ts";
+import type { LauncherMenuRow } from "@shared/launcher-menu.ts";
+import type { TaskKind } from "@shared/types.ts";
+
+/**
+ * The launcher's state machine: the first menu, the task chip, and the picker card, as plain data.
+ * Pure: no engine, no daemon, no clock. `step` takes a state and an event and returns the next state
+ * with the effects the wiring (`launcher.ts`) must carry out, so every rule is tested here without
+ * either. See docs/plans/modv2-launcher/plan.md.
+ *
+ * Both ways in end in the same chip: a menu row (`origin: "menu"`, the prompt is the description)
+ * and Claude's `start_dispatch` call (`origin: "tool"`, the description is the person's words the
+ * tool carried). Free text only ever becomes the description; every other field is picked.
+ */
+
+/** What the task will be, as far as the person or Claude has chosen. */
+export interface TaskProposal {
+  kind: TaskKind;
+  /** A repository path or name; `null` lets the daemon resolve the session's own. */
+  repo: string | null;
+  /** An After work workflow id, `"none"`, or `null` for the kind's default. */
+  afterWork: string | null;
+  when: DispatchIntent;
+  /** Claude's short title for the card and the toast (tool only). */
+  title?: string;
+  /** The person's words, unchanged (tool only; from the menu the prompt supplies them). */
+  words?: string;
+  /** What Claude added from the conversation, kept apart from the words (tool only). */
+  context?: string;
+}
+
+export type LauncherState =
+  /** Nothing drawn: not a fresh start, the moment passed, or the work is done. */
+  | { phase: "hidden" }
+  /** A fresh start whose registration has not answered yet. */
+  | { phase: "waiting" }
+  /** The first menu. `highlight` is the row Enter picks, from 0. */
+  | { phase: "menu"; highlight: number }
+  /** The task chip, with the picker card open or not. `error` is the last refusal, shown on the chip. */
+  | { phase: "chip"; origin: Origin; task: TaskProposal; picker: boolean; error?: string }
+  /** The draft is being created and confirmed; input waits. `words` is the description sent. */
+  | { phase: "filing"; origin: Origin; task: TaskProposal; words: string };
+
+export type Origin = "menu" | "tool";
+
+export type LauncherEvent =
+  /** The daemon answered registration; `offered` is its `offerLauncher`. */
+  | { type: "registered"; offered: boolean }
+  /** The menu's wait for the daemon ran out. */
+  | { type: "timedOut" }
+  /** The person typed into the prompt or submitted it while the menu was up or awaited: Just chat. */
+  | { type: "typed" }
+  /** An arrow key on the empty prompt; `rowCount` is how many rows the menu draws now. */
+  | { type: "arrow"; delta: 1 | -1; rowCount: number }
+  /** A row was picked: by its digit, a click, or Enter on the highlight. */
+  | { type: "pick"; row: LauncherMenuRow }
+  /** Claude's `start_dispatch` call. */
+  | { type: "propose"; task: TaskProposal }
+  /** A field changed in the picker card. */
+  | { type: "edit"; change: Partial<Pick<TaskProposal, "kind" | "repo" | "afterWork" | "when">> }
+  | { type: "openPicker" }
+  /** Esc: the picker closes first, then the chip. */
+  | { type: "cancel" }
+  /** Enter on the chip. `words` is the prompt's text (menu) and is ignored for a tool proposal. */
+  | { type: "submit"; words: string }
+  /** The daemon filed the task; `line` is the receipt the person and Claude are told. */
+  | { type: "filed"; line: string }
+  /** The daemon refused; `line` is its sentence, shown as written. */
+  | { type: "refused"; line: string }
+  /** The session ended or swapped under the launcher. */
+  | { type: "ended" };
+
+export type LauncherEffect =
+  | { type: "openInbox" }
+  /** Create and confirm the draft. */
+  | { type: "file"; task: TaskProposal; words: string }
+  /** Put the words back in the prompt, after a refusal took them. */
+  | { type: "fillPrompt"; text: string }
+  /**
+   * Empty the prompt of the description once the daemon has taken it: the engine puts a dropped
+   * submit's text back in the box after the hook answers, so this waits for the filing to settle.
+   * Only while the box still holds `text` (trimmed alike), so nothing typed since is lost.
+   */
+  | { type: "clearPrompt"; text: string }
+  /** Answer the waiting `start_dispatch` call. */
+  | { type: "answerTool"; line: string }
+  | { type: "toast"; text: string };
+
+export interface Step {
+  state: LauncherState;
+  effects: LauncherEffect[];
+}
+
+export const HIDDEN: LauncherState = { phase: "hidden" };
+export const TOOL_CANCELLED = "cancelled";
+/** Said to Claude when a proposal arrives while the person is already shaping a task. */
+export const TOOL_BUSY = "The person is already choosing a Mission Control task. Tell them to finish or press Esc on it, then ask again.";
+export const EMPTY_DESCRIPTION_HINT = "Type what the task should do, then press Enter.";
+
+/** The state a session starts in: the menu is awaited only on a fresh start. */
+export function initialState(freshStart: boolean): LauncherState {
+  return freshStart ? { phase: "waiting" } : HIDDEN;
+}
+
+const stay = (state: LauncherState): Step => ({ state, effects: [] });
+
+/** Leaving a chip answers a waiting tool call; a menu chip leaves quietly. */
+function leaveChip(origin: Origin, line: string, effects: LauncherEffect[] = []): Step {
+  return { state: HIDDEN, effects: origin === "tool" ? [...effects, { type: "answerTool", line }] : effects };
+}
+
+export function step(state: LauncherState, event: LauncherEvent): Step {
+  switch (event.type) {
+    case "registered":
+      if (state.phase !== "waiting") return stay(state);
+      return stay(event.offered ? { phase: "menu", highlight: 0 } : HIDDEN);
+
+    case "timedOut":
+      // The wait is only for the daemon's answer: a menu already showing stays.
+      return state.phase === "waiting" ? stay(HIDDEN) : stay(state);
+
+    case "typed":
+      return state.phase === "waiting" || state.phase === "menu" ? stay(HIDDEN) : stay(state);
+
+    case "arrow": {
+      if (state.phase !== "menu" || event.rowCount <= 0) return stay(state);
+      const highlight = (state.highlight + event.delta + event.rowCount) % event.rowCount;
+      return stay({ phase: "menu", highlight });
+    }
+
+    case "pick": {
+      if (state.phase !== "menu") return stay(state);
+      const row = event.row;
+      if (row.id === "chat") return stay(HIDDEN);
+      if (row.id === "check-in") return { state: HIDDEN, effects: [{ type: "openInbox" }] };
+      return stay({ phase: "chip", origin: "menu", task: { kind: row.kind, repo: null, afterWork: null, when: "now" }, picker: false });
+    }
+
+    case "propose":
+      // One task at a time: a chip or a filing in progress keeps the keyboard.
+      if (state.phase === "chip" || state.phase === "filing") return { state, effects: [{ type: "answerTool", line: TOOL_BUSY }] };
+      return stay({ phase: "chip", origin: "tool", task: event.task, picker: false });
+
+    case "edit": {
+      if (state.phase !== "chip") return stay(state);
+      const task = { ...state.task, ...event.change };
+      // After work belongs to the kind: a different kind falls back to that kind's default.
+      if (event.change.kind !== undefined && event.change.kind !== state.task.kind && event.change.afterWork === undefined) task.afterWork = null;
+      return stay({ ...state, task, error: undefined });
+    }
+
+    case "openPicker":
+      return state.phase === "chip" ? stay({ ...state, picker: true }) : stay(state);
+
+    case "cancel":
+      if (state.phase === "chip" && state.picker) return stay({ ...state, picker: false });
+      if (state.phase === "chip") return leaveChip(state.origin, TOOL_CANCELLED);
+      if (state.phase === "menu") return stay(HIDDEN);
+      return stay(state);
+
+    case "submit": {
+      if (state.phase !== "chip" || state.picker) return stay(state);
+      const words = state.origin === "tool" ? (state.task.words ?? "") : event.words.trim();
+      if (words === "") return stay({ ...state, error: EMPTY_DESCRIPTION_HINT });
+      return { state: { phase: "filing", origin: state.origin, task: state.task, words }, effects: [{ type: "file", task: state.task, words }] };
+    }
+
+    case "filed":
+      if (state.phase !== "filing") return stay(state);
+      return leaveChip(state.origin, event.line, [
+        ...(state.origin === "menu" ? [{ type: "clearPrompt" as const, text: state.words }] : []),
+        { type: "toast", text: event.line },
+      ]);
+
+    case "refused": {
+      if (state.phase !== "filing") return stay(state);
+      // Back to the chip with the sentence. A menu chip's words came from the prompt, which the
+      // submit emptied, so they go back there; a tool proposal still carries its own.
+      const effects: LauncherEffect[] = state.origin === "menu" ? [{ type: "fillPrompt", text: state.words }] : [];
+      return { state: { phase: "chip", origin: state.origin, task: state.task, picker: false, error: event.line }, effects };
+    }
+
+    case "ended":
+      if (state.phase === "chip" || state.phase === "filing") return leaveChip(state.origin, TOOL_CANCELLED);
+      return stay(HIDDEN);
+  }
+}
+
+/** A key pressed at the prompt, as `ui.key` carries it. */
+export interface PromptKey {
+  key: string;
+  ctrl?: true;
+  shift?: true;
+  meta?: true;
+  /** What the key alone is bound to here (`chat:submit` for Enter). */
+  action?: string;
+}
+
+/**
+ * What the launcher does with a prompt key: the event to run (if any), and whether the key is taken
+ * from the prompt. `whenPromptEmpty` keys belong to the menu only while the box is empty, which the
+ * wiring checks before acting. `null`: the launcher has no use for the key and it goes on.
+ */
+export interface KeyDecision {
+  event: LauncherEvent | null;
+  take: boolean;
+  whenPromptEmpty?: true;
+}
+
+/** One character typed: a letter, a digit, a mark or a space. */
+const PRINTABLE = /^.$/u;
+
+export function decideKey(state: LauncherState, e: PromptKey, rows: readonly LauncherMenuRow[]): KeyDecision | null {
+  const plain = !e.ctrl && !e.meta;
+  if (!plain) return null;
+  if (state.phase === "menu") {
+    if (e.key === "up" || e.key === "down") return { event: { type: "arrow", delta: e.key === "down" ? 1 : -1, rowCount: rows.length }, take: true, whenPromptEmpty: true };
+    if (e.key === "return") {
+      const row = rows[Math.min(state.highlight, rows.length - 1)];
+      return row ? { event: { type: "pick", row }, take: true, whenPromptEmpty: true } : null;
+    }
+    if (e.key === "escape") return { event: { type: "cancel" }, take: true };
+    // The first character typed is Just chat; the key itself goes on into the box.
+    if (PRINTABLE.test(e.key)) return { event: { type: "typed" }, take: false };
+    return null;
+  }
+  if (state.phase === "waiting") return PRINTABLE.test(e.key) ? { event: { type: "typed" }, take: false } : null;
+  if (state.phase === "filing") return e.key === "return" || e.key === "tab" ? { event: null, take: true } : null;
+  if (state.phase !== "chip") return null;
+  if (e.key === "tab" && !e.shift) return { event: { type: "openPicker" }, take: true };
+  if (e.key === "escape") return { event: { type: "cancel" }, take: true };
+  // A tool proposal carries its own words, so Enter files it whatever the box holds.
+  if (e.key === "return" && !e.shift && state.origin === "tool" && e.action === "chat:submit") return { event: { type: "submit", words: "" }, take: true };
+  return null;
+}
+
+/** Whether the chip takes Enter, Tab and Esc from the prompt. */
+export function chipOwnsKeys(state: LauncherState): state is Extract<LauncherState, { phase: "chip" | "filing" }> {
+  return state.phase === "chip" || state.phase === "filing";
+}

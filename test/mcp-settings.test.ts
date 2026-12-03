@@ -924,7 +924,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   await t.test("launcher prompt and startup tours persist through their owners", async t => {
     const offer = () => shouldOfferLauncher({
       registration: { source: "startup", entrypoint: "cli", interactive: true, beforeFirstPrompt: true, launcherDisabled: false },
-      alreadyOffered: false, promptSetting: launcherPromptSetting(), registeredHomeSession: true,
+      alreadyOffered: false, promptSetting: launcherPromptSetting(), registeredHomeSession: true, menuEnabled: false,
     });
     assert.equal(offer(), true);
     await setPreference("dispatch.launcher.prompt", false);

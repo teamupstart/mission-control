@@ -54,6 +54,11 @@ export const HomeSessionRegistrationSchema = z.object({
   interactive: z.boolean(),
   beforeFirstPrompt: z.boolean(),
   launcherDisabled: z.boolean(),
+  /**
+   * The client draws the modv2 launcher (one menu) instead of v1's Start dialog, so the daemon
+   * offers it only while the `modv2-launcher` flag is on. Optional so an older mod still parses.
+   */
+  launcherMenu: z.boolean().optional(),
 });
 export type HomeSessionRegistration = z.infer<typeof HomeSessionRegistrationSchema>;
 
@@ -84,6 +89,11 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
   daemonVersion: Text,
   minModApi: Count,
   dashboardUrl: z.string(),
+  /**
+   * Whether the `modv2-launcher` flag is on: the modv2 plugin registers `start_dispatch` only then.
+   * Optional so an older daemon's answer still parses; absent means off.
+   */
+  launcherMenu: z.boolean().optional(),
   /** The start-up banner as plain lines (7.21), present only for a `startup` registration. Additive. */
   banner: z.array(z.string()).optional(),
 });

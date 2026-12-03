@@ -1621,6 +1621,16 @@ either. The board's marker and pin read only that join:
   inside a tone group, ahead of free and held. App, `BoardView` and `ConsoleView` all pass it, so
   the three orderings and the arrow keys agree.
 
+## Terminal launcher confirmations
+
+The v2 mod's task chip (`src/modv2/hooks/launcher.ts`) confirms a dispatch inline, above the
+prompt, including one Claude proposed through `start_dispatch`. That is a direct confirmation: the
+person asked for the task in the terminal they are at. The working rule that routes session-initiated
+requests for operator input or approval to the attention inbox does not cover it, and a change must
+not move it there. A request the session raises on its own, for an operator who may be elsewhere,
+still goes to the inbox. On the chip, free text only ever becomes the task's description: the kind,
+the repository, After work and when to start are picked from lists the daemon supplies.
+
 ## Electron and build surfaces
 
 An Electron capability spans:

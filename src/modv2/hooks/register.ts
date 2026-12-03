@@ -4,6 +4,24 @@ import { fetchInbox, registerSession } from "../../mod/client.ts";
 import { MOD_VERSION } from "../../mod/constants.ts";
 import { bannerModel, bannerTree } from "./banner.ts";
 import { createDaemonFetcher } from "./daemon.ts";
+import { dispatchIntentFor } from "@shared/home-dispatch.ts";
+import { intentNudge } from "../../mod/flows/tool.ts";
+import type { LauncherElements } from "./launcher-draw.ts";
+import {
+  LAUNCHER_TOOL_ID,
+  PICKER_PANE_ID,
+  launcherKey,
+  launcherPickerClosed,
+  launcherRegistered,
+  launcherSubmit,
+  launcherTool,
+  launcherToolReady,
+  renderLauncherBand,
+  renderLauncherPicker,
+  startLauncher,
+  stopLauncher,
+  takeInboxRequest,
+} from "./launcher.ts";
 import type { InboxElements } from "./inbox-draw.ts";
 import { INBOX_PANE_ID, closeInbox, focusInbox, inboxAvailable, renderInbox, startInbox, stopInbox, syncInbox } from "./inbox-pane.ts";
 import { noticeText, type Notice } from "./notices.ts";
@@ -63,11 +81,20 @@ function stopWiring(): void {
   stopInbox();
 }
 
-/** (Re)starts the banner's poller and the inbox for the session bound now, dropping any earlier ones. */
-async function startWiring($: EngineInterface, info: ProcessInfo): Promise<void> {
+/** Ends the session's wiring and the launcher with it. */
+async function stopAll($: EngineInterface): Promise<void> {
   stopWiring();
+  await stopLauncher($);
+}
+
+/**
+ * (Re)starts the banner's poller, the inbox and the launcher for the session bound now, dropping any
+ * earlier ones. `fresh` is a brand-new session: only then may the first menu show.
+ */
+async function startWiring($: EngineInterface, info: ProcessInfo, fresh: boolean): Promise<void> {
+  await stopAll($);
   // A `-p` run or the SDK draws nothing, so it never polls.
-  if (info.isInteractive) await startPolling($, info.cwd, info.isInteractive);
+  if (info.isInteractive) await startPolling($, info.cwd, info.isInteractive, fresh);
   // Enabling the poller (when anything is visible) runs its first fetch.
   await applyOverrides($, await readOverrides($), false);
 }
@@ -108,7 +135,7 @@ async function currentVisibility($: EngineInterface): Promise<Visibility> {
  * Starts the banner's poller and the inbox pane's controller. Both register this session the same
  * way, through one fetcher, because the daemon answers dispatch routes only for a registered session.
  */
-async function startPolling($: EngineInterface, cwd: string, interactive: boolean): Promise<void> {
+async function startPolling($: EngineInterface, cwd: string, interactive: boolean, fresh: boolean): Promise<void> {
   const fetcher = await createDaemonFetcher($);
   const [sessionId, turns, entrypoint, now] = await Promise.all([
     $.session.id(),
@@ -118,7 +145,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     $.clock.now(),
   ]);
   promptSeen = turns > 0;
-  const register = () => registerSession(fetcher, {
+  const registerOnce = () => registerSession(fetcher, {
     sessionId,
     harness: "claude",
     cwd,
@@ -127,9 +154,26 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     entrypoint: entrypoint ?? null,
     interactive,
     beforeFirstPrompt: !promptSeen,
-    // modv2 has no launcher, so the daemon must never offer one on its behalf.
-    launcherDisabled: true,
+    // modv2 draws its own launcher, the one menu, which the daemon offers only with its flag on.
+    launcherDisabled: false,
+    launcherMenu: true,
   });
+  // The poller, the inbox and the launcher all register; concurrent calls share one request, so the
+  // daemon's one offer of the menu reaches the launcher instead of a sibling's later, refused copy.
+  let inFlight: ReturnType<typeof registerOnce> | null = null;
+  const register = () => {
+    inFlight ??= registerOnce().then(async (answer) => {
+      if (answer.kind === "ok") await launcherRegistered($, answer.value);
+      return answer;
+    }).finally(() => {
+      inFlight = null;
+    });
+    return inFlight;
+  };
+  const session = { sessionId, cwd };
+  await startLauncher($, { fetcher, session }, fresh && turns === 0);
+  // The menu needs the daemon's answer even when neither the banner nor the inbox polls.
+  if (fresh && turns === 0) void register();
   startInbox($, { fetcher, sessionId, register });
   poller = createPoller({
     daemonUrl: fetcher.baseUrl,
@@ -144,6 +188,20 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     log: (line) => $.ui.log(line, { to: "debug" }),
   });
   poller.noteActivity(now);
+}
+
+/** Shows the inbox pane, remembering it shown, and puts the keyboard on it. */
+async function openInboxFocused($: EngineInterface): Promise<void> {
+  if (!(await currentVisibility($)).inbox) {
+    const overrides: VisibilityOverrides = { ...(await readOverrides($)), inbox: true };
+    await applyOverrides($, overrides, true);
+  }
+  await focusInbox($);
+}
+
+/** Opens the inbox when the launcher's Check in asked for it. */
+async function afterLauncher($: EngineInterface): Promise<void> {
+  if (takeInboxRequest()) await openInboxFocused($).catch(() => undefined);
 }
 
 /** One toast per kind of change, the one that wants the person first showing first. */
@@ -173,15 +231,15 @@ export function register(on: On, options: PluginOptions): void {
         .map((command) => $.command.register(command)),
     );
     launch = { cwd: e.cwd, isInteractive: e.isInteractive };
-    await startWiring($, launch);
+    await startWiring($, launch, true);
     return next(e);
   });
 
   // A `/clear` or a resume ends the conversation but not the process, and raises no `session.start`
   // after it. Tearing down here would leave the banner and the inbox dead for the rest of the
   // process, so those two leave the wiring up and `session.load` below re-binds it to the new id.
-  on("session.end", ($, e, next) => {
-    if (!SWAPS_CONVERSATION.has(e.reason)) stopWiring();
+  on("session.end", async ($, e, next) => {
+    if (!SWAPS_CONVERSATION.has(e.reason)) await stopAll($);
     return next(e);
   });
 
@@ -189,16 +247,49 @@ export function register(on: On, options: PluginOptions): void {
   // the session id has changed, so the poller and the inbox register the new one with the daemon.
   on("session.load", async ($, e, next) => {
     const result = await next(e);
-    if (launch && result.id !== undefined) await startWiring($, launch);
+    if (launch && result.id !== undefined) await startWiring($, launch, false);
     return result;
   });
 
-  // The prompt waits on this hook, so nothing here is awaited: a clock that fails must not hold it.
-  on("prompt.submit", ($, e, next) => {
+  // The prompt waits on this hook, so nothing slow is awaited: a clock that fails must not hold it.
+  on("prompt.submit", async ($, e, next) => {
     promptSeen = true;
     $.clock.now().then((at) => poller?.noteActivity(at), () => undefined);
+    // A task chip from the menu takes the prompt as the task's description.
+    const taken = await launcherSubmit($, e.text);
+    if (taken) return taken;
+    // Words that ask for Mission Control nudge Claude to its tool, once it is registered.
+    const intent = dispatchIntentFor(e.text);
+    if (intent && launcherToolReady()) return next({ ...e, context: [...(e.context ?? []), intentNudge(intent)] });
     return next(e);
   });
+
+  // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the task chip.
+  on("ui.key", { component: "Prompt" }, async ($, e, next) => {
+    const taken = await launcherKey($, e);
+    await afterLauncher($);
+    return taken ? {} : next(e);
+  });
+
+  // A menu row pressed by its digit or a click: Check in opens the inbox once the press has run.
+  on("ui.press", async ($, e, next) => {
+    const pressed = await next(e);
+    await afterLauncher($);
+    return pressed;
+  });
+
+  on("ui.render", { component: "Pane", requestId: PICKER_PANE_ID }, async ($, e, next) => {
+    const drawn = await renderLauncherPicker($, $.ui.resolve(e) as unknown as LauncherElements);
+    return drawn ?? next(e);
+  });
+
+  on("ui.close", { id: PICKER_PANE_ID }, async ($, e, next) => {
+    await launcherPickerClosed($);
+    return next(e);
+  });
+
+  // The run comes after the person's permission, so only it opens the chip.
+  on("tool.run", { tool: LAUNCHER_TOOL_ID }, async ($, e) => ({ result: await launcherTool($, e as unknown as Record<string, unknown>) }));
 
   on("turn.complete", async ($, e, next) => {
     poller?.noteActivity(await $.clock.now());
@@ -222,13 +313,8 @@ export function register(on: On, options: PluginOptions): void {
   // Claude Code's own keybindings; the mod engine delivers no chords to a mod.
   on("command.run", { command: FOCUS_COMMAND.name }, async ($) => {
     if (!inboxAvailable()) return { text: "The Mission Control inbox needs an interactive session.", exitCode: 1 };
-    if (!(await currentVisibility($)).inbox) {
-      const overrides: VisibilityOverrides = { ...(await readOverrides($)), inbox: true };
-      const outcome = await saved(applyOverrides($, overrides, true), "");
-      if (outcome.exitCode) return outcome;
-    }
-    await focusInbox($);
-    return { text: "Mission Control inbox focused. Esc returns to the prompt." };
+    const outcome = await saved(openInboxFocused($), "Mission Control inbox focused. Esc returns to the prompt.");
+    return outcome;
   });
 
   for (const name of COMPONENT_NAMES) {
@@ -243,16 +329,22 @@ export function register(on: On, options: PluginOptions): void {
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e);
     const [visibility, status] = await Promise.all([read($, visibilityAtom), read($, statusAtom)]);
-    if (!visibility?.banner) return next(e);
-    const model = bannerModel(status, e.props.bodyColumns, e.props.maxRows);
-    if (!model) return next(e);
     const els = $.ui.resolve(e);
-    return bannerTree(model, {
-      Box: els.Box,
-      Text: els.Text,
-      Link: "Link" in els ? els.Link : undefined,
-      Client: "Client" in els ? els.Client : undefined,
-    });
+    const counts = { needsYou: status.counts?.needsYou ?? 0, running: status.counts?.running ?? 0 };
+    const launcher = await renderLauncherBand($, els as unknown as LauncherElements, counts);
+    const model = visibility?.banner ? bannerModel(status, e.props.bodyColumns, e.props.maxRows) : null;
+    const banner = model
+      ? bannerTree(model, {
+          Box: els.Box,
+          Text: els.Text,
+          Link: "Link" in els ? els.Link : undefined,
+          Client: "Client" in els ? els.Client : undefined,
+        })
+      : null;
+    if (!banner && !launcher) return next(e);
+    if (!launcher) return banner!;
+    if (!banner) return launcher;
+    return els.Box({ key: "mission-control", flexDirection: "column", children: [banner, launcher] });
   });
 
   on("ui.render", { component: "Pane", requestId: INBOX_PANE_ID }, async ($, e, next) => {

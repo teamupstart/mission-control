@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { launcherMenuRows } from "../src/shared/launcher-menu.ts";
+import {
+  CHIP_FILING,
+  CHIP_KEYS_BACKLOG,
+  CHIP_KEYS_NOW,
+  MENU_TITLE,
+  WHEN_OPTIONS,
+  chipSummary,
+  describePrompt,
+  drawChip,
+  drawMenu,
+  drawPicker,
+  pickerFields,
+  type LauncherElements,
+} from "../src/modv2/hooks/launcher-draw.ts";
+import type { TaskProposal } from "../src/modv2/hooks/launcher-model.ts";
+import { NO_FACTS, chipFactsFrom, receiptLine, type ChipFacts } from "../src/modv2/hooks/launcher-routes.ts";
+
+interface Drawn {
+  type: string;
+  props: Record<string, unknown>;
+}
+const record = (type: string) => (props: Record<string, unknown>): Drawn => ({ type, props });
+const UI: LauncherElements = { Box: record("Box"), Text: record("Text"), Button: record("Button"), Select: record("Select") };
+
+function walk(node: unknown): Drawn[] {
+  if (!node || typeof node !== "object") return [];
+  if (Array.isArray(node)) return node.flatMap(walk);
+  const drawn = node as Drawn;
+  return [drawn, ...walk(drawn.props.children)];
+}
+const texts = (node: unknown): string[] => walk(node).flatMap((el) => (el.type === "Text" && typeof el.props.children === "string" ? [el.props.children] : []));
+
+const FACTS: ChipFacts = {
+  afterWork: [{ value: "wf-bug", label: "Bug Fix Review" }, { value: "none", label: "None" }, { value: "wf-x", label: "Extra" }],
+  repos: [],
+};
+const TASK: TaskProposal = { kind: "bugfix", repo: null, afterWork: null, when: "now" };
+
+test("the menu numbers its rows 1 to 7, marks the highlight, and sets Check in apart", () => {
+  const rows = launcherMenuRows({ needsYou: 2, running: 4 });
+  const tree = drawMenu(UI, rows, 1, () => undefined);
+  const buttons = walk(tree).filter((el) => el.type === "Button");
+  assert.deepEqual(buttons.map((b) => b.props.hotkey), ["1", "2", "3", "4", "5", "6", "7"]);
+  assert.deepEqual(buttons.map((b) => b.props.key), ["launcher:chat", "launcher:kind:ship", "launcher:kind:bugfix", "launcher:kind:plan", "launcher:kind:scout", "launcher:kind:document", "launcher:check-in"]);
+  assert.ok(texts(tree).includes(MENU_TITLE));
+  assert.equal(texts(buttons[1]).at(0), "› ", "the highlighted row carries the marker");
+  assert.equal(texts(buttons[0]).at(0), "  ");
+  assert.ok(texts(tree).some((t) => /^─+$/.test(t)), "a rule before Check in");
+  assert.ok(texts(tree).includes("2 need you · 4 running"));
+});
+
+test("pressing a row hands that row to the launcher", () => {
+  const rows = launcherMenuRows({ needsYou: 0, running: 0 });
+  const picked: string[] = [];
+  const tree = drawMenu(UI, rows, 0, (row) => picked.push(row.label));
+  const scout = walk(tree).find((el) => el.props.key === "launcher:kind:scout")!;
+  (scout.props.onPress as () => void)();
+  assert.deepEqual(picked, ["Scout it out"]);
+});
+
+test("the chip says the kind, the repo and what runs after, and how Enter will file it", () => {
+  assert.equal(chipSummary(TASK, FACTS, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review");
+  assert.equal(chipSummary({ ...TASK, afterWork: "none" }, FACTS, "mission-control"), "Fix a bug · mission-control", "None names no After work");
+  assert.equal(chipSummary(TASK, NO_FACTS, null), "Fix a bug · choose a repo");
+  const now = drawChip(UI, { phase: "chip", origin: "menu", task: TASK, picker: false }, FACTS, "mission-control");
+  assert.ok(texts(now).some((line) => line.endsWith(CHIP_KEYS_NOW)));
+  const later = drawChip(UI, { phase: "chip", origin: "menu", task: { ...TASK, when: "backlog" }, picker: false }, FACTS, "mission-control");
+  assert.ok(texts(later).some((line) => line.endsWith(CHIP_KEYS_BACKLOG)));
+  const filing = drawChip(UI, { phase: "filing", origin: "menu", task: TASK, words: "x" }, FACTS, "mission-control");
+  assert.ok(texts(filing).includes(`  ${CHIP_FILING}`));
+  const refused = drawChip(UI, { phase: "chip", origin: "menu", task: TASK, picker: false, error: "unknown repository foo" }, FACTS, "mission-control");
+  assert.ok(texts(refused).includes("  unknown repository foo"));
+});
+
+test("a tool chip shows Claude's title, the person's words and how much context Claude added", () => {
+  const task: TaskProposal = { ...TASK, title: "Fix flaky retry test", words: "the retry test flakes", context: "poller.ts\nline 40\n" };
+  const tree = drawChip(UI, { phase: "chip", origin: "tool", task, picker: false }, FACTS, "mission-control");
+  const lines = texts(tree);
+  assert.ok(lines.includes("  Fix flaky retry test"));
+  assert.ok(lines.includes('  "the retry test flakes"'));
+  assert.ok(lines.includes("  + context Claude added (2 lines) · ⇥ view"));
+});
+
+test("the picker lists only fields with a choice, and When always", () => {
+  const kinds = [{ value: "ship", label: "Ship a change" }, { value: "bugfix", label: "Fix a bug" }];
+  const inRepo = pickerFields(TASK, FACTS, kinds);
+  assert.deepEqual(inRepo.map((f) => f.key), ["kind", "afterWork", "when"]);
+  assert.equal(inRepo.find((f) => f.key === "afterWork")?.value, "wf-bug", "the default stands until changed");
+  assert.deepEqual(inRepo.at(-1)?.options, WHEN_OPTIONS);
+  const outside = pickerFields(TASK, { afterWork: [{ value: "none", label: "None" }], repos: [{ value: "/a/web", label: "web" }] }, kinds);
+  assert.deepEqual(outside.map((f) => f.key), ["kind", "repo", "when"], "one After work choice is no choice");
+  const tree = drawPicker(UI, inRepo, "poller.ts", () => undefined);
+  const selects = walk(tree).filter((el) => el.type === "Select");
+  assert.equal(selects[0]?.props.autoFocus, true, "the keyboard lands on the first field");
+  assert.ok(texts(tree).includes("Context Claude added"));
+});
+
+test("the picker hands a pick back by field", () => {
+  const picked: string[] = [];
+  const tree = drawPicker(UI, pickerFields(TASK, FACTS, [{ value: "bugfix", label: "Fix a bug" }]), undefined, (field, value) => picked.push(`${field}=${value}`));
+  const when = walk(tree).find((el) => el.props.key === "picker:when")!;
+  (when.props.onSelect as (v: string) => void)("backlog");
+  assert.deepEqual(picked, ["when=backlog"]);
+});
+
+test("the daemon's question pages flatten into one list per field, without More or Other", () => {
+  const facts = chipFactsFrom({
+    questions: [
+      { id: "after-work", header: "After work", question: "?", options: [{ value: "a", label: "A" }, { value: "more", label: "More..." }] },
+      { id: "after-work", header: "After work", question: "?", options: [{ value: "b", label: "B" }] },
+      { id: "repo", header: "Repo", question: "?", options: [{ value: "/x/web", label: "web" }, { value: "other", label: "Other" }] },
+    ],
+  });
+  assert.deepEqual(facts, { afterWork: [{ value: "a", label: "A" }, { value: "b", label: "B" }], repos: [{ value: "/x/web", label: "web" }] });
+});
+
+test("the receipt names the task by what it is, never by its id", () => {
+  assert.equal(receiptLine(true, { kind: "bugfix", repoRoot: "/w/mission-control" }), "Started: Fix a bug in mission-control.");
+  assert.equal(receiptLine(false, { kind: "scout", repoRoot: "/w/web/" }), "Saved to the backlog: Scout it out in web.");
+  assert.equal(receiptLine(true, { title: "Fix flaky retry test", kind: "bugfix", repoRoot: "/w/mc" }), 'Started "Fix flaky retry test": Fix a bug in mc.');
+});
+
+test("a menu chip asks for its description in the kind's own words; a tool chip already has one", () => {
+  assert.equal(describePrompt("chat"), "Describe the task below");
+  const menu = drawChip(UI, { phase: "chip", origin: "menu", task: TASK, picker: false }, FACTS, "mission-control");
+  assert.ok(texts(menu).includes(`  Describe the bug below · ${CHIP_KEYS_NOW}`));
+  const tool = drawChip(UI, { phase: "chip", origin: "tool", task: { ...TASK, words: "x" }, picker: false }, FACTS, "mission-control");
+  assert.ok(texts(tool).includes(`  ${CHIP_KEYS_NOW}`));
+});

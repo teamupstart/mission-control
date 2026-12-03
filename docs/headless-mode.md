@@ -104,6 +104,30 @@ The pane has four tabs, in this order, on keys 1 to 4:
 
 Pressing a card follows that session in the whole window. Your turns sit on Claude's accent rail under "You", the agent's turns on a grey rail under its name, and tool calls hang beneath in the tool colour. Esc or Back returns to the docked list, and your draft is kept. A session that needs you points to Mission Control to answer, and the pane offers no answer controls of its own.
 
+## The v2 mod's launcher (preview)
+
+The `modv2-launcher` preview flag gives the v2 mod one way to start Mission Control work that needs no command and no task vocabulary. It needs Headless mode as well. With the flag off the mod draws no menu and registers no tool.
+
+**The first menu.** A brand-new interactive session (never a resume, a `/clear` or a reload) shows one menu under the banner once the daemon answers its registration:
+
+| Row | Description |
+| --- | --- |
+| Just chat | Work here in this session |
+| Ship a change | Build it and open a PR · ship |
+| Fix a bug | Reviewed fix, then a PR · bugfix |
+| Make a plan | A reviewed plan · plan |
+| Scout it out | Investigate and report · scout |
+| Update the docs | Reviewed docs, then a PR · document |
+| Check in | what needs you and what is running, or `all clear` |
+
+The task rows are the kinds a home session can dispatch, in their usual order, and the wording lives in `src/shared/launcher-menu.ts`. The prompt keeps the keyboard. On an empty prompt, digits 1 to 7 pick a row and ↑ ↓ and Enter move and pick; the first character typed is Just chat and the menu goes away. Check in opens the inbox pane and focuses it. The menu waits 1.5 seconds for the daemon: a slower, absent or refusing daemon gives plain chat, while the banner still fills in when the daemon answers.
+
+**The task chip.** Picking a task row replaces the menu with a chip (`● Fix a bug · mission-control · then Bug Fix Review`) and the prompt becomes the task's description; the chip says what to describe (`Describe the bug below`). Enter creates the draft and confirms it in one pass without a model turn; the prompt empties once the daemon has the task, and a toast gives the receipt by kind and repository, never a task id. A refusal returns to the chip with the daemon's sentence and puts the description back in the prompt. Esc goes back to plain chat. Tab opens **Task details**, a focused pane (seated above the prompt, or docked beside the conversation in fullscreen) with a choice for the kind, the repository (outside a repository), After work (when the kind has more than one choice) and **When** (Start now or Save to backlog). The chip's key hint follows When. Option+Enter stays the newline it always is.
+
+**Asking Claude.** With the flag on, the mod registers `start_dispatch`. Claude calls it only when you ask for Mission Control work in your own words, and the call opens the same chip with Claude's short title, your words as you typed them and a count of the context Claude added (the details pane shows it). The worker receives your words and Claude's context as separate parts. Enter files it and Claude is told the receipt; Esc tells Claude `cancelled`. A prompt that asks for Mission Control also carries the existing one-line nudge to the tool. This confirmation stays on the chip because you asked for the task and are at the terminal; it is not a session-initiated request for an absent operator, which belongs in the attention inbox.
+
+The daemon decides whether to offer the menu (`offerLauncher`) with the same rule as v1's launcher, plus the flag for a client that sends `launcherMenu: true`, and answers `launcherMenu` with the flag's state so the mod knows whether to register the tool. The state machine is `src/modv2/hooks/launcher-model.ts`. `test/modv2-launcher-model.test.ts`, `test/modv2-launcher-draw.test.ts` and `test/modv2-launcher-tool.test.ts` cover it, the trees and the tool, and `src/modv2/engine-tests/launcher.test.ts` runs the menu, the chip and the tool path in the engine.
+
 ## The packaged app
 
 With the `headless-mode` flag on, the desktop app stages its bundled mod to `{stateDir}/mod/` each time it starts, by writing a sibling folder and renaming it into place. Staging does not install the mod. If the installed version differs from the staged one, `mctl doctor` reports `mod-current` as failed and `mctl setup` replaces the install.

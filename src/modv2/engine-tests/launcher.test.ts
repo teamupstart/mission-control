@@ -1,0 +1,149 @@
+// @ts-nocheck
+// Not part of the repository's type check, as with the other engine tests: the kit it imports
+// (`claude-code/testing`) is the engine's own. `npm run test:modv2` copies this beside the bundle.
+//
+// The launcher as the engine runs it: the first menu in the band on a fresh start, its rows pressed
+// by key, the arrows and Enter on the empty prompt, the task chip taking the prompt as the
+// description, and Claude's `start_dispatch` call confirmed on the same chip. The state machine and
+// the trees are covered by `test/modv2-launcher-*.test.ts`.
+import type { On } from "claude-code";
+import { expect, mock, test } from "claude-code/testing";
+
+const DAEMON = "http://127.0.0.1:7317";
+const REGISTRATION = {
+  sessionId: "s1",
+  repoRoot: "/work/mission-control",
+  created: true,
+  offerLauncher: true,
+  launcherMenu: true,
+  counts: { running: 0, waiting: 0 },
+  daemonVersion: "0.0.0",
+  minModApi: 1,
+  dashboardUrl: DAEMON,
+};
+const NO_STATES = { waiting: 0, blocked: 0, ready: 0, running: 0, queued: 0, shelved: 0, failed: 0 };
+const INBOX = {
+  items: [],
+  needsYou: [],
+  counts: { ...NO_STATES, waiting: 2, running: 4 },
+  kindCounts: { ship: NO_STATES, scout: NO_STATES, plan: NO_STATES, bugfix: NO_STATES, document: NO_STATES, resident: NO_STATES, pipeline: NO_STATES, chat: NO_STATES },
+  slots: { used: 4, ceiling: 20 },
+  dashboardOnly: 0,
+  foreman: { enabled: true, running: true },
+};
+const DRAFT = {
+  draftId: "d1", repoRoot: "/work/mission-control", kind: "bugfix", kindLabel: "bugfix", afterWork: "Bug Fix Review",
+  afterWorkApplies: true, words: "", context: null, needs: [], brief: "", text: "",
+};
+const OPTIONS = {
+  questions: [{ id: "after-work", header: "After work", question: "What runs after the work?", options: [{ value: "wf-bug", label: "Bug Fix Review", description: "Default for bugfix" }, { value: "none", label: "None" }] }],
+};
+
+const BAND = { plugin: "mission-controller", surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 24, bodyColumns: 100, scroll: { offset: 0, bodyRows: 24 }, view: {} } } as const;
+
+/** The engine beneath the mod; `posts` records every POST body by path, `toasts` every toast. */
+function world(on: On, registration = REGISTRATION, prompt = { text: "" }) {
+  const clock = mock.clock(on);
+  mock.store(on);
+  mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
+  const seen = { posts: [] as { path: string; body: unknown }[], toasts: [] as string[], tools: [] as string[], opened: [] as string[] };
+  on("command.register", (_, e) => ({ value: { command: e.name } }));
+  on("tool.register", (_, e) => {
+    seen.tools.push(e.name);
+    return { value: { tool: `mcp__mission-controller__${e.name}` } };
+  });
+  on("session.id", () => ({ value: "s1" }));
+  on("session.turns", () => ({ value: 0 }));
+  on("ui.panes", () => ({ value: [] }));
+  on("ui.open", (_, e) => {
+    seen.opened.push(e.id);
+    return { value: { isPlaced: true } };
+  });
+  on("ui.toast", (_, e) => {
+    seen.toasts.push(e.text);
+    return { value: undefined };
+  });
+  on("prompt.read", () => ({ value: { text: prompt.text, cursor: prompt.text.length } }));
+  on("http.fetch", (_, e) => {
+    const path = e.url.slice(DAEMON.length);
+    if (e.init?.body) seen.posts.push({ path, body: JSON.parse(e.init.body) });
+    const body = path.startsWith("/dispatch/sessions") ? registration
+      : path.startsWith("/dispatch/inbox") ? INBOX
+      : path.startsWith("/dispatch/dispatch-options") ? OPTIONS
+      : path === "/dispatch/drafts/d1/confirm" ? { choice: "start", taskId: "t1", started: true }
+      : path === "/dispatch/drafts" ? DRAFT
+      : { residents: [] };
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } };
+  });
+  on("session.start", (_, e) => ({ cwd: e.cwd }));
+  on("session.end", (_, e) => ({ sessionId: e.sessionId }));
+  return { clock, seen, prompt };
+}
+
+test("a fresh start draws the one menu: Just chat, every task, then Check in with live counts", async ($, on) => {
+  const { clock } = world(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeDefined();
+  for (const label of ["Just chat", "Ship a change", "Fix a bug", "Make a plan", "Scout it out", "Update the docs", "Check in"]) {
+    expect(await ui.find({ type: "Text", text: new RegExp(label) }), label).toBeDefined();
+  }
+  expect(await ui.find({ type: "Text", text: /Reviewed fix, then a PR · bugfix/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /2 need you · 4 running/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("no menu when the daemon does not offer it", async ($, on) => {
+  const quiet = world(on, { ...REGISTRATION, offerLauncher: false });
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await quiet.clock.settle();
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("a task row opens its chip, and the prompt becomes its description and files it", async ($, on) => {
+  const { clock, seen } = world(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control · then Bug Fix Review/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Describe the bug below · ⏎ start now · ⇥ details · esc cancel/ })).toBeDefined();
+
+  const submitted = await $.prompt.submit({ text: "the retry test flakes on CI" });
+  await clock.settle();
+  expect(submitted.drop).toBeDefined();
+  const draft = seen.posts.find((post) => post.path === "/dispatch/drafts");
+  expect(draft?.body).toMatchObject({ kind: "bugfix", words: "the retry test flakes on CI", intent: "now" });
+  expect(seen.posts.find((post) => post.path === "/dispatch/drafts/d1/confirm")?.body).toMatchObject({ choice: "start" });
+  expect(seen.toasts).toContain("Started: Fix a bug in mission-control.");
+  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("Claude's start_dispatch opens the same chip with its title, words and context", async ($, on) => {
+  const { clock, seen } = world(on, { ...REGISTRATION, offerLauncher: false });
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(seen.tools).toEqual(["start_dispatch"]);
+
+  // The kit's host has no permission stage after tool.call, so the run is raised as the engine would.
+  void $.tool.run({ tool: "mcp__mission-controller__start_dispatch", brief: "the retry test flakes", title: "Fix flaky retry test", kind: "bugfix", context: "poller.ts line 40" });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control · then Bug Fix Review/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Fix flaky retry test/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /"the retry test flakes"/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /context Claude added \(1 line\)/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("without the flag the daemon answers launcherMenu false and Claude gets no tool", async ($, on) => {
+  const { clock, seen } = world(on, { ...REGISTRATION, offerLauncher: false, launcherMenu: false });
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(seen.tools).toEqual([]);
+});

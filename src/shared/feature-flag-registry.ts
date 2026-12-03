@@ -10,6 +10,13 @@ export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
  * the Claude Code mod's Mission Control pane. The daemon gates the residents, transcript and send
  * routes on it and advertises `home-dispatch-pane-extras-v1` while it is on. See `docs/headless-mode.md`.
  */
+/**
+ * The one owner of the modv2 launcher's id: the first menu a fresh Claude Code session shows,
+ * and the `start_dispatch` tool, in the modv2 plugin. The daemon offers the menu, and tells the
+ * plugin it may register the tool, only while it is on. See `docs/headless-mode.md`.
+ */
+export const MODV2_LAUNCHER_FLAG_ID = "modv2-launcher" as const;
+
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 export const SESSION_AWAITING_FLAG_ID = "session-awaiting" as const;
 
@@ -174,6 +181,15 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
     keywords: ["headless", "terminal", "cli", "dispatch"],
+  },
+  {
+    id: MODV2_LAUNCHER_FLAG_ID,
+    label: "Claude Code launcher",
+    description:
+      "Shows a menu of Mission Control tasks when a Claude Code session starts, and lets Claude start one you ask for after you confirm it. Needs Headless mode and the mission-controller plugin.",
+    stage: "preview",
+    sessionSetting: "Changes how terminal sessions dispatch work.",
+    keywords: ["launcher", "menu", "terminal", "claude code", "dispatch", "plugin"],
   },
   {
     id: "task-hibernation",

@@ -1,0 +1,143 @@
+import { launcherKindLabel, type LauncherMenuRow } from "@shared/launcher-menu.ts";
+import type { TaskKind } from "@shared/types.ts";
+import type { LauncherState, TaskProposal } from "./launcher-model.ts";
+import type { ChipFacts, PickOption } from "./launcher-routes.ts";
+
+/**
+ * The launcher's three trees: the first menu and the task chip (drawn in the band under the
+ * banner) and the picker card (a small pane above the prompt, so it can take the keys). Pure: the
+ * elements and the callbacks come in, so the markup is tested with a recorder. Every colour is a
+ * theme key, and a glyph or a word carries each meaning too.
+ */
+
+type Element = (props: Record<string, unknown>) => unknown;
+export interface LauncherElements {
+  Box: Element;
+  Text: Element;
+  Button: Element;
+  Select: Element;
+}
+
+export const MENU_TITLE = "Mission Control · What's next?";
+export const MENU_HINT = "↑↓ choose · ⏎ select · or just start typing";
+export const CHIP_KEYS_NOW = "⏎ start now · ⇥ details · esc cancel";
+export const CHIP_KEYS_BACKLOG = "⏎ save to backlog · ⇥ details · esc cancel";
+export const CHIP_FILING = "Sending to Mission Control…";
+export const PICKER_TITLE = "Task details";
+export const PICKER_HINT = "↑↓ change · Tab next field · Esc done";
+
+/**
+ * What a menu chip asks the person to type in the prompt below it. On the chip, not the prompt's
+ * placeholder: the engine asks for that once, for a new session, and never again.
+ */
+const DESCRIBE: Partial<Record<TaskKind, string>> = {
+  ship: "Describe the change below",
+  bugfix: "Describe the bug below",
+  plan: "Describe what to plan below",
+  scout: "Describe what to investigate below",
+  document: "Describe the docs to update below",
+};
+
+export function describePrompt(kind: TaskKind): string {
+  return DESCRIBE[kind] ?? "Describe the task below";
+}
+
+/** The band key of a menu row's button, stable across redraws. */
+export const rowKey = (row: LauncherMenuRow): string => (row.id === "kind" ? `launcher:kind:${row.kind}` : `launcher:${row.id}`);
+
+export function drawMenu(ui: LauncherElements, rows: readonly LauncherMenuRow[], highlight: number, onPick: (row: LauncherMenuRow) => void): unknown {
+  const width = Math.max(...rows.map((row) => row.label.length));
+  const drawn: unknown[] = [ui.Text({ key: "launcher:title", bold: true, children: MENU_TITLE })];
+  rows.forEach((row, i) => {
+    // Check in is about work already going, not new work: a rule sets it apart.
+    if (row.id === "check-in") drawn.push(ui.Text({ key: "launcher:rule", dimColor: true, children: "─".repeat(width + 4) }));
+    const lit = i === highlight;
+    drawn.push(ui.Button({
+      key: rowKey(row),
+      label: row.label,
+      plain: true,
+      hotkey: String(i + 1),
+      onPress: () => onPick(row),
+      children: [
+        ui.Text({ key: `${rowKey(row)}:mark`, color: "claude", children: lit ? "› " : "  " }),
+        ui.Text({ key: `${rowKey(row)}:label`, bold: lit, children: row.label.padEnd(width + 2) }),
+        ui.Text({ key: `${rowKey(row)}:about`, dimColor: true, children: row.description }),
+      ],
+    }));
+  });
+  drawn.push(ui.Text({ key: "launcher:hint", dimColor: true, children: MENU_HINT }));
+  return ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: drawn });
+}
+
+/** The label the chip shows for the chosen After work, or `null` when it names none. */
+export function afterWorkLabel(task: TaskProposal, facts: ChipFacts): string | null {
+  const chosen = task.afterWork === null ? facts.afterWork[0] : facts.afterWork.find((option) => option.value === task.afterWork);
+  return chosen && chosen.value !== "none" ? chosen.label : null;
+}
+
+/** The chip's first line: kind, repo, After work, and the backlog when it is chosen. */
+export function chipSummary(task: TaskProposal, facts: ChipFacts, repoName: string | null): string {
+  const repo = task.repo === null ? repoName : (facts.repos.find((option) => option.value === task.repo)?.label ?? task.repo);
+  const then = afterWorkLabel(task, facts);
+  return [launcherKindLabel(task.kind), repo ?? "choose a repo", ...(then ? [`then ${then}`] : [])].join(" · ");
+}
+
+export function drawChip(ui: LauncherElements, state: Extract<LauncherState, { phase: "chip" | "filing" }>, facts: ChipFacts, repoName: string | null): unknown {
+  const task = state.task;
+  const lines: unknown[] = [
+    ui.Text({ key: "chip:summary", children: [ui.Text({ key: "chip:dot", color: "claude", children: "● " }), ui.Text({ key: "chip:what", bold: true, children: chipSummary(task, facts, repoName) })] }),
+  ];
+  if (state.origin === "tool") {
+    if (task.title) lines.push(ui.Text({ key: "chip:title", bold: true, children: `  ${task.title}` }));
+    if (task.words) lines.push(ui.Text({ key: "chip:words", dimColor: true, wrap: "truncate-end", children: `  "${task.words}"` }));
+    if (task.context) {
+      const count = task.context.split("\n").filter((line) => line.trim() !== "").length;
+      lines.push(ui.Text({ key: "chip:context", dimColor: true, children: `  + context Claude added (${count} line${count === 1 ? "" : "s"}) · ⇥ view` }));
+    }
+  }
+  if (state.phase === "chip" && state.error) lines.push(ui.Text({ key: "chip:error", color: "warning", children: `  ${state.error}` }));
+  const keys = state.phase === "filing" ? CHIP_FILING : task.when === "backlog" ? CHIP_KEYS_BACKLOG : CHIP_KEYS_NOW;
+  const ask = state.phase === "chip" && state.origin === "menu" ? `${describePrompt(task.kind)} · ` : "";
+  lines.push(ui.Text({ key: "chip:keys", dimColor: true, children: `  ${ask}${keys}` }));
+  return ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: lines });
+}
+
+/** A field of the picker: what it is called, its choices, and which one stands. */
+export interface PickerField {
+  key: "kind" | "repo" | "afterWork" | "when";
+  label: string;
+  options: PickOption[];
+  value: string;
+}
+
+export const WHEN_OPTIONS: PickOption[] = [
+  { value: "now", label: "Start now" },
+  { value: "backlog", label: "Save to backlog" },
+];
+
+/** The picker's fields, each with at least one choice; a field with nothing to choose is left out. */
+export function pickerFields(task: TaskProposal, facts: ChipFacts, kinds: readonly PickOption[]): PickerField[] {
+  const fields: PickerField[] = [{ key: "kind", label: "Kind", options: [...kinds], value: task.kind }];
+  if (facts.repos.length > 0) fields.push({ key: "repo", label: "Repo", options: facts.repos, value: task.repo ?? facts.repos[0]!.value });
+  if (facts.afterWork.length > 1) fields.push({ key: "afterWork", label: "After work", options: facts.afterWork, value: task.afterWork ?? facts.afterWork[0]!.value });
+  fields.push({ key: "when", label: "When", options: WHEN_OPTIONS, value: task.when });
+  return fields;
+}
+
+export function drawPicker(ui: LauncherElements, fields: readonly PickerField[], context: string | undefined, onSelect: (field: PickerField["key"], value: string) => void): unknown {
+  const width = Math.max(...fields.map((field) => field.label.length));
+  const children: unknown[] = fields.map((field, i) => ui.Select({
+    key: `picker:${field.key}`,
+    label: `${field.label.padEnd(width)}  `,
+    options: field.options,
+    value: field.value,
+    ...(i === 0 ? { autoFocus: true } : {}),
+    onSelect: (value: string) => onSelect(field.key, value),
+  }));
+  if (context) {
+    children.push(ui.Text({ key: "picker:context-head", dimColor: true, children: "Context Claude added" }));
+    children.push(ui.Text({ key: "picker:context", wrap: "wrap", children: context }));
+  }
+  children.push(ui.Text({ key: "picker:hint", dimColor: true, children: PICKER_HINT }));
+  return ui.Box({ key: "picker", flexDirection: "column", paddingX: 1, children });
+}

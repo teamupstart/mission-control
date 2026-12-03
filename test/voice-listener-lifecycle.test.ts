@@ -327,7 +327,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     peer.release(press);
     const lifecycle = () => peer.events.filter(e => /^(opened|stopped) /.test(e));
     assert.deepEqual(lifecycle(), []);
-    assert.deepEqual(peer.posted, []);
+    assert.equal(peer.posted.length, 0);
 
     const grant = crypto.randomUUID();
     peer.armedPoll.end(JSON.stringify({ revision: "replacement", capture: false, roster: [], inputDevice: "built-in",

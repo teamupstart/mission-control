@@ -2108,9 +2108,34 @@ export interface WorkflowDraftGraph {
   edges: WorkflowEdge[];
 }
 
-export function workflowRequiresRepositoryCapture(graph: PublishedWorkflowGraph, localInspectorEnabled = false): boolean {
-  return graph.nodes.some((node) => (node.kind === "persona" && node.persona.repositoryAccess === "read")
-    || (localInspectorEnabled && node.kind === "check" && node.slot === "inspector"));
+export function workflowNodeReadsRepository(node: PublishedWorkflowNode, localInspectorEnabled: boolean): boolean {
+  return (node.kind === "persona" && node.persona.repositoryAccess === "read")
+    || (localInspectorEnabled && node.kind === "check" && node.slot === "inspector");
+}
+
+export function workflowRequiresRepositoryCapture(
+  graph: PublishedWorkflowGraph,
+  localInspectorEnabled = false,
+  submission?: Pick<WorkflowSubmission, "refinementReason" | "continuationNodeId">,
+): boolean {
+  if (submission?.refinementReason !== "session_action" || !submission.continuationNodeId) {
+    return graph.nodes.some(node => workflowNodeReadsRepository(node, localInspectorEnabled));
+  }
+  const start = submission.continuationNodeId;
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  const pending = graph.edges.filter(edge => edge.source === start && edge.sourcePort === "complete").map(edge => edge.target);
+  const visited = new Set([start]);
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const node = nodes.get(id);
+    // Session and Session Action capture their own subsequent submission.
+    if (!node || node.kind === "session" || node.kind === "session_action" || node.kind === "end") continue;
+    if (workflowNodeReadsRepository(node, localInspectorEnabled)) return true;
+    for (const edge of graph.edges) if (edge.source === id) pending.push(edge.target);
+  }
+  return false;
 }
 
 export function workflowCapturedLocalInspector(evidence: WorkflowJson): boolean {

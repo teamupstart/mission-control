@@ -2,11 +2,47 @@
 // tests. The parent drives its real long poll and receives its real HTTP posts.
 import Foundation
 
+#if FIXTURE_SPEECH_OUTPUT
+// The subprocess drives the real Playback coordinator. Its output device starts
+// immediately and stays playing until the daemon sends a stop directive.
+extension Listener {
+    @MainActor final class FixtureSpeechPlayer: SpeechPlayer {
+        private var ended: ((String) -> Void)?
+
+        func play(_ content: SpeechContent, started: @escaping () -> Void, ended: @escaping (String) -> Void) throws {
+            self.ended = ended
+            started()
+        }
+
+        func stop() {
+            let finish = ended
+            ended = nil
+            finish?("stopped")
+        }
+    }
+    typealias MacSpeechPlayer = FixtureSpeechPlayer
+}
+#endif
+
 private func observe(_ event: String) {
     FileHandle.standardOutput.write(Data((event + "\n").utf8))
 }
 
-func permission() -> String { ProcessInfo.processInfo.environment["VOICE_FIXTURE_PERMISSION"] ?? "granted" }
+func permission() -> String {
+    let env = ProcessInfo.processInfo.environment
+    guard let path = env["VOICE_FIXTURE_PERMISSION_FILE"] else { return env["VOICE_FIXTURE_PERMISSION"] ?? "granted" }
+    let status = (try? String(contentsOfFile: path, encoding: .utf8)) ?? "denied"
+    observe("read permission " + status)
+    return status
+}
+
+func hostTimeUs() -> Int64 {
+    if let fixed = ProcessInfo.processInfo.environment["VOICE_FIXTURE_HOST_US"].flatMap(Int64.init) {
+        observe("read start clock")
+        return fixed
+    }
+    return Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000)
+}
 
 struct Device: Encodable {
     static func inputs() -> [Device] { [] }
@@ -19,13 +55,19 @@ final class Segment {
     let speechStartHostUs: Int64
     /// The lifecycle fixture's phrases count as fully voiced: the first-preview hold never holds them.
     let voicedSamples = Int.max
-    init(_ label: String, endedAt: Int64 = 1, onset: Int64 = 625) {
+    private let words: [(text: String, endMs: Int64)]
+    init(_ label: String, endedAt: Int64 = 1, onset: Int64 = 625, words: [(text: String, endMs: Int64)] = []) {
         self.label = label
         self.endedAt = endedAt
+        self.words = words
         speechStartHostUs = onset
     }
     func through(_ release: Int64) -> Segment? {
-        endedAt > release ? Segment(label + "-clipped", endedAt: release, onset: speechStartHostUs) : self
+        guard endedAt > release else { return self }
+        if words.isEmpty { return Segment(label + "-clipped", endedAt: release, onset: speechStartHostUs) }
+        let kept = words.filter { $0.endMs <= release }
+        guard !kept.isEmpty else { return nil }
+        return Segment(kept.map(\.text).joined(separator: " "), endedAt: release, onset: speechStartHostUs, words: kept)
     }
     deinit { observe("released " + label) }
 }
@@ -40,19 +82,24 @@ final class Segment {
     private(set) var isRunning = true
     private var disruption: DispatchSourceSignal?
     private var heldPhrases: [Segment] = []
+    private var finalPhrase: Segment?
     /// Like the real microphone, a hold that lost speech delivers none of it at release.
     private var heldLost = false
     private let source: AsyncStream<Segment>.Continuation
 
     init(selection: String, held: Bool, endOfSpeechMs: Int, limit: CaptureLimit, onSpeechStart: @escaping (Int64) -> Void,
          onSegmentDropped: @escaping SegmentDropped, onStopped: @escaping @MainActor (Microphone) -> Void) throws {
-        exclusive = selection == "exclusive"
+        exclusive = selection == "exclusive" || selection == "direct-exclusive"
         if exclusive, Self.exclusiveOwner?.isRunning == true {
             observe("overlapping microphones")
             throw CaptureError.device
         }
         Self.openings += 1
         opening = Self.openings
+        if selection == "fail-first-open" && opening == 1 {
+            observe("input open failed")
+            throw CaptureError.device
+        }
         if selection == "unplugged" && opening > 1 { throw CaptureError.device }
         (segments, source) = AsyncStream.makeStream()
         if exclusive { Self.exclusiveOwner = self }
@@ -71,7 +118,12 @@ final class Segment {
             source.resume()
         }
         if held {
-            if selection == "held-capture-limit" {
+            if selection == "key-up-cutoff" {
+                let words: [(text: String, endMs: Int64)] = [("keep", 900), ("this", 1000), ("tail", 1001)]
+                finalPhrase = Segment(words.map(\.text).joined(separator: " "), endedAt: 1001, words: words)
+            } else if selection == "blocked-decoder" || (selection == "direct-exclusive" && opening == 1) {
+                heldPhrases = [Segment("queued hold")]
+            } else if selection == "held-capture-limit" {
                 // A first phrase, then a later phrase of the same hold runs past the capture limit.
                 heldPhrases = [Segment("first phrase")]
                 onSpeechStart(625)
@@ -82,7 +134,7 @@ final class Segment {
                 heldPhrases = [complete]
                 onSpeechStart(complete.speechStartHostUs)
                 onSpeechStart(complete.speechStartHostUs + 1)
-            } else if (selection == "rapid-press" || exclusive) && opening == 1 {
+            } else if (selection == "rapid-press" || selection == "exclusive") && opening == 1 {
                 heldPhrases = [Segment("first hold")]
             } else {
                 heldPhrases = (1...4).map { Segment("phrase \($0)") }
@@ -143,12 +195,13 @@ final class Segment {
         source.setEventHandler { finish() }
         disruption = source
         source.resume()
+        observe("waiting for final input")
     }
 
     // The lifecycle fixture has no PCM to preview; a hold decodes only at release.
     var heldPreview: HeldPreview? { nil }
 
-    @discardableResult func stop(releasedAt: Int64? = nil) -> [Segment] {
+    @discardableResult func stop(releasedAt: Int64? = nil, handoff: Bool = false) -> [Segment] {
         disruption?.cancel()
         isRunning = false
         observe("stopped \(opening)")
@@ -156,7 +209,8 @@ final class Segment {
         if releasedAt != nil {
             Recognizer.pendingDecode?.resume()
             Recognizer.pendingDecode = nil
-            return heldLost ? [] : heldPhrases + [Segment("final phrase")]
+            if handoff { return heldLost ? [] : heldPhrases }
+            return heldLost ? [] : heldPhrases + [finalPhrase ?? Segment("final phrase")]
         }
         return []
     }
@@ -180,7 +234,9 @@ struct FixtureUtterance: HoldTranscript {
     static var pendingDecode: CheckedContinuation<Void, Never>?
     let ctc: Bool? = nil
 
+    let directory: URL
     init(directory: URL) async throws {
+        self.directory = directory
         if directory.lastPathComponent == "slow-load" {
             while !FileManager.default.fileExists(atPath: directory.appending(path: "ready").path) {
                 try await Task.sleep(for: .milliseconds(10))
@@ -200,6 +256,15 @@ struct FixtureUtterance: HoldTranscript {
 
     func transcribe(_ segment: Segment, boosting: Bool?) async throws -> FixtureUtterance? {
         observe("decode " + segment.label)
+        if segment.label == "queued hold" {
+            let gate = directory.appending(path: "decode-" + String(getpid()))
+            // In-flight model inference can return a transcript after the capture task is cancelled.
+            try await Task {
+                while !FileManager.default.fileExists(atPath: gate.path) {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }.value
+        }
         if segment.label == "undecodable" { throw CocoaError(.coderReadCorrupt) }
         if segment.label == "in-flight" || segment.label == "first hold" {
             // Model inference can complete after its task is cancelled. Return

@@ -5442,7 +5442,7 @@ test("recovery capture replays the inherited parent digest before and after star
   store.cancelRun(runId, "test complete", Date.now());
 });
 
-test("terminal-run maintenance verifies local lease and home ownership without restarting", async t => {
+test("terminal-run maintenance retains a digest for a persisted reader lease and reclaims it on verified settlement", async t => {
   const { LocalRepositoryWorkloadOwnership } = await import("../src/server/workflows/persona-workload/local-ownership.ts");
   const id = "local-terminal-cleanup", runId = `run-${id}`, submissionId = `submission-${id}`;
   const store = seedSubmission(id, graph);
@@ -5459,14 +5459,34 @@ test("terminal-run maintenance verifies local lease and home ownership without r
     VALUES(?,?,?,'running',?)`).run(callId, attemptId, snapshot.digest, Date.now() + 30_000);
   db.prepare("INSERT INTO workflow_repository_local_owners(workload_id) VALUES(?)").run(callId);
   const request = { workloadId: callId, attemptId, submissionId, digest: snapshot.digest, locator: snapshot.locator };
-  service.setActiveRequestLookup(key => key === callId ? request : null);
-  const lease = await service.materialize(request, new AbortController().signal);
+  // Materialize in a different process. Only the durable lease can protect this
+  // digest once the submission claim is released in the cleanup service.
+  const { execFileSync } = await import("node:child_process");
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    const request = JSON.parse(process.argv[1]);
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore());
+    service.setActiveRequestLookup(key => key === request.workloadId ? request : null);
+    await service.materialize(request, new AbortController().signal);
+  `, JSON.stringify(request)]);
+  const root = join(home, "workflow-repositories");
+  const leaseId = store.repositoryLocalOwner(callId)?.lease_id;
+  assert.ok(typeof leaseId === "string");
+  const leasePath = join(root, "leases", leaseId);
+  const manifest = join(root, "digests", snapshot.digest, "manifest.json");
+  const contents = readFileSync(manifest, "utf8");
   const providerHome = tempDir("mission-repository-workload-");
   t.after(() => rmSync(providerHome, { recursive: true, force: true }));
   new LocalRepositoryWorkloadOwnership(store, () => false).recordHome(callId, providerHome);
   const nonce = store.repositoryLocalOwner(callId)!.lease_nonce!;
   store.markRepositoryCancellationPending(callId, 1);
   store.cancelRun(runId, "Operator cancelled");
+  await service.release(submissionId);
+  await service.reconcile();
+  assert.equal(service.activeSnapshot(submissionId), null);
+  assert.equal(service.artifacts().find(row => row.digest === snapshot.digest)?.state, "cleanup_pending");
+  assert.equal(readFileSync(manifest, "utf8"), contents);
   const engine = new WorkflowEngine(store, () => {});
   const setNonce = db.prepare("UPDATE workflow_repository_local_owners SET lease_nonce=? WHERE workload_id=?");
   setNonce.run(randomUUID(), callId);
@@ -5476,14 +5496,16 @@ test("terminal-run maintenance verifies local lease and home ownership without r
   db.prepare("UPDATE workflow_repository_local_owners SET group_pid=?, group_identity=? WHERE workload_id=?")
     .run(2147483647, "fixture-exited", callId);
   await engine.reconcileTerminalRepositoryWorkloads();
-  assert.ok(existsSync(lease.objectDirectory) && existsSync(providerHome));
+  assert.ok(existsSync(leasePath) && existsSync(providerHome));
   assert.equal(store.repositoryLocalOwner(callId)?.group_pid, null);
   assert.equal(store.repositoryLocalOwner(callId)?.group_identity, null);
   setNonce.run(nonce, callId);
   await engine.reconcileTerminalRepositoryWorkloads();
   assert.equal(store.repositoryLocalOwner(callId), undefined);
-  assert.equal(existsSync(lease.objectDirectory), false);
+  assert.equal(existsSync(leasePath), false);
   assert.equal(existsSync(providerHome), false);
+  await waitFor(() => !service.artifacts().some(row => row.digest === snapshot.digest));
+  assert.equal(existsSync(join(root, "digests", snapshot.digest)), false);
   assert.equal(store.getRun(runId)?.status, "cancelled");
   assert.equal(store.listLlmCallPage(runId).items.length, 1);
 });

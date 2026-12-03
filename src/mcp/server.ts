@@ -1298,6 +1298,7 @@ server.registerTool(
     const decision = SpokenReplyOutcomeSchema.safeParse(body);
     if (!decision.success) return textResult("Unrecognized spoken reply instruction.", true);
     switch (decision.data.instruction) {
+      case "work-started": return textResult("Continue the task and report its final reply as usual.");
       case "ordinary": return textResult("Write your full final answer as usual.");
       case "exact-prose": {
         const renewal = { requestId: input.requestId, kind: input.kind, final: true, afterAdditionalInput: true };

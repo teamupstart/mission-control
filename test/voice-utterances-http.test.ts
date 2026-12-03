@@ -2343,6 +2343,23 @@ test("a revoked owner cannot claim a field while an onset probe is pending", asy
   assert.deepEqual(await response.json(), { accepted: false });
 });
 
+for (const [captureSeconds, deadlineMs] of [[120, 480_000], [300, 660_000]] as const) {
+  test(`a dictation claim with ${captureSeconds}s capture expires at ${deadlineMs} ms`, async t => {
+    const { revision, hostUs } = await setupOnsetCountdown(t, "4.2", false, captureSeconds);
+    const router = registry.voiceRouter!;
+    t.mock.method(router, "resolveDictation", async () => ({ windowId: "dashboard", target: "draft" }));
+    const start = await post("/voice/listener/speech?revision=" + revision, { phase: "start", speechStartUs: hostUs }, token);
+    assert.deepEqual(await start.json(), { accepted: true });
+    assert.equal(start.headers.get("x-voice-dictation"), "1");
+    const key = JSON.stringify([listenerId, revision, hostUs]);
+    // Observing the claim through the router leaves its last-probe deadline intact.
+    t.mock.timers.tick(deadlineMs - 1);
+    assert.equal(router.hasSpeechOnset(key), true);
+    t.mock.timers.tick(1);
+    assert.equal(router.hasSpeechOnset(key), false);
+  });
+}
+
 test("new onsets preserve an active dictation claim and abandoned onsets expire", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const router = registry.voiceRouter!;

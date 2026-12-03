@@ -530,9 +530,10 @@ final class ListenerTests: XCTestCase {
     }
 
     func testConfiguredCaptureBoundaries() throws {
-        for limit in [CaptureLimit.oneMinute, .twoMinutes, .fiveMinutes] {
-            let voice = Array(repeating: Float(0.2), count: limit.samples)
-            let end = Int64(limit.samples) * Segment.sampleNs
+        for seconds in [60, 120, 300] {
+            let limit = try XCTUnwrap(CaptureLimit(configuredSeconds: seconds))
+            let voice = Array(repeating: Float(0.2), count: seconds * 16_000)
+            let end = Int64(voice.count) * Segment.sampleNs
             let quiet = Array(repeating: Float.zero, count: 80_000)
             for held in [false, true] {
                 var drops: [SpeechDrop] = []
@@ -540,11 +541,19 @@ final class ListenerTests: XCTestCase {
                 XCTAssertNil(gate.feed(voice, active: true, endNs: end))
                 let captured = held ? gate.finish(at: end / 1_000_000)
                     : gate.feed(quiet, active: false, endNs: end + 5_000_000_000)
-                XCTAssertEqual(captured?.samples.count, limit.samples + (held ? 0 : quiet.count))
-                XCTAssertEqual(captured?.samples.prefix(limit.samples), voice[...])
-                XCTAssertNil(gate.feed(voice, active: true, endNs: end * 2))
-                XCTAssertNil(gate.feed([0.3], active: true, endNs: end * 2 + Segment.sampleNs))
-                XCTAssertNil(gate.finish(at: end * 2 / 1_000_000 + 1))
+                XCTAssertEqual(captured?.samples.count, voice.count + (held ? 0 : quiet.count))
+                XCTAssertEqual(captured?.samples.prefix(voice.count), voice[...])
+                XCTAssertTrue(drops.isEmpty)
+
+                var overflow = SpeechGate(held: held, endOfSpeechMs: 5000, limit: limit) { _, reason in drops.append(reason) }
+                XCTAssertNil(overflow.feed(voice, active: true, endNs: end))
+                XCTAssertEqual(overflow.preview?.samples.count, voice.count)
+                XCTAssertTrue(drops.isEmpty)
+                XCTAssertNil(overflow.feed([0.3], active: true, endNs: end + Segment.sampleNs))
+                XCTAssertNil(overflow.preview)
+                // Held capture settles the discard once key-up confirms that the excess sample belongs to the hold.
+                XCTAssertEqual(drops, held ? [] : [.captureLimit])
+                XCTAssertNil(overflow.finish(at: end / 1_000_000 + 1))
                 XCTAssertEqual(drops, [.captureLimit])
             }
         }

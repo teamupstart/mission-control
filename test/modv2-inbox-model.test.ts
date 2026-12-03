@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { durationLabel, followedItem, groupInbox, tabCount } from "../src/modv2/hooks/inbox-model.ts";
+import { answerable, askKey, durationLabel, followedItem, groupInbox, tabCount, withoutAnswered } from "../src/modv2/hooks/inbox-model.ts";
 import { inbox, item, resident } from "./helpers/modv2-inbox-fixtures.ts";
 
 const ids = (rows: readonly { taskId: string }[]): string[] => rows.map((row) => row.taskId);
@@ -87,4 +87,26 @@ test("A duration reads in its leading unit and at most one more", () => {
   assert.equal(durationLabel(3 * 3_600_000 + 5 * 60_000), "3h 5m");
   assert.equal(durationLabel(50 * 3_600_000), "2d 2h");
   assert.equal(durationLabel(-5), "<1m", "a clock that ran backwards is not a negative duration");
+});
+
+test("Only a question or a resident's request the dashboard does not keep is answered in place", () => {
+  const ask = (kind: "question" | "resident-request" | "plan" | "diff", dashboardOnly = false) =>
+    item({ taskId: kind, state: "waiting", pending: { reviewId: "r", kind, allowsText: true, dashboardOnly } });
+  assert.equal(answerable(ask("question")), true);
+  assert.equal(answerable(ask("resident-request")), true);
+  assert.equal(answerable(ask("question", true)), false);
+  assert.equal(answerable(ask("plan")), false);
+  assert.equal(answerable(ask("diff")), false);
+  assert.equal(answerable(item({ taskId: "blocked", state: "blocked" })), false);
+});
+
+test("An answered ask leaves Needs you and its count, and a revised ask under the same review shows again", () => {
+  const first = item({ taskId: "a", state: "waiting", pending: { reviewId: "r", kind: "question", allowsText: true, dashboardOnly: false } });
+  const sections = groupInbox(inbox([first, item({ taskId: "b", state: "waiting" })], ["a", "b"]), []);
+  const answered = new Set([askKey({ reviewId: "r" })]);
+  const hidden = withoutAnswered(sections, answered);
+  assert.deepEqual(ids(hidden.needsYou), ["b"]);
+  assert.equal(tabCount(hidden, "needs-you"), 1);
+  const revised = groupInbox(inbox([{ ...first, pending: { ...first.pending!, revisionHash: "v2" } }], ["a"]), []);
+  assert.deepEqual(ids(withoutAnswered(revised, answered).needsYou), ["a"]);
 });

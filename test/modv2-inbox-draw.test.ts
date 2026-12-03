@@ -58,3 +58,21 @@ test("A turn another author wrote is named and dimmed, never drawn as the person
   assert.equal(rail?.props.backgroundColor, "subtle");
   assert.ok(!walk(drawn).some((el) => el.type === "Text" && el.props.children === "You"));
 });
+
+test("A question's answer controls sit inside its card: the options on one wrapping row, then the field", () => {
+  const press = () => undefined;
+  const [drawn] = drawInbox(UI, [
+    {
+      ...card(true, press),
+      controls: [
+        { kind: "button", button: { key: "answer:a:1", label: "Yes", group: "action", press } },
+        { kind: "button", button: { key: "answer:a:2", label: "No", group: "action", press } },
+        { kind: "input", input: { key: "answer-text:a", placeholder: "Or write an answer", value: "", submitLabel: "Send", onInput: () => undefined, onSubmit: () => undefined } },
+      ],
+    } as InboxNode,
+  ]) as Drawn[];
+  const inside = walk(drawn);
+  const row = inside.find((el) => el.type === "Box" && el.props.flexWrap === "wrap");
+  assert.deepEqual(walk(row).filter((el) => el.type === "Button").map((el) => el.props.key), ["answer:a:1", "answer:a:2"]);
+  assert.ok(inside.some((el) => el.type === "Input" && el.props.key === "answer-text:a"));
+});

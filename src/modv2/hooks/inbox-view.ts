@@ -2,8 +2,9 @@ import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { span, type PaneSpan } from "../../mod/pane/roles.ts";
 import { clip, plain } from "../../mod/pane/text.ts";
 import type { PaneButton, PaneInput, PaneNode } from "../../mod/pane/types.ts";
-import { backlogCard, needsYouCard, residentCard, sessionCard, waitingOn, type InboxCard } from "./inbox-card.ts";
-import { INBOX_TABS, followedItem, tabCount, type InboxSections, type InboxTab } from "./inbox-model.ts";
+import type { HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
+import { backlogCard, cardColumns, needsYouCard, residentCard, sessionCard, waitingOn, type InboxCard } from "./inbox-card.ts";
+import { INBOX_TABS, answerable, followedItem, tabCount, type InboxSections, type InboxTab } from "./inbox-model.ts";
 import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
 
 /**
@@ -14,12 +15,13 @@ import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
 /**
  * v1's pane nodes, plus what the inbox adds: a link that opens the dashboard, a card (pressable in
  * the list, a plain header while following), one block of a followed conversation with the name of
- * the agent that wrote it, and the composer in its prompt box.
+ * the agent that wrote it, and the composer in its prompt box. A Needs you card that the pane can
+ * answer carries its answer controls, drawn inside its border.
  */
 export type InboxNode =
   | PaneNode
   | { kind: "link"; href: string; label: string }
-  | { kind: "card"; card: InboxCard; press: (() => void) | null }
+  | { kind: "card"; card: InboxCard; press: (() => void) | null; controls?: PaneNode[] }
   | { kind: "block"; block: TranscriptBlock; agent: string }
   | { kind: "composer"; input: PaneInput };
 
@@ -49,6 +51,16 @@ export interface InboxSnapshot {
   chat: ChatSnapshot | null;
   /** One line the person should read now: a send that failed, a send that landed. */
   notice: { tone: "ok" | "error"; text: string } | null;
+  /** The ask (`reviewId`) whose answer is on its way, if any. */
+  answering: string | null;
+  /** What the person has typed under each Needs you question, by `reviewId`. */
+  answerDrafts: ReadonlyMap<string, string>;
+}
+
+/** The ask an answer is for: the task and the review, so a question replaced since it was read is refused. */
+export interface AnswerTarget {
+  taskId: string;
+  reviewId: string;
 }
 
 export interface InboxActions {
@@ -57,6 +69,8 @@ export interface InboxActions {
   back: () => void;
   setDraft: (text: string) => void;
   send: (text: string) => void | Promise<void>;
+  setAnswerDraft: (reviewId: string, text: string) => void;
+  answer: (ask: AnswerTarget, what: { option: string } | { text: string }) => void | Promise<void>;
 }
 
 /** Cards a tab draws at most; the engine scrolls the pane body, so this only bounds the work. */
@@ -145,10 +159,57 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
   if (cards.length === 0) out.push(text([span(TAB_EMPTY[snapshot.tab], "meta")]));
   // A backlog task has no session, so its card is only read: there is no conversation to follow.
   const followable = snapshot.tab !== "backlog";
-  for (const card of cards) out.push({ kind: "card", card, press: followable ? () => actions.follow(card.follow) : null });
+  for (const card of cards) {
+    const waiting = snapshot.tab === "needs-you" ? sections.needsYou.find((item) => item.taskId === card.follow.taskId) : undefined;
+    const controls = waiting ? answerNodes(snapshot, waiting, columns, actions) : [];
+    out.push({ kind: "card", card, press: followable ? () => actions.follow(card.follow) : null, ...(controls.length > 0 ? { controls } : {}) });
+  }
   const more = tabCount(sections, snapshot.tab) - cards.length;
   if (more > 0) out.push(text([span(`… ${more} more in Mission Control`, "meta")]));
   if (snapshot.dashboardUrl) out.push({ kind: "link", href: snapshot.dashboardUrl, label: "Open Mission Control ↗" });
+  return out;
+}
+
+/** Options a question offers as buttons, at most, as v1's pane draws them. */
+export const ANSWER_OPTION_CAP = 9;
+
+/**
+ * Answering in place, under the question's card: one button per option, then a field for the
+ * person's own words when the question takes text, as v1's Needs you opens an item. The buttons come
+ * first, so the focus ring reaches them before the field. The tab row holds 1 to 4, so options are
+ * reached by focus and Enter, not by digit. A question that offers neither is answered in Mission
+ * Control. Plans and reviews draw no controls here.
+ */
+function answerNodes(snapshot: InboxSnapshot, item: HomeDispatchInboxItem, columns: number, actions: InboxActions): PaneNode[] {
+  if (!answerable(item)) return [];
+  const { pending } = item;
+  const ask: AnswerTarget = { taskId: item.taskId, reviewId: pending.reviewId };
+  const sending = snapshot.answering === pending.reviewId;
+  const options = (pending.options ?? []).slice(0, ANSWER_OPTION_CAP);
+  const out: PaneNode[] = options.map((option, i) =>
+    button({
+      key: `answer:${item.taskId}:${i + 1}`,
+      label: clip(plain(option), cardColumns(columns) - 4),
+      group: "action",
+      ...(sending ? { dim: true } : {}),
+      press: () => actions.answer(ask, { option }),
+    }),
+  );
+  if (pending.allowsText) {
+    out.push({
+      kind: "input",
+      input: {
+        key: `answer-text:${item.taskId}`,
+        placeholder: sending ? "Sending…" : options.length > 0 ? "Or write an answer" : "Write an answer",
+        value: snapshot.answerDrafts.get(pending.reviewId) ?? "",
+        submitLabel: "Send",
+        onInput: (value) => actions.setAnswerDraft(pending.reviewId, value),
+        onSubmit: (value) => actions.answer(ask, { text: value }),
+      },
+    });
+  } else if (options.length === 0) {
+    out.push(text([span("Answer this one in Mission Control.", "meta")]));
+  }
   return out;
 }
 

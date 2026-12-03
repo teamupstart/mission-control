@@ -51,6 +51,10 @@ function harness(overrides: Partial<InboxControllerDeps> = {}) {
       calls.push(`send:${taskId}:${text}`);
       return ok({ ok: true as const, at: 1 });
     },
+    answer: async (request) => {
+      calls.push(`answer:${JSON.stringify(request)}`);
+      return ok({ taskId: request.taskId, reviewId: request.reviewId, sent: "option" in request ? request.option : request.text, at: 1 });
+    },
     after: (ms, fn) => {
       const timer = { ms, fn, cancelled: false };
       timers.push(timer);
@@ -198,4 +202,112 @@ test("The snapshot carries when the list was read, so a card measures waits from
   clock = 55_000;
   await fire();
   assert.equal(ctl.snapshot().now, 55_000);
+});
+
+const QUESTION = { reviewId: "r1", kind: "question" as const, question: "Delete the shim?", options: ["Yes", "No"], allowsText: true, dashboardOnly: false };
+
+/** A daemon whose inbox has one waiting question while `state.listed` holds. */
+function asking(overrides: Partial<InboxControllerDeps> = {}) {
+  const state = { listed: true, reads: 0 };
+  const h = harness({
+    inbox: async () => (state.reads++, ok(inbox(state.listed ? [item({ taskId: "ask", title: "auth-docs", state: "waiting", pending: QUESTION })] : [], state.listed ? ["ask"] : []))),
+    ...overrides,
+  });
+  return { ...h, state };
+}
+
+const waiting = (ctl: ReturnType<typeof createInboxController>): string[] => ctl.snapshot().sections?.needsYou.map((i) => i.taskId) ?? [];
+
+test("Choosing an option answers the question, hides it at once, and reads the list again", async () => {
+  const { ctl, calls, state } = asking();
+  ctl.setShown(true);
+  await settle();
+  assert.deepEqual(waiting(ctl), ["ask"]);
+  const before = state.reads;
+
+  await ctl.answer({ taskId: "ask", reviewId: "r1" }, { option: "Yes" });
+  await settle();
+  assert.ok(calls.includes("answer:" + JSON.stringify({ taskId: "ask", reviewId: "r1", option: "Yes" })));
+  assert.deepEqual(waiting(ctl), [], "the answered ask leaves Needs you before the daemon drops it");
+  assert.deepEqual(ctl.snapshot().notice, { tone: "ok", text: 'Sent to "auth-docs": Yes' });
+  assert.ok(state.reads > before, "the list is read again at once");
+  assert.equal(ctl.snapshot().answering, null);
+});
+
+test("Free text is sent as typed; a blank answer is refused before anything is sent", async () => {
+  const { ctl, calls } = asking();
+  ctl.setShown(true);
+  await settle();
+
+  await ctl.answer({ taskId: "ask", reviewId: "r1" }, { text: "   " });
+  assert.equal(ctl.snapshot().notice?.text, "Write an answer first.");
+  assert.ok(!calls.some((c) => c.startsWith("answer:")));
+
+  ctl.setAnswerDraft("r1", "keep it one more release");
+  assert.equal(ctl.snapshot().answerDrafts.get("r1"), "keep it one more release");
+  await ctl.answer({ taskId: "ask", reviewId: "r1" }, { text: "keep it one more release" });
+  assert.ok(calls.includes("answer:" + JSON.stringify({ taskId: "ask", reviewId: "r1", text: "keep it one more release" })));
+  assert.equal(ctl.snapshot().answerDrafts.get("r1"), undefined, "a sent answer's draft is cleared");
+});
+
+test("A refused answer keeps the question and the draft, says why in v1's words, and a 409 reads the list again", async () => {
+  const { ctl, state } = asking({ answer: async () => ({ kind: "error", status: 409, message: "The question on ask was replaced." }) });
+  ctl.setShown(true);
+  await settle();
+  ctl.setAnswerDraft("r1", "no");
+  const before = state.reads;
+  await ctl.answer({ taskId: "ask", reviewId: "r1" }, { text: "no" });
+  await settle();
+  assert.deepEqual(waiting(ctl), ["ask"]);
+  assert.equal(ctl.snapshot().answerDrafts.get("r1"), "no");
+  assert.deepEqual(ctl.snapshot().notice, { tone: "error", text: "The question on this worker was replaced. Nothing was sent." });
+  assert.ok(state.reads > before, "a question that moved on is read again");
+
+  const down = asking({ answer: async () => ({ kind: "down" }) });
+  down.ctl.setShown(true);
+  await settle();
+  await down.ctl.answer({ taskId: "ask", reviewId: "r1" }, { option: "Yes" });
+  assert.equal(down.ctl.snapshot().notice?.text, "Mission Control is not running, so nothing was sent.");
+});
+
+test("A second press while an answer is on its way is not a second answer", async () => {
+  let release: () => void = () => undefined;
+  const { ctl, calls } = asking({
+    answer: (request) => {
+      calls.push("answer:" + request.reviewId);
+      return new Promise((resolve) => (release = () => resolve(ok({ taskId: request.taskId, reviewId: request.reviewId, sent: "Yes", at: 1 }))));
+    },
+  });
+  ctl.setShown(true);
+  await settle();
+  const first = ctl.answer({ taskId: "ask", reviewId: "r1" }, { option: "Yes" });
+  assert.equal(ctl.snapshot().answering, "r1");
+  await ctl.answer({ taskId: "ask", reviewId: "r1" }, { option: "No" });
+  release();
+  await first;
+  assert.equal(calls.filter((c) => c.startsWith("answer:")).length, 1);
+});
+
+test("An ask that is no longer waiting is not answered", async () => {
+  const { ctl, calls } = asking();
+  ctl.setShown(true);
+  await settle();
+  await ctl.answer({ taskId: "ask", reviewId: "r0" }, { option: "Yes" });
+  assert.equal(ctl.snapshot().notice?.text, "This question is no longer waiting. Nothing was sent.");
+  assert.ok(!calls.some((c) => c.startsWith("answer:")));
+});
+
+test("An answered ask stays hidden while the daemon still lists it, and is forgotten once it is gone", async () => {
+  const { ctl, fire, state } = asking();
+  ctl.setShown(true);
+  await settle();
+  await ctl.answer({ taskId: "ask", reviewId: "r1" }, { option: "Yes" });
+  await settle();
+  await fire();
+  assert.deepEqual(waiting(ctl), [], "still listed by the daemon, still hidden");
+  state.listed = false;
+  await fire();
+  state.listed = true;
+  await fire();
+  assert.deepEqual(waiting(ctl), ["ask"], "the same ask asked again after it left is shown again");
 });

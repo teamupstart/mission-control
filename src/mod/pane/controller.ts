@@ -148,6 +148,25 @@ function withoutIds(text: string, ids: readonly string[]): string {
   return ids.reduce((out, id) => (id ? out.split(id).join("this worker") : out), plain(text));
 }
 
+/**
+ * What a refused write tells the person, in words they can act on. A daemon message has every
+ * known task id taken out. Shared with the v2 mod's inbox, so both panes word a refusal alike.
+ */
+export function refusalText(result: Exclude<DaemonResult<unknown>, { kind: "ok" }>, ids: readonly string[]): string {
+  switch (result.kind) {
+    case "error": {
+      const reason = result.message ? withoutIds(result.message, ids) : `Mission Control refused it (status ${result.status}).`;
+      return `${reason} Nothing was sent.`;
+    }
+    case "down":
+      return "Mission Control is not running, so nothing was sent.";
+    case "unauthorized":
+      return "Mission Control refused this session's token. Run `mctl doctor`. Nothing was sent.";
+    case "off":
+      return "Mission Control's headless mode is off, so nothing was sent.";
+  }
+}
+
 export function createPaneController(deps: PaneControllerDeps): PaneController {
   const ui: PaneUiState = {
     tab: "needs-you",
@@ -228,21 +247,9 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
   const knownIds = (): string[] => [...(deps.getInbox()?.items.map((i) => i.taskId) ?? []), ...(ui.chat ? [ui.chat.taskId] : [])];
 
   const refusal = async (result: Exclude<DaemonResult<unknown>, { kind: "ok" }>): Promise<void> => {
-    switch (result.kind) {
-      case "error": {
-        const reason = result.message ? withoutIds(result.message, knownIds()) : `Mission Control refused it (status ${result.status}).`;
-        notify("error", `${reason} Nothing was sent.`);
-        // A plan or question that moved on is read again, so the new one is what shows.
-        if (result.status === 409 || result.status === 404) await deps.refresh().catch(() => {});
-        return;
-      }
-      case "down":
-        return notify("error", "Mission Control is not running, so nothing was sent.");
-      case "unauthorized":
-        return notify("error", "Mission Control refused this session's token. Run `mctl doctor`. Nothing was sent.");
-      case "off":
-        return notify("error", "Mission Control's headless mode is off, so nothing was sent.");
-    }
+    notify("error", refusalText(result, knownIds()));
+    // A plan or question that moved on is read again, so the new one is what shows.
+    if (result.kind === "error" && (result.status === 409 || result.status === 404)) await deps.refresh().catch(() => {});
   };
 
   /** The revision is the one the person acted on, taken before the call, so a poll mid-flight cannot change what is hidden. */

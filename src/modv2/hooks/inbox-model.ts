@@ -1,4 +1,5 @@
 import type { HomeDispatchInbox, HomeDispatchInboxItem, HomeDispatchResident } from "@shared/home-dispatch.ts";
+import { isQuestionLike } from "../../mod/pane/needs-you.ts";
 
 /**
  * The inbox pane's three sections, as plain data. Pure: no engine, no daemon, so every rule here is
@@ -111,6 +112,30 @@ export function followedItem(sections: InboxSections | null, taskId: string): { 
   const item = sections.items.find((candidate) => candidate.taskId === taskId);
   if (!item) return null;
   return { item, needsYou: sections.needsYou.some((needing) => needing.taskId === taskId) };
+}
+
+type Pending = NonNullable<HomeDispatchInboxItem["pending"]>;
+
+/**
+ * Whether the pane answers an item in place, as v1's Needs you does: a question or a resident's
+ * request the dashboard does not keep for itself. Plans, reviews and dashboard-only asks are not.
+ */
+export function answerable(item: HomeDispatchInboxItem): item is HomeDispatchInboxItem & { pending: Pending } {
+  return item.pending !== undefined && !item.pending.dashboardOnly && isQuestionLike(item.pending.kind);
+}
+
+/** One ask at one revision, as v1 keys what it has answered: a revised ask under one review is a new ask. */
+export function askKey(pending: Pick<Pending, "reviewId" | "revisionHash">): string {
+  return `${pending.reviewId}@${pending.revisionHash ?? ""}`;
+}
+
+/**
+ * The sections with every ask the person has answered taken out of Needs you, so an answer shows at
+ * once rather than at the daemon's next read. The daemon stops listing it soon after.
+ */
+export function withoutAnswered(sections: InboxSections, answered: ReadonlySet<string>): InboxSections {
+  if (answered.size === 0) return sections;
+  return { ...sections, needsYou: sections.needsYou.filter((item) => !(item.pending && answered.has(askKey(item.pending)))) };
 }
 
 /** Joins non-empty parts with ` · `, the separator every card line uses. */

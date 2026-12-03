@@ -22,9 +22,10 @@ function line(ui: InboxElements, key: string, spans: readonly PaneSpan[], wrap: 
 /**
  * A card: a rounded border (amber when it waits on the person), its heading, then its lines. In the
  * list the heading is the card's button, so pressing or focusing it follows the session; as a
- * followed session's header it is plain text.
+ * followed session's header it is plain text. A question answered in place draws its controls
+ * under its lines, inside the border, so they read as the card's own.
  */
-function drawCard(ui: InboxElements, card: InboxCard, press: (() => void) | null): unknown {
+function drawCard(ui: InboxElements, card: InboxCard, press: (() => void) | null, controls: readonly PaneNode[]): unknown {
   const heading = press
     ? ui.Button({
         key: card.key,
@@ -40,7 +41,11 @@ function drawCard(ui: InboxElements, card: InboxCard, press: (() => void) | null
     borderStyle: "round",
     borderColor: card.attention ? "warning" : "subtle",
     paddingX: 1,
-    children: [heading, ...card.lines.map((spans, i) => line(ui, `${card.key}:l${i}`, spans, i === card.lines.length - 1 ? "wrap" : "truncate-end"))],
+    children: [
+      heading,
+      ...card.lines.map((spans, i) => line(ui, `${card.key}:l${i}`, spans, i === card.lines.length - 1 ? "wrap" : "truncate-end")),
+      ...paneNodes(ui, controls),
+    ],
   });
 }
 
@@ -130,12 +135,17 @@ function drawComposer(ui: InboxElements, input: PaneInput): unknown {
   });
 }
 
+/** v1's pane nodes as v1 draws them: answer buttons share one wrapping row, a field is an Input. */
+function paneNodes(ui: InboxElements, nodes: readonly PaneNode[]): unknown[] {
+  return nodes.length > 0 ? drawNodes(ui, { tab: "tasks", placement: "dock", lines: [], text: [], buttons: [], nodes: [...nodes] }) : [];
+}
+
 /** v1's `drawNodes` for runs of pane nodes; the inbox's own drawing for links, cards, blocks and the composer. */
 export function drawInbox(ui: InboxElements, nodes: readonly InboxNode[]): unknown[] {
   const out: unknown[] = [];
   let run: PaneNode[] = [];
   const flush = (): void => {
-    if (run.length > 0) out.push(...drawNodes(ui, { tab: "tasks", placement: "dock", lines: [], text: [], buttons: [], nodes: run }));
+    out.push(...paneNodes(ui, run));
     run = [];
   };
   for (const node of nodes) {
@@ -146,7 +156,7 @@ export function drawInbox(ui: InboxElements, nodes: readonly InboxNode[]): unkno
         break;
       case "card":
         flush();
-        out.push(drawCard(ui, node.card, node.press));
+        out.push(drawCard(ui, node.card, node.press, node.controls ?? []));
         break;
       case "block":
         flush();

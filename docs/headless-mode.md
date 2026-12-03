@@ -103,10 +103,10 @@ The pane has four tabs, in this order, on keys 1 to 4:
   - ▒ carried from an earlier round
   - ╳ failed
 - **Backlog** lists tasks that have not started, each as a card of three lines: the task name, the task type and agent (or model), and whether autopilot will start it. `autopilot on` tasks come first, in queue order, with their place as `autopilot on · #2`. `autopilot off` tasks follow, most recently changed first. A task you stopped on purpose also reads `autopilot off`, because it resumes only when you say so. A backlog task has no session yet, so its card cannot be followed; open Mission Control to change it.
-- **Needs you** shows how long each item has waited, what it waits on, and the question.
+- **Needs you** shows how long each item has waited, what it waits on, and the question. A question, or a request a resident raised, is answered in place: its card carries one button per option (up to nine) and, when it takes text, an `Or write an answer` field. The tab row holds keys 1 to 4, so an option is reached by focus and Enter rather than by digit. An answer goes through `POST /dispatch/answers`, as v1's pane sends it. Once it lands, the card leaves at once with `Sent to "<title>": <answer>`, and the list is read again. A refused answer keeps the card and what you typed, and says why. Plans, reviews and asks only the dashboard decides draw no controls; a question with neither options nor a text field reads `Answer this one in Mission Control.`
 - **Residents** shows each resident's loop state, model, context used and next wake.
 
-Pressing a card follows that session in the whole window. Your turns sit on Claude's accent rail under "You", the agent's turns on a grey rail under its name, and tool calls hang beneath in the tool colour. Esc or Back returns to the docked list, and your draft is kept. A session that needs you points to Mission Control to answer, and the pane offers no answer controls of its own.
+Pressing a card follows that session in the whole window. Your turns sit on Claude's accent rail under "You", the agent's turns on a grey rail under its name, and tool calls hang beneath in the tool colour. Esc or Back returns to the docked list, and your draft is kept. A followed session that needs you points to Mission Control to answer, and the conversation offers no answer controls of its own: answers stay on the Needs you tab.
 
 ## The v2 mod's launcher (preview)
 

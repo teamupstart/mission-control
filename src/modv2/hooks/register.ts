@@ -178,7 +178,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   await startLauncher($, { fetcher, session }, fresh && turns === 0);
   // The menu needs the daemon's answer even when neither the banner nor the inbox polls.
   if (fresh && turns === 0) void register();
-  startInbox($, { fetcher, sessionId, register });
+  startInbox($, { fetcher, sessionId, cwd, register });
   poller = createPoller({
     daemonUrl: fetcher.baseUrl,
     register,

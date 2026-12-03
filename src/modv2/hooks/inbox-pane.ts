@@ -1,6 +1,6 @@
 import type { EngineInterface, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
-import { fetchInbox, fetchResidents, fetchTranscript, postSend, type DaemonResult } from "../../mod/client.ts";
+import { fetchInbox, fetchResidents, fetchTranscript, postAnswer, postSend, type DaemonResult } from "../../mod/client.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { createInboxController, type InboxController } from "./inbox-controller.ts";
 import { drawInbox, type InboxElements } from "./inbox-draw.ts";
@@ -29,19 +29,22 @@ let controller: InboxController | null = null;
 export interface InboxSession {
   fetcher: DaemonFetcher;
   sessionId: string;
+  /** The session's working directory, sent with an answer as v1's pane sends it. */
+  cwd: string;
   /** Registers this session with the daemon, which answers `/dispatch/*` only for a registered one. */
   register: () => Promise<DaemonResult<HomeSessionRegistrationAnswer>>;
 }
 
 export function startInbox($: EngineInterface, session: InboxSession): void {
   controller?.stop();
-  const { fetcher, sessionId } = session;
+  const { fetcher, sessionId, cwd } = session;
   controller = createInboxController({
     register: session.register,
     inbox: () => fetchInbox(fetcher, { repoRoot: null, sessionId }),
     residents: () => fetchResidents(fetcher, { repoRoot: null, sessionId }),
     transcript: (taskId, since) => fetchTranscript(fetcher, { taskId, sessionId, since }),
     send: (taskId, text) => postSend(fetcher, taskId, { sessionId, text }),
+    answer: (request) => postAnswer(fetcher, { action: "answer", sessionId, cwd, ...request }),
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
     redraw: () => $.ui.invalidate("ui.render"),
@@ -125,6 +128,8 @@ function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
     },
     setDraft: (text) => ctl.setDraft(text),
     send: (text) => ctl.send(text),
+    setAnswerDraft: (reviewId, text) => ctl.setAnswerDraft(reviewId, text),
+    answer: (ask, what) => ctl.answer(ask, what),
   };
 }
 

@@ -27,7 +27,7 @@ export const renderNeedsYouTab: TabRenderer = (_host, props) => {
 };
 
 /** A task question and a resident's request open the same way: options, text field, chat. */
-function isQuestionLike(kind: string): boolean {
+export function isQuestionLike(kind: string): boolean {
   return kind === "question" || kind === "resident-request";
 }
 

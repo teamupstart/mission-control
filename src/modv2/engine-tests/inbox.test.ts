@@ -77,7 +77,7 @@ function answer(url: string): unknown {
 }
 
 /** The engine beneath the mod, with a daemon that answers the routes above and records every call. */
-function world(on: On, asked: string[], opened: unknown[]) {
+function world(on: On, asked: string[], opened: unknown[], route: (e: { url: string; init?: { body?: string } }) => unknown = (e) => answer(e.url)) {
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
@@ -91,7 +91,7 @@ function world(on: On, asked: string[], opened: unknown[]) {
   on("ui.panes", () => ({ value: [] }));
   on("http.fetch", (_, e) => {
     asked.push(e.url);
-    const body = answer(e.url);
+    const body = route(e);
     return { value: { status: body ? 200 : 404, ok: body !== null, headers: {}, text: JSON.stringify(body ?? { error: "no route" }) } };
   });
   on("session.start", (_, e) => ({ cwd: e.cwd }));
@@ -141,6 +141,41 @@ test("the inbox opens on Running as cards, switches tabs, and follows a session 
 
   // Only the routes a mod may call.
   for (const url of asked) expect(/\/dispatch\/|\/api\/health/.test(url)).toBe(true);
+});
+
+test("a question in Needs you is answered in place, through the same route v1's pane uses", async ($, on) => {
+  const asked: string[] = [];
+  const posted: { url: string; body: unknown }[] = [];
+  const opened: unknown[] = [];
+  const options = { ...INBOX, items: INBOX.items.map((row) => (row.taskId === "ask" ? { ...row, pending: { ...row.pending, options: ["Yes", "No"] } } : row)) };
+  const clock = world(on, asked, opened, (e) => {
+    if (e.url.includes("/dispatch/answers")) {
+      posted.push({ url: e.url, body: JSON.parse(e.init.body) });
+      return { reviewId: "r1", taskId: "ask", sent: "Yes", at: 3 };
+    }
+    return e.url.includes("/dispatch/inbox") ? options : answer(e.url);
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+
+  // Both surfaces draw the controls inside the card; the terminal one answers.
+  const desktop = await $.ui.mount(pane("desktop"));
+  await desktop.press({ key: "tab:needs-you" });
+  expect(await desktop.find({ type: "Input" })).toBeDefined();
+  await desktop.unmount();
+
+  const ui = await $.ui.mount(pane("terminal"));
+  await ui.press({ key: "tab:needs-you" });
+  expect(await ui.find({ type: "Input" })).toBeDefined();
+  await ui.press({ key: "answer:ask:1" });
+  await clock.settle();
+  expect(posted.length).toBe(1);
+  expect(posted[0].body).toMatchObject({ action: "answer", sessionId: "s1", cwd: "/repo", taskId: "ask", reviewId: "r1", option: "Yes" });
+  expect(await ui.find({ type: "Text", text: /Sent to "auth-docs": Yes/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Delete the shim\?/ })).toBeUndefined();
+  await ui.unmount();
 });
 
 test("the inbox stays shut until it is asked for", async ($, on) => {

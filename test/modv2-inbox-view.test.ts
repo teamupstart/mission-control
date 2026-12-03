@@ -6,12 +6,15 @@ import { inboxNodes, type ChatSnapshot, type InboxActions, type InboxNode, type 
 import { inbox, item, resident, run } from "./helpers/modv2-inbox-fixtures.ts";
 
 const followed: string[] = [];
+const answers: unknown[] = [];
 const actions: InboxActions = {
   selectTab: () => undefined,
   follow: (target) => void followed.push(target.taskId),
   back: () => undefined,
   setDraft: () => undefined,
   send: () => undefined,
+  setAnswerDraft: () => undefined,
+  answer: (ask, what) => void answers.push({ ...ask, ...what }),
 };
 
 /** The pane as a person reads it: a card as its heading in brackets and its lines, every other node as one line. */
@@ -23,7 +26,11 @@ function read(nodes: readonly InboxNode[]): string[] {
       case "button":
         return [`[${node.button.spans ? spansText(node.button.spans) : node.button.label}]`];
       case "card":
-        return [node.press ? `[${spansText(node.card.heading)}]` : spansText(node.card.heading), ...node.card.lines.map((line) => `  ${spansText(line)}`)];
+        return [
+          node.press ? `[${spansText(node.card.heading)}]` : spansText(node.card.heading),
+          ...node.card.lines.map((line) => `  ${spansText(line)}`),
+          ...read(node.controls ?? []).map((line) => `  ${line}`),
+        ];
       case "input":
       case "composer":
         return [`<${node.input.placeholder}>`];
@@ -50,7 +57,18 @@ const SECTIONS = groupInbox(
 );
 
 function snapshot(overrides: Partial<InboxSnapshot> = {}): InboxSnapshot {
-  return { health: "live", sections: SECTIONS, dashboardUrl: "http://127.0.0.1:7317/", tab: "sessions", now: 3 * 60_000, chat: null, notice: null, ...overrides };
+  return {
+    health: "live",
+    sections: SECTIONS,
+    dashboardUrl: "http://127.0.0.1:7317/",
+    tab: "sessions",
+    now: 3 * 60_000,
+    chat: null,
+    notice: null,
+    answering: null,
+    answerDrafts: new Map(),
+    ...overrides,
+  };
 }
 
 const listOn = (tab: InboxTab): string[] => read(inboxNodes(snapshot({ tab }), 48, actions));
@@ -154,4 +172,65 @@ test("An ended session keeps its conversation and drops the composer", () => {
   assert.ok(lines.includes("{reply:Claude Code}"));
   assert.ok(lines.includes("This session has ended. Its conversation stays readable here."));
   assert.ok(!lines.some((line) => line.startsWith("<")));
+});
+
+const asks = (pendings: NonNullable<Parameters<typeof item>[0]["pending"]>[]) =>
+  groupInbox(
+    inbox(
+      pendings.map((pending, i) => item({ taskId: `t${i}`, title: `task-${i}`, state: "waiting", changedAt: 0, pending })),
+      pendings.map((_, i) => `t${i}`),
+    ),
+    [],
+  );
+
+/** Every answer control under the cards, in draw order. */
+function controls(nodes: readonly InboxNode[]) {
+  return nodes.flatMap((node) => (node.kind === "card" ? (node.controls ?? []) : []));
+}
+
+test("A question in Needs you is answered in place: its options as buttons, then a field for its own words", () => {
+  const sections = asks([{ reviewId: "r1", kind: "question", question: "Delete the shim?", options: ["Yes, delete it", "Keep it"], allowsText: true, dashboardOnly: false }]);
+  const nodes = inboxNodes(snapshot({ tab: "needs-you", sections, answerDrafts: new Map([["r1", "half typed"]]) }), 48, actions);
+  const lines = read(nodes);
+  const at = lines.indexOf("[▲ task-0]");
+  assert.deepEqual(lines.slice(at, at + 6), ["[▲ task-0]", "  waited 3m · question", "  Delete the shim?", "  [Yes, delete it]", "  [Keep it]", "  <Or write an answer>"]);
+
+  const drawn = controls(nodes);
+  const [yes, , field] = drawn;
+  assert.ok(yes?.kind === "button" && yes.button.group === "action" && yes.button.hotkey === undefined, "tabs own 1 to 4, so options take no digit");
+  yes.button.press();
+  assert.ok(field?.kind === "input");
+  assert.equal(field.input.value, "half typed");
+  field.input.onSubmit("keep it one release");
+  assert.deepEqual(answers.splice(0), [
+    { taskId: "t0", reviewId: "r1", option: "Yes, delete it" },
+    { taskId: "t0", reviewId: "r1", text: "keep it one release" },
+  ]);
+});
+
+test("While an answer is on its way its buttons dim and its field says so", () => {
+  const sections = asks([{ reviewId: "r1", kind: "question", question: "Go?", options: ["Go"], allowsText: true, dashboardOnly: false }]);
+  const drawn = controls(inboxNodes(snapshot({ tab: "needs-you", sections, answering: "r1" }), 48, actions));
+  assert.ok(drawn[0]?.kind === "button" && drawn[0].button.dim === true);
+  assert.ok(drawn[1]?.kind === "input" && drawn[1].input.placeholder === "Sending…");
+});
+
+test("A resident's request opens like a question; a plan, a dashboard-only ask and one with nothing to choose draw no answer buttons", () => {
+  const sections = asks([
+    { reviewId: "r1", kind: "resident-request", question: "Run it now?", options: ["Run"], allowsText: false, dashboardOnly: false },
+    { reviewId: "r2", kind: "plan", summary: "The plan", revisionHash: "abcdef0123", allowsText: false, dashboardOnly: false },
+    { reviewId: "r3", kind: "question", question: "Pick in the dashboard", options: ["A"], allowsText: true, dashboardOnly: true },
+    { reviewId: "r4", kind: "question", question: "No choices", allowsText: false, dashboardOnly: false },
+  ]);
+  const nodes = inboxNodes(snapshot({ tab: "needs-you", sections }), 48, actions);
+  const byCard = nodes.flatMap((node) => (node.kind === "card" ? [read(node.controls ?? [])] : []));
+  assert.deepEqual(byCard, [["[Run]"], [], [], ["Answer this one in Mission Control."]]);
+});
+
+test("Answer controls are drawn only in Needs you, never while following a session", () => {
+  const sections = asks([{ reviewId: "r1", kind: "question", question: "Go?", options: ["Go"], allowsText: true, dashboardOnly: false }]);
+  assert.deepEqual(controls(inboxNodes(snapshot({ tab: "sessions", sections }), 48, actions)), []);
+  const following = inboxNodes(snapshot({ tab: "needs-you", sections, chat: chat({ taskId: "t0", title: "task-0" }) }), 48, actions);
+  assert.deepEqual(controls(following), []);
+  assert.ok(!following.some((node) => node.kind === "input"));
 });

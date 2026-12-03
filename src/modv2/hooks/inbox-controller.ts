@@ -1,12 +1,16 @@
 import type {
   HomeDispatchInbox,
+  HomeDispatchReceipt,
+  HomeDispatchResident,
   HomeDispatchResidents,
   HomeDispatchTranscript,
   HomeSessionRegistrationAnswer,
 } from "@shared/home-dispatch.ts";
 import type { DaemonResult } from "../../mod/client.ts";
-import { groupInbox, type InboxSections, type InboxTab } from "./inbox-model.ts";
-import type { ChatSnapshot, Health, InboxSnapshot } from "./inbox-view.ts";
+import { refusalText } from "../../mod/pane/controller.ts";
+import { plain } from "../../mod/pane/text.ts";
+import { answerable, askKey, groupInbox, withoutAnswered, type InboxSections, type InboxTab } from "./inbox-model.ts";
+import type { AnswerTarget, ChatSnapshot, Health, InboxSnapshot } from "./inbox-view.ts";
 
 /**
  * The inbox pane's one stateful piece: it polls the daemon while the pane is shown, follows one
@@ -23,6 +27,8 @@ export interface InboxControllerDeps {
   residents: () => Promise<DaemonResult<HomeDispatchResidents>>;
   transcript: (taskId: string, since: number) => Promise<DaemonResult<HomeDispatchTranscript>>;
   send: (taskId: string, text: string) => Promise<DaemonResult<{ ok: true; at: number }>>;
+  /** `POST /dispatch/answers` with `action: "answer"`; the pane adds the calling session. */
+  answer: (request: AnswerTarget & ({ option: string } | { text: string })) => Promise<DaemonResult<HomeDispatchReceipt>>;
   after: (ms: number, fn: () => void) => { cancel: () => void };
   /** The engine's clock, read once per list read so "waited 12m" is measured from what was read. */
   now: () => Promise<number>;
@@ -52,6 +58,10 @@ export interface InboxController {
   following: () => boolean;
   setDraft: (text: string) => void;
   send: (text: string) => Promise<void>;
+  /** What the person typed under a Needs you question, kept per ask so a redraw or a tab switch loses nothing. */
+  setAnswerDraft: (reviewId: string, text: string) => void;
+  /** Answers a waiting question in place with one of its options or the person's words. */
+  answer: (ask: AnswerTarget, what: { option: string } | { text: string }) => Promise<void>;
   stop: () => void;
 }
 
@@ -71,6 +81,9 @@ function healthOf(failure: Failure): Health {
 
 export function createInboxController(deps: InboxControllerDeps): InboxController {
   let health: Health = "connecting";
+  /** The last list read, as the daemon answered it. */
+  let read: { inbox: HomeDispatchInbox; runs: HomeDispatchResident[] } | null = null;
+  /** `read` grouped, less what the person has answered. */
   let sections: InboxSections | null = null;
   let dashboardUrl: string | null = null;
   let notice: InboxSnapshot["notice"] = null;
@@ -85,6 +98,12 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   let chat: (ChatSnapshot & { next: number; seen: Set<string> }) | null = null;
   /** Drafts per followed task, so Back or a switch loses nothing the person typed. */
   const drafts = new Map<string, string>();
+  /** Answer drafts per ask (`reviewId`): a new question under the same task starts empty. */
+  const answerDrafts = new Map<string, string>();
+  /** Asks answered and sent (`askKey`), hidden until the daemon stops listing them. */
+  const answered = new Set<string>();
+  /** The ask (`reviewId`) whose answer is on its way. One at a time, as v1's pane sends them. */
+  let answering: string | null = null;
 
   const listLoop = loop(deps, () => listDelay(), readList);
   const chatLoop = loop(deps, () => POLL.chatMs, readChat);
@@ -109,8 +128,23 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     failures = 0;
     health = "live";
     readAt = at;
-    sections = groupInbox(inbox.value, runs);
+    read = { inbox: inbox.value, runs };
+    forgetSettled(inbox.value);
+    regroup();
     deps.redraw();
+  }
+
+  function regroup(): void {
+    sections = read ? withoutAnswered(groupInbox(read.inbox, read.runs), answered) : null;
+  }
+
+  /** Once the daemon stops listing an ask, what was answered or typed for it is let go. */
+  function forgetSettled(inbox: HomeDispatchInbox): void {
+    const listed = inbox.items.flatMap((item) => (item.pending ? [item.pending] : []));
+    const keys = new Set(listed.map(askKey));
+    const reviews = new Set(listed.map((pending) => pending.reviewId));
+    for (const key of answered) if (!keys.has(key)) answered.delete(key);
+    for (const reviewId of answerDrafts.keys()) if (!reviews.has(reviewId)) answerDrafts.delete(reviewId);
   }
 
   function failed(failure: Failure): void {
@@ -165,6 +199,8 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       tab,
       now: readAt,
       chat: chat ? { ...chat } : null,
+      answering,
+      answerDrafts: new Map(answerDrafts),
     }),
     selectTab: (next) => {
       if (tab === next) return;
@@ -241,6 +277,47 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
         deps.redraw();
       }
     },
+    setAnswerDraft: (reviewId, text) => {
+      // No redraw, as with the composer: the field already shows what was typed.
+      answerDrafts.set(reviewId, text);
+    },
+    answer: async (ask, what) => {
+      if ("text" in what && what.text.trim() === "") {
+        notice = { tone: "error", text: "Write an answer first." };
+        return deps.redraw();
+      }
+      // One answer in flight: a second press is not a second answer.
+      if (answering !== null) return;
+      const item = sections?.needsYou.find((candidate) => candidate.taskId === ask.taskId && candidate.pending?.reviewId === ask.reviewId);
+      if (!item || !answerable(item)) {
+        notice = { tone: "error", text: "This question is no longer waiting. Nothing was sent." };
+        return deps.redraw();
+      }
+      // The revision is the one the person answered, taken before the call, so a read mid-flight cannot change what is hidden.
+      const key = askKey(item.pending);
+      answering = ask.reviewId;
+      notice = null;
+      deps.redraw();
+      try {
+        const result = await deps.answer({ ...ask, ...what });
+        if (result.kind === "ok") {
+          answered.add(key);
+          answerDrafts.delete(ask.reviewId);
+          notice = { tone: "ok", text: `Sent to "${plain(item.title)}": ${plain(result.value.sent)}` };
+          regroup();
+          // Read the list now, so the task's next state shows without waiting for the poll.
+          listLoop.now();
+        } else {
+          // The draft stays in the field: nothing was sent, nothing is lost.
+          notice = { tone: "error", text: refusalText(result, read?.inbox.items.map((candidate) => candidate.taskId) ?? []) };
+          // A question that moved on is read again, so the new one is what shows.
+          if (result.kind === "error" && (result.status === 409 || result.status === 404)) listLoop.now();
+        }
+      } finally {
+        answering = null;
+        deps.redraw();
+      }
+    },
     stop: () => {
       stopped = true;
       listLoop.stop();
@@ -251,9 +328,10 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
 
 /**
  * One read at a time, then one timer for the next. `start` reads at once; a `start` during a read
- * waits for it rather than starting a second.
+ * waits for it rather than starting a second. `now` brings a running loop's next read forward; a
+ * read already in flight stands for it.
  */
-function loop(deps: Pick<InboxControllerDeps, "after" | "log">, delay: () => number, read: () => Promise<void>): { start: () => void; stop: () => void } {
+function loop(deps: Pick<InboxControllerDeps, "after" | "log">, delay: () => number, read: () => Promise<void>): { start: () => void; stop: () => void; now: () => void } {
   let running = false;
   let inFlight = false;
   let timer: { cancel: () => void } | null = null;
@@ -282,6 +360,11 @@ function loop(deps: Pick<InboxControllerDeps, "after" | "log">, delay: () => num
       running = false;
       timer?.cancel();
       timer = null;
+    },
+    now: () => {
+      if (!running || inFlight) return;
+      timer?.cancel();
+      void tick();
     },
   };
 }

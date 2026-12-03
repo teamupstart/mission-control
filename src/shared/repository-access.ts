@@ -448,6 +448,8 @@ export const RepositoryResultSchema = z.strictObject({
 });
 export type RepositoryResult = z.infer<typeof RepositoryResultSchema>;
 export const REPOSITORY_EVIDENCE_CAPABILITY = "repository_evidence_v1" as const;
+export const PERSONA_WORKLOAD_PROMPT_CHARS = 2_000_000;
+
 export const PersonaWorkloadRequestSchema = z.strictObject({
   version: z.literal(1),
   workloadId: id,
@@ -466,7 +468,9 @@ export const PersonaWorkloadRequestSchema = z.strictObject({
     model: id,
     effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   }),
-  prompt: z.string().max(2000000),
+  prompt: z.string().max(PERSONA_WORKLOAD_PROMPT_CHARS + WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes),
+  /** UTF-16 boundary between the frozen prompt and its byte-limited citation correction. */
+  citationCorrectionOffset: count.max(PERSONA_WORKLOAD_PROMPT_CHARS).optional(),
   images: z
     .array(
       z.strictObject({
@@ -490,7 +494,14 @@ export const PersonaWorkloadRequestSchema = z.strictObject({
   cancellationGeneration: count,
   requiredCapability: z.literal(REPOSITORY_EVIDENCE_CAPABILITY),
 }).refine(request => (request.accounting.purpose === "persona_review") === Boolean(request.persona),
-  "Persona workload identity must match the review purpose");
+  "Persona workload identity must match the review purpose").refine(request => {
+    const offset = request.citationCorrectionOffset;
+    if (offset === undefined) return request.prompt.length <= PERSONA_WORKLOAD_PROMPT_CHARS;
+    const length = request.prompt.length - offset;
+    return request.accounting.purpose === "persona_review" && request.accounting.attempt === 2
+      && length > 0 && length <= WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes
+      && new TextEncoder().encode(request.prompt.slice(offset)).length <= WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes;
+  }, "Only a second Persona call may append a bounded citation correction to its frozen prompt");
 export type PersonaWorkloadRequest = z.infer<
   typeof PersonaWorkloadRequestSchema
 >;

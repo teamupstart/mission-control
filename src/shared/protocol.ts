@@ -64,7 +64,7 @@ import {
   STANDING_INSTRUCTIONS_MAX_REPOSITORIES,
   STANDING_INSTRUCTIONS_MECHANISMS,
 } from "./standing-instructions.ts";
-import { LLM_SPEND_ROLES } from "./llm-spend.ts";
+import { LLM_SPEND_ROLES, REVIEW_CORRECTION_SPEND_SUFFIX } from "./llm-spend.ts";
 import { OPEN_TARGET_IDS } from "./open-targets.ts";
 import { SETUP_DEPENDENCY_IDS, SETUP_SERVICE_IDS } from "./setup-catalog.ts";
 import {
@@ -5766,13 +5766,19 @@ export const SpendModelUsageSchema = z.object({
   reportedCostUsd: z.number().min(0).max(100_000).nullable(),
 });
 
+const ClaudeCorrectionIdentitySchema = z.object({
+  runner: z.literal("claude"),
+  runId: z.templateLiteral([z.uuid(), REVIEW_CORRECTION_SPEND_SUFFIX]),
+});
 export const SpendReportSchema = z.object({
   role: z.enum(LLM_SPEND_ROLES),
   runner: z.string().min(1).max(64),
   runId: z.string().min(1).max(200),
+  otelSessionId: z.string().uuid().optional(),
   ts: z.number().int().positive(),
   models: z.array(SpendModelUsageSchema).min(1).max(32),
-});
+}).refine(report => report.otelSessionId === undefined || ClaudeCorrectionIdentitySchema.safeParse(report).success,
+  { path: ["otelSessionId"], message: "A separate OTel session ID requires a Claude review correction" });
 export type SpendReportBody = z.infer<typeof SpendReportSchema>;
 
 // ---- Foreman session work queues ----
@@ -7331,6 +7337,10 @@ export type SubmitWorkflowEvidence = z.infer<typeof SubmitWorkflowEvidenceSchema
 
 export const WorkflowPersonaReviewInputSchema: z.ZodType<WorkflowPersonaReviewInput, WorkflowPersonaReviewInput> = z.object({
   version: z.literal(1),
+  citationManifest: z.object({
+    images: z.array(WorkflowEvidenceImageSchema.shape.id).max(WORKFLOW_IMAGE_LIMITS.maxCount),
+    artifacts: z.array(WorkflowEvidenceTextArtifactSchema.shape.id).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount),
+  }).optional(),
   operationId: z.string().min(1).max(200),
   submissionId: z.string().min(1).max(200),
   round: z.number().int().min(1),
@@ -7347,7 +7357,8 @@ export const WorkflowPersonaReviewInputSchema: z.ZodType<WorkflowPersonaReviewIn
     gaps: z.array(z.enum(WORKFLOW_EVIDENCE_READINESS_GAP_CODES)).max(WORKFLOW_EVIDENCE_READINESS_GAP_CODES.length),
   })).max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.maxClaims),
 }).superRefine((input, ctx) => {
-  if (!utf8AtMost(JSON.stringify(input), 256 * 1_024)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Persona readiness input exceeds 256 KiB" });
+  const { citationManifest: _manifest, ...readiness } = input;
+  if (!utf8AtMost(JSON.stringify(readiness), 256 * 1_024)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Persona readiness input exceeds 256 KiB" });
   if (new Set(input.criteria.map((row) => row.criterionId)).size !== input.criteria.length
       || (input.status === "ready" && (input.evaluatorVersion === null || input.criteria.some((row) => row.material && row.gaps.length > 0)))) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Incoherent Persona readiness input" });

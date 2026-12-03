@@ -51,6 +51,7 @@ import {
 import { resolveImageUpload } from "../uploads.ts";
 import { validateLlmImages } from "../llm/images.ts";
 import { WorkflowImageEvidenceError, withEvidenceItem } from "./evidence-error.ts";
+import { restorePersonaManifest } from "./persona-citations.ts";
 import { workflowLog } from "./log.ts";
 import { frozenEvidenceId } from "./store.ts";
 import type {
@@ -1105,8 +1106,9 @@ export async function inheritSubmissionEvidence(
 export function resolveSubmissionImageInputs(
   store: WorkflowStore,
   submissionId: string,
+  imageOrder?: readonly string[],
 ): readonly LlmImageInput[] {
-  const records = store.submissionImageStorageRecords(submissionId);
+  const records = restorePersonaManifest(imageOrder, store.submissionImageStorageRecords(submissionId));
   const unavailable = records.find((image) => image.availability !== "retained");
   if (unavailable) {
     throw new WorkflowImageEvidenceError("image_pruned", `Evidence image ${unavailable.id} is no longer retained`, 410);

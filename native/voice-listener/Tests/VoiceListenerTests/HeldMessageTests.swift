@@ -74,27 +74,43 @@ final class HeldMessageTests: XCTestCase {
         }
     }
 
-    func testNegotiatedMinuteDiscardsWholeHoldOnFirstExcessSampleAfterPause() throws {
+    func testNegotiatedMinuteReleasesBothPhrasesAtTheLimitAndDiscardsOnFirstExcessSample() throws {
         let json = #"{"revision":"hold","capture":true,"inputDevice":"system-default","roster":[],"captureSeconds":60}"#
         let directive = try JSONDecoder().decode(Directive.self, from: Data(json.utf8))
-        var drops: [SpeechDrop] = []
-        var onsets: [Int64] = []
-        let mic = try microphone(held: true, limit: directive.limit(fallback: .oneMinute),
-                                 onSpeechStart: { onsets.append($0) }, onSegmentDropped: { _, reason in drops.append(reason) })
         let lead = 161
         let clip = try speech()
         let first = try XCTUnwrap(clip.firstIndex { abs($0) > 0.05 })
         let last = try XCTUnwrap(clip.lastIndex { abs($0) > 0.05 })
         let voiced = Array(clip[first...last])
-        var pcm = Array(repeating: Float.zero, count: lead) + voiced + Array(repeating: 0, count: 16_000)
-        while pcm.count < lead + 960_001 { pcm += voiced }
-        pcm.removeLast(pcm.count - lead - 960_001)
-        pcm.replaceSubrange((pcm.count - 320)..<pcm.count, with: repeatElement(Float(0.4), count: 320))
-        pcm += Array(repeating: 0, count: 320)
-        try feed(mic, pcm, at: 0)
-        XCTAssertEqual(onsets, [Int64(lead) * Segment.sampleNs / 1000])
-        XCTAssertTrue(mic.stop(releasedAt: Int64(pcm.count / 16)).isEmpty)
-        XCTAssertEqual(drops, [.captureLimit])
+        let pause = Array(repeating: Float.zero, count: 16_000)
+        let secondStart = lead + voiced.count + pause.count
+        for span in [960_000, 960_001] {
+            var drops: [SpeechDrop] = []
+            var onsets: [Int64] = []
+            let mic = try microphone(held: true, limit: directive.limit(fallback: .oneMinute),
+                                     onSpeechStart: { onsets.append($0) }, onSegmentDropped: { _, reason in drops.append(reason) })
+            let end = lead + span
+            var pcm = Array(repeating: Float.zero, count: lead) + voiced + pause
+            while pcm.count < end { pcm += voiced }
+            pcm.removeLast(pcm.count - end)
+            pcm.replaceSubrange((end - 320)..<end, with: repeatElement(Float(0.4), count: 320))
+            pcm += Array(repeating: 0, count: 320)
+            try feed(mic, pcm, at: 0)
+            XCTAssertEqual(onsets, [Int64(lead) * Segment.sampleNs / 1000])
+            let phrases = mic.stop(releasedAt: Int64(pcm.count / 16))
+            if span == 960_000 {
+                XCTAssertEqual(drops, [])
+                XCTAssertEqual(phrases.count, 2)
+                for (phrase, expected) in zip(phrases, [pcm[lead..<(lead + voiced.count)], pcm[secondStart..<end]]) {
+                    let first = try XCTUnwrap(phrase.samples.firstIndex { abs($0) > SpeechGate.activityFloor })
+                    let last = try XCTUnwrap(phrase.samples.lastIndex { abs($0) > SpeechGate.activityFloor })
+                    XCTAssertTrue(phrase.samples[first...last].elementsEqual(expected), "Release preserves each phrase's PCM in spoken order")
+                }
+            } else {
+                XCTAssertTrue(phrases.isEmpty)
+                XCTAssertEqual(drops, [.captureLimit])
+            }
+        }
     }
 
     func testHeldSpeechNamesTheHoldByItsFirstOnsetAndDiscardsAHoldThatLostSpeech() {

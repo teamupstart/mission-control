@@ -194,7 +194,7 @@ export class VoiceSpeechManager {
   private pruneHistory(now: number) {
     const cutoff = now - PLAYBACK_HISTORY_MS;
     let count = 0;
-    while (count < this.history.length && this.history[count]!.monotonic < cutoff) {
+    while (count < this.history.length && this.history[count]!.monotonic <= cutoff) {
       this.discardedThrough = Math.max(this.discardedThrough, this.history[count++]!.until);
     }
     if (count) this.history.splice(0, count);

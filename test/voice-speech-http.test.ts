@@ -651,11 +651,16 @@ test("delayed utterances are logged within the playback history window and disca
   await holder.announce(); await holder.hello();
   const early = Date.now();
   await holder.event(await audition(), "ended");
-  t.mock.timers.tick(390_000);
+  t.mock.timers.tick(389_999);
   await holder.hello();
   const send = (time: number, text: string) => holder.request(utterancePath(), { ...capture(text), capturedAt: time });
   assert.deepEqual(await (await send(early, "Steve delayed")).json(), { accepted: false });
-  assert.equal((await readHeard())[0]?.text, "Steve delayed");
+  const retained = await readHeard();
+  assert.equal(retained[0]?.text, "Steve delayed");
+  assert.equal(retained[0]?.rule, "while-speaking");
+  t.mock.timers.tick(1);
+  assert.deepEqual(await (await send(early, "Steve at cutoff")).json(), { accepted: false });
+  assert.deepEqual(await readHeard(), retained, "at 390,000 ms the expired interval adds no history entry");
   const recentJob = await audition();
   const recent = Date.now();
   t.mock.timers.tick(1); // Capture strictly within playback, before the new grant.
